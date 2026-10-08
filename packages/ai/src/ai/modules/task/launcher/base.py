@@ -185,6 +185,10 @@ class LaunchSpec:
     # The launch line (LaunchLine.encode), written to the task's stdin right
     # after it starts; None when the launch has none. Never logged
     launch_line: Optional[bytes] = field(default=None, repr=False)
+    # A component opens the store from inside the task (tool_filesystem, or tool_skills with a folder)
+    uses_store: bool = False
+    # The run's storage anchor (the task file's storage.root)
+    storage_root: str = ''
 
 
 def check_launch_line(launcher: 'Launcher', line: Optional[bytes]) -> None:
@@ -331,6 +335,12 @@ class Launcher(abc.ABC):
     # (check_launch_line): no runtime says so by default. A docker runtime
     # would deliver it through -i, a k8s one through an attached stdin
     delivers_launch_line: bool = False
+
+    # The task cannot see the engine's files, so Task says what it needs from them
+    isolated: bool = False
+
+    async def prepare(self) -> None:
+        """One-time work before the first task; ``TaskServer`` runs it at start."""
 
     @property
     @abc.abstractmethod

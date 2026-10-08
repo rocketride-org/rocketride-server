@@ -170,7 +170,11 @@ def _launchable(ts: TaskServer, *, runtime: str = 'spawn', start=None):
 
     # A runtime that delivers the launch line (as spawn does): it rides the spec
     t._launcher = SimpleNamespace(
-        name=runtime, task_data_path=tempfile.gettempdir(), start=start or record, delivers_launch_line=True
+        name=runtime,
+        task_data_path=tempfile.gettempdir(),
+        start=start or record,
+        delivers_launch_line=True,
+        isolated=False,
     )
     return t, launches
 
