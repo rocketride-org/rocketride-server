@@ -336,7 +336,8 @@ class Launcher(abc.ABC):
     # would deliver it through -i, a k8s one through an attached stdin
     delivers_launch_line: bool = False
 
-    # The task cannot see the engine's files, so Task says what it needs from them
+    # The task cannot see the engine's files, so Task says what it needs from them;
+    # nor does it share the engine's host, so it gets no --shared-host
     isolated: bool = False
 
     async def prepare(self) -> None:
