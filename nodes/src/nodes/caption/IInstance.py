@@ -30,7 +30,7 @@ whose IGlobal holds the loaded model, serves calls asking for short and
 detailed captions alike.
 """
 
-from rocketlib import IInstanceBase, AVI_ACTION, warning
+from rocketlib import IInstanceBase, AVI_ACTION
 from ai.common.image import ImageProcessor
 from .IGlobal import IGlobal
 
@@ -74,6 +74,12 @@ class IInstance(IInstanceBase):
 
         Returns:
             preventDefault() on END to suppress default forwarding; None otherwise.
+
+        Raises:
+            RuntimeError: On END, the image could not be decoded or captioned, or its caption
+                not written; the message names the cause.
+            Exception: An engine error raised through a lane write, for example by a
+                downstream node, re-raised unchanged with its own code, text and location.
         """
         if action == AVI_ACTION.BEGIN:
             self._image_data = bytearray()
@@ -83,9 +89,12 @@ class IInstance(IInstanceBase):
             try:
                 image = ImageProcessor.load_image_from_bytes(self._image_data)
                 self._emit(image)
-            except Exception as e:
-                warning(f'caption: inference failed, passing empty: {e}')
-                if self.instance.hasListener('text'):
-                    self.instance.writeText('')
-            self._image_data = None
+            except Exception as exc:
+                # A downstream node's engine error: keep its own code, text and location
+                if hasattr(exc, '__formatted'):
+                    raise
+                cause = str(exc) or type(exc).__name__
+                raise RuntimeError(f'caption failed to process the input frame: {cause}') from exc
+            finally:
+                self._image_data = None
             return self.preventDefault()
