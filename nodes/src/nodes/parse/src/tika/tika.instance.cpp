@@ -21,7 +21,7 @@
 // SOFTWARE.
 // =============================================================================
 
-#include <engLib/eng.h>
+#include <infra.h>
 
 #include "../parse.hpp"
 
@@ -43,7 +43,7 @@ Error TikaInstance::begin(IServiceConfig &config) noexcept { return {}; }
 ///	@param[in] path
 ///		The path to render
 /// @param[in] flags
-///		Flags to pass to tika api: the entry flags (apLib/entry.hpp)
+///		Flags to pass to tika api: the entry flags (core/src/entry.hpp)
 ///		plus the SKIP_* media bits (tika.hpp)
 ///	@param[in] ctx
 ///		The context
@@ -93,7 +93,7 @@ Error TikaInstance::extractTextFromPath(const file::Path &path, long flags,
 ///	@param[in] buffer
 ///		The buffer holding the object's data
 /// @param[in] flags
-///		Flags to pass to tika api: the entry flags (apLib/entry.hpp)
+///		Flags to pass to tika api: the entry flags (core/src/entry.hpp)
 ///		plus the SKIP_* media bits (tika.hpp)
 ///	@param[in] ctx
 ///		The context

@@ -24,7 +24,7 @@
 /**
  * Holds the engine's copy of JsonCpp to the checksums in the README beside it: a
  * change to the copy fails here until the README has the new checksum, which the
- * message gives. The rules are in packages/server/engine-core/apLib/json/README.md.
+ * message gives. The rules are in packages/server/core/src/json/README.md.
  * Run with: node --test packages/server/scripts/vendored-json.test.js
  */
 
@@ -34,7 +34,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 
-const JSON_DIR = path.join(__dirname, '..', 'engine-core', 'apLib', 'json');
+const JSON_DIR = path.join(__dirname, '..', 'core', 'src', 'json');
 const FILES = ['jsonCpp.h', 'jsonCpp.cpp'];
 
 /**
@@ -61,7 +61,7 @@ function unrecordedChanges(readme, sources) {
 		if (recorded.includes(`${actual}  ${name}\n`)) return [];
 		return [
 			`${name} is a copy of JsonCpp and differs from the checksum in its README. ` +
-				'Read "Before you change these two files" in packages/server/engine-core/apLib/json/README.md, ' +
+				'Read "Before you change these two files" in packages/server/core/src/json/README.md, ' +
 				`add a row for the change and set the checksum to ${actual}`,
 		];
 	});

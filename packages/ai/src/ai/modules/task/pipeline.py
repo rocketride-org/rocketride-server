@@ -158,13 +158,13 @@ class MultipleSourcesError(ValueError):
 
 
 #: The engine's environment macro, lower-cased: a string the engine's macro expansion
-#: (engine-core apLib/util/Vars.hpp expandEnvInplace) finds starting with ``$ENV[NAME,...]``
+#: (core/src/util/Vars.hpp expandEnvInplace) finds starting with ``$ENV[NAME,...]``
 #: becomes the TASK PROCESS's value of each NAME. The engine expands every string of a task's
-#: JSON this way (engLib/task/core/execute.cpp executeTask: value.expandTree).
+#: JSON this way (infra/src/task/core/execute.cpp executeTask: value.expandTree).
 ENGINE_ENV_MACRO = '$env['
 
 #: A ``%name%`` macro the engine expands first (``%%`` is one ``%``), to the variable's value: nothing,
-#: or text (``%trace%`` is the task's --trace value, engLib/core/init.cpp:136), so the check treats each
+#: or text (``%trace%`` is the task's --trace value, infra/src/core/init.cpp:136), so the check treats each
 #: as able to stand for any text.
 _ENGINE_VAR_MACRO = re.compile(r'%[^%]*%')
 
@@ -180,7 +180,7 @@ def _holds_engine_env_macro(text: str) -> bool:
     Whether the engine's macro expansion could read the environment for ``text``.
 
     The engine's own trigger is a string that starts with ``$ENV[`` (case-sensitive) after its ``%name%``
-    macros are substituted (engine-core apLib/util/Vars.hpp expandInplace, then expandEnvInplace). This
+    macros are substituted (core/src/util/Vars.hpp expandInplace, then expandEnvInplace). This
     check is wider so it is never narrower. The rule, in one sentence: refuse when, any case, the text's
     own characters, with each ``%name%`` standing for any text (none included), can spell ``$ENV[``
     anywhere with at least one of its five characters written in the text itself. So ``$ENV[X]``,

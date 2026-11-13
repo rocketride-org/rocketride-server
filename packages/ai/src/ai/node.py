@@ -1157,7 +1157,7 @@ def run():
     from ai.common.utils import outbound
 
     # Normalised first, in this process's environment: the engine's C++ connectors read the CA file's
-    # path from there (engLib/egress), with no stripping and following no symbolic link
+    # path from there (infra/src/egress), with no stripping and following no symbolic link
     outbound.normalize_environment()
     outbound.set_current(outbound.read_settings())
 

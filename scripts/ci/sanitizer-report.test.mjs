@@ -21,15 +21,15 @@ import { groupReports, main, normalize, parseLog, renderSummary } from './saniti
 
 const SCRIPT = fileURLToPath(new URL('./sanitizer-report.mjs', import.meta.url));
 const ROOT = '/home/u/src/rocketride-server';
-const ENGTEST = '/home/u/src/asan-root/dist/server/engtest';
+const ENGTEST = '/home/u/src/asan-root/dist/server/infra_tests';
 const RUNTIME = '/build/llvm-toolchain-18-x/compiler-rt/lib/asan';
-const FACTORY = `${ROOT}/packages/server/engine-core/apLib/../apLib/factory/Factory.hpp:84:16`;
+const FACTORY = `${ROOT}/packages/server/core/src/../src/factory/Factory.hpp:84:16`;
 const SEPARATOR = '='.repeat(65);
 
 const text = (...lines) => `${lines.join('\n')}\n`;
 const binary = (name) => `${ROOT}/dist/server/${name}`;
 
-/** An unsymbolized ASan report as engtest writes it; pid, offset and build id vary between builds. */
+/** An unsymbolized ASan report as infra_tests writes it; pid, offset and build id vary between builds. */
 const asanScope = (pid, offset, buildId) =>
 	text(
 		SEPARATOR,
@@ -50,8 +50,8 @@ const ASAN_MISMATCH = text(
 	SEPARATOR,
 	'==65286==ERROR: AddressSanitizer: alloc-dealloc-mismatch (operator new [] vs operator delete) on 0x799714aee800',
 	`    #0 0x5f0c1b2d3e4f in operator delete(void*) ${RUNTIME}/asan_new_delete.cpp:143:3`,
-	`    #1 0x5f0c1b2d4000 in ap::Buffer::~Buffer() ${ROOT}/packages/server/engine-core/apLib/memory/Buffer.hpp:57:3`,
-	`    #2 0x5f0c1b2d5000 in main ${ROOT}/packages/server/engine-core/test/main.cpp:10:3`,
+	`    #1 0x5f0c1b2d4000 in ap::Buffer::~Buffer() ${ROOT}/packages/server/core/src/memory/Buffer.hpp:57:3`,
+	`    #2 0x5f0c1b2d5000 in main ${ROOT}/packages/server/core/tests/main.cpp:10:3`,
 	'',
 	`SUMMARY: AddressSanitizer: alloc-dealloc-mismatch ${RUNTIME}/asan_new_delete.cpp:143:3 in operator delete(void*)`
 );
@@ -59,9 +59,9 @@ const ASAN_MISMATCH = text(
 const UBSAN_FUNCTION = text(
 	`${FACTORY}: runtime error: call to function ap::file::make() ` +
 		"through pointer to incorrect function type 'void *(*)()'",
-	`${ROOT}/packages/server/engine-core/apLib/file/File.cpp:12: note: ap::file::make() defined here`,
+	`${ROOT}/packages/server/core/src/file/File.cpp:12: note: ap::file::make() defined here`,
 	`    #0 0x55d0c0ffee00 in ap::Factory::make() ${FACTORY}`,
-	`    #1 0x55d0c0ffef00 in main ${ROOT}/packages/server/engine-core/test/main.cpp:10:3`,
+	`    #1 0x55d0c0ffef00 in main ${ROOT}/packages/server/core/tests/main.cpp:10:3`,
 	'',
 	`SUMMARY: UndefinedBehaviorSanitizer: function-type-mismatch ${FACTORY} `
 );
@@ -78,7 +78,7 @@ const LEAK = text(
 );
 
 // The shapes of a real CI-like run: one heap-use-after-free in the shared test
-// main, reported by engtest and nodetest, each through two Catch2 frames that
+// main, reported by infra_tests and engine_tests, each through two Catch2 frames that
 // have no line tables. Our first frame, testMain.ipp, is the same in all four.
 const COMMON = '/llvm/compiler-rt/lib/sanitizer_common';
 const MEMMOVE = `memmove ${COMMON}/sanitizer_common_interceptors_memintrinsics.inc:98:3`;
@@ -86,10 +86,10 @@ const STRLEN = `strlen /llvm/compiler-rt/lib/asan/../sanitizer_common/sanitizer_
 const CLARA_PARSE = 'Catch::Clara::Detail::ParserBase::parse(Catch::Clara::Args const&) const';
 const STRING_REF = 'Catch::StringRef::StringRef(char const*)';
 const TEST_MAIN_FUNCTION = 'ap::application::TestMain(std::__1::vector<char const*, std::__1::allocator<char const*>>)';
-const TEST_MAIN = `packages/server/engine-lib/test/testMain.ipp:230:36 in ${TEST_MAIN_FUNCTION}`;
+const TEST_MAIN = `packages/server/infra/tests/testMain.ipp:230:36 in ${TEST_MAIN_FUNCTION}`;
 const PROGRAMS = {
-	engtest: 'packages/server/engine-lib/test/.',
-	nodetest: 'packages/server/engine-mod/test/../../engine-lib/test',
+	infra_tests: 'packages/server/infra/tests/.',
+	engine_tests: 'packages/server/engine/tests/../../infra/tests',
 };
 
 const catchUseAfterFree = (program, interceptor, catchFrame) =>
@@ -114,7 +114,7 @@ const catchUseAfterFree = (program, interceptor, catchFrame) =>
 			`in ${catchFrame}`
 	);
 
-const PMR = `${ROOT}/packages/server/engine-core/apLib/memory/pmr.hpp:173:13`;
+const PMR = `${ROOT}/packages/server/core/src/memory/pmr.hpp:173:13`;
 const RELEASE_BUFFERS = 'ap::memory::constant_mbr::_M_release_buffers()';
 const pmrMismatch = (withSummary) =>
 	text(
@@ -164,7 +164,7 @@ describe('sanitizer report parsing', () => {
 	it('locates a report whose summary points into the sanitizer runtime at the calling frame', () => {
 		const [report] = parseLog(ASAN_MISMATCH, 'asan.65286', ROOT);
 		assert.equal(report.kind, 'alloc-dealloc-mismatch');
-		const caller = 'packages/server/engine-core/apLib/memory/Buffer.hpp:57:3 in ap::Buffer::~Buffer()';
+		const caller = 'packages/server/core/src/memory/Buffer.hpp:57:3 in ap::Buffer::~Buffer()';
 		assert.equal(report.location, caller);
 	});
 
@@ -172,13 +172,13 @@ describe('sanitizer report parsing', () => {
 		const [report] = parseLog(UBSAN_FUNCTION, 'ub.111916', ROOT);
 		assert.equal(report.sanitizer, 'UndefinedBehaviorSanitizer');
 		assert.equal(report.kind, 'function-type-mismatch');
-		assert.equal(report.location, 'packages/server/engine-core/apLib/factory/Factory.hpp:84:16');
+		assert.equal(report.location, 'packages/server/core/src/factory/Factory.hpp:84:16');
 	});
 
 	it('takes the location of a UBSan error without a summary from its first line', () => {
 		const [report] = parseLog(text(`${FACTORY}: runtime error: load of misaligned address 0x1234`), 'ub.1', ROOT);
 		assert.equal(report.kind, 'runtime-error');
-		assert.equal(report.location, 'packages/server/engine-core/apLib/factory/Factory.hpp:84:16');
+		assert.equal(report.location, 'packages/server/core/src/factory/Factory.hpp:84:16');
 	});
 
 	it('locates a leak at its allocating frame', () => {
@@ -244,7 +244,7 @@ describe('sanitizer report location', () => {
 		assert.equal(groups[0].count, 2);
 		assert.equal(
 			groups[0].location,
-			'packages/server/engine-core/apLib/memory/pmr.hpp:173:13 in ap::memory::constant_mbr::_M_release_buffers()'
+			'packages/server/core/src/memory/pmr.hpp:173:13 in ap::memory::constant_mbr::_M_release_buffers()'
 		);
 	});
 

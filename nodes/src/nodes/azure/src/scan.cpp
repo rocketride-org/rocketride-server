@@ -32,7 +32,7 @@
 #include "azure.hpp"
 
 namespace engine::store::filter::azure {
-// The same conversion as the engine's own (engLib/headers/transform.hpp),
+// The same conversion as the engine's own (infra/src/headers/transform.hpp),
 // which this one shadows inside the azure namespace, and fixed the same
 // way: a record that will not parse must not end the engine
 inline auto __transform(const StatInfo &prov, file::StatInfo &fs) noexcept {

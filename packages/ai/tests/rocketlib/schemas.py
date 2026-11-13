@@ -38,7 +38,7 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-#: PROTOCOL_CAPS bits as the engine emits them in the resolved schema (apLib/url/Url.hpp).
+#: PROTOCOL_CAPS bits as the engine emits them in the resolved schema (core/src/url/Url.hpp).
 CAP_NETWORK = 1 << 3
 CAP_INVOKE = 1 << 10
 CAP_GPU = 1 << 12

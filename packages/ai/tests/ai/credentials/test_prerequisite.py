@@ -32,11 +32,11 @@ from .prerequisite import STRICT_ENV, missing
 
 def test_a_missing_prerequisite_skips_in_a_bare_checkout(monkeypatch):
     monkeypatch.delenv(STRICT_ENV, raising=False)
-    with pytest.raises(pytest.skip.Exception, match='no nodetest'):
-        missing('no nodetest beside the engine')
+    with pytest.raises(pytest.skip.Exception, match='no engine_tests'):
+        missing('no engine_tests beside the engine')
 
 
 def test_a_missing_prerequisite_fails_where_every_prerequisite_must_be_there(monkeypatch):
     monkeypatch.setenv(STRICT_ENV, '1')
-    with pytest.raises(pytest.fail.Exception, match=r'no nodetest.*RR_TEST_STRICT=1'):
-        missing('no nodetest beside the engine')
+    with pytest.raises(pytest.fail.Exception, match=r'no engine_tests.*RR_TEST_STRICT=1'):
+        missing('no engine_tests beside the engine')

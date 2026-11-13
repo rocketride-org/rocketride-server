@@ -440,10 +440,10 @@ def engine_problems(pipeline: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 #: The engine's limit on lane calls nested in one request: ``CONST_MAX_BIND_DEPTH`` in
-#: engine-lib/engLib/store/filters/pipe/pipe.hpp. ``Binder::callMethods`` (engLib/store/core/binder.cpp) counts
+#: infra/src/store/filters/pipe/pipe.hpp. ``Binder::callMethods`` (infra/src/store/core/binder.cpp) counts
 #: each lane call on the pipe while it runs and fails the call past this level with "Pipeline binding depth
 #: exceeded". The source's lane calls its direct consumers at level 1 (the source is the pipe's own filter,
-#: engLib/store/core/endpoint/endpoint.pipes.cpp), so a component N lanes down from the source is called at level N.
+#: infra/src/store/core/endpoint/endpoint.pipes.cpp), so a component N lanes down from the source is called at level N.
 MAX_BIND_DEPTH = 64
 
 #: The definition ``path`` of every response node. One never stops the lane it is called on, so the engine makes one

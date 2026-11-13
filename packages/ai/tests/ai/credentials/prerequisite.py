@@ -25,7 +25,7 @@
 A test's missing prerequisite: a skip in a bare checkout, a failure where every prerequisite must be there.
 
 A test that needs something a bare source checkout lacks (the built
-nodetest beside the engine, the engine's source beside the tests) skips
+engine_tests beside the engine, the engine's source beside the tests) skips
 there, saying why. A gate must not pass by skipping it, so where
 :data:`STRICT_ENV` is ``1`` (the builder's test tasks set it, and so do the
 gates' own pytest runs), the same reason is a failure.

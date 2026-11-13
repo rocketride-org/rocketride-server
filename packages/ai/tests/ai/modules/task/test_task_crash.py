@@ -313,7 +313,7 @@ async def test_a_node_that_crashes_stops_its_task_unexpectedly(server, text, win
         expected = windows if os.name == 'nt' else elsewhere
         assert _crash_lines(lines) in [[f'Unexpected termination: {e}'] for e in expected], lines
         if text == 'segv-1536m':
-            # The engine is not dumpable (apLib/plat/lin/init.cpp closeDumpable): the flag as the engine
+            # The engine is not dumpable (core/src/plat/lin/init.cpp closeDumpable): the flag as the engine
             # itself reads it. The outcome below cannot show it: the server's RLIMIT_CORE of 1 (_no_core_file)
             # already stops a dump through a piped core_pattern, so it passed with the fix removed
             assert [line.strip() for line in lines if line.startswith('DUMPABLE ')] == ['DUMPABLE 0'], lines

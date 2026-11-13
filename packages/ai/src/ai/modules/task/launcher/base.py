@@ -68,7 +68,7 @@ CONST_DATA_HOST_FLAG = '--data_host='
 CONST_DATA_TOKEN_FLAG = '--data_token_sha256='
 
 # The engine's option saying a launch line is due on its stdin
-# (engLib/core/init.cpp): it waits for the line, and refuses to run without it
+# (infra/src/core/init.cpp): it waits for the line, and refuses to run without it
 CONST_LAUNCH_LINE_FLAG = '--launch-line'
 
 #: The folder of node sources a node is looked for in before the installed nodes: apLib application/api.cpp
@@ -156,7 +156,7 @@ class LaunchLine:
 
     ``TaskEngine._build_task`` puts the secret here: this launch's whole
     ``egress`` section, its token included. The engine merges it into the
-    task it loaded, in memory (``engLib/launch``). No field shows in a repr,
+    task it loaded, in memory (``infra/src/launch``). No field shows in a repr,
     so a log line of the object carries nothing of it.
     """
 
