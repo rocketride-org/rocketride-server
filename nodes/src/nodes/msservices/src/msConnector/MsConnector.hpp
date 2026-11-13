@@ -83,7 +83,7 @@ inline bool isLoopbackStandIn(TextView url) noexcept {
 //-------------------------------------------------------------------------
 /// @details
 ///		The Graph or sign-in endpoint the node uses: the constant, unless
-///		the engine PROCESS's own environment names a stand-in for nodetest
+///		the engine PROCESS's own environment names a stand-in for engine_tests
 ///		(RR_TEST_MS_GRAPH_URL, RR_TEST_MS_LOGIN_URL). A test seam only, and
 ///		it redirects where a client secret is sent, so it cannot reach
 ///		production:

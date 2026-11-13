@@ -34,7 +34,7 @@
 /**
  * The `.pipe` schema version stamped into validate payloads built from a
  * single configured component. Must match the server's IServices::VERSION
- * (engine-lib).
+ * (infra).
  */
 export const PIPELINE_SCHEMA_VERSION = 1;
 

@@ -172,7 +172,7 @@ describe('loadMap', () => {
 describe('select: up the tree', () => {
 	// rocket-ui's staging test runs ai code in the engine; no other UI suite does
 	it('runs the engine, ai, every node, the clients and rocket-ui for an engine change, not the other UI', () => {
-		const s = pick('packages/server/engine-lib/engLib/core/init.cpp');
+		const s = pick('packages/server/infra/src/core/init.cpp');
 		assert.equal(s.full, false);
 		assert.deepEqual(s.targets, [
 			'nodes:test',
@@ -193,7 +193,7 @@ describe('select: up the tree', () => {
 	});
 
 	it('runs only the engine tests when only they change', () => {
-		assert.deepEqual(pick('packages/server/engine-core/test/main.cpp').targets, ['server:test']);
+		assert.deepEqual(pick('packages/server/core/tests/main.cpp').targets, ['server:test']);
 	});
 
 	it('runs ai, every node, the clients and rocket-ui for an ai change', () => {

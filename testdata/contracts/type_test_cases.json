@@ -1,10 +1,10 @@
 {
 	"about": [
 		"A credential type's test (R344 group 4b), as both parsers read it: the proxy's (packages/ai/src/ai/credentials/credential_types.py, _read_test)",
-		"and the engine's (packages/server/engine-lib/engLib/store/services/services.cpp, checkTypeTest). Each case is the member as authored on a",
+		"and the engine's (packages/server/infra/src/store/services/services.cpp, checkTypeTest). Each case is the member as authored on a",
 		"type of its transport (an HTTP one scoped, so a test names $scope; a gRPC one unscoped) whose rules allow everything. 'refused' is null",
 		"for a test both take, else the reason both write, word for word, after '<member>: ' (credential_types.TEST_REASONS). Read by",
-		"test_credential_types.py and by engtest's store::Services::credentialTypes (synced into dist's datasets by server:copy-test-data)."
+		"test_credential_types.py and by infra_tests's store::Services::credentialTypes (synced into dist's datasets by server:copy-test-data)."
 	],
 	"reasons": {
 		"object": "is not an object",

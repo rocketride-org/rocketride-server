@@ -121,11 +121,11 @@ const ENGINE_BUNDLE_DIR = path.join(DIST_ARTIFACTS_DIR, 'engine');
 const SEED_NODES_DIR = path.join(SEED_DIR, 'nodes');
 
 // What the engine is compiled from, under packages/server
-const ENGINE_INPUT_DIRS = ['engine', 'engine-core', 'engine-lib', 'engine-mod', 'cmake'];
+const ENGINE_INPUT_DIRS = ['engine', 'core', 'infra', '3rdparty', 'cmake'];
 const ENGINE_INPUT_FILES = ['CMakeLists.txt', 'vcpkg.json'];
 
 // Never an input: the version files a configure generates. The test trees
-// (engine-core/test, engine-lib/test, engine-mod/test) ARE inputs, though they
+// (core/tests, infra/tests, engine/tests) ARE inputs, though they
 // build no part of the engine: a cached engine is taken as tested, so the
 // signature has to change when the tests do, or an edit to a test alone would
 // reuse the proof of the tests as they were
@@ -275,7 +275,7 @@ const DIGEST_REPORT_FILES = 25;
  *
  * The signature says only that something among the inputs differs; this says
  * which file. Each file goes by the name of its input and its path under it
- * (`server/engine-lib/...`, `java/...`, `node/hash/...`), never by a path of
+ * (`server/infra/...`, `java/...`, `node/hash/...`), never by a path of
  * this machine, and each hash is of the file's text with CR removed, as the
  * signature reads it: the record means the same on every platform and in a
  * tree that holds this one as a submodule.
@@ -874,7 +874,7 @@ async function copyClangRuntimeLibs() {
 // Fedora) hid the bug; EL10 ships none, so the handler died at exec with
 // "libunwind.so.1: cannot open shared object file", crashpad captured nothing, and
 // the crash never produced a minidump. DT_RPATH *is* inherited by transitive
-// lookups (it is what engine/aptest already use), so convert the handler over.
+// lookups (it is what engine/core_tests already use), so convert the handler over.
 async function forceRpath(elfFile) {
 	// Falls back to a system patchelf for a dist tree built elsewhere.
 	const patchelf = await vcpkg.getPatchelf();
@@ -1171,7 +1171,7 @@ function makeSetupRuntimeLibsAction(options = {}) {
 			if (!result.copied) console.warn(`WARNING: no clang runtime libs staged — ${result.reason}`);
 
 			// crashpad_handler is a vcpkg tool copied next to the engine. Unlike the
-			// engine/aptest (rpath $ORIGIN/lib), vcpkg gives it rpath $ORIGIN, so it
+			// engine/core_tests (rpath $ORIGIN/lib), vcpkg gives it rpath $ORIGIN, so it
 			// looks for libc++ in dist/server itself, not dist/server/lib. Mirror the
 			// staged libs beside it so it starts on distros without a system libc++
 			// (RHEL/EL). Same files the engine already loads from ./lib — a small dup,
@@ -1593,37 +1593,37 @@ function makeCompileEngineAction(options = {}) {
 
 			// Copy engine to dist
 			await mkdir(DIST_DIR);
-			const engineDir = path.join(BUILD_ROOT, 'engine');
+			const engineDir = path.join(BUILD_ROOT, 'engine', 'src', 'app');
 			const engineName = getExecName('engine');
 			const packed = { package: true, engine: true };
 			await syncFile(path.join(engineDir, engineName), path.join(DIST_DIR, engineName), packed);
 
 			// Copy the shared engine module the executable loads
-			const engineModName = getSharedName('engine');
-			const engineModSrc = path.join(BUILD_ROOT, 'engine-mod', engineModName);
-			if (await exists(engineModSrc)) {
-				await syncFile(engineModSrc, path.join(DIST_DIR, engineModName), packed);
+			const engineAbiName = getSharedName('engine');
+			const engineAbiSrc = path.join(BUILD_ROOT, 'engine', 'src', 'shared', engineAbiName);
+			if (await exists(engineAbiSrc)) {
+				await syncFile(engineAbiSrc, path.join(DIST_DIR, engineAbiName), packed);
 			} else {
-				throw new Error(`Engine shared module not found: ${engineModSrc}`);
+				throw new Error(`Engine shared module not found: ${engineAbiSrc}`);
 			}
 
 			// The import library (Windows only)
-			const engineModImport = getImportName('engine');
-			if (engineModImport) {
-				const importSrc = path.join(BUILD_ROOT, 'engine-mod', engineModImport);
+			const engineAbiImport = getImportName('engine');
+			if (engineAbiImport) {
+				const importSrc = path.join(BUILD_ROOT, 'engine', 'src', 'shared', engineAbiImport);
 				if (!(await exists(importSrc))) {
 					throw new Error(`Engine import library not found: ${importSrc}`);
 				}
-				await syncFile(importSrc, path.join(DIST_DIR, engineModImport), packed);
+				await syncFile(importSrc, path.join(DIST_DIR, engineAbiImport), packed);
 			}
 
 			if (isWindows()) {
 				const engineSym = getSymName(engineName);
-				const engineModSym = getSymName(engineModName);
+				const engineAbiSym = getSymName(engineAbiName);
 				await syncFile(path.join(engineDir, engineSym), path.join(DIST_DIR, engineSym), packed);
 				await syncFile(
-					path.join(BUILD_ROOT, 'engine-mod', engineModSym),
-					path.join(DIST_DIR, engineModSym),
+					path.join(BUILD_ROOT, 'engine', 'src', 'shared', engineAbiSym),
+					path.join(DIST_DIR, engineAbiSym),
 					packed
 				);
 			} else {
@@ -1640,10 +1640,10 @@ function makeCompileEngineAction(options = {}) {
 				}
 
 				// Retain generated symbols (if dump_syms ran) for later symbolication.
-				// engineMod carries the engine's code, the launcher is a stub
+				// engine_abi carries the engine's code, the launcher is a stub
 				for (const symbolsSrc of [
 					path.join(engineDir, 'symbols'),
-					path.join(BUILD_ROOT, 'engine-mod', 'symbols'),
+					path.join(BUILD_ROOT, 'engine', 'src', 'shared', 'symbols'),
 				]) {
 					if (await exists(symbolsSrc)) {
 						await syncDir(symbolsSrc, path.join(DIST_DIR, 'symbols'), { mirror: false, ...packed });
@@ -1694,9 +1694,9 @@ function makeCompileTestsAction(options = {}) {
 			if (options.force) {
 				task.output = 'Checking for source changes...';
 				const [coreHash, libHash, modHash, cmakeHash] = await Promise.all([
-					fingerprint(path.join(SERVER_DIR, 'engine-core')),
-					fingerprint(path.join(SERVER_DIR, 'engine-lib')),
-					fingerprint(path.join(SERVER_DIR, 'engine-mod')),
+					fingerprint(path.join(SERVER_DIR, 'core')),
+					fingerprint(path.join(SERVER_DIR, 'infra')),
+					fingerprint(path.join(SERVER_DIR, 'engine')),
 					fingerprint(path.join(SERVER_DIR, 'cmake')),
 				]);
 				const combinedHash = require('crypto')
@@ -1715,7 +1715,7 @@ function makeCompileTestsAction(options = {}) {
 
 			const env = vcpkg.getVcpkgEnv(await getBuildBaseEnv(task));
 
-			for (const target of ['aptest', 'engtest', 'nodetest']) {
+			for (const target of ['core_tests', 'infra_tests', 'engine_tests']) {
 				task.output = `Building ${target}...`;
 				await execCommand('cmake', cmake.getBuildArgs(BUILD_ROOT, cmakeConfig, { target }), {
 					task,
@@ -1735,7 +1735,7 @@ function makeCompileTestsAction(options = {}) {
 }
 
 /**
- * Builds aptest, engtest and nodetest, the binaries an engine bundle is tested with (engine:compile-tests).
+ * Builds core_tests, infra_tests and engine_tests, the binaries an engine bundle is tested with (engine:compile-tests).
  *
  * One build of the three: each is a precompiled header and one unity source, so a build of one target has a
  * single compile running at a time, and three builds in a row leave the other cores idle.
@@ -1900,7 +1900,7 @@ async function copyTestData(task) {
 
 	// Copy cacert.pem on Linux
 	if (isLinux()) {
-		const cacert = path.join(SERVER_DIR, 'engine-core', '3rdparty', 'cacert.pem');
+		const cacert = path.join(SERVER_DIR, '3rdparty', 'cacert.pem');
 		if (await exists(cacert)) {
 			await copyFile(cacert, path.join(DIST_DIR, 'cacert.pem'));
 		}
@@ -1910,16 +1910,16 @@ async function copyTestData(task) {
 	// subdirectory, so each binary is looked for both ways
 	const testExes = [
 		{
-			name: getExecName('aptest'),
-			dir: path.join(BUILD_ROOT, 'engine-core', 'test'),
+			name: getExecName('core_tests'),
+			dir: path.join(BUILD_ROOT, 'core', 'tests'),
 		},
 		{
-			name: getExecName('engtest'),
-			dir: path.join(BUILD_ROOT, 'engine-lib', 'test'),
+			name: getExecName('infra_tests'),
+			dir: path.join(BUILD_ROOT, 'infra', 'tests'),
 		},
 		{
-			name: getExecName('nodetest'),
-			dir: path.join(BUILD_ROOT, 'engine-mod', 'test'),
+			name: getExecName('engine_tests'),
+			dir: path.join(BUILD_ROOT, 'engine', 'tests'),
 		},
 	];
 
@@ -1956,11 +1956,11 @@ async function stageTestData(ctx, task) {
 	await makeCopyTestDataAction().run(ctx, task);
 }
 
-function makeRunAptestAction(options = {}) {
+function makeRunCoreTestsAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
 			await stageTestData(ctx, task);
-			const exe = path.join(DIST_DIR, getExecName('aptest'));
+			const exe = path.join(DIST_DIR, getExecName('core_tests'));
 			const args = [...(options.catch || [])];
 			if (options.trace?.length) {
 				args.push(`--trace=${options.trace.join(',')}`);
@@ -1968,16 +1968,17 @@ function makeRunAptestAction(options = {}) {
 			// The tests build pipelines over the nodes of this build: its seeds, each C++ node with its library
 			args.push(`--nodes=${SEED_NODES_DIR}`);
 			await execCommand(exe, args, { task, cwd: DIST_DIR });
-			await recordSuitePassed(ctx, 'aptest', options);
+			await recordSuitePassed(ctx, 'core_tests', options);
 		},
 	};
 }
 
 /**
  * The C++ test programs of the engine: each is a CMake target, a binary of that name, and a suite an engine has
- * to pass. nodetest is one of them because what it tests ships in the bundle (engine-mod and the C++ nodes).
+ * to pass. engine_tests is one of them because what it tests ships in the bundle (the engine's shared module and
+ * the C++ nodes).
  */
-const ENGINE_TEST_BINARIES = ['aptest', 'engtest', 'nodetest'];
+const ENGINE_TEST_BINARIES = ['core_tests', 'infra_tests', 'engine_tests'];
 
 /**
  * The Java suites of the engine, by the action that builds and runs each: the engine's own jars (packages/java)
@@ -2010,15 +2011,15 @@ async function recordSuitePassed(ctx, suite, options = {}) {
 	ctx._engineSuitesPassed[suite] = await getState('server.buildHash');
 }
 
-function makeRunEngtestAction(options = {}) {
+function makeRunInfraTestsAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
 			await stageTestData(ctx, task);
-			const exe = path.join(DIST_DIR, getExecName('engtest'));
-			// engtest reads its Catch arguments from --testArgs only (engine-lib
+			const exe = path.join(DIST_DIR, getExecName('infra_tests'));
+			// infra_tests reads its Catch arguments from --testArgs only (infra
 			// test/main.cpp, split on whitespace) and passes nothing else to
 			// Catch, so a bare --catch value was dropped and the whole suite ran.
-			// aptest and nodetest pass their argv to Catch as given
+			// core_tests and engine_tests pass their argv to Catch as given
 			const args = options.catch?.length ? [`--testArgs=${options.catch.join(' ')}`] : [];
 			if (options.trace?.length) {
 				args.push(`--trace=${options.trace.join(',')}`);
@@ -2026,23 +2027,23 @@ function makeRunEngtestAction(options = {}) {
 			// The tests build pipelines over the nodes of this build: its seeds, each C++ node with its library
 			args.push(`--nodes=${SEED_NODES_DIR}`);
 			await execCommand(exe, args, { task, cwd: DIST_DIR });
-			await recordSuitePassed(ctx, 'engtest', options);
+			await recordSuitePassed(ctx, 'infra_tests', options);
 		},
 	};
 }
 
-function makeRunNodetestAction(options = {}) {
+function makeRunEngineTestsAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
 			await stageTestData(ctx, task);
-			// The one copy of this invocation may have run before nodetest was
+			// The one copy of this invocation may have run before engine_tests was
 			// compiled (server:copy-test-data, then server:compile-tests, in one
 			// invocation). Its own binary only, which nothing else runs
 			await stageTestBinary({
-				name: getExecName('nodetest'),
-				dir: path.join(BUILD_ROOT, 'engine-mod', 'test'),
+				name: getExecName('engine_tests'),
+				dir: path.join(BUILD_ROOT, 'engine', 'tests'),
 			});
-			const exe = path.join(DIST_DIR, getExecName('nodetest'));
+			const exe = path.join(DIST_DIR, getExecName('engine_tests'));
 			const args = [...(options.catch || [])];
 			if (options.trace?.length) {
 				args.push(`--trace=${options.trace.join(',')}`);
@@ -2050,7 +2051,7 @@ function makeRunNodetestAction(options = {}) {
 			// The tests build pipelines over the nodes of this build: its seeds, each C++ node with its library
 			args.push(`--nodes=${SEED_NODES_DIR}`);
 			await execCommand(exe, args, { task, cwd: DIST_DIR });
-			await recordSuitePassed(ctx, 'nodetest', options);
+			await recordSuitePassed(ctx, 'engine_tests', options);
 		},
 	};
 }
@@ -2212,9 +2213,9 @@ function makeCleanServerAction() {
 				path.join(BUILD_ROOT, 'CMakeFiles'),
 				path.join(BUILD_ROOT, 'Testing'),
 				path.join(BUILD_ROOT, 'apps'),
-				path.join(BUILD_ROOT, 'engine-core'),
-				path.join(BUILD_ROOT, 'engine-lib'),
-				path.join(BUILD_ROOT, 'engine-mod'),
+				path.join(BUILD_ROOT, 'core'),
+				path.join(BUILD_ROOT, 'infra'),
+				path.join(BUILD_ROOT, 'engine'),
 				path.join(BUILD_ROOT, 'nodes'),
 				path.join(BUILD_ROOT, 'packages'),
 				path.join(BUILD_ROOT, '_download_temp'),
@@ -2507,8 +2508,8 @@ function makeEngineMarkTestedAction(options = {}) {
  * Builds the engine, packs it, then tests it (engine:test).
  *
  * The bundle is packed first, from the compile's own file list. What the test
- * binaries (aptest, engtest, nodetest) need around the engine comes next:
- * engtest and nodetest build pipelines, and a pipeline imports rocketlib, the
+ * binaries (core_tests, infra_tests, engine_tests) need around the engine comes next:
+ * infra_tests and engine_tests build pipelines, and a pipeline imports rocketlib, the
  * ai modules and the nodes, so the rest of the server build is staged as
  * server:build stages it. The Java suites follow, of the engine's jars and of
  * the parse node's jar. A bundle that passes all five is released for
@@ -2529,7 +2530,7 @@ function makeEngineTestAction() {
 				then: [
 					'engine:package',
 					'server:build',
-					// What nodetest and the Java suites ran after when server:test ran
+					// What engine_tests and the Java suites ran after when server:test ran
 					// them. mcp-widgets:build must complete before ai:build — see
 					// makeBuildAllAction for the full rationale.
 					parallel(
@@ -2542,12 +2543,12 @@ function makeEngineTestAction() {
 					),
 					'engine:compile-tests',
 					'server:copy-test-data',
-					parallel(['engine:run-aptest', 'engine:run-engtest'], 'Run engine tests'),
+					parallel(['engine:run-core-tests', 'engine:run-infra-tests'], 'Run engine tests'),
 					// After the two, and beside the Java suites, as the three ran before
-					// they were the engine's suites: nothing has shown nodetest runs
-					// safely beside engtest
+					// they were the engine's suites: nothing has shown engine_tests runs
+					// safely beside infra_tests
 					parallel(
-						['engine:run-javatest', 'engine:run-parsetest', 'engine:run-nodetest'],
+						['engine:run-javatest', 'engine:run-parsetest', 'engine:run-engine-tests'],
 						'Run node and Java tests'
 					),
 					'engine:mark-tested',
@@ -2628,9 +2629,9 @@ const engineModule = {
 		{ name: 'engine:compile', action: makeCompileEngineAction },
 		{ name: 'engine:mark-built', action: makeMarkBuiltAction },
 		{ name: 'engine:compile-tests', action: makeCompileEngineTestsAction },
-		{ name: 'engine:run-aptest', action: makeRunAptestAction },
-		{ name: 'engine:run-engtest', action: makeRunEngtestAction },
-		{ name: 'engine:run-nodetest', action: makeRunNodetestAction },
+		{ name: 'engine:run-core-tests', action: makeRunCoreTestsAction },
+		{ name: 'engine:run-infra-tests', action: makeRunInfraTestsAction },
+		{ name: 'engine:run-engine-tests', action: makeRunEngineTestsAction },
 		{ name: 'engine:run-javatest', action: makeRunJarSuiteAction('javatest') },
 		{ name: 'engine:run-parsetest', action: makeRunJarSuiteAction('parsetest') },
 		{ name: 'engine:package', action: makeEnginePackageAction },

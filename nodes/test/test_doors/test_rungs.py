@@ -129,7 +129,7 @@ DEFAULT_SETTINGS = {'label': 'doors', 'greeting': 'hello', 'mode': 'alpha', 'alp
 LINK_MAX_SECONDS = 3600
 
 #: The engine's recursion limit for one request (``CONST_MAX_BIND_DEPTH`` in
-#: engine-lib/engLib/store/filters/pipe/pipe.hpp), counted in lane calls in
+#: infra/src/store/filters/pipe/pipe.hpp), counted in lane calls in
 #: flight by the binder, so a node nests fewer sub-pipes than this.
 MAX_BIND_DEPTH = 64
 

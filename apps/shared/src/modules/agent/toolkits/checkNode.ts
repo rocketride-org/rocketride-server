@@ -48,13 +48,13 @@ import { objectOf, type NodeFacts, type NodeFiles } from './nodePackage';
 // CONSTANTS
 // =============================================================================
 
-/** The lanes a node wires, from `Binder::MethodNames` (packages/server/engine-lib/engLib/store/headers/binder.hpp), without the ones no node names. */
+/** The lanes a node wires, from `Binder::MethodNames` (packages/server/infra/src/store/headers/binder.hpp), without the ones no node names. */
 const LANES = ['questions', 'answers', 'documents', 'text', 'table', 'image', 'audio', 'video', 'tags', 'json'];
 
-/** The capabilities the engine knows (packages/server/engine-lib/engLib/store/services/services.cpp); any other stops the node from loading. */
+/** The capabilities the engine knows (packages/server/infra/src/store/services/services.cpp); any other stops the node from loading. */
 const CAPABILITIES = ['security', 'filesystem', 'substream', 'network', 'datanet', 'sync', 'internal', 'catalog', 'nomonitor', 'noinclude', 'invoke', 'gpu', 'nosaas', 'focus', 'noremote', 'deprecated', 'experimental', 'debug'];
 
-/** The only method names the engine calls on IInstance (its `bindMethod` list, packages/server/engine-lib/engLib/store/python/python-instance.cpp). */
+/** The only method names the engine calls on IInstance (its `bindMethod` list, packages/server/infra/src/store/python/python-instance.cpp). */
 const BINDABLE = ['beginInstance', 'endInstance', 'checkChanged', 'control', 'open', 'flush', 'closing', 'close', 'writeTag', 'writeText', 'writeTable', 'writeWords', 'writeJson', 'writeAudio', 'writeVideo', 'writeImage', 'writeQuestions', 'writeAnswers', 'writeClassifications', 'writeClassificationContext', 'writeDocuments', 'getPermissions', 'getPermissionsBulk', 'outputPermissions', 'getThreadCount'];
 
 const MEDIA = ['image', 'audio', 'video'];

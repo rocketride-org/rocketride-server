@@ -81,7 +81,7 @@ def test_the_node_declares_the_azure_blob_connection_scoped_by_its_containers(no
 @pytest.mark.parametrize('account', ['ab', 'a' * 25])
 def test_an_account_label_of_the_wrong_length_does_not_resolve(node, account):
     # 3 to 24 characters, as a storage account's name is. Its characters (lowercase
-    # letters and digits) the node checks at save and at start (the nodetest's cases):
+    # letters and digits) the node checks at save and at start (the engine_tests's cases):
     # the resolver takes no pattern
     schema, _ = node
     assert _resolves(schema, {'parameters': {'account': account}, 'containers': ['reports']}) is not None

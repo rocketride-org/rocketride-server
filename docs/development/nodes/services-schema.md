@@ -476,7 +476,7 @@ one pass over:
 3. `packages/ai/tests/ai/credentials/test_credential_types.py`: the forms as the
    server reads them: fields, secret and required fields, credential modes and
    each mode's fields, the trim, and whether the type has scopes.
-4. `packages/server/engine-lib/test/store/tests/services.cpp`: the engine's
+4. `packages/server/infra/tests/store/tests/services.cpp`: the engine's
    credential-type sections (a type answers its form's members only, merged
    forms and their credential modes, a form's own rules, a shared type's
    regions, a call's custom service). This is C++: the gate rebuilds

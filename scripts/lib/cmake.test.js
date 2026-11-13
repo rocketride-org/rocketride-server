@@ -69,14 +69,7 @@ test('getBuildArgs passes the capped count to cmake', () => {
 
 test('getBuildArgs still passes the CPU count with the variable unset', () => {
 	const args = withLevel(undefined, () => getBuildArgs('/b', 'Release'));
-	assert.deepStrictEqual(args, [
-		'--build',
-		'/b',
-		'--config',
-		'Release',
-		'--parallel',
-		String(os.cpus().length || 4),
-	]);
+	assert.deepStrictEqual(args, ['--build', '/b', '--config', 'Release', '--parallel', String(os.cpus().length || 4)]);
 });
 
 test('getBuildArgs leaves --parallel out for a target that asked for no jobs', () => {
@@ -85,6 +78,8 @@ test('getBuildArgs leaves --parallel out for a target that asked for no jobs', (
 });
 
 test('getBuildArgs names several targets after one --target', () => {
-	const args = withLevel('4', () => getBuildArgs('/b', 'Release', { target: ['aptest', 'engtest'], jobs: 0 }));
-	assert.deepStrictEqual(args, ['--build', '/b', '--config', 'Release', '--target', 'aptest', 'engtest']);
+	const args = withLevel('4', () =>
+		getBuildArgs('/b', 'Release', { target: ['core_tests', 'infra_tests'], jobs: 0 })
+	);
+	assert.deepStrictEqual(args, ['--build', '/b', '--config', 'Release', '--target', 'core_tests', 'infra_tests']);
 });

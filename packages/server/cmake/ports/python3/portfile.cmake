@@ -397,7 +397,7 @@ else()
     # ROCKETRIDE: Linux builds the interpreter with ThinLTO; macOS stays as
     # stock (not measured there); neither uses PGO (--enable-optimizations).
     # Linux: --with-lto=thin makes libpython's objects LLVM bitcode, which GNU
-    # ld cannot read, so the engine library links with lld (see engLib's
+    # ld cannot read, so the engine library links with lld (see infra's
     # CMakeLists.txt), as python3's own links do (-fuse-ld=lld comes from the
     # triplet's VCPKG_LINKER_FLAGS). configure looks for an unversioned llvm-ar
     # on the PATH, which a versioned clang install lacks, so the compiler's own

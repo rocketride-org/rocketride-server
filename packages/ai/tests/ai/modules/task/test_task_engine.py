@@ -1795,12 +1795,12 @@ def test_a_pipeline_arg_with_no_macro_and_a_trace_level_passes(arg):
 
 
 def test_the_trace_levels_are_the_engines():
-    """5: CONST_TRACE_LEVELS is the engine's Lvl enum, name for name (engine-core apLib/log/Lvl.hpp), read from the
+    """5: CONST_TRACE_LEVELS is the engine's Lvl enum, name for name (core/src/log/Lvl.hpp), read from the
     C++ source here so a level added or renamed there fails this test until the list follows.
     """
     from ai.modules.task.task_engine import CONST_TRACE_LEVELS
 
-    source = Path(__file__).resolve().parents[5] / 'server' / 'engine-core' / 'apLib' / 'log' / 'Lvl.hpp'
+    source = Path(__file__).resolve().parents[5] / 'server' / 'core' / 'src' / 'log' / 'Lvl.hpp'
     text = re.sub(r'//[^\n]*', '', source.read_text(encoding='utf-8'))
     body = text.split('APUTIL_DEFINE_ENUM(', 1)[1].split(');', 1)[0]
     # Lvl, 0, 139, then the names ('All = _begin' is All)

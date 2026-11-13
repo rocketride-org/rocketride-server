@@ -201,7 +201,7 @@ CONST_TRACE_PAYLOAD_CAP = 1_000_000
 CONST_TRACE_PREVIEW_BYTES = CONST_TRACE_PAYLOAD_CAP - 1_024
 
 # The engine numbers the request trees it starts itself (a scan's) from here, the server its own from 1
-# (engine-lib store/headers/endpoint.hpp)
+# (infra/src/store/headers/endpoint.hpp)
 CONST_ENGINE_TRACE_BASE = 1 << 40
 
 # Characters of a failed start's error the engine's line keeps and masks: an
@@ -1150,20 +1150,20 @@ HOSTED_PIPELINE_NON_OPTION_REFUSED = (
 CONST_VALUE_ARGS = frozenset(CONST_SHARED_ENGINE_ONLY_ARGS - {'--dumps', CONST_AUTOTERM_FLAG, CONST_LAUNCH_LINE_FLAG})
 
 # A pipeline's own trace level, on a hosted or shared-host engine: the engine
-# makes the value its %trace% variable (engLib/core/init.cpp:136), which its
+# makes the value its %trace% variable (infra/src/core/init.cpp:136), which its
 # macro expansion substitutes into every string of the task before it looks
-# for $ENV[ (engine-core apLib/util/Vars.hpp), and an unknown level is only a
-# warning in a release build (apLib/log/api.hpp:56-57). So the value is held
+# for $ENV[ (core/src/util/Vars.hpp), and an unknown level is only a
+# warning in a release build (core/src/log/api.hpp:56-57). So the value is held
 # to the engine's own level names: a comma-separated list (api.hpp:53) of
 # CONST_TRACE_LEVELS, matched without regard to case as the engine matches
-# them, or nothing at all (the engine's release default, apLib/log/api.cpp:51).
+# them, or nothing at all (the engine's release default, core/src/log/api.cpp:51).
 # Stricter than the engine: no item may be empty, padded (the engine trims,
 # api.hpp:37) or a level's number (log/toString.hpp:37-45). Anything else
 # refuses the start.
 CONST_TRACE_ARG = '--trace'
 
-# The engine's trace level names, exactly: the Lvl enum (engine-core
-# apLib/log/Lvl.hpp:33-94), whose names (LvlNames, util/macros.h:96-97, a
+# The engine's trace level names, exactly: the Lvl enum (core/src/log/Lvl.hpp:33-94),
+# whose names (LvlNames, util/macros.h:96-97, a
 # NoCase string view) a --trace item is looked up in without regard to case
 # (log/toString.hpp:47-50, through mapLogLevel, log/api.hpp:36-39).
 CONST_TRACE_LEVELS = frozenset(

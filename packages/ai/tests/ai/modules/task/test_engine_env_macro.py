@@ -7,9 +7,9 @@
 Every engine refuses a pipeline holding the engine's ``$ENV[...]`` macro.
 
 The engine expands every string of a task's JSON with its macro table
-(engLib/task/core/execute.cpp executeTask: value.expandTree), and a string that
+(infra/src/task/core/execute.cpp executeTask: value.expandTree), and a string that
 starts with ``$ENV[NAME]`` becomes the task process's value of NAME
-(engine-core apLib/util/Vars.hpp expandEnvInplace). On a hosted engine that is
+(core/src/util/Vars.hpp expandEnvInplace). On a hosted engine that is
 whatever the platform left in a task's environment, on a self-hosted one the
 operator's, and a pipeline reads neither: the server refuses such a pipeline at
 every start and at validate, on every engine, naming the component and the
@@ -104,7 +104,7 @@ def test_a_pipeline_without_the_macro_passes(config):
 @pytest.mark.parametrize(
     ('text', 'values'),
     [
-        # %trace% is the --trace value (engLib/core/init.cpp:136): a pipeline's own --trace=ENV, say
+        # %trace% is the --trace value (infra/src/core/init.cpp:136): a pipeline's own --trace=ENV, say
         ('$%trace%[ROCKETRIDE_DB_DSNS]', {'trace': 'ENV'}),
         ('%trace%ENV[ROCKETRIDE_DB_DSNS]', {'trace': '$'}),
         ('$E%x%V[ROCKETRIDE_DB_DSNS]', {'x': 'N'}),
