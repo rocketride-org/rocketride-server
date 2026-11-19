@@ -64,6 +64,9 @@ B_TRACE, B_CONN = 8, 22
 class _Launch:
     """The slice of a Launch the teardown reads, over a real child process."""
 
+    # The runtime did not lose the task (``Launch.lost``)
+    lost = None
+
     def __init__(self, proc):
         """Wrap the child process ``proc``."""
         self.process = proc
