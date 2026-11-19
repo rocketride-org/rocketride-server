@@ -337,7 +337,8 @@ class Launcher(abc.ABC):
     delivers_launch_line: bool = False
 
     # The task cannot see the engine's files, so Task says what it needs from them;
-    # nor does it share the engine's host, so it gets no --shared-host
+    # nor does it share the engine's host, so it gets no --shared-host. A CLI process
+    # carries its stdio, so the task can be cut off from the engine while it runs
     isolated: bool = False
 
     async def prepare(self) -> None:
