@@ -30,7 +30,7 @@ subprocess with opentelemetry blocked), and the gRPC-extra error path.
 
 Both halves of the 'otel' extra — the SDK and the OTLP/HTTP exporter — are
 REQUIRED dependencies of this module and imported unconditionally. They are
-declared in tests/requirements.txt, which the client-python:setup-test-deps
+declared in tests/requirements.txt, which the test-deps:install
 build step installs into the engine interpreter before this suite runs, and for
 a source checkout by the 'dev'/'test' extras of
 packages/client-python/pyproject.toml. A missing dependency must fail

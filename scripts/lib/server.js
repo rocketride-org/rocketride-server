@@ -482,6 +482,7 @@ async function stopServer(serverObj, timeout = 5000) {
 			);
 		}
 		await logWritten();
+		reportPackagesInstalledDuringRun();
 		return;
 	}
 
@@ -529,6 +530,88 @@ async function stopServer(serverObj, timeout = 5000) {
 	});
 
 	await logWritten();
+	reportPackagesInstalledDuringRun();
+}
+
+/**
+ * Escape a GitHub Actions workflow-command value.
+ *
+ * @param {string} value - Raw text
+ * @param {boolean} [isProperty=false] - True for a property value (also escapes `:` and `,`)
+ * @returns {string} The escaped text
+ */
+function escapeWorkflowValue(value, isProperty = false) {
+	let out = String(value).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+	if (isProperty) out = out.replace(/:/g, '%3A').replace(/,/g, '%2C');
+	return out;
+}
+
+/**
+ * Warn about Python packages installed while the test suites ran.
+ *
+ * The test-deps step records the site-packages listing after it installs
+ * everything (cache/test-deps-snapshot.json). Any package present now that is in
+ * neither that snapshot nor the reported file was installed by a test process. Each
+ * such package is reported once: the reported file is shared by every suite that
+ * stops its server. On GitHub Actions the report is a warning annotation. It never
+ * throws and never changes the run's result.
+ *
+ * @returns {void}
+ */
+function reportPackagesInstalledDuringRun() {
+	try {
+		const cacheDir = path.join(SERVER_DIR, 'cache');
+		const reportedFile = path.join(cacheDir, 'test-deps-reported.json');
+		const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+		const isPackage = (name) => name.endsWith('.dist-info') || name.endsWith('.egg-info');
+
+		let snapshot;
+		try {
+			snapshot = readJson(path.join(cacheDir, 'test-deps-snapshot.json'));
+		} catch {
+			return;
+		}
+		if (!snapshot || typeof snapshot.sitePackages !== 'string' || !Array.isArray(snapshot.packages)) return;
+
+		let current;
+		try {
+			current = fs.readdirSync(snapshot.sitePackages).filter(isPackage);
+		} catch {
+			return;
+		}
+
+		let reported = [];
+		try {
+			const data = readJson(reportedFile);
+			if (Array.isArray(data)) reported = data;
+		} catch {
+			// No reported file yet.
+		}
+
+		const known = new Set([...snapshot.packages, ...reported]);
+		const added = current.filter((name) => !known.has(name)).sort();
+		if (added.length === 0) return;
+
+		const title = 'Packages installed during the test run';
+		const detail =
+			'These packages were installed while the test suites ran. Add the requirements file ' +
+			'that pulls them to the list in nodes/scripts/test-deps.js (module test-deps):';
+		if (process.env.GITHUB_ACTIONS === 'true') {
+			const message = [detail, ...added.map((n) => `  ${n}`)].join('\n');
+			console.log(`::warning title=${escapeWorkflowValue(title, true)}::${escapeWorkflowValue(message)}`);
+		} else {
+			console.warn([`[server] ${title}. ${detail}`, ...added.map((n) => `  ${n}`)].join('\n'));
+		}
+
+		try {
+			fs.mkdirSync(cacheDir, { recursive: true });
+			fs.writeFileSync(reportedFile, JSON.stringify([...new Set([...reported, ...added])].sort()));
+		} catch {
+			// Best effort: a failed write only means a later suite may report again.
+		}
+	} catch {
+		// A report about the run must not fail it.
+	}
 }
 
 /**

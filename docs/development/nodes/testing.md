@@ -535,15 +535,45 @@ Integration tests execute the test cases defined in `services*.json` through a l
 
 ### Test dependencies
 
-A node installs its `requirements.txt` only when a pipeline first loads it. A test
-that imports a node's package directly (for example `psycopg2`, `img2table`,
-`python-docx`) would otherwise skip until some earlier run happened to load that
-node. `nodes:test` and `nodes:test-full` therefore first install
-`nodes/test/requirements.txt` — the pytest harness plus those packages — through
-the engine's `depends()`, so versions match what the nodes get at runtime.
+A node installs its `requirements.txt` only when a pipeline first loads it. An install
+during a test run holds the engine-wide `install.lock` and makes the cached "satisfied"
+verdicts of the other engine processes stale. Those processes then resolve again, one at a
+time, and pipeline starts can time out. A test that imports a node's package directly (for
+example `psycopg2`, `img2table`, `python-docx`) would also skip until some earlier run
+loaded that node.
 
-When a test starts importing a package that only a node provides (not a base
-engine package such as `numpy`, `pillow`, `requests` or `SQLAlchemy`), add it to
+So the builder installs the test requirements first. The step `test-deps:install` (module
+`test-deps`, file `nodes/scripts/test-deps.js`) runs once per builder run, after
+`nodes:build` and `ai:build` and before any suite starts its tests. `nodes:test`,
+`nodes:test-full`, `ai:test`, `client-python:test`, `client-typescript:test` and
+`client-mcp:test` all list it. The builder runs a named step once, and the other suites wait
+for it.
+
+The step installs through the engine's `depends()`, so the engine constraints apply:
+
+- The three harness files: `nodes/test/requirements.txt`,
+  `packages/ai/tests/requirements.txt` and `packages/client-python/tests/requirements.txt`.
+  Only this step installs them. If one fails, the run fails.
+- A list of other requirement files the suites load. It holds node and ai files that would
+  otherwise install while the suites run, and the files every engine process loads at
+  startup. These entries are optional: a failed install is a warning. A file in the list
+  that does not exist fails the step.
+
+The step runs in two engine processes. The second one records each file as satisfied
+against the final set of installed packages. The later `depends()` calls of the suites then
+find a cached verdict and do not resolve again under `install.lock`.
+
+Every run installs the whole list, also when you ask for one suite only.
+
+After the install, the step writes a snapshot of the installed package names. When a test
+server stops, the builder compares the installed packages with the snapshot. New packages
+mean that something installed while the tests ran. The builder then prints a warning (a
+`::warning::` annotation on GitHub Actions) that names them. Find the requirements file that
+pulls them and add it to the list in `nodes/scripts/test-deps.js`. The warning never fails
+the run.
+
+When a test starts importing a package that only a node provides (not a base engine package
+such as `numpy`, `pillow`, `requests` or `SQLAlchemy`), add it to
 `nodes/test/requirements.txt` without a version; the engine constraints pin it.
 
 `--list-skipped` and `--warmup=plan` do not install anything: they report the
@@ -551,7 +581,7 @@ environment as it is.
 
 ```bash
 ./builder nodes:test-full --list-skipped=marker   # e.g. "img2table not installed in test env"
-./builder nodes:test                              # installs nodes/test/requirements.txt, then tests
+./builder nodes:test                              # runs test-deps:install, then the tests
 ./builder nodes:test-full --list-skipped=marker   # those tests are no longer listed
 ```
 

@@ -61,6 +61,7 @@ const {
 	loadPackageJson,
 } = require('../../scripts/lib');
 const { nodeLibrary, stageNodeLibrary, makeNodeModule } = require('./node-build');
+const testDepsModule = require('./test-deps');
 
 const PACKAGE_DIR = path.join(__dirname, '..');
 
@@ -483,26 +484,6 @@ function makeRunContractTestsAction() {
 	};
 }
 
-// Installs nodes/test/requirements.txt: the test harness plus the node packages
-// the tests import directly, which the nodes themselves install only when a
-// pipeline first loads them. depends() applies the engine constraints.
-function makeInstallTestDepsAction() {
-	return {
-		run: async (ctx, task) => {
-			task.output = 'Installing node test dependencies...';
-			await execCommand(
-				ENGINE,
-				[
-					'-c',
-					'import sys; from depends import depends; depends(sys.argv[1])',
-					path.join(TEST_DIR, 'requirements.txt'),
-				],
-				{ task, cwd: PACKAGE_DIR }
-			);
-		},
-	};
-}
-
 function makeTestAction(options = {}) {
 	if (options.warmup && !['plan', 'off'].includes(options.warmup)) {
 		throw new Error(`--warmup=${options.warmup}: expected 'plan' or 'off'`);
@@ -524,7 +505,7 @@ function makeTestAction(options = {}) {
 	}
 
 	// The collect-only modes above report the environment as it is; test runs complete it.
-	steps.push({ name: 'nodes:install-test-deps', action: makeInstallTestDepsAction() });
+	steps.push('test-deps:install');
 
 	// Download the selected heavy tests' models before the server starts, so the
 	// downloads don't count against test timeouts. Pointless for a remote server.
@@ -712,7 +693,7 @@ module.exports = {
 };
 
 // C++ node actions
-module.exports = [module.exports, ...CPP_NODES.map(makeNodeModule)];
+module.exports = [module.exports, testDepsModule, ...CPP_NODES.map(makeNodeModule)];
 
 // Export paths for external use
 module.exports.DIST_DIR = DIST_DIR;

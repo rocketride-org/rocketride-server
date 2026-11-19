@@ -59,7 +59,7 @@ license = "MIT"
 # tests/test_otel_mapper.py and tests/test_otel_setup.py import opentelemetry
 # unconditionally, so an environment that can run the suite must carry it.
 # (CI installs neither extra — it runs pytest on the engine interpreter, which
-# gets these from tests/requirements.txt via the client-python:setup-test-deps
+# gets these from tests/requirements.txt via the test-deps:install
 # build step.)
 dev = [
     "pytest>=7.0.0",
@@ -79,7 +79,7 @@ test = [
     # The cmark-gfm oracle for the pipediff Markdown-escaping tests: it wraps
     # the same renderer GitHub uses for comments. CI does not install this
     # extra — it runs pytest through the bundled engine — so it gets the same
-    # wheel from tests/requirements.txt via the client-python:setup-test-deps
+    # wheel from tests/requirements.txt via the test-deps:install
     # step, and the cross-check runs there rather than skipping. The escaping
     # rules are also asserted without it (see tests/test_pipediff_reporters.py)
     # for an interpreter that has neither.

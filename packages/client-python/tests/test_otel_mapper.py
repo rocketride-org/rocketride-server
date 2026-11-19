@@ -30,7 +30,7 @@ exporters.
 
 The OpenTelemetry SDK is a REQUIRED dependency of this module, imported
 unconditionally: it is declared in tests/requirements.txt, which the
-client-python:setup-test-deps build step installs into the engine interpreter
+test-deps:install build step installs into the engine interpreter
 before this suite runs, and for a source checkout by the 'dev'/'test' extras of
 packages/client-python/pyproject.toml. A missing SDK must fail collection
 here — an importorskip would let a dependency change silently drop this file's

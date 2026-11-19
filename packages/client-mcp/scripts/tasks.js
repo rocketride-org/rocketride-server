@@ -284,6 +284,7 @@ module.exports = {
 						['ai:build', 'nodes:build', 'client-mcp:build', 'client-python:build'],
 						'Build dependencies'
 					),
+					'test-deps:install',
 					bracket({
 						name: 'mcp-test-server',
 						setup: makeStartTestServerAction(options),

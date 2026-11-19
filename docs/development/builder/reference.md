@@ -74,6 +74,7 @@ Not all modules support all commands. Run `./builder --help` for the full list.
 | `shell` | Shell platform (host + frozen API surface) | build, check, clean, dev, freeze, regen, regen-derived, test |
 | `sql-ui` | SQL Explorer application | build, clean, dev |
 | `test-ui` | Test UI application | build, clean, dev |
+| `test-deps` | Requirement files the test suites load, installed once before they start (see [Test dependencies](../nodes/testing.md#test-dependencies)) | install |
 | `ui` | All UI applications | build, clean, register |
 | `vcpkg` | C++ package manager (auto-installed for server build) | bootstrap, clone |
 | `vscode` | VSCode extension | build, compile, clean |

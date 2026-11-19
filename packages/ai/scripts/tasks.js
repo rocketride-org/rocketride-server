@@ -32,7 +32,7 @@
  * Note: Model server tests moved to packages/model_server/scripts/tasks.js
  */
 const path = require('path');
-const { execCommand, runPytest, syncDir, formatSyncStats, DIST_ROOT } = require('../../../scripts/lib');
+const { runPytest, syncDir, formatSyncStats, DIST_ROOT } = require('../../../scripts/lib');
 
 const PACKAGE_DIR = path.join(__dirname, '..');
 const SRC_DIR = path.join(PACKAGE_DIR, 'src', 'ai');
@@ -78,19 +78,6 @@ function makeSyncAiAction() {
 function makeRunPytestAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
-			const aiTestRequirements = path.join(TESTS_DIR, 'requirements.txt');
-			task.output = `Installing AI test requirements (${aiTestRequirements})...`;
-			// Install via depends() so the engine's constraints apply; plain pip
-			// ignores them and resolves unpinned deps (e.g. pillow) to latest.
-			await execCommand(
-				ENGINE,
-				['-c', 'import sys; from depends import depends; depends(sys.argv[1])', aiTestRequirements],
-				{
-					task,
-					cwd: SERVER_DIR,
-				}
-			);
-
 			// Coverage points to the absolute SOURCE path (packages/ai/src/ai),
 			// NOT the package name "ai". Two copies of the ai package exist on
 			// disk — packages/ai/src/ai (source) and dist/server/ai (synced).
@@ -150,7 +137,7 @@ module.exports = {
 			name: 'ai:test',
 			action: () => ({
 				description: 'Testing ai',
-				steps: ['ai:build', 'ai:run-pytest'],
+				steps: ['ai:build', 'test-deps:install', 'ai:run-pytest'],
 			}),
 		},
 		{

@@ -1,5 +1,5 @@
 # Test-only dependencies for the client-python suite, installed into the engine
-# interpreter by client-python:setup-test-deps (scripts/tasks.js) through
+# interpreter by test-deps:install (nodes/scripts/test-deps.js) through
 # depends(), so they resolve under the same merged constraints as every other
 # install instead of floating to 'latest'.
 #
