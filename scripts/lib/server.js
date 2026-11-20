@@ -594,8 +594,9 @@ function reportPackagesInstalledDuringRun() {
 
 		const title = 'Packages installed during the test run';
 		const detail =
-			'These packages were installed while the test suites ran. Add the requirements file ' +
-			'that pulls them to the list in nodes/scripts/test-deps.js (module test-deps):';
+			'These packages were installed while the test suites ran. Find the requirements file ' +
+			'that pulls them. An ai or engine file goes in the list in nodes/scripts/test-deps.js ' +
+			'(module test-deps); node files are found there already, except MODEL_NODES:';
 		if (process.env.GITHUB_ACTIONS === 'true') {
 			const message = [detail, ...added.map((n) => `  ${n}`)].join('\n');
 			console.log(`::warning title=${escapeWorkflowValue(title, true)}::${escapeWorkflowValue(message)}`);
