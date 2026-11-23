@@ -100,6 +100,7 @@ from ai.constants import (
     CONST_FRAME_REFUSAL_REPORT_SECONDS,
 )
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
+from ai.common import node_release
 from ai.common.dap import DAPBase, DAPClient, TransportWebSocket
 from ai.common.node_config import resolve_node_config
 from ai.common.secret_names import CONST_SUBPROCESS_ENV_NOT_SECRETS, CONST_SUBPROCESS_ENV_SECRET_WORDS  # noqa: F401
@@ -5982,7 +5983,7 @@ class TaskEngine(DAPBase):
             # The nodes it names that the server does not carry go on disk first: the run's start-up scan
             # loads them. Every control that attaches later runs this engine's spec, so its nodes are these
             try:
-                await asyncio.to_thread(node_store.place, resolved)
+                nodes = await asyncio.to_thread(node_store.place, resolved, self._launcher.isolated)
             except Exception as e:
                 raise RuntimeError(f"Refusing to run: could not get the pipeline's nodes ({e})") from e
             # Whether the run's own source is a scan, read from what is
@@ -6106,6 +6107,7 @@ class TaskEngine(DAPBase):
                     launch_line=launch_line,
                     uses_store=uses_store,
                     storage_root=self._storage_root() if uses_store else '',
+                    nodes=[os.path.join(node_release.nodes_dir(), name) for name in nodes],
                 )
             )
             del task_file, launch_line
