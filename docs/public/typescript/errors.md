@@ -17,7 +17,7 @@ What the SDK throws, when, and how to catch it.
 | Transport loss and connection failures (including during login) | `ConnectionException` |
 | Data-pipe errors (open / write / close) | `PipeException` |
 | A login superseded, logged out, or detached mid-flight | `LoginAttemptCancelledError` |
-| A command the server refuses: `use()`, `validate()`, `restart()`, `terminate()`, `getTaskStatus()`, or any `call()` | `CommandException`; `code` says why, when the server sends one |
+| A command the server refuses: `use()`, `validate()`, `restart()`, `terminate()`, `getTaskStatus()`, `fsRead()`, `fsReadMany()`, `getServerInfo()`, or any `call()` | `CommandException`; `code` says why, when the server sends one |
 | A `submit()` the server refuses | `PipeException`, with the server's `code` |
 | Argument errors | plain `Error` |
 | A pipeline passed to `use()`, `submit()`, `validate()`, `restart()` or `deploy.add()` that holds `NaN`, `Infinity` or `-Infinity` | plain `Error` naming where the number is (`components[0].config.threshold`), before anything is sent: JSON would carry it as `null` |

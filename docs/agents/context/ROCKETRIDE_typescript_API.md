@@ -1588,6 +1588,7 @@ DAPException                      // base — wraps any DAP error response (.dap
 └─ RocketRideException            // root of all RocketRide-specific errors
    ├─ ConnectionException         // connect/transport problems, dropped connections
    │  └─ AuthenticationException  // bad API key / credentials
+   ├─ CommandException            // a command the server refuses (.code)
    ├─ PipeException               // data pipe / upload / streaming failures
    ├─ ExecutionException          // pipeline start/run/management failures
    └─ ValidationException         // invalid pipeline configuration
@@ -1637,7 +1638,8 @@ try {
 
 - `AuthenticationException`: thrown by `login()` (and therefore `connect()`) on auth failure. In persist mode the client does **not** retry after an auth failure — fix credentials and reconnect.
 - `ConnectionException`: `attach()`/`connect()` transport failures; also delivered to the `onConnectError` constructor callback (whose argument is typed `ConnectionException`).
-- `PipeException`: `DataPipe.open()/write()/close()` (and therefore `send()`, `sendFiles()`, `chat()`) on server-reported pipe failures.
+- `CommandException`: a command the server refuses, from `call()` and the methods built on it (one that handles a refusal itself does not throw it: `getAllTemplates()` skips a template it cannot read), `terminate()`, `getTaskStatus()`, `ping()`, `setEvents()`, `fsRead()`, `fsReadMany()` and `getServerInfo()`. `code` says why when the server sends one (for example `TASK_NOT_REGISTERED`). Classify on `code`, not on the message: `ping()`, `setEvents()` and `validate()` put their own words in front of the server's text, and a method uses its own text when the server sends none.
+- `PipeException`: `DataPipe.open()/write()/close()` (and therefore `send()`, `sendFiles()`, `chat()`) on server-reported pipe failures, and a refused `submit()` (a server too old for `submit()` gives a plain `Error` that says to upgrade it), a pipe's `tool()` and `cancel()`, and `database.transaction()`. It carries `code` too.
 - `LoginAttemptCancelledError`: a `login()`/`connect()` superseded by newer intent (`reason`: `'superseded' | 'logout' | 'detached'`) — treat as control flow, not an error condition.
 
 Catch the most specific type first, then fall back to a broader one:
@@ -1648,6 +1650,8 @@ try {
 } catch (err) {
 	if (err instanceof AuthenticationException) {
 		console.error('Bad credentials:', err.message);
+	} else if (err instanceof CommandException) {
+		console.error(`Refused (${err.code}):`, err.message);
 	} else if (err instanceof RocketRideException) {
 		console.error('RocketRide error:', err.message, err.dapResult);
 	} else {
