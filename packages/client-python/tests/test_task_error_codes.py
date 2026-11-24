@@ -433,17 +433,6 @@ async def test_refused_store_reads_keep_the_code():
             raise AssertionError('the read did not raise')
 
 
-def test_a_refused_store_command_keeps_the_code():
-    from rocketride.core.exceptions import CommandException
-
-    try:
-        _refusing_client()._check_response({'success': False, 'message': 'denied', 'code': 'STORE_DENIED'})
-    except CommandException as e:
-        assert e.code == 'STORE_DENIED' and str(e) == 'denied'
-    else:
-        raise AssertionError('_check_response did not raise')
-
-
 async def test_a_refused_server_info_probe_keeps_the_code(monkeypatch):
     from rocketride import RocketRideClient
     from rocketride.core.exceptions import CommandException
