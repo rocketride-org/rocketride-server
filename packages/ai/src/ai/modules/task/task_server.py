@@ -1046,6 +1046,7 @@ class TaskServer(DAPBase):
         self._engine_restarts: Dict[str, Deque[float]] = {}  # Engine key -> automatic restart times, last hour
         self._restart_tasks: Set[asyncio.Task] = set()  # Pending automatic listener restarts
         self._release_tasks: Set[asyncio.Task] = set()  # Background work: IGlobal releases, hold bookkeeping
+        self._ttl_stops: Set[asyncio.Task] = set()  # TTL stops still running (_ttl_stop)
         self._connections: Dict[int, TaskConn] = {}  # Active client connections
         self._connection_id = 0  # Monotonic connection identifier generator
         self._unauthed_by_ip: Dict[str, int] = {}  # Count of unauthenticated connections per client IP
@@ -1232,6 +1233,9 @@ class TaskServer(DAPBase):
           spec moved ages whatever the control's ttl, and goes with the stop
           (``settle_drains``).
 
+        Each stop runs as its own task (``_ttl_stop``), so a stop that does not
+        end holds no other check.
+
         This method runs as a background async task throughout server lifetime.
         """
         while True:
@@ -1333,7 +1337,7 @@ class TaskServer(DAPBase):
             # Its own idle time reached its ttl: release this hold only.
             # Reason 'ttl', so the run records as completed, never as cancelled
             self.debug_message(f'Task "{control.id}" exceeded TTL ({int(idle)}s >= {control.ttl}s), releasing...')
-            await self.stop_task(control.key, reason='ttl')
+            await self._ttl_stop(self.stop_task(control.key, reason='ttl'))
 
         # Step 2: engines whose own inactivity reached the policy timer
         while self._engine_expiry and self._engine_expiry[0][0] <= now:
@@ -1379,7 +1383,7 @@ class TaskServer(DAPBase):
             # next request starts it again under the same key (plan 7.2)
             self.debug_message(f'Engine "{engine.engine_key}" inactive for {int(idle)}s, stopping...')
             engine.dormant_reason = 'ttl'
-            await self._stop_engine_now(engine, 'ttl')
+            await self._ttl_stop(self._stop_engine_now(engine, 'ttl'))
 
             # A holder that only finished requests there (its spec moved
             # elsewhere) lets go now: the stop ended them, a pipe the engine
@@ -1390,6 +1394,23 @@ class TaskServer(DAPBase):
                     await self.settle_drains(holder)
 
         return popped
+
+    async def _ttl_stop(self, stop: Awaitable[Any]) -> None:
+        """
+        Start one stop of a TTL pass as its own task, and go on once it has taken its first step.
+
+        A stop whose runtime does not take its signals waits for its bound
+        (``TaskEngine.stop_task``); the checks after it do not. Its first step
+        marks the engine stopping, so step 2 of the same pass does not stop as
+        inactive an engine whose last control step 1 released.
+
+        Args:
+            stop: The stop to run.
+        """
+        task = asyncio.ensure_future(stop)
+        self._ttl_stops.add(task)
+        task.add_done_callback(self._ttl_stops.discard)
+        await asyncio.wait({task}, timeout=0)
 
     def stop_listener_restarts(self) -> None:
         """
@@ -1406,7 +1427,7 @@ class TaskServer(DAPBase):
 
     async def shutdown(self, seal_deadline: Optional[float] = None) -> None:
         """
-        Complete the live runs' recordings, cancel all background tasks (pending listener restarts and IGlobal releases included), then stop the egress service.
+        Complete the live runs' recordings, cancel all background tasks (pending listener restarts, IGlobal releases and TTL stops included), then stop the egress service.
 
         Args:
             seal_deadline: The loop time by which the recordings must be done,
@@ -1429,6 +1450,7 @@ class TaskServer(DAPBase):
             getattr(self, '_bg_tasks', [])
             + list(getattr(self, '_restart_tasks', ()))
             + list(getattr(self, '_release_tasks', ()))
+            + list(getattr(self, '_ttl_stops', ()))
         )
         for task in bg_tasks:
             if not task.done():
@@ -7054,9 +7076,8 @@ class TaskServer(DAPBase):
             # delivered through the registered control. A new run started
             # under the same key meanwhile is not this control's to remove.
             # The wait is bounded: a stalled terminal-event forward must not
-            # hold this caller (the ttl monitor stops tasks serially); on a
-            # timeout the control is left to the cleanup pass instead, and
-            # the stop says it did not finish.
+            # hold this caller; on a timeout the control is left to the
+            # cleanup pass instead, and the stop says it did not finish.
             if control.run_kind == 'dev':
                 try:
                     await asyncio.wait_for(engine.wait_terminated(), timeout=CONST_TEARDOWN_WAIT_TIMEOUT)
