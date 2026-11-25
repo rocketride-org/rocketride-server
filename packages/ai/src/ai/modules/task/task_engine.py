@@ -1702,53 +1702,6 @@ def presenting_credential(conn: Any) -> Optional[str]:
     return auth if isinstance(auth, str) else None
 
 
-# The nodes that open the store from inside the task: tool_filesystem (its tool, source and
-# store services), and tool_skills when it reads a skills folder
-CONST_STORE_NODE_PATH = 'nodes.tool_filesystem'
-CONST_SKILLS_NODE_PATH = 'nodes.tool_skills'
-
-
-def pipeline_opens_store(
-    pipeline: Dict[str, Any],
-    get_service: Callable[[str], Any],
-    get_node_config: Callable[[str, Dict[str, Any]], Dict[str, Any]],
-) -> bool:
-    """
-    Whether a component of the pipeline opens the store from inside the task.
-
-    ``tool_filesystem`` does (its tool, source and store services alike), and
-    ``tool_skills`` does when it reads a skills folder, so a runtime that
-    isolates the task's files has to give it the run's store or refuse the
-    pipeline.
-
-    Args:
-        pipeline: The resolved pipeline.
-        get_service: in production the engine's registry, then the nodes
-            EaaS serves (``node_store.served``).
-        get_node_config: ``resolve_node_config`` in production. The folder is
-            resolved the way the node resolves it; one that cannot be resolved
-            counts as a folder.
-
-    Returns:
-        True if any component is served by ``nodes.tool_filesystem``, or by
-        ``nodes.tool_skills`` with a skills folder.
-    """
-    for component in pipeline.get('components', []) or []:
-        provider = str(component.get('provider') or '')
-        service = get_service(provider) if provider else None
-        path = str((service or {}).get('path') or '').lower()
-        if path == CONST_STORE_NODE_PATH:
-            return True
-        if path == CONST_SKILLS_NODE_PATH:
-            try:
-                folder = str(get_node_config(provider, component.get('config') or {}).get('folder') or '').strip()
-            except Exception:
-                folder = 'unresolved'
-            if folder:
-                return True
-    return False
-
-
 # ==== Status notes ============================================================
 
 
@@ -5994,19 +5947,6 @@ class TaskEngine(DAPBase):
             # launched: a provider named through ${…} is only known resolved.
             # The answer alone is kept, never the resolved spec
             own_source = self._runs_own_source(resolved)
-
-            # A runtime that isolates the task's files needs to know whether it opens the store
-            uses_store = False
-            if self._launcher.isolated:
-                from rocketlib import getServiceDefinition
-
-                # A node EaaS serves is not in the engine's registry until a restart
-                # (its config resolves through node_config, which falls back to the node store itself)
-                uses_store = pipeline_opens_store(
-                    resolved,
-                    lambda provider: getServiceDefinition(provider) or node_store.served(provider),
-                    resolve_node_config,
-                )
             # Let the copies go out of scope (the token's only other copy is
             # launch_line, dropped once the runtime has it)
             del resolved, spec, default_env, egress, line
@@ -6109,8 +6049,6 @@ class TaskEngine(DAPBase):
                     shared_host=self._shares_host(),
                     debug_attach=debug_attach,
                     launch_line=launch_line,
-                    uses_store=uses_store,
-                    storage_root=self._storage_root() if uses_store else '',
                     nodes=[os.path.join(node_release.nodes_dir(), name) for name in nodes],
                 )
             )

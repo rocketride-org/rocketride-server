@@ -185,10 +185,6 @@ class LaunchSpec:
     # The launch line (LaunchLine.encode), written to the task's stdin right
     # after it starts; None when the launch has none. Never logged
     launch_line: Optional[bytes] = field(default=None, repr=False)
-    # A component opens the store from inside the task (tool_filesystem, or tool_skills with a folder)
-    uses_store: bool = False
-    # The run's storage anchor (the task file's storage.root)
-    storage_root: str = ''
     # The folders of the packaged nodes the run loads (node_store.place), for a task that cannot see the engine's nodes/
     nodes: List[str] = field(default_factory=list)
 

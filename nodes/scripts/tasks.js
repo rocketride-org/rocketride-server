@@ -579,9 +579,6 @@ function makeRunPytestAction(options = {}) {
 			const testEnv = {
 				...process.env,
 				RR_MOCK: path.join(PACKAGE_DIR, 'test', 'mocks'),
-				// Tests whose outcome depends on the runtime (the store under docker and k8s)
-				// read it here
-				ROCKETRIDE_TEST_RUNTIME: options.runtime || 'spawn',
 			};
 			if (mode === 'run') {
 				// The tests talk to the server the bracket started; without one there is nothing to test

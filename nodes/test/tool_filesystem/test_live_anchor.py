@@ -49,19 +49,10 @@ nodes on the control-plane tool channel, driven directly via client.tool()
 
 Requires a running server (skips otherwise, like every live node test).
 Run: scripts/run_node_test.cmd live_anchor
-
-Under ``--runtime=docker`` the store reaches a task only through a mount of
-its own subtree, the task running as the engine's own user; where the engine
-cannot mount it (a daemon that does not see its files or remaps users, S3
-through a web-identity token) it refuses the pipeline before it starts. Under
-``--runtime=k8s`` a pod sees none of the engine's files, so a filesystem store
-is always refused. These tests then assert that refusal and skip — only under
-those runtimes, and only with the runtime's own reason.
 """
 
 from __future__ import annotations
 
-import os
 import uuid
 
 import pytest
@@ -72,11 +63,6 @@ _WORKDIR = f'e2e_anchor_{_RUN_ID}'
 
 # The reserved folder of the caller's file space the node works in, as the session sees it.
 _NODE_STORAGE = '.node-storage'
-# The runtime the test server runs tasks with (set by the builder)
-_RUNTIME = os.environ.get('ROCKETRIDE_TEST_RUNTIME', 'spawn')
-# The runtimes that keep a task away from the engine's files may refuse, each in its own words
-_MAY_REFUSE = _RUNTIME in ('docker', 'k8s')
-_REFUSAL = f'tool_filesystem is not available under --runtime={_RUNTIME}'
 
 
 # The 'tools' endpoint holds the pipeline open; the tool node attaches via
@@ -106,23 +92,12 @@ def _session(path: str) -> str:
 
 @pytest.fixture
 async def tool_pipeline(client):
-    """Start the tools+tool_filesystem pipeline; yield (client, token, refusal).
-
-    ``refusal`` is the runtime's reason for not starting the pipeline, or None
-    when it started.
-    """
+    """Start the tools+tool_filesystem pipeline; yield (client, token)."""
     # The pipeline started once for the test
-    try:
-        result = await client.use(pipeline=_PIPELINE)
-    except Exception as e:
-        # Only the docker and k8s runtimes may refuse, and only with their own reason
-        if _MAY_REFUSE and _REFUSAL in str(e):
-            yield client, None, str(e)
-            return
-        raise
+    result = await client.use(pipeline=_PIPELINE)
     token = result.get('token')
     assert token, f'client.use returned no token: {result}'
-    yield client, token, None
+    yield client, token
     # Terminate the task and remove the scratch dirs: the node's, and the one beside the folder
     try:
         await client.terminate(token)
@@ -151,10 +126,7 @@ async def test_tool_writes_land_in_the_callers_node_storage(tool_pipeline):
     session read 404s.
     """
     # The tool writes a plain path inside the engine subprocess
-    client, token, refusal = tool_pipeline
-    if refusal:
-        assert _REFUSAL in refusal
-        pytest.skip(f'runtime refused: {refusal}')
+    client, token = tool_pipeline
     content = f'written inside the engine subprocess ({_RUN_ID})'
 
     result = await _tool(client, token, 'write_file', path=f'{_WORKDIR}/from_tool.txt', content=content)
@@ -173,10 +145,7 @@ async def test_tool_writes_land_in_the_callers_node_storage(tool_pipeline):
 async def test_session_writes_in_node_storage_are_visible_to_the_tool(tool_pipeline):
     """The mirror direction: session fs write inside .node-storage -> subprocess tool read."""
     # The session writes inside .node-storage; the tool reads the same file by its plain path
-    client, token, refusal = tool_pipeline
-    if refusal:
-        assert _REFUSAL in refusal
-        pytest.skip(f'runtime refused: {refusal}')
+    client, token = tool_pipeline
     content = f'written by the session ({_RUN_ID})'
 
     await client.fs_write_string(_session(f'{_WORKDIR}/from_session.txt'), content)
@@ -194,10 +163,7 @@ async def test_session_writes_in_node_storage_are_visible_to_the_tool(tool_pipel
 async def test_nothing_outside_node_storage_is_reachable(tool_pipeline):
     """A file of the caller's own tree beside .node-storage is not the tool's, by any spelling."""
     # A file the session writes beside .node-storage, in the caller's own tree
-    client, token, refusal = tool_pipeline
-    if refusal:
-        assert _REFUSAL in refusal
-        return
+    client, token = tool_pipeline
     await client.fs_write_string(f'{_WORKDIR}/outside.txt', 'outside')
 
     # The same plain path names a file inside .node-storage, which does not exist
@@ -223,10 +189,7 @@ async def test_nothing_outside_node_storage_is_reachable(tool_pipeline):
 async def test_tool_listing_and_lifecycle(tool_pipeline):
     """list/stat/delete through the tool operate inside the caller's .node-storage."""
     # A folder and a file in it, made through the tool
-    client, token, refusal = tool_pipeline
-    if refusal:
-        assert _REFUSAL in refusal
-        pytest.skip(f'runtime refused: {refusal}')
+    client, token = tool_pipeline
 
     await _tool(client, token, 'create_directory', path=f'{_WORKDIR}/sub')
     await _tool(client, token, 'write_file', path=f'{_WORKDIR}/sub/x.txt', content='x')
