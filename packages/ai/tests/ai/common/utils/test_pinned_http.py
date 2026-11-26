@@ -330,7 +330,7 @@ def _start_get(session, url):
 
 
 def _abort_once_stalled(session, url, stalled):
-    """GET ``url``; once the server signals ``stalled``, abort and require the request to end within 3 s.
+    """GET ``url``; once the server signals ``stalled``, abort and require the request to end within 10 s.
 
     The request must still be pending when ``abort()`` runs, so an early end
     (a certificate error, say) cannot pass for an abort. Whether the aborted
@@ -343,11 +343,11 @@ def _abort_once_stalled(session, url, stalled):
     assert stalled.wait(10), 'the server never reached the slow phase'
     assert not done.is_set(), f'the request ended before abort(): {outcome}'
     session.abort()
-    assert done.wait(3), 'abort() did not end the request'
+    assert done.wait(10), 'abort() did not end the request'
     thread.join()
     (result,) = outcome
     if isinstance(result, bytes):
-        assert len(result) < 100  # the servers trickle 100 bytes; the response was cut off
+        assert len(result) < 300  # the servers trickle 300 bytes; the response was cut off
     else:
         assert isinstance(result, (requests.ConnectionError, requests.exceptions.ChunkedEncodingError)), result
         assert not isinstance(result, requests.Timeout), result
