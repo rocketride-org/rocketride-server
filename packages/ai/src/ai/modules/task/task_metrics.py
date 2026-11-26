@@ -26,7 +26,7 @@ import uuid
 import psutil
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, TYPE_CHECKING, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, TYPE_CHECKING, Tuple, Union
 from rocketlib import debug, error, warning
 from ai.llm_usage import llm_model_name_within
 from ai.constants import (
@@ -851,19 +851,26 @@ async def _drive_carried() -> None:
             return
 
 
+# A sampler's reading: (cpu_percent, memory_bytes), and the window's end when it is an average over a past window
+SamplerReading = Union[Tuple[float, int], Tuple[float, int, Optional[float]]]
+
+
 class MetricsSampler(Protocol):
     """CPU and memory of a task that is not a local process (a container)."""
 
     # The shortest interval the sampler can serve; a docker stats call takes about a second
     min_interval: float
 
-    async def sample(self) -> Optional[Tuple[float, int]]:
+    async def sample(self) -> Optional[SamplerReading]:
         """
         One reading.
 
         Returns:
             ``(cpu_percent, memory_bytes)`` — CPU percent summed over cores, the
-            way psutil reports it — or None when nothing could be read.
+            way psutil reports it — or None when nothing could be read. A reading
+            averaged over a past window (a pod's) adds as a third item when that
+            window ended, ``time.time()`` seconds or None when unknown: a window
+            that ended before readiness is not billed.
         """
         ...
 
@@ -1279,6 +1286,19 @@ class TaskMetrics:
             return 0.0
         return max(0.0, end - max(start, self._billing_opened_at))
 
+    def _ended_before_ready(self, reading: SamplerReading) -> bool:
+        """
+        Whether a reading is an average over a window that ended before the billing gate opened.
+
+        Args:
+            reading: The sampler's reading.
+
+        Returns:
+            True only when the reading names its window's end and the gate opened after it.
+        """
+        window_end = reading[2] if len(reading) > 2 else None
+        return window_end is not None and self._billing_opened_at is not None and window_end < self._billing_opened_at
+
     def _sample_cpu_memory(self) -> None:
         """
         Sample current CPU and memory usage for the process tree.
@@ -1359,16 +1379,16 @@ class TaskMetrics:
             # Process died or no access
             pass
 
-    def _apply_sampler_reading(self, reading: Optional[Tuple[float, int]]) -> None:
+    def _apply_sampler_reading(self, reading: Optional[SamplerReading]) -> None:
         """
         Record one reading from the runtime's sampler, as _sample_cpu_memory does for psutil.
 
         Args:
-            reading: ``(cpu_percent, memory_bytes)``, or None to keep the last values.
+            reading: ``(cpu_percent, memory_bytes)`` and maybe its window's end, or None to keep the last values.
         """
         if reading is None:
             return
-        cpu_percent, memory_bytes = reading
+        cpu_percent, memory_bytes = reading[:2]
         self._status.metrics.cpu_percent = cpu_percent / self._cpu_count if self._cpu_count > 0 else cpu_percent
         self._status.metrics.cpu_memory_mb = memory_bytes / (1024 * 1024)
         self._cpu_percent_raw = cpu_percent
@@ -1464,6 +1484,18 @@ class TaskMetrics:
                 self._logged_sampling_error = True
             self._status.metrics.gpu_memory_mb = 0.0
 
+    def _track_peaks(self) -> None:
+        """Keep the current CPU, memory and GPU figures in the peaks: user-facing, whatever the billing gate."""
+        self._status.metrics.peak_cpu_percent = max(
+            self._status.metrics.peak_cpu_percent, self._status.metrics.cpu_percent
+        )
+        self._status.metrics.peak_cpu_memory_mb = max(
+            self._status.metrics.peak_cpu_memory_mb, self._status.metrics.cpu_memory_mb
+        )
+        self._status.metrics.peak_gpu_memory_mb = max(
+            self._status.metrics.peak_gpu_memory_mb, self._status.metrics.gpu_memory_mb
+        )
+
     def _accumulate_sample(self, interval: float) -> None:
         """
         Accumulate current sample into totals.
@@ -1495,15 +1527,7 @@ class TaskMetrics:
         self._in_flight_seen = any(record.in_flight > 0 for record in self._in_flight.values())
 
         # Track peaks (user-facing — always, regardless of billing gate)
-        self._status.metrics.peak_cpu_percent = max(
-            self._status.metrics.peak_cpu_percent, self._status.metrics.cpu_percent
-        )
-        self._status.metrics.peak_cpu_memory_mb = max(
-            self._status.metrics.peak_cpu_memory_mb, self._status.metrics.cpu_memory_mb
-        )
-        self._status.metrics.peak_gpu_memory_mb = max(
-            self._status.metrics.peak_gpu_memory_mb, self._status.metrics.gpu_memory_mb
-        )
+        self._track_peaks()
 
         # Billing accumulators and token updates — only after serviceUp
         if self._billing_gated:
@@ -2698,11 +2722,17 @@ class TaskMetrics:
 
                     # Accumulate into totals; a sampler with no reading left the last
                     # values in place, which are not billed again: the next reading bills
-                    # the gap. Readiness may have come during the wait or the read: only
-                    # the time after it is billed
-                    billed = self._sampler is None or reading is not None
+                    # the gap. So does a pod's reading averaged over a window that ended
+                    # before readiness; its values are shown and kept in the peaks.
+                    # Readiness may have come during the wait or the read: only the time
+                    # after it is billed
+                    billed = self._sampler is None or (reading is not None and not self._ended_before_ready(reading))
                     if billed:
                         self._accumulate_sample(self._ready_seconds(last_sample_time, current_time))
+                    elif reading is not None:
+                        # Shown and kept in the peaks only: whether a request was in
+                        # flight stays for the reading that bills this time
+                        self._track_peaks()
                     # The engine's final sample covers what the next reading would have
                     self._last_sample_time = current_time if billed else last_sample_time
 
@@ -3472,7 +3502,8 @@ class TaskMetrics:
 
         Taken only when the loop took a sample (that is its starting point),
         and once. A runtime's sampler is read as the loop reads it, and no
-        reading bills nothing; a process that has already exited cannot be
+        reading, or a pod's averaged over a window that ended before
+        readiness, bills nothing; a process that has already exited cannot be
         read by psutil and measures nothing: an under-charge, never more.
         """
         last, self._last_sample_time = self._last_sample_time, None
@@ -3486,6 +3517,10 @@ class TaskMetrics:
                 if reading is None:
                     return
                 self._apply_sampler_reading(reading)
+                if self._ended_before_ready(reading):
+                    # As in the loop: shown and kept in the peaks, not billed
+                    self._track_peaks()
+                    return
             else:
                 self._sample_cpu_memory()
             self._accumulate_sample(interval)
