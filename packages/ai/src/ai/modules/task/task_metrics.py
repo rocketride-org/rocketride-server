@@ -1182,6 +1182,9 @@ class TaskMetrics:
         # suppressed until set_service_up(True) is called. Resource metrics
         # (peaks, averages) are still tracked so the dashboard shows live usage.
         self._billing_gated: bool = True
+        # When the gate last opened (time.time()), None while it is closed: an
+        # interval that the gate opened in is billed only from that moment
+        self._billing_opened_at: Optional[float] = None
 
         # Subprocess-reported metrics (absolute snapshots from >MET* protocol)
         self._subprocess_counters: dict[str, float] = {}
@@ -1247,13 +1250,34 @@ class TaskMetrics:
 
         When the pipeline signals serviceUp, billing accumulation begins: the
         server's CPU samples count from here, so what the engine used before,
-        starting up, is never charged. Resource metrics (peaks, averages) are
-        tracked regardless of this flag. A report after the pipeline went down
-        still charges what the engine used while it was up.
+        starting up, is never charged. The sample it lands in counts only the
+        time after it: its duration and, under a runtime's sampler, its CPU,
+        a percent over that time (psutil's CPU is the tree's measured total
+        since the last sample, taken whole). Resource metrics (peaks,
+        averages) are tracked regardless of this flag. A report after the
+        pipeline went down still charges what the engine used while it was up.
         """
         if value and self._billing_gated:
             debug('[TaskMetrics] Pipeline ready — billing accumulation started')
+            self._billing_opened_at = time.time()
+        elif not value:
+            self._billing_opened_at = None
         self._billing_gated = not value
+
+    def _ready_seconds(self, start: float, end: float) -> float:
+        """
+        The seconds of ``[start, end]`` after the billing gate opened.
+
+        Args:
+            start: The start of the stretch, as ``time.time()``.
+            end: Its end.
+
+        Returns:
+            The seconds, never below zero; zero while the gate is closed.
+        """
+        if self._billing_opened_at is None:
+            return 0.0
+        return max(0.0, end - max(start, self._billing_opened_at))
 
     def _sample_cpu_memory(self) -> None:
         """
@@ -1460,7 +1484,7 @@ class TaskMetrics:
         engine: an open pipe with nothing in flight is idle.
 
         Args:
-            interval: Time elapsed since last sample (seconds)
+            interval: The seconds to bill: the time since the last sample, from readiness on
         """
         # Step 1: the sample's CPU and whether it was busy, taken whether or
         # not billing has started, so startup CPU never reaches a later sample
@@ -2663,7 +2687,6 @@ class TaskMetrics:
                 reading = await self._sampler.sample() if self._sampler is not None else None
                 # The interval ends when the reading arrives, so the read itself is counted
                 current_time = time.time()
-                interval = current_time - last_sample_time
 
                 async with self._metrics_lock:
                     # Sample current metrics
@@ -2674,9 +2697,10 @@ class TaskMetrics:
                     self._sample_gpu()
 
                     # Accumulate into totals; a sampler with no reading left the last
-                    # values in place, which are not billed again
+                    # values in place, which are not billed again. Readiness may have come
+                    # during the wait or the read: only the time after it is billed
                     if self._sampler is None or reading is not None:
-                        self._accumulate_sample(interval)
+                        self._accumulate_sample(self._ready_seconds(last_sample_time, current_time))
                     self._last_sample_time = current_time
 
                     # A report is due (the interval since the last one) and the
@@ -3452,7 +3476,8 @@ class TaskMetrics:
             return
         try:
             reading = await self._sampler.sample() if self._sampler is not None else None
-            interval = max(0.0, time.time() - last)
+            # As in the loop: readiness in this interval bills only the time after it
+            interval = self._ready_seconds(last, time.time())
             if self._sampler is not None:
                 if reading is None:
                     return
