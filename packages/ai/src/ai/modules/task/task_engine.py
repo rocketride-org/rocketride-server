@@ -3746,7 +3746,6 @@ class TaskEngine(DAPBase):
                 EVENT_TYPE.OUTPUT, self.build_event('output', body={'category': 'console', 'output': output})
             )
 
-        self._status.completed = True
         self._status.endTime = time.time()
 
         # NOTE: the final zeroed status and the run-log close happen at the
@@ -3867,6 +3866,9 @@ class TaskEngine(DAPBase):
         # the awaits below run cannot give the run's end another reading than
         # its final status
         start_failed = self._start_failed
+        # completed goes with the final state, so a status sent during the
+        # cleanup above reads Stopping, not completed
+        self._status.completed = True
         if stop_reason is not None:
             self._status.status = 'Stopped'
             self._status.state = TASK_STATE.CANCELLED.value
