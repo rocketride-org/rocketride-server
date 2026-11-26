@@ -2697,11 +2697,14 @@ class TaskMetrics:
                     self._sample_gpu()
 
                     # Accumulate into totals; a sampler with no reading left the last
-                    # values in place, which are not billed again. Readiness may have come
-                    # during the wait or the read: only the time after it is billed
-                    if self._sampler is None or reading is not None:
+                    # values in place, which are not billed again: the next reading bills
+                    # the gap. Readiness may have come during the wait or the read: only
+                    # the time after it is billed
+                    billed = self._sampler is None or reading is not None
+                    if billed:
                         self._accumulate_sample(self._ready_seconds(last_sample_time, current_time))
-                    self._last_sample_time = current_time
+                    # The engine's final sample covers what the next reading would have
+                    self._last_sample_time = current_time if billed else last_sample_time
 
                     # A report is due (the interval since the last one) and the
                     # last one's writes are through: worked out now, written beside
@@ -2718,7 +2721,8 @@ class TaskMetrics:
                         else:
                             self._report_task = asyncio.create_task(self._send_report(writes))
 
-                last_sample_time = current_time
+                if billed:
+                    last_sample_time = current_time
 
                 # Notify that metrics were updated
                 if self._on_update_callback:
