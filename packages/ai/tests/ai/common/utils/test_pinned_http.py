@@ -318,7 +318,7 @@ def _start_get(session, url):
 
     def get():
         try:
-            outcome.append(session.get(url, timeout=30).content)  # a slow-body server holds the body open
+            outcome.append(session.get(url, timeout=60).content)  # a slow-body server holds the body open
         except (requests.RequestException, OSError) as error:
             outcome.append(error)
         finally:
