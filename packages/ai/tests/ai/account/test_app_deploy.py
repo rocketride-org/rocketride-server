@@ -248,7 +248,8 @@ class _FakeRegistry:
             }
             self.publishes[(app_id, self._key(audience))] = row
             self.set_calls.append({'audience': dict(audience), 'version': version, 'snapshot': snapshot})
-            return row
+            # Returned joined, as both real backends return it (artifactPath included)
+            return _with_state(row)
 
         def _art_path(version):
             """The deployment's registry JSON path, for publish rows."""
@@ -1997,3 +1998,37 @@ async def test_public_pages_gate_fails_closed_without_an_artifact_path(registry,
     result = await handle_deploy_app(dev, _platform_request('publish', version=1, target='@public'))
     assert result['success'] is False and 'no artifact path' in result['message']
     assert registry.set_calls == []
+
+
+# =============================================================================
+# STORAGE KEYS — publish rows name the publisher's object-store key (#3522)
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_publish_returns_the_row_without_the_storage_key(registry, quiet_push):
+    """The backend joins artifactPath into the row; the caller is not sent it."""
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+
+    conn = _FakeConn(teams=_TEAMS)
+    result = await handle_deploy_app(conn, _request('publish', version=1, target='@user'))
+
+    assert result['success'] is True
+    row = result['body']['publish']
+    assert 'artifactPath' not in row
+    assert (row['version'], row['state']) == (1, 'enabled')
+    # Serving still finds the content: the registry entry keeps its key
+    assert registry.versions[0]['artifactPath']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand', ['disable', 'remove'])
+async def test_disable_and_remove_return_the_row_without_the_storage_key(registry, subcommand):
+    registry.add_version(1, '1.0.0')
+    registry.seed_publish(AUD_TEAM, 1)
+
+    conn = _FakeConn(teams=_TEAMS)
+    result = await handle_deploy_app(conn, _request(subcommand, target='@team/Development'))
+
+    assert result['success'] is True
+    assert 'artifactPath' not in result['body']['publish']
