@@ -29,11 +29,18 @@ const AGENT: CatalogEntry = {
 	categories: ['pipeline'],
 };
 
+/** An agent row's sublabel is the agent word; an app row's is its first category's label. */
 test('an agent row reads "Agent" whatever its categories say; an app row its first category', () => {
+	// An agent reads the one agent word, though its stored category is pipeline
 	assert.equal(AGENT_LABEL, 'Agent');
 	assert.equal(entryLabel(AGENT), 'Agent');
+	// An app reads its first category through the shared formatter
 	assert.equal(entryLabel({ id: 'rocketride.sql', categories: ['ai', 'chat'] }), 'AI');
+	// An app filed under the stored category pipeline reads the category's label, "Agents"
+	assert.equal(entryLabel({ id: 'acme.flows', categories: ['pipeline'] }), 'Agents');
+	// An app that names no category has no sublabel at all
 	assert.equal(entryLabel({ id: 'rocketride.sql' }), null);
+	// Only kind pipe makes an entry an agent
 	assert.equal(isAgentEntry(AGENT), true);
 	assert.equal(isAgentEntry({ kind: 'app' }), false);
 });
