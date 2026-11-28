@@ -1334,7 +1334,7 @@ class TestReads:
         # can see what is deployed. Only a caller with NO org is refused.
         conn = _make_conn(_account_info(teams=[{'id': 'team-1', 'name': 'D', 'permissions': []}]))
         result = await conn._deploy_versions({}, {'projectId': 'proj-1'})
-        assert result['body']['rows'] == [{'version': 3, **HAS_README}]
+        assert result['body']['rows'] == [{'version': 3, 'metadata': HAS_README['metadata']}]
         conn._account_info.organization = None
         with pytest.raises(PermissionError, match='organisation membership'):
             await conn._deploy_versions({}, {'projectId': 'proj-1'})
@@ -1529,7 +1529,7 @@ class TestReads:
         result = await conn._deploy_versions({}, {'projectId': 'proj-1'})
         body = result['body']
         assert set(body) == {'rows', 'total', 'page', 'pageSize'}
-        assert body['rows'] == [{'version': 3, **HAS_README}]
+        assert body['rows'] == [{'version': 3, 'metadata': HAS_README['metadata']}]
 
     @pytest.mark.asyncio
     async def test_history_paging_is_delegated_to_the_backend(self, account_stub):
@@ -3570,3 +3570,39 @@ class TestFailures:
         from ai.modules.task.commands.cmd_deploy import _READ_SUBCOMMANDS
 
         assert 'failures' in _READ_SUBCOMMANDS
+
+
+# ============================================================================
+# storage keys stay on the server (#3522)
+# ============================================================================
+
+_KEY = 'orgs/org-1/files/.deployments/proj-1/v000003-abcdef12.json'
+
+
+class TestStorageKeysStayOnTheServer:
+    """A registry entry names its object-store key (artifactPath); no response carries it."""
+
+    @pytest.mark.asyncio
+    async def test_add_returns_the_entry_without_its_storage_key(self, account_stub):
+        stored = {'version': 3, 'sha256': 'abc', 'artifactPath': _KEY}
+        account_stub.deployments_publish.return_value = stored
+        conn = _make_conn(_account_info())
+
+        resp = await conn._deploy_add_pipe({}, {'pipeline': PIPE})
+
+        assert resp['body']['artifact'] == {'version': 3, 'sha256': 'abc'}
+        # The registry's own entry keeps it: deploy, build and serving read it
+        assert stored['artifactPath'] == _KEY
+
+    @pytest.mark.asyncio
+    async def test_versions_lists_entries_without_their_storage_keys(self, account_stub):
+        """Any org member can list versions, so the keys must not ride the list."""
+        account_stub.deployments_versions.return_value = [
+            {'version': 3, 'artifactPath': _KEY},
+            {'version': 2, 'artifactPath': _KEY.replace('v000003', 'v000002')},
+        ]
+        conn = _make_conn(_account_info(teams=[{'id': 'team-1', 'name': 'D', 'permissions': []}]))
+
+        result = await conn._deploy_versions({}, {'projectId': 'proj-1'})
+
+        assert result['body']['rows'] == [{'version': 3}, {'version': 2}]
