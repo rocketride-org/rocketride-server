@@ -125,7 +125,6 @@ _LLM_MOCK_CREDENTIALS = {
     'llm_vision_mistral': {'apikey': 'mock-mistral-placeholder-for-tests'},
     'llm_gemini': {'apikey': 'AIza-mock-placeholder-for-tests'},
     'accessibility_describe': {'apikey': 'AIza-mock-placeholder-for-tests'},
-    'llm_ibm_watson': {'apikey': 'mock-watson-placeholder-for-tests'},
     'llm_bedrock': {'accessKey': 'mock-access-key', 'secretKey': 'mock-secret-key', 'region': 'us-east-1'},
     'llm_openai_api': {'apikey': 'sk-mock-placeholder-for-tests', 'model': 'mock-model'},
     'llm_gmi_cloud': {'apikey': 'sk-mock-placeholder-for-tests'},

@@ -178,7 +178,6 @@ Use RocketRide when:
 - [Gemini](/nodes/llm_gemini.md)
 - [GLM (Z.ai)](/nodes/llm_glm.md)
 - [GMI Cloud](/nodes/llm_gmi_cloud.md)
-- [IBM Watson](/nodes/llm_ibm_watson.md)
 - [Kimi (Moonshot)](/nodes/llm_kimi.md)
 - [MiniMax](/nodes/llm_minimax.md)
 - [Mistral AI](/nodes/llm_mistral.md)
