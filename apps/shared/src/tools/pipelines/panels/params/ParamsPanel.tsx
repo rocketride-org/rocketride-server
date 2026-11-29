@@ -52,7 +52,7 @@ import { AnchoredPopup, Button, commonStyles, InputField } from 'shell';
 
 import { deleteAtPath, getAtPath, publicNameProblem, PUBLIC_NAME_PATTERN, setAtPath } from '../../../../components/node-config';
 import { CallExamples } from './CallExamplesBlock';
-import { exampleValue } from './callExamples';
+import { pipelineExampleParams } from './callExamples';
 import { parseDefault } from './paramDefault';
 
 // =============================================================================
@@ -747,13 +747,15 @@ export default function ParamsPanel({ project, servicesJson, getNodeSchema, onCo
 	);
 
 	// --- The examples ------------------------------------------------------------
+	// The one rule the editors' endpoint dialog reads too, over the same
+	// descriptors the table shows (the catalog's, else the ones fetched here)
 	const exampleParams = useMemo(
 		() =>
-			Object.entries(parameters).map(([name, target]) => {
-				const option = optionByTarget.get(target);
-				return { name, value: option ? exampleValue(option.descriptor, option.stored) : 'value' };
+			pipelineExampleParams(parameters, components, (provider) => {
+				const known = fetched[provider];
+				return servicesJson?.[provider]?.params ?? (Array.isArray(known) ? known : undefined);
 			}),
-		[parameters, optionByTarget]
+		[parameters, components, servicesJson, fetched]
 	);
 
 	// --- Render ------------------------------------------------------------------

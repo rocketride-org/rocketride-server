@@ -33,9 +33,21 @@
 
 import type { ServiceParamDescriptor } from 'rocketride';
 
+import { getAtPath } from '../../../../components/node-config/model';
+
 // =============================================================================
 // Types
 // =============================================================================
+
+/** The component facts the parameters' example values read. */
+export interface IExampleComponent {
+	/** The component id: the node a `parameters` target names. */
+	id?: string;
+	/** The provider, whose descriptors describe the field. */
+	provider?: string;
+	/** The node's stored config. */
+	config?: Record<string, unknown>;
+}
 
 /** The example languages, in tab order. */
 export type CallExampleTabId = 'javascript' | 'typescript' | 'python' | 'http';
@@ -100,6 +112,37 @@ export function exampleValue(descriptor: ServiceParamDescriptor, effectiveDefaul
 		default:
 			return 'value';
 	}
+}
+
+/**
+ * The examples' parameters from a pipeline's own `parameters` map (public
+ * name -> `nodeId.configKey`): each public name, in map order, with the value
+ * the examples pass ({@link exampleValue} of the target field and its config
+ * value). The API Params page and the editors' endpoint dialog both read it.
+ *
+ * @param parameters - The pipeline's `parameters` map.
+ * @param components - The pipeline's components (id, provider, config).
+ * @param descriptorsOf - A provider's parameter descriptors, or undefined
+ *                        while its full definition is not held.
+ * @returns The parameters; the value is `'value'` for a target whose
+ *          descriptor is not known (not read yet, or the node is gone).
+ */
+export function pipelineExampleParams(parameters: Record<string, string> | undefined, components: ReadonlyArray<IExampleComponent | null | undefined>, descriptorsOf: (provider: string) => ReadonlyArray<ServiceParamDescriptor> | undefined): ICallExampleParam[] {
+	const out: ICallExampleParam[] = [];
+	for (const [name, target] of Object.entries(parameters ?? {})) {
+		// A target names the node before its first dot and the field after it
+		const dot = target.indexOf('.');
+		const nodeId = dot < 0 ? target : target.slice(0, dot);
+		const field = dot < 0 ? '' : target.slice(dot + 1);
+
+		// The field's descriptor, from the node's provider
+		const component = components.find((c) => c?.id === nodeId);
+		const descriptor = component?.provider ? descriptorsOf(component.provider)?.find((d) => d.field === field) : undefined;
+
+		// Its example: the config value, else the node's default, else a sample; a placeholder until the descriptor is known
+		out.push({ name, value: descriptor ? exampleValue(descriptor, getAtPath(component?.config ?? {}, descriptor.field)) : 'value' });
+	}
+	return out;
 }
 
 /**

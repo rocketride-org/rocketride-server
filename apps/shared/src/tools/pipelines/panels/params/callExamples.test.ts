@@ -25,7 +25,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { buildCallExamples, exampleValue } from './callExamples';
+import { buildCallExamples, exampleValue, pipelineExampleParams } from './callExamples';
 
 const PARAMS = [
 	{ name: 'maxEdge', value: 2048 },
@@ -103,5 +103,49 @@ describe('exampleValue', () => {
 		assert.equal(exampleValue(descriptor({ type: 'number' }), undefined), 1);
 		assert.equal(exampleValue(descriptor({ type: 'boolean' }), undefined), true);
 		assert.equal(exampleValue(descriptor({}), ''), 'value');
+	});
+});
+
+describe('pipelineExampleParams', () => {
+	const descriptor = (over: Record<string, unknown>) => ({ field: 'f', type: 'string', title: null, description: null, default: null, ...over }) as never;
+	const DESCRIPTORS: Record<string, never[]> = {
+		thumbnail: [descriptor({ field: 'maxEdge', type: 'integer', default: 1024 }), descriptor({ field: 'output.format', enum: ['png', 'webp'] })],
+		llm_openai: [descriptor({ field: 'temperature', type: 'number', minimum: 0 })],
+	};
+	const COMPONENTS = [
+		{ id: 'thumb_1', provider: 'thumbnail', config: { maxEdge: 2048 } },
+		{ id: 'llm_1', provider: 'llm_openai', config: {} },
+		null,
+	];
+
+	it('names every map entry in map order, valued from the node config, else the descriptor, through exampleValue', () => {
+		const out = pipelineExampleParams({ maxEdge: 'thumb_1.maxEdge', format: 'thumb_1.output.format', temperature: 'llm_1.temperature' }, COMPONENTS, (provider) => DESCRIPTORS[provider]);
+		assert.deepEqual(out, [
+			// The config value wins over the node's default
+			{ name: 'maxEdge', value: 2048 },
+			// A dotted field path: the target splits at its first dot only
+			{ name: 'format', value: 'png' },
+			// No config value and no default: the sample inside the bounds
+			{ name: 'temperature', value: 0 },
+		]);
+	});
+
+	it('reads a nested config value at the field path', () => {
+		const nested = [{ id: 'thumb_1', provider: 'thumbnail', config: { output: { format: 'webp' } } }];
+		assert.deepEqual(pipelineExampleParams({ format: 'thumb_1.output.format' }, nested, (provider) => DESCRIPTORS[provider]), [{ name: 'format', value: 'webp' }]);
+	});
+
+	it('shows the placeholder while a descriptor is unknown: the definition not held, the node gone, or the field not a parameter', () => {
+		const out = pipelineExampleParams({ held: 'thumb_1.maxEdge', gone: 'nope_1.x', other: 'thumb_1.unknown' }, COMPONENTS, () => undefined);
+		assert.deepEqual(out, [
+			{ name: 'held', value: 'value' },
+			{ name: 'gone', value: 'value' },
+			{ name: 'other', value: 'value' },
+		]);
+		assert.deepEqual(pipelineExampleParams({ other: 'thumb_1.unknown' }, COMPONENTS, (provider) => DESCRIPTORS[provider]), [{ name: 'other', value: 'value' }]);
+	});
+
+	it('answers nothing for a pipeline without a parameters map', () => {
+		assert.deepEqual(pipelineExampleParams(undefined, COMPONENTS, (provider) => DESCRIPTORS[provider]), []);
 	});
 });
