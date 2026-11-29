@@ -8,8 +8,10 @@
 // The stored value stays the key; only the label changes.
 // =============================================================================
 
-import { test } from 'node:test';
+/// <reference types="node" />
+
 import assert from 'node:assert/strict';
+import test from 'node:test';
 import { formatCategory } from './formatCategory';
 
 /** The stored `pipeline` category reads "Agents", whatever case the manifest wrote it in. */
@@ -25,6 +27,9 @@ test('the stored category pipeline reads "Agents"', () => {
 test('other categories keep their labels', () => {
 	// An acronym has its own label rather than a capitalised word
 	assert.equal(formatCategory('ai'), 'AI');
+	// A compound word has its own label, with the space a person reads, in any case
+	assert.equal(formatCategory('devtool'), 'Dev Tool');
+	assert.equal(formatCategory('DevTool'), 'Dev Tool');
 	// Every other category reads as its stored word with a capital first letter
 	assert.equal(formatCategory('tools'), 'Tools');
 	assert.equal(formatCategory('pipelines'), 'Pipelines');

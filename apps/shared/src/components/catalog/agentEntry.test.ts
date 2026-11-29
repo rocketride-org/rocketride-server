@@ -34,8 +34,10 @@ test('an agent row reads "Agent" whatever its categories say; an app row its fir
 	// An agent reads the one agent word, though its stored category is pipeline
 	assert.equal(AGENT_LABEL, 'Agent');
 	assert.equal(entryLabel(AGENT), 'Agent');
-	// An app reads its first category through the shared formatter
+	// An app reads its first category through the shell's formatter
 	assert.equal(entryLabel({ id: 'rocketride.sql', categories: ['ai', 'chat'] }), 'AI');
+	// The catalog row and the desktop tile read one label table, so devtool reads "Dev Tool" here too
+	assert.equal(entryLabel({ id: 'acme.inspector', categories: ['devtool'] }), 'Dev Tool');
 	// An app filed under the stored category pipeline reads the category's label, "Agents"
 	assert.equal(entryLabel({ id: 'acme.flows', categories: ['pipeline'] }), 'Agents');
 	// An app that names no category has no sublabel at all

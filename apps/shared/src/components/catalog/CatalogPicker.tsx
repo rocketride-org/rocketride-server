@@ -20,14 +20,13 @@
 // it records of the viewer's actions (`onEvent`).
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getShellApi } from 'shell';
+import { formatCategory, getShellApi } from 'shell';
 import type { AppManifestEntry } from 'shell';
 import { AppDetailPanel } from './AppDetailPanel';
 import { AppListRowSkeleton } from './AppListRowSkeleton';
 import { CatalogBody } from './CatalogBody';
 import { CategoryFilter } from './CategoryFilter';
 import { isAgentEntry, isAnonymousEntry, launchEntry, type LaunchSurface } from './agentEntry';
-import { formatCategory } from './formatCategory';
 import { SHELL_PALETTE, type CatalogView, type ICatalogPalette } from './palette';
 import { useCatalogApps } from './useCatalogApps';
 
