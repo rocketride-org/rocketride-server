@@ -1157,7 +1157,10 @@ class DataConn(DAPConn):
         Handle write command (no semaphore operations needed).
 
         This resets the activity timer to prevent the pipe from being
-        considered a zombie for another 60 seconds.
+        considered a zombie for another 60 seconds: once when the write
+        starts, and again when it ends, as a tool call does, so a write that
+        ran longer than the zombie timeout does not leave the pipe to be
+        reaped before the client's next frame arrives.
         """
         # Resolve conn_pipe in the async scope so we can set in_use before dispatching
         pipe_id = args.get('pipeId', None)
@@ -1292,7 +1295,14 @@ class DataConn(DAPConn):
             _raise_if_cancelled(exc, pipe_id)
             raise
         finally:
+            # The write is over, whether it succeeded or failed: the zombie
+            # detector may look at the pipe again, and its idle clock restarts
+            # now, as a tool call's does. The clock was last set when the write
+            # started, so a write longer than the timeout would otherwise leave
+            # the pipe already expired and the next sweep would reap it before
+            # the client's close arrives
             conn_pipe.in_use = False
+            self._reset_pipe_activity(conn_pipe)
         return self.build_response(request)
 
     async def _cancel(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:

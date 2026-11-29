@@ -1,7 +1,8 @@
 import asyncio
+import contextlib
 import re
 import uuid
-from typing import Dict, List, Union, Optional, Coroutine
+from typing import Any, AsyncIterator, Dict, List, Union, Optional, Coroutine, Set
 from pydantic import BaseModel
 from rocketlib import Entry, getObject
 from ai.constants import CONST_HTTP_CHUNK_SIZE
@@ -10,6 +11,7 @@ from ai.modules.task.address import Target, check_endpoint_scope, format_target,
 from ai.modules.task.types import TaskError
 from fastapi.responses import Response
 from starlette.datastructures import UploadFile
+from starlette.requests import ClientDisconnect
 from rocketride import RocketRideClient
 
 
@@ -45,9 +47,119 @@ class RequestProcessing:
                 delivery into the pipe open rides the per-call allow-list in
                 ``cmd_data`` (the params work package), not the object metadata.
         """
+        # The connection the data goes through, the target it goes to, and the
+        # caller's own parameters for the call
         self._client = client
         self._token = address
         self.params: Dict[str, str] = dict(params or {})
+
+        # The pipes this request holds open right now, and whether its caller
+        # has gone away: a caller who disconnects has every one of them aborted
+        # (see _abort), because nobody is left to receive what they produce
+        self._pipes: Set[Any] = set()
+        self._abandoned = False
+
+    async def _abort(self) -> None:
+        """
+        Abort the request because its caller has gone: cancel every pipe it holds open.
+
+        The caller's HTTP connection is the only place the results could go, so
+        the work stops instead of finishing for nobody. Each pipe is cancelled
+        the way an SDK caller stops a request (``DataPipe.cancel``): the engine
+        refuses the request's next node and drops a text body it still holds,
+        and the close that follows only releases the pipe. A pipe that
+        finishes opening after this is cancelled as it opens (see ``_pipe``).
+        """
+        # Step 1: remember that the caller has gone, so a pipe whose open is
+        # still in flight is cancelled the moment it opens
+        self._abandoned = True
+
+        # Step 2: cancel every pipe open now. A pipe whose close finished in the
+        # meantime refuses the cancel; that is the race ending, not an error
+        for pipe in list(self._pipes):
+            try:
+                await pipe.cancel()
+            except Exception as e:
+                self._client.debug_message(f'Could not cancel pipe {pipe.pipe_id} of an abandoned request: {e}')
+
+    @contextlib.asynccontextmanager
+    async def _pipe(self, metadata: Dict, mime_type: str) -> AsyncIterator[Any]:
+        """
+        Open a pipe for one object of this request, held where an abort can reach it.
+
+        The SDK pipe's own context manager still opens and closes it; this
+        only keeps the open pipe in ``self._pipes`` for as long as the block runs.
+
+        Args:
+            metadata: The object's metadata for the open.
+            mime_type: The object's MIME type.
+
+        Yields:
+            The open pipe.
+
+        Raises:
+            ClientDisconnect: The caller went away while the pipe was opening;
+                the pipe has been cancelled and is closed on the way out.
+        """
+        async with await self._client.pipe(self._token, metadata, mime_type) as pipe:
+            # Step 1: hold the pipe for the request, so an abort reaches it
+            self._pipes.add(pipe)
+            try:
+                # Step 2: a caller who went away while this pipe was opening
+                # missed it in the abort: cancel it now and send nothing
+                if self._abandoned:
+                    await pipe.cancel()
+                    raise ClientDisconnect()
+                yield pipe
+            finally:
+                # Step 3: done or failed, the pipe is no longer this request's
+                # to cancel; the SDK context manager closes it next
+                self._pipes.discard(pipe)
+
+    async def _abort_when_disconnected(self, request: Request) -> None:
+        """
+        Wait for the caller to go away, then abort the request.
+
+        Started only once the request body has been read: until then the
+        connection's messages ARE the body, and this would take them from the
+        reader. From then on the next message the server delivers is the
+        disconnect, held until the connection drops (uvicorn, and Starlette's
+        middleware, do so), so this waits on it rather than polling.
+
+        Args:
+            request: The request, its body already read.
+        """
+        # Step 1: wait for the disconnect; with the body read nothing else arrives
+        while (await request.receive()).get('type') != 'http.disconnect':
+            pass
+
+        # Step 2: nobody is left to receive the results, so stop producing them
+        self._client.debug_message(f'The caller of "{self._token}" disconnected; aborting its request')
+        await self._abort()
+
+    @contextlib.asynccontextmanager
+    async def _abort_on_disconnect(self, request: Request) -> AsyncIterator[None]:
+        """
+        Abort the request when its caller goes away while the block runs.
+
+        Entered once the body has been read, around the work that produces
+        the results (see ``_abort_when_disconnected``).
+
+        Args:
+            request: The request, its body already read.
+
+        Yields:
+            Nothing; the block is the work being watched.
+        """
+        # Step 1: watch the connection while the pipeline works on the request
+        watcher = asyncio.create_task(self._abort_when_disconnected(request))
+        try:
+            yield
+        finally:
+            # Step 2: the work is over, or failed: stop watching before the
+            # response goes out, so the watcher never outlives the request
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
 
     async def _send_stream(
         self, request: Request, unique_key: str = 'body'
@@ -100,23 +212,32 @@ class RequestProcessing:
             self._client.debug_message(f'Starting stream for {filename} with MIME type: {mime_type}')
 
             # Allocate a pipe with context manager
-            async with await self._client.pipe(self._token, obj_metadata, mime_type) as pipe:
+            async with self._pipe(obj_metadata, mime_type) as pipe:
                 self._client.debug_message(f'Opened pipe {pipe.pipe_id} for stream {filename}')
 
-                # Stream the request body directly through the pipe
+                # Stream the request body directly through the pipe. A caller
+                # who disconnects mid-body leaves only part of the object: it is
+                # aborted, never closed as if what arrived were the whole of it
                 total_bytes = 0
-                async for chunk in request.stream():
-                    if chunk:
-                        total_bytes += len(chunk)
-                        await pipe.write(chunk)
+                try:
+                    async for chunk in request.stream():
+                        if chunk:
+                            total_bytes += len(chunk)
+                            await pipe.write(chunk)
+                except ClientDisconnect:
+                    await self._abort()
+                    raise
 
                 # Update object size if we didn't have it before
                 if not hasattr(obj, 'size') or obj.size is None:
                     obj.size = total_bytes
                     obj.storeSize = total_bytes
 
-                # Get result before context manager closes
-                results = await pipe.close()
+                # Get result before context manager closes. A text body's
+                # pipeline work runs inside this close, so a caller who
+                # disconnects while it runs aborts it
+                async with self._abort_on_disconnect(request):
+                    results = await pipe.close()
 
                 self._client.debug_message(
                     f'Successfully streamed {total_bytes} bytes for {filename} through pipe {pipe.pipe_id}'
@@ -158,7 +279,7 @@ class RequestProcessing:
             self._client.debug_message(f'Starting streaming upload for {filename} with MIME type: {mime_type}')
 
             # Allocate a pipe
-            async with await self._client.pipe(self._token, obj_metadata, mime_type) as pipe:
+            async with self._pipe(obj_metadata, mime_type) as pipe:
                 self._client.debug_message(f'Opened pipe {pipe.pipe_id} for file {filename}')
 
                 # Stream the file content directly through the pipe
@@ -217,7 +338,7 @@ class RequestProcessing:
             obj.storeSize = obj.size
 
             # Allocate a pipe
-            async with await self._client.pipe(self._token, obj.toDict(), mime_type) as pipe:
+            async with self._pipe(obj.toDict(), mime_type) as pipe:
                 self._client.debug_message(
                     f'Opened pipe {pipe.pipe_id} for content "{filename}" with MIME type: {mime_type}'
                 )
@@ -371,8 +492,10 @@ class RequestProcessing:
 
                 send_coroutines.append(coro)
 
-            # Execute all coroutines concurrently
-            keyed_results = await asyncio.gather(*send_coroutines, return_exceptions=False)
+            # Execute all coroutines concurrently. The form has been read whole,
+            # so from here a caller who disconnects aborts every pipe still running
+            async with self._abort_on_disconnect(request):
+                keyed_results = await asyncio.gather(*send_coroutines, return_exceptions=False)
 
             # Process results
             for unique_key, result, obj in keyed_results:

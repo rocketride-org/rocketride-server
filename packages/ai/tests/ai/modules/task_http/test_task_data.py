@@ -12,6 +12,8 @@ interesting logic lives in the ``RequestProcessing`` helper:
 - ``_processSingle`` — wraps ``_send_stream`` and merges its result
 - ``process`` — picks multipart vs single based on Content-Type
 - ``task_Data`` — top-level handler error path (client connect failure)
+- a caller who disconnects — mid-body, or while the pipeline works on
+  what it sent — has its request aborted (its pipes cancelled)
 
 The pipe is faked with a small async context-manager stand-in so the
 test never touches a real ``RocketRideClient``.
@@ -19,10 +21,12 @@ test never touches a real ``RocketRideClient``.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from starlette.requests import ClientDisconnect
 
 from ai.modules.task_http.task_data import (
     DataResult,
@@ -43,6 +47,8 @@ class _FakePipe:
         """Capture write calls and store the close-result and optional failure."""
         self.pipe_id = 'pipe-1'
         self.writes = []
+        # Every frame the request sent, in order: write, cancel, close
+        self.calls = []
         self._result = result if result is not None else {'data': b'ok'}
         self._raise_on = raise_on
 
@@ -51,12 +57,18 @@ class _FakePipe:
         if self._raise_on == 'write':
             raise RuntimeError('write failed')
         self.writes.append(chunk)
+        self.calls.append('write')
 
     async def close(self):
         """Return the canned result (or raise if configured to)."""
+        self.calls.append('close')
         if self._raise_on == 'close':
             raise RuntimeError('close failed')
         return self._result
+
+    async def cancel(self):
+        """Record the cancel an abandoned request sends."""
+        self.calls.append('cancel')
 
 
 class _FakePipeCM:
@@ -73,6 +85,99 @@ class _FakePipeCM:
     async def __aexit__(self, exc_type, exc, tb):
         """No-op; the pipe is fully owned by the test."""
         return None
+
+
+class _SdkPipeCM(_FakePipeCM):
+    """A pipe context manager that closes the pipe on the way out, as the SDK's ``DataPipe`` does."""
+
+    async def __aexit__(self, exc_type, exc, tb):
+        """Close the pipe unless the block already did (the SDK's close runs once)."""
+        if 'close' not in self._pipe.calls:
+            await self._pipe.close()
+        return None
+
+
+class _WorkingPipe(_FakePipe):
+    """A pipe whose close runs the pipeline until the request is cancelled, as a text body's close does."""
+
+    def __init__(self):
+        """Start with the pipeline idle and the request not cancelled."""
+        # `working` tells the test the close is running; `_cancelled` ends it
+        super().__init__()
+        self.working = asyncio.Event()
+        self._cancelled = asyncio.Event()
+
+    async def close(self):
+        """Run until cancelled, then fail the way the engine answers a cancelled request."""
+        # Record the close and say the pipeline is working on the body
+        self.calls.append('close')
+        self.working.set()
+
+        # Only a cancel ends the work, and it ends as the request's own failure
+        await self._cancelled.wait()
+        raise RuntimeError('TASK_CANCELLED: the request was cancelled')
+
+    async def cancel(self):
+        """Record the cancel and stop the work in flight."""
+        self.calls.append('cancel')
+        self._cancelled.set()
+
+
+class _Request:
+    """An HTTP request as the door reads it: its body (a stream or a form), then the connection's next message."""
+
+    def __init__(self, chunks=(), *, fields=(), content_type='text/plain', disconnect_mid_body=False, leaves=None):
+        """
+        Describe the caller.
+
+        Args:
+            chunks: The body as it arrives, chunk by chunk.
+            fields: The form's ``(name, value)`` items, for a multipart request.
+            content_type: The request's Content-Type.
+            disconnect_mid_body: The caller goes away after the chunks, before the body ends.
+            leaves: Awaited before the caller goes away once the body is read;
+                None for a caller who stays connected.
+        """
+        # What the door reads (headers, then a body stream or a form), and how the caller behaves
+        self.headers = {'Content-Type': content_type}
+        self._chunks = list(chunks)
+        self._fields = list(fields)
+        self._disconnect_mid_body = disconnect_mid_body
+        self._leaves = leaves
+
+    async def stream(self):
+        """Yield the body as Starlette does: a disconnect mid-body raises ClientDisconnect."""
+        # The chunks that arrived, then either the end of the body or the disconnect
+        for chunk in self._chunks:
+            yield chunk
+        if self._disconnect_mid_body:
+            raise ClientDisconnect()
+        yield b''
+
+    async def form(self):
+        """The form, read whole, as Starlette's parser hands it over."""
+        return SimpleNamespace(multi_items=lambda: list(self._fields))
+
+    async def receive(self):
+        """The message after the body: the disconnect when the caller leaves; nothing while it stays."""
+        # A caller who stays sends nothing more; one who leaves does so when the test says
+        if self._leaves is None:
+            await asyncio.Event().wait()
+        await self._leaves()
+        return {'type': 'http.disconnect'}
+
+
+def _stub_objects(monkeypatch):
+    """Replace rocketlib's object factory with a plain record the door can size and describe."""
+    from ai.modules.task_http import task_data as task_data_mod
+
+    monkeypatch.setattr(
+        task_data_mod,
+        'getObject',
+        lambda filename=None: SimpleNamespace(
+            objectId='oid', size=None, storeSize=None, toDict=lambda: {'objectId': 'oid'}
+        ),
+    )
 
 
 def _make_client(pipe=None):
@@ -523,3 +628,106 @@ async def test_a_scoped_key_is_held_to_the_dotted_address_under_any_root(monkeyp
     assert target == '=team/1234abcd/acme.billing.webhook_1'
     target, body = await _through_door(monkeypatch, '=team/1234abcd/acme.other.webhook_1', scoped)
     assert target is None and 'Error' in body
+
+
+# ---------------------------------------------------------------------------
+# A caller who disconnects has its request aborted, not finished for nobody
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_caller_who_disconnects_mid_body_aborts_the_object_instead_of_completing_it(monkeypatch):
+    """What arrived before the disconnect is not the object: its pipe is cancelled before the close releases it."""
+    # A pipe that closes on the way out like the SDK's: without the abort,
+    # that close would hand the partial body to the pipeline as complete
+    _stub_objects(monkeypatch)
+    pipe = _FakePipe()
+    client = _make_client()
+    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
+    proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
+
+    results = await proc._processSingle(_Request([b'half of the '], disconnect_mid_body=True))
+
+    # Cancelled first, so the close only releases the pipe; nothing is reported done
+    assert pipe.calls == ['write', 'cancel', 'close']
+    assert results.objectsCompleted == 0
+    assert results.objects['body']['status'] == 'Error'
+
+
+@pytest.mark.asyncio
+async def test_a_caller_who_disconnects_while_the_pipeline_works_aborts_it(monkeypatch):
+    """The body arrived whole and the caller left during the close, where a text body's work runs: the work is cancelled."""
+    # The close runs until the request is cancelled, and the caller leaves once it is running
+    _stub_objects(monkeypatch)
+    pipe = _WorkingPipe()
+    client = _make_client()
+    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
+    proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
+
+    # Without the abort the close would run on for nobody: bounded, so the
+    # test fails instead of hanging
+    results = await asyncio.wait_for(proc._processSingle(_Request([b'summarise this'], leaves=pipe.working.wait)), 5)
+
+    # The work in flight was cancelled and the object is not counted as done
+    assert pipe.calls == ['write', 'close', 'cancel']
+    assert results.objectsCompleted == 0
+    assert results.objects['body']['status'] == 'Error'
+
+
+@pytest.mark.asyncio
+async def test_a_caller_who_stays_connected_is_never_aborted(monkeypatch):
+    """The watch ends with the work: a request whose caller is still there completes and nothing is cancelled."""
+    # A caller who never leaves: the connection delivers nothing after the body
+    _stub_objects(monkeypatch)
+    pipe = _FakePipe(result={'data': b'answer'})
+    client = _make_client()
+    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
+    proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
+
+    results = await asyncio.wait_for(proc._processSingle(_Request([b'hello'])), 5)
+
+    # Written and closed as usual; no cancel, and the object completed
+    assert pipe.calls == ['write', 'close']
+    assert results.objectsCompleted == 1
+    assert results.objects['body']['status'] == 'OK'
+
+
+@pytest.mark.asyncio
+async def test_a_caller_who_disconnects_during_a_form_aborts_every_field_still_running(monkeypatch):
+    """Each form field runs on its own pipe; the caller leaving while they run cancels all of them."""
+    # Two text fields, each on a pipe whose close runs until cancelled; the
+    # caller leaves once both are running
+    _stub_objects(monkeypatch)
+    pipes = [_WorkingPipe(), _WorkingPipe()]
+    client = _make_client()
+    client.pipe = AsyncMock(side_effect=[_SdkPipeCM(pipe) for pipe in pipes])
+    proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
+    request = _Request(
+        fields=[('question', 'What is this?'), ('context', 'A contract')],
+        content_type='multipart/form-data; boundary=x',
+        leaves=lambda: asyncio.gather(*(pipe.working.wait() for pipe in pipes)),
+    )
+
+    results = await asyncio.wait_for(proc._processMultipart(request), 5)
+
+    # Both pipes were cancelled while they worked; neither field is counted as done
+    assert [pipe.calls for pipe in pipes] == [['write', 'close', 'cancel']] * 2
+    assert results.objectsRequested == 2
+    assert results.objectsCompleted == 0
+
+
+@pytest.mark.asyncio
+async def test_a_pipe_that_opens_after_the_caller_left_is_cancelled_at_once():
+    """An open still in flight when the caller left was not there to cancel: it is cancelled as it opens and sends nothing."""
+    # The caller has already gone when this pipe finishes opening
+    pipe = _FakePipe()
+    client = _make_client()
+    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
+    proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
+    await proc._abort()
+
+    # The block never runs: the pipe is cancelled, then closed on the way out
+    with pytest.raises(ClientDisconnect):
+        async with proc._pipe({'name': 'late'}, 'text/plain'):
+            pytest.fail('nothing is sent for a caller who has gone')
+    assert pipe.calls == ['cancel', 'close']

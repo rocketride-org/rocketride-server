@@ -7,7 +7,7 @@ this test file focuses on the pure-logic and small-state methods:
 
 - ``_determine_lane`` — MIME-type → lane router
 - ``_begin`` / ``_end`` — per-lane framing dispatchers
-- ``_reset_pipe_activity`` — timestamp setter
+- ``_reset_pipe_activity`` — timestamp setter, and a write restarting it when it ends
 - ``_cleanup_pipe`` — pipe lifecycle finaliser (with monitoring side effects)
 - ``_write`` / ``_close`` on the text lane — UTF-8 decoding across writes
 """
@@ -514,6 +514,42 @@ def test_reset_pipe_activity_updates_last_activity_timestamp(monkeypatch):
     pipe_conn = SimpleNamespace(last_activity_time=0.0, pipe_id='p-1')
     conn._reset_pipe_activity(pipe_conn)
     assert pipe_conn.last_activity_time == 1234.5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fails', [False, True], ids=['write-succeeds', 'write-fails'])
+async def test_a_write_restarts_the_idle_clock_when_it_ends(monkeypatch, fails):
+    """A write that ran longer than the zombie timeout leaves the pipe freshly active, as a tool call does."""
+    from ai.modules.data import data_conn as data_conn_mod
+
+    # A clock the test moves: the write starts at 0 and the pipeline holds it
+    # for twice the zombie timeout before it returns (or raises)
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    conn._pipe_timeout = 60
+    conn_pipe.lane = 'json'
+    now = [0.0]
+    monkeypatch.setattr(data_conn_mod.time, 'time', lambda: now[0])
+
+    def slow_write(_json):
+        """The pipeline's work on the write: the clock moves on while it runs."""
+        now[0] = 2 * conn._pipe_timeout
+        if fails:
+            raise RuntimeError('node blew up')
+
+    conn_pipe.pipe.writeJson.side_effect = slow_write
+
+    # The write itself; a failing one still leaves the pipe open for its close
+    if fails:
+        with pytest.raises(RuntimeError, match='node blew up'):
+            await conn._write({}, {'pipeId': 1, 'data': b'{"k": 1}'})
+    else:
+        await conn._write({}, {'pipeId': 1, 'data': b'{"k": 1}'})
+
+    # The idle clock restarted when the write ended, not when it began, so the
+    # next sweep finds the pipe idle for no time at all and leaves it for the close
+    assert not conn_pipe.in_use
+    assert conn_pipe.last_activity_time == 2 * conn._pipe_timeout
+    assert now[0] - conn_pipe.last_activity_time <= conn._pipe_timeout
 
 
 # ---------------------------------------------------------------------------
