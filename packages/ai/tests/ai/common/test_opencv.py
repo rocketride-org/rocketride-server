@@ -1,0 +1,81 @@
+"""Unit tests for ai.common.opencv: the shim refuses a cv2 that lacks the contrib build's functions.
+
+The four opencv wheels unpack into one cv2 folder and the last one installed
+owns it, so the shim checks the imported cv2 itself. Nothing is installed and
+no real cv2 is imported: ``depends`` and ``cv2`` are doubles, and the shim is
+imported afresh for each test (its checks run at import).
+"""
+
+import importlib
+import sys
+import types
+
+import pytest
+
+import ai.common
+
+
+def _cv2_double(ximgproc=None, contrib=True, headless=False):
+    """A cv2 stand-in: an optional ``ximgproc`` and the ``version`` flags of the build that owns the folder."""
+    module = types.ModuleType('cv2')
+    module.__file__ = '/site-packages/cv2/__init__.py'
+    module.version = types.SimpleNamespace(opencv_version='4.13.0.92', contrib=contrib, headless=headless)
+    if ximgproc is not None:
+        module.ximgproc = ximgproc
+    return module
+
+
+def _import_shim(monkeypatch, cv2):
+    """
+    Import ai.common.opencv afresh over ``cv2`` with a recording ``depends``.
+
+    Returns:
+        ``(module, installed)``: the shim and the requirements files it installed, in order.
+    """
+    # 1. The doubles: depends records instead of installing, and cv2 is the given build
+    installed = []
+    depends = types.ModuleType('depends')
+    depends.__file__ = '/engine/lib/depends.py'
+    depends.depends = installed.append
+    monkeypatch.setitem(sys.modules, 'depends', depends)
+    monkeypatch.setitem(sys.modules, 'cv2', cv2)
+
+    # 2. A fresh import: monkeypatch puts back the shim (module and package attribute) another test imported
+    monkeypatch.delitem(sys.modules, 'ai.common.opencv', raising=False)
+    monkeypatch.setattr(ai.common, 'opencv', None, raising=False)
+    return importlib.import_module('ai.common.opencv'), installed
+
+
+def _contrib_ximgproc():
+    """The ``cv2.ximgproc`` of a contrib build: niBlackThreshold is a function."""
+    return types.SimpleNamespace(niBlackThreshold=lambda *args, **kwargs: None)
+
+
+def test_a_contrib_build_imports_after_both_installs(monkeypatch):
+    """A cv2 with niBlackThreshold is handed out, after the subset wheels and then the full one."""
+    cv2 = _cv2_double(ximgproc=_contrib_ximgproc(), headless=True)
+    shim, installed = _import_shim(monkeypatch, cv2)
+    assert shim.cv2 is cv2
+    assert [path.rsplit('/', 1)[-1] for path in installed] == ['requirements_1.txt', 'requirements_2.txt']
+
+
+def test_a_plain_build_is_refused_with_its_name_and_the_repair(monkeypatch):
+    """A plain headless build owning cv2 fails the import, naming itself, the need and the reinstall command."""
+    # The plain headless wheel's files won: no ximgproc at all
+    with pytest.raises(ImportError) as refused:
+        _import_shim(monkeypatch, _cv2_double(contrib=False, headless=True))
+    message = str(refused.value)
+
+    # The message names the build, what OCR needs from it, and the command that repairs it
+    assert 'is opencv-python-headless 4.13.0.92' in message
+    assert 'cv2.ximgproc.niBlackThreshold' in message and 'img2table' in message
+    assert '"/engine/lib/depends.py" install --reinstall-package opencv-contrib-python' in message
+    assert '"opencv-contrib-python==' in message and 'Stop every engine' in message
+
+
+def test_an_empty_ximgproc_left_by_the_contrib_stubs_is_refused(monkeypatch):
+    """A plain build over a contrib one keeps the stub folder, which cv2 imports as an empty ximgproc."""
+    # cv2's loader imported the leftover cv2/ximgproc folder: the name exists, the function does not
+    empty = types.ModuleType('cv2.ximgproc')
+    with pytest.raises(ImportError, match='is opencv-python 4.13.0.92, which has no cv2.ximgproc.niBlackThreshold'):
+        _import_shim(monkeypatch, _cv2_double(ximgproc=empty, contrib=False, headless=False))
