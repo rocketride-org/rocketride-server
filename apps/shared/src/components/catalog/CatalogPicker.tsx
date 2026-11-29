@@ -12,15 +12,16 @@
 // endpoint dialog). home-ui's store and hello-ui's catalog both mount this;
 // neither draws a second one.
 //
-// What the picker owns: the catalog read (`rrext_public_catalog`), the
-// category filter, an entry's action (sign in, open, subscribe, add to the
+// What the picker owns: the catalog read (`rrext_public_catalog`, every page
+// of it, see catalogPaging), the category filter (over the entries held),
+// an entry's action (sign in, open, subscribe, add to the
 // desktop) and the detail panel. What the HOST owns: everything around it
 // (navigation, a heading, the grid/list toggle, a footer), the colours
 // (`palette`; none = the shell theme), how a sign-in is asked for, and what
 // it records of the viewer's actions (`onEvent`).
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { formatCategory, getShellApi } from 'shell';
+import { EmptyState, formatCategory, getShellApi } from 'shell';
 import type { AppManifestEntry } from 'shell';
 import { AppDetailPanel } from './AppDetailPanel';
 import { AppListRowSkeleton } from './AppListRowSkeleton';
@@ -93,9 +94,11 @@ export interface ICatalogPickerProps {
  * @param props - {@link ICatalogPickerProps}.
  */
 export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, view = 'grid', palette, excludeIds, onSignIn, onEvent, onReadyChange, footer }) => {
+	// The host's colours, and the catalog read: every page of it, under the
+	// host's shell filter (the one filter the server applies)
 	const t = palette ?? SHELL_PALETTE;
 	const query = useMemo(() => (shell ? { shell } : undefined), [shell]);
-	const { apps: catalogApps, loading, timedOut, failed, patchApp } = useCatalogApps(query);
+	const { apps: catalogApps, loading, loadingMore, timedOut, failed, patchApp } = useCatalogApps(query);
 	const cm = ConnectionManager.getInstance();
 
 	const [activeCategory, setActiveCategory] = useState('all');
@@ -276,7 +279,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 				</div>
 			)}
 
-			{/* The entries: placeholder rows on a slow load, a message when there are none */}
+			{/* The entries: placeholder rows on a slow load, a message when there are none (not while more pages are coming) */}
 			{isInitialLoad ? (
 				showSkeleton ? (
 					<div style={{ paddingTop: 20 }}>
@@ -285,12 +288,24 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 						))}
 					</div>
 				) : null
-			) : filteredApps.length === 0 ? (
+			) : filteredApps.length === 0 && !loadingMore ? (
 				<p style={{ padding: '40px 0', color: t.textMuted, fontSize: 14, textAlign: 'center' }}>
 					{(timedOut || failed) && catalogApps.length === 0 ? "Couldn't load the catalog." : activeCategory !== 'all' ? 'Nothing in this category.' : 'Nothing in the catalog yet.'}
 				</p>
 			) : (
 				<CatalogBody apps={filteredApps} t={t} view={view} onOpen={handleAppClick} getCtaLabel={getCtaLabel} onCta={handleCta} />
+			)}
+
+			{/* The end of the list: said while the later pages are read, and when one of them failed */}
+			{!isInitialLoad && loadingMore && (
+				<div style={{ marginTop: 24 }}>
+					<EmptyState title="Loading the rest of the catalog…" />
+				</div>
+			)}
+			{!isInitialLoad && !loadingMore && failed && catalogApps.length > 0 && (
+				<div style={{ marginTop: 24 }}>
+					<EmptyState title="Couldn't load the rest of the catalog." description="The entries above are the ones that loaded. Open the catalog again to read the rest." />
+				</div>
 			)}
 
 			{!isInitialLoad && footer}
