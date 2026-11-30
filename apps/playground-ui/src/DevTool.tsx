@@ -117,6 +117,25 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 	// The newest move's ticket: an open whose read answers after a later move started is dropped.
 	const moveSeq = useRef(0);
 
+	/**
+	 * Drops the read a frame made of a connection before the tree was known.
+	 * Called wherever the sidebar itself writes that connection's row: the
+	 * user's open supersedes the earlier read, whose older label must not be
+	 * judged against the row the open wrote and written back over it.
+	 *
+	 * @param connectionId - The connection whose row is being written.
+	 */
+	const forgetEarlyRead = useCallback((connectionId: string) => {
+		setEarlyReads((cur) => {
+			// step: nothing is kept for it: the same object back, so no re-render
+			if (!(connectionId in cur)) return cur;
+			// step: off the waiting list, the others untouched
+			const next = { ...cur };
+			delete next[connectionId];
+			return next;
+		});
+	}, []);
+
 	// The fronted tab decides which connection is highlighted, when the host says.
 	const shownConnection = activeDocKey !== undefined ? activeDocKey || null : (active?.connectionId ?? null);
 
@@ -153,13 +172,15 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 				// step: a later move superseded this one while its read was out
 				if (ticket !== moveSeq.current) return;
 			}
-			// step: the row records the open; the tab opens (or comes to the front) on a New conversation
+			// step: the row records the open (a read its frame made before the tree was known is
+			// superseded by it); the tab opens (or comes to the front) on a New conversation
+			forgetEarlyRead(key);
 			void openAgent(key, label);
 			documents?.open(key, label.name);
 			channel.sendEvent('open', { connectionId: key, sessionId: null } satisfies OpenEvent);
 			markActive({ connectionId: key, sessionId: null });
 		},
-		[channel, client, documents, isConnected, markActive, openAgent]
+		[channel, client, documents, forgetEarlyRead, isConnected, markActive, openAgent]
 	);
 
 	/**
@@ -175,7 +196,10 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 	 */
 	const moveConnection = useCallback(
 		(from: string, move: PendingMove) => {
-			// step: the source's row first, so the tree never lacks the connection
+			// step: the source's row first, so the tree never lacks the connection; an earlier
+			// read kept for either address is superseded by this move
+			forgetEarlyRead(move.to);
+			forgetEarlyRead(from);
 			void openAgent(move.to, move.label);
 			// step: the pipe's row goes only when a read tree shows it with nothing under it and the
 			// store, asked about its whole catalog, confirms none is kept there: a removal deletes
@@ -190,7 +214,7 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 			channel.sendEvent('open', { connectionId: move.to, sessionId: null } satisfies OpenEvent);
 			markActive({ connectionId: move.to, sessionId: null });
 		},
-		[channel, documents, loaded, markActive, openAgent, removeConnection]
+		[channel, documents, forgetEarlyRead, loaded, markActive, openAgent, removeConnection]
 	);
 
 	// A connection waiting to move moves when its tab is the one in front: moved from
@@ -294,13 +318,14 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 			// step: opening a connection records its use (the row's date is when it was used last,
 			// which the browser's landing reads), with the label the tree already holds
 			const group = tree.find((n) => n.group.id === connectionId)?.group;
+			forgetEarlyRead(connectionId);
 			if (group) void openAgent(connectionId, { name: group.title, icon: group.icon, way: group.subtitle });
 			// step: its tab opens (or comes to the front) on the conversation
 			documents?.open(connectionId, group?.title ?? connectionId);
 			channel.sendEvent('open', { connectionId, sessionId } satisfies OpenEvent);
 			markActive({ connectionId, sessionId });
 		},
-		[channel, documents, markActive, openAgent, tree]
+		[channel, documents, forgetEarlyRead, markActive, openAgent, tree]
 	);
 
 	return (
