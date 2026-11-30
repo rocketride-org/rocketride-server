@@ -46,7 +46,8 @@
 // A workspace with NO list yet reads as today's default with the Playground
 // added (workspace/devToolPins' readDevToolPinsOrDefault): the builtins, as
 // pin() materialises them, then the Playground. Every write below starts
-// from that list, so the first install, removal or move stores it.
+// from that list, so the first install, removal or move stores it; a write
+// made before the bag has loaded waits for it (pinEdits.ts).
 // =============================================================================
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
@@ -58,6 +59,8 @@ import { builtinServesHost, getBuiltinTools } from 'shared/tools/core';
 import { appPartition } from 'shell/src/workspace/workspaceStore';
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
 import type { ToolTab } from 'shared/tools/core/chrome/types';
+import { applyPinsEdit, pinEdit, unpinEdit } from './pinEdits';
+import type { PinsBag } from './pinEdits';
 
 
 /** A manifest entry's dev-tool membership (`categories` contains 'devTool'). */
@@ -228,33 +231,41 @@ export function useDevToolPins(): DevToolPins {
 		return () => offs.forEach((off) => off());
 	}, [pins, appManifest]);
 
+	// The bag as the writes see it (pinEdits.ts): until its first snapshot has
+	// landed it is empty whatever the workspace file holds, so an edit waits
+	// for the snapshot and applies to the list as stored. The list is read
+	// when the edit applies, so two edits made in one render both land.
+	const bag = useMemo<PinsBag>(() => ({
+		loaded: readyStore === store,
+		ready: store.ready,
+		read: () => readDevToolPinsOrDefault(store.snapshot(), builtinPins()),
+		write: (next) => store.set(DEV_TOOL_PINS_KEY, next),
+	}), [readyStore, store]);
+
+	// The first pin materialises the builtins before it (pinEdit), the same
+	// rule as useToolStrip's toggleBuiltin materialisation.
 	const pin = useCallback((appId: string) => {
-		if (list.includes(appId)) return;
-		// FIRST pin has to materialise the list: an EMPTY list (a stored one,
-		// or the bag before its snapshot lands; a workspace with no list
-		// already reads as the default above) means "every builtin shows",
-		// but a list that EXISTS is the
-		// enablement allowlist. Appending to the empty list would therefore
-		// silently disable every builtin tab (the pane stack then falls back
-		// to this very pin while the rail still shows the builtin icons).
-		// Same rule as useToolStrip's toggleBuiltin materialisation.
-		const base = list.length === 0 ? builtinPins() : list;
-		store.set(DEV_TOOL_PINS_KEY, [...base, appId]);
-	}, [list, store]);
+		applyPinsEdit(bag, pinEdit(appId, builtinPins()));
+	}, [bag]);
 
 	const unpin = useCallback((appId: string) => {
-		store.set(DEV_TOOL_PINS_KEY, list.filter((id) => id !== appId));
-	}, [list, store]);
+		applyPinsEdit(bag, unpinEdit(appId));
+	}, [bag]);
+
+	// The chrome hands back a WHOLE list it built from `list`.
+	const setList = useCallback((next: string[]) => {
+		// step: before the bag has loaded that list was built from the empty bag, and
+		// storing it would replace the workspace's own list: it is refused, and the
+		// strip shows the stored list once it lands
+		if (!bag.loaded) return;
+		bag.write(next);
+	}, [bag]);
 
 	// The chrome hands back ITS container ids; entries it never declared keep
 	// their slot (a store tool the server has not listed this session).
-	const setList = useCallback((next: string[]) => {
-		store.set(DEV_TOOL_PINS_KEY, next);
-	}, [store]);
-
 	const setTabOrder = useCallback((orderedIds: string[]) => {
-		store.set(DEV_TOOL_PINS_KEY, applyContainerOrder(orderedIds, list));
-	}, [list, store]);
+		applyPinsEdit(bag, (current) => applyContainerOrder(orderedIds, current));
+	}, [bag]);
 
 	return { list, setList, pins, tabOrder, catalog, pinnedTools, pin, unpin, setTabOrder };
 }

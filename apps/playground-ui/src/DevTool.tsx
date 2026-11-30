@@ -9,7 +9,9 @@
  *   - the SIDEBAR (the controller) draws the search and the connections tree
  *     and owns the history catalog: frames send it their saved
  *     conversations' rows. It opens every connection: a pipe's address is
- *     read first, so its tab is keyed by the source the Playground picks;
+ *     read first, so its tab is keyed by the source the Playground picks.
+ *     A pipe it could not read opens under its own address until its frame
+ *     reads it, then moves to its source's;
  *   - each FRAME is one connection's tab (docKey = the source's address). A
  *     frame with no address (a single-frame host before the first open)
  *     shows the picker.
@@ -18,7 +20,7 @@
  *   sidebar → frames  'open'   {connectionId, sessionId}   show a conversation (null = new)
  *   sidebar → frames  'pick'   {}                          show the picker (single-frame hosts)
  *   frame → sidebar   'saved'  AgentSessionMeta            commit a conversation's row
- *   frame → sidebar   'agent'  {connectionId, name, icon, onItsOwn, way}
+ *   frame → sidebar   'agent'  {connectionId, name, icon, onItsOwn, way, moveTo?}
  *   frame → sidebar   'chose'  {address, name}             open a connection
  *   frame → sidebar   'active' {connectionId, sessionId}   what the frame shows
  */
@@ -31,6 +33,7 @@ import { AgentPicker } from './components/AgentPicker';
 import { ConnectionsTree } from './components/ConnectionsTree';
 import { ConversationPane } from './components/ConversationPane';
 import { loadAgent } from './core/agentInfo';
+import { movedKey, rowWanted } from './core/connectionRules';
 import type { AgentSessionMeta } from './core/history';
 import type { AgentInfo } from './core/model';
 import { useSelection, useViewChoice } from './core/selection';
@@ -56,6 +59,8 @@ interface AgentEvent {
 	onItsOwn: boolean;
 	/** The way in, when the agent has more than one. */
 	way?: string;
+	/** The source's address, when the connection is open under another one (a pipe's) and belongs there. */
+	moveTo?: string;
 }
 
 /** 'chose' payload. */
@@ -68,6 +73,14 @@ interface ChoseEvent {
 interface ActiveEvent {
 	connectionId: string;
 	sessionId: string | null;
+}
+
+/** A connection waiting to move to its source's address, as its frame read it. */
+interface PendingMove {
+	/** The source's address. */
+	to: string;
+	/** The agent's name, icon and way in. */
+	label: ConnectionLabel;
 }
 
 // =============================================================================
@@ -89,10 +102,17 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 	const [shownSessions, setShownSessions] = useState<Readonly<Record<string, string | null>>>({});
 	const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 	const [onItsOwn, setOnItsOwn] = useState<ReadonlySet<string>>(new Set());
-	const { tree, commit, openAgent } = connections;
+	// Connections opened under a pipe's address whose frame has read the source they belong under, by that address.
+	const [moves, setMoves] = useState<Readonly<Record<string, PendingMove>>>({});
+	const { tree, commit, openAgent, removeConnection } = connections;
 	// The tree as of the latest render, for handlers subscribed once.
 	const treeRef = useRef(tree);
 	treeRef.current = tree;
+	// The newest move's ticket: an open whose read answers after a later move started is dropped.
+	const moveSeq = useRef(0);
+
+	// The fronted tab decides which connection is highlighted, when the host says.
+	const shownConnection = activeDocKey !== undefined ? activeDocKey || null : (active?.connectionId ?? null);
 
 	/** Records what a frame shows: the latest move, and that connection's conversation. */
 	const markActive = useCallback((event: ActiveEvent) => {
@@ -104,10 +124,15 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 	 * Opens an address in a New conversation, in its own tab. A pipe's address
 	 * is read first, so the tab is keyed by the source the Playground picks
 	 * (the same key the canvas button opens); a failed read opens the address
-	 * as given, and its tab says why it cannot be used.
+	 * as given, and its tab says why it cannot be used. A move started while
+	 * the read is out (another open, a click in the tree) wins: this open is
+	 * then dropped, so it never fronts its tab over the user's later choice.
 	 */
 	const openAddress = useCallback(
 		async (address: string, name: string) => {
+			// step: this open is now the newest move
+			const ticket = ++moveSeq.current;
+			// step: a pipe's address is read first, so its tab is keyed by the source the Playground picks
 			let key = address;
 			let label: ConnectionLabel = { name };
 			if (client && isConnected && address.split('.').length === 2) {
@@ -116,9 +141,13 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 					key = connectionKey(agent.source, address);
 					label = { name: agent.listing.name, icon: agent.listing.icon, way: wayName(agent.sources, agent.source) };
 				} catch {
-					// step: the frame reads it again and shows the failure on its page
+					// step: the frame reads it again and shows the failure on its page; a read
+					// that succeeds there moves the connection to its source's address
 				}
+				// step: a later move superseded this one while its read was out
+				if (ticket !== moveSeq.current) return;
 			}
+			// step: the row records the open; the tab opens (or comes to the front) on a New conversation
 			void openAgent(key, label);
 			documents?.open(key, label.name);
 			channel.sendEvent('open', { connectionId: key, sessionId: null } satisfies OpenEvent);
@@ -126,6 +155,48 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 		},
 		[channel, client, documents, isConnected, markActive, openAgent]
 	);
+
+	/**
+	 * Moves a connection open under a pipe's address to its source's, once its
+	 * frame has read it: the row under the source records the open, the
+	 * pipe's row goes when it holds no conversations (it was only the
+	 * placeholder an unread open wrote) and stays when it holds older ones,
+	 * and the source's tab takes the pipe's place in front.
+	 */
+	const moveConnection = useCallback(
+		(from: string, move: PendingMove) => {
+			// step: the source's row first, so the tree never lacks the connection
+			void openAgent(move.to, move.label);
+			// step: the pipe's row goes only when the tree holds nothing under it: a removal
+			// deletes every conversation the group has, so one kept there keeps its row
+			const node = treeRef.current.find((n) => n.group.id === from);
+			if (!node || node.conversations.length === 0) void removeConnection(from);
+			// step: the source's tab opens before the pipe's closes, so the host never fronts a
+			// third one between; a single-frame host's one frame follows the 'open'
+			documents?.open(move.to, move.label.name);
+			documents?.close(from);
+			channel.sendEvent('open', { connectionId: move.to, sessionId: null } satisfies OpenEvent);
+			markActive({ connectionId: move.to, sessionId: null });
+		},
+		[channel, documents, markActive, openAgent, removeConnection]
+	);
+
+	// A connection waiting to move moves when its tab is the one in front: moved from
+	// behind, its new tab would come to the front over the one the user is on.
+	useEffect(() => {
+		const move = shownConnection ? moves[shownConnection] : undefined;
+		if (!shownConnection || !move) return;
+		// step: off the waiting list first, so the re-render the move causes never runs it twice
+		setMoves((cur) => {
+			const next = { ...cur };
+			delete next[shownConnection];
+			return next;
+		});
+		// step: a tab the sidebar has since sent to one of its conversations is not on a New
+		// conversation any more, so the conversation stays where it is kept
+		if (shownSessions[shownConnection]) return;
+		moveConnection(shownConnection, move);
+	}, [moveConnection, moves, shownConnection, shownSessions]);
 
 	// ── Frames → controller ───────────────────────────────────────────────
 	useEffect(() => {
@@ -141,6 +212,15 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 			channel.onEvent('agent', (payload) => {
 				const p = payload as AgentEvent;
 				if (!p?.connectionId) return;
+				// step: a connection open under a pipe's address belongs under its source's: it
+				// waits for its tab to be in front, then moves (its new tab reads it again)
+				const label: ConnectionLabel = { name: p.name, icon: p.icon, way: p.way };
+				if (p.moveTo) {
+					const move: PendingMove = { to: p.moveTo, label };
+					setMoves((cur) => ({ ...cur, [p.connectionId]: move }));
+					return;
+				}
+				// step: whether the agent works on its own here (the tree marks it)
 				setOnItsOwn((cur) => {
 					if (cur.has(p.connectionId) === p.onItsOwn) return cur;
 					const next = new Set(cur);
@@ -148,8 +228,10 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 					else next.delete(p.connectionId);
 					return next;
 				});
+				// step: a frame's read is not an open here (a tab the host restored reads too), so it
+				// writes the row only when it is missing or the agent's name, icon or way changed
 				const node = treeRef.current.find((n) => n.group.id === p.connectionId);
-				if (!node || node.group.title !== p.name || node.group.icon !== p.icon || node.group.subtitle !== p.way) void openAgent(p.connectionId, { name: p.name, icon: p.icon, way: p.way });
+				if (rowWanted(node?.group, label, false)) void openAgent(p.connectionId, label);
 			}),
 			channel.onEvent('chose', (payload) => {
 				const p = payload as ChoseEvent;
@@ -160,18 +242,28 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 	}, [channel, commit, markActive, openAddress, openAgent]);
 
 	// ── The sidebar's moves (each in response to a click) ─────────────────
+
+	/**
+	 * Opens a connection from the tree, in its tab, on one of its conversations.
+	 *
+	 * @param connectionId - The connection.
+	 * @param sessionId - The conversation (null = a New conversation).
+	 */
 	const openIn = useCallback(
 		(connectionId: string, sessionId: string | null) => {
-			const name = tree.find((n) => n.group.id === connectionId)?.group.title ?? connectionId;
-			documents?.open(connectionId, name);
+			// step: a click in the tree is the newest move: an open whose read is still out yields to it
+			moveSeq.current += 1;
+			// step: opening a connection records its use (the row's date is when it was used last,
+			// which the browser's landing reads), with the label the tree already holds
+			const group = tree.find((n) => n.group.id === connectionId)?.group;
+			if (group) void openAgent(connectionId, { name: group.title, icon: group.icon, way: group.subtitle });
+			// step: its tab opens (or comes to the front) on the conversation
+			documents?.open(connectionId, group?.title ?? connectionId);
 			channel.sendEvent('open', { connectionId, sessionId } satisfies OpenEvent);
 			markActive({ connectionId, sessionId });
 		},
-		[channel, documents, markActive, tree]
+		[channel, documents, markActive, openAgent, tree]
 	);
-
-	// The fronted tab decides which connection is highlighted, when the host says.
-	const shownConnection = activeDocKey !== undefined ? activeDocKey || null : (active?.connectionId ?? null);
 
 	return (
 		<ConnectionsTree
@@ -255,13 +347,24 @@ export const PlaygroundDevTool: React.FC<DevToolProps> = ({ channel, documents, 
 		[channel, selection.connectionId]
 	);
 
+	/**
+	 * The pane read its agent: tells the sidebar its name, icon and way in,
+	 * whether it works on its own, and where the connection belongs.
+	 *
+	 * @param agent - What the pane read.
+	 * @param first - Whether this is the pane's first read (its open).
+	 */
 	const handleAgentRead = useCallback(
-		(agent: AgentInfo) => {
+		(agent: AgentInfo, first: boolean) => {
 			if (!selection.connectionId) return;
+			// step: whether the agent works on its own here (the sidebar's tree marks it)
 			const onItsOwnHere = !(agent.source?.kind === 'request' && agent.source.entry === 'data');
-			channel.sendEvent('agent', { connectionId: selection.connectionId, name: agent.listing.name, icon: agent.listing.icon, onItsOwn: onItsOwnHere, way: wayName(agent.sources, agent.source) } satisfies AgentEvent);
+			// step: a pipe the sidebar could not read first opened under its own address; its first
+			// read here, on a New conversation, names the source it belongs under, and the sidebar moves it
+			const moveTo = movedKey(agent.source, selection.connectionId, selection.sessionId, first);
+			channel.sendEvent('agent', { connectionId: selection.connectionId, name: agent.listing.name, icon: agent.listing.icon, onItsOwn: onItsOwnHere, way: wayName(agent.sources, agent.source), ...(moveTo ? { moveTo } : {}) } satisfies AgentEvent);
 		},
-		[channel, selection.connectionId]
+		[channel, selection.connectionId, selection.sessionId]
 	);
 
 	const choose = useCallback(

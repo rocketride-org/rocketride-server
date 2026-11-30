@@ -11,7 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addressRow, allRows, moveHighlight, pipeOf, pipeRows, runningRows } from '../src/core/openList';
+import { addressRow, allRows, moveHighlight, pipeOf, pipeRows, runningRows, storeRows } from '../src/core/openList';
 import type { IPipeEntry } from 'shared/components/pipe-picker/pipePickerLogic';
 
 /** A publication as the catalog verb lists it. */
@@ -70,6 +70,17 @@ test('pipeRows: narrowed by name, address or description; skipped addresses left
 		pipeRows(entries, '', 'store', new Set(['acme.policy', 'acme.inv'])).map((r) => r.key),
 		['store:globex.pal']
 	);
+});
+
+test('storeRows: only an answer to the term in the field is drawn, whole, without the addresses listed above', () => {
+	const answer = { term: 'invoice', entries: [entry('acme.inv', 'Invoice Reader', 'public'), entry('globex.inv', 'Invoice Pal', 'public')] };
+	assert.deepEqual(
+		storeRows(answer, 'invoice', new Set(['acme.inv'])).map((r) => r.key),
+		['store:globex.inv']
+	);
+	// A new term's search is out: the last term's matches are not this term's, so none is drawn (or opened by Enter).
+	assert.deepEqual(storeRows(answer, 'policy'), []);
+	assert.deepEqual(storeRows(answer, 'invoicex'), []);
 });
 
 test('addressRow: a typed address is a row; any other term is not', () => {

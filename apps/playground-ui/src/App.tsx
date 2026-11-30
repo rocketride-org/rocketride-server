@@ -19,10 +19,11 @@ import { pipeLinkFromLocation, writePipeLinkToLocation } from 'shared/components
 import { AgentPicker } from './components/AgentPicker';
 import { ConnectionsTree } from './components/ConnectionsTree';
 import { ConversationPane } from './components/ConversationPane';
+import { movedKey, rowWanted } from './core/connectionRules';
 import type { AgentSessionMeta } from './core/history';
 import type { AgentInfo } from './core/model';
 import { useSelection, useViewChoice } from './core/selection';
-import { connectionKey, wayName } from './core/sources';
+import { wayName } from './core/sources';
 import { useConnections } from './core/useConnections';
 
 // =============================================================================
@@ -110,17 +111,25 @@ const App: React.FC<ShellAppProps> = () => {
 		[connections]
 	);
 
+	/**
+	 * The open pane read its agent: moves a pipe's connection to its source's,
+	 * marks whether it works on its own, and writes the connection's row.
+	 *
+	 * @param agent - What the pane read.
+	 * @param first - Whether this is the pane's first read (its open).
+	 */
 	const handleAgentRead = useCallback(
-		(agent: AgentInfo) => {
+		(agent: AgentInfo, first: boolean) => {
 			const id = selection.connectionId;
 			if (!id) return;
 			// step: a connection is kept under its source's address, so a pipe opened from the
 			// picker or a tile lands on the same connection as that source's canvas button
-			const key = connectionKey(agent.source, id);
-			if (key !== id && selection.sessionId === null) {
-				startNew(key);
+			const moved = movedKey(agent.source, id, selection.sessionId, first);
+			if (moved) {
+				startNew(moved);
 				return;
 			}
+			// step: whether the agent works on its own here (the tree marks it)
 			const itsOwn = !(agent.source?.kind === 'request' && agent.source.entry === 'data');
 			setOnItsOwn((cur) => {
 				if (cur.has(id) === itsOwn) return cur;
@@ -129,10 +138,13 @@ const App: React.FC<ShellAppProps> = () => {
 				else next.delete(id);
 				return next;
 			});
-			// step: an agent opened from a tile or a link becomes a connection, named as listed
-			const way = wayName(agent.sources, agent.source);
+			// step: an agent opened from a tile or a link becomes a connection, named as listed.
+			// Every pane is mounted by an open (a click, a link, the landing), so its first read
+			// writes the row and dates the connection as used last, which the landing reads;
+			// a re-read after the connection came back writes it only when the label changed
+			const label = { name: agent.listing.name, icon: agent.listing.icon, way: wayName(agent.sources, agent.source) };
 			const node = connections.tree.find((n) => n.group.id === id);
-			if (!node || node.group.title !== agent.listing.name || node.group.icon !== agent.listing.icon || node.group.subtitle !== way) void connections.openAgent(id, { name: agent.listing.name, icon: agent.listing.icon, way });
+			if (rowWanted(node?.group, label, first)) void connections.openAgent(id, label);
 		},
 		[connections, selection.connectionId, selection.sessionId, startNew]
 	);

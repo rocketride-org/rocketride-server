@@ -22,8 +22,8 @@ import { fetchOwnPipes, searchStorePipes } from 'shared/components/pipe-picker';
 import type { IPipeEntry, PipeCatalogCall } from 'shared/components/pipe-picker';
 import { PANEL_HOVER_BG, panelStyles } from 'shared/tools/core/chrome/panelStyles';
 import { AgentTile } from './AgentTile';
-import { addressRow, allRows, moveHighlight, pipeRows, runningRows } from '../core/openList';
-import type { OpenRow, OpenSection, TaskLike } from '../core/openList';
+import { addressRow, allRows, moveHighlight, pipeRows, runningRows, storeRows } from '../core/openList';
+import type { OpenRow, OpenSection, StoreAnswer, TaskLike } from '../core/openList';
 import { failureOf } from '../core/send';
 
 // =============================================================================
@@ -125,7 +125,7 @@ export const OpenSearch: React.FC<IOpenSearchProps> = ({ simple, alwaysOpen, onO
 	const [focused, setFocused] = useState(false);
 	const [highlight, setHighlight] = useState(-1);
 	const [own, setOwn] = useState<Loaded<IPipeEntry[]>>({ value: [], loading: true, error: null });
-	const [store, setStore] = useState<Loaded<IPipeEntry[]>>({ value: [], loading: false, error: null });
+	const [store, setStore] = useState<Loaded<StoreAnswer>>({ value: { term: '', entries: [] }, loading: false, error: null });
 	const [tasks, setTasks] = useState<TaskLike[]>([]);
 	// The store search's ticket: an older search that answers late never replaces a newer one.
 	const storeSeq = useRef(0);
@@ -164,36 +164,44 @@ export const OpenSearch: React.FC<IOpenSearchProps> = ({ simple, alwaysOpen, onO
 
 	// The store: searched once typing settles; a blank term searches nothing.
 	useEffect(() => {
+		// step: this search's ticket; with no connection or a blank term there is nothing to search
 		const seq = ++storeSeq.current;
 		if (!live || !term.trim()) {
-			setStore({ value: [], loading: false, error: null });
+			setStore({ value: { term, entries: [] }, loading: false, error: null });
 			return;
 		}
+		// step: a new term's search starts; the last answer keeps the term it answers, so
+		// storeRows draws nothing of it under this one (Enter cannot open a match of the old term)
 		setStore((cur) => ({ ...cur, loading: true, error: null }));
+		// step: the search runs once typing settles; an older search that answers late is dropped by its ticket
 		const timer = setTimeout(() => {
 			searchStorePipes(call, term)
-				.then(({ entries }) => seq === storeSeq.current && setStore({ value: entries, loading: false, error: null }))
-				.catch((err: unknown) => seq === storeSeq.current && setStore({ value: [], loading: false, error: failureOf(err).message }));
+				.then(({ entries }) => seq === storeSeq.current && setStore({ value: { term, entries }, loading: false, error: null }))
+				.catch((err: unknown) => seq === storeSeq.current && setStore({ value: { term, entries: [] }, loading: false, error: failureOf(err).message }));
 		}, STORE_DEBOUNCE_MS);
 		return () => clearTimeout(timer);
 	}, [live, call, term]);
 
 	// ── The lists ─────────────────────────────────────────────────────────
 	const sections = useMemo<OpenSection[]>(() => {
+		// step: a typed address first, so Enter on an address opens exactly it
 		const out: OpenSection[] = [];
 		const typed = addressRow(term);
 		if (typed) out.push({ label: 'By address', rows: [typed] });
+		// step: your Play runs (Advanced only), shown only when there are any
 		if (!simple) {
 			const running = runningRows(tasks, term);
 			if (running.length > 0) out.push({ label: 'Running now', rows: running });
 		}
+		// step: your organization's agents, narrowed by the term; the note says why there are none
 		const mine = pipeRows(own.value, term, 'own');
 		const ownLabel = simple ? 'Your agents' : 'Your pipelines';
 		const ownNote = own.loading ? 'Loading…' : own.error ? own.error : mine.length === 0 ? (term.trim() ? 'None match.' : simple ? 'No agents are published to you yet.' : 'No pipelines are published to you yet.') : undefined;
 		out.push({ label: ownLabel, rows: mine, ...(ownNote ? { note: ownNote } : {}) });
 		if (term.trim()) {
+			// step: the store's matches for this term only, without the agents listed above
 			const listed = new Set(own.value.map((e) => e.pipe));
-			const found = pipeRows(store.value, '', 'store', listed);
+			const found = storeRows(store.value, term, listed);
 			const storeNote = store.loading ? 'Searching the store…' : store.error ? store.error : found.length === 0 ? 'No matches in the store.' : undefined;
 			out.push({ label: 'Store', rows: found, ...(storeNote ? { note: storeNote } : {}) });
 		}

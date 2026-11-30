@@ -11,7 +11,7 @@
  * The browser app and the dev tool frame both mount it.
  */
 
-import React, { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import React, { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Button, EmptyState, MessageList, useShellConnection } from 'shell';
 import { AgentHeader } from './AgentHeader';
 import { AgentTile } from './AgentTile';
@@ -86,8 +86,13 @@ export interface IConversationPaneProps {
 	onChooseAnother: () => void;
 	/** Opens another of the agent's sources as its own connection (its page's other ways in, the header's switcher). */
 	onUseSource: (address: string, name: string) => void;
-	/** The agent was read (its name, icon and whether it takes requests here). */
-	onAgentRead?: (agent: AgentInfo) => void;
+	/**
+	 * The agent was read (its name, icon and whether it takes requests here).
+	 * `first` is true for the pane's first successful read, the one its open
+	 * makes, before anything can be sent; a later read is a re-read after the
+	 * connection came back.
+	 */
+	onAgentRead?: (agent: AgentInfo, first: boolean) => void;
 }
 
 // =============================================================================
@@ -105,6 +110,8 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ connectionI
 	const [agent, setAgent] = useState<AgentInfo | null>(null);
 	const [agentError, setAgentError] = useState<string | null>(null);
 	const [aboutOpen, setAboutOpen] = useState(false);
+	// Whether this pane has read its agent: only its first read is the open.
+	const readBefore = useRef(false);
 
 	// step: read the agent once per connection, when connected
 	useEffect(() => {
@@ -116,7 +123,11 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ connectionI
 			.then((info) => {
 				if (cancelled) return;
 				setAgent(info);
-				onAgentRead?.(info);
+				// step: the first read that succeeds is the open (a failed one showed no bar, so
+				// nothing was sent); every later one re-reads after the connection came back
+				const first = !readBefore.current;
+				readBefore.current = true;
+				onAgentRead?.(info, first);
 			})
 			.catch((err: unknown) => {
 				if (!cancelled) setAgentError(failureOf(err).message);

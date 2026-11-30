@@ -48,6 +48,14 @@ export interface TaskLike {
 	runKind?: unknown;
 }
 
+/** The store search's latest answer, with the term it answers. */
+export interface StoreAnswer {
+	/** The term searched, as typed. */
+	term: string;
+	/** The store's matches for it. */
+	entries: IPipeEntry[];
+}
+
 // =============================================================================
 // ROWS
 // =============================================================================
@@ -98,6 +106,23 @@ export function runningRows(tasks: ReadonlyArray<TaskLike>, term: string): OpenR
  */
 export function pipeRows(entries: ReadonlyArray<IPipeEntry>, term: string, prefix: string, skip: ReadonlySet<string> = new Set()): OpenRow[] {
 	return entries.filter((entry) => !skip.has(entry.pipe) && matchesTerm(entry, term)).map((entry) => ({ key: `${prefix}:${entry.pipe}`, address: entry.pipe, name: entry.name, line: rungLabel(entry) }));
+}
+
+/**
+ * The store's rows for the term in the field. An answer to another term
+ * (the last search's, while the new one is out) gives none, so the
+ * highlight and Enter never reach a match the field no longer asks for.
+ *
+ * @param answer - The store search's latest answer.
+ * @param term - The search term in the field, as typed.
+ * @param skip - Addresses already listed above, left out here.
+ * @returns The rows.
+ */
+export function storeRows(answer: StoreAnswer, term: string, skip: ReadonlySet<string> = new Set()): OpenRow[] {
+	// step: an answer to another term is not this term's: nothing of it is drawn
+	if (answer.term !== term) return [];
+	// step: the store already matched the term, so its entries are kept whole
+	return pipeRows(answer.entries, '', 'store', skip);
 }
 
 /**
