@@ -186,16 +186,18 @@ class IInstance(IInstanceBase):
     def close(self):
         """Release the object's table rows; output went in flush().
 
-        A row still here came from a video stream the producer never ended:
-        the base delivers that END in close, after the flush pass, so its
-        frames went out on the other lanes but the table has gone already.
-        They are reported, not written: close writes nothing.
+        The base ends a video stream the producer never ended before each
+        flush once it holds every byte it declared, so its frames are in that
+        flush's table. A row still here came from a stream that became
+        complete only after the last flush: the base ended it as the object
+        closed, its frames went out on the other lanes, and the table had gone
+        already. Such rows are reported, not written: close writes nothing.
         """
         # Report the rows no flush took, then let them go
         if self._start_times:
             warning(
-                f'frame_grabber: {len(self._start_times)} frame(s) were extracted after the flush (their video '
-                'stream ended only as the object closed); the table leaves them out'
+                f'frame_grabber: {len(self._start_times)} frame(s) were extracted after the last flush (their video '
+                'stream became complete only after it and was ended as the object closed); the table leaves them out'
             )
         self._start_times = []
 

@@ -112,12 +112,16 @@ before it implicitly, so a transaction that ran DDL cannot be rolled back past
 it. A tool call that names no pipe runs as one committed unit on a connection
 of its own; `begin`, `commit` and `rollback` without an open pipe are refused,
 because the transaction would end with the call. While a transaction is open
-on a pipe, `get_data`, `get_sql`, the `questions` lane and the insert lanes
-run inside it on that pipe and see its uncommitted writes: a generated query
-and its validation run in a savepoint that is always rolled back, and an
-insert batch runs in a savepoint released when the whole batch succeeds, so a
-failure undoes only that batch, and the rows it inserted commit or roll back
-with the transaction.
+on a pipe, the insert lanes run inside it on that pipe and see its uncommitted
+writes: an insert batch runs in a savepoint released when the whole batch
+succeeds, so a failure undoes only that batch, and the rows it inserted commit
+or roll back with the transaction. A generated query is refused while a
+transaction is open: `get_data`, `get_sql` and the `questions` lane answer that
+a generated query cannot run inside a transaction, before the LLM is asked and
+before anything reaches the database. MySQL cannot make a transaction that has
+begun read-only, and a transaction's statements are already written, so send
+them with `execute`, or `commit` or `rollback` first; after that, generated
+queries run as usual, in a read-only session of their own.
 
 A failed statement does **not** roll the transaction back. It stays open and
 MySQL leaves it usable, so a later `commit` persists the work that preceded

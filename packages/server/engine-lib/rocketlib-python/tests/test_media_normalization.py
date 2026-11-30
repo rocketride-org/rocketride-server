@@ -377,13 +377,183 @@ def test_open_clears_the_outstanding_end_debt(warnings):
     assert node.actions().count(AVI_ACTION.END) == before + 1, 'the next object lost an END'
 
 
-def test_closing_settles_nothing(warnings):
-    """It runs after the final close(), when there is no object left to attribute to."""
-    node = _Node()
+# ---------------------------------------------------------------------------
+# Before the node's flush
+# ---------------------------------------------------------------------------
+
+
+class _FlushNode(_Node):
+    """Writes its output in flush, as most nodes now do: records the flush among the media calls."""
+
+    def flush(self):
+        """Record the flush, so a test sees what the node had received when it ran."""
+        self.calls.append(('hook', 'flush', '', b''))
+
+
+class _ClosingNode(_Node):
+    """A node still on the older name of the flush hook."""
+
+    def closing(self):
+        """Record the flush under its older name."""
+        self.calls.append(('hook', 'closing', '', b''))
+
+
+class _SubFlushNode(_FlushNode):
+    """A node subclassing a flushing node: both flush hooks are wrapped, and its own calls the parent's."""
+
+    def flush(self):
+        """Record this flush, then run the parent's."""
+        self.calls.append(('hook', 'sub-flush', '', b''))
+        super().flush()
+
+
+def _sequence(node):
+    """Every action the node saw and every hook it ran, in order, across lanes."""
+    return [action for _lane, action, _mime, _buffer in node.calls]
+
+
+@pytest.mark.parametrize(
+    ('cls', 'hook'),
+    [(_FlushNode, 'flush'), (_ClosingNode, 'closing'), (_SubFlushNode, 'sub-flush'), (_Node, None)],
+    ids=['defines-flush', 'defines-closing', 'subclass-calls-super', 'defines-neither'],
+)
+@pytest.mark.parametrize('call', ['flush', 'closing'])
+def test_flush_ends_a_complete_stream_before_the_nodes_own_flush(warnings, cls, hook, call):
+    """A stream with every declared byte and no END is ended once, before the node's hook, whichever name runs.
+
+    The engine calls whichever name the node defines (and neither for a node with no hook); code may call either
+    one. The node's flush output includes the stream either way, and the END reaches it exactly once.
+    """
+    # A whole stream whose producer never sent its END
+    node = cls()
     _stream(node, 4, data=b'ABCD')
-    node.closing()
+
+    # The flush, under either name: the END comes first, then the node's own hook
+    getattr(node, call)()
+    expected = [AVI_ACTION.BEGIN, AVI_ACTION.WRITE, AVI_ACTION.END]
+    if hook == 'sub-flush':
+        expected += ['sub-flush', 'flush']
+    elif hook:
+        expected.append(hook)
+    assert _sequence(node) == expected
+    assert warnings == []
+
+
+def test_flush_leaves_an_incomplete_stream_alone_and_close_reports_it(warnings):
+    """Short of its declared size at flush: not ended, not reported, still open; the close reports it as lost."""
+    # A stream still arriving when the node flushes
+    node = _FlushNode()
+    _stream(node, 99, data=b'AA')
+    node.flush()
+    assert AVI_ACTION.END not in node.actions() and warnings == []
+    assert node._avi_lane('image').open
+
+    # The close is the backstop: it reports the stream, and ends nothing
+    node.close()
+    assert AVI_ACTION.END not in node.actions()
+    assert len(warnings) == 1 and 'declared=99' in warnings[0] and 'written=2' in warnings[0]
+
+
+def test_a_stream_that_completes_after_a_flush_is_ended_by_the_next_flush_or_the_close(warnings):
+    """Flush may run again: a stream that was short at one flush and is whole by the next is ended there."""
+    # Short at the first flush, whole by the second
+    node = _FlushNode()
+    _stream(node, 4, data=b'AB')
+    node.flush()
+    node.writeImage(AVI_ACTION.WRITE, IMAGE, b'CD')
+    node.flush()
+    assert _sequence(node) == [
+        AVI_ACTION.BEGIN,
+        AVI_ACTION.WRITE,
+        'flush',
+        AVI_ACTION.WRITE,
+        AVI_ACTION.END,
+        'flush',
+    ]
+
+    # One whole only after the last flush is ended by the close, as before
+    other = _FlushNode()
+    _stream(other, 4, data=b'AB')
+    other.flush()
+    other.writeImage(AVI_ACTION.WRITE, IMAGE, b'CD')
+    other.close()
+    assert other.actions().count(AVI_ACTION.END) == 1 and warnings == []
+
+
+def test_a_second_flush_does_not_settle_twice(warnings):
+    """The first flush ends the stream and closes its lane; the second finds nothing left to end."""
+    # A whole stream with no END, flushed twice in a row
+    node = _FlushNode()
+    _stream(node, 4, data=b'ABCD')
+    node.flush()
+    node.flush()
+
+    # One END, two flushes
+    assert node.actions().count(AVI_ACTION.END) == 1
+    assert _sequence(node).count('flush') == 2 and warnings == []
+
+
+def test_the_producers_own_end_after_a_flush_settle_is_swallowed(warnings):
+    """A producer that ends its stream only in its own close sends that END after the flush already did."""
+    # Settled at flush, then the producer's late END, then the close
+    node = _FlushNode()
+    _stream(node, 4, data=b'ABCD')
+    node.flush()
+    node.writeImage(AVI_ACTION.END, IMAGE, b'')
+    node.close()
+
+    assert node.actions().count(AVI_ACTION.END) == 1 and warnings == []
+
+
+def test_the_next_stream_after_a_flush_settle_still_gets_its_own_end(warnings):
+    """The swallow owed for the settled stream never eats the END of a stream that is open."""
+    # A stream settled at flush, then a new one on the lane that ends itself
+    node = _FlushNode()
+    _stream(node, 4, data=b'ABCD')
+    node.flush()
+    _stream(node, 4, data=b'EFGH')
+    node.writeImage(AVI_ACTION.END, IMAGE, b'')
+
+    assert node.actions().count(AVI_ACTION.END) == 2 and warnings == []
+
+
+def test_flush_settles_nothing_for_a_failed_object(warnings):
+    """A failed object must not publish its stream at flush either; the close reports it with that reason."""
+    # A whole stream on an object that failed
+    node = _FlushNode(_Obj(failed=True))
+    _stream(node, 4, data=b'ABCD')
+    node.flush()
+    assert AVI_ACTION.END not in node.actions() and warnings == []
+
+    # The close says why it was held back
+    node.close()
+    assert AVI_ACTION.END not in node.actions()
+    assert len(warnings) == 1 and 'its object failed' in warnings[0]
+
+
+def test_flush_settles_nothing_without_a_current_object(warnings):
+    """With no object to attribute the stream to, flush ends nothing."""
+    # A whole stream whose object the engine has cleared, then the flush
+    node = _FlushNode()
+    _stream(node, 4, data=b'ABCD')
+    node.instance = _Instance(None)
+    node.flush()
 
     assert AVI_ACTION.END not in node.actions()
+
+
+def test_flush_ends_each_complete_lane_and_leaves_the_short_one(warnings):
+    """Lanes are settled independently: the whole one is ended, the one still arriving is left open."""
+    # A whole image stream, and an audio stream short of its declared size
+    node = _FlushNode()
+    _stream(node, 4, data=b'ABCD')
+    node.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', _descriptor(8, kind='AudioStream'))
+    node.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'ZZ')
+    node.flush()
+
+    assert node.actions('image') == [AVI_ACTION.BEGIN, AVI_ACTION.WRITE, AVI_ACTION.END]
+    assert node.actions('audio') == [AVI_ACTION.BEGIN, AVI_ACTION.WRITE]
+    assert warnings == []
 
 
 # ---------------------------------------------------------------------------

@@ -45,17 +45,22 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Connection, NestedTransaction
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
 
 from ai.common.database import db_connection as db_connection_module
 from ai.common.database import db_global_base as db_global_base_module
-from ai.common.database.db_connection import PipeConnection, TransactionAbortedError
+from ai.common.database.db_connection import (
+    GENERATED_QUERY_IN_TRANSACTION,
+    GeneratedQueryInTransactionError,
+    PipeConnection,
+    TransactionAbortedError,
+)
 from ai.common.database.db_global_base import DatabaseGlobalBase
 from ai.common.database.db_instance_base import DatabaseInstanceBase
-from ai.common.schema import Answer
+from ai.common.schema import Answer, Question
 
 from ._pipe_harness import Connections as _Connections
 from ._pipe_harness import SqliteGlobal as _SqliteGlobal
@@ -512,19 +517,62 @@ def test_begin_global_closes_the_connection_it_reflected_through(tmp_path, monke
 
 
 # ---------------------------------------------------------------------------
-# Generated queries and the insert lanes join an open transaction
+# The insert lanes join an open transaction; a generated query is refused inside one
 # ---------------------------------------------------------------------------
 
 
 def _generating(pipe, query):
-    """Make ``pipe``'s LLM answer every question with ``query``.
+    """Make ``pipe``'s LLM answer every question with ``query``, counting the questions it is asked.
 
     Args:
         pipe: The instance.
         query: The SQL the stand-in LLM writes.
+
+    Returns:
+        The list each question asked is appended to.
     """
+    asked = []
+
+    def answer(question_text, *, limit, previous_sql, error):
+        """The stand-in LLM: record the question, then write the same query."""
+        asked.append(question_text)
+        return {'isValid': True, 'query': query}
+
     # The LLM is the one part not under test: it always writes the same query
-    pipe._buildSQLQueryOnce = lambda question_text, *, limit, previous_sql, error: {'isValid': True, 'query': query}
+    pipe._buildSQLQueryOnce = answer
+    return asked
+
+
+class _Lanes:
+    """The engine side of a pipe's text and answers lanes, keeping what the node writes to them."""
+
+    def __init__(self, pipe, lanes):
+        """Wire ``lanes`` into ``pipe``'s engine side.
+
+        Args:
+            pipe: The instance.
+            lanes: The lanes a listener is on.
+        """
+        # What each lane received, and the listeners the node asks about
+        self.text, self.answers = [], []
+        pipe.instance.getListeners = lambda: list(lanes)
+        pipe.instance.writeText = self.text.append
+        pipe.instance.writeAnswers = lambda answer: self.answers.append(answer.getJson())
+
+
+def _question(text):
+    """A Question carrying ``text``, as the questions lane delivers one.
+
+    Args:
+        text: The question.
+
+    Returns:
+        The Question.
+    """
+    # One question, nothing else on it
+    question = Question()
+    question.addQuestion(text)
+    return question
 
 
 def _answers(rows):
@@ -578,76 +626,185 @@ class _Statements:
         return [statement for statement, _ in self.sent]
 
 
-def test_get_data_inside_a_transaction_sees_its_uncommitted_writes(glb):
-    """A generated query runs in the caller's transaction: it reads the rows only that transaction holds."""
-    pipe = _pipe(glb)
-    _generating(pipe, 'SELECT v FROM t ORDER BY id')
+def _ask_get_data(pipe):
+    """Ask the get_data tool for every value, raising its refusal when there is one.
 
-    # A write the transaction holds, then a question on the same pipe
+    Args:
+        pipe: The instance.
+    """
+    # The tool whose generated query reads and returns rows
+    pipe.get_data({'question': 'all values'})
+
+
+def _ask_get_sql(pipe):
+    """Ask the get_sql tool for every value, raising its refusal when there is one.
+
+    Args:
+        pipe: The instance.
+    """
+    # The tool that only writes and plans the query
+    pipe.get_sql({'question': 'all values'})
+
+
+def _ask_the_lane_with_nowhere_to_write(pipe):
+    """Ask on the questions lane of a pipe with no text or answers listener, which raises the refusal itself.
+
+    Args:
+        pipe: The instance.
+    """
+    # A table-only pipeline: the failure goes through the engine's error path, as the exception
+    _Lanes(pipe, ['table'])
+    pipe.writeQuestions(_question('all values'))
+
+
+@pytest.mark.parametrize('transactional', [True, False], ids=['transactional', 'no-transactions'])
+@pytest.mark.parametrize(
+    'ask',
+    [_ask_get_data, _ask_get_sql, _ask_the_lane_with_nowhere_to_write],
+    ids=['get_data', 'get_sql', 'questions-lane'],
+)
+def test_a_generated_query_is_refused_inside_a_transaction(glb, ask, transactional):
+    """Every generated-query entry point refuses while begin's transaction is open: no LLM call, no statement.
+
+    The same on a database without transactions (ClickHouse), where begin opens none but the pipe is in one all
+    the same, so no dialect lets a generated query run between begin and commit.
+    """
+    # A transaction holding one write, an LLM that would answer, and every statement the engine sends recorded
+    pipe = _pipe(glb, transactional=transactional)
+    asked = _generating(pipe, 'SELECT v FROM t')
     pipe.begin({})
-    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('uncommitted')"})
-    result = pipe.get_data({'question': 'all values'})
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('held')"})
+    statements = _Statements(glb.engine)
 
-    # The read saw the transaction's own row; nobody else does, and the transaction is still the caller's
-    assert result['valid'] is True and result['rows'] == [{'v': 'uncommitted'}]
-    assert _committed(glb) == [] and pipe._db.in_transaction
-    pipe.commit({})
-    assert _committed(glb) == ['uncommitted']
+    # The entry point is refused in the base's one wording, before the LLM is asked or anything is sent
+    with pytest.raises(GeneratedQueryInTransactionError) as refused:
+        ask(pipe)
+    assert str(refused.value) == GENERATED_QUERY_IN_TRANSACTION
+    assert asked == [] and statements.sent == []
+
+    # The transaction is the caller's as it was; with transactions, nobody else sees its write
+    assert pipe._db.in_transaction and _values(pipe) == ['held']
+    if transactional:
+        assert _committed(glb) == []
+    pipe.rollback({})
     pipe.endInstance()
 
 
-def test_a_query_that_fails_validation_rolls_back_only_its_own_savepoint(glb):
-    """The EXPLAIN runs in a savepoint nested in the caller's real transaction and is rolled back to; nothing else is."""
-    # Two attempts, an LLM that always writes a query the database cannot plan, every statement recorded
-    glb.max_validation_attempts = 2
+def test_the_questions_lane_writes_the_refusal_to_its_lanes(glb):
+    """A questions lane with listeners gets the refusal on text and as an answers-lane error, never a query result."""
+    # A transaction open on a pipe whose text and answers lanes are wired
     pipe = _pipe(glb)
-    _generating(pipe, 'SELECT missing_column FROM t')
+    asked = _generating(pipe, 'SELECT v FROM t')
+    lanes = _Lanes(pipe, ['text', 'answers'])
+    pipe.begin({})
+
+    # The question is answered with the refusal on both lanes, and the LLM is never asked
+    pipe.writeQuestions(_question('all values'))
+    assert lanes.text == [GENERATED_QUERY_IN_TRANSACTION]
+    assert lanes.answers == [{'error': GENERATED_QUERY_IN_TRANSACTION}]
+    assert asked == []
+    pipe.rollback({})
+    pipe.endInstance()
+
+
+@pytest.mark.parametrize(
+    'step',
+    [lambda pipe: pipe._explain('SELECT v FROM t'), lambda pipe: pipe._executeSQLQuery('SELECT v FROM t')],
+    ids=['plan', 'query'],
+)
+def test_the_plan_and_the_query_refuse_a_transaction_that_opened_after_the_question(glb, step):
+    """A begin that lands after the question was taken still keeps its plan and its query out of the transaction.
+
+    The check runs under the pipe connection's lock, before the connection is touched, so nothing is sent and the
+    caller's transaction, with its write, is as it was.
+    """
+    # A transaction holding a write, opened as though after the question passed the entry check
+    pipe = _pipe(glb)
+    pipe.begin({})
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('held')"})
     statements = _Statements(glb.engine)
 
-    # A write, then a question whose every query the database refuses to plan
+    # The step is refused in the same words and sends nothing
+    with pytest.raises(GeneratedQueryInTransactionError, match='cannot run inside a transaction'):
+        step(pipe)
+    assert statements.sent == []
+
+    # The transaction still holds its write and takes more
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('also')"})
+    assert _values(pipe) == ['held', 'also'] and _committed(glb) == []
+    pipe.rollback({})
+    pipe.endInstance()
+
+
+@pytest.mark.parametrize('end', ['commit', 'rollback'])
+def test_after_commit_or_rollback_a_generated_query_runs_again_read_only(glb, end):
+    """Once the transaction ends, the generated query runs as it does on any pipe without one: read-only."""
+    # A transaction that refuses a question, then ends
+    pipe = _pipe(glb)
+    asked = _generating(pipe, 'SELECT v FROM t ORDER BY id')
+    pipe.begin({})
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('written')"})
+    with pytest.raises(GeneratedQueryInTransactionError):
+        pipe.get_data({'question': 'all values'})
+    getattr(pipe, end)({})
+
+    # The same question runs now, and reads what the end left committed
+    expected = [{'v': 'written'}] if end == 'commit' else []
+    assert pipe.get_data({'question': 'all values'})['rows'] == expected
+    assert asked == ['all values']
+
+    # Still read-only: a generated write fails as a query, and nothing of it stays
+    assert pipe._executeSQLQuery('DELETE FROM t') is None
+    assert _committed(glb) == [row['v'] for row in expected]
+    pipe.endInstance()
+
+
+def test_direct_sql_and_the_insert_lanes_still_join_the_transaction(glb):
+    """A refused generated query changes nothing for the SQL the caller writes or for the insert lanes."""
+    # A transaction that has just refused a generated query
+    pipe = _pipe(glb)
+    _generating(pipe, 'SELECT v FROM t')
+    pipe.begin({})
+    with pytest.raises(GeneratedQueryInTransactionError):
+        pipe.get_sql({'question': 'all values'})
+
+    # A statement and a lane batch both run inside it: visible on the pipe, committed nowhere
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('direct')"})
+    pipe.writeAnswers(_answers([{'v': 'lane'}]))
+    assert _values(pipe) == ['direct', 'lane'] and _committed(glb) == []
+
+    # And they commit together with it
+    pipe.commit({})
+    assert _committed(glb) == ['direct', 'lane']
+    pipe.endInstance()
+
+
+def test_a_joined_read_that_fails_rolls_back_only_its_own_savepoint(glb):
+    """The insert lane's reads run in a savepoint nested in the caller's real transaction; a failed one undoes itself alone."""
+    # A write the transaction holds, every statement after it recorded
+    pipe = _pipe(glb)
     pipe.begin({})
     pipe.execute({'sql': "INSERT INTO t (v) VALUES ('before')"})
-    result = pipe.get_sql({'question': 'the impossible'})
-    assert result['valid'] is False and 'missing_column' in result['error']
+    statements = _Statements(glb.engine)
 
-    # Each EXPLAIN ran between a savepoint and the rollback to it, inside the transaction the begin opened, and
-    # its savepoint was rolled back and released before the next attempt began: SQLite was already in a
-    # transaction when each savepoint was taken, and nothing ended that transaction
+    # A read the database refuses, inside the transaction
+    with pytest.raises(DBAPIError, match='missing_column'):
+        with pipe._db.discarded() as conn:
+            conn.execute(text('SELECT missing_column FROM t'))
+
+    # It ran between a savepoint and the rollback to it, then the savepoint was released; nothing ended the
+    # transaction, and SQLite was already in it when the savepoint was taken
     sent = statements.texts()
-    explains = [index for index, text in enumerate(sent) if text.startswith('EXPLAIN')]
-    assert len(explains) == 2
-    for index, following in zip(explains, explains[1:] + [len(sent)]):
-        savepoint = next(text for text in reversed(sent[:index]) if text.startswith('SAVEPOINT'))
-        name = savepoint.split()[-1]
-        rolled_back = sent.index(f'ROLLBACK TO SAVEPOINT {name}', index)
-        assert rolled_back < following and sent[rolled_back + 1] == f'RELEASE SAVEPOINT {name}'
-    assert all(in_transaction for text, in_transaction in statements.sent if text.startswith('SAVEPOINT'))
-    assert sent[0] == 'BEGIN' and not [text for text in sent if text in ('COMMIT', 'ROLLBACK')]
+    name = sent[0].split()[-1]
+    assert sent[0].startswith('SAVEPOINT') and statements.sent[0][1]
+    assert sent[-2:] == [f'ROLLBACK TO SAVEPOINT {name}', f'RELEASE SAVEPOINT {name}']
+    assert not [statement for statement in sent if statement in ('COMMIT', 'ROLLBACK')]
 
     # The transaction is usable and holds the earlier write; a later one joins it and both commit together
     pipe.execute({'sql': "INSERT INTO t (v) VALUES ('after')"})
     assert _values(pipe) == ['before', 'after'] and _committed(glb) == []
     pipe.commit({})
     assert _committed(glb) == ['before', 'after']
-    pipe.endInstance()
-
-
-def test_a_generated_query_inside_a_transaction_cannot_write(glb):
-    """The read-only guarantee holds inside the caller's transaction, and the refused write leaves it as it was."""
-    # A transaction holding one write
-    pipe = _pipe(glb)
-    pipe.begin({})
-    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('kept')"})
-
-    # A generated write is refused as a failed query; a read plans as ever
-    assert pipe._executeSQLQuery('DELETE FROM t') is None
-    assert pipe._explain('SELECT v FROM t') == (True, '')
-
-    # The connection is read-write again for the caller, and the transaction holds what it held
-    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('also')"})
-    assert _values(pipe) == ['kept', 'also']
-    pipe.rollback({})
-    assert _committed(glb) == []
     pipe.endInstance()
 
 
@@ -737,46 +894,26 @@ def test_where_ddl_would_commit_the_transaction_the_table_is_created_on_a_connec
     pipe.endInstance()
 
 
-def test_an_aborted_transaction_refuses_the_generated_query_in_its_own_words(glb, monkeypatch):
-    """PostgreSQL refuses every statement of an aborted transaction: the node says so instead of asking the LLM again."""
-    # A transaction the driver reports aborted, as psycopg does after a failed statement
+def test_an_aborted_transaction_refuses_the_insert_lanes_batch_in_its_own_words(glb, monkeypatch):
+    """PostgreSQL refuses every statement of an aborted transaction: the lane's batch is refused saying how to recover."""
+    # The lane's logged errors, and a transaction the driver reports aborted, as psycopg does after a failed statement
+    errors = []
+    monkeypatch.setattr('ai.common.database.db_instance_base.error', errors.append)
     pipe = _pipe(glb)
-    _generating(pipe, 'SELECT v FROM t')
     pipe.begin({})
     monkeypatch.setattr(db_connection_module, '_transaction_aborted', lambda conn: True)
 
-    with pytest.raises(TransactionAbortedError, match='roll it back'):
-        pipe.get_data({'question': 'all values'})
-    pipe.endInstance()
-
-
-def test_a_joined_read_whose_session_reset_fails_fails_itself_and_the_commit(glb, monkeypatch):
-    """The reset after a read inside the transaction fails: the connection goes, and the read says so, not only the next call."""
-    # A transaction holding a write, and a session reset that fails after the read-only block
-    pipe = _pipe(glb)
-    _generating(pipe, 'SELECT v FROM t')
-    pipe.begin({})
-    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('lost')"})
-    real = DatabaseGlobalBase._sqlite_read_only_statements
-
-    def failing_reset(self, conn, timeout, *, joined=False):
-        """The real read-only statements, with an undo the database refuses."""
-        begin, _ = real(self, conn, timeout, joined=joined)
-        return begin, ['PRAGMA query_only = (']
-
-    monkeypatch.setattr(DatabaseGlobalBase, '_sqlite_read_only_statements', failing_reset)
-
-    # The read fails in the pipe's words, the commit after it too, and nothing was committed
-    with pytest.raises(RuntimeError, match='connection to the database was lost'):
-        pipe.get_data({'question': 'all values'})
-    with pytest.raises(RuntimeError, match='connection to the database was lost'):
-        pipe.commit({})
+    # The batch never runs: the lane logs the refusal, which names the way out
+    pipe.writeAnswers(_answers([{'v': 'lane'}]))
+    assert any('roll it back' in message for message in errors)
+    monkeypatch.undo()
+    pipe.rollback({})
     assert _committed(glb) == []
     pipe.endInstance()
 
 
-def test_a_joined_plan_whose_savepoint_rollback_fails_fails_itself(glb, monkeypatch):
-    """The rollback to the plan's savepoint fails: the connection goes, and the plan says so instead of answering."""
+def test_a_joined_read_whose_savepoint_rollback_fails_fails_itself(glb, monkeypatch):
+    """The rollback to the read's savepoint fails: the connection goes, and the read says so instead of answering."""
     # A transaction holding a write, and savepoint rollbacks that fail
     pipe = _pipe(glb)
     pipe.begin({})
@@ -788,9 +925,12 @@ def test_a_joined_plan_whose_savepoint_rollback_fails_fails_itself(glb, monkeypa
 
     monkeypatch.setattr(NestedTransaction, 'rollback', failing_rollback)
 
-    # The plan is not answered; the pipe's next call reports the transaction lost as well
+    # The read, as the insert lane makes one inside the transaction, is not answered
     with pytest.raises(RuntimeError, match='connection to the database was lost'):
-        pipe._explain('SELECT v FROM t')
+        with pipe._db.discarded() as conn:
+            conn.execute(text('SELECT v FROM t'))
+
+    # The pipe's next call reports the transaction lost as well
     monkeypatch.undo()
     with pytest.raises(RuntimeError, match='connection to the database was lost'):
         pipe.execute({'sql': 'SELECT 1'})

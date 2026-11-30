@@ -74,7 +74,8 @@ on this:
 > A media lane handler receives, per stream, exactly one `BEGIN`, zero or more
 > `WRITE`s, and at most one `END`. That `END` is either the producer's own, passed
 > through exactly as it arrives, or one the base supplies in its place — when the
-> next stream begins on the lane, or as the object closes.
+> next stream begins on the lane, before your `flush` runs, or as the object
+> closes.
 >
 > The base supplies one only for a stream that received every byte its `BEGIN`
 > declared, so the guarantee is this and no more: a stream **displaced by the next
@@ -93,10 +94,17 @@ So a consumer keeps one buffer (or one write handle) per lane, fills it on
 `WRITE`, does its work on `END`, and drops whatever is still pending when a new
 `BEGIN` or an `open()` arrives. It never needs to work out which stream is which
 — the base delivers the `END` a producer failed to send before the next `BEGIN`
-reaches you. A node that holds an operating-system resource, such as an open file
-handle or a decoder, releases it in `close()`, which runs for every object,
-completed, failed or cancelled. The base delivers the `END` of a complete stream
-that never got one before your `close()` body runs, so release only what is left.
+reaches you. Before each `flush` (or `closing`, its older name), the base
+delivers the `END` of every stream that has received all the bytes it declared
+but no `END`, so the output you write in `flush` includes it; a stream still
+short of its declared size is left alone there, neither ended nor reported,
+because `flush` may run again and the rest may still arrive. A failed object
+gets no `END` at flush. A node that holds an operating-system resource, such as
+an open file handle or a decoder, releases it in `close()`, which runs for every
+object, completed, failed or cancelled. The base delivers the `END` of a
+complete stream that still has none, one that completed after the last flush,
+before your `close()` body runs, and reports any stream that never completed, so
+release only what is left.
 
 Producers are the other half of the contract: **declare the stream's byte count
 on `BEGIN`**, because that is the only signal telling a complete stream from a

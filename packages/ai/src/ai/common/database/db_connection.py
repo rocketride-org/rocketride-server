@@ -30,9 +30,10 @@ node's IGlobal, which several callers may share.
 
 Outside a transaction every unit of work is committed when it succeeds and rolled back when it fails. ``begin``
 opens a transaction that lasts across tool calls on the same pipe until ``commit`` or ``rollback``; a pipe that
-ends with one still open has it rolled back. Work that runs while one is open joins it (``work``, ``discarded``):
-it sees the transaction's uncommitted writes, and runs in a savepoint so a failure of its own rolls back only
-itself.
+ends with one still open has it rolled back. The node's own work while one is open (an insert lane) joins it
+(``work``, ``discarded``): it sees the transaction's uncommitted writes, and runs in a savepoint so a failure of its
+own rolls back only itself. A generated query, SQL a model wrote, never runs while one is open: ``generated``
+refuses it, and its plan, before anything is sent.
 """
 
 import re
@@ -225,6 +226,18 @@ class TransactionAbortedError(RuntimeError):
     """A failed statement left the transaction unrecoverable: its commit, or work joining it, is refused."""
 
 
+class GeneratedQueryInTransactionError(ValueError):
+    """A generated query, or the plan of one, was asked for while a transaction is open on the pipe."""
+
+
+# What every generated-query path answers while the pipe's transaction is open: the tools, the questions lane, the
+# plan and the query itself, on every database
+GENERATED_QUERY_IN_TRANSACTION = (
+    'A generated query cannot run inside a transaction: a transaction is open on this pipe. Run the SQL directly '
+    'with the execute tool, or commit or roll back the transaction first.'
+)
+
+
 def _transaction_aborted(conn: Connection) -> bool:
     """True when the backend reports the open transaction as unrecoverable.
 
@@ -290,10 +303,11 @@ class PipeConnection:
     Every call takes the connection's lock, so tool calls that arrive on one pipe at the same time run one after
     the other, and ``close`` waits for a statement in flight to finish.
 
-    Work the node does for itself while a transaction is open (a generated query, its validation, an insert lane)
-    joins that transaction rather than waiting for it: ``work`` runs it in a savepoint released when it succeeds,
-    ``discarded`` in one that is always rolled back. A failure inside either rolls back only that work, so the
-    caller's earlier writes stay and, on PostgreSQL, the transaction stays usable.
+    Work the node does for itself while a transaction is open (an insert lane's batch, and the reads it makes
+    first) joins that transaction rather than waiting for it: ``work`` runs it in a savepoint released when it
+    succeeds, ``discarded`` in one that is always rolled back. A failure inside either rolls back only that work, so
+    the caller's earlier writes stay and, on PostgreSQL, the transaction stays usable. A generated query and its plan
+    never join it: ``generated`` refuses them while a transaction is open.
     """
 
     def __init__(self, engine: Engine, *, transactional: bool = True) -> None:
@@ -443,13 +457,13 @@ class PipeConnection:
 
     @contextmanager
     def discarded(self) -> Iterator[Connection]:
-        """Yield the connection for work whose effects never stay: a read, or the plan of a query.
+        """Yield the connection for work whose effects never stay: a read, such as an insert lane's look at its table.
 
         - No transaction: the connection; whatever the block began implicitly is rolled back when it ends
           (``connection``).
         - A transaction open: the block runs inside it, so it sees the transaction's uncommitted writes, in a
           savepoint that is always rolled back, whether the block succeeds or fails: nothing it does stays, and a
-          statement that fails (a plan PostgreSQL refuses) leaves the transaction usable.
+          statement that fails leaves the transaction usable.
         - ``begin`` on a database without transactions: the connection as it is.
 
         Yields:
@@ -479,6 +493,30 @@ class PipeConnection:
                 # Step 3: a block that succeeded fails when its cleanup lost the caller's transaction, instead of
                 # returning a read of writes the database has just rolled back
                 self._raise_if_lost(conn)
+
+    @contextmanager
+    def generated(self) -> Iterator[Connection]:
+        """Yield the connection for a generated query or its plan; refused while a transaction is open on the pipe.
+
+        SQL a model wrote never runs inside the caller's transaction, on any database: a transaction's statements
+        have a known purpose and arrive already written, and inside one the database cannot always keep the query
+        read-only (MySQL and MariaDB cannot change an open transaction's access mode). Outside one, whatever the
+        block began implicitly is rolled back when it ends (``connection``), so nothing of it stays.
+
+        Yields:
+            The connection.
+
+        Raises:
+            GeneratedQueryInTransactionError: A transaction begin opened is open on this pipe; nothing is sent.
+        """
+        with self._lock:
+            # Step 1: checked under the lock, so a begin on another thread cannot open a transaction between this
+            # check and the block's first statement
+            if self._trans is not None:
+                raise GeneratedQueryInTransactionError(GENERATED_QUERY_IN_TRANSACTION)
+            # Step 2: the connection outside any transaction; what the block begins ends with it
+            with self.connection() as conn:
+                yield conn
 
     def execute(self, sql: str, params: list | None, row_mode: str, max_rows: int) -> dict:
         """Run one raw statement: in the open transaction, or as a unit of its own when none is open.

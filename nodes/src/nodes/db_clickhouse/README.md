@@ -121,6 +121,12 @@ open for the next one. Its error text is byte-identical after `begin` and
 without it and carries no advice, so this policy is stated in the `execute`
 tool description instead.
 
+Between `begin` and `commit` or `rollback`, a generated query is refused, as on
+the transactional databases: `get_data`, `get_sql` and the `questions` lane
+answer that a generated query cannot run inside a transaction, before the LLM
+is asked and before anything reaches the database. Send the statements of the
+sequence with `execute`, or end it with `commit` or `rollback` first.
+
 ## Configuration
 
 Start with the default connection values, then set the database endpoint and

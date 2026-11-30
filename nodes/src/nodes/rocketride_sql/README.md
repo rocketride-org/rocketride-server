@@ -94,12 +94,14 @@ send begin, execute as often as needed, then commit or rollback, and close the
 pipe; any number of such cycles may run on one pipe. A pipe that ends with a
 transaction open has it rolled back. A tool call that names no pipe runs as
 one committed unit on a connection of its own. While a transaction is open on
-a pipe, get_data, get_sql, the questions lane and the insert lanes run inside
-it on that pipe and see its uncommitted writes: a generated query and its
-validation run in a savepoint that is made read-only and is always rolled
-back, and an insert batch runs in a savepoint released when the whole batch
+a pipe, the insert lanes run inside it on that pipe and see its uncommitted
+writes: an insert batch runs in a savepoint released when the whole batch
 succeeds, so a failure undoes only that batch, and the rows it inserted commit
-or roll back with the transaction.
+or roll back with the transaction. A generated query is refused while a
+transaction is open: get_data, get_sql and the questions lane answer that a
+generated query cannot run inside a transaction, before the LLM is asked and
+before anything reaches the database. Run the SQL directly with execute, or
+commit or roll back first; after that, generated queries run as usual.
 
 A failed statement rolls nothing back and leaves the transaction open; the
 error text is the same inside a transaction and outside one and carries no
