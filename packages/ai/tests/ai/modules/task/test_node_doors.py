@@ -598,6 +598,20 @@ async def test_a_scope_is_named_once_and_a_rename_stays_in_one_scope(files):
     assert _on_disk(files) == ['teams/team-ops/files/.node-storage/d.txt', 'users/alice/files/.node-storage/b.txt']
 
 
+@pytest.mark.parametrize('scope', [False, 0, [], 5, {'word': '@team'}])
+async def test_a_scope_that_is_not_a_word_is_refused_by_the_file_commands_as_by_the_state_ones(files, state, scope):
+    """A falsy non-string scope is refused, never read as the unscoped door; the refusal is the state commands' own."""
+    # The same value on a state command, on a file command, and on one whose path names a word of its own
+    engine = _Engine({'c1': (PLAY, ALICE)})
+    with pytest.raises(RuntimeError, match='state.get: a scope is a word'):
+        await _ask(engine, 'state.get', correlationId='c1', key='k', scope=scope)
+    with pytest.raises(RuntimeError, match='fs_put_json: a scope is a word'):
+        await _ask(engine, 'fs_put_json', correlationId='c1', path='x.json', value=1, scope=scope)
+    with pytest.raises(RuntimeError, match='fs_put_json: a scope is a word'):
+        await _ask(engine, 'fs_put_json', correlationId='c1', path='@team/x.json', value=1, scope=scope)
+    assert _on_disk(files) == []
+
+
 @pytest.mark.parametrize('command', ['fs_open', 'fs_delete', 'fs_put_json', 'fs_mkdir', 'fs_get_json', 'fs_geturl'])
 async def test_the_folder_itself_is_no_file(files, command):
     engine = _Engine({'c1': (PLAY, ALICE)})

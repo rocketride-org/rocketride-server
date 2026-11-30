@@ -1057,6 +1057,75 @@ async def test_activity_through_any_holder_keeps_the_engine_running(catalog, eng
 
 
 @pytest.mark.asyncio
+async def test_a_request_in_flight_keeps_the_engine_past_its_timer(catalog, engines, clock):
+    """A request that runs longer than the engine's timer, with nothing else happening, is never cut off by its stop."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', ttl=24 * 3600)
+    engine = control.task
+
+    # A request starts and runs past the timer: the engine is looked at again one timer later
+    control.begin_request()
+    clock.advance(CONST_ENGINE_IDLE_TTL)
+    await ts._ttl_cycle()
+    assert engines == [] and engine.is_live
+
+    # It ends: the engine's timer runs from its end
+    control.end_request()
+    clock.advance(CONST_ENGINE_IDLE_TTL)
+    await ts._ttl_cycle()
+    assert engines == [(engine, 'ttl')]
+
+
+@pytest.mark.asyncio
+async def test_a_release_cancelled_part_way_still_releases_every_other_hold(catalog, engines):
+    """Each hold is released in order whatever the one before raised; the first interruption is raised after them."""
+    # A control holding its engine and draining another, and releases that record what they are given
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a')
+    other = SimpleNamespace(name='drained')
+    control.draining = [task_control.Drain(engine=other, global_key='k')]
+    released = []
+
+    async def release_hold(engine, releasing, reason):
+        """Record each release; the first one is cancelled while its engine stops."""
+        released.append(engine)
+        if len(released) == 1:
+            raise asyncio.CancelledError()
+
+    ts.release_hold = release_hold
+    with pytest.raises(asyncio.CancelledError):
+        await ts.release_holds(control, 'user')
+
+    assert released == [control.task, other]
+
+
+@pytest.mark.asyncio
+async def test_settling_drains_skips_one_a_rejoin_removed_while_another_was_released(catalog, engines):
+    """A drain a rejoin took back during an earlier release's await is the control's hold now: never released."""
+    # A control draining two engines that have nothing open, and releases that record what they are given
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a')
+    first = SimpleNamespace(is_live=False, bindings_of=lambda key: 0)
+    second = SimpleNamespace(is_live=False, bindings_of=lambda key: 0)
+    control.draining = [
+        task_control.Drain(engine=first, global_key='k'),
+        task_control.Drain(engine=second, global_key='k'),
+    ]
+    released = []
+
+    async def release_hold(engine, releasing, reason):
+        """Release the first; a rejoin takes the second back while it awaits."""
+        released.append(engine)
+        releasing.draining = [drain for drain in releasing.draining if drain.engine is not engine]
+        releasing.draining = [drain for drain in releasing.draining if drain.engine is not second]
+
+    ts.release_hold = release_hold
+    await ts.settle_drains(control)
+
+    assert released == [first]
+
+
+@pytest.mark.asyncio
 async def test_a_zero_ttl_holder_keeps_the_engine_from_aging(catalog, engines, clock):
     """A ttl-0 holder (a listener) is never scheduled, and the engine it holds does not age."""
     ts = _server()
@@ -1951,12 +2020,23 @@ async def test_a_restart_keeps_the_id_and_the_engine_when_the_shape_holds(catalo
 
 
 @pytest.mark.asyncio
-async def test_a_restart_onto_another_shape_keeps_the_other_holder_and_the_subscriptions(catalog, engines):
+async def test_a_restart_onto_another_shape_keeps_the_other_holder_and_the_subscriptions(catalog, engines, monkeypatch):
     """The other holder keeps its engine unchanged; the monitors keyed by the project stay with the same control."""
     ts = _server()
     dev = await _start(ts, _pipeline(), user='user-a')
     deployed = await _start(ts, _copy(), user='user-a')
     old_engine = dev.task
+
+    # Every engine start from here on is recorded: the restart must make none
+    starts = []
+    start = TaskEngine.start_task
+
+    async def recorded_start(self, *, credential=None):
+        """The fixture's start, recorded."""
+        starts.append(self)
+        await start(self, credential=credential)
+
+    monkeypatch.setattr(TaskEngine, 'start_task', recorded_start)
     rewired = _pipeline()
     rewired['components'][1]['input'] = [{'lane': 'text', 'from': 'webhook_1'}]
     watcher = MagicMock()
@@ -1970,7 +2050,8 @@ async def test_a_restart_onto_another_shape_keeps_the_other_holder_and_the_subsc
 
     assert result['token'] == dev.control_id and dev.moved and deployed.task is old_engine
     assert old_engine.holds == {deployed.key}
-    assert engines == [], 'nothing was stopped for the other holder, and nothing was started'
+    assert engines == [], 'nothing was stopped for the other holder'
+    assert starts == [], 'the restart started no engine'
     assert watcher._monitors == {'p.dev.user-a.docBrain.webhook_1': 4}
 
 

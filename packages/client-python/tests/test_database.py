@@ -30,8 +30,11 @@ payloads and that every transaction's pipe is closed on every path, without a
 live server.
 """
 
+import asyncio
+
 import pytest
 
+from rocketride.core.exceptions import PipeException
 from rocketride.database import DatabaseApi, DatabaseTransaction
 
 
@@ -43,7 +46,7 @@ from rocketride.database import DatabaseApi, DatabaseTransaction
 class FakePipe:
     """A data pipe that records the tool calls sent on it and its open and close."""
 
-    def __init__(self, token, mime_type, fail=None):
+    def __init__(self, token, mime_type, fail=None, begin_node=None):
         """
         Remember what the pipe was made for.
 
@@ -51,6 +54,7 @@ class FakePipe:
             token: The token the pipe was made on.
             mime_type: The MIME type it opens with.
             fail: ``{tool: exception}``: tools whose call raises the exception.
+            begin_node: The node id ``begin`` answers with, as a server that names it does; None for none.
         """
         self.token = token
         self.mime_type = mime_type
@@ -58,6 +62,7 @@ class FakePipe:
         self.opened = False
         self.closes = 0
         self._fail = fail or {}
+        self._begin_node = begin_node
 
     async def open(self):
         """Record the open."""
@@ -71,9 +76,11 @@ class FakePipe:
         if tool in self._fail:
             raise self._fail[tool]
 
-        # Step 2: a statement answers rows; begin, commit and rollback answer ok
+        # Step 2: a statement answers rows; begin (naming its node when set), commit and rollback answer ok
         if tool == 'execute':
             return {'rows': [{'n': 1}], 'affected_rows': 0}
+        if tool == 'begin' and self._begin_node is not None:
+            return {'ok': True, 'nodeId': self._begin_node}
         return {'ok': True}
 
     async def close(self):
@@ -90,18 +97,20 @@ class FakePipe:
 class FakeClient:
     """A client whose standalone tool calls and pipes are recorded."""
 
-    def __init__(self, return_value=None, fail=None):
+    def __init__(self, return_value=None, fail=None, begin_node=None):
         """
         Set what the fakes answer.
 
         Args:
             return_value: What a standalone tool call returns.
             fail: Passed to every pipe made (``{tool: exception}``).
+            begin_node: Passed to every pipe made: the node id its ``begin`` names.
         """
         self.calls = []
         self.pipes = []
         self._return_value = return_value or {}
         self._fail = fail
+        self._begin_node = begin_node
 
     async def tool(self, **kwargs):
         """Record a standalone tool call and return the stub value."""
@@ -110,7 +119,7 @@ class FakeClient:
 
     async def pipe(self, token, objinfo=None, mime_type=None, **kwargs):
         """Make and record a pipe."""
-        pipe = FakePipe(token, mime_type, fail=self._fail)
+        pipe = FakePipe(token, mime_type, fail=self._fail, begin_node=self._begin_node)
         self.pipes.append(pipe)
         return pipe
 
@@ -128,9 +137,9 @@ TOKEN = 'acme.docBrain.parsePDF'
 SESSION_ID = 'sess_abc123'
 
 
-def make_api(return_value=None, fail=None):
+def make_api(return_value=None, fail=None, begin_node=None):
     """Create a DatabaseApi backed by a FakeClient."""
-    fake = FakeClient(return_value=return_value, fail=fail)
+    fake = FakeClient(return_value=return_value, fail=fail, begin_node=begin_node)
     return DatabaseApi(fake), fake
 
 
@@ -264,11 +273,15 @@ class TestTransaction:
 
     @pytest.mark.asyncio
     async def test_begin_commit_and_rollback_send_no_session_id(self):
-        """begin, commit and rollback send an empty input: the pipe is the transaction."""
+        """begin, commit and rollback each send an empty input, in a committed and a rolled-back transaction alike."""
+        # One transaction committed, another rolled back, each on its own pipe
         api, fake = make_api()
-        tx = await api.transaction(token=TOKEN)
-        await tx.rollback()
-        assert [call['input'] for call in fake.pipes[0].tool_calls] == [{}, {}]
+        committed = await api.transaction(token=TOKEN)
+        await committed.commit()
+        rolled_back = await api.transaction(token=TOKEN)
+        await rolled_back.rollback()
+        assert [(call['tool'], call['input']) for call in fake.pipes[0].tool_calls] == [('begin', {}), ('commit', {})]
+        assert [(call['tool'], call['input']) for call in fake.pipes[1].tool_calls] == [('begin', {}), ('rollback', {})]
 
     @pytest.mark.asyncio
     async def test_rollback_closes_the_pipe(self):
@@ -319,14 +332,81 @@ class TestTransaction:
 
     @pytest.mark.asyncio
     async def test_a_failed_commit_closes_the_pipe_and_ends_the_transaction(self):
-        """A refused commit closes the pipe; a later rollback answers ok without a call and raises nothing."""
-        api, fake = make_api(fail={'commit': RuntimeError('commit refused: an earlier statement failed')})
+        """A commit the server refuses closes the pipe; a later rollback answers ok without a call and raises nothing."""
+        # The server answers the commit with a refusal: nothing was committed
+        refused = PipeException({'message': 'commit refused: an earlier statement failed'})
+        api, fake = make_api(fail={'commit': refused})
         tx = await api.transaction(token=TOKEN)
-        with pytest.raises(RuntimeError, match='commit refused'):
+        with pytest.raises(PipeException, match='commit refused'):
             await tx.commit()
         assert fake.pipes[0].closes == 1
         assert await tx.rollback() == {'ok': True}
         assert fake.pipes[0].tools == ['begin', 'commit']
+
+    @pytest.mark.asyncio
+    async def test_a_commit_whose_answer_never_came_is_never_reported_as_not_committed(self):
+        """The connection drops during the commit: the server may have applied it, so rollback answers ok False."""
+        # The commit's answer never arrives: a transport failure, not a refusal
+        api, fake = make_api(fail={'commit': ConnectionError('connection lost')})
+        tx = await api.transaction(token=TOKEN)
+        with pytest.raises(ConnectionError):
+            await tx.commit()
+        assert fake.pipes[0].closes == 1
+        assert await tx.rollback() == {'ok': False}
+        assert fake.pipes[0].tools == ['begin', 'commit']
+
+    @pytest.mark.asyncio
+    async def test_a_rollback_while_the_commit_awaits_its_answer_does_not_say_nothing_was_committed(self):
+        """Another task's rollback during the commit's wait answers ok False without a call; the commit then completes."""
+        # A transaction whose commit answer is held until released
+        api, fake = make_api()
+        tx = await api.transaction(token=TOKEN)
+        answered = asyncio.Event()
+        pipe = fake.pipes[0]
+        answer = pipe.tool
+
+        async def slow_commit(*, tool, node_id='', input=None):
+            """The commit's answer arrives only once released."""
+            if tool == 'commit':
+                await answered.wait()
+            return await answer(tool=tool, node_id=node_id, input=input)
+
+        # The commit waits for its answer while the rollback runs; then the answer comes
+        pipe.tool = slow_commit
+        commit = asyncio.ensure_future(tx.commit())
+        await asyncio.sleep(0)
+        assert await tx.rollback() == {'ok': False}
+        answered.set()
+        assert await commit == {'ok': True}
+        assert await tx.rollback() == {'ok': False}
+        assert pipe.tools == ['begin', 'commit']
+
+    @pytest.mark.asyncio
+    async def test_a_transaction_without_a_node_goes_to_the_node_that_took_begin(self):
+        """A begin sent to no node names the node that took it; every later call of the transaction targets that node."""
+        # A server whose begin names its node, and a transaction opened without one
+        api, fake = make_api(begin_node='db_postgres_1')
+        tx = await api.transaction(token=TOKEN)
+        await tx.query(sql='SELECT 1')
+        await tx.commit()
+        assert [(call['tool'], call['node_id']) for call in fake.pipes[0].tool_calls] == [
+            ('begin', ''),
+            ('execute', 'db_postgres_1'),
+            ('commit', 'db_postgres_1'),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_node_the_caller_named_is_kept_whatever_begin_names(self):
+        """A pinned node stays the target; a server that names no node leaves an unpinned transaction broadcast."""
+        # A pinned transaction on a server that names a node, and an unpinned one on a server that names none
+        api, fake = make_api(begin_node='db_postgres_1')
+        pinned = await api.transaction(token=TOKEN, node_id='db_mysql_1')
+        await pinned.query(sql='SELECT 1')
+        api, fake_unnamed = make_api()
+        unnamed = await api.transaction(token=TOKEN)
+        await unnamed.query(sql='SELECT 1')
+        assert [call['node_id'] for call in fake.pipes[0].tool_calls] == ['db_mysql_1', 'db_mysql_1']
+        assert [call['node_id'] for call in fake_unnamed.pipes[0].tool_calls] == ['', '']
 
     @pytest.mark.asyncio
     async def test_close_without_commit_sends_nothing_and_closes_the_pipe(self):

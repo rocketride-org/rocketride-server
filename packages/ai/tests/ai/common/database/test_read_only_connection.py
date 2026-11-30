@@ -732,18 +732,19 @@ def test_live_a_lookup_that_reads_a_table_leaves_the_write_refused(live, monkeyp
     name = _LOOKUP[glb.engine.dialect.name]
     lookup = getattr(glb, name)
 
-    def lookup_reading_a_table(conn, timeout):
+    def lookup_reading_a_table(conn, timeout, *, joined=False):
         """Read the table, then look the session up as usual.
 
         Args:
             conn: The block's connection.
             timeout: The time limit in seconds.
+            joined: Whether the block runs inside the caller's transaction, passed on to the real lookup.
 
         Returns:
             What the real lookup returns.
         """
         conn.exec_driver_sql(f'SELECT count(*) FROM {table}').scalar()
-        return lookup(conn, timeout)
+        return lookup(conn, timeout, joined=joined)
 
     monkeypatch.setattr(glb, name, lookup_reading_a_table)
     statement, refusal = case['refused'][0]

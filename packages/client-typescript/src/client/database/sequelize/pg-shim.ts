@@ -165,10 +165,13 @@ const QUOTED_SAVEPOINT = /^\s*(SAVEPOINT|RELEASE\s+SAVEPOINT|ROLLBACK\s+TO\s+SAV
  *
  * The node runs `SAVEPOINT x`, `RELEASE SAVEPOINT x` and `ROLLBACK TO SAVEPOINT
  * x` as nested transactions, the only form that recovers after a failed
- * statement; a quoted name falls through as raw SQL. Sequelize names a
- * savepoint `<uuid>-sp-<n>`, so replacing each character outside
- * `[A-Za-z0-9]` with `_` keeps its names distinct, and the `sp_` prefix makes
- * the identifier start with a letter.
+ * statement; a quoted name falls through as raw SQL. The node matches names
+ * ignoring case, and two distinct quoted names must never become one (the
+ * node resolves the newest of a name, so `"a-b"` and `"a_b"` merged would roll
+ * back to the wrong savepoint). So the mapping is one-to-one: lowercase
+ * letters and digits stay as they are, and every other character (an
+ * uppercase letter, `_`, `-`, anything) becomes `_` and its code point as six
+ * hex digits. The `sp_` prefix makes the identifier start with a letter.
  *
  * @param sql - A statement inside a transaction.
  * @returns The statement with its savepoint name unquoted, or the statement unchanged.
@@ -180,8 +183,13 @@ function nodeSavepoint(sql: string): string {
 		return sql;
 	}
 
-	// Step 2: the same quoted name always maps to the same identifier, so SAVEPOINT and ROLLBACK TO agree
-	const name = 'sp_' + match[2].replace(/""/g, '"').replace(/[^A-Za-z0-9]/g, '_');
+	// Step 2: the same quoted name always maps to the same identifier, so SAVEPOINT, RELEASE and ROLLBACK TO
+	// agree, and two names map to one only when they are the same name
+	const quoted = match[2].replace(/""/g, '"');
+	let name = 'sp_';
+	for (const char of quoted) {
+		name += /^[a-z0-9]$/.test(char) ? char : '_' + (char.codePointAt(0) ?? 0).toString(16).padStart(6, '0');
+	}
 	return `${match[1].toUpperCase().replace(/\s+/g, ' ')} ${name}`;
 }
 

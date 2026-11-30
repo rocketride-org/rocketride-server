@@ -1259,24 +1259,34 @@ class IInstanceBase:
     @property
     def state(self) -> NodeState:
         """Small JSON values that survive a call, in the scope the server resolves for this binding (plan 5.7)."""
-        # One door per instance, built on first use from the binding frozen at
-        # bind; it needs nothing of the IGlobal, so a read from the node's
-        # constructor builds the door that is kept
+        # One door per instance, built on first use. It reads the binding frozen
+        # at bind at each request, never at its own construction: the engine
+        # binds the caller after the node's constructor ran, so a door a
+        # constructor built is the one kept and still names the binding
         door = self.__dict__.get(_STATE_KEY)
         if door is None:
-            door = NodeState(self.caller.correlationId)
+            door = NodeState(self._bound_correlation_id)
             self.__dict__[_STATE_KEY] = door
         return door
 
     @property
     def files(self) -> NodeFiles:
         """The ``.node-storage`` folder of the scope the server resolves for this binding (plan 5.7)."""
-        # One door per instance, built on first use from the binding frozen at bind
+        # One door per instance, built on first use; like the state door it reads the binding at each request
         door = self.__dict__.get(_FILES_KEY)
         if door is None:
-            door = NodeFiles(self.caller.correlationId)
+            door = NodeFiles(self._bound_correlation_id)
             self.__dict__[_FILES_KEY] = door
         return door
+
+    def _bound_correlation_id(self) -> str:
+        """
+        The ``correlationId`` of the binding the engine bound to this instance, read when a door sends a request.
+
+        Returns:
+            The id frozen with the caller at bind; ``''`` before the bind and for a binding with no caller.
+        """
+        return self.caller.correlationId
 
     # ------------------------------------------------------------------
     # Binding identity

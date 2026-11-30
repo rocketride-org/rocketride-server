@@ -282,6 +282,8 @@ export class DataPipe {
 			arguments: {
 				subcommand: 'write',
 				pipeId: this._pipeId,
+				// The request tree the open answered with: a slot is handed out again once its pipe ends, a tree never is
+				...(this._traceId !== undefined ? { traceId: this._traceId } : {}),
 				data: buffer,
 			},
 			token: this._token,
@@ -305,11 +307,13 @@ export class DataPipe {
 	 * accepted cancel, close() finishes nothing (what the pipe still held is
 	 * dropped, and no node's close-time work completes the object) and rejects
 	 * with a PipeException whose `code` is `TASK_CANCELLED`. A cancel is accepted
-	 * until close() hands the object to the pipeline's close, including while
-	 * close() is still working on a text body. A cancel sent after that is
-	 * refused with a PipeException saying it is too late, because a node may
-	 * already have committed the object, and close() then returns the object's
-	 * result as usual. Work a node finished before the cancel landed is not undone.
+	 * until the engine's close pass begins: while close() frames the end of the
+	 * object and while the nodes' flush pass runs (where a text body is worked on,
+	 * and the nodes finish their output), it still lands. A cancel sent once the
+	 * close pass has begun is refused with a PipeException saying it is too late,
+	 * because a node may already have committed the object, and close() then
+	 * returns the object's result as usual. Work a node finished before the cancel
+	 * landed is not undone.
 	 * Cancelling a pipe with nothing in flight makes its next write fail at once. This is how a caller stops a request:
 	 * neither the SDK nor the server adds a deadline of its own (a `requestTimeout`
 	 * configured on the client still applies, as the caller's own bound).
@@ -318,7 +322,7 @@ export class DataPipe {
 	 * complete.
 	 *
 	 * @throws Error if the pipe is not open
-	 * @throws PipeException if the server refuses the cancel, among others because it is too late: close() has already handed the object to the pipeline's close
+	 * @throws PipeException if the server refuses the cancel, among others because it is too late: the engine's close pass has begun (the flush pass before it still takes a cancel)
 	 *
 	 * @example
 	 * ```typescript
@@ -342,6 +346,8 @@ export class DataPipe {
 			arguments: {
 				subcommand: 'cancel',
 				pipeId: this._pipeId,
+				// The request tree the open answered with: a slot is handed out again once its pipe ends, a tree never is
+				...(this._traceId !== undefined ? { traceId: this._traceId } : {}),
 			},
 			token: this._token,
 		});
@@ -378,6 +384,8 @@ export class DataPipe {
 				arguments: {
 					subcommand: 'close',
 					pipeId: this._pipeId,
+					// The request tree the open answered with: a slot is handed out again once its pipe ends, a tree never is
+					...(this._traceId !== undefined ? { traceId: this._traceId } : {}),
 				},
 				token: this._token,
 			});
@@ -434,6 +442,8 @@ export class DataPipe {
 				nodeId,
 				input,
 				pipeId: this._pipeId,
+				// The request tree the open answered with: a slot is handed out again once its pipe ends, a tree never is
+				...(this._traceId !== undefined ? { traceId: this._traceId } : {}),
 			},
 			token: this._token,
 		});

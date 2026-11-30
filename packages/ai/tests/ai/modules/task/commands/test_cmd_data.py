@@ -589,6 +589,41 @@ async def test_a_frame_on_a_slot_not_open_on_the_callers_control_is_refused_befo
 
 
 @pytest.mark.asyncio
+async def test_a_handle_whose_slot_a_later_open_took_is_refused_by_its_tree(catalog, engines, monkeypatch):
+    """The engine reaped a pipe and gave its slot to the control's next open: the old handle reaches nothing of it."""
+    # Every open answers slot 1, on a new tree each time: the slot of a reaped pipe, handed out again
+    sent: List[Dict[str, Any]] = []
+    trees = iter(['1.1.7', '1.1.8'])
+
+    async def send(self, request):
+        """The engine's data path: one slot, a new tree per open."""
+        sent.append(dict(request['arguments']))
+        if request['arguments'].get('subcommand') == 'open':
+            return {'body': {'pipeId': 1, 'traceId': next(trees)}}
+        return {'body': {'ok': True}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    await _opened(ts, conn)
+    await _opened(ts, conn)
+    opens = len(sent)
+
+    # The first handle's frames name its own tree: refused, nothing sent, and its close retires nothing
+    for subcommand in ('write', 'tool', 'close'):
+        with pytest.raises(PermissionError, match='its slot now serves another request'):
+            await _frame(conn, subcommand=subcommand, pipeId=1, traceId='1.1.7', data=b'x', tool='execute')
+    assert len(sent) == opens and control.open_pipes[1].trace_id == '1.1.8'
+
+    # The handle the slot belongs to goes through, and so does a frame that names no tree (an older SDK)
+    await _frame(conn, subcommand='write', pipeId=1, traceId='1.1.8', data=b'x')
+    await _frame(conn, subcommand='write', pipeId=1, data=b'x')
+    assert len(sent) == opens + 2
+
+
+@pytest.mark.asyncio
 async def test_frames_of_an_open_pipe_stay_on_the_engine_it_opened_on(catalog, engines, engine_log):
     """The record pins the engine: later frames go where the pipe opened, whatever the control holds now."""
     ts = _server()

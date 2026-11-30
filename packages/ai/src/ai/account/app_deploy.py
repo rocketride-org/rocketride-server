@@ -1396,8 +1396,21 @@ def manifest_snapshot(entry: Dict[str, Any], artifact: Dict[str, Any]) -> Dict[s
 
     metadata.manifest is the listing truth (zip deploys carry the full
     appManifest); artifact fields fill the gaps for legacy binary deploys.
+    A field set to null is read as left out (``manifest_errors`` accepts it
+    on those terms): ``authenticated: null`` is the default ``True``.
+
+    Args:
+        entry: The registry entry whose metadata carries the manifest.
+        artifact: The version's artifact, for the fields a legacy deploy's manifest lacks.
+
+    Returns:
+        The snapshot the publish row stores.
     """
+    # Step 1: the stored appManifest; a flag set to null reads as left out, as the deploy door's check reads it
     manifest = manifest_of(entry)
+    authenticated = manifest.get('authenticated')
+
+    # Step 2: the snapshot, every field from the manifest and the artifact filling the gaps
     return {
         'name': str(manifest.get('name') or artifact.get('name') or artifact.get('appId') or ''),
         # DERIVED, never authored: the manifest's own publisher/author fields
@@ -1409,7 +1422,7 @@ def manifest_snapshot(entry: Dict[str, Any], artifact: Dict[str, Any]) -> Dict[s
         'categories': manifest.get('categories'),
         'mode': str(manifest.get('mode') or 'free'),
         'shells': manifest.get('shells'),
-        'authenticated': bool(manifest.get('authenticated', True)),
+        'authenticated': True if authenticated is None else bool(authenticated),
         'configuration': manifest.get('contributes', {}).get('configuration')
         if isinstance(manifest.get('contributes'), dict)
         else manifest.get('configuration'),

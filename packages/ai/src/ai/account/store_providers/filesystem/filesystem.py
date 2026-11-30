@@ -18,6 +18,10 @@ if sys.platform == 'win32':
 else:
     import fcntl  # type: ignore # Unix-only, not available on Windows
 
+# The name a create-once write's temporary file starts with: short and fixed, so the temporary name fits the
+# filesystem's filename limit whatever the target's own name is
+_CREATE_PREFIX = '.rr-create-'
+
 
 def _os_path(path: Path) -> Path:
     r"""Canonical spelling of a RESOLVED absolute path (Windows: ``\\?\``).
@@ -362,9 +366,10 @@ class FilesystemStore(IStore):
         def create(target: Path) -> bool:
             """Write the bytes aside, then give them the target's name unless it is taken: one blocking unit off the loop."""
             # 1. The whole content in a temporary file in the target's own folder (one filesystem, so
-            #    the link or rename stays atomic)
+            #    the link or rename stays atomic), under a short name of its own: a name built from the target's
+            #    would pass the 255-byte filename limit for a long target the write itself supports
             target.parent.mkdir(parents=True, exist_ok=True)
-            descriptor, temporary = tempfile.mkstemp(dir=str(target.parent), prefix=f'.{target.name}.', suffix='.new')
+            descriptor, temporary = tempfile.mkstemp(dir=str(target.parent), prefix=_CREATE_PREFIX, suffix='.new')
             try:
                 with os.fdopen(descriptor, 'wb') as f:
                     f.write(data)

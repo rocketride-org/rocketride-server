@@ -930,7 +930,7 @@ def test_a_concurrent_insert_waits_for_the_auto_created_column_map(file_instance
     creator.start()
     assert entered.wait(timeout=10), 'the auto-create never reached its fill loop'
     # The table now exists and the shared map holds none of its columns yet, never a part of them.
-    assert set(iglobal.schema) != {'label', 'size', 'colour'}
+    assert iglobal.schema == {}
 
     reader = threading.Thread(target=_insert, args=(other, {'label': 'b', 'size': 'two', 'colour': 'blue'}))
     reader.start()

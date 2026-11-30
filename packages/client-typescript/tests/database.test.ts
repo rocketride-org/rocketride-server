@@ -24,6 +24,7 @@
 
 import { describe, it, expect, jest } from '@jest/globals';
 import { DatabaseApi, type DatabaseTransaction } from '../src/client/database';
+import { PipeException } from '../src/client/exceptions';
 
 // Compile-time regression check (CodeRabbit, PR #1908): a caller holding a
 // union-typed rowMode must be able to call query() — never executed.
@@ -46,9 +47,11 @@ interface FakePipe {
  * A fake client: standalone tool calls on `tool`, and pipes that record their tool calls.
  *
  * @param fail - Tools whose call on a pipe rejects with the given error.
+ * @param held - Tools whose answer on a pipe waits for the given promise.
+ * @param beginNode - The node id `begin` answers with, as a server that names it does.
  * @returns The client and every pipe it made.
  */
-function fakeClient(fail: Record<string, Error> = {}) {
+function fakeClient(fail: Record<string, Error> = {}, held: Partial<Record<string, Promise<void>>> = {}, beginNode?: string) {
 	const pipes: FakePipe[] = [];
 	const tool = jest.fn(async (a: unknown) => ({ ok: true, a }));
 	const pipe = jest.fn(async (token: string, _objinfo: Record<string, unknown>, mimeType?: string) => {
@@ -60,8 +63,11 @@ function fakeClient(fail: Record<string, Error> = {}) {
 				record.opens += 1;
 			},
 			tool: async (name: string, nodeId: string, input: Record<string, unknown>) => {
+				// Recorded first, a failing or held call too; begin names its node when the fake was given one
 				record.calls.push({ tool: name, nodeId, input });
+				if (held[name]) await held[name];
 				if (fail[name]) throw fail[name];
+				if (name === 'begin' && beginNode !== undefined) return { ok: true, nodeId: beginNode };
 				return name === 'execute' ? { rows: [{ n: 1 }], affected_rows: 0 } : { ok: true };
 			},
 			close: async () => {
@@ -236,14 +242,68 @@ describe('DatabaseApi.transaction', () => {
 		expect(f.pipes[0].closes).toBe(1);
 	});
 
-	it('a failed commit closes the pipe; a later rollback resolves ok without a call', async () => {
-		const f = fakeClient({ commit: new Error('commit refused: an earlier statement failed') });
+	it('a commit the server refuses closes the pipe; a later rollback resolves ok without a call', async () => {
+		// The server answers the commit with a refusal: nothing was committed
+		const f = fakeClient({ commit: new PipeException({ message: 'commit refused: an earlier statement failed' }) });
 		const db = new DatabaseApi(f.client);
 		const tx = await db.transaction({ token: 't' });
 		await expect(tx.commit()).rejects.toThrow('commit refused');
 		expect(f.pipes[0].closes).toBe(1);
 		await expect(tx.rollback()).resolves.toEqual({ ok: true });
 		expect(toolsOf(f.pipes[0])).toEqual(['begin', 'commit']);
+	});
+
+	it('a commit whose answer never came is never reported as not committed', async () => {
+		// The connection drops during the commit: the server may have applied it
+		const f = fakeClient({ commit: new Error('connection lost') });
+		const db = new DatabaseApi(f.client);
+		const tx = await db.transaction({ token: 't' });
+		await expect(tx.commit()).rejects.toThrow('connection lost');
+		expect(f.pipes[0].closes).toBe(1);
+		await expect(tx.rollback()).resolves.toEqual({ ok: false });
+		expect(toolsOf(f.pipes[0])).toEqual(['begin', 'commit']);
+	});
+
+	it('a rollback while the commit awaits its answer does not say nothing was committed', async () => {
+		// The commit's answer is held until released; a rollback runs meanwhile
+		let release: () => void = () => undefined;
+		const answered = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const f = fakeClient({}, { commit: answered });
+		const db = new DatabaseApi(f.client);
+		const tx = await db.transaction({ token: 't' });
+		const commit = tx.commit();
+		await expect(tx.rollback()).resolves.toEqual({ ok: false });
+		release();
+		await expect(commit).resolves.toEqual({ ok: true });
+		expect(toolsOf(f.pipes[0])).toEqual(['begin', 'commit']);
+	});
+
+	it('a transaction without a node sends its later calls to the node that took begin', async () => {
+		// A server whose begin names its node, and a transaction opened without one
+		const f = fakeClient({}, {}, 'db_postgres_1');
+		const db = new DatabaseApi(f.client);
+		const tx = await db.transaction({ token: 't' });
+		await tx.query({ sql: 'SELECT 1' });
+		await tx.commit();
+		expect(f.pipes[0].calls.map((c) => [c.tool, c.nodeId])).toEqual([
+			['begin', ''],
+			['execute', 'db_postgres_1'],
+			['commit', 'db_postgres_1'],
+		]);
+	});
+
+	it('a node the caller named is kept whatever begin names; a begin naming none leaves the calls broadcast', async () => {
+		// A pinned transaction on a server that names a node, and an unpinned one on a server that names none
+		const named = fakeClient({}, {}, 'db_postgres_1');
+		const pinned = await new DatabaseApi(named.client).transaction({ token: 't', nodeId: 'db_mysql_1' });
+		await pinned.query({ sql: 'SELECT 1' });
+		const unnamed = fakeClient();
+		const open = await new DatabaseApi(unnamed.client).transaction({ token: 't' });
+		await open.query({ sql: 'SELECT 1' });
+		expect(named.pipes[0].calls.map((c) => c.nodeId)).toEqual(['db_mysql_1', 'db_mysql_1']);
+		expect(unnamed.pipes[0].calls.map((c) => c.nodeId)).toEqual(['', '']);
 	});
 
 	it('close() without a commit sends nothing more and closes the pipe once', async () => {

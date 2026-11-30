@@ -88,7 +88,7 @@ from __future__ import annotations
 import threading
 import time
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterator, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, Optional, Tuple, Union
 
 # ==== Constants ==============================================================
 
@@ -169,6 +169,24 @@ def _send(command: str, arguments: Dict[str, Any], data: Optional[bytes] = None)
         raise DoorError(str(e)) from None
 
 
+#: A door's binding: the ``correlationId`` itself, or what reads it at each request (an instance's door, built
+#: before the engine binds the instance's caller, names the binding the engine binds later).
+Binding = Union[str, Callable[[], str]]
+
+
+def _binding_of(binding: Binding) -> str:
+    """
+    The ``correlationId`` a door's request carries now.
+
+    Args:
+        binding: The id, or what reads it.
+
+    Returns:
+        The id; ``''`` for none (engine-level work).
+    """
+    return str((binding() if callable(binding) else binding) or '')
+
+
 def _scope_word(scope: Optional[str]) -> str:
     """
     Check the scope word ``at()`` takes; the server resolves it (and refuses one this binding has not).
@@ -220,19 +238,21 @@ class NodeState:
     holds always fits.
     """
 
-    def __init__(self, binding: str, *, scope: str = ''):
+    def __init__(self, binding: Binding, *, scope: str = ''):
         """
         Bind the door to one binding and one scope word.
 
         Args:
             binding: The binding's ``correlationId`` from its frozen caller
                 (empty for engine-level work, which the server answers only on
-                an engine one control holds).
+                an engine one control holds), or what reads it at each
+                request: an instance's door may be built in the node's
+                constructor, before the engine binds the caller.
             scope: The scope word this door is bound to (``''`` for the
                 default scope); ``at()`` is how a node gets one.
         """
-        # Step 1: the binding and the word every request of this door carries
-        self._binding = str(binding or '')
+        # Step 1: the binding (read at each request) and the word every request of this door carries
+        self._binding_source = binding
         self._scope = _scope_word(scope)
 
         # Step 2: per THREAD, key -> the token of the lease a ``lock`` block of
@@ -242,9 +262,14 @@ class NodeState:
         self._local = threading.local()
 
         # Step 3: the binding's door per scope word, shared by all of them, so
-        # at() hands out one door per scope and a lock block's token reaches
-        # the writes made through the same at() inside it
+        # at() hands out one door per word and a lock block's token reaches
+        # the writes made through the same at() word inside it
         self._scoped: Dict[str, 'NodeState'] = {self._scope: self}
+
+    @property
+    def _binding(self) -> str:
+        """The ``correlationId`` this door's requests carry now."""
+        return _binding_of(self._binding_source)
 
     def at(self, scope: Optional[str]) -> 'NodeState':
         """
@@ -267,7 +292,7 @@ class NodeState:
         # Step 2: one door per word, sharing the binding's table
         door = self._scoped.get(word)
         if door is None:
-            door = NodeState(self._binding, scope=word)
+            door = NodeState(self._binding_source, scope=word)
             door._scoped = self._scoped
             door = self._scoped.setdefault(word, door)
         return door
@@ -365,10 +390,15 @@ class NodeState:
         a channel slot the holder needs to release it); this side retries
         with backoff until ``timeout``. A holder that dies loses the lock
         after ``STATE_LOCK_LEASE`` seconds; ``put``/``delete``/``incr`` of the
-        key made by this thread inside the block are fenced by this block's
-        own lease, so a holder that outlived it gets a ``DoorError`` instead
-        of overwriting the next holder's work, even when that holder is
-        another thread sharing the door.
+        key made by this thread inside the block THROUGH THIS DOOR (the same
+        ``at()`` word) are fenced by this block's own lease, so a holder that
+        outlived it gets a ``DoorError`` instead of overwriting the next
+        holder's work, even when that holder is another thread sharing the
+        door. A write through another word is not fenced, even when both
+        words name the same scope (``@team`` and that team's own name, or the
+        default door and ``@me``): which scope a word reaches is the server's
+        to resolve, so this side cannot tell the two keys are one. Lock and
+        write through one door.
 
         Args:
             key: The node's key.
@@ -421,23 +451,30 @@ class NodeFiles:
     never two of them.
     """
 
-    def __init__(self, binding: str, *, scope: str = ''):
+    def __init__(self, binding: Binding, *, scope: str = ''):
         """
         Bind the door to one binding and one scope word.
 
         Args:
             binding: The binding's ``correlationId`` from its frozen caller
                 (empty for engine-level work, which the server answers only on
-                an engine one control holds).
+                an engine one control holds), or what reads it at each
+                request: an instance's door may be built in the node's
+                constructor, before the engine binds the caller.
             scope: The scope word this door is bound to (``''`` for the
                 default scope); ``at()`` is how a node gets one.
         """
-        # Step 1: the binding and the word every request of this door carries
-        self._binding = str(binding or '')
+        # Step 1: the binding (read at each request) and the word every request of this door carries
+        self._binding_source = binding
         self._scope = _scope_word(scope)
 
         # Step 2: the binding's door per scope word, shared by all of them
         self._scoped: Dict[str, 'NodeFiles'] = {self._scope: self}
+
+    @property
+    def _binding(self) -> str:
+        """The ``correlationId`` this door's requests carry now."""
+        return _binding_of(self._binding_source)
 
     def at(self, scope: Optional[str]) -> 'NodeFiles':
         """
@@ -460,7 +497,7 @@ class NodeFiles:
         # Step 2: one door per word, sharing the binding's table
         door = self._scoped.get(word)
         if door is None:
-            door = NodeFiles(self._binding, scope=word)
+            door = NodeFiles(self._binding_source, scope=word)
             door._scoped = self._scoped
             door = self._scoped.setdefault(word, door)
         return door
