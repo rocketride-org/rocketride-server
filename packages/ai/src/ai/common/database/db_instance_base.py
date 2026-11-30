@@ -42,13 +42,14 @@ so its connection and its transaction carry from one call to the next. A
 standalone tool call has a binding of its own that ends with the call, so it
 runs as one committed unit and cannot ``begin``.
 
-Nothing waits for an open transaction to end. The generated-query tools
-(``get_data``, ``get_sql``), the questions lane and the insert lanes run on
-the pipe's connection inside it and see its uncommitted writes: a generated
-query and its validation in a savepoint that is always rolled back, read-only
-as far as the database allows inside a transaction, and an insert batch in a
+Nothing waits for an open transaction to end. The insert lanes run on the
+pipe's connection inside it and see its uncommitted writes, each batch in a
 savepoint released when the whole batch succeeds, so a failure undoes only
-that work.
+that batch. A generated query, SQL the connected LLM writes for ``get_data``,
+``get_sql`` or the questions lane, is refused while a transaction is open, on
+every database, before the LLM is asked and before any statement is sent: a
+transaction's statements have a known purpose and arrive already written, so
+they go through ``execute``.
 """
 
 from __future__ import annotations
@@ -69,7 +70,7 @@ from ai.common.table import Table
 from ai.common.utils import parse_bool
 from rocketlib.types import IInvokeLLM
 
-from .db_connection import PipeConnection, TransactionAbortedError
+from .db_connection import GENERATED_QUERY_IN_TRANSACTION, GeneratedQueryInTransactionError, PipeConnection
 from .db_global_base import DEFAULT_MAX_EXECUTE_ROWS, DatabaseGlobalBase
 from .sql_safety import is_sql_safe
 
@@ -410,6 +411,21 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         """
         if isinstance(args, dict) and 'session_id' in args:
             raise ValueError(_SESSION_ID_REMOVED)
+
+    def _refuseGeneratedQueryInTransaction(self) -> None:
+        """Refuse a generated query while a transaction is open on this pipe, before the LLM is asked.
+
+        Read off the pipe's connection holder without making one: a pipe that has none has no transaction. The
+        statement paths check again under the connection's lock (``PipeConnection.generated``), so a ``begin`` that
+        lands between this check and the query still keeps the query out of the transaction.
+
+        Raises:
+            GeneratedQueryInTransactionError: A transaction begin opened is open on this pipe.
+        """
+        # A transaction's statements arrive already written, so a model writes none of them
+        db = self._db
+        if db is not None and db.in_transaction:
+            raise GeneratedQueryInTransactionError(GENERATED_QUERY_IN_TRANSACTION)
 
     # ------------------------------------------------------------------
     # Reflection lock
@@ -990,22 +1006,25 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         puts in its own reply becomes ``_QUESTION_FAILED`` (its text goes to the
         log), so ``error`` in the result is always text the node wrote.
 
+        This is where every generated-query path (``get_sql``, ``get_data``
+        through it, and the questions lane) first reaches the LLM, so a
+        transaction open on the pipe refuses the question here, before the LLM
+        is asked.
+
         Args:
             question_text: The natural-language question.
             limit: The row limit the generated query must apply.
-
-        With a transaction open on the pipe, each EXPLAIN runs inside it, in a
-        savepoint rolled back afterwards (``_explain``): it plans against the
-        tables as the transaction sees them, and a plan the database refuses
-        leaves the transaction as it was.
 
         Returns:
             The LLM's reply as a dict with ``isValid`` and ``query``, plus ``error`` when the question failed.
 
         Raises:
-            TransactionAbortedError: The pipe's transaction was aborted by an earlier failed statement; nothing
-                runs in it until the caller rolls it back.
+            GeneratedQueryInTransactionError: A transaction is open on this pipe; the LLM was not asked.
         """
+        # Step 1: no generated query inside the caller's transaction, refused before the LLM costs anything
+        self._refuseGeneratedQueryInTransaction()
+
+        # Step 2: the retry loop's memory of what the LLM wrote last and what the database said about it
         previous_sql: str | None = None
         last_error: str | None = None
         result: dict = {}
@@ -1048,11 +1067,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         return result
 
     def _explain(self, query: str) -> tuple[bool, str]:
-        """Ask the database to plan ``query`` on this pipe's connection, read-only.
-
-        Inside the pipe's open transaction the plan is asked for in a savepoint that is always rolled back
-        (``PipeConnection.discarded``): it sees the transaction's own tables, and a plan the database refuses
-        undoes only itself (on PostgreSQL a failed statement would otherwise abort the whole transaction).
+        """Ask the database to plan ``query`` on this pipe's connection, read-only and outside any transaction.
 
         Args:
             query: The generated SQL.
@@ -1061,14 +1076,14 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             ``(True, '')`` when the database plans it, else ``(False, message)``.
 
         Raises:
-            TransactionAbortedError: The pipe's transaction was already aborted; nothing runs in it.
+            GeneratedQueryInTransactionError: A transaction opened on this pipe since the question was taken;
+                nothing is sent.
         """
         try:
-            # The pipe's own connection, the one its generated query will run on, inside its transaction
-            # when one is open
-            db = self._pipeConnection()
-            with db.discarded() as conn:
-                return self.IGlobal._validateQuery(conn, query, joined=db.in_transaction)
+            # The pipe's own connection, the one its generated query will run on; refused under its lock when a
+            # transaction is open on it, so the plan never runs inside the caller's transaction
+            with self._pipeConnection().generated() as conn:
+                return self.IGlobal._validateQuery(conn, query)
         except Exception as e:
             # Connecting failed before EXPLAIN could run: reported like a refused plan, in the driver's own words
             # without the statement echo, as it was when the EXPLAIN opened its own connection
@@ -1195,9 +1210,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
     def _executeSQLQuery(self, query: str) -> list[dict] | None:
         """Execute a generated SELECT on this pipe's connection, read-only and time-limited, and return its rows.
 
-        Inside the pipe's open transaction the query runs in it, so it reads the transaction's uncommitted
-        writes, in a savepoint that is always rolled back once its rows are read (``PipeConnection.discarded``):
-        whatever the statement did is undone, and a failure leaves the transaction usable.
+        It never runs inside the caller's transaction: with one open on the pipe it is refused before anything is
+        sent (``PipeConnection.generated``).
 
         Args:
             query: The generated SQL.
@@ -1206,16 +1220,15 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             One dict per row, or None when the database refused or failed the query.
 
         Raises:
-            TransactionAbortedError: The pipe's transaction was already aborted; nothing runs in it.
+            GeneratedQueryInTransactionError: A transaction is open on this pipe; nothing is sent.
             Exception: Any error that is not a database failure, such as the RuntimeError of a dialect without a
                 read-only mode.
         """
         try:
-            # Step 1: the pipe's connection, inside its transaction when one is open, made read-only and
-            # time-limited for this one statement
-            db = self._pipeConnection()
-            with db.discarded() as conn, self.IGlobal.read_only_connection(conn, joined=db.in_transaction) as read_only:
-                # Step 2: the rows are read before the block ends and its savepoint is rolled back
+            # Step 1: the pipe's connection, refused under its lock while a transaction is open on it, made
+            # read-only and time-limited for this one statement
+            with self._pipeConnection().generated() as conn, self.IGlobal.read_only_connection(conn) as read_only:
+                # Step 2: the rows are read before the block ends and the read-only session is put back
                 result = read_only.execute(text(query))
                 rows = result.fetchall()
                 column_names = result.keys()
@@ -1305,17 +1318,23 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
     # ------------------------------------------------------------------
 
     def writeQuestions(self, question: Question) -> None:
-        """Handle an incoming question: translate to SQL, execute, and emit results."""
-        question_text = question.questions[0].text if question.questions else None
+        """Handle an incoming question: translate to SQL, execute, and emit results.
 
+        Refused while a transaction is open on this pipe (``_buildSQLQuery``): the refusal reaches the text and
+        answers lanes, or fails the question when neither is wired, like any message the node writes.
+        """
+        # Step 1: a question with no text has nothing to translate
+        question_text = question.questions[0].text if question.questions else None
         if not question_text:
             warning('No question text provided.')
             return
 
+        # Step 2: the lanes decide where a result, or a failure, is written
         lanes = self.instance.getListeners()
 
         try:
-            # Ask the LLM to translate the natural-language question into SQL.
+            # Ask the LLM to translate the natural-language question into SQL; refused first while a transaction
+            # is open on this pipe
             query_json = self._buildSQLQuery(question_text)
             sql_query = query_json.get('query')
             is_valid_query = parse_bool(query_json.get('isValid', False))
@@ -1347,7 +1366,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             # written here reach the caller either way; any other exception text can
             # carry the LLM's reply or a provider's internals, so it stays in the log.
             error(f'Error handling question: {e}')
-            written_here = isinstance(e, (_QuestionFailed, MissingLlmError, TransactionAbortedError))
+            written_here = isinstance(e, (_QuestionFailed, MissingLlmError, GeneratedQueryInTransactionError))
             if 'text' not in lanes and 'answers' not in lanes:
                 if written_here:
                     raise

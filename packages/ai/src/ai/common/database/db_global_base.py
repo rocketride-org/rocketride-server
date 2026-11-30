@@ -726,25 +726,13 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         return db_schema
 
     @contextmanager
-    def read_only_connection(self, conn: Connection, *, joined: bool = False) -> Iterator[Connection]:
+    def read_only_connection(self, conn: Connection) -> Iterator[Connection]:
         """Make ``conn`` refuse writes and stop a query after ``READ_QUERY_TIMEOUT`` for the block, then put it back.
 
-        ``conn`` is the pipe's own connection. This is the database's own guarantee that a generated statement
-        cannot change it; ``is_sql_safe`` is a first pass over its shape. On PostgreSQL it covers one statement
-        only, see below. Two cases:
-
-        - No transaction of the caller's is open on ``conn`` (``joined`` False): the block is described below.
-        - The caller's transaction is open (``joined`` True): the block runs inside it, in a savepoint the pipe
-          rolls back when the block ends (``PipeConnection.discarded``), so the query reads the transaction's
-          uncommitted writes and nothing it does stays. Nothing here rolls back: that would end the caller's
-          transaction. PostgreSQL makes the savepoint read-only and time-limited (``SET TRANSACTION READ ONLY``
-          may be set at any point of a transaction, and the rollback to the savepoint puts both settings back);
-          SQLite sets ``query_only`` as outside; ClickHouse has no transactions and sends its settings as
-          outside. MySQL and MariaDB cannot change a transaction's access mode once it has begun: the time
-          limit is set, and the rollback to the savepoint is what undoes anything the statement wrote (on
-          transactional tables; a non-transactional table such as MyISAM keeps a write).
-
-        Outside a transaction:
+        ``conn`` is the pipe's own connection, with no transaction of the caller's open on it: a generated query is
+        refused while one is, on every dialect (``PipeConnection.generated``). This is the database's own guarantee
+        that a generated statement cannot change it; ``is_sql_safe`` is a first pass over its shape. On PostgreSQL
+        it covers one statement only, see below.
 
         - PostgreSQL: a READ ONLY transaction (``SET TRANSACTION READ ONLY`` as its first statement) with
           ``SET LOCAL statement_timeout``; both end with the transaction, so nothing is left on the session.
@@ -788,8 +776,6 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
 
         Args:
             conn: The pipe's connection.
-            joined: True when the caller's transaction is open on ``conn`` and the block runs inside it, in a
-                savepoint the pipe ends.
 
         Yields:
             ``conn``, read-only and time-limited.
@@ -812,56 +798,42 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
             # Step 2: the connection lives on after the block, so the execution options a helper changes in place
             # (ClickHouse's settings) are put back; registered first, so this runs last
             cleanup.callback(self._restore_options, conn, conn.get_execution_options())
-            begin, end = read_only_statements(conn, int(self.READ_QUERY_TIMEOUT), joined=joined)
-            if joined:
-                # Step 3: inside the caller's transaction nothing is rolled back here, which would end it: the
-                # pipe's savepoint undoes the block's work, and the session settings are put back
-                cleanup.callback(self._restore_joined, conn, end)
-            else:
-                # Step 3: the lookup above may have opened a transaction, which would not be read-only (see the
-                # docstring); then, registered before the first change, so a block that fails half-way gets its
-                # session back too
-                conn.rollback()
-                cleanup.callback(self._restore_session, conn, end)
+            begin, end = read_only_statements(conn, int(self.READ_QUERY_TIMEOUT))
+            # Step 3: the lookup above may have opened a transaction, which would not be read-only (see the
+            # docstring); then, registered before the first change, so a block that fails half-way gets its
+            # session back too
+            conn.rollback()
+            cleanup.callback(self._restore_session, conn, end)
             # Step 4: the read-only, time-limited mode for the block
             for statement in begin:
                 conn.exec_driver_sql(statement)
             yield conn
 
-    def _postgres_read_only_statements(
-        self, conn: Connection, timeout: int, *, joined: bool = False
-    ) -> Tuple[List[str], List[str]]:
+    def _postgres_read_only_statements(self, conn: Connection, timeout: int) -> Tuple[List[str], List[str]]:
         """Return the statements that make the block's PostgreSQL transaction read-only and time-limited.
 
-        Outside a transaction ``SET TRANSACTION READ ONLY`` opens the block's own; inside the caller's it
-        turns the transaction read-only from that point, which PostgreSQL allows at any time, and the rollback
-        to the pipe's savepoint puts it back to read-write. Both settings end with the transaction or with that
-        rollback, so nothing needs undoing either way.
+        ``SET TRANSACTION READ ONLY`` opens the block's own transaction. Both settings end with it, so nothing
+        needs undoing.
 
         Args:
             conn: The block's connection; nothing is read from it.
             timeout: The time limit in seconds.
-            joined: True inside the caller's transaction; the statements are the same.
 
         Returns:
             The statements to run before the query, and an empty list for after it.
         """
+        # Both settings belong to the block's transaction and end with its rollback, so there is nothing to undo
         return ['SET TRANSACTION READ ONLY', f'SET LOCAL statement_timeout = {timeout * 1000}'], []
 
-    def _mysql_read_only_statements(
-        self, conn: Connection, timeout: int, *, joined: bool = False
-    ) -> Tuple[List[str], List[str]]:
+    def _mysql_read_only_statements(self, conn: Connection, timeout: int) -> Tuple[List[str], List[str]]:
         """Return the statements that make a MySQL or MariaDB session read-only and time-limited, and undo it.
 
         The session, not one transaction: DDL commits implicitly and would start a read-write one. The undo
-        statements give back the values the session had, not the server defaults. Inside the caller's
-        transaction the access mode cannot change (MySQL applies it from the next transaction on), so only the
-        time limit is set; the pipe's savepoint is rolled back after the block.
+        statements give back the values the session had, not the server defaults.
 
         Args:
             conn: The block's connection, whose session settings are read.
             timeout: The time limit in seconds.
-            joined: True inside the caller's transaction.
 
         Returns:
             The statements to run before the query, and those to run after it.
@@ -870,13 +842,8 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         mariadb = conn.dialect.is_mariadb
         setting, value = ('max_statement_time', timeout) if mariadb else ('max_execution_time', timeout * 1000)
 
-        # Step 2: inside the caller's transaction, the time limit alone, put back as the session had it
-        if joined:
-            was_limit = conn.exec_driver_sql(f'SELECT @@SESSION.{setting}').scalar()
-            return [f'SET SESSION {setting} = {value}'], [f'SET SESSION {setting} = {was_limit}']
-
-        # Step 3: outside one, the read-only session and the time limit, both put back as the session had them;
-        # MariaDB before 11.1 knows only the old name of the flag, 11.1 deprecated it
+        # Step 2: the read-only session and the time limit, both put back as the session had them; MariaDB before
+        # 11.1 knows only the old name of the flag, 11.1 deprecated it
         old_mariadb = mariadb and conn.dialect.server_version_info < (11, 1)
         read_only = 'tx_read_only' if old_mariadb else 'transaction_read_only'
         was_read_only, was_limit = conn.exec_driver_sql(f'SELECT @@SESSION.{read_only}, @@SESSION.{setting}').one()
@@ -887,43 +854,35 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         ]
         return begin, end
 
-    def _clickhouse_read_only_statements(
-        self, conn: Connection, timeout: int, *, joined: bool = False
-    ) -> Tuple[List[str], List[str]]:
+    def _clickhouse_read_only_statements(self, conn: Connection, timeout: int) -> Tuple[List[str], List[str]]:
         """Send the read-only settings with each ClickHouse query of the block; no statements are needed.
 
         The settings (``_clickhouse_read_settings``) go on the connection's execution options, which SQLAlchemy
         changes in place, so the session itself is never changed; ``read_only_connection`` puts the options back
-        when the block ends, because the pipe's later statements run on the same connection. ClickHouse has no
-        transactions, so ``joined`` changes nothing.
+        when the block ends, because the pipe's later statements run on the same connection.
 
         Args:
             conn: The block's connection.
             timeout: The time limit in seconds.
-            joined: True after the caller's ``begin``; the settings are the same.
 
         Returns:
             Two empty lists.
         """
+        # The settings ride on the connection's options, which read_only_connection restores: no statement to undo
         conn.execution_options(settings=self._clickhouse_read_settings(conn, timeout))
         return [], []
 
-    def _sqlite_read_only_statements(
-        self, conn: Connection, timeout: int, *, joined: bool = False
-    ) -> Tuple[List[str], List[str]]:
+    def _sqlite_read_only_statements(self, conn: Connection, timeout: int) -> Tuple[List[str], List[str]]:
         """Return the statements that make a SQLite connection query-only, and those that put it back as it was.
-
-        ``query_only`` is a setting of the connection that may change inside a transaction, so ``joined``
-        changes nothing.
 
         Args:
             conn: The block's connection, whose ``query_only`` flag is read.
             timeout: Not used: SQLite gets no time limit here.
-            joined: True inside the caller's transaction; the statements are the same.
 
         Returns:
             The statements to run before the query, and those to run after it.
         """
+        # The flag is read first, so a connection that was already query-only stays so after the block
         was_query_only = conn.exec_driver_sql('PRAGMA query_only').scalar()
         return ['PRAGMA query_only = ON'], [f'PRAGMA query_only = {"ON" if was_query_only else "OFF"}']
 
@@ -943,23 +902,6 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
             # The session may still be read-only or time-limited: the pipe's next statement must not run on it, so
             # it is discarded and the pipe connects anew (PipeConnection drops an invalidated connection)
             warning(f'Could not reset a read-only database session, discarding it: {e}')
-            conn.invalidate()
-
-    def _restore_joined(self, conn: Connection, end: List[str]) -> None:
-        """Run ``end`` inside the caller's transaction, rolling nothing back; discard the connection if that fails.
-
-        Args:
-            conn: The block's connection, with the caller's transaction open on it.
-            end: The statements that give the session back the settings it had before the block.
-        """
-        try:
-            # The settings the block changed go back; the transaction is the caller's, and stays open
-            for statement in end:
-                conn.exec_driver_sql(statement)
-        except Exception as e:
-            # The session may still be read-only or time-limited: the pipe's next statement must not run on it. It
-            # is discarded with the caller's transaction, which the pipe's next call reports as lost
-            warning(f'Could not reset a read-only database session inside a transaction, discarding it: {e}')
             conn.invalidate()
 
     def _restore_options(self, conn: Connection, saved: Dict[str, Any]) -> None:
@@ -1034,7 +976,7 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
                 warning(message)
         return settings
 
-    def _validateQuery(self, conn: Connection, query: str, *, joined: bool = False) -> tuple[bool, str]:
+    def _validateQuery(self, conn: Connection, query: str) -> tuple[bool, str]:
         """Validate a SQL query using EXPLAIN without executing it.
 
         Runs ``EXPLAIN <query>`` inside ``read_only_connection``, so even a database that
@@ -1054,24 +996,17 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         the raw string handed the full ``EXPLAIN`` statement to a caller who
         was never granted raw SQL. The full exception still goes to the log.
 
-        Inside the caller's transaction (``joined``) the plan is asked for in a
-        savepoint the pipe rolls back afterwards (``PipeConnection.discarded``),
-        so a plan the database refuses fails that savepoint alone: on
-        PostgreSQL the caller's transaction is usable again once it is rolled
-        back to, and the plan sees the tables the transaction changed.
-
         Args:
-            conn: The pipe's connection.
+            conn: The pipe's connection, with no transaction of the caller's
+                open on it (``PipeConnection.generated``).
             query: The generated SQL.
-            joined: True when the caller's transaction is open on ``conn``
-                (``read_only_connection``).
 
         Returns:
             ``(True, '')`` when the database plans it, else ``(False, message)``.
         """
         try:
             # The plan is asked for on the pipe's connection, made read-only for the one statement
-            with self.read_only_connection(conn, joined=joined) as read_only:
+            with self.read_only_connection(conn) as read_only:
                 read_only.execute(text(f'EXPLAIN {query}'))
             return True, ''
         except Exception as e:

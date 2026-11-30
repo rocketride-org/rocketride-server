@@ -801,8 +801,9 @@ class IFilterInstance(IServiceFilterInstance, Protocol):
 # The wrapper below closes that for every node at once. It counts the bytes a
 # stream receives, compares them against the size the stream's own BEGIN
 # declared, and calls the node's own END handler for a stream that got
-# everything it promised — before letting the next BEGIN through. Consumers see
-# whole streams and need no bookkeeping of their own.
+# everything it promised — before letting the next BEGIN through, and before
+# the node's flush, where it writes its output. Consumers see whole streams and
+# need no bookkeeping of their own.
 # =========================================================================
 
 #: Doc.type values marking a media BEGIN payload as a stream descriptor. Mirrors
@@ -887,6 +888,20 @@ class _AviLane:
         self.written = 0
         self.late = 0
 
+    @property
+    def complete(self) -> bool:
+        """
+        Whether the stream received exactly the bytes its BEGIN declared, and at least one.
+
+        The declared size is the only completeness signal a lane has: a stream that declared none, fell short,
+        ran over or carried nothing is not complete, so nothing is ever committed on a guess.
+
+        Returns:
+            bool: True when an END may be delivered in the producer's place.
+        """
+        # A known size, met exactly, by a stream that carried something
+        return self.declared is not None and self.written == self.declared and self.written > 0
+
 
 def _avi_media_wrapper(method: Callable, lane: str) -> Callable:
     """
@@ -963,6 +978,41 @@ def _avi_close_wrapper(method: Callable) -> Callable:
     def wrapper(self, *args, **kwargs):
         self._avi_settle_lanes()
         return method(self, *args, **kwargs)
+
+    wrapper.__avi_normalized__ = True
+    return wrapper
+
+
+def _avi_flush_wrapper(method: Callable) -> Callable:
+    """
+    Wrap flush(), or its older name closing(), so a byte-complete stream gets its END before the node's own flush.
+
+    The engine calls one of the two names; a call under the other reaches the node's hook through the base's
+    ``flush`` or ``closing``, and a node subclassing another reaches the parent's wrapper through ``super()``.
+    However the call arrives, the settle runs once per flush call, in the outermost wrapper.
+
+    Args:
+        method (Callable): The subclass's own ``flush`` or ``closing``.
+
+    Returns:
+        Callable: The wrapping hook, stamped so it is never wrapped twice.
+    """
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        # Step 1: reached from inside another flush wrapper (super(), or the base running one name as the other):
+        # that one settled already, so this passes straight through
+        if getattr(self, '_avi_flushing', False):
+            return method(self, *args, **kwargs)
+
+        # Step 2: the complete streams are ended first, so the node's flush writes their output with the rest;
+        # then the node's own body, with the flag held so an inner wrapper does not settle again
+        self._avi_flushing = True
+        try:
+            self._avi_settle_complete_lanes()
+            return method(self, *args, **kwargs)
+        finally:
+            self._avi_flushing = False
 
     wrapper.__avi_normalized__ = True
     return wrapper
@@ -1151,7 +1201,8 @@ class IInstanceBase:
     for ``writeImage``/``writeAudio``/``writeVideo`` receives, per stream, exactly
     one BEGIN, zero or more WRITEs, and at most one END. That END is either the
     producer's own, forwarded exactly as it arrives, or one this base supplies in its
-    place — when the next stream begins on the lane, or as the object closes.
+    place — when the next stream begins on the lane, before the node's flush, or as
+    the object closes.
 
     The base supplies one only for a stream that received every byte its BEGIN
     declared, so the guarantee is this and no more: a stream displaced by the next
@@ -1160,6 +1211,11 @@ class IInstanceBase:
     neither promised bytes nor delivered any goes without an END and without a word,
     having lost nothing. A producer's own END is never checked against the declared
     size, so a handler that must know its bytes are whole still checks them itself.
+
+    Before each flush the base ends only a stream that has all its declared bytes, so
+    the output the node writes in ``flush`` includes it. A stream still short of its
+    size is left as it is there, neither ended nor reported: flush may run more than
+    once and the stream may still be arriving. The close settles or reports it.
 
     A displaced stream that carried no bytes, fell short of what it declared, or
     declared nothing at all gets no END; the handler learns of it from the next BEGIN
@@ -1354,15 +1410,28 @@ class IInstanceBase:
     # ------------------------------------------------------------------
 
     def __init_subclass__(cls, **kwargs):
-        """Wrap the subclass's media and per-object handlers with the AVI normalization."""
+        """Wrap the subclass's media and per-object handlers with the AVI normalization.
+
+        Only what the subclass defines itself is wrapped, once: an inherited handler is already its parent's
+        wrapper. Both names of the flush hook are wrapped, since the engine calls whichever one the node defines.
+        """
         super().__init_subclass__(**kwargs)
 
+        # Step 1: each media handler counts its stream's bytes and settles a displaced one
         for name, lane in _AVI_MEDIA_METHODS.items():
             fn = cls.__dict__.get(name)
             if callable(fn) and not getattr(fn, '__avi_normalized__', False):
                 setattr(cls, name, _avi_media_wrapper(fn, lane))
 
-        for name, wrap in (('open', _avi_open_wrapper), ('close', _avi_close_wrapper)):
+        # Step 2: the per-object hooks: open clears what the last object left, flush ends what is complete before
+        # the node writes its output, close settles or reports what is left
+        hooks = (
+            ('open', _avi_open_wrapper),
+            ('flush', _avi_flush_wrapper),
+            ('closing', _avi_flush_wrapper),
+            ('close', _avi_close_wrapper),
+        )
+        for name, wrap in hooks:
             fn = cls.__dict__.get(name)
             if callable(fn) and not getattr(fn, '__avi_normalized__', False):
                 setattr(cls, name, wrap(fn))
@@ -1495,7 +1564,8 @@ class IInstanceBase:
             state (_AviLane): The lane's state.
             method (Callable): The subclass's own (unwrapped) handler.
         """
-        if state.declared is not None and state.written == state.declared and state.written > 0:
+        # A stream with every byte it declared gets the END its producer never sent; any other is reported lost
+        if state.complete:
             self._avi_invoke(method, AVI_ACTION.END, state.mime, b'')
             return
         self._avi_warn_lost(lane, state)
@@ -1553,6 +1623,41 @@ class IInstanceBase:
                 if method is not None:
                     self._avi_settle(lane, state, method)
             state.open = False
+
+    def _avi_settle_complete_lanes(self) -> None:
+        """
+        End every open stream that has received all its declared bytes, before the node flushes.
+
+        ``flush`` runs before ``close``, while the object is current, and is where a node writes its output. A
+        stream whose producer never sent its END would otherwise be ended only at close, after that output went,
+        and its content would be lost to it. Only a byte-complete stream is touched here: flush may run more than
+        once, and a stream short of its declared size may still be arriving, so it stays open and unreported for a
+        later flush, or for the close-time settle (``_avi_settle_lanes``), which ends or reports whatever is left.
+        A failed object, or no current object, settles nothing: it must not publish output it would never
+        otherwise have produced, and the close reports its streams with that reason.
+        """
+        # Step 1: nothing has streamed through this node
+        lanes = getattr(self, '_avi_lanes', None)
+        if not lanes:
+            return
+
+        # Step 2: only the stream's own object, current and not failed, may have its output written
+        obj = self._avi_current_object()
+        if obj is None or _avi_object_failed(obj):
+            return
+
+        # Step 3: each open, byte-complete lane gets its END through the node's own handler
+        for lane, state in lanes.items():
+            if not state.open or not state.complete:
+                continue
+            method = self._avi_handler(lane)
+            if method is None:
+                continue
+            # Closed before the END runs, as the producer's own END closes it, and owed one swallow: the producer
+            # may still send that END later, and the node must not receive a second one for the stream
+            state.open = False
+            state.late += 1
+            self._avi_invoke(method, AVI_ACTION.END, state.mime, b'')
 
     def _avi_reset_lanes(self) -> None:
         """
@@ -1971,26 +2076,40 @@ class IInstanceBase:
         such a node this runs that ``closing()``, so either spelling reaches the
         node's hook. The engine itself looks ``flush`` up first and falls back to
         ``closing``, and calls only one of them.
+
+        Before the node's own flush, every media stream that received all the
+        bytes its BEGIN declared but no END gets that END, so the node's output
+        includes it (``_avi_settle_complete_lanes``). A subclass defining either
+        name gets that wrapped around its hook; this body carries it for the
+        nodes that define neither.
         """
-        # A node that kept the older name has its hook there: run it, so a
-        # caller using the new name reaches it. Not when the node defines
-        # flush itself: then this is its own super().flush(), and the older
-        # name is not its hook
+        # Step 1: a node that kept the older name has its hook there: run it, so
+        # a caller using the new name reaches it, and its wrapper settles. Not
+        # when the node defines flush itself: then this is its own
+        # super().flush(), and its wrapper settled already
         if _overrides(type(self), 'closing') and not _overrides(type(self), 'flush'):
             self.closing()
+        # Step 2: a node with neither hook has no wrapper, so the settle runs here
+        elif not _overrides(type(self), 'flush'):
+            self._avi_settle_complete_lanes()
 
     def closing(self) -> None:
         """Older name of ``flush()``: deprecated, define ``flush()``.
 
         For a node that defines ``flush()``, this runs it, so code calling the
         older name still reaches the node's hook. A node that defines neither has
-        nothing to flush.
+        nothing of its own to flush, and gets the settle of complete media
+        streams that ``flush()`` describes, here as there.
         """
-        # A node renamed to flush has its hook there: run it, so a caller
-        # using the older name reaches it. Not when the node defines closing
-        # itself: then this is its own super().closing()
+        # Step 1: a node renamed to flush has its hook there: run it, so a
+        # caller using the older name reaches it, and its wrapper settles. Not
+        # when the node defines closing itself: then this is its own
+        # super().closing(), and its wrapper settled already
         if _overrides(type(self), 'flush') and not _overrides(type(self), 'closing'):
             self.flush()
+        # Step 2: a node with neither hook has no wrapper, so the settle runs here
+        elif not _overrides(type(self), 'closing'):
+            self._avi_settle_complete_lanes()
 
     def close(self) -> None:
         """Release what this node holds for the current object.

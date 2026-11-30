@@ -705,8 +705,8 @@ class _FakeGlobal:
         self.max_validation_attempts = max_attempts
         self._explain_error = explain_error
 
-    def _validateQuery(self, conn, sql, *, joined=False):
-        """Refuse every plan with the configured error, inside a transaction or not."""
+    def _validateQuery(self, conn, sql):
+        """Refuse every plan with the configured error."""
         return False, self._explain_error
 
 
@@ -817,7 +817,7 @@ def test_build_sql_query_accepts_real_json_bool_isvalid():
     the moment the LLM returned a real bool instead of the string 'true'.
     """
     fake_global = _FakeGlobal()
-    fake_global._validateQuery = lambda conn, sql, joined=False: (True, None)
+    fake_global._validateQuery = lambda conn, sql: (True, None)
     inst = _sql_instance(fake_global)
     inst._buildSQLQueryOnce = lambda question_text, *, limit, previous_sql, error: {
         'isValid': True,  # real bool, not the string 'true'
@@ -911,7 +911,7 @@ def test_write_questions_executes_query_when_valid(is_valid_value):
     the LLM's isValid value passes through _buildSQLQuery unchanged.
     """
     fake_global = _FakeGlobal()
-    fake_global._validateQuery = lambda conn, sql, joined=False: (True, None)  # EXPLAIN accepts it first try
+    fake_global._validateQuery = lambda conn, sql: (True, None)  # EXPLAIN accepts it first try
     inst = _sql_instance(fake_global)
     inst._buildSQLQueryOnce = lambda question_text, *, limit, previous_sql, error: {
         'isValid': is_valid_value,
@@ -972,7 +972,7 @@ def _executing_instance(rows, lanes):
         The instance and its lane recorder.
     """
     fake_global = _FakeGlobal()
-    fake_global._validateQuery = lambda conn, sql, joined=False: (True, None)
+    fake_global._validateQuery = lambda conn, sql: (True, None)
     inst = _sql_instance(fake_global)
     inst._buildSQLQueryOnce = lambda question_text, *, limit, previous_sql, error: {
         'isValid': True,
@@ -1039,7 +1039,7 @@ def _question_instance(reply, lanes, *, explain_ok=True, rows=None):
     """
     fake_global = _FakeGlobal()
     if explain_ok:
-        fake_global._validateQuery = lambda conn, sql, joined=False: (True, None)
+        fake_global._validateQuery = lambda conn, sql: (True, None)
     inst = _sql_instance(fake_global)
 
     def build(question_text, *, limit, previous_sql, error):
@@ -1198,12 +1198,11 @@ class _RaisingDatabase:
         self.exc = exc
 
     @contextmanager
-    def read_only_connection(self, conn, *, joined=False):
+    def read_only_connection(self, conn):
         """Stand in for ``DatabaseGlobalBase.read_only_connection``, where generated SQL runs.
 
         Args:
             conn: The pipe's connection; not used.
-            joined: Whether the caller's transaction is open on it; not used.
 
         Yields:
             A connection whose ``execute`` raises.
@@ -1239,7 +1238,7 @@ def test_execute_sql_query_lets_a_non_database_error_through():
 def test_write_questions_reports_a_clickhouse_failure_on_the_lanes():
     """Through the real _executeSQLQuery, a ClickHouse runtime failure reaches the lanes as the failure message."""
     fake_global = _FakeGlobal()
-    fake_global._validateQuery = lambda conn, sql, joined=False: (True, None)
+    fake_global._validateQuery = lambda conn, sql: (True, None)
     fake_global.read_only_connection = _RaisingDatabase(
         _StandInClickHouseDatabaseException(
             _StandInClickHouseServerException(60, "Table default.widgets doesn't exist")
@@ -1275,7 +1274,7 @@ def _empty_widgets_global(base):
     fake_global = _FakeGlobal()
     # The pipe connects through base's engine, whose one in-memory database holds widgets
     fake_global.engine = base.engine
-    fake_global._validateQuery = lambda conn, sql, joined=False: (True, None)
+    fake_global._validateQuery = lambda conn, sql: (True, None)
     fake_global.read_only_connection = base.read_only_connection
     return fake_global
 
@@ -1321,7 +1320,7 @@ def test_get_data_returns_no_rows_as_a_valid_result(base):
 def test_write_questions_reports_a_reply_without_query_or_answer(reply):
     """An LLM reply with neither SQL nor a prose answer is reported, not written as the text 'None'."""
     fake_global = _FakeGlobal()
-    fake_global._validateQuery = lambda conn, sql, joined=False: (True, None)
+    fake_global._validateQuery = lambda conn, sql: (True, None)
     inst = _sql_instance(fake_global)
     inst._buildSQLQueryOnce = lambda question_text, *, limit, previous_sql, error: dict(reply)
     fake_instance = _FakeInstance(lanes=['text', 'answers'])

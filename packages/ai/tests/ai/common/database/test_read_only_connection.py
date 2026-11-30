@@ -471,61 +471,6 @@ def test_a_connection_whose_reset_fails_is_discarded(monkeypatch):
     assert 'discarding it' in warnings[0]
 
 
-@pytest.mark.parametrize(
-    ('dialect', 'expected'),
-    [
-        (
-            'mysql',
-            [
-                'SELECT @@SESSION.max_execution_time',
-                'SET SESSION max_execution_time = 2000',
-                'SELECT 1',
-                'SET SESSION max_execution_time = 0',
-            ],
-        ),
-        ('sqlite', ['PRAGMA query_only', 'PRAGMA query_only = ON', 'SELECT 1', 'PRAGMA query_only = OFF']),
-        ('postgresql', ['SET TRANSACTION READ ONLY', 'SET LOCAL statement_timeout = 2000', 'SELECT 1']),
-    ],
-)
-def test_inside_the_callers_transaction_nothing_is_rolled_back(dialect, expected):
-    """Joined to an open transaction, the block never ends it: only what can change mid-transaction is set.
-
-    MySQL cannot change a transaction's access mode once it began, so only its time limit is set and put
-    back; PostgreSQL's settings go back with the pipe's rollback to its savepoint; SQLite's flag is put back.
-
-    Args:
-        dialect: The dialect name the engine reports.
-        expected: Every statement the block runs, in order, and no rollback among them.
-    """
-    conn = _RecordingConnection()
-    glb = _global(_engine_with(dialect, conn))
-
-    with glb.engine.connect() as joined, glb.read_only_connection(joined, joined=True) as block:
-        block.exec_driver_sql('SELECT 1')
-
-    assert conn.statements == expected and _ROLLBACK not in conn.statements
-    assert not conn.invalidated
-
-
-def test_inside_the_callers_transaction_a_session_that_cannot_be_reset_is_discarded(monkeypatch):
-    """A failed reset inside a transaction rolls nothing back: the connection, and the transaction with it, goes.
-
-    Args:
-        monkeypatch: pytest's ``monkeypatch`` fixture.
-    """
-    # A connection whose reset statement fails, and the warnings the global writes
-    conn = _FailingConnection('PRAGMA query_only = OFF')
-    warnings = []
-    monkeypatch.setattr('ai.common.database.db_global_base.warning', warnings.append)
-    glb = _global(_engine_with('sqlite', conn))
-
-    with glb.engine.connect() as joined, glb.read_only_connection(joined, joined=True):
-        pass
-
-    assert conn.statements == ['PRAGMA query_only', 'PRAGMA query_only = ON', 'PRAGMA query_only = OFF']
-    assert conn.invalidated and 'inside a transaction' in warnings[0]
-
-
 def test_the_clickhouse_settings_do_not_outlive_the_block(monkeypatch):
     """The per-query settings ClickHouse's block puts on the connection are gone when the block ends.
 
@@ -732,19 +677,18 @@ def test_live_a_lookup_that_reads_a_table_leaves_the_write_refused(live, monkeyp
     name = _LOOKUP[glb.engine.dialect.name]
     lookup = getattr(glb, name)
 
-    def lookup_reading_a_table(conn, timeout, *, joined=False):
+    def lookup_reading_a_table(conn, timeout):
         """Read the table, then look the session up as usual.
 
         Args:
             conn: The block's connection.
             timeout: The time limit in seconds.
-            joined: Whether the block runs inside the caller's transaction, passed on to the real lookup.
 
         Returns:
             What the real lookup returns.
         """
         conn.exec_driver_sql(f'SELECT count(*) FROM {table}').scalar()
-        return lookup(conn, timeout, joined=joined)
+        return lookup(conn, timeout)
 
     monkeypatch.setattr(glb, name, lookup_reading_a_table)
     statement, refusal = case['refused'][0]
@@ -1179,12 +1123,11 @@ def _instance_over(exc):
     """
 
     @contextmanager
-    def read_only_connection(conn, *, joined=False):
+    def read_only_connection(conn):
         """Yield a connection whose ``execute`` raises ``exc``.
 
         Args:
             conn: The pipe's connection; not used.
-            joined: Whether the caller's transaction is open on it; not used.
         """
 
         def fail(*_args, **_kwargs):
