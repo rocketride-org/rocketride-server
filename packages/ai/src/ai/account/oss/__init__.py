@@ -50,12 +50,34 @@ from depends import depends as _depends
 # requirements.txt before importing anything else from this module.
 _depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
+import ipaddress
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from rocketlib import debug
 
 from ..base import ENV_MASK, AccountBase, InventoryUnavailableError, env_changes
+
+# The web server's bind address when none is configured (ai.constants
+# CONST_DEFAULT_WEB_HOST); kept literal so this module imports nothing more
+_DEFAULT_BIND_HOST = 'localhost'
+
+
+def _is_loopback(host: str) -> bool:
+    """
+    Whether a bind address only accepts connections from this machine.
+
+    ``localhost`` and loopback IPs (127.0.0.0/8, ::1) do. Anything else,
+    including an empty host, 0.0.0.0, :: and other hostnames, is treated as
+    reachable from the network.
+    """
+    host = (host or '').strip().strip('[]')
+    if host.lower() == 'localhost':
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _env_line(name: str, value: str) -> str:
@@ -332,7 +354,14 @@ class Account(AccountBase):
 
     async def init_account(self, server) -> None:
         """
-        OSS startup: refuse a server configured with only the client's key name, then seed the built-in apps.
+        OSS startup: refuse a keyless start that is not safe, then seed the built-in apps.
+
+        Without ``RR_APIKEY``, ``authenticate`` accepts any credential as the
+        full-admin local developer. That is only safe when nothing but this
+        machine can connect, so an engine bound to any other address
+        (``--host=0.0.0.0``, as the Docker image does) refuses to start until
+        a key is set. The SaaS account refuses to start without Zitadel in the
+        same way.
 
         Single process, so seeding rides the init sequence directly (SaaS
         runs the shared seeder from its pod-deploy tool instead — many pods
@@ -340,18 +369,30 @@ class Account(AccountBase):
         engine is useful without the app rail.
 
         Args:
-            server: ``WebServer`` instance (unused by OSS).
+            server: ``WebServer`` instance; its ``config['host']`` is the bind address.
 
         Raises:
-            SystemExit: ``ROCKETRIDE_APIKEY`` is set and ``RR_APIKEY`` is not;
-                the server would otherwise accept every credential.
+            SystemExit: ``ROCKETRIDE_APIKEY`` is set and ``RR_APIKEY`` is not,
+                or the bind address is not loopback and ``RR_APIKEY`` is unset;
+                either way the server would accept every credential. Like the
+                other startup refusals in eaas.py, it exits with code 1 and the
+                message, without a traceback.
         """
         # Step 1: a key configured under the client's name is the one start
         # this server refuses; serving would accept everyone
         if not os.environ.get('RR_APIKEY') and os.environ.get('ROCKETRIDE_APIKEY'):
             raise SystemExit(_CLIENT_KEY_ONLY)
 
-        # Step 2: the built-in apps
+        # Step 2: no key is the local developer mode, for loopback only
+        # the same default as WebServer.run; an empty host binds every interface
+        host = (getattr(server, 'config', None) or {}).get('host', _DEFAULT_BIND_HOST)
+        if not os.environ.get('RR_APIKEY') and not _is_loopback(host):
+            raise SystemExit(
+                f'Refusing to listen on {host!r} without RR_APIKEY: without a key the engine '
+                'accepts any credential as an admin. Set RR_APIKEY, or bind to 127.0.0.1.'
+            )
+
+        # Step 3: the built-in apps
         try:
             await self._seed_builtin_apps()
         except Exception as exc:
