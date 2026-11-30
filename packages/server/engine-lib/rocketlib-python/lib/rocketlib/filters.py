@@ -1032,6 +1032,38 @@ def _avi_default_hook(self, *args, **kwargs) -> None:
     return None
 
 
+def _avi_real_hook(cls: type, name: str) -> Callable:
+    """
+    Return the real hook a node class has under ``name``, looking past every stand-in, or the base's when none.
+
+    A stand-in is what ``_avi_default_hooks`` puts on a class: a default hook, or the base's own ``flush`` put back
+    in front of a ``closing``. Under multiple inheritance one base's stand-in can resolve ahead of a real hook that
+    another base defines; this finds that hook. The walk stops at ``IInstanceBase``: a class after it in the
+    resolution order (a mixin outside the node hierarchy) sits behind the base's own definition, as plain attribute
+    lookup has it.
+
+    Args:
+        cls: The node class being created.
+        name: The hook's name.
+
+    Returns:
+        Callable: The first definition in front of the base that is neither a stand-in nor the base's own, or the
+        base's own when there is none.
+    """
+    # Step 1: walk the classes in front of the base in resolution order, skipping the stand-ins, so the first
+    # definition left is the one plain lookup would find had no stand-in been put anywhere
+    base = getattr(IInstanceBase, name)
+    for klass in cls.__mro__:
+        if klass is IInstanceBase:
+            break
+        fn = vars(klass).get(name)
+        if fn is not None and fn is not base and not getattr(fn, '__avi_default__', False):
+            return fn
+
+    # Step 2: nothing in front of the base defines the hook
+    return base
+
+
 def _avi_default_hooks(cls: type) -> None:
     """
     Give a node class that consumes a media lane the per-object hooks it does not define, so the engine calls them.
@@ -1045,6 +1077,11 @@ def _avi_default_hooks(cls: type) -> None:
     body that does nothing else, which the engine's probe counts as defined. A node that consumes no media lane has
     no stream to settle, and is left with the hooks it defines.
 
+    A default never hides a real hook the class resolves, whether its own or one inherited through any base (under
+    multiple inheritance one base's default can resolve ahead of another base's hook): the engine finds the hook
+    plain lookup would find had no default been given, so a node defining only ``closing``, a subclass of one, and
+    a media node combined with one through multiple inheritance are all flushed through that ``closing``.
+
     Args:
         cls: The node class being created.
     """
@@ -1052,13 +1089,30 @@ def _avi_default_hooks(cls: type) -> None:
     if not any(_overrides(cls, name) for name in _AVI_MEDIA_METHODS):
         return
 
-    # Step 2: a class defining one name of the flush hook drops a default it inherited under the other, so the
-    # engine finds one flush hook on it, its own, and never a default that would shadow it
+    # Step 2: a stand-in one base was given can resolve ahead of a real hook another base defines under the same
+    # name; that hook is put back in front, so the engine calls it and the stand-in never runs in its place. A hook
+    # from a class outside the node hierarchy was never wrapped by its own class, so it is wrapped here, keeping the
+    # settle the stand-in carried
+    hooks = (
+        ('open', _avi_open_wrapper),
+        ('flush', _avi_flush_wrapper),
+        ('closing', _avi_flush_wrapper),
+        ('close', _avi_close_wrapper),
+    )
+    for name, wrap in hooks:
+        real = _avi_real_hook(cls, name)
+        if real is not getattr(IInstanceBase, name) and getattr(cls, name, None) is not real:
+            setattr(cls, name, real if getattr(real, '__avi_normalized__', False) else wrap(real))
+
+    # Step 3: a class whose flush hook resolves to a real hook under one name (its own, or one inherited through
+    # any base) drops a default it resolves under the other, so the engine, which calls flush when it finds both,
+    # finds that hook and never a default in front of it
     for own, other in (('flush', 'closing'), ('closing', 'flush')):
-        if own in cls.__dict__ and getattr(getattr(cls, other, None), '__avi_default__', False):
+        has_real = _overrides(cls, own) and not getattr(getattr(cls, own), '__avi_default__', False)
+        if has_real and getattr(getattr(cls, other, None), '__avi_default__', False):
             setattr(cls, other, getattr(IInstanceBase, other))
 
-    # Step 3: open clears what the last object left and close settles what is still open, where the node (or a
+    # Step 4: open clears what the last object left and close settles what is still open, where the node (or a
     # class between it and the base) defines neither
     for name, wrap in (('open', _avi_open_wrapper), ('close', _avi_close_wrapper)):
         if not _overrides(cls, name):
@@ -1066,7 +1120,7 @@ def _avi_default_hooks(cls: type) -> None:
             hook.__avi_default__ = True
             setattr(cls, name, hook)
 
-    # Step 4: the flush hook, under the name the engine calls first, where the node defines neither name: it
+    # Step 5: the flush hook, under the name the engine calls first, where the node defines neither name: it
     # ends every byte-complete stream before the flush pass reaches the nodes downstream
     if not _overrides(cls, 'flush') and not _overrides(cls, 'closing'):
         hook = _avi_flush_wrapper(_avi_default_hook)

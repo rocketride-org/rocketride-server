@@ -70,9 +70,10 @@ _TRANSACTION_ENDED = (
 # sources a pipe opens on (chat, webhook, dropper) take
 _TRANSACTION_PIPE_MIME = 'text/plain'
 
-# The code the server's commit refusal carries when nothing of the transaction was committed, for certain: refused
-# before COMMIT reached the database (the transaction already aborted, or gone). Any other commit failure carries
-# none, and its outcome is unknown
+# The code a commit refusal carries only when nothing of the transaction can have been committed: no transaction
+# open, one lost with its connection, or one the database had already aborted. A refusal carries none once a
+# statement sent since begin may have committed part of the transaction, or work ran after begin on a database
+# without transactions, and neither does a failure of the COMMIT itself: the outcome of each is unknown
 _TRANSACTION_NOT_COMMITTED = 'TRANSACTION_NOT_COMMITTED'
 
 
@@ -127,11 +128,20 @@ class DatabaseTransaction:
     before sending more. On PostgreSQL the transaction stays aborted until
     then and ``commit`` is refused.
 
+    Work a statement commits by itself stays committed. A statement sent with
+    :meth:`query` may commit part of the transaction on its own (a commit sent
+    as SQL, or one the database commits implicitly, such as DDL on MySQL and
+    MariaDB), and on a database without transactions (ClickHouse) every
+    statement is applied as it is sent. No rollback, close or reap undoes that
+    work, and a rollback still answers ``ok: True``. From then on a commit
+    refusal carries no ``TRANSACTION_NOT_COMMITTED``: its outcome is unknown.
+
     The server reaps a pipe that receives no call for 60 seconds and rolls its
     transaction back. The SDK sends no keepalive: keep a transaction's
     statements together, and do not hold one open across a wait for a person.
     After a reap the next call on the transaction fails with the server's
-    error and nothing of it is committed.
+    error, and nothing of it is committed but what a statement committed by
+    itself.
     """
 
     def __init__(self, pipe: Any, node_id: str) -> None:
@@ -145,9 +155,9 @@ class DatabaseTransaction:
         self._pipe: Optional[Any] = pipe
         self._node_id = node_id
         # 'open' until commit, rollback or close; 'committed' only after a commit the server confirmed; 'ended'
-        # once it ended without a commit (rolled back, closed, or a commit the server refused before the database
-        # applied anything); 'unknown' while a commit is unanswered, and after any other commit failure: the
-        # server may have committed it
+        # once it ended without a commit (rolled back, closed, or a commit refused with TRANSACTION_NOT_COMMITTED:
+        # nothing of it can have been committed); 'unknown' while a commit is unanswered, and after any other
+        # commit failure: the server may have committed some or all of it
         self._state = 'open'
 
     @property
@@ -190,16 +200,20 @@ class DatabaseTransaction:
         """
         Commit the transaction and close its pipe.
 
-        The pipe is closed whatever the commit answers. A commit the server
-        refused before the database applied anything (PostgreSQL after a
-        failed statement, a transaction already lost) fails with the code
-        ``TRANSACTION_NOT_COMMITTED``: the transaction was rolled back, and a
-        later ``rollback()`` answers ``ok: True``. Every other failure leaves
-        the outcome unknown, whether the server reports it (the database
-        failed the COMMIT itself: a refusal, or a connection lost while it was
-        answered) or its answer never comes (the connection lost, a request
-        timeout): the commit may have been applied, and a later
-        ``rollback()`` says so (``ok: False``).
+        The pipe is closed whatever the commit answers. A refusal carries the
+        code ``TRANSACTION_NOT_COMMITTED`` only when nothing of the transaction
+        can have been committed (no transaction open, one lost with its
+        connection, or one the database had already aborted, as PostgreSQL
+        does after a failed statement): the transaction was rolled back, and a
+        later ``rollback()`` answers ``ok: True``. A refusal carries no code
+        once a statement sent since the transaction began may have committed
+        part of it, or any work ran on a database without transactions (see
+        the class docs). Every failure without that code leaves the outcome
+        unknown, whether the server reports it (such a refusal, or the
+        database failing the COMMIT itself: a refusal, or a connection lost
+        while it was answered) or its answer never comes (the connection
+        lost, a request timeout): some or all of the transaction may have been
+        committed, and a later ``rollback()`` says so (``ok: False``).
 
         Returns:
             Dict with ``ok: True`` on success.
@@ -207,8 +221,9 @@ class DatabaseTransaction:
         Raises:
             RuntimeError: If the transaction has ended.
             PipeException: If the server refuses or fails the commit. Nothing
-                was committed only when ``code`` is ``TRANSACTION_NOT_COMMITTED``;
-                otherwise the outcome is unknown.
+                was committed only when ``code`` is ``TRANSACTION_NOT_COMMITTED``,
+                which a refusal carries only when nothing of the transaction
+                can have been committed; otherwise the outcome is unknown.
             Exception: Any other failure (``ConnectionError``, a timeout): the outcome is unknown.
         """
         # Step 1: only an open transaction commits
@@ -221,8 +236,8 @@ class DatabaseTransaction:
             self._state = 'committed'
             return result
         except PipeException as e:
-            # Step 3: only a refusal the server says came before the database applied anything ended the
-            # transaction without a commit; any other failure keeps the outcome unknown
+            # Step 3: only a refusal the server marks as committing nothing of the transaction ended it without a
+            # commit; any other failure keeps the outcome unknown
             if e.code == _TRANSACTION_NOT_COMMITTED:
                 self._state = 'ended'
             raise
@@ -241,7 +256,10 @@ class DatabaseTransaction:
         ``TRANSACTION_NOT_COMMITTED``), and ``ok: False`` when it committed or
         when a commit's outcome is unknown (any other commit failure, or an
         answer that never came or has not come yet): the server may have
-        applied it, so do not repeat its work on ``ok: False``.
+        applied it, so do not repeat its work on ``ok: False``. ``ok`` speaks
+        of the transaction's own end only: a rollback cannot undo work a
+        statement committed by itself before it (see the class docs), and
+        still answers ``ok: True``.
 
         Returns:
             Dict with ``ok``.

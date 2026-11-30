@@ -768,8 +768,10 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         """Shared commit/rollback: the gate, the pipe, then the transaction on this pipe's connection.
 
         A commit refused before COMMIT reached the database (``PipeConnection.finish``) raises with the
-        ``TRANSACTION_NOT_COMMITTED`` code, which reaches the client: nothing was committed, for certain. A failure
-        of the COMMIT itself is the database's, reported without a code: whether it was applied is not known.
+        ``TRANSACTION_NOT_COMMITTED`` code, which reaches the client: nothing was committed, for certain. The same
+        refusal of a transaction some of which may already be committed (a statement in it that may commit, such
+        as DDL on MySQL, or work on a database without transactions) carries no code, and neither does a failure
+        of the COMMIT itself, the database's own: whether it was applied is not known.
         """
         # Step 1: the owner's gate, and the removed session_id refused rather than ignored
         self._requireExecute()
@@ -778,8 +780,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         tool = 'commit' if commit else 'rollback'
         if not self._onOpenPipe():
             raise ValueError(_NEEDS_OPEN_PIPE.format(tool=tool))
-        # Step 3: finish it. A refusal before COMMIT passes through with its code; a database failure is reported
-        # like execute's, without the statement echo, and with no code
+        # Step 3: finish it. A refusal before COMMIT passes through with its code, when it has one; a database
+        # failure is reported like execute's, without the statement echo, and with no code
         try:
             self._pipeConnection().finish(commit=commit)
         except Exception as e:
@@ -1464,7 +1466,9 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         """Create the configured table from the batch's shape when it does not exist yet.
 
         - Outside a transaction the check and the DDL are one unit of the pipe's own, committed before the new
-          column map is published to every caller of this configuration.
+          column map is published to every caller of this configuration. It is published under the reflection
+          lock, and only over the map that was published before the DDL: a map another caller published since (a
+          ``refresh_schema`` that read the table after the DDL, with any column added since) stays.
         - Inside the pipe's open transaction the check sees the transaction's own tables (one it created counts).
           Where DDL is transactional (PostgreSQL, SQLite) the table is created inside the transaction, in a
           savepoint, and its map is returned for this batch alone: the table is the transaction's until it
@@ -1496,8 +1500,10 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
                 return None
             debug(f'Table "{table}" does not exist. Creating it from data structure...')
 
-            # Step 2: the DDL runs where it leaves the caller's transaction as it was: on a connection of the
-            # node's own where it would commit that transaction, otherwise in the work opened above
+            # Step 2: the map published before the DDL, which alone the new map may replace (step 5); then the DDL
+            # runs where it leaves the caller's transaction as it was: on a connection of the node's own where it
+            # would commit that transaction, otherwise in the work opened above
+            published = self.IGlobal.schema
             in_transaction = joined and not self.IGlobal._ddl_ends_transaction(conn)
             if joined and not in_transaction:
                 with self.IGlobal.engine.connect() as own:
@@ -1512,11 +1518,16 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
                 error(f'Failed to create table "{table}". Please create it manually before running the pipeline.')
                 raise RuntimeError(f'Table "{table}" does not exist and could not be created automatically.')
 
-        # Step 4: a table the caller's transaction holds keeps its map to this batch; a committed one is
-        # published in one assignment
+        # Step 4: a table the caller's transaction holds keeps its map to this batch
         if in_transaction:
             return created
-        self.IGlobal.schema = created
+        # Step 5: a committed one is published in one assignment, under the lock refresh_schema publishes under,
+        # unless a map was published since the DDL: every publisher rebinds the map, so a different object is a
+        # newer read of the table (or an empty map from a walk that ran before the commit, which this batch's
+        # rebuild in _insertBatch fills), and the map built here is never the newer of the two
+        with self._reflectLock():
+            if self.IGlobal.schema is published:
+                self.IGlobal.schema = created
         debug(f'Successfully created table "{table}" from data structure.')
         return None
 
@@ -1531,19 +1542,37 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         of the node's own, committed by itself. The shared column map is published from committed state only:
         never from a table or a column the caller's open transaction alone can see.
 
+        The batch holds the pipe's connection from its table check to its insert (``PipeConnection.held``): another
+        call on the pipe (a ``begin``, an ``ALTER TABLE``, a commit) lands before the batch or after it, never
+        between the column read, the reflection the statement is built from and the insert.
+
         Raises:
             TransactionAbortedError: The pipe's transaction was already aborted; nothing runs in it.
         """
+        # Step 1: nothing to insert, nothing to connect
         if not items:
             debug('No items to insert.')
             return
 
-        # The pipe's connection. Whether a transaction is open on it is read
-        # inside each scope that acts on the answer, under the connection's
-        # lock, never once up here: a begin from another thread may land
-        # between here and any of them
+        # Step 2: the pipe's connection, held across every step of the batch, so the columns the batch binds are
+        # the columns of the table its statement meets on this pipe
         db = self._pipeConnection()
+        with db.held():
+            self._insertBatch(db, items)
 
+    def _insertBatch(self, db: PipeConnection, items: List[Dict[str, Any]]) -> None:
+        """Insert one batch of rows on the pipe's connection, which the caller holds across every step of it.
+
+        Each scope below still reads whether a transaction is open where it acts on the answer; with the pipe
+        held, only a ``begin`` that landed before the batch can be one it sees.
+
+        Args:
+            db: The pipe's connection, held by the caller (``PipeConnection.held``).
+            items: The rows, at least one.
+
+        Raises:
+            TransactionAbortedError: The pipe's transaction was already aborted; nothing runs in it.
+        """
         # Auto-create the table from the incoming data shape if it doesn't
         # exist. Outside a transaction the DDL is a unit of its own, committed
         # before the column map that names the table is published to the other
@@ -1585,6 +1614,10 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         # process-wide: the waiting was on OTHER nodes' reflections. `reflect_lock`
         # is per-IGlobal, so the only thing this batch can queue behind is this
         # node's own refresh or rebuild, which it genuinely must not read past.
+        # It queues holding its own pipe (`_insertData` holds it across the
+        # batch), so that pipe's other calls wait with it; the lock is always
+        # taken inside a held pipe, never around one, and `refresh_schema`
+        # never waits for a pipe, so neither can wait on the other.
         #
         # The lock is released before the Table reflection and before the
         # INSERT. Neither reads `IGlobal.schema` and both are slow.
@@ -1601,9 +1634,11 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         #
         # Whether a transaction is open is read inside the read's own scope,
         # under the pipe connection's lock, and that one answer decides both
-        # whether to read and whether to publish: a begin landing just before
-        # the scope (and a table change made in it) is seen here, so the
-        # transaction's uncommitted columns never reach the shared map.
+        # whether to read and whether to publish: a begin that landed before
+        # the batch (and a table change made in it) is seen here, so the
+        # transaction's uncommitted columns never reach the shared map. The
+        # pipe is held from here to the insert, so the transaction cannot
+        # begin, end or change the table between this read and the INSERT.
         with self._reflectLock():
             if batch_schema is None:
                 with db.discarded() as conn:
@@ -1636,6 +1671,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         # column set and types when building the INSERT statement, through this
         # pipe's connection (the read it begins ends with the block; inside a
         # transaction it sees the transaction's tables and leaves it as it was).
+        # No call on the pipe runs between the column read above, this
+        # reflection and the INSERT: the batch holds the pipe across all three.
         try:
             with db.discarded() as conn:
                 table = SQLTable(self.IGlobal.table, metadata, autoload_with=conn)

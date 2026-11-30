@@ -54,6 +54,8 @@ function ctx() {
 				return open;
 			},
 			query: (async (options: { sql: string; params?: unknown[] }) => {
+				// An ended transaction refuses a statement, as the SDK's does, so one sent after its end shows
+				if (!open) throw new Error('This transaction has ended');
 				fake.statements.push(options);
 				return { rows: [], affected_rows: 1 };
 			}) as DatabaseTransaction['query'],
@@ -85,6 +87,29 @@ function ctx() {
 
 /** Let the shim's callback-form promises settle. */
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/**
+ * Hold the next `transaction()` open until the test answers it, so statements can be submitted while BEGIN is pending.
+ *
+ * @param c - The fake context whose next `transaction()` is held.
+ * @returns `open()` lets the open answer with its transaction; `fail(err)` rejects it, making no transaction.
+ */
+function deferBegin(c: ReturnType<typeof ctx>) {
+	// Step 1: the fake's own open, run only when the test lets the held open answer
+	const makeTx = c._db.transaction.getMockImplementation()!;
+	let answer: (err?: Error) => void = () => {
+		throw new Error('transaction() was not called');
+	};
+
+	// Step 2: the next call returns a promise the test settles: with a recording transaction, or with an error
+	c._db.transaction.mockImplementationOnce(
+		(opts) =>
+			new Promise<DatabaseTransaction>((resolve, reject) => {
+				answer = (err) => (err ? reject(err) : void makeTx(opts).then(resolve));
+			})
+	);
+	return { open: () => answer(), fail: (err: Error) => answer(err) };
+}
 
 describe('pg-shim transactions', () => {
 	// -------------------------------------------------------------------------
@@ -357,5 +382,136 @@ describe('pg-shim transactions', () => {
 		await client.query('BEGIN');
 		await client.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
 		expect(c.txs[0].statements).toEqual([{ sql: 'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE' }]);
+	});
+
+	// -------------------------------------------------------------------------
+	// Statements and end() submitted while BEGIN is still opening the transaction
+	// -------------------------------------------------------------------------
+
+	it('an insert sent while BEGIN is opening runs on the transaction, and a write after the rollback is standalone', async () => {
+		// A connection whose BEGIN stays unanswered until the test answers it
+		const c = ctx();
+		const begin = deferBegin(c);
+		const { Client } = makePgShim(c);
+		const client = new Client({});
+		// Submitted without waiting, as a pg connection takes them: BEGIN, an insert, then ROLLBACK
+		const began = client.query('BEGIN');
+		const inserted = client.query('INSERT INTO t (v) VALUES (1)');
+		const rolledBack = client.query('ROLLBACK');
+		expect(c._db.query).not.toHaveBeenCalled();
+		begin.open();
+		await Promise.all([began, inserted, rolledBack]);
+		// The insert ran on the transaction's pipe before the rollback (an ended fake refuses statements), never standalone
+		expect(c.txs).toHaveLength(1);
+		expect(c.txs[0].statements).toEqual([{ sql: 'INSERT INTO t (v) VALUES (1)' }]);
+		expect(c.txs[0].events).toEqual(['rollback']);
+		expect(c._db.query).not.toHaveBeenCalled();
+		expect((client as any)._tx).toBeUndefined();
+		// A write after the completed rollback is standalone
+		await client.query('INSERT INTO t (v) VALUES (2)');
+		expect(c._db.query).toHaveBeenCalledWith({ token: 'tok', sql: 'INSERT INTO t (v) VALUES (2)', nodeId: 'n1' });
+		expect(c.txs[0].statements).toHaveLength(1);
+	});
+
+	it('a write sent after a COMMIT that was sent while BEGIN is opening is standalone, and the COMMIT ends the transaction', async () => {
+		// A connection whose BEGIN stays unanswered until the test answers it
+		const c = ctx();
+		const begin = deferBegin(c);
+		const { Client } = makePgShim(c);
+		const client = new Client({});
+		// Submitted without waiting: BEGIN, an insert, COMMIT, then another insert, before the open answers
+		const began = client.query('BEGIN');
+		const first = client.query('INSERT INTO t (v) VALUES (1)');
+		const committed = client.query('COMMIT');
+		const second = client.query('INSERT INTO t (v) VALUES (2)');
+		begin.open();
+		await Promise.all([began, first, committed, second]);
+		// The first insert ran inside the transaction, which committed; the second ran standalone, after the COMMIT
+		expect(c.txs[0].statements).toEqual([{ sql: 'INSERT INTO t (v) VALUES (1)' }]);
+		expect(c.txs[0].events).toEqual(['commit']);
+		expect(c._db.query).toHaveBeenCalledTimes(1);
+		expect(c._db.query).toHaveBeenCalledWith({ token: 'tok', sql: 'INSERT INTO t (v) VALUES (2)', nodeId: 'n1' });
+		// The COMMIT took the transaction over: it is never installed on the connection afterwards
+		expect((client as any)._tx).toBeUndefined();
+	});
+
+	it('an insert sent while BEGIN is opening fails with the open error when the open fails, and never runs standalone', async () => {
+		// A connection whose BEGIN stays unanswered until the test answers it
+		const c = ctx();
+		const begin = deferBegin(c);
+		const { Client } = makePgShim(c);
+		const client = new Client({});
+		// The insert waits behind BEGIN; the open fails, and both report its error
+		const began = client.query('BEGIN');
+		const inserted = client.query('INSERT INTO t (v) VALUES (1)');
+		begin.fail(new Error('begin refused'));
+		await Promise.all([expect(began).rejects.toThrow('begin refused'), expect(inserted).rejects.toThrow('begin refused')]);
+		expect(c._db.query).not.toHaveBeenCalled();
+		expect((client as any)._tx).toBeUndefined();
+		// The connection is usable again: a later statement is standalone
+		await client.query('SELECT 1');
+		expect(c._db.query).toHaveBeenCalledWith({ token: 'tok', sql: 'SELECT 1', nodeId: 'n1' });
+	});
+
+	it('a second BEGIN while the first is still opening is refused, and only one transaction opens', async () => {
+		// A connection whose BEGIN stays unanswered until the test answers it
+		const c = ctx();
+		const begin = deferBegin(c);
+		const { Client } = makePgShim(c);
+		const client = new Client({});
+		// The second BEGIN is refused while the first is still opening, so no second pipe opens and none leaks
+		const began = client.query('BEGIN');
+		await expect(client.query('BEGIN')).rejects.toThrow('already open');
+		begin.open();
+		await began;
+		expect(c._db.transaction).toHaveBeenCalledTimes(1);
+		expect(c.txs).toHaveLength(1);
+		expect((client as any)._tx).toBe(c.txs[0].tx);
+	});
+
+	it('end() while BEGIN is opening waits for the open and closes the transaction before it completes', async () => {
+		// A connection whose BEGIN stays unanswered until the test answers it
+		const c = ctx();
+		const begin = deferBegin(c);
+		const { Client } = makePgShim(c);
+		const client = new Client({});
+		// end() is called while the open is still unanswered
+		const began = client.query('BEGIN');
+		let endedYet = false;
+		const ended = client.end().then(() => {
+			endedYet = true;
+		});
+		// end() has not completed while the open is unanswered
+		await flush();
+		expect(endedYet).toBe(false);
+		begin.open();
+		await Promise.all([began, ended]);
+		// The transaction the open began is closed, once, and never installed on the ended connection
+		expect(c.txs).toHaveLength(1);
+		expect(c.txs[0].events).toEqual(['close']);
+		expect(c.txs[0].closes).toBe(1);
+		expect((client as any)._tx).toBeUndefined();
+	});
+
+	it('end(cb) while BEGIN is opening completes without a close when the open fails', async () => {
+		// A connection whose BEGIN stays unanswered until the test answers it
+		const c = ctx();
+		const begin = deferBegin(c);
+		const { Client } = makePgShim(c);
+		const client = new Client({});
+		// end(cb) is called while the open is still unanswered, then the open fails
+		const began = client.query('BEGIN');
+		let cbCalled = false;
+		const returnVal = (client as any).end(() => {
+			cbCalled = true;
+		});
+		expect(returnVal).toBeUndefined();
+		begin.fail(new Error('begin refused'));
+		await expect(began).rejects.toThrow('begin refused');
+		await flush();
+		// The callback ran; the failed open made no transaction, so there was nothing to close
+		expect(cbCalled).toBe(true);
+		expect(c.txs).toHaveLength(0);
+		expect((client as any)._tx).toBeUndefined();
 	});
 });
