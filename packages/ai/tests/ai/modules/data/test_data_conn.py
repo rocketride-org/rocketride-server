@@ -1247,38 +1247,89 @@ async def test_a_cancelled_pipe_keeps_the_error_the_pipeline_already_recorded(mo
 
 
 @pytest.mark.asyncio
-async def test_a_cancel_that_lands_while_the_nodes_close_answers_cancelled(monkeypatch):
-    """The nodes' closing hooks are never refused by the binder; a cancel accepted while they run still ends the close as cancelled."""
+async def test_a_cancel_once_the_nodes_close_the_object_is_refused_and_the_close_answers_its_result(monkeypatch):
+    """Once the object is in the nodes' close, whose hooks may commit it, a cancel is too late: refused, and the object completes."""
     import threading
 
-    from ai.modules.data.data_conn import RequestCancelled
-
-    # A json pipe (nothing held), whose close runs a node's closing work that
-    # the cancel gate does not stop: it runs until the test has cancelled
+    # A json pipe (nothing held) whose close runs a node's close hook that
+    # finishes the object without a lane call, as a store committing at close
+    # does: it commits unless the object failed, once the test tried to cancel
     conn, conn_pipe = _make_text_conn(monkeypatch)
     completed, failed = _count_outcomes(monkeypatch)
     conn_pipe.lane = 'json'
-    working, flagged = threading.Event(), threading.Event()
+    entry = conn_pipe.entry
+    working, tried = threading.Event(), threading.Event()
+    commits = []
 
-    def closing_work():
-        """A node finishing its object inside the close: it sees the cancel only once it is done."""
+    def close_hook():
+        """A node committing its object at close, unless the object failed."""
         working.set()
-        assert flagged.wait(10), 'cancel never reached the closing binding'
+        assert tried.wait(10), 'the test never tried to cancel'
+        commits.append(not entry.objectFailed)
 
-    conn_pipe.pipe.close.side_effect = closing_work
-    conn_pipe.pipe.cancel.side_effect = flagged.set
+    conn_pipe.pipe.close.side_effect = close_hook
     await conn._write({}, {'pipeId': 1, 'data': b'{"k": 1}'})
 
-    # The cancel is accepted while the close runs
+    # The cancel arrives while the hook runs: refused as too late
+    closing = asyncio.ensure_future(conn._close({}, {'pipeId': 1}))
+    assert await asyncio.to_thread(working.wait, 10)
+    try:
+        with pytest.raises(ValueError, match='too late'):
+            await conn._cancel({}, {'pipeId': 1})
+    finally:
+        tried.set()
+
+    # Nothing flagged the engine pipe or failed the object: the hook committed
+    # it, and the close answers with its result, counted completed
+    body = await closing
+    conn_pipe.pipe.cancel.assert_not_called()
+    entry.completionCode.assert_not_called()
+    assert commits == [True]
+    assert body['objectId'] == 'obj-1' and 'error' not in body
+    assert completed == [len(b'{"k": 1}')] and failed == []
+    assert 1 not in conn._closing
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_the_last_node_takes_the_text_fails_the_object_before_it_closes(monkeypatch):
+    """A cancel accepted while the text body is worked on, with no node boundary left to refuse at, still fails the object before any close hook."""
+    import threading
+
+    from rocketlib import Ec
+
+    from ai.modules.data.data_conn import RequestCancelled
+
+    # The text body's last node is working when the cancel lands: no node
+    # boundary follows, so the binder refuses nothing and the write returns.
+    # The order the text, the failure and the close happen in is recorded
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    completed, failed = _count_outcomes(monkeypatch)
+    working, flagged = threading.Event(), threading.Event()
+    order = []
+
+    def last_node(_text):
+        """The last node takes the whole text; the cancel arrives while it works."""
+        working.set()
+        assert flagged.wait(10), 'cancel never reached the closing binding'
+        order.append(('text',))
+
+    conn_pipe.pipe.writeText.side_effect = last_node
+    conn_pipe.pipe.cancel.side_effect = flagged.set
+    conn_pipe.entry.completionCode.side_effect = lambda *args: order.append(('failed', args[0]))
+    conn_pipe.pipe.close.side_effect = lambda: order.append(('close',))
+    await conn._write({}, {'pipeId': 1, 'data': b'summarise this'})
+
+    # The cancel is accepted while the text is being worked on
     closing = asyncio.ensure_future(conn._close({}, {'pipeId': 1}))
     assert await asyncio.to_thread(working.wait, 10)
     assert await conn._cancel({}, {'pipeId': 1}) == {'pipeId': 1, 'cancelled': True}
 
-    # The close answers as the cancel said it would, and the pipe counts failed
+    # The object is failed before any node's close hook runs, so none commits
+    # it, and the close answers cancelled, counted failed
     with pytest.raises(RequestCancelled):
         await closing
-    assert failed == [len(b'{"k": 1}')] and completed == []
-    assert 1 not in conn._closing
+    assert order == [('text',), ('failed', Ec.Cancelled), ('close',)]
+    assert failed == [len(b'summarise this')] and completed == []
 
 
 @pytest.mark.asyncio

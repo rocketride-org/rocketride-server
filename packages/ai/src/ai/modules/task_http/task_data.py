@@ -77,7 +77,8 @@ class RequestProcessing:
         self._abandoned = True
 
         # Step 2: cancel every pipe open now. A pipe whose close finished in the
-        # meantime refuses the cancel; that is the race ending, not an error
+        # meantime, or whose object is already closing (its close answers its
+        # result), refuses the cancel; that is the race ending, not an error
         for pipe in list(self._pipes):
             try:
                 await pipe.cancel()

@@ -187,6 +187,7 @@ class DataConnPipe:
     last_activity_time: float = field(default_factory=time.time)  # Track last write/close activity
     in_use: bool = False  # True while a sync operation (write) is actively running in a thread
     cancelled: bool = False  # Set by a cancel frame; read by the tool dispatch, which never crosses the binder
+    finishing: bool = False  # Set once the close hands the object to the engine's close; a later cancel is refused
     trace_id: int = None  # The request tree this binding started (plan 7.4)
     correlation_id: str = None  # The server-minted request id this pipe was opened for (ALB seam 7)
     caller: Optional[Dict[str, Any]] = None  # The server-set caller context stamped on the pipe (plan 5.3)
@@ -1360,6 +1361,13 @@ class DataConn(DAPConn):
         it before dispatch, so a text write is not held for the close).
         Cancel is activity for the zombie timer.
 
+        A cancel is accepted until the close hands the object to the engine's
+        close, while a text body is still being worked on included: up to
+        then no node's close hook has run, and the accepted cancel fails the
+        object before any does. From then on a hook may already have
+        committed the object, which no cancel can undo, so the cancel is
+        refused as too late and the close answers with the object's result.
+
         Args:
             request: The DAP request.
             args: ``pipeId`` and the server's ``_caller`` stamp.
@@ -1368,8 +1376,8 @@ class DataConn(DAPConn):
             ``{pipeId, cancelled: True}``.
 
         Raises:
-            ValueError: No ``pipe_id``, the slot is not open, or it is open
-                for another request.
+            ValueError: No ``pipe_id``, the slot is not open, it is open for
+                another request, or its object is already closing (too late).
         """
         # The slot the frame names; a frame without one names nothing to cancel
         pipe_id = args.get('pipeId', None)
@@ -1381,6 +1389,15 @@ class DataConn(DAPConn):
         conn_pipe = self._binding_for(pipe_id, args, 'Cancel', closing=True)
         if not conn_pipe.is_open:
             raise ValueError(f'Cancel pipe with id {pipe_id} is not open')
+
+        # Too late once the close has handed the object to the engine's close
+        # (_close marks it, on this loop, before that close starts): a node's
+        # close hook may have committed it, so the close answers its result
+        if conn_pipe.finishing:
+            raise ValueError(
+                f'Cancel pipe with id {pipe_id} is too late: its object is already closing, '
+                'and the close answers with its result'
+            )
 
         # Flag the request: the binder refuses the next lane, and the tool
         # dispatch (which calls tool functions directly) reads the record
@@ -1406,12 +1423,18 @@ class DataConn(DAPConn):
         is only released (``_close_cancelled``) and the close answers
         ``TASK_CANCELLED``, so the binding counts as failed here and on the
         server, and the SDK's close raises that code: never a completed
-        object. A cancel this close accepted while it ran ends it the same way.
+        object. A cancel is accepted up to the moment this close hands the
+        object to the engine's close, while a text body is still being worked
+        on included, and then fails the object before any node's close hook
+        runs. A cancel after that moment is refused as too late (a hook may
+        already have committed the object), and the close answers with the
+        object's result. So the answer always says what became of the object.
 
         Raises:
             ValueError: No ``pipe_id``, or the slot is not open for this request.
             UnicodeDecodeError: A text body ends inside a UTF-8 character.
-            RequestCancelled: The request was cancelled before or during this close.
+            RequestCancelled: The request was cancelled before this close, or
+                while its text body was being worked on.
         """
         # The slot the frame names; a frame without one names nothing to close
         pipe_id = args.get('pipeId', None)
@@ -1429,27 +1452,37 @@ class DataConn(DAPConn):
             # Reset activity timer since close is considered activity
             self._reset_pipe_activity(conn_pipe)
 
-            # A request cancelled before this close is released, not finished:
-            # what the pipe holds never reaches a lane, and the close answers
-            # with the request's own code. It runs bound to the request tree,
-            # as the nodes' close-time hooks book what they do there
-            if conn_pipe.cancelled:
-                await asyncio.to_thread(self._in_trace, conn_pipe.trace_id, lambda: self._close_cancelled(conn_pipe))
-                raise RequestCancelled(f'Pipe {pipe_id}: the request was cancelled')
-
             # Write the text lane's body as one text now, outside close_sync's
             # catch-all, so a body that ends inside a UTF-8 character reaches
             # the client as an error, as it did when each write decoded its own
             # chunk. This is the request's pipeline work: it runs bound to the
             # request tree like a write frame, so what it books lands in the
             # tree's bucket (plan 8.1), and a cancel that arrives while it runs
-            # ends the close with the request's own code.
+            # ends the close with the request's own code. A request cancelled
+            # before this close writes nothing here (_flush_text drops the text)
             if conn_pipe.lane == 'text':
                 try:
                     await asyncio.to_thread(self._in_trace, conn_pipe.trace_id, lambda: self._flush_text(conn_pipe))
                 except Exception as exc:
                     _raise_if_cancelled(exc, pipe_id)
                     raise
+
+            # The last moment a cancel can decide the object's fate: no node's
+            # close hook has run yet. A request cancelled before this close,
+            # or while its text was worked on, is released, not finished: the
+            # object is failed before the nodes close it and the close answers
+            # with the request's own code (bound to the request tree, as the
+            # nodes' hooks book what they do there)
+            if conn_pipe.cancelled:
+                await asyncio.to_thread(self._in_trace, conn_pipe.trace_id, lambda: self._close_cancelled(conn_pipe))
+                raise RequestCancelled(f'Pipe {pipe_id}: the request was cancelled')
+
+            # From here the object goes to the engine's close, whose hooks may
+            # commit it, and no cancel can undo that: _cancel refuses one from
+            # now on as too late. The check above and this mark run on the
+            # event loop with nothing awaited between them, as _cancel's own
+            # check and flag do, so every cancel lands wholly on one side
+            conn_pipe.finishing = True
 
             def close_sync():
                 """End and close the pipe, then collect the pipeline's results (runs in a worker thread).
@@ -1468,10 +1501,10 @@ class DataConn(DAPConn):
                         self._end(conn_pipe)
                     finally:
                         # Close the pipe to finalize all processing, even when
-                        # END was refused (a cancelled request refuses every
-                        # lane but close). This calls closing() which may flush
-                        # buffered data through the pipeline — if a downstream
-                        # node throws, the exception is caught below.
+                        # END failed (a node's END handler may raise). This
+                        # calls closing() which may flush buffered data
+                        # through the pipeline — if a downstream node throws,
+                        # the exception is caught below.
                         pipe = conn_pipe.pipe
                         pipe.close()
 
@@ -1500,14 +1533,6 @@ class DataConn(DAPConn):
 
             # Execute close operations in thread
             results = await asyncio.to_thread(self._in_trace, conn_pipe.trace_id, close_sync)
-
-            # A cancel accepted while the close ran (a node's close-time hook,
-            # which the binder never refuses, finishes its step first) told
-            # the caller the request is cancelled: the close answers the same.
-            # A cancel arriving once close_sync marked the pipe closed was
-            # refused, so this outcome agrees with what the cancel answered
-            if conn_pipe.cancelled:
-                raise RequestCancelled(f'Pipe {pipe_id}: the request was cancelled')
 
             # Return the complete processing results to the client
             # The close body names the request tree it closed, so EaaS can
