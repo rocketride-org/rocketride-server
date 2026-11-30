@@ -116,8 +116,15 @@ A pipe that ends with a transaction open has it rolled back: closing the
 connection ends it, and InnoDB rolls back the transaction of a session that
 goes away. DDL is the exception MySQL makes: it commits the transaction open
 before it implicitly, so a transaction that ran DDL cannot be rolled back past
-it. A tool call that names no pipe runs as one committed unit on a connection
-of its own; `begin`, `commit` and `rollback` without an open pipe are refused,
+it, though `rollback` still answers `{ok: true}`. A commit the node refuses
+(the transaction lost with its connection, for example) carries the
+`TRANSACTION_NOT_COMMITTED` code only when nothing of the transaction can have
+been committed. After a statement that may have committed part of it (DDL or
+another statement MySQL commits implicitly, SQL that commits, or text holding
+more than one statement) the refusal carries no code: check what is in the
+database before repeating the work. A tool call that names no pipe runs as
+one committed unit on a connection of its own; `begin`, `commit` and
+`rollback` without an open pipe are refused,
 because the transaction would end with the call. While a transaction is open
 on a pipe, the insert lanes run inside it on that pipe and see its uncommitted
 writes: an insert batch runs in a savepoint released when the whole batch
@@ -139,9 +146,14 @@ abandoned instead. That holds for an error of the statement alone. A deadlock
 is the exception: InnoDB rolls back the whole transaction of the session it
 chooses as the victim, the writes before the failed statement included, so a
 later `commit` has nothing of them to persist. After a deadlock error, send
-`rollback` and run the transaction again from `begin`. (Postgres differs: it aborts the whole transaction on any
-failure, so the node refuses the later commit rather than letting it degrade
-to a silent rollback.)
+`rollback` and run the transaction again from `begin`. An `execute` whose
+result exceeds the row cap (25,000 rows by default) fails after MySQL has run
+the statement, so a later `commit` persists what that statement wrote as well;
+to discard it, send `rollback` before the commit, or
+`rollback to savepoint <name>` for a savepoint taken before it. (Postgres
+differs: a statement it refuses aborts the whole transaction, so the node
+refuses the later commit rather than letting it degrade to a silent
+rollback.)
 
 ## Configuration
 

@@ -28,6 +28,7 @@ statement layer every raw-SQL path shares. ``PipeConnection`` is tested here on 
 SQLAlchemy) and on a real SQLite file (what the database ends up holding).
 """
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -38,6 +39,7 @@ from ai.common.database import db_connection as db_connection_module
 from ai.common.database.db_connection import (
     PipeConnection,
     TransactionAbortedError,
+    _may_commit,
     _transaction_aborted,
     shape_execute_result,
     to_sqlalchemy_text,
@@ -160,6 +162,49 @@ def test_transaction_aborted_is_false_when_the_driver_cannot_say():
     conn = MagicMock()
     del conn.connection.dbapi_connection.info
     assert _transaction_aborted(conn) is False
+
+
+# ---------------------------------------------------------------------------
+# Statements that may commit the open transaction behind SQLAlchemy's back
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('sql', 'dialect', 'expected'),
+    [
+        ("INSERT INTO t (v) VALUES ('a')", 'postgresql', False),
+        ('COMMIT', 'postgresql', True),
+        ('commit and chain', 'postgresql', True),
+        ('  end ;', 'sqlite', True),
+        ("PREPARE TRANSACTION 'x'", 'postgresql', True),
+        ('PREPARE q AS SELECT 1', 'postgresql', False),
+        ('SELECT 1; COMMIT', 'postgresql', True),
+        ('SELECT 1;', 'postgresql', False),
+        ('BEGIN', 'postgresql', False),
+        ('ALTER TABLE t ADD COLUMN c INT', 'postgresql', False),
+        ('ALTER TABLE t ADD COLUMN c INT', 'mysql', True),
+        ('CREATE TABLE x (a INT)', 'mariadb', True),
+        ('START TRANSACTION', 'mysql', True),
+        ('LOCK TABLES t WRITE', 'mysql', True),
+        ('SET autocommit = 1', 'mysql', True),
+        ('CALL p()', 'mysql', True),
+        ('ROLLBACK', 'mysql', False),
+        ('/* note */ INSERT INTO t VALUES (1)', 'mysql', False),
+        ('-- note\nUPDATE t SET v = 1', 'mysql', False),
+        ('(SELECT 1) UNION (SELECT 2)', 'mysql', False),
+        ('/*!50000 ALTER TABLE t ENGINE=InnoDB */', 'mysql', True),
+        ('/* a /* b */ c */ COMMIT', 'postgresql', True),
+        ('# note\nSELECT 1', 'mysql', True),
+    ],
+)
+def test_a_statement_that_may_commit_the_transaction_is_recognised(sql, dialect, expected):
+    """COMMIT sent as SQL commits on every database; on MySQL and MariaDB so may anything not known to commit nothing.
+
+    Text that is not one statement, or whose first keyword cannot be read past its comments, counts as one that may.
+    """
+    # Only the dialect's name is read, and only when the keyword alone does not decide
+    conn = SimpleNamespace(dialect=SimpleNamespace(name=dialect))
+    assert _may_commit(sql, conn) is expected
 
 
 # ---------------------------------------------------------------------------
@@ -386,6 +431,33 @@ def test_bare_rollback_is_not_treated_as_a_savepoint(faked):
     with pytest.raises(AttributeError):
         pc.execute('rollback', None, 'object', 10)
     assert engine.connections[0].nested == []
+
+
+@pytest.mark.parametrize('commit', [True, False], ids=['commit', 'rollback'])
+def test_a_commit_or_rollback_the_database_fails_discards_the_connection(faked, commit):
+    """A failed COMMIT or ROLLBACK may leave the database's transaction open: the connection goes, and it with it.
+
+    The database's own error is raised, and the pipe's next call connects anew.
+    """
+    # The root transaction's end fails, as a deferred constraint fails a COMMIT
+    pc, engine = faked
+    conn = engine.connections[0]
+
+    def fail():
+        """Fail the end of the transaction in the database's words."""
+        raise RuntimeError('FOREIGN KEY constraint failed')
+
+    setattr(conn.trans, 'commit' if commit else 'rollback', fail)
+
+    # The failure is the database's; the connection is closed and the pipe holds none
+    with pytest.raises(RuntimeError, match='FOREIGN KEY constraint failed'):
+        pc.finish(commit=commit)
+    assert conn.closed and not pc.is_open and not pc.in_transaction
+
+    # The next begin opens a connection of its own
+    pc.begin()
+    assert len(engine.connections) == 2 and not engine.connections[1].closed
+    pc.close()
 
 
 def test_close_ends_the_connection_and_forgets_the_transaction(faked):

@@ -704,9 +704,10 @@ class CallerSession:
                     raise
             self.session = session
 
-        # Step 4: a session Luxor paused at max_duration is resumed now, through the recovery every failed call
-        # takes, rather than after a warm-up command that cannot start on it
-        if session.state == 'PAUSED':
+        # Step 4: a session Luxor paused at max_duration is resumed now, and one another request of the caller is
+        # resuming is waited for, both through the recovery every failed call takes, rather than after a warm-up
+        # command that cannot start on it
+        if session.state in ('PAUSED', 'RESUMING'):
             event = self._recover(session, self._resumes, True)
             if event is not None:
                 events.append(event)
@@ -867,7 +868,7 @@ class CallerSession:
             stop_keeping_output(process)
 
     def _recover(self, session: Sandbox, resumes: int, replace: bool) -> str | None:
-        """Resume or drop a failed call's session by its real state: 'resumed', 'replaced', or None (another cause)."""
+        """Resume, wait for or drop a session by its real state: 'resumed', 'replaced', or None (another cause)."""
         with self._session_lock:
             # Step 1: another call of this request may have recovered it already
             if self.session is not session:
@@ -875,10 +876,16 @@ class CallerSession:
             if self._resumes != resumes:
                 return 'resumed'  # another call resumed it while this one failed
 
-            # Step 2: the state decides: a paused session is resumed, an ended one dropped
+            # Step 2: the state decides: a resume in flight is waited for, a paused session is resumed, an ended one
+            # dropped
             state = self._state_of(session)
-            if state in ('RUNNING', 'RESUMING') and self._given_up == (session.id, resumes):
-                return self._wait_resumed(session, replace)  # the ask given up on was carried out after all
+            if state == 'RESUMING' or (state == 'RUNNING' and self._given_up == (session.id, resumes)):
+                # Another request of the caller is resuming it, or the ask given up on was carried out after all.
+                # The SDK resets a handle's data plane only after a resume that returns on that handle, so this one
+                # connects afresh and warms up again, as after such a resume.
+                self._warm_id = None
+                reset_data_plane(session)
+                return self._wait_resumed(session, replace)
             if state == 'PAUSED':
                 # A pause keeps memory and /home/tenki, so a paused session is resumed, never replaced.
                 spent = self._given_up == (session.id, resumes)

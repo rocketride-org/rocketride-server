@@ -723,11 +723,14 @@ your backfill and crash-recovery source.
 3. Send `rrext_monitor` with `token: "*"` and
    `types: ["TASK", "SUMMARY", "FLOW", "OUTPUT", "SSE"]`.
 4. For every inbound `event` message, switch on `event` and write to your DB:
-   - `apaevt_task` → `pipeline_runs` (insert on `begin`, update on `end`,
-     reconcile from `running` snapshot at startup). Record `end`'s `reason`:
+   - `apaevt_task` → `pipeline_runs`: insert a row on `begin`, keyed by its
+     `controlId` (and its `beginSeq` when it carries one, §5.1), and on `end`
+     update the open row of that `end`'s `controlId`: several controls of one
+     `projectId` + `source` can run at once. Record `end`'s `reason`:
      `"restart"` from a moved control ends its run without a crash or a stop
-     by anyone, and its next request opens a new run with `begin`.
-     by `(project_id, source, startTime)`.
+     by anyone, and its next request opens a new run with `begin`. The
+     `running` snapshot lists the active controls by address and carries no
+     `controlId`: it tells you what runs now, not which row an `end` closes.
    - `apaevt_flow` → append to `pipeline_run_traces` keyed by
      `(project_id, source, id /*pipe*/, op, seq)`. Store `trace.data`,
      `trace.result`, `trace.error` as JSONB.
@@ -735,11 +738,13 @@ your backfill and crash-recovery source.
    - `output` events → append to `pipeline_run_logs`.
 5. Correlate runs: there is no global run-id. Use
    `(project_id, source, startTime)` from `TASK_STATUS` as the run key, or
-   capture the `token` from `running`/`apaevt_task` and your own `execute`
-   responses.
+   the `controlId` on `apaevt_task` (the `token` your own `execute`
+   responses return is the same control id) with its `begin`'s `beginSeq`
+   when it carries one.
 6. Reconnect on disconnect; the SDK handles auto-resubscribe of monitors,
-   and the next `running` snapshot will let you reconcile any missed
-   `begin`/`end` you slept through.
+   and the next `running` snapshot lists what runs now (by address, with no
+   `controlId`), so an open row whose address it no longer lists ended while
+   you slept; the recorded run streams (§8) backfill the missed window.
 7. If you need full per-component data flow, ensure pipelines are launched
    with `pipelineTraceLevel: "summary"` (or `"full"` for debugging). Without
    it `apaevt_flow` does not fire.

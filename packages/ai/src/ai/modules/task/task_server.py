@@ -709,7 +709,10 @@ class TaskServer(DAPBase):
         _launched: Launching connection id -> keys of the controls it launched (auto-terminate on disconnect)
         _engine_restarts: Automatic listener-engine restarts per engine key (rolling hour)
         _restart_tasks: Pending automatic listener-engine restarts
-        _release_tasks: IGlobal releases (``TaskEngine.release_globals``) still on their way to an engine
+        _release_tasks: Background work cancelled at shutdown: IGlobal releases
+            (``TaskEngine.release_globals``) still on their way to an engine,
+            hold bookkeeping (``_in_background``) and engine starts that run to
+            their end whatever their request does (``_run_to_end``)
         _connection_id: Monotonic counter for connection identification
         _server: Reference to parent web server for statistics
     """
@@ -751,7 +754,7 @@ class TaskServer(DAPBase):
         self._launched: Dict[int, Set[str]] = {}  # Launching connection id -> keys of the controls it launched
         self._engine_restarts: Dict[str, Deque[float]] = {}  # Engine key -> automatic restart times, last hour
         self._restart_tasks: Set[asyncio.Task] = set()  # Pending automatic listener restarts
-        self._release_tasks: Set[asyncio.Task] = set()  # IGlobal releases still on their way to an engine
+        self._release_tasks: Set[asyncio.Task] = set()  # Background work: IGlobal releases, hold bookkeeping, starts
         self._connections: Dict[int, TaskConn] = {}  # Active client connections
         self._connection_id = 0  # Monotonic connection identifier generator
         self._unauthed_by_ip: Dict[str, int] = {}  # Count of unauthenticated connections per client IP
@@ -907,6 +910,9 @@ class TaskServer(DAPBase):
           they stay, dormant, and their next request starts the engine again
           (``ensure_engine``). An engine with a hold that does not age (a
           ttl-0 holder, a deploy-rail run: ``TaskEngine.ages``) does not age.
+          A hold that only finishes requests opened before its control's
+          spec moved ages whatever the control's ttl, and goes with the stop
+          (``settle_drains``).
 
         This method runs as a background async task throughout server lifetime.
         """
@@ -1045,6 +1051,14 @@ class TaskServer(DAPBase):
             self.debug_message(f'Engine "{engine.engine_key}" inactive for {int(idle)}s, stopping...')
             engine.dormant_reason = 'ttl'
             await self._stop_engine_now(engine, 'ttl')
+
+            # A holder that only finished requests there (its spec moved
+            # elsewhere) lets go now: the stop ended them, a pipe the engine
+            # reaped idle included, and no request of its may come to settle it
+            for key in sorted(engine.holds):
+                holder = self._task_control.get(key)
+                if holder is not None and holder.finishing_on(engine):
+                    await self.settle_drains(holder)
 
         return popped
 
@@ -3054,6 +3068,46 @@ class TaskServer(DAPBase):
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
 
+    async def _run_to_end(self, work: Awaitable[TaskEngine]) -> TaskEngine:
+        """
+        Await an engine's start under a task of its own: a caller cancelled while it waits leaves the start to finish.
+
+        A start interrupted part way would leave its engine in the pool,
+        STARTING for good, taking holds, with a control on it and no rollback.
+        Run to its end, a start either completes or fails the way any failed
+        start does (out of the pool, its control rolled back), whatever
+        happens to the request that began it. The task is kept until done,
+        and cancelled at shutdown with the other background work.
+
+        Args:
+            work: The start: its gate passage and whatever must finish with it.
+
+        Returns:
+            The engine it answers with.
+
+        Raises:
+            BaseException: What the start raises, to a caller still waiting;
+                CancelledError to a cancelled caller, the start going on.
+        """
+
+        def finished(done: 'asyncio.Future[TaskEngine]') -> None:
+            """Let go of the finished start, its outcome read."""
+            # Step 1: out of the background work
+            self._release_tasks.discard(done)
+
+            # Step 2: its failure read, so one that ended after its caller was
+            # cancelled is never reported as unretrieved (the start logged it)
+            if not done.cancelled():
+                done.exception()
+
+        # Step 1: started now, kept until done
+        task = asyncio.ensure_future(work)
+        self._release_tasks.add(task)
+        task.add_done_callback(finished)
+
+        # Step 2: awaited shielded: a cancellation stops this wait, never the start
+        return await asyncio.shield(task)
+
     def settle_drains_soon(self, control: TaskControl) -> None:
         """
         ``settle_drains`` for a caller that cannot await: a binding that ended in a done callback.
@@ -3095,6 +3149,14 @@ class TaskServer(DAPBase):
         the next restart. An engine with none of the control's bindings left,
         or one that is no longer live (it stopped, so nothing is still open
         there), is released through ``release_hold``, the one hold rule.
+
+        A pipe the engine reaped idle (its client never closed it) ends
+        inside the engine, which tells the server nothing: its binding stays
+        recorded until the engine stops. So the hold a drain keeps ages, a
+        ttl-0 control's included (``TaskEngine.age_hold``): with nothing left
+        open there, the engine stops on its inactivity timer, its stop ends
+        every binding it had, and the TTL pass settles the drain then
+        (``_ttl_cycle``).
 
         Args:
             control: The control.
@@ -3931,7 +3993,7 @@ class TaskServer(DAPBase):
             # the variables that differ
             changed = _differing_env(existing_control) if _same_spec(existing_control) else []
             if changed and apply_env:
-                await self._apply_spec(existing_control, control, shape)
+                await self._apply_submitted_values(existing_control, control, shape)
             elif use_existing:
                 _note_attached(existing_control)
             elif changed:
@@ -4010,9 +4072,14 @@ class TaskServer(DAPBase):
             if control.launch_type == LAUNCH_TYPE.LAUNCH:
                 self._note_launch_owner(control, conn)
 
-        # Attach to the live engine of the key, or start one (the start gate)
+        # Attach to the live engine of the key, or start one (the start gate).
+        # The start runs to its end under a task of its own: a call cancelled
+        # while it waits leaves an engine that started, or failed and left the
+        # pool, never one in the pool that never finished starting
         try:
-            await self._acquire_engine(key, lambda: self._new_engine(control, shape), _register, credential=credential)
+            await self._run_to_end(
+                self._acquire_engine(key, lambda: self._new_engine(control, shape), _register, credential=credential)
+            )
 
             # The gate answered with a twin: the caller's control already runs.
             # A twin may run another spec than the one this caller submitted
@@ -4022,10 +4089,10 @@ class TaskServer(DAPBase):
             # own databases
             if reused is not None:
                 # A submit's other values go on the twin in place, as they
-                # would have before the gate; its next request starts or
-                # joins whatever engine they need
+                # would have before the gate, a move told before its next
+                # request starts or joins whatever engine they need
                 if apply_to_twin:
-                    await self._apply_spec(reused, control, shape)
+                    await self._apply_submitted_values(reused, control, shape)
                     await self.ensure_engine(reused, credential=credential)
                 elif use_existing:
                     _note_attached(reused)
@@ -4323,14 +4390,20 @@ class TaskServer(DAPBase):
         - The engine key changed, or the engine cannot serve the new spec
           though its key is the same (it is not running: stopped, failed or
           finished; it was handed other databases than the control is now
-          approved for; or its source drives itself and the environment
-          changed: a listener, a poller or a scan runs work no caller sent,
-          configured with the values the engine started with): the control
-          takes the spec and its next request starts or joins the engine of
-          ``shape`` (``moved_to``). The engine it leaves keeps the control's
-          hold only while requests through the control are still open there
+          approved for; or its source drives itself and the new values are
+          not the ones the engine started with: a listener, a poller or a
+          scan runs work no caller sent, configured with those values,
+          ``_self_driven_env_differs``): the control takes the spec and its
+          next request starts or joins the engine of ``shape``
+          (``moved_to``). The engine it leaves keeps the control's hold only
+          while requests through the control are still open there
           (``draining``), and the hold goes by the hold rule at the last of
-          them (``settle_drains``), at once when there are none.
+          them (``settle_drains``), at once when there are none. That hold
+          lets the engine age whatever the control's ttl
+          (``TaskEngine.age_hold``): a request the engine itself ended there
+          (a pipe it reaped idle, of which the server hears nothing) still
+          counts as open, and the engine's stop on its inactivity timer is
+          what ends it.
 
         The decision and the swap run with no await between them, on the
         control as it is at that moment.
@@ -4356,15 +4429,18 @@ class TaskServer(DAPBase):
         # that cannot serve the new spec: one that is not running (stopped,
         # failed, finished: the next request starts one of the new spec),
         # one handed other databases, or one whose source drives itself on
-        # the values it started with. An engine of request sources takes
-        # other values in place: each open carries its control's own
+        # values other than the new spec's. Those are the values the engine
+        # STARTED with, which a stored setting changed before its start can
+        # set apart from the control's own; a join is held to the same rule.
+        # An engine of request sources takes other values in place: each
+        # open carries its control's own
         moves = shape.key != control.spec_engine_key
         if not moves and running is not None:
             if not running.is_live:
                 moves = True
             elif self._engine_db_mismatch(spec, running):
                 moves = True
-            elif running.self_driven and spec.env != control.env:
+            elif self._self_driven_env_differs(spec, running):
                 moves = True
         changes_globals = spec.global_key != old_key
 
@@ -4372,11 +4448,15 @@ class TaskServer(DAPBase):
         control.put_spec(spec)
 
         # Step 4: another engine: the next request starts or joins it, and
-        # the engine left keeps the hold only for the requests open there
+        # the engine left keeps the hold only for the requests open there.
+        # That hold ages, a ttl-0 control's included: an open pipe the engine
+        # reaped idle ends nowhere the server sees, so the engine's stop on
+        # its inactivity timer is what ends it and lets the drain settle
         if moves:
             control.moved_to = shape
             if running is not None and not control.finishing_on(running):
                 control.draining.append(Drain(engine=running, global_key=old_key, index_map=old_names))
+                running.age_hold(control.key)
             self.debug_message(f'Task "{control.id}" restarted onto engine "{shape.key}"; its next request starts it')
             await self.settle_drains(control)
             return 'engine'
@@ -4392,6 +4472,42 @@ class TaskServer(DAPBase):
             self.global_key_changed(control, old_key)
             return 'globals'
         return 'none'
+
+    async def _apply_submitted_values(self, control: TaskControl, spec: TaskControl, shape: EngineShape) -> None:
+        """
+        Put a submit's other environment values on a live control in place, its move told as a restart tells it.
+
+        A submit applies them by the restart rules (``_apply_spec``), and so
+        under the restart's barrier (``TaskControl.restarting``): an earlier
+        restart, or a request telling the run began, finishes first; a
+        request that would start or join the engine the values moved the
+        control to waits; and a move is told (``_announce_moved``) before
+        the submit's own request starts that engine, so no listener hears
+        the new run begin before the moved one ended. Values that keep the
+        engine announce nothing.
+
+        Args:
+            control: The live control the submit reuses.
+            spec: The control the submitted spec was checked on.
+            shape: The engine the submitted spec runs on.
+        """
+        # Step 1: whatever holds the barrier goes first; no await separates the
+        # wait from setting this submit's own, so these run one at a time
+        while control.restarting is not None:
+            await control.restarting.wait()
+
+        # Step 2: the values go on the control under the barrier, and a move is
+        # told before the barrier lifts
+        restarting = asyncio.Event()
+        control.restarting = restarting
+        try:
+            if await self._apply_spec(control, spec, shape) == 'engine':
+                await self._announce_moved(control)
+        finally:
+            # Step 3: the requests waiting on it go on, whatever happened above
+            restarting.set()
+            if control.restarting is restarting:
+                control.restarting = None
 
     def _set_caller_settings(
         self, control: TaskControl, *, ttl: int, trace_level: Optional[str], conn: Optional[TaskConn]
@@ -4410,12 +4526,15 @@ class TaskServer(DAPBase):
         # Step 1: the trace level its next opens bind at
         control.trace_level = trace_level
 
-        # Step 2: a new ttl reaches the hold on its engine (a ttl-0 holder,
-        # like a deploy-rail one, keeps an engine from aging) and its
-        # idle-expiry schedule; a new schedule entry makes the old one stale
+        # Step 2: a new ttl reaches the hold on the engine of its spec (a
+        # ttl-0 holder, like a deploy-rail one, keeps an engine from aging)
+        # and its idle-expiry schedule; a new schedule entry makes the old one
+        # stale. A moved control's engine is one it moved off: a hold it still
+        # has there only finishes requests and keeps aging (``_apply_spec``),
+        # and the engine it moved to takes the new ttl with its hold
         if ttl != control.ttl:
             control.ttl = ttl
-            if control.task is not None and control.key in control.task.holds:
+            if control.task is not None and not control.moved and control.key in control.task.holds:
                 control.task.acquire(control.key, ttl, control.ages_engine)
             # The new ttl runs from the restart, as its caller set it: dated
             # from the control's last request, a shorter one could expire it
@@ -4517,7 +4636,10 @@ class TaskServer(DAPBase):
         on reading it ended while it serves requests. So the server sends the
         control's own ``begin``, in the engine's lifecycle shape, once per
         wake: only the request that moved the control's hold onto the engine
-        sends it.
+        sends it. That request holds the control's barrier
+        (``TaskControl.restarting``) from its hold until this returns, so a
+        later move's ``end`` (a restart, a submit's values) goes out only
+        once every listener was sent this ``begin``.
 
         Args:
             control: The registered control, now holding ``engine``.
@@ -4923,6 +5045,10 @@ class TaskServer(DAPBase):
         operator's stop, a terminate, a natural completion, a failure before
         it confirmed running), is returned as it is.
 
+        The start, its rollback and a join's announcement run under a task
+        of their own (``_run_to_end``): a request cancelled while it waits
+        ends cancelled, and they finish as they would have for it.
+
         Args:
             control: The resolved control.
             credential: The ``AccountInfo.auth`` of the connection the request
@@ -4986,6 +5112,9 @@ class TaskServer(DAPBase):
         # engine, and whether its hold is what moved the control onto it
         built = False
         took_hold = False
+
+        # The barrier a join holds until its begin is told (``_hold``)
+        joining = asyncio.Event()
 
         def _require_captured() -> None:
             """Refuse, under the start gate, when a restart replaced the spec or the pending shape captured above."""
@@ -5072,8 +5201,76 @@ class TaskServer(DAPBase):
                     self._drop_global_key(engine, control, drain.global_key)
             # This request's hold is what moved the control onto the engine
             took_hold = True
+            # A join (an engine another holder already runs) is told begun by
+            # this request: until it has been, a restart or a submit's values
+            # wait on the barrier, so no listener hears a later move's end
+            # before this begin. Set in the step that took the hold, with no
+            # await between; a restart that moved the control meanwhile was
+            # refused above, so no other barrier is up
+            if not built and control.restarting is None:
+                control.restarting = joining
 
-        # Step 3: through the start gate; while the request waits there the
+        async def _through_the_gate() -> TaskEngine:
+            """
+            Start or join the engine of the captured shape for the control; roll the control back when the start fails.
+
+            Runs under a task of its own (``_run_to_end``), so the start, its
+            rollback and the join's announcement finish even when the request
+            that began them is cancelled.
+
+            Returns:
+                The engine the control holds now.
+            """
+            try:
+                # Step 1: through the start gate
+                try:
+                    engine = await self._acquire_engine(shape.key, _build, _hold, credential=credential)
+
+                except Exception:
+                    # Step 2: a failed start leaves the control as it was, so the next
+                    # request tries again: dormant on its stopped engine, or still
+                    # moved, holding none of the engine that failed. A restart that
+                    # committed while the engine started is kept instead: its pending
+                    # shape stays (or, when it kept the spec on the engine that failed,
+                    # the next request starts that shape again), and only the hold on
+                    # the failed engine goes
+                    failed = control.task
+                    if failed is not current:
+                        if control.pipeline is spec:
+                            control.task = current
+                            control.moved_to = moved
+                            if moved is None:
+                                current.acquire(control.key, control.ttl, control.ages_engine)
+                        elif control.moved_to is None:
+                            control.moved_to = self._shape_of(failed)
+                        await self.release_hold(failed, control, 'restart failed')
+                    raise
+
+                finally:
+                    # Step 3: the gate is behind this request either way
+                    control.engine_starting = False
+
+                # Step 4: an engine this request started told the control's listeners
+                # its run began; one it joined, already running for another holder,
+                # told them nothing, so the request whose hold moved the control there
+                # says so, once per wake
+                if took_hold and not built:
+                    await self._announce_joined(control, engine)
+                return engine
+
+            finally:
+                # Step 5: the join's begin is told, or the start ended: whatever
+                # waited on its barrier goes on
+                joining.set()
+                if control.restarting is joining:
+                    control.restarting = None
+
+        # Step 3: through the start gate, under a task of its own: an engine's
+        # start belongs to the engine, never to the request that began it. A
+        # request cancelled while it waits (its caller gone, the server
+        # stopping) leaves the start to finish, or to fail and roll the
+        # control back, so the control never stays on an engine that did not
+        # finish starting and no other request joins one. While it runs the
         # control reads 'starting'
         if moved is not None:
             self.debug_message(f'Task "{control.id}" request after a restart, starting or joining "{shape.key}"')
@@ -5083,40 +5280,7 @@ class TaskServer(DAPBase):
                 f'starting "{current.engine_key}" again'
             )
         control.engine_starting = True
-        try:
-            engine = await self._acquire_engine(shape.key, _build, _hold, credential=credential)
-
-        except Exception:
-            # Step 4: a failed start leaves the control as it was, so the next
-            # request tries again: dormant on its stopped engine, or still
-            # moved, holding none of the engine that failed. A restart that
-            # committed while the engine started is kept instead: its pending
-            # shape stays (or, when it kept the spec on the engine that failed,
-            # the next request starts that shape again), and only the hold on
-            # the failed engine goes
-            failed = control.task
-            if failed is not current:
-                if control.pipeline is spec:
-                    control.task = current
-                    control.moved_to = moved
-                    if moved is None:
-                        current.acquire(control.key, control.ttl, control.ages_engine)
-                elif control.moved_to is None:
-                    control.moved_to = self._shape_of(failed)
-                await self.release_hold(failed, control, 'restart failed')
-            raise
-
-        finally:
-            # Step 5: the gate is behind this request either way
-            control.engine_starting = False
-
-        # Step 6: an engine this request started told the control's listeners
-        # its run began; one it joined, already running for another holder,
-        # told them nothing, so the request whose hold moved the control there
-        # says so, once per wake
-        if took_hold and not built:
-            await self._announce_joined(control, engine)
-        return engine
+        return await self._run_to_end(_through_the_gate())
 
     async def restart_task(self, request: Dict[str, Any], conn: TaskConn = None) -> Dict[str, Any]:
         """
@@ -5134,9 +5298,11 @@ class TaskServer(DAPBase):
         Then the new spec goes on the control by ``_apply_spec``: by its two
         keys, nothing restarts, the same engine runs the new global key, or
         the next request starts or joins the engine of the new key. Nothing
-        is started here, nothing is waited for but an earlier restart of the
-        same control that is still applying its spec or telling its move, and
-        open requests finish on what they opened on. The ttl, the trace level
+        is started here, nothing is waited for but the control's barrier
+        (``TaskControl.restarting``: an earlier restart or a submit's values
+        still being applied or their move told, or a request still telling
+        the run began on an engine it joined), and open requests finish on
+        what they opened on. The ttl, the trace level
         and a ``launch`` control's launching connection follow the request.
 
         Args:
@@ -5219,12 +5385,14 @@ class TaskServer(DAPBase):
                 credential=self._presenting_credential(conn),
             )
 
-            # Step 4: an earlier restart of this control still applying its
-            # spec or announcing its move finishes first. Its barrier is its
-            # own until its end has been told: this restart never replaces or
-            # clears it, and no await separates the wait from this restart
-            # installing its own (step 5), so the restarts of one control run
-            # their steps 5 to 7 one at a time
+            # Step 4: whatever holds the control's barrier finishes first: an
+            # earlier restart (or a submit's values) still applying its spec or
+            # announcing its move, or a request still telling the run began on
+            # an engine it joined, so this restart's end is never heard before
+            # that begin. A barrier is its setter's until it lifts it: this
+            # restart never replaces or clears it, and no await separates the
+            # wait from this restart installing its own (step 5), so the
+            # restarts of one control run their steps 5 to 7 one at a time
             while control.restarting is not None:
                 await control.restarting.wait()
 

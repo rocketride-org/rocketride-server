@@ -92,7 +92,7 @@ To keep that loss visible, the parser post-processes the extracted Markdown:
 
 The welded markers travel in-band with the text and table lanes, so they are the durable downstream signal: whatever chunks or summarizes the output carries the scale (or the warning) with the figures.
 
-For observability, the same results are also recorded in `parsing_metadata` (debug-logged by the instance; not currently re-emitted onto a lane):
+The parser also returns the same results in `parsing_metadata`, which stays inside the node: no lane carries it, and the debug log shows only how many captions and table annotations were found:
 
 - `detected_scales`: list of `{phrase, unit, factor, currency}` for each caption found.
 - `scale_warnings`: per-table `{table_index, status, ...}` where `status` is `scale_detected`, `scale_missing`, `not_financial`, or `already_annotated` (the table already carried one of our markers and was left as-is).
@@ -108,17 +108,25 @@ Annotation is idempotent (re-running does not double-inject; the injected marker
 
 The node concatenates the returned document text and reads tables from either
 `structured_data` or `items` metadata. It does not retain page boundaries,
-bounding boxes, or a table HTML cell grid. Parsing errors, absent input, and
-import errors return empty text and structured data rather than an exception.
+bounding boxes, or a table HTML cell grid. A parse that fails (a service or
+import error) or finds no text raises nothing: the parser returns empty text
+and empty structured data, and the node, when the document's `tags` stream
+ends, writes a fallback Markdown note to `text` in its place, headed
+`# Document Processing Result` (`# Image Processing Result` for an `image/`
+MIME type), saying that no text was extracted and giving the MIME type and
+size. No table is written for it. A stream that ends with no bytes writes
+nothing.
 
 For files over 50 MiB the isolated call raises the parser timeout settings to
 at least 600 seconds, and a parse that returns no documents is retried once
 without the client's page limit. Both apply to that request only: they are set
 on a copy of the client, so the next document parses with the configured
 values. The worker waits up to 300 seconds for smaller files, 600 seconds above
-100 MiB, and 900 seconds above 500 MiB; a timed-out worker's document parses
-as empty text with the timeout in `parsing_metadata.error` while its daemon
-thread is left to finish.
+100 MiB, and 900 seconds above 500 MiB. When it times out, the parser returns
+empty text with the timeout in `parsing_metadata.error`; that metadata stays
+inside the node (no lane carries it, and the `tags` path does not read it), so
+`text` receives the fallback note above and no table is written, while the
+worker's daemon thread is left to finish.
 
 ### Clients shared between callers
 

@@ -115,10 +115,15 @@ error text is the same inside a transaction and outside one and carries no
 recovery advice, so the policy is stated in the execute tool description
 instead. Recovery is the client's: issue rollback to discard the transaction,
 or rollback to savepoint <name> to undo only the failed portion and continue.
-PostgreSQL aborts the whole transaction on any failure, so every later
+A statement PostgreSQL refuses aborts the whole transaction, so every later
 statement in it fails until one of those runs, and a commit is refused rather
-than allowed to degrade into a silent rollback. The pipe's end is the
-backstop for a transaction abandoned instead.
+than allowed to degrade into a silent rollback. An execute whose result
+exceeds the execution-row maximum (25,000 rows by default) is different: the
+node refuses the result after PostgreSQL has run the statement, so the
+transaction is not aborted, and a later commit keeps what that statement
+wrote (an INSERT ... RETURNING, for example). To discard it, send rollback
+before the commit, or rollback to savepoint <name> for a savepoint taken
+before it. The pipe's end is the backstop for a transaction abandoned instead.
 
 ## Configuration
 
