@@ -3636,6 +3636,22 @@ class TaskEngine(DAPBase):
         now = time.monotonic() if now is None else now
         return max(0.0, now - self.idle_since)
 
+    @property
+    def requests_in_flight(self) -> int:
+        """
+        The requests sent to this engine's process that it has not answered yet: work running HERE now.
+
+        Read off the data channel's own record of the requests awaiting their
+        answer (``TaskData`` is a ``DAPClient``), so a request through a
+        holder that runs on another engine never counts here, and neither
+        does a pipe that is only recorded as open (``bindings_of``). The
+        server's inactivity timer never stops an engine while one runs
+        (``TaskServer._ttl_cycle``).
+        """
+        # Step 1: no data channel, nothing sent; else what it still waits on
+        client = self._data_client
+        return len(client._pending_requests) if client is not None else 0
+
     # ==== Holds ===================================================================
 
     @property
@@ -4165,10 +4181,14 @@ class TaskEngine(DAPBase):
             # And done
             self.debug_message(f'Task started successfully with PID {self._launch.pid}')
 
-        except Exception as e:
-            # A start that fails ends the run
+        except (Exception, asyncio.CancelledError) as e:
+            # A start that fails ends the run, and so does one cancelled part
+            # way (the server stopping): nothing else would end it, so it would
+            # stay STARTING for good, and a stop that arrived meanwhile would
+            # wait for an end that never comes. A process it already launched
+            # is ended by the teardown
             await self._terminated()
-            self.debug_message(f'Task startup failed: {e}')
+            self.debug_message(f'Task startup failed: {e!r}')
             raise
 
     async def stop_task(self, reason: str = 'user') -> None:

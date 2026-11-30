@@ -28,7 +28,6 @@ statement layer every raw-SQL path shares. ``PipeConnection`` is tested here on 
 SQLAlchemy) and on a real SQLite file (what the database ends up holding).
 """
 
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -39,7 +38,6 @@ from ai.common.database import db_connection as db_connection_module
 from ai.common.database.db_connection import (
     PipeConnection,
     TransactionAbortedError,
-    _may_commit,
     _transaction_aborted,
     shape_execute_result,
     to_sqlalchemy_text,
@@ -162,49 +160,6 @@ def test_transaction_aborted_is_false_when_the_driver_cannot_say():
     conn = MagicMock()
     del conn.connection.dbapi_connection.info
     assert _transaction_aborted(conn) is False
-
-
-# ---------------------------------------------------------------------------
-# Statements that may commit the open transaction behind SQLAlchemy's back
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ('sql', 'dialect', 'expected'),
-    [
-        ("INSERT INTO t (v) VALUES ('a')", 'postgresql', False),
-        ('COMMIT', 'postgresql', True),
-        ('commit and chain', 'postgresql', True),
-        ('  end ;', 'sqlite', True),
-        ("PREPARE TRANSACTION 'x'", 'postgresql', True),
-        ('PREPARE q AS SELECT 1', 'postgresql', False),
-        ('SELECT 1; COMMIT', 'postgresql', True),
-        ('SELECT 1;', 'postgresql', False),
-        ('BEGIN', 'postgresql', False),
-        ('ALTER TABLE t ADD COLUMN c INT', 'postgresql', False),
-        ('ALTER TABLE t ADD COLUMN c INT', 'mysql', True),
-        ('CREATE TABLE x (a INT)', 'mariadb', True),
-        ('START TRANSACTION', 'mysql', True),
-        ('LOCK TABLES t WRITE', 'mysql', True),
-        ('SET autocommit = 1', 'mysql', True),
-        ('CALL p()', 'mysql', True),
-        ('ROLLBACK', 'mysql', False),
-        ('/* note */ INSERT INTO t VALUES (1)', 'mysql', False),
-        ('-- note\nUPDATE t SET v = 1', 'mysql', False),
-        ('(SELECT 1) UNION (SELECT 2)', 'mysql', False),
-        ('/*!50000 ALTER TABLE t ENGINE=InnoDB */', 'mysql', True),
-        ('/* a /* b */ c */ COMMIT', 'postgresql', True),
-        ('# note\nSELECT 1', 'mysql', True),
-    ],
-)
-def test_a_statement_that_may_commit_the_transaction_is_recognised(sql, dialect, expected):
-    """COMMIT sent as SQL commits on every database; on MySQL and MariaDB so may anything not known to commit nothing.
-
-    Text that is not one statement, or whose first keyword cannot be read past its comments, counts as one that may.
-    """
-    # Only the dialect's name is read, and only when the keyword alone does not decide
-    conn = SimpleNamespace(dialect=SimpleNamespace(name=dialect))
-    assert _may_commit(sql, conn) is expected
 
 
 # ---------------------------------------------------------------------------
@@ -366,14 +321,22 @@ def test_nested_savepoints_unwind_lifo(faked):
     assert nested[1].rolled_back and nested[0].rolled_back
 
 
-def test_rollback_resolves_open_savepoints_and_keeps_the_connection(faked):
-    """A rollback ends the savepoints before the root, and the pipe keeps its connection for the next begin."""
+@pytest.mark.parametrize('commit', [True, False], ids=['commit', 'rollback'])
+def test_finish_ends_open_savepoints_with_the_transaction_and_keeps_the_connection(faked, commit):
+    """One COMMIT or ROLLBACK ends the transaction and its savepoints: none is released or rolled back on its own.
+
+    The pipe forgets them and keeps its connection for the next begin.
+    """
+    # A savepoint the caller took and left open
     pc, engine = faked
     pc.execute('savepoint sp1', None, 'object', 10)
-    pc.finish(commit=False)
+    pc.finish(commit=commit)
+
+    # The root alone was ended; the savepoint saw no statement of its own
     conn = engine.connections[0]
-    assert conn.nested[0].rolled_back and conn.trans.rolled_back
-    assert not conn.closed and pc.is_open and not pc.in_transaction
+    assert (conn.trans.committed, conn.trans.rolled_back) == (commit, not commit)
+    assert not conn.nested[0].committed and not conn.nested[0].rolled_back
+    assert not conn.closed and pc.is_open and not pc.in_transaction and pc._savepoints == []
 
 
 def test_rollback_to_savepoint_keeps_target_rerollbackable(faked):
@@ -423,6 +386,42 @@ def test_rollback_to_without_the_savepoint_keyword_is_intercepted(faked):
     pc.execute('ROLLBACK TO sp1;', None, 'object', 10)
     nested = engine.connections[0].nested
     assert nested[0].rolled_back is True and len(nested) == 2
+
+
+@pytest.mark.parametrize('sql', ['ROLLBACK WORK TO SAVEPOINT sp1', 'rollback transaction to sp1;'])
+def test_rollback_work_or_transaction_to_a_savepoint_is_intercepted(faked, sql):
+    """`ROLLBACK WORK TO` and `ROLLBACK TRANSACTION TO` roll back the managed savepoint and keep it, as ROLLBACK TO."""
+    pc, engine = faked
+    pc.execute('savepoint sp1', None, 'object', 10)
+    pc.execute(sql, None, 'object', 10)
+    nested = engine.connections[0].nested
+    assert nested[0].rolled_back is True and len(nested) == 2
+
+
+def test_a_quoted_savepoint_name_is_the_same_savepoint_as_the_bare_one(faked):
+    """`SAVEPOINT sp1` and `ROLLBACK TO SAVEPOINT "sp1"` name one managed savepoint, as the database folds names."""
+    # The bare name is folded to lower case; the quoted one matches it as written
+    pc, engine = faked
+    pc.execute('SAVEPOINT SP1', None, 'object', 10)
+    pc.execute('ROLLBACK TO SAVEPOINT "sp1"', None, 'object', 10)
+    pc.execute('release "sp1"', None, 'object', 10)
+    nested = engine.connections[0].nested
+    assert nested[0].rolled_back and nested[1].committed
+
+    # A quoted name keeps its case, its spaces and its doubled quotes: "SP1" is not sp1
+    with pytest.raises(ValueError, match='unknown savepoint: SP1'):
+        pc.execute('rollback to savepoint "SP1"', None, 'object', 10)
+    pc.execute('SAVEPOINT "Sp ""1"""', None, 'object', 10)
+    pc.execute('RELEASE SAVEPOINT "Sp ""1"""', None, 'object', 10)
+    assert engine.connections[0].nested[2].committed and pc._savepoints == []
+
+
+def test_a_backtick_quoted_savepoint_name_is_sent_as_written(faked):
+    """MySQL's backtick-quoted name is not a form the pipe maps: the statement falls through to raw execution."""
+    pc, engine = faked
+    with pytest.raises(AttributeError):
+        pc.execute('SAVEPOINT `sp1`', None, 'object', 10)
+    assert engine.connections[0].nested == []
 
 
 def test_bare_rollback_is_not_treated_as_a_savepoint(faked):
@@ -531,7 +530,8 @@ def _committed(eng):
 def test_commit_refused_on_an_aborted_transaction(engine, monkeypatch):
     """PostgreSQL degrades COMMIT to ROLLBACK after a failed statement; the commit is refused and nothing is written.
 
-    The pipe keeps its connection and can begin again.
+    The refusal carries no code: statements were sent in the transaction, and the pipe does not read from their
+    text whether one committed by itself. The pipe keeps its connection and can begin again.
     """
     pc = PipeConnection(engine)
     pc.begin()
@@ -541,8 +541,9 @@ def test_commit_refused_on_an_aborted_transaction(engine, monkeypatch):
 
     # The driver reports the transaction aborted, as psycopg would
     monkeypatch.setattr(db_connection_module, '_transaction_aborted', lambda conn: True)
-    with pytest.raises(TransactionAbortedError, match='no changes were committed'):
+    with pytest.raises(TransactionAbortedError, match='aborted this transaction') as refused:
         pc.finish(commit=True)
+    assert getattr(refused.value, 'code', None) is None
     monkeypatch.undo()
 
     # Nothing written, no transaction left, and the pipe begins again on the same connection
@@ -582,6 +583,28 @@ def test_client_can_recover_a_failed_statement_with_rollback_to_savepoint(engine
     pc.execute('INSERT INTO t (v) VALUES ($1)', ['after-recovery'], 'object', 10)
     pc.finish(commit=True)
     assert _committed(engine) == ['keep', 'after-recovery']
+    pc.close()
+
+
+def test_a_savepoint_the_database_ended_does_not_fail_the_commit_of_later_work(engine):
+    """The database ends a savepoint the pipe still lists; the commit keeps the work sent after it.
+
+    A COMMIT sent as SQL stands in for MySQL's implicit commit (DDL after a SAVEPOINT): the database's transaction
+    and its savepoints end, and the next statement runs in a new one. The pipe's commit sends one COMMIT, never a
+    RELEASE of the savepoint the database no longer has, so the later row is committed and the connection stays.
+    """
+    # A write, a savepoint, the database's transaction ended behind the pipe, then more work
+    pc = PipeConnection(engine)
+    pc.begin()
+    pc.execute('INSERT INTO t (v) VALUES ($1)', ['before'], 'object', 10)
+    pc.execute('savepoint sp1', None, 'object', 10)
+    pc.execute('COMMIT', None, 'object', 10)
+    pc.execute('INSERT INTO t (v) VALUES ($1)', ['after'], 'object', 10)
+
+    # The commit succeeds, both rows are in, and the pipe keeps its connection
+    pc.finish(commit=True)
+    assert _committed(engine) == ['before', 'after']
+    assert pc.is_open and not pc.in_transaction
     pc.close()
 
 

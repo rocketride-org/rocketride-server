@@ -48,10 +48,6 @@ from sqlalchemy.sql.elements import TextClause
 from rocketlib import error, warning
 
 
-# Quoted savepoint names (e.g. SAVEPOINT "Sp 1") don't match this pattern and
-# fall through to execute as raw SQL, bypassing the begin_nested() recovery
-# path in PipeConnection._savepoint. Acceptable: Drizzle only ever emits simple
-# spN identifiers for its savepoints.
 # Matched at a '$' while rewriting placeholders. Compiled once and matched in
 # place (re.Pattern.match accepts a start offset) so a bulk INSERT with many
 # placeholders doesn't copy the rest of the statement at every '$'.
@@ -59,47 +55,21 @@ _PLACEHOLDER_RE = re.compile(r'\$(\d+)')
 _DOLLAR_TAG_RE = re.compile(r'\$([A-Za-z_][\w]*)?\$')
 
 _SAVEPOINT_STMT = re.compile(
-    # Postgres accepts RELEASE and ROLLBACK TO without the SAVEPOINT keyword;
-    # both forms must route through begin_nested() rather than falling through
-    # to raw execution, which would desync the savepoint stack from reality.
-    r'^\s*(?:(?P<sp>savepoint)|(?P<rel>release)(?:\s+savepoint)?|(?P<rb>rollback)\s+to(?:\s+savepoint)?)'
-    r'\s+(?P<name>[A-Za-z_][\w]*)\s*;?\s*$',
+    # Postgres accepts RELEASE and ROLLBACK TO without the SAVEPOINT keyword,
+    # and ROLLBACK WORK TO / ROLLBACK TRANSACTION TO; every form must route
+    # through begin_nested() rather than falling through to raw execution,
+    # which would desync the savepoint stack from reality. The name is bare or
+    # double-quoted ("" inside it is one quote), and both spellings of one name
+    # key one savepoint (_savepoint). A backtick-quoted name (MySQL) is not
+    # recognised and is sent as written.
+    r'^\s*(?:(?P<sp>savepoint)|(?P<rel>release)(?:\s+savepoint)?'
+    r'|(?P<rb>rollback)(?:\s+(?:work|transaction))?\s+to(?:\s+savepoint)?)'
+    r'\s+(?:"(?P<quoted>(?:[^"]|"")+)"|(?P<name>[A-Za-z_][\w$]*))\s*;?\s*$',
     re.IGNORECASE,
 )
 
 # psycopg2/psycopg3 report an aborted transaction block as status 3 (INERROR).
 _TRANSACTION_STATUS_INERROR = 3
-
-# What may stand before a statement's first keyword: whitespace, line comments, plain block comments and opening
-# parentheses. A nested block comment, or MySQL's executable /*! ... */ form, is not skipped: no keyword is found
-# after it, and the statement counts as one that may commit (_may_commit)
-_STATEMENT_LEAD = re.compile(r'(?:\s+|--[^\n]*|/\*(?!!)(?:(?!/\*).)*?\*/|\()*', re.DOTALL)
-_FIRST_WORDS = re.compile(r'([A-Za-z]+)(?:\s+([A-Za-z]+))?')
-
-# Statements that commit nothing of an open transaction on any database the nodes reach (a ROLLBACK ends it, but
-# commits nothing). Where DDL commits the open transaction (MySQL, MariaDB) so do many other statements, so there
-# anything not named here counts as committing
-_STAYS_IN_TRANSACTION = frozenset(
-    {
-        'select',
-        'insert',
-        'update',
-        'delete',
-        'replace',
-        'with',
-        'values',
-        'table',
-        'show',
-        'explain',
-        'describe',
-        'desc',
-        'do',
-        'handler',
-        'savepoint',
-        'release',
-        'rollback',
-    }
-)
 
 
 def _rewrite_placeholders(sql: str, params: list, binds: dict) -> str:
@@ -255,12 +225,12 @@ def shape_execute_result(result, max_rows: int, row_mode: str = 'object') -> dic
 
 #: The code a failure carries when nothing of the pipe's transaction was committed, for certain: the commit was
 #: refused before COMMIT reached the database (no transaction open, the transaction already aborted), or the
-#: transaction was lost with its connection before anything committed it. The engine's data path copies a string
+#: transaction was lost with its connection, and nothing was written in it. The engine's data path copies a string
 #: ``code`` onto the error a client receives, and the SDKs end a transaction whose commit fails with it as rolled
-#: back. Any other commit failure carries no code: COMMIT reached the database, and whether it was applied is
-#: unknown to the caller (a connection lost before its answer came). Neither does a refusal of a transaction some
-#: of whose work may have been committed before it: one in which a statement that may commit was sent
-#: (``_may_commit``), or any work ran on a database without transactions (``PipeConnection.finish``)
+#: back. Every other failure carries no code, and its outcome is unknown to the caller: once anything is written in
+#: a transaction some of it may be in the database whatever happens next (a statement that commits by itself, a
+#: table that does not roll back, a database without transactions), and once COMMIT is sent it may have been
+#: applied (``PipeConnection.finish``)
 TRANSACTION_NOT_COMMITTED = 'TRANSACTION_NOT_COMMITTED'
 
 
@@ -322,55 +292,6 @@ def _transaction_aborted(conn: Connection) -> bool:
     except Exception:
         return False
     return getattr(info, 'transaction_status', None) == _TRANSACTION_STATUS_INERROR
-
-
-def ddl_ends_transaction(conn: Connection) -> bool:
-    """Return whether DDL on ``conn`` commits the transaction open on it, as MySQL and MariaDB do.
-
-    PostgreSQL and SQLite run DDL inside the transaction (it is rolled back with it); MySQL and MariaDB commit the
-    open transaction before a ``CREATE TABLE`` and start a new one after it, and many other statements there do the
-    same.
-
-    Args:
-        conn: The connection the statement would run on.
-
-    Returns:
-        True on MySQL and MariaDB.
-    """
-    # The dialect alone decides: every connection to one server answers the same way
-    return conn.dialect.name in ('mysql', 'mariadb')
-
-
-def _may_commit(sql: str, conn: Connection) -> bool:
-    """Return whether ``sql``, sent inside the pipe's open transaction, may commit some of the transaction's work.
-
-    A statement the caller writes can end the database's transaction behind SQLAlchemy's back: ``COMMIT``, ``END``
-    or ``PREPARE TRANSACTION`` sent as SQL on any database, and on MySQL and MariaDB every statement that commits
-    implicitly (DDL, ``LOCK TABLES``, ``SET autocommit``, ``BEGIN``, a ``CALL`` whose procedure runs one). Only a
-    statement known to commit nothing counts as safe: text holding more than one statement (PostgreSQL runs them
-    all), or one whose first keyword cannot be read past its leading comments, counts as one that may.
-
-    Args:
-        sql: The statement as the caller wrote it.
-        conn: The pipe's connection; its dialect is read only when the keyword alone does not decide.
-
-    Returns:
-        True when work of the transaction may be committed once the statement is sent.
-    """
-    # Step 1: a second statement in the text may be a COMMIT, wherever it stands
-    body = sql.strip().rstrip(';')
-    if ';' in body:
-        return True
-    # Step 2: the first keyword (and the one after it), past leading comments and parentheses
-    words = _FIRST_WORDS.match(body, _STATEMENT_LEAD.match(body).end())
-    if words is None:
-        return True
-    first, second = words.group(1).lower(), (words.group(2) or '').lower()
-    # Step 3: a commit sent as SQL ends the transaction on every database
-    if first in ('commit', 'end') or (first, second) == ('prepare', 'transaction'):
-        return True
-    # Step 4: where DDL commits the open transaction, so may any statement not known to commit nothing
-    return first not in _STAYS_IN_TRANSACTION and ddl_ends_transaction(conn)
 
 
 def _run_statement(conn: Connection, sql: str, params: list | None, row_mode: str, max_rows: int) -> dict:
@@ -440,9 +361,9 @@ class PipeConnection:
         # The transaction begin opened, and the savepoints taken inside it, oldest first
         self._trans = None
         self._savepoints: List[Tuple[str, object]] = []
-        # Whether work of the transaction may already be committed (a statement _may_commit names, or any work on a
-        # database without transactions). Kept past the transaction's loss until the next begin or finish, so no
-        # refusal that follows the loss says nothing of it was committed
+        # Whether work of the pipe's last transaction may be in the database: set once anything is written in it
+        # (a statement sent through execute, an insert lane's batch) and when its COMMIT is sent. Only begin clears
+        # it, so no refusal after the transaction's loss or end says nothing of it was committed
         self._may_be_durable = False
         # Reentrant: execute and finish run their work through connection() while holding it
         self._lock = threading.RLock()
@@ -476,7 +397,7 @@ class PipeConnection:
         Raises:
             TransactionNotCommittedError: The connection was lost while a transaction was open on it; the database
                 rolled the transaction back.
-            TransactionLostError: The same, after a statement that may have committed some of the transaction.
+            TransactionLostError: The same, after work was written in the transaction.
         """
         with self._lock:
             # Step 1: a connection SQLAlchemy invalidated (the database went away) is no use; a transaction that was
@@ -555,10 +476,12 @@ class PipeConnection:
                     yield conn
                 return
             with self.connection() as conn:
-                # Step 2: nothing to join on a database without transactions; the work is applied as it is sent, so
-                # the transaction can no longer say none of it was committed
+                # Step 2: the work writes in the transaction, and a write may be applied as it is sent (a table that
+                # does not roll back, such as MySQL's MyISAM, or a database without transactions), so the transaction
+                # can no longer say none of it was committed; on a database without transactions there is nothing
+                # to join
+                self._may_be_durable = True
                 if not self._transactional:
-                    self._may_be_durable = True
                     yield conn
                     return
                 # Step 3: inside the transaction, in a savepoint that keeps the work only if it all succeeds
@@ -676,11 +599,11 @@ class PipeConnection:
                 if match:
                     self._savepoint(conn, match)
                     return {'rows': [], 'affected_rows': 0}
-                # Step 3: a statement that may commit marks the transaction before it is sent, since MySQL commits
-                # before the DDL runs even when the DDL then fails; from then on no refusal of the transaction says
-                # nothing of it was committed
-                if not self._transactional or _may_commit(sql, conn):
-                    self._may_be_durable = True
+                # Step 3: any other statement marks the transaction before it is sent: what SQL the caller wrote
+                # commits by itself is not read from its text (a COMMIT sent as SQL, DDL on MySQL, which commits even
+                # when the DDL then fails, a write to a table that does not roll back), so from then on no refusal of
+                # the transaction says nothing of it was committed
+                self._may_be_durable = True
                 # Step 4: the statement runs in the transaction; a failure leaves it open for the caller
                 return _run_statement(conn, sql, params, row_mode, max_rows)
 
@@ -705,64 +628,71 @@ class PipeConnection:
         """Commit or roll back the transaction begin opened on this pipe; the pipe keeps its connection unless that fails.
 
         A commit that fails before COMMIT is sent says so with ``TRANSACTION_NOT_COMMITTED`` (no transaction open,
-        the transaction lost with its connection, or already aborted): nothing of it was committed, for certain. The
-        same refusals carry no code when some of the transaction may have been committed before it ended: a
-        statement in it may have committed (``_may_commit``), or it ran work on a database without transactions;
-        a "no transaction open" that follows the loss of such a transaction says so too, until the next begin. A
-        failure of the COMMIT or ROLLBACK itself (the database refused it, or the connection went while it was
-        answered) is raised as the database's own error, with no code: the server cannot always tell whether it was
-        applied. The connection is discarded then, and the pipe's next call connects anew.
+        the transaction lost with its connection, or already aborted) only when nothing of it can be in the
+        database: nothing was written in it, and no COMMIT of it was sent. Once ``execute`` sent it a statement (a
+        savepoint statement aside) or an insert lane's batch joined it, the same refusals carry no code, and so does
+        a "no transaction open" until the next begin, after the transaction's loss, its commit, or a commit whose
+        answer did not come. A failure of the COMMIT or ROLLBACK itself (the database refused it, or the connection
+        went while it was answered) is raised as the database's own error, with no code: the server cannot always
+        tell whether it was applied. The connection is discarded then, and the pipe's next call connects anew.
 
         Args:
             commit: True to commit, False to roll back.
 
         Raises:
-            NoTransactionOpenError: No transaction is open on this pipe.
+            NoTransactionOpenError: No transaction is open on this pipe, and nothing since its last begin can be in
+                the database.
+            ValueError: No transaction is open, and work of the pipe's last one may be in the database.
             TransactionNotCommittedError: The connection, and the transaction with it, was lost before this call.
             AbortedCommitError: ``commit`` was asked of a transaction PostgreSQL had already aborted; it has been
                 rolled back.
-            TransactionLostError: The transaction was lost, or none is open after such a loss, and some of it may
-                have been committed.
-            TransactionAbortedError: ``commit`` was asked of an aborted transaction some of which may have been
-                committed; it has been rolled back.
+            TransactionLostError: The transaction was lost after work was written in it.
+            TransactionAbortedError: ``commit`` was asked of an aborted transaction after work was written in it;
+                it has been rolled back.
         """
         with self._lock:
-            # Step 1: checked before connecting, so a commit with nothing to commit costs no connection; after the
-            # loss of a transaction some of which may be committed, the refusal says that instead, with no code
+            # Step 1: checked before connecting, so a commit with nothing to commit costs no connection; while work
+            # of the last transaction may be in the database (it was written, committed, or its commit went
+            # unanswered), the refusal says so, with no code
             if self._trans is None:
                 if self._may_be_durable:
-                    raise TransactionLostError(
-                        'No transaction is open on this pipe: the last one was lost with its connection after a '
-                        'statement that may have committed part of it. Check what is in the database before '
-                        'repeating its work, then send begin.'
+                    raise ValueError(
+                        'No transaction is open on this pipe, and work of its last one may be in the database: it '
+                        'was committed, its commit did not answer, or the database kept work sent in it on its own. '
+                        'Check what is in the database before repeating that work, then send begin.'
                     )
                 raise NoTransactionOpenError('No transaction is open on this pipe: send begin on it first')
             with self.connection() as conn:
-                # Step 2: the transaction leaves the pipe whatever happens below, and its mark with it; the caller
-                # begins anew to retry
-                trans, savepoints, durable = self._trans, self._savepoints, self._may_be_durable
-                self._trans, self._savepoints, self._may_be_durable = None, [], False
+                # Step 2: the transaction leaves the pipe whatever happens below; the caller begins anew to retry,
+                # and the mark stays until then
+                trans = self._trans
+                self._trans, self._savepoints = None, []
                 # Step 3: a commit PostgreSQL would silently turn into a rollback is unwound as one, then refused
                 aborted = commit and _transaction_aborted(conn)
                 commit = commit and not aborted
+                # Step 4: from the moment COMMIT is sent the work may be in the database, whatever its answer
+                if commit:
+                    self._may_be_durable = True
                 try:
-                    for _name, savepoint in reversed(savepoints):
-                        if savepoint.is_active:
-                            savepoint.commit() if commit else savepoint.rollback()
+                    # Step 5: one COMMIT or ROLLBACK ends the transaction and every savepoint in it, and SQLAlchemy
+                    # drops their handles with it; none is released first, since the database may already have ended
+                    # a savepoint the pipe still lists (MySQL's implicit commit), and releasing that one would fail
+                    # the commit of the work sent after it
                     trans.commit() if commit else trans.rollback()
                 except BaseException:
-                    # Step 4: a COMMIT or ROLLBACK that failed (a deferred constraint refused at COMMIT) leaves
+                    # Step 6: a COMMIT or ROLLBACK that failed (a deferred constraint refused at COMMIT) leaves
                     # SQLAlchemy's transaction inactive, so no ROLLBACK follows it, while the database may still
                     # hold the transaction open (SQLite does after a refused COMMIT); the connection goes, which ends
                     # it, as unit() does, and the database's own error is raised
                     self._drop()
                     raise
-                # Step 5: the refused commit, coded only when none of the transaction can have been committed
-                if aborted and durable:
+                # Step 7: the refused commit, coded only when nothing was written in the transaction
+                if aborted and self._may_be_durable:
                     raise TransactionAbortedError(
                         'commit refused: an earlier statement failed and aborted this transaction. It has been rolled '
-                        'back, but a statement sent in it may have committed the work before that statement: check '
-                        'what is in the database before repeating it. The pipe stays open: begin again to retry.'
+                        'back, but work sent in it may be in the database already (a statement that commits by '
+                        'itself, a table that does not roll back): check what is in the database before repeating '
+                        'it. The pipe stays open: begin again to retry.'
                     )
                 if aborted:
                     raise AbortedCommitError(
@@ -796,17 +726,21 @@ class PipeConnection:
         Raises:
             ValueError: RELEASE or ROLLBACK TO names a savepoint this transaction never took.
         """
-        # Step 1: SAVEPOINT pushes a nested transaction
-        name = match.group('name').lower()
+        # Step 1: the savepoint's key, as the database names it: a quoted name as written (its doubled quotes made
+        # one), a bare name folded to lower case, so SAVEPOINT x and ROLLBACK TO SAVEPOINT "x" are one savepoint
+        quoted = match.group('quoted')
+        name = quoted.replace('""', '"') if quoted is not None else match.group('name').lower()
+        # Step 2: SAVEPOINT pushes a nested transaction
         if match.group('sp'):
             self._savepoints.append((name, conn.begin_nested()))
             return
-        # Step 2: RELEASE / ROLLBACK TO resolve the target and every later savepoint, newest first
+        # Step 3: RELEASE / ROLLBACK TO resolve the target and every later savepoint, newest first
         for i in range(len(self._savepoints) - 1, -1, -1):
             if self._savepoints[i][0] == name:
                 is_release = bool(match.group('rel'))
                 # Resolve BEFORE deleting: if a commit/rollback raises mid-unwind,
-                # unresolved entries stay on the stack for finish() to clean up.
+                # unresolved entries stay on the stack, and the transaction's
+                # COMMIT or ROLLBACK (finish) ends them with it.
                 for j in range(len(self._savepoints) - 1, i - 1, -1):
                     savepoint = self._savepoints[j][1]
                     if savepoint.is_active:
@@ -886,7 +820,7 @@ class PipeConnection:
 
         Raises:
             TransactionNotCommittedError: The connection was invalidated; the database rolled the transaction back.
-            TransactionLostError: The same, after a statement that may have committed some of the transaction.
+            TransactionLostError: The same, after work was written in the transaction.
         """
         # An invalidated connection took the transaction with it
         if conn.invalidated:
@@ -895,9 +829,9 @@ class PipeConnection:
     def _lost_error(self, cause: str) -> RuntimeError:
         """Build the error for the pipe's transaction lost with its connection; caller holds the lock.
 
-        It carries ``TRANSACTION_NOT_COMMITTED`` only when none of the transaction can have been committed. After a
-        statement that may have committed some of it, or work on a database without transactions
-        (``_may_be_durable``), it says so and carries no code: the caller must look before repeating the work.
+        It carries ``TRANSACTION_NOT_COMMITTED`` only when nothing was written in the transaction. Once anything was
+        (``_may_be_durable``), it says some of it may be in the database and carries no code: the caller must look
+        before repeating the work.
 
         Args:
             cause: How the transaction was lost: the start of the message.
@@ -908,10 +842,10 @@ class PipeConnection:
         # Step 1: work that may already be in the database, which a retry would repeat
         if self._may_be_durable:
             return TransactionLostError(
-                f'{cause}, so the database rolled back what was still open of the transaction on this pipe. A '
-                'statement sent in it may have committed the work before it (DDL on MySQL or MariaDB, a COMMIT sent '
-                'as SQL, any statement on a database without transactions): check what is in the database before '
-                'repeating it, then begin again.'
+                f'{cause}, so the database rolled back what was still open of the transaction on this pipe. Work '
+                'sent in it may be in the database already (a statement that commits by itself, such as a COMMIT '
+                'sent as SQL or DDL on MySQL, a table that does not roll back, a database without transactions): '
+                'check what is in the database before repeating it, then begin again.'
             )
         # Step 2: otherwise the database rolled back all of it
         return TransactionNotCommittedError(

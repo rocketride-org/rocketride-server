@@ -43,6 +43,7 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Dict, NoReturn, Optional
 
@@ -66,14 +67,18 @@ _TRANSACTION_ENDED = (
     'This transaction has ended (committed, rolled back or closed); open another with client.database.transaction().'
 )
 
+# What a statement in a transaction with named bind values is answered with: only SQL nodes hold transactions
+_POSITIONAL_PARAMS_ONLY = (
+    'params in a transaction must be a list of positional bind values ($1, $2, ...): only SQL nodes hold '
+    'transactions, and they take no named parameters.'
+)
+
 # The MIME type a transaction's pipe opens with. The pipe carries no data, only tool calls; text is the type the
 # sources a pipe opens on (chat, webhook, dropper) take
 _TRANSACTION_PIPE_MIME = 'text/plain'
 
-# The code a commit refusal carries only when nothing of the transaction can have been committed: no transaction
-# open, one lost with its connection, or one the database had already aborted. A refusal carries none once a
-# statement sent since begin may have committed part of the transaction, or work ran after begin on a database
-# without transactions, and neither does a failure of the COMMIT itself: the outcome of each is unknown
+# The code a commit refusal carries only when the transaction wrote nothing, so nothing of it can be in the
+# database. Once anything ran in it, every refusal carries none until the next begin: the outcome is unknown
 _TRANSACTION_NOT_COMMITTED = 'TRANSACTION_NOT_COMMITTED'
 
 
@@ -128,13 +133,10 @@ class DatabaseTransaction:
     before sending more. On PostgreSQL the transaction stays aborted until
     then and ``commit`` is refused.
 
-    Work a statement commits by itself stays committed. A statement sent with
-    :meth:`query` may commit part of the transaction on its own (a commit sent
-    as SQL, or one the database commits implicitly, such as DDL on MySQL and
-    MariaDB), and on a database without transactions (ClickHouse) every
-    statement is applied as it is sent. No rollback, close or reap undoes that
-    work, and a rollback still answers ``ok: True``. From then on a commit
-    refusal carries no ``TRANSACTION_NOT_COMMITTED``: its outcome is unknown.
+    Work a statement commits by itself (a COMMIT sent as SQL, DDL on MySQL and
+    MariaDB, any statement on a database without transactions such as
+    ClickHouse) stays committed: no rollback, close or reap undoes it, and a
+    rollback still answers ``ok: True``.
 
     The server reaps a pipe that receives no call for 60 seconds and rolls its
     transaction back. The SDK sends no keepalive: keep a transaction's
@@ -159,6 +161,9 @@ class DatabaseTransaction:
         # nothing of it can have been committed); 'unknown' while a commit is unanswered, and after any other
         # commit failure: the server may have committed some or all of it
         self._state = 'open'
+        # Set once the pipe has closed: a rollback of a transaction that ended without a commit waits for it, so a
+        # rollback or close still under way is never reported done while the server may still hold the transaction
+        self._closed = asyncio.Event()
 
     @property
     def is_open(self) -> bool:
@@ -170,22 +175,27 @@ class DatabaseTransaction:
         Run one statement inside the transaction.
 
         Args:
-            sql: Raw SQL (or Cypher) statement to execute.
-            params: Optional parameters bound to the statement, as
-                :meth:`DatabaseApi.query` takes them.
+            sql: Raw SQL statement to execute.
+            params: Optional positional values bound to it (``[7]`` for
+                ``$1``). Only SQL nodes hold transactions, so a dict of named
+                values is refused before anything is sent.
 
         Returns:
             Dict with ``rows`` and ``affected_rows``.
 
         Raises:
-            ValueError: If ``sql`` is empty or whitespace-only.
+            ValueError: If ``sql`` is empty or whitespace-only, or ``params`` is
+                not a list.
             RuntimeError: If the transaction has ended.
             PipeException: If the server refuses or fails the statement; the
                 transaction stays open for a rollback.
         """
-        # Step 1: the statement and the transaction's state, checked before anything is sent
+        # Step 1: the statement, its bind values and the transaction's state, checked before anything is sent; only a
+        # SQL node holds a transaction, and it binds positional values only
         if not isinstance(sql, str) or not sql.strip():
             raise ValueError('sql must be a non-empty string')
+        if params is not None and not isinstance(params, (list, tuple)):
+            raise ValueError(_POSITIONAL_PARAMS_ONLY)
         self._require_open()
 
         # Step 2: the tool input, without a params key when there is nothing to bind
@@ -201,19 +211,13 @@ class DatabaseTransaction:
         Commit the transaction and close its pipe.
 
         The pipe is closed whatever the commit answers. A refusal carries the
-        code ``TRANSACTION_NOT_COMMITTED`` only when nothing of the transaction
-        can have been committed (no transaction open, one lost with its
-        connection, or one the database had already aborted, as PostgreSQL
-        does after a failed statement): the transaction was rolled back, and a
-        later ``rollback()`` answers ``ok: True``. A refusal carries no code
-        once a statement sent since the transaction began may have committed
-        part of it, or any work ran on a database without transactions (see
-        the class docs). Every failure without that code leaves the outcome
-        unknown, whether the server reports it (such a refusal, or the
-        database failing the COMMIT itself: a refusal, or a connection lost
-        while it was answered) or its answer never comes (the connection
-        lost, a request timeout): some or all of the transaction may have been
-        committed, and a later ``rollback()`` says so (``ok: False``).
+        code ``TRANSACTION_NOT_COMMITTED`` only when the transaction wrote
+        nothing (no statement or insert batch ran in it, savepoint statements
+        aside), so nothing of it can be in the database, and a later
+        ``rollback()`` answers ``ok: True``. Every other failure (any other
+        refusal, the database failing the COMMIT, an answer that never comes)
+        leaves the outcome unknown: some or all of it may have been committed,
+        and a later ``rollback()`` says so (``ok: False``).
 
         Returns:
             Dict with ``ok: True`` on success.
@@ -222,8 +226,8 @@ class DatabaseTransaction:
             RuntimeError: If the transaction has ended.
             PipeException: If the server refuses or fails the commit. Nothing
                 was committed only when ``code`` is ``TRANSACTION_NOT_COMMITTED``,
-                which a refusal carries only when nothing of the transaction
-                can have been committed; otherwise the outcome is unknown.
+                which a refusal carries only when the transaction wrote
+                nothing; otherwise the outcome is unknown.
             Exception: Any other failure (``ConnectionError``, a timeout): the outcome is unknown.
         """
         # Step 1: only an open transaction commits
@@ -253,13 +257,14 @@ class DatabaseTransaction:
         error handler never replaces the error it handles: it answers
         ``ok: True`` only when the transaction certainly ended without a
         commit (rolled back, closed, or a commit refused with
-        ``TRANSACTION_NOT_COMMITTED``), and ``ok: False`` when it committed or
-        when a commit's outcome is unknown (any other commit failure, or an
-        answer that never came or has not come yet): the server may have
-        applied it, so do not repeat its work on ``ok: False``. ``ok`` speaks
-        of the transaction's own end only: a rollback cannot undo work a
-        statement committed by itself before it (see the class docs), and
-        still answers ``ok: True``.
+        ``TRANSACTION_NOT_COMMITTED``), answered once the pipe has closed when
+        another rollback or close is still under way; and ``ok: False`` when
+        it committed or when a commit's outcome is unknown (any other commit
+        failure, or an answer that never came or has not come yet): the server
+        may have applied it, so do not repeat its work on ``ok: False``.
+        ``ok`` speaks of the transaction's own end only: a rollback cannot undo
+        work a statement committed by itself before it (see the class docs),
+        and still answers ``ok: True``.
 
         Returns:
             Dict with ``ok``.
@@ -269,8 +274,11 @@ class DatabaseTransaction:
                 open transaction; the pipe is closed, which rolls it back.
         """
         # Step 1: an ended transaction has nothing to roll back: say how it ended instead of raising; only an end
-        # known to be without a commit is ok
+        # known to be without a commit is ok, and only once the pipe has closed, so a rollback or close another
+        # caller still has under way is never reported done while the server may hold the transaction
         if self._state != 'open':
+            if self._state == 'ended':
+                await self._closed.wait()
             return {'ok': self._state == 'ended'}
 
         # Step 2: roll back, and close the pipe whatever the rollback answers; the close rolls back in any case
@@ -329,11 +337,17 @@ class DatabaseTransaction:
             raise RuntimeError(_TRANSACTION_ENDED)
 
     async def _release(self) -> None:
-        """Close the pipe once; later calls find nothing to close."""
-        # The handle forgets the pipe first, so a close that fails cannot be retried into a second close
+        """Close the pipe once; later calls find nothing to close. The call that closes it sets ``_closed``."""
+        # Step 1: the handle forgets the pipe first, so a close that fails cannot be retried into a second close
         pipe, self._pipe = self._pipe, None
+
+        # Step 2: the pipe is closed, whatever its close answered (or the close was cut short), and a rollback
+        # waiting for the end may say so
         if pipe is not None:
-            await _close_quietly(pipe)
+            try:
+                await _close_quietly(pipe)
+            finally:
+                self._closed.set()
 
 
 class DatabaseApi:

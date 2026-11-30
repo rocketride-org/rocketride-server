@@ -711,8 +711,7 @@ class TaskServer(DAPBase):
         _restart_tasks: Pending automatic listener-engine restarts
         _release_tasks: Background work cancelled at shutdown: IGlobal releases
             (``TaskEngine.release_globals``) still on their way to an engine,
-            hold bookkeeping (``_in_background``) and engine starts that run to
-            their end whatever their request does (``_run_to_end``)
+            and hold bookkeeping (``_in_background``)
         _connection_id: Monotonic counter for connection identification
         _server: Reference to parent web server for statistics
     """
@@ -754,7 +753,7 @@ class TaskServer(DAPBase):
         self._launched: Dict[int, Set[str]] = {}  # Launching connection id -> keys of the controls it launched
         self._engine_restarts: Dict[str, Deque[float]] = {}  # Engine key -> automatic restart times, last hour
         self._restart_tasks: Set[asyncio.Task] = set()  # Pending automatic listener restarts
-        self._release_tasks: Set[asyncio.Task] = set()  # Background work: IGlobal releases, hold bookkeeping, starts
+        self._release_tasks: Set[asyncio.Task] = set()  # Background work: IGlobal releases, hold bookkeeping
         self._connections: Dict[int, TaskConn] = {}  # Active client connections
         self._connection_id = 0  # Monotonic connection identifier generator
         self._unauthed_by_ip: Dict[str, int] = {}  # Count of unauthenticated connections per client IP
@@ -866,6 +865,14 @@ class TaskServer(DAPBase):
                     control = self._task_control.get(task_key)
                     if not control:
                         continue  # Task may have been removed by another process
+
+                    # A control that only finishes requests on an engine that
+                    # ended (an operator's stop, a crash, a run that completed)
+                    # lets go of it: its end ended those requests, and no
+                    # request of the control's may come to settle the drain.
+                    # Only the drained engine's hold goes; the control stays
+                    if control.draining:
+                        await self.settle_drains(control)
 
                     # Skip tasks that are still running, and dormant controls:
                     # their engine stopped on its inactivity timer or crashed
@@ -1031,12 +1038,19 @@ class TaskServer(DAPBase):
                 heapq.heappush(self._engine_expiry, (now + CONST_ENGINE_IDLE_TTL, gen, engine))
                 continue
 
-            # A request in flight through any of its holders keeps it running,
-            # as it keeps that control: a call longer than the timer (a long
-            # write, a slow pipeline that sends no event) is never cut off by
-            # an engine stop. Looked at again one timer later; the request's
-            # end restarts the engine's clock
-            if any(getattr(self._task_control.get(key), 'inflight', 0) for key in engine.holds):
+            # Work running on THIS engine keeps it running: a call longer than
+            # the timer (a long write, a slow pipeline that sends no event) is
+            # never cut off by an engine stop. That is a request the engine
+            # has not answered yet, and a request in flight through a holder
+            # whose spec runs here. A holder that only finishes requests here
+            # (its spec moved) counts by its requests on the wire here alone:
+            # never by one running on its new engine, nor by a pipe only
+            # recorded as open. Looked at again one timer later; the
+            # request's end restarts the engine's clock
+            holders = (self._task_control.get(key) for key in engine.holds)
+            if engine.requests_in_flight or any(
+                holder is not None and holder.inflight and not holder.finishing_on(engine) for holder in holders
+            ):
                 heapq.heappush(self._engine_expiry, (now + CONST_ENGINE_IDLE_TTL, gen, engine))
                 continue
 
@@ -3068,46 +3082,6 @@ class TaskServer(DAPBase):
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
 
-    async def _run_to_end(self, work: Awaitable[TaskEngine]) -> TaskEngine:
-        """
-        Await an engine's start under a task of its own: a caller cancelled while it waits leaves the start to finish.
-
-        A start interrupted part way would leave its engine in the pool,
-        STARTING for good, taking holds, with a control on it and no rollback.
-        Run to its end, a start either completes or fails the way any failed
-        start does (out of the pool, its control rolled back), whatever
-        happens to the request that began it. The task is kept until done,
-        and cancelled at shutdown with the other background work.
-
-        Args:
-            work: The start: its gate passage and whatever must finish with it.
-
-        Returns:
-            The engine it answers with.
-
-        Raises:
-            BaseException: What the start raises, to a caller still waiting;
-                CancelledError to a cancelled caller, the start going on.
-        """
-
-        def finished(done: 'asyncio.Future[TaskEngine]') -> None:
-            """Let go of the finished start, its outcome read."""
-            # Step 1: out of the background work
-            self._release_tasks.discard(done)
-
-            # Step 2: its failure read, so one that ended after its caller was
-            # cancelled is never reported as unretrieved (the start logged it)
-            if not done.cancelled():
-                done.exception()
-
-        # Step 1: started now, kept until done
-        task = asyncio.ensure_future(work)
-        self._release_tasks.add(task)
-        task.add_done_callback(finished)
-
-        # Step 2: awaited shielded: a cancellation stops this wait, never the start
-        return await asyncio.shield(task)
-
     def settle_drains_soon(self, control: TaskControl) -> None:
         """
         ``settle_drains`` for a caller that cannot await: a binding that ended in a done callback.
@@ -3156,7 +3130,9 @@ class TaskServer(DAPBase):
         ttl-0 control's included (``TaskEngine.age_hold``): with nothing left
         open there, the engine stops on its inactivity timer, its stop ends
         every binding it had, and the TTL pass settles the drain then
-        (``_ttl_cycle``).
+        (``_ttl_cycle``). A drained engine that ended any other way (an
+        operator's stop, a crash, a run that completed) is let go of by the
+        cleanup pass (``_cleanup_tasks``).
 
         Args:
             control: The control.
@@ -3422,7 +3398,8 @@ class TaskServer(DAPBase):
         Callers authorize first: this is ``sys.admin``/``internal`` only.
         A holder that only finishes requests there (its spec moved to another
         engine) is not told: its open requests fail with the engine, and the
-        engine its spec runs on is not the one that stopped.
+        engine its spec runs on is not the one that stopped. Its drain of the
+        stopped engine goes at the next cleanup pass (``_cleanup_tasks``).
 
         Args:
             key: The engine key.
@@ -3993,7 +3970,7 @@ class TaskServer(DAPBase):
             # the variables that differ
             changed = _differing_env(existing_control) if _same_spec(existing_control) else []
             if changed and apply_env:
-                await self._apply_submitted_values(existing_control, control, shape)
+                await self._apply_submitted_values(existing_control, control, shape, _same_spec)
             elif use_existing:
                 _note_attached(existing_control)
             elif changed:
@@ -4073,13 +4050,11 @@ class TaskServer(DAPBase):
                 self._note_launch_owner(control, conn)
 
         # Attach to the live engine of the key, or start one (the start gate).
-        # The start runs to its end under a task of its own: a call cancelled
-        # while it waits leaves an engine that started, or failed and left the
-        # pool, never one in the pool that never finished starting
+        # A call cancelled on its way (the server stopping) rolls back as a
+        # failed one does, below: the engine's start ends its run, the gate
+        # takes it out of the pool, and the control this call registered goes
         try:
-            await self._run_to_end(
-                self._acquire_engine(key, lambda: self._new_engine(control, shape), _register, credential=credential)
-            )
+            await self._acquire_engine(key, lambda: self._new_engine(control, shape), _register, credential=credential)
 
             # The gate answered with a twin: the caller's control already runs.
             # A twin may run another spec than the one this caller submitted
@@ -4092,7 +4067,7 @@ class TaskServer(DAPBase):
                 # would have before the gate, a move told before its next
                 # request starts or joins whatever engine they need
                 if apply_to_twin:
-                    await self._apply_submitted_values(reused, control, shape)
+                    await self._apply_submitted_values(reused, control, shape, _same_spec)
                     await self.ensure_engine(reused, credential=credential)
                 elif use_existing:
                     _note_attached(reused)
@@ -4123,11 +4098,13 @@ class TaskServer(DAPBase):
             # Return formatted results: this call created the control
             return _return_results(control)
 
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             # Distinguish a genuine creation failure from a user-requested
             # stop that raced with startup / wait_for_running.  When the user
             # terminates before the task reaches RUNNING, the exception
-            # propagates here but the task was NOT a creation failure.
+            # propagates here but the task was NOT a creation failure. A call
+            # cancelled part way is cleaned up the same way, in the call:
+            # nothing it registered outlives it, a launch index entry included
             engine = control.task
             if engine is not None:
                 self._unregister_control(control, keep_hold=True)
@@ -4473,7 +4450,9 @@ class TaskServer(DAPBase):
             return 'globals'
         return 'none'
 
-    async def _apply_submitted_values(self, control: TaskControl, spec: TaskControl, shape: EngineShape) -> None:
+    async def _apply_submitted_values(
+        self, control: TaskControl, spec: TaskControl, shape: EngineShape, matches: Callable[[TaskControl], bool]
+    ) -> None:
         """
         Put a submit's other environment values on a live control in place, its move told as a restart tells it.
 
@@ -4486,15 +4465,36 @@ class TaskServer(DAPBase):
         the new run begin before the moved one ended. Values that keep the
         engine announce nothing.
 
+        The submit chose the control because it runs the submitted spec. A
+        restart that put another spec on it, or a terminate, while the submit
+        waited, leaves a control that is not the one chosen: the submit is
+        refused, as a request is whose control was restarted while its engine
+        started, and never puts the submitted spec back over the restart.
+
         Args:
             control: The live control the submit reuses.
             spec: The control the submitted spec was checked on.
             shape: The engine the submitted spec runs on.
+            matches: Whether a control runs the submitted spec (the rule the
+                submit chose ``control`` by).
+
+        Raises:
+            TaskError: TASK_ENGINE_UNAVAILABLE when the control was removed,
+                or no longer runs the submitted spec, once the barrier lifted.
         """
         # Step 1: whatever holds the barrier goes first; no await separates the
         # wait from setting this submit's own, so these run one at a time
         while control.restarting is not None:
             await control.restarting.wait()
+
+        # Step 1a: the control as it is now: still registered, still running the spec it was chosen for
+        if self._task_control.get(control.key) is not control or not matches(control):
+            raise TaskError(
+                TaskError.ENGINE_UNAVAILABLE,
+                f'Task "{control.id}" was restarted while this call waited to update it; send the request again',
+                address=control.address,
+                engineKey=control.spec_engine_key,
+            )
 
         # Step 2: the values go on the control under the barrier, and a move is
         # told before the barrier lifts
@@ -5013,14 +5013,15 @@ class TaskServer(DAPBase):
                 engine = build()
             hold(engine)
 
-            # Step 4: start the engine this caller built; a failed start
+            # Step 4: start the engine this caller built; a failed start, or
+            # one cancelled part way (its run ended by the start itself),
             # leaves the pool before the next waiter looks
             if started:
                 self._engines.register(key, engine)
                 self._schedule_engine(engine)
                 try:
                     await engine.start_task(credential=credential)
-                except Exception:
+                except (Exception, asyncio.CancelledError):
                     self._drop_engine(engine)
                     raise
             return engine
@@ -5045,9 +5046,9 @@ class TaskServer(DAPBase):
         operator's stop, a terminate, a natural completion, a failure before
         it confirmed running), is returned as it is.
 
-        The start, its rollback and a join's announcement run under a task
-        of their own (``_run_to_end``): a request cancelled while it waits
-        ends cancelled, and they finish as they would have for it.
+        A request cancelled while the engine starts (the server stopping)
+        rolls back as a failed start does: the engine's start ends its run,
+        the gate takes it out of the pool, and the control is left as it was.
 
         Args:
             control: The resolved control.
@@ -5210,67 +5211,7 @@ class TaskServer(DAPBase):
             if not built and control.restarting is None:
                 control.restarting = joining
 
-        async def _through_the_gate() -> TaskEngine:
-            """
-            Start or join the engine of the captured shape for the control; roll the control back when the start fails.
-
-            Runs under a task of its own (``_run_to_end``), so the start, its
-            rollback and the join's announcement finish even when the request
-            that began them is cancelled.
-
-            Returns:
-                The engine the control holds now.
-            """
-            try:
-                # Step 1: through the start gate
-                try:
-                    engine = await self._acquire_engine(shape.key, _build, _hold, credential=credential)
-
-                except Exception:
-                    # Step 2: a failed start leaves the control as it was, so the next
-                    # request tries again: dormant on its stopped engine, or still
-                    # moved, holding none of the engine that failed. A restart that
-                    # committed while the engine started is kept instead: its pending
-                    # shape stays (or, when it kept the spec on the engine that failed,
-                    # the next request starts that shape again), and only the hold on
-                    # the failed engine goes
-                    failed = control.task
-                    if failed is not current:
-                        if control.pipeline is spec:
-                            control.task = current
-                            control.moved_to = moved
-                            if moved is None:
-                                current.acquire(control.key, control.ttl, control.ages_engine)
-                        elif control.moved_to is None:
-                            control.moved_to = self._shape_of(failed)
-                        await self.release_hold(failed, control, 'restart failed')
-                    raise
-
-                finally:
-                    # Step 3: the gate is behind this request either way
-                    control.engine_starting = False
-
-                # Step 4: an engine this request started told the control's listeners
-                # its run began; one it joined, already running for another holder,
-                # told them nothing, so the request whose hold moved the control there
-                # says so, once per wake
-                if took_hold and not built:
-                    await self._announce_joined(control, engine)
-                return engine
-
-            finally:
-                # Step 5: the join's begin is told, or the start ended: whatever
-                # waited on its barrier goes on
-                joining.set()
-                if control.restarting is joining:
-                    control.restarting = None
-
-        # Step 3: through the start gate, under a task of its own: an engine's
-        # start belongs to the engine, never to the request that began it. A
-        # request cancelled while it waits (its caller gone, the server
-        # stopping) leaves the start to finish, or to fail and roll the
-        # control back, so the control never stays on an engine that did not
-        # finish starting and no other request joins one. While it runs the
+        # Step 3: through the start gate; while the request waits there the
         # control reads 'starting'
         if moved is not None:
             self.debug_message(f'Task "{control.id}" request after a restart, starting or joining "{shape.key}"')
@@ -5280,7 +5221,54 @@ class TaskServer(DAPBase):
                 f'starting "{current.engine_key}" again'
             )
         control.engine_starting = True
-        return await self._run_to_end(_through_the_gate())
+        try:
+            try:
+                engine = await self._acquire_engine(shape.key, _build, _hold, credential=credential)
+
+            except (Exception, asyncio.CancelledError):
+                # Step 4: a failed start leaves the control as it was, so the next
+                # request tries again: dormant on its stopped engine, or still
+                # moved, holding none of the engine that failed. A request
+                # cancelled while the engine starts (the server stopping) rolls
+                # back the same way: the start ended the engine's run and the
+                # gate took it out of the pool, so the control never stays on an
+                # engine that did not finish starting. Only a hold this request
+                # took is rolled back: one cancelled while it waited in the gate
+                # leaves the hold another request took there. A restart that
+                # committed while the engine started is kept instead: its pending
+                # shape stays (or, when it kept the spec on the engine that failed,
+                # the next request starts that shape again), and only the hold on
+                # the failed engine goes
+                failed = control.task
+                if took_hold and failed is not current:
+                    if control.pipeline is spec:
+                        control.task = current
+                        control.moved_to = moved
+                        if moved is None:
+                            current.acquire(control.key, control.ttl, control.ages_engine)
+                    elif control.moved_to is None:
+                        control.moved_to = self._shape_of(failed)
+                    await self.release_hold(failed, control, 'restart failed')
+                raise
+
+            finally:
+                # Step 5: the gate is behind this request either way
+                control.engine_starting = False
+
+            # Step 6: an engine this request started told the control's listeners
+            # its run began; one it joined, already running for another holder,
+            # told them nothing, so the request whose hold moved the control there
+            # says so, once per wake
+            if took_hold and not built:
+                await self._announce_joined(control, engine)
+            return engine
+
+        finally:
+            # Step 7: the join's begin is told, or the start ended: whatever
+            # waited on its barrier goes on
+            joining.set()
+            if control.restarting is joining:
+                control.restarting = None
 
     async def restart_task(self, request: Dict[str, Any], conn: TaskConn = None) -> Dict[str, Any]:
         """

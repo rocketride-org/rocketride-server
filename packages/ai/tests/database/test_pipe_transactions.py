@@ -53,7 +53,6 @@ from sqlalchemy.pool import NullPool
 
 from ai.common.database import db_connection as db_connection_module
 from ai.common.database import db_global_base as db_global_base_module
-from ai.common.database import db_instance_base as db_instance_base_module
 from ai.common.database.db_connection import (
     GENERATED_QUERY_IN_TRANSACTION,
     TRANSACTION_NOT_COMMITTED,
@@ -1038,38 +1037,55 @@ def test_a_begin_landing_before_the_lanes_table_creation_keeps_the_new_table_the
 def test_a_call_on_the_pipe_waits_for_the_whole_insert_batch(glb, monkeypatch):
     """A begin and an ALTER TABLE from another call on the pipe land after the lane's batch, never between its steps.
 
-    The other call arrives while the batch reflects the table its INSERT is built from. Were it let in between that
-    reflection and the INSERT, the INSERT would join a transaction whose table has a column the batch never read;
-    it waits for the batch instead, which commits as the unit it began as.
+    The batch is stopped between two of its scopes: the reflection its INSERT is built from has ended, and the
+    INSERT's scope has not begun, so no scope holds the pipe's lock and only the batch's hold on the pipe keeps
+    another call out. Another thread cannot take the lock there. Were the other call let in, the INSERT would join a
+    transaction whose table has a column the batch never read; it waits for the batch instead, which commits as the
+    unit it began as.
     """
-    # The lane's reflection of its table, and another call on the same pipe sent from another thread meanwhile
+    # The lane's scopes, and another call on the same pipe sent from another thread between two of them
     pipe = _pipe(glb)
-    real_table = db_instance_base_module.SQLTable
-    caller = []
+    real_work = PipeConnection.work
+    works, free, caller = [], [], []
 
     def other_call():
         """Another tool call on the same pipe: a begin, then a column added in its transaction."""
         pipe.begin({})
         pipe.execute({'sql': 'ALTER TABLE t ADD COLUMN size INTEGER'})
 
-    def reflect_with_a_call_arriving(*args, **kwargs):
-        """Reflect the table; the first time, start the other call and see it reach the pipe's lock."""
-        # Step 1: the reflection as the lane makes it
-        table = real_table(*args, **kwargs)
-        # Step 2: the other call starts, and is seen waiting on the pipe before the batch goes on
-        if not caller:
+    def try_the_lock():
+        """Take the pipe's lock without waiting, as another call would, and let it go at once if that worked."""
+        # Record whether the lock was free, and leave it as it was found
+        lock = pipe._db._lock
+        free.append(lock.acquire(blocking=False))
+        if free[-1]:
+            lock.release()
+
+    @contextmanager
+    def work_after_the_gap(self):
+        """The lane's work; before the INSERT's scope (the batch's second), the gap after the reflection is tried."""
+        # Step 1: the table check took the first scope; before the INSERT's, another thread tries the lock
+        works.append(True)
+        if len(works) == 2:
+            probe = threading.Thread(target=try_the_lock)
+            probe.start()
+            probe.join(timeout=10)
+            # Step 2: the other call starts, and is seen waiting on the pipe before the batch goes on
             guard = _WatchedLock(pipe._db._lock)
             pipe._db._lock = guard
             caller.append(threading.Thread(target=other_call))
             caller[0].start()
             assert guard.attempted.wait(timeout=10), 'the other call never reached the pipe'
-        return table
+        # Step 3: the work as the lane runs it
+        with real_work(self) as conn:
+            yield conn
 
-    monkeypatch.setattr(db_instance_base_module, 'SQLTable', reflect_with_a_call_arriving)
+    monkeypatch.setattr(PipeConnection, 'work', work_after_the_gap)
     pipe._insertData([{'v': 'a', 'size': 7}])
     caller[0].join(timeout=10)
 
-    # The batch committed by itself, before the begin; the column came after its row
+    # The lock was held between the scopes; the batch committed by itself, before the begin; the column came after
+    assert free == [False]
     assert not caller[0].is_alive()
     assert _committed(glb) == ['a']
     assert pipe._db.in_transaction
@@ -1079,11 +1095,11 @@ def test_a_call_on_the_pipe_waits_for_the_whole_insert_batch(glb, monkeypatch):
 
 
 def test_a_map_published_after_the_lanes_create_table_is_not_replaced_by_its_own(tmp_path, monkeypatch):
-    """Another caller adds a column and refreshes after the lane's CREATE TABLE committed: the fuller map stays.
+    """Another caller adds a column and refreshes after the lane's CREATE TABLE committed: its column is bound.
 
     The auto-create takes its columns from the batch's first row and publishes its map only over the one published
-    before its DDL, so the batch binds the column the refresh found, which a later row carries, instead of
-    dropping that row's value.
+    before its DDL; over any other it empties the map, and the batch rebuilds it from the table, so the batch binds
+    the column the refresh found, which a later row carries, instead of dropping that row's value.
     """
     # A node configured for a table the database does not have yet, and another caller's pipe on it
     path = tmp_path / 'fresh.db'
@@ -1117,6 +1133,42 @@ def test_a_map_published_after_the_lanes_create_table_is_not_replaced_by_its_own
     ]
     pipe.endInstance()
     other.endInstance()
+
+
+def test_a_map_of_the_dropped_table_published_after_the_lanes_create_table_is_not_kept(tmp_path, monkeypatch):
+    """A refresh that walked the table before it was dropped publishes after the lane created it again: not kept.
+
+    The refresh's map names the old table's columns and lacks a column of the new one. The lane cannot tell it from
+    a newer read, so it empties the map instead of keeping it, and the batch rebuilds it from the table it created:
+    the row's value for the new column is bound, and the shared map names it.
+    """
+    # A node configured for a table the database does not have (dropped), and the work that creates it
+    path = tmp_path / 'fresh.db'
+    sqlite3.connect(path).close()
+    glb = _SqliteGlobal(path, table='fresh')
+    glb.beginGlobal()
+    pipe = _pipe(glb)
+    real_work = PipeConnection.work
+    published = []
+
+    @contextmanager
+    def work_then_publish_the_old_table(self):
+        """The lane's work; once the creation has committed, a refresh publishes the dropped table's columns."""
+        # Step 1: the work as the lane runs it
+        with real_work(self) as conn:
+            yield conn
+        # Step 2: after the first work only, the creation's, before the lane publishes its own map
+        if not published:
+            published.append(True)
+            glb.schema = {'id': ('INTEGER', ''), 'v': ('TEXT', '')}
+
+    monkeypatch.setattr(PipeConnection, 'work', work_then_publish_the_old_table)
+    pipe._insertData([{'v': 'a', 'size': 7}])
+
+    # The new column was bound, and the shared map is the created table's
+    assert published and set(glb.schema) == {'id', 'v', 'size'}
+    assert pipe.execute({'sql': 'SELECT v, size FROM fresh'})['rows'] == [{'v': 'a', 'size': 7}]
+    pipe.endInstance()
 
 
 def test_begin_names_the_node_that_holds_the_transaction(glb):
@@ -1414,7 +1466,7 @@ def test_a_refused_commit_is_reported_and_the_pipe_begins_again(glb, monkeypatch
 
     # The driver says the transaction aborted
     monkeypatch.setattr(db_connection_module, '_transaction_aborted', lambda conn: True)
-    with pytest.raises(TransactionAbortedError, match='no changes were committed'):
+    with pytest.raises(TransactionAbortedError, match='aborted this transaction. It has been rolled back'):
         pipe.commit({})
     monkeypatch.undo()
 
@@ -1439,16 +1491,17 @@ def _lose_the_connection(pipe, monkeypatch):
     ids=['aborted', 'connection-lost', 'nothing-begun'],
 )
 def test_a_commit_refused_before_it_reached_the_database_says_nothing_was_committed(glb, monkeypatch, before_commit):
-    """Refused before COMMIT was sent: the error carries the code a client reads as "nothing was committed".
+    """Refused before COMMIT was sent, nothing written: the error carries the code read as "nothing was committed".
 
     The engine's data path copies a string ``code`` onto the error the client receives; the SDKs end the
-    transaction as rolled back on this code alone.
+    transaction as rolled back on this code alone. A savepoint statement writes nothing, so it keeps the code.
     """
-    # A transaction holding a write (or, for the last case, none begun), then what happens before the commit
+    # A transaction holding a savepoint and no write (or, for the last case, none begun), then what happens
+    # before the commit
     pipe = _pipe(glb)
     if before_commit is not None:
         pipe.begin({})
-        pipe.execute({'sql': "INSERT INTO t (v) VALUES ('doomed')"})
+        pipe.execute({'sql': 'SAVEPOINT sp1'})
         before_commit(pipe, monkeypatch)
 
     # The commit is refused with the code, before anything reaches the database
@@ -1503,84 +1556,84 @@ def test_a_commit_the_database_itself_fails_carries_no_code(glb):
     assert glb.connections.open == 0
 
 
-@pytest.mark.parametrize('reported_by', ['commit', 'statement'])
-def test_after_a_commit_sent_as_sql_a_lost_transaction_carries_no_code(glb, reported_by):
-    """A COMMIT sent through execute made the work before it durable: the loss of the rest cannot say nothing was.
+@pytest.mark.parametrize('write', ['execute', 'lane'])
+@pytest.mark.parametrize('before_commit', [_abort, _lose_the_connection], ids=['aborted', 'connection-lost'])
+def test_a_refused_commit_of_a_transaction_that_wrote_carries_no_code(glb, monkeypatch, before_commit, write):
+    """Once anything is written in a transaction, no refusal of its commit says nothing was committed.
 
-    Reported by the commit itself, or by an earlier statement and then by the commit's "no transaction open", the
-    refusal carries no code, so a client takes the outcome as unknown. The next transaction starts unmarked.
+    Whether a statement committed by itself (a COMMIT sent as SQL, DDL on MySQL) or a table kept a write its
+    rollback cannot undo (MySQL's MyISAM) is not read from the SQL: a plain INSERT, sent through execute or by an
+    insert lane, marks the transaction on every database. SQLite stands in for all of them.
     """
-    # A write, a COMMIT the caller sent as SQL, then the connection goes
+    # A plain write in the transaction, then what happens before the commit
     pipe = _pipe(glb)
     pipe.begin({})
-    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('committed')"})
-    pipe.execute({'sql': 'COMMIT'})
-    pipe._db._conn.invalidate()
+    if write == 'execute':
+        pipe.execute({'sql': "INSERT INTO t (v) VALUES ('written')"})
+    else:
+        pipe._insertData([{'v': 'written'}])
+    before_commit(pipe, monkeypatch)
 
-    # The loss, reported by a statement first or by the commit; no refusal carries the code
-    if reported_by == 'statement':
+    # The commit is refused with no code, so a client reads its outcome as unknown
+    with pytest.raises(RuntimeError) as refused:
+        pipe.commit({})
+    assert getattr(refused.value, 'code', None) is None
+    monkeypatch.undo()
+    assert _committed(glb) == []
+    pipe.endInstance()
+
+
+@pytest.mark.parametrize('ended', ['committed', 'commit-failed', 'lost'])
+def test_after_a_transaction_that_wrote_ends_a_commit_without_begin_carries_no_code(glb, ended):
+    """Until the next begin, a commit with no transaction open says work of the last one may be in the database.
+
+    The last commit's answer may not have reached a caller that sends commit again (committed), the database may
+    have applied a COMMIT it then failed (commit-failed), or a statement met the transaction's loss after work was
+    written in it (lost): none of these lets the next refusal say nothing was committed. A begin clears that, and a
+    transaction lost with nothing written in it is refused with the code again.
+    """
+    # A child table whose key SQLite checks only at commit, so a COMMIT can reach the database and fail there
+    raw = sqlite3.connect(glb._path)
+    raw.execute('CREATE TABLE parent (id INTEGER PRIMARY KEY)')
+    raw.execute(
+        'CREATE TABLE child (id INTEGER PRIMARY KEY, p INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)'
+    )
+    raw.commit()
+    raw.close()
+    event.listen(
+        glb.engine, 'connect', lambda dbapi_connection, record: dbapi_connection.execute('PRAGMA foreign_keys = ON')
+    )
+
+    # A transaction that wrote, ended as the case says
+    pipe = _pipe(glb)
+    pipe.begin({})
+    if ended == 'committed':
+        pipe.execute({'sql': "INSERT INTO t (v) VALUES ('kept')"})
+        assert pipe.commit({}) == {'ok': True}
+    elif ended == 'commit-failed':
+        pipe.execute({'sql': 'INSERT INTO child (p) VALUES (99)'})
+        with pytest.raises(RuntimeError, match='FOREIGN KEY constraint failed'):
+            pipe.commit({})
+    else:
+        pipe.execute({'sql': "INSERT INTO t (v) VALUES ('lost')"})
+        pipe._db._conn.invalidate()
         with pytest.raises(TransactionLostError, match='connection to the database was lost') as lost:
             pipe.execute({'sql': 'SELECT 1'})
         assert getattr(lost.value, 'code', None) is None
-    with pytest.raises(TransactionLostError, match='may have committed') as refused:
-        pipe.commit({})
-    assert getattr(refused.value, 'code', None) is None
-    assert _committed(glb) == ['committed']
 
-    # A new transaction lost with nothing of it committed is refused with the code again
+    # A commit sent with no transaction open is refused without the code
+    with pytest.raises(ValueError, match='may be in the database') as again:
+        pipe.commit({})
+    assert getattr(again.value, 'code', None) is None
+
+    # After a begin, a transaction lost with nothing written in it is refused with the code
     pipe.begin({})
-    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('lost')"})
     pipe._db._conn.invalidate()
     with pytest.raises(RuntimeError) as coded:
         pipe.commit({})
     assert coded.value.code == TRANSACTION_NOT_COMMITTED
-    assert _committed(glb) == ['committed']
     pipe.endInstance()
     assert glb.connections.open == 0
-
-
-@pytest.mark.parametrize(
-    ('statement', 'coded'),
-    [('ALTER TABLE t ADD COLUMN size INTEGER', False), ("UPDATE t SET v = 'changed'", True)],
-    ids=['ddl', 'dml'],
-)
-def test_where_ddl_commits_a_lost_transaction_that_ran_ddl_carries_no_code(glb, monkeypatch, statement, coded):
-    """On MySQL and MariaDB DDL commits the work before it: after DDL, the loss cannot say nothing was committed.
-
-    SQLite stands in for a server whose DDL commits the open transaction; a transaction of DML alone is still
-    refused with the code.
-    """
-    # A server whose DDL commits the open transaction, a write, then the statement under test
-    monkeypatch.setattr(db_connection_module, 'ddl_ends_transaction', lambda conn: True)
-    pipe = _pipe(glb)
-    pipe.begin({})
-    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('before')"})
-    pipe.execute({'sql': statement})
-    pipe._db._conn.invalidate()
-
-    # The commit is refused; with the code only when nothing in the transaction can have committed it
-    with pytest.raises(RuntimeError, match='connection to the database was lost') as refused:
-        pipe.commit({})
-    assert getattr(refused.value, 'code', None) == (TRANSACTION_NOT_COMMITTED if coded else None)
-    pipe.endInstance()
-
-
-def test_an_aborted_commit_after_a_commit_sent_as_sql_carries_no_code(glb, monkeypatch):
-    """The commit of an aborted transaction is refused; after a COMMIT sent as SQL it is refused without the code."""
-    # A write a COMMIT sent as SQL made durable, then the driver reports the rest of the transaction aborted
-    pipe = _pipe(glb)
-    pipe.begin({})
-    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('committed')"})
-    pipe.execute({'sql': 'COMMIT'})
-    monkeypatch.setattr(db_connection_module, '_transaction_aborted', lambda conn: True)
-
-    # Rolled back and refused, saying the earlier work may be in the database, with no code
-    with pytest.raises(TransactionAbortedError, match='may have committed') as refused:
-        pipe.commit({})
-    assert getattr(refused.value, 'code', None) is None
-    monkeypatch.undo()
-    assert _committed(glb) == ['committed']
-    pipe.endInstance()
 
 
 @pytest.mark.parametrize('write', ['execute', 'lane'])

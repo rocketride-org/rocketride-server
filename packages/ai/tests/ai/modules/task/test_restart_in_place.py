@@ -55,6 +55,7 @@ from rocketride import EVENT_TYPE
 from rocketride.types.task import TASK_STATE
 
 from ai.constants import CONST_ENGINE_IDLE_TTL
+from ai.modules.task import task_server as task_server_module
 from ai.modules.task.commands import cmd_submit
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.commands.cmd_monitor import MonitorCommands
@@ -495,6 +496,90 @@ async def test_a_drained_engine_ages_and_lets_go_once_its_open_pipe_goes_quiet(
     await ts._ttl_cycle()
     assert engines == [(old, 'ttl')]
     assert control.draining == [] and old.holds == frozenset() and new.holds == {control.key} and new.is_live
+
+
+@pytest.mark.asyncio
+async def test_a_request_on_the_new_engine_never_keeps_the_drained_one_from_stopping(catalog, engines, clock):
+    """A long request through the control runs on the engine its spec moved to: that is no work of the engine it left.
+
+    The engine left still records a pipe it reaped idle, so the drain stays; at its timer it stops all the same, and
+    the drain goes with it. The engine the request runs on is kept.
+    """
+    # A pipe recorded open on the first engine, a restart onto another shape, and the engine of that shape started
+    ts = _server()
+    control = await _start(ts, _pipeline(), ttl=24 * 3600)
+    old = control.task
+    old.admit_binding('reaped', control.key, None)
+    await _restart(ts, control, _rewired())
+    new = await ts.ensure_engine(control)
+    assert control.finishing_on(old) and control.task is new
+
+    # A request through the control runs on its new engine past the timer
+    control.begin_request()
+    clock.advance(CONST_ENGINE_IDLE_TTL)
+    await ts._ttl_cycle()
+
+    # The engine it left stopped and the drain went; the engine its request runs on runs on
+    assert engines == [(old, 'ttl')] and control.draining == [] and new.is_live and new.holds == {control.key}
+
+
+@pytest.mark.asyncio
+async def test_a_request_still_running_on_the_drained_engine_keeps_it_past_its_timer(catalog, engines, clock):
+    """A write the engine the control left has not answered yet is that engine's own work: it is not stopped under it."""
+    # A pipe open on the first engine when a restart moves the control off it
+    ts = _server()
+    control = await _start(ts, _pipeline(), ttl=24 * 3600)
+    old = control.task
+    old.admit_binding('writing', control.key, None)
+    await _restart(ts, control, _rewired())
+
+    # A request the engine has not answered yet, past its timer: the engine runs on
+    old._data_client = SimpleNamespace(_pending_requests={1: None})
+    clock.advance(CONST_ENGINE_IDLE_TTL)
+    await ts._ttl_cycle()
+    assert engines == [] and old.is_live and control.finishing_on(old)
+
+    # Answered, with nothing else since: the engine stops when it is looked at again
+    old._data_client = None
+    clock.advance(CONST_ENGINE_IDLE_TTL)
+    await ts._ttl_cycle()
+    assert engines == [(old, 'ttl')] and control.draining == []
+
+
+class _OnePass(BaseException):
+    """Ends the cleanup loop at its wait between passes: a BaseException, so its own ``except Exception`` lets it by."""
+
+
+@pytest.mark.asyncio
+async def test_the_cleanup_pass_lets_go_of_a_drained_engine_an_operator_stopped(catalog, engines, monkeypatch):
+    """No request of the control's may come to settle the drain of an engine an operator stopped: the cleanup pass does.
+
+    Only that hold goes: the control stays registered, holding the engine its spec runs on.
+    """
+    # A request open on the first engine when the restart moves the control, and the engine of the new shape started
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    old = control.task
+    old.admit_binding('still-open', control.key, None)
+    await _restart(ts, control, _rewired())
+    new = await ts.ensure_engine(control)
+
+    # An operator stops the first engine: the drain is still there after the stop
+    await ts.stop_engine(old.engine_key)
+    assert control.finishing_on(old)
+
+    async def one_pass(_delay):
+        """The wait between passes, ending the loop after the first."""
+        raise _OnePass
+
+    # One cleanup pass
+    monkeypatch.setattr(task_server_module.asyncio, 'sleep', one_pass)
+    with pytest.raises(_OnePass):
+        await ts._cleanup_tasks()
+
+    # The drain went with its hold; the control is still registered, on the engine of its spec
+    assert control.draining == [] and old.holds == frozenset()
+    assert ts._task_control[control.key] is control and control.task is new and new.holds == {control.key}
 
 
 def _tool_toned() -> Dict[str, Any]:
@@ -1278,7 +1363,9 @@ async def _racing_toned(ts, monkeypatch, tones, **arguments):
     finally:
         # Step 4: the gate opens either way. Every call reached it: each ends on the release and is collected.
         # The checkpoint failed: a call stalled before the gate never ends on the release, so every call still
-        # running is cancelled. Either way every call and the arrival wait are joined, so none outlives the test
+        # running is cancelled. Either way every call and the arrival wait are joined, so none outlives the test:
+        # an engine start runs inside the call that began it (a cancelled one rolls back there), so no start or
+        # registration is left running once the calls are joined
         arrived.cancel()
         release.set()
         if not reached:
@@ -1483,32 +1570,34 @@ async def test_a_restart_during_a_joins_begin_waits_for_it_so_its_end_comes_afte
 
     # The request joins the running engine; its begin is held while being told
     ts._announce_joined = held_begin
-    request = asyncio.ensure_future(ts.ensure_engine(control))
-    await asyncio.wait_for(reached.wait(), 5)
-    barrier = control.restarting
-    assert barrier is not None and control.task is other.task and not control.moved
-
-    # The restart's wait on the join's barrier is seen, so the test knows it is waiting
-    waiting = asyncio.Event()
-    wait = barrier.wait
-
-    async def seen_wait():
-        """The barrier's wait, saying someone waits on it."""
-        waiting.set()
-        return await wait()
-
-    barrier.wait = seen_wait
-
-    # A restart moving the control again arrives meanwhile: it waits, nothing of it applied yet
-    restart = asyncio.ensure_future(_restart(ts, control, _rewired('table')))
+    calls = [asyncio.ensure_future(ts.ensure_engine(control))]
     try:
+        await asyncio.wait_for(reached.wait(), 5)
+        barrier = control.restarting
+        assert barrier is not None and control.task is other.task and not control.moved
+
+        # The restart's wait on the join's barrier is seen, so the test knows it is waiting
+        waiting = asyncio.Event()
+        wait = barrier.wait
+
+        async def seen_wait():
+            """The barrier's wait, saying someone waits on it."""
+            waiting.set()
+            return await wait()
+
+        barrier.wait = seen_wait
+
+        # A restart moving the control again arrives meanwhile: it waits, nothing of it applied yet
+        calls.append(asyncio.ensure_future(_restart(ts, control, _rewired('table'))))
         await asyncio.wait_for(waiting.wait(), 5)
-        assert not restart.done() and not control.moved
+        assert not calls[1].done() and not control.moved
     finally:
+        # The begin goes on whatever was checked above, and every call made is joined, the restart when there is one
         release.set()
+        results = await asyncio.wait_for(asyncio.gather(*calls, return_exceptions=True), 5)
 
     # The begin went first, then the move's end; the barrier is down and the control moved
-    await asyncio.wait_for(asyncio.gather(request, restart), 5)
+    assert not [result for result in results if isinstance(result, BaseException)]
     assert [(action, key) for action, key, _ in _task_events(listener)] == [
         ('begin', control.key),
         ('end', control.key),
@@ -1699,97 +1788,219 @@ async def test_a_restart_during_a_start_that_fails_keeps_its_own_pending_shape(c
     assert engine.engine_key == restarted[0]['engineKey'] and not control.moved
 
 
-def _held_start(monkeypatch, *, fails: bool = False) -> tuple:
+def _held_start(monkeypatch) -> tuple:
     """
-    Hold every engine start until the test lets it go, then start it, or fail it when ``fails``.
+    Hold every engine start until the test lets it go, then start it.
 
     Args:
         monkeypatch: pytest's monkeypatch, for the engine start.
-        fails: The start raises once let go, instead of starting.
 
     Returns:
-        ``(reached, release)``: set when a start is waiting; set it to let the start go on.
+        ``(reached, release, held)``: set when a start is waiting; set it to let the start go on; every engine whose
+        start came here, in order.
     """
-    # Step 1: the two signals, and the start being held
+    # Step 1: the two signals, the engines held, and the start being held
     reached, release = asyncio.Event(), asyncio.Event()
+    held = []
     started = TaskEngine.start_task
 
     async def held_start(self, *, credential=None):
-        """An engine start that waits for the test, then comes up or fails."""
+        """An engine start that waits for the test, then comes up."""
+        held.append(self)
         reached.set()
         await release.wait()
-        if fails:
-            raise RuntimeError('the engine did not start')
         await started(self, credential=credential)
 
     # Step 2: every start goes through it
     monkeypatch.setattr(TaskEngine, 'start_task', held_start)
-    return reached, release
-
-
-async def _background(ts) -> None:
-    """Wait for the server's background work to end: the starts a cancelled request left running included."""
-    await asyncio.wait_for(asyncio.gather(*list(ts._release_tasks), return_exceptions=True), 5)
+    return reached, release, held
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('fails', [False, True])
-async def test_a_request_cancelled_while_its_engine_starts_leaves_the_start_to_finish(
-    catalog, engines, monkeypatch, fails
-):
-    """The start belongs to the engine: a request withdrawn mid-start ends cancelled, and the start runs to its end.
+async def test_a_request_cancelled_while_its_engine_starts_rolls_the_control_back(catalog, engines, monkeypatch):
+    """A request withdrawn mid-start ends cancelled and leaves the control as a failed start leaves it.
 
-    The control is then on an engine that finished starting, or, when the start fails, rolled back as any failed
-    start leaves it: still moved, holding nothing of the failed engine, which left the pool.
+    The rollback runs in the request itself: the control is still moved and holds nothing of the engine that never
+    finished starting, which left the pool, and the next request starts the engine of its spec.
     """
     # A moved control whose next request's engine start is held
     ts = _server()
     control = await _start(ts, _pipeline())
     old = control.task
     await _restart(ts, control, _rewired())
-    reached, release = _held_start(monkeypatch, fails=fails)
+    reached, release, held = _held_start(monkeypatch)
 
-    # The request is cancelled while its engine starts: it ends cancelled, the start still going
+    # The request is cancelled while its engine starts: it ends cancelled
     request = asyncio.ensure_future(ts.ensure_engine(control))
     await asyncio.wait_for(reached.wait(), 5)
     request.cancel()
     with pytest.raises(asyncio.CancelledError):
         await request
-    assert control.engine_starting
 
-    # The start runs to its end with no request waiting on it
+    # Rolled back by then: still moved, on the engine it ran before; the unstarted engine holds nothing, out of the pool
+    (unstarted,) = held
+    assert control.moved and control.task is old and not control.engine_starting
+    assert unstarted.holds == frozenset() and dict(ts._engines) == {}
+
+    # The next request starts the engine of its spec
     release.set()
-    await _background(ts)
-    assert not control.engine_starting
-    if fails:
-        assert control.moved and control.task is old and dict(ts._engines) == {}
-    else:
-        engine = control.task
-        assert engine is not old and not control.moved and engine.state is EngineState.RUNNING
-        assert dict(ts._engines) == {engine.engine_key: engine} and engine.holds == {control.key}
+    engine = await ts.ensure_engine(control)
+    assert engine is not unstarted and not control.moved and engine.state is EngineState.RUNNING
+    assert dict(ts._engines) == {engine.engine_key: engine} and engine.holds == {control.key}
 
 
 @pytest.mark.asyncio
-async def test_a_start_call_cancelled_while_its_engine_starts_leaves_a_started_engine(catalog, engines, monkeypatch):
-    """The call that creates the control is withdrawn mid-start: its engine still finishes starting, never left half-way."""
-    # The engine start of a new control is held
+async def test_a_request_cancelled_in_the_gate_leaves_the_hold_another_request_took(catalog, engines, monkeypatch):
+    """Only what a request took is rolled back: one cancelled while it waits behind another's start undoes nothing.
+
+    Two requests wake the moved control together; the first takes the hold and starts the engine, the second waits in
+    the gate behind it and is withdrawn. The control stays on the engine being started, which then comes up.
+    """
+    # A moved control, the gate of its new key held so both requests queue in it, and every engine start held
     ts = _server()
-    reached, release = _held_start(monkeypatch)
+    control = await _start(ts, _pipeline())
+    await _restart(ts, control, _rewired())
+    key = control.spec_engine_key
+    reached, release, held = _held_start(monkeypatch)
+    take = ts._engines.try_start_lock
+    await take(key)
+    callers, queued = [], asyncio.Event()
+
+    async def counted(gate_key):
+        """The gate's lock, saying when both requests wait for it, in the order they will get it."""
+        # Each request is recorded as it reaches the lock, and the second one says both are there
+        callers.append(asyncio.current_task())
+        if len(callers) == 2:
+            queued.set()
+        return await take(gate_key)
+
+    monkeypatch.setattr(ts._engines, 'try_start_lock', counted)
+    requests = [asyncio.ensure_future(ts.ensure_engine(control)) for _ in range(2)]
+    try:
+        # Both wait in the gate; let go of it, and the first one in takes the hold and starts the engine
+        try:
+            await asyncio.wait_for(queued.wait(), 5)
+        finally:
+            ts._engines.release_lock(key)
+        await asyncio.wait_for(reached.wait(), 5)
+        starter, waiter = callers
+
+        # The request still waiting in the gate is withdrawn: the hold the other took stays
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        (starting,) = held
+        assert control.task is starting and starting.holds == {control.key} and not control.moved
+    finally:
+        # The held start goes on whatever was checked above, and both requests are joined
+        release.set()
+        results = await asyncio.wait_for(asyncio.gather(*requests, return_exceptions=True), 5)
+
+    # The start came up, and the request that made it answers with it
+    engine = results[requests.index(starter)]
+    assert engine is starting and control.task is engine and engine.state is EngineState.RUNNING
+
+
+@pytest.mark.asyncio
+async def test_a_launch_cancelled_while_its_engine_starts_leaves_nothing_registered(catalog, engines, monkeypatch):
+    """The call that creates the control is withdrawn mid-start: no control, no launch index entry and no engine stay.
+
+    Nothing the call registered outlives it, so no later work registers a launch for a connection already cleaned up.
+    """
+    # The engine start of a new launched control is held
+    ts = _server()
+    reached, release, held = _held_start(monkeypatch)
+    conn = MagicMock()
+
+    def launch():
+        """The launch of the pipeline through ``conn``, as on_launch makes it."""
+        return ts.start_task(
+            {'command': 'launch', 'arguments': {'pipeline': _pipeline()}},
+            conn,
+            client_id='user-a',
+            user_id='user-a',
+            team_id='team-1',
+            org_id='org-1',
+            developer_id='acme',
+        )
 
     # The call is cancelled while the engine starts
-    call = asyncio.ensure_future(_start(ts, _pipeline()))
+    call = asyncio.ensure_future(launch())
     await asyncio.wait_for(reached.wait(), 5)
     call.cancel()
     with pytest.raises(asyncio.CancelledError):
         await call
 
-    # The start runs to its end: the control registered in the gate holds an engine that is running, in the pool
+    # Rolled back in the call: nothing registered or indexed, and the unstarted engine holds nothing, out of the pool
+    (unstarted,) = held
+    assert list(ts._task_control.values()) == [] and ts._launched == {}
+    assert unstarted.holds == frozenset() and dict(ts._engines) == {}
+
+    # The same launch again starts the pipeline from the beginning
     release.set()
-    await _background(ts)
-    (control,) = list(ts._task_control.values())
-    engine = control.task
-    assert engine.state is EngineState.RUNNING and engine.holds == {control.key}
-    assert dict(ts._engines) == {engine.engine_key: engine}
+    result = await launch()
+    control = ts._task_control[result['token']]
+    assert control.task.state is EngineState.RUNNING and ts._launched == {id(conn): {control.key}}
+
+
+@pytest.mark.asyncio
+async def test_a_submit_whose_control_a_restart_moved_while_it_waited_is_refused(catalog, engines, deployments):
+    """The submit chose the control for running its spec; a restart queued ahead of it put another spec on it first.
+
+    The submit is refused as a request is whose control was restarted while its engine started, never putting its
+    spec back over the restart's: the control keeps the restart's spec, and no second control is made.
+    """
+    # A control running the toned spec with dry, its barrier held as a request telling its begin would hold it
+    ts = _server()
+    control = await _start_toned(ts)
+    gate = asyncio.Event()
+    control.restarting = gate
+    first, second = asyncio.Event(), asyncio.Event()
+    waiters = []
+    wait = gate.wait
+
+    async def counted_wait():
+        """The barrier's wait, saying when the first and the second caller wait on it."""
+        # Each waiter is counted as it arrives, and says which one it is
+        waiters.append(True)
+        (first if len(waiters) == 1 else second).set()
+        return await wait()
+
+    gate.wait = counted_wait
+
+    # A restart onto another spec waits first; then a submit of the running spec with warm
+    calls = []
+    try:
+        calls.append(asyncio.ensure_future(_restart(ts, control, _rewired())))
+        await asyncio.wait_for(first.wait(), 5)
+        calls.append(
+            asyncio.ensure_future(
+                ts.start_task(
+                    {'command': 'execute', 'arguments': {'pipeline': _toned()}},
+                    MagicMock(),
+                    client_id='user-a',
+                    user_id='user-a',
+                    team_id='team-1',
+                    org_id='org-1',
+                    developer_id='acme',
+                    caller_env={TONE: 'warm'},
+                    apply_env=True,
+                )
+            )
+        )
+        await asyncio.wait_for(second.wait(), 5)
+    finally:
+        # The barrier lifts as its holder lifts it, and every call made is joined whatever was checked above
+        gate.set()
+        control.restarting = None
+        results = await asyncio.wait_for(asyncio.gather(*calls, return_exceptions=True), 5)
+
+    # The restart went first and applied; the submit was refused, and the control keeps the restart's spec
+    restarted, refused = results
+    assert not isinstance(restarted, BaseException) and restarted['token'] == control.control_id
+    assert isinstance(refused, TaskError) and refused.code == TaskError.ENGINE_UNAVAILABLE
+    assert control.moved and control.spec_engine_key == restarted['engineKey'] and control.env.get(TONE) != 'warm'
+    assert list(ts._task_control) == [control.key]
 
 
 @pytest.mark.asyncio

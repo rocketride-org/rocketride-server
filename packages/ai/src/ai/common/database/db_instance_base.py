@@ -769,9 +769,9 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
 
         A commit refused before COMMIT reached the database (``PipeConnection.finish``) raises with the
         ``TRANSACTION_NOT_COMMITTED`` code, which reaches the client: nothing was committed, for certain. The same
-        refusal of a transaction some of which may already be committed (a statement in it that may commit, such
-        as DDL on MySQL, or work on a database without transactions) carries no code, and neither does a failure
-        of the COMMIT itself, the database's own: whether it was applied is not known.
+        refusal of a transaction in which anything was written (a statement sent through execute, an insert lane's
+        batch) carries no code, since some of it may be in the database already, and neither does a failure of the
+        COMMIT itself, the database's own: whether it was applied is not known.
         """
         # Step 1: the owner's gate, and the removed session_id refused rather than ignored
         self._requireExecute()
@@ -1467,8 +1467,9 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
 
         - Outside a transaction the check and the DDL are one unit of the pipe's own, committed before the new
           column map is published to every caller of this configuration. It is published under the reflection
-          lock, and only over the map that was published before the DDL: a map another caller published since (a
-          ``refresh_schema`` that read the table after the DDL, with any column added since) stays.
+          lock, and only over the map that was published before the DDL: when another caller published one since
+          (a ``refresh_schema``, whose walk may have read the table before the DDL or after it), the map is emptied
+          instead, and the batch rebuilds it from the table as it is.
         - Inside the pipe's open transaction the check sees the transaction's own tables (one it created counts).
           Where DDL is transactional (PostgreSQL, SQLite) the table is created inside the transaction, in a
           savepoint, and its map is returned for this batch alone: the table is the transaction's until it
@@ -1522,12 +1523,12 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         if in_transaction:
             return created
         # Step 5: a committed one is published in one assignment, under the lock refresh_schema publishes under,
-        # unless a map was published since the DDL: every publisher rebinds the map, so a different object is a
-        # newer read of the table (or an empty map from a walk that ran before the commit, which this batch's
-        # rebuild in _insertBatch fills), and the map built here is never the newer of the two
+        # unless a map was published since the DDL. Such a map may come from a walk that read the table after the
+        # DDL, or from one that read it before (the table dropped and created again meanwhile) and published after,
+        # and the two cannot be told apart; the map is emptied instead, so this batch's rebuild in _insertBatch
+        # reads the table as it is now, after the DDL and any change made since
         with self._reflectLock():
-            if self.IGlobal.schema is published:
-                self.IGlobal.schema = created
+            self.IGlobal.schema = created if self.IGlobal.schema is published else {}
         debug(f'Successfully created table "{table}" from data structure.')
         return None
 
@@ -1586,8 +1587,9 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         #
         # The check, the rebuild and the snapshot are one critical section.
         # The map is empty at task start, after `beginGlobal` found no table,
-        # and after a `refresh_schema` whose walk did not find the configured
-        # table, so at runtime a second insert can arrive while the first is
+        # after a `refresh_schema` whose walk did not find the configured
+        # table, and after an auto-create another publish overtook (above),
+        # so at runtime a second insert can arrive while the first is
         # reflecting, and the state it would observe is wrong: a map still
         # being built silently drops the columns not yet added.
         #

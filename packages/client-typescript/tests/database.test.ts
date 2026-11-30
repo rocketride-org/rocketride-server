@@ -47,7 +47,7 @@ interface FakePipe {
  * A fake client: standalone tool calls on `tool`, and pipes that record their tool calls.
  *
  * @param fail - Tools whose call on a pipe rejects with the given error.
- * @param held - Tools whose answer on a pipe waits for the given promise.
+ * @param held - Tools whose answer on a pipe waits for the given promise; `close` holds the pipe's close the same way.
  * @param beginNode - The node id `begin` answers with, as a server that names it does.
  * @returns The client and every pipe it made.
  */
@@ -71,6 +71,8 @@ function fakeClient(fail: Record<string, Error> = {}, held: Partial<Record<strin
 				return name === 'execute' ? { rows: [{ n: 1 }], affected_rows: 0 } : { ok: true };
 			},
 			close: async () => {
+				// A held close is counted once it has ended
+				if (held.close) await held.close;
 				record.closes += 1;
 				return {};
 			},
@@ -78,6 +80,22 @@ function fakeClient(fail: Record<string, Error> = {}, held: Partial<Record<strin
 	});
 	return { client: { tool, pipe } as any, tool, pipe, pipes };
 }
+
+/**
+ * A promise the test settles by hand, to hold a fake's call under way while it checks what waits for it.
+ *
+ * @returns The promise, and `release()` that resolves it.
+ */
+function deferred() {
+	let release: () => void = () => undefined;
+	const promise = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	return { promise, release };
+}
+
+/** Let every promise the code under test can settle without the fake settle. */
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** The tool names called on a fake pipe, in order. */
 const toolsOf = (p: FakePipe) => p.calls.map((c) => c.tool);
@@ -294,6 +312,66 @@ describe('DatabaseApi.transaction', () => {
 		release();
 		await expect(commit).resolves.toEqual({ ok: true });
 		expect(toolsOf(f.pipes[0])).toEqual(['begin', 'commit']);
+	});
+
+	it('a rollback while another rollback awaits its answer resolves only once the first has ended and closed the pipe', async () => {
+		// The first rollback's answer is held until released; a second rollback is called meanwhile
+		const answer = deferred();
+		const f = fakeClient({}, { rollback: answer.promise });
+		const db = new DatabaseApi(f.client);
+		const tx = await db.transaction({ token: 't' });
+		const first = tx.rollback();
+		let secondDone = false;
+		const second = tx.rollback().then((result) => {
+			secondDone = true;
+			return result;
+		});
+		// The server has not answered the first: the second has not said the transaction ended
+		await flush();
+		expect(secondDone).toBe(false);
+		// Once the first is answered and the pipe closed, both say it ended without a commit, with one rollback sent
+		answer.release();
+		await expect(first).resolves.toEqual({ ok: true });
+		await expect(second).resolves.toEqual({ ok: true });
+		expect(toolsOf(f.pipes[0])).toEqual(['begin', 'rollback']);
+		expect(f.pipes[0].closes).toBe(1);
+	});
+
+	it('a rollback while a close is under way resolves only once the pipe has closed', async () => {
+		// The pipe's close is held until released; a rollback is called meanwhile
+		const closed = deferred();
+		const f = fakeClient({}, { close: closed.promise });
+		const db = new DatabaseApi(f.client);
+		const tx = await db.transaction({ token: 't' });
+		const closing = tx.close();
+		let rolledBack = false;
+		const rollback = tx.rollback().then((result) => {
+			rolledBack = true;
+			return result;
+		});
+		// The pipe has not closed: the rollback has not said the transaction ended
+		await flush();
+		expect(rolledBack).toBe(false);
+		// Once the pipe has closed, the rollback says it ended without a commit, sending nothing
+		closed.release();
+		await closing;
+		await expect(rollback).resolves.toEqual({ ok: true });
+		expect(toolsOf(f.pipes[0])).toEqual(['begin']);
+		expect(f.pipes[0].closes).toBe(1);
+	});
+
+	it('named bind values are refused before anything is sent: only SQL nodes hold transactions, and they bind positionally', async () => {
+		const f = fakeClient();
+		const db = new DatabaseApi(f.client);
+		const tx = await db.transaction({ token: 't' });
+		// The object form type-checks through the shared options shape, and is refused at run time
+		await expect(tx.query({ sql: 'SELECT :id', params: { id: 7 } })).rejects.toThrow('positional bind values');
+		expect(toolsOf(f.pipes[0])).toEqual(['begin']);
+		// Positional values still bind, and the transaction is still open
+		await tx.query({ sql: 'SELECT $1', params: [7] });
+		expect(f.pipes[0].calls[1].input).toEqual({ sql: 'SELECT $1', params: [7] });
+		expect(tx.isOpen).toBe(true);
+		await tx.close();
 	});
 
 	it('a transaction without a node sends its later calls to the node that took begin', async () => {
