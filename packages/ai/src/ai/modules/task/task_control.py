@@ -903,8 +903,8 @@ class TaskControl:
             After a restart moved the spec to another engine (``moved_to``)
             it is the engine the control ran on before, held only while
             requests opened there are still open (``draining``).
-        engine_starting: True while a request through this control waits in
-            the start gate for its stopped engine to start again.
+        engine_starting: How many requests through this control wait in the
+            start gate for its engine to start; nonzero reads 'starting'.
         moved_to: The engine a restart moved this control's spec to, or
             None. Nothing is started by the restart: the next request
             through the control starts or joins that engine.
@@ -1048,8 +1048,9 @@ class TaskControl:
     # The ONE engine this control holds
     task: Optional['TaskEngine'] = None
 
-    # A request through this control is starting its stopped engine again
-    engine_starting: bool = False
+    # The requests through this control starting its engine, counted so the
+    # first to leave the start gate does not clear the state of the others
+    engine_starting: int = 0
 
     # The engine a restart moved the spec to; the next request starts or
     # joins it (None while the control runs on the engine of its spec)

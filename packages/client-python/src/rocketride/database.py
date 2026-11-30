@@ -69,7 +69,7 @@ _TRANSACTION_ENDED = (
 
 # What a statement in a transaction with named bind values is answered with: only SQL nodes hold transactions
 _POSITIONAL_PARAMS_ONLY = (
-    'params in a transaction must be a list of positional bind values ($1, $2, ...): only SQL nodes hold '
+    'params in a transaction must be a list or tuple of positional bind values ($1, $2, ...): only SQL nodes hold '
     'transactions, and they take no named parameters.'
 )
 
@@ -133,17 +133,17 @@ class DatabaseTransaction:
     before sending more. On PostgreSQL the transaction stays aborted until
     then and ``commit`` is refused.
 
-    Work a statement commits by itself (a COMMIT sent as SQL, DDL on MySQL and
-    MariaDB, any statement on a database without transactions such as
-    ClickHouse) stays committed: no rollback, close or reap undoes it, and a
+    A rollback undoes only what the database can roll back. Work a statement
+    commits by itself (a COMMIT sent as SQL, DDL on MySQL and MariaDB) and
+    writes to a table engine or database without transactions (MySQL's MyISAM,
+    ClickHouse) stay committed: no rollback, close or reap undoes them, and a
     rollback still answers ``ok: True``.
 
     The server reaps a pipe that receives no call for 60 seconds and rolls its
     transaction back. The SDK sends no keepalive: keep a transaction's
     statements together, and do not hold one open across a wait for a person.
     After a reap the next call on the transaction fails with the server's
-    error, and nothing of it is committed but what a statement committed by
-    itself.
+    error, and nothing of it is committed but what no rollback undoes (above).
     """
 
     def __init__(self, pipe: Any, node_id: str) -> None:
@@ -170,28 +170,31 @@ class DatabaseTransaction:
         """Whether the transaction still takes statements (no commit, rollback or close yet)."""
         return self._state == 'open'
 
-    async def query(self, *, sql: str, params: list | dict | None = None) -> Dict[str, Any]:
+    async def query(self, *, sql: str, params: list | tuple | None = None) -> Dict[str, Any]:
         """
         Run one statement inside the transaction.
 
         Args:
             sql: Raw SQL statement to execute.
-            params: Optional positional values bound to it (``[7]`` for
-                ``$1``). Only SQL nodes hold transactions, so a dict of named
-                values is refused before anything is sent.
+            params: Optional positional values bound to it, as a list or a
+                tuple (``[7]`` or ``(7,)`` for ``$1``). Only SQL nodes hold
+                transactions and they take no named parameters, so a dict is
+                refused before anything is sent; named binds for graph
+                (Cypher) nodes go through :meth:`DatabaseApi.query`.
 
         Returns:
             Dict with ``rows`` and ``affected_rows``.
 
         Raises:
             ValueError: If ``sql`` is empty or whitespace-only, or ``params`` is
-                not a list.
+                neither a list nor a tuple.
             RuntimeError: If the transaction has ended.
             PipeException: If the server refuses or fails the statement; the
                 transaction stays open for a rollback.
         """
         # Step 1: the statement, its bind values and the transaction's state, checked before anything is sent; only a
-        # SQL node holds a transaction, and it binds positional values only
+        # SQL node holds a transaction, and it binds positional values only. The annotation names the same two
+        # forms; this check holds them for callers no type checker reads
         if not isinstance(sql, str) or not sql.strip():
             raise ValueError('sql must be a non-empty string')
         if params is not None and not isinstance(params, (list, tuple)):
@@ -263,8 +266,9 @@ class DatabaseTransaction:
         failure, or an answer that never came or has not come yet): the server
         may have applied it, so do not repeat its work on ``ok: False``.
         ``ok`` speaks of the transaction's own end only: a rollback cannot undo
-        work a statement committed by itself before it (see the class docs),
-        and still answers ``ok: True``.
+        work a statement committed by itself, or writes to a table engine or
+        database without transactions (see the class docs), and still answers
+        ``ok: True``.
 
         Returns:
             Dict with ``ok``.

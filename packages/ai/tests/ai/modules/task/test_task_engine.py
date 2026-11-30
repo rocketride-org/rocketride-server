@@ -128,6 +128,40 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     return t
 
 
+async def _reach_or_join(reached: asyncio.Event, call: asyncio.Future) -> None:
+    """
+    Wait for a held start's checkpoint; when it is not reached, join ``call`` before the test fails.
+
+    A call that raised before the checkpoint fails the test with its own error, not a timeout, and a call that
+    stalled before it is cancelled and joined, so none is left pending.
+
+    Args:
+        reached: Set when the start reaches its checkpoint.
+        call: The task making the start.
+
+    Raises:
+        Exception: What ``call`` raised before the checkpoint.
+        pytest.fail.Exception: The checkpoint was not reached within five seconds.
+    """
+    # Step 1: the checkpoint, or the call ending first, within the deadline; the checkpoint's wait never outlives it
+    checkpoint = asyncio.ensure_future(reached.wait())
+    try:
+        await asyncio.wait({checkpoint, call}, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        checkpoint.cancel()
+    if reached.is_set():
+        return
+
+    # Step 2: never reached: a call still running is cancelled, and the call is joined either way
+    call.cancel()
+    (outcome,) = await asyncio.gather(call, return_exceptions=True)
+
+    # Step 3: the call's own failure says why; otherwise it stalled before the checkpoint
+    if isinstance(outcome, Exception):
+        raise outcome
+    pytest.fail('the start never reached its checkpoint')
+
+
 # ---------------------------------------------------------------------------
 # _check_pipeline
 # ---------------------------------------------------------------------------
@@ -1954,9 +1988,10 @@ async def test_a_start_cancelled_while_the_runtime_starts_the_task_ends_its_run(
 
     t._launcher = MagicMock(task_data_path='/opt/data', start=start_that_never_returns)
 
-    # The start is cancelled while the runtime starts the task: the run is ended, then the cancellation goes on
+    # The start is cancelled while the runtime starts the task: the run is ended, then the cancellation goes on.
+    # A start that never gets there is joined, its own error raised
     start = asyncio.ensure_future(TaskEngine.start_task(t))
-    await asyncio.wait_for(reached.wait(), 5)
+    await _reach_or_join(reached, start)
     start.cancel()
     with pytest.raises(asyncio.CancelledError):
         await start

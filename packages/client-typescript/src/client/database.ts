@@ -88,28 +88,29 @@ const TRANSACTION_NOT_COMMITTED = 'TRANSACTION_NOT_COMMITTED';
  * `SAVEPOINT <name>`, before sending more (on PostgreSQL the transaction stays
  * aborted until then and commit is refused).
  *
- * Work a statement commits by itself (a COMMIT sent as SQL, DDL on MySQL and
- * MariaDB, any statement on a database without transactions such as
- * ClickHouse) stays committed: no rollback, close or reap undoes it, and a
+ * A rollback undoes only what the database can roll back. Work a statement
+ * commits by itself (a COMMIT sent as SQL, DDL on MySQL and MariaDB) and
+ * writes to a table engine or database without transactions (MySQL's MyISAM,
+ * ClickHouse) stay committed: no rollback, close or reap undoes them, and a
  * rollback still answers `ok: true`.
  *
  * The server reaps a pipe that receives no call for 60 seconds and rolls its
  * transaction back. The SDK sends no keepalive: keep a transaction's
  * statements together, and do not hold one open across a wait for a person.
  * After a reap the next call on the transaction fails with the server's
- * error, and nothing of it is committed but what a statement committed by
- * itself.
+ * error, and nothing of it is committed but what no rollback undoes (above).
  */
 export interface DatabaseTransaction {
 	/** Whether the transaction still takes statements (no commit, rollback or close yet). */
 	readonly isOpen: boolean;
 	/**
 	 * Run one statement inside the transaction; options as `DatabaseApi.query` takes them, without `token`/`nodeId`.
-	 * `params` is a positional array (`[7]` for `$1`): only SQL nodes hold transactions, so an object of named
-	 * values is refused before anything is sent.
+	 * `params` is a positional array only (`[7]` for `$1`): only SQL nodes hold transactions, and they take no
+	 * named values, so every overload types it as an array and an object passed without the types is refused
+	 * before anything is sent. Named binds for graph (Cypher) nodes go through `DatabaseApi.query`.
 	 */
 	query(options: { sql: string; params?: unknown[]; rowMode: 'array' }): Promise<{ rows: unknown[][]; affected_rows: number; truncated?: boolean }>;
-	query(options: { sql: string; params?: unknown[] | Record<string, unknown>; rowMode?: 'object' }): Promise<{ rows: Record<string, unknown>[]; affected_rows: number; truncated?: boolean }>;
+	query(options: { sql: string; params?: unknown[]; rowMode?: 'object' }): Promise<{ rows: Record<string, unknown>[]; affected_rows: number; truncated?: boolean }>;
 	query(options: { sql: string; params?: unknown[]; rowMode?: 'object' | 'array' }): Promise<{ rows: unknown[][] | Record<string, unknown>[]; affected_rows: number; truncated?: boolean }>;
 	/**
 	 * Commit and close the pipe, whatever the commit answers. Rejects once the
@@ -131,8 +132,9 @@ export interface DatabaseTransaction {
 	 * (any other commit failure, or an answer that never came or has not come
 	 * yet): the server may have applied it, so do not repeat its work then.
 	 * `ok` speaks of the transaction's own end only: a rollback cannot undo work
-	 * a statement committed by itself before it (see {@link DatabaseTransaction}),
-	 * and still answers `ok: true`.
+	 * a statement committed by itself, or writes to a table engine or database
+	 * without transactions (see {@link DatabaseTransaction}), and still answers
+	 * `ok: true`.
 	 */
 	rollback(): Promise<{ ok: boolean }>;
 	/** Close the pipe; a transaction not committed is rolled back by the server. Never rejects. */
@@ -205,17 +207,18 @@ class PipeTransaction implements DatabaseTransaction {
 	 * Run one statement inside the transaction, on its pipe.
 	 *
 	 * @param options.sql - Raw SQL statement.
-	 * @param options.params - Positional values bound to it (`[7]` for `$1`); only SQL nodes hold transactions, so named values are refused.
+	 * @param options.params - Positional values bound to it (`[7]` for `$1`), an array only: only SQL nodes hold transactions, and they take no named values.
 	 * @param options.rowMode - `'array'` for positional rows.
 	 * @returns `rows` and `affected_rows`.
 	 * @throws Error if `sql` is empty, `params` is not an array, or the transaction has ended; PipeException if the server fails the statement (the transaction stays open for a rollback).
 	 */
 	async query(options: { sql: string; params?: unknown[]; rowMode: 'array' }): Promise<{ rows: unknown[][]; affected_rows: number; truncated?: boolean }>;
-	async query(options: { sql: string; params?: unknown[] | Record<string, unknown>; rowMode?: 'object' }): Promise<{ rows: Record<string, unknown>[]; affected_rows: number; truncated?: boolean }>;
+	async query(options: { sql: string; params?: unknown[]; rowMode?: 'object' }): Promise<{ rows: Record<string, unknown>[]; affected_rows: number; truncated?: boolean }>;
 	async query(options: { sql: string; params?: unknown[]; rowMode?: 'object' | 'array' }): Promise<{ rows: unknown[][] | Record<string, unknown>[]; affected_rows: number; truncated?: boolean }>;
-	async query(options: { sql: string; params?: unknown[] | Record<string, unknown>; rowMode?: 'object' | 'array' }): Promise<{ rows: unknown[][] | Record<string, unknown>[]; affected_rows: number; truncated?: boolean }> {
+	async query(options: { sql: string; params?: unknown[]; rowMode?: 'object' | 'array' }): Promise<{ rows: unknown[][] | Record<string, unknown>[]; affected_rows: number; truncated?: boolean }> {
 		// Step 1: the statement, its bind values and the transaction's state, checked before anything is sent; only a
-		// SQL node holds a transaction, and it binds positional values only
+		// SQL node holds a transaction, and it binds positional values only. The overloads type params as an array;
+		// this check holds it for callers the types do not reach (plain JavaScript, a value typed `any`)
 		if (typeof options.sql !== 'string' || options.sql.trim() === '') {
 			throw new Error('sql must be a non-empty string');
 		}

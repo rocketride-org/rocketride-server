@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 164dd810cd3c6f74c74cc96dcdc3f5b1207e30a8
+// Source commit: d66a5ba5cf085f22c641e411b1385e674b7e6544
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -4779,25 +4779,26 @@ export declare function createSequelize(opts: CreateSequelizeOptions): Sequelize
  * `SAVEPOINT <name>`, before sending more (on PostgreSQL the transaction stays
  * aborted until then and commit is refused).
  *
- * Work a statement commits by itself (a COMMIT sent as SQL, DDL on MySQL and
- * MariaDB, any statement on a database without transactions such as
- * ClickHouse) stays committed: no rollback, close or reap undoes it, and a
+ * A rollback undoes only what the database can roll back. Work a statement
+ * commits by itself (a COMMIT sent as SQL, DDL on MySQL and MariaDB) and
+ * writes to a table engine or database without transactions (MySQL's MyISAM,
+ * ClickHouse) stay committed: no rollback, close or reap undoes them, and a
  * rollback still answers `ok: true`.
  *
  * The server reaps a pipe that receives no call for 60 seconds and rolls its
  * transaction back. The SDK sends no keepalive: keep a transaction's
  * statements together, and do not hold one open across a wait for a person.
  * After a reap the next call on the transaction fails with the server's
- * error, and nothing of it is committed but what a statement committed by
- * itself.
+ * error, and nothing of it is committed but what no rollback undoes (above).
  */
 export interface DatabaseTransaction {
     /** Whether the transaction still takes statements (no commit, rollback or close yet). */
     readonly isOpen: boolean;
     /**
      * Run one statement inside the transaction; options as `DatabaseApi.query` takes them, without `token`/`nodeId`.
-     * `params` is a positional array (`[7]` for `$1`): only SQL nodes hold transactions, so an object of named
-     * values is refused before anything is sent.
+     * `params` is a positional array only (`[7]` for `$1`): only SQL nodes hold transactions, and they take no
+     * named values, so every overload types it as an array and an object passed without the types is refused
+     * before anything is sent. Named binds for graph (Cypher) nodes go through `DatabaseApi.query`.
      */
     query(options: {
         sql: string;
@@ -4810,7 +4811,7 @@ export interface DatabaseTransaction {
     }>;
     query(options: {
         sql: string;
-        params?: unknown[] | Record<string, unknown>;
+        params?: unknown[];
         rowMode?: "object";
     }): Promise<{
         rows: Record<string, unknown>[];
@@ -4848,8 +4849,9 @@ export interface DatabaseTransaction {
      * (any other commit failure, or an answer that never came or has not come
      * yet): the server may have applied it, so do not repeat its work then.
      * `ok` speaks of the transaction's own end only: a rollback cannot undo work
-     * a statement committed by itself before it (see {@link DatabaseTransaction}),
-     * and still answers `ok: true`.
+     * a statement committed by itself, or writes to a table engine or database
+     * without transactions (see {@link DatabaseTransaction}), and still answers
+     * `ok: true`.
      */
     rollback(): Promise<{
         ok: boolean;

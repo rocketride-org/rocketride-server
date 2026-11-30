@@ -31,7 +31,7 @@ SQLAlchemy) and on a real SQLite file (what the database ends up holding).
 from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.pool import NullPool
 
 from ai.common.database import db_connection as db_connection_module
@@ -170,8 +170,13 @@ def test_transaction_aborted_is_false_when_the_driver_cannot_say():
 class _FakeNested:
     """Recording stand-in for a SQLAlchemy NestedTransaction (SAVEPOINT)."""
 
-    def __init__(self):
-        """Active, neither committed nor rolled back."""
+    def __init__(self, name):
+        """Active, neither committed nor rolled back.
+
+        Args:
+            name: The savepoint's name in the database, as SQLAlchemy keeps it on the handle.
+        """
+        self._savepoint = name
         self.committed = False
         self.rolled_back = False
         self.is_active = True
@@ -204,6 +209,18 @@ class _FakeTrans:
         self.rolled_back = True
 
 
+class _FakeDialect:
+    """Recording stand-in for the dialect: the savepoints released by name, outside any handle."""
+
+    def __init__(self):
+        """Nothing released yet."""
+        self.released = []
+
+    def do_release_savepoint(self, conn, name):
+        """Record a RELEASE SAVEPOINT sent by name."""
+        self.released.append(name)
+
+
 class _FakeConn:
     """Recording stand-in for a SQLAlchemy Connection: begin, begin_nested, close; no execute.
 
@@ -217,6 +234,7 @@ class _FakeConn:
         self.closed = False
         self.trans = None
         self.nested = []
+        self.dialect = _FakeDialect()
 
     def begin(self):
         """Open the root transaction."""
@@ -224,8 +242,8 @@ class _FakeConn:
         return self.trans
 
     def begin_nested(self):
-        """Take a savepoint."""
-        nested = _FakeNested()
+        """Take a savepoint, named as SQLAlchemy names its own."""
+        nested = _FakeNested(f'sa_savepoint_{len(self.nested) + 1}')
         self.nested.append(nested)
         return nested
 
@@ -340,14 +358,41 @@ def test_finish_ends_open_savepoints_with_the_transaction_and_keeps_the_connecti
 
 
 def test_rollback_to_savepoint_keeps_target_rerollbackable(faked):
-    """Postgres keeps the target after ROLLBACK TO: a repeated one runs against a freshly taken savepoint."""
+    """Postgres keeps the target after ROLLBACK TO: a repeated one runs against a freshly taken savepoint.
+
+    The savepoint each rollback left in place is released before the target is taken again, so repeated rollbacks
+    to one name do not pile up savepoints in the database.
+    """
     pc, engine = faked
     pc.execute('savepoint sp1', None, 'object', 10)
     pc.execute('rollback to savepoint sp1', None, 'object', 10)
     pc.execute('rollback to savepoint sp1', None, 'object', 10)
-    nested = engine.connections[0].nested
+    conn = engine.connections[0]
+    nested = conn.nested
     assert len(nested) == 3  # the original and one re-take per rollback
     assert nested[0].rolled_back and nested[1].rolled_back
+    assert conn.dialect.released == ['sa_savepoint_1', 'sa_savepoint_2']
+
+
+def test_a_release_in_an_aborted_transaction_is_refused_and_keeps_the_savepoint(faked, monkeypatch):
+    """PostgreSQL refuses RELEASE in an aborted transaction and keeps the savepoint; the pipe refuses it unsent.
+
+    The ROLLBACK TO that recovers the transaction then finds the savepoint where the caller left it.
+    """
+    # A savepoint, then a transaction the driver reports aborted, as psycopg does after a failed statement
+    pc, engine = faked
+    pc.execute('savepoint sp1', None, 'object', 10)
+    monkeypatch.setattr(db_connection_module, '_transaction_aborted', lambda conn: True)
+
+    # The RELEASE is refused, saying how to recover, and the savepoint is neither released nor forgotten
+    with pytest.raises(TransactionAbortedError, match='roll back to a savepoint'):
+        pc.execute('release savepoint sp1', None, 'object', 10)
+    nested = engine.connections[0].nested
+    assert not nested[0].committed and [name for name, _ in pc._savepoints] == ['sp1']
+
+    # The recovery rolls back to it
+    pc.execute('rollback to savepoint sp1', None, 'object', 10)
+    assert nested[0].rolled_back
 
 
 def test_rollback_to_then_release_succeeds(faked):
@@ -605,6 +650,63 @@ def test_a_savepoint_the_database_ended_does_not_fail_the_commit_of_later_work(e
     pc.finish(commit=True)
     assert _committed(engine) == ['before', 'after']
     assert pc.is_open and not pc.in_transaction
+    pc.close()
+
+
+def test_repeated_rollbacks_to_one_savepoint_leave_no_savepoint_behind(engine):
+    """Each ROLLBACK TO releases the savepoint it left in place before taking the target again.
+
+    Rolling back to one name twice and then releasing it releases every savepoint the pipe took, so a retry loop
+    holds one savepoint in the database, never one per attempt.
+    """
+    # Every statement sent, from a write and a savepoint rolled back to twice, then released
+    sent = []
+    event.listen(engine, 'before_cursor_execute', lambda conn, cursor, statement, *rest: sent.append(statement))
+    pc = PipeConnection(engine)
+    pc.begin()
+    pc.execute('INSERT INTO t (v) VALUES ($1)', ['keep'], 'object', 10)
+    pc.execute('savepoint retry', None, 'object', 10)
+    pc.execute('rollback to savepoint retry', None, 'object', 10)
+    pc.execute('rollback to savepoint retry', None, 'object', 10)
+    pc.execute('release savepoint retry', None, 'object', 10)
+
+    # One savepoint per take, each released in turn, and the transaction commits as usual
+    taken = [statement.split()[-1] for statement in sent if statement.startswith('SAVEPOINT')]
+    released = [statement.split()[-1] for statement in sent if statement.startswith('RELEASE')]
+    assert len(taken) == 3 and released == taken
+    pc.finish(commit=True)
+    assert _committed(engine) == ['keep']
+    pc.close()
+
+
+@pytest.mark.parametrize('end', ['release savepoint b', 'rollback to savepoint b'])
+def test_a_savepoint_sql_sent_as_written_discarded_fails_once_and_leaves_the_pipe_usable(engine, end):
+    """A savepoint the pipe holds, discarded by SQL it sent as written, fails when named and is then forgotten.
+
+    A savepoint statement carrying a comment is not one the pipe recognises, so it reaches the database as
+    written: here a ROLLBACK TO a savepoint taken the same way discards the pipe's own, taken after it. Naming that
+    one fails in the database's words, as it would on the database itself; a repeat is refused as unknown rather
+    than answering for a savepoint that is gone, and the pipe's next statement and its commit run as usual.
+    """
+    # A write, a savepoint the pipe does not manage, one it does, and a rollback to the first sent as written
+    pc = PipeConnection(engine)
+    pc.begin()
+    pc.execute('INSERT INTO t (v) VALUES ($1)', ['keep'], 'object', 10)
+    pc.execute('SAVEPOINT /* as written */ a', None, 'object', 10)
+    pc.execute('savepoint b', None, 'object', 10)
+    pc.execute('INSERT INTO t (v) VALUES ($1)', ['undone'], 'object', 10)
+    pc.execute('ROLLBACK /* as written */ TO a', None, 'object', 10)
+
+    # The discarded savepoint fails in the database's words, then is unknown to the pipe
+    with pytest.raises(Exception, match='no such savepoint'):
+        pc.execute(end, None, 'object', 10)
+    with pytest.raises(ValueError, match='unknown savepoint: b'):
+        pc.execute(end, None, 'object', 10)
+
+    # Nothing is left refusing the pipe's statements: a write runs, and the commit keeps what the transaction holds
+    pc.execute('INSERT INTO t (v) VALUES ($1)', ['after'], 'object', 10)
+    pc.finish(commit=True)
+    assert _committed(engine) == ['keep', 'after']
     pc.close()
 
 

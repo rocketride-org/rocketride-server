@@ -811,6 +811,24 @@ def test_a_joined_read_that_fails_rolls_back_only_its_own_savepoint(glb):
     pipe.endInstance()
 
 
+def test_a_lane_batch_that_is_the_transactions_first_write_goes_with_its_rollback(glb):
+    """On the base's SQLite engine a begin opens the transaction at once, so a batch written first nests in it.
+
+    Left to the sqlite3 driver, nothing would be open until the first write: the batch's savepoint would open a
+    transaction of its own, and its release would commit the rows out of the reach of the caller's rollback.
+    """
+    # A begin, then the lane's batch as the transaction's first write
+    pipe = _pipe(glb)
+    pipe.begin({})
+    pipe.writeAnswers(_answers([{'v': 'lane'}]))
+
+    # Visible inside, committed nowhere, and gone with the rollback
+    assert _values(pipe) == ['lane'] and _committed(glb) == []
+    pipe.rollback({})
+    assert _committed(glb) == []
+    pipe.endInstance()
+
+
 def test_the_insert_lanes_rows_are_part_of_the_transaction_and_go_with_its_rollback(glb):
     """The answers lane writes into the open transaction: visible inside, committed nowhere, gone on rollback."""
     # A transaction holding one write, then a batch through the answers lane
@@ -894,6 +912,65 @@ def test_where_ddl_would_commit_the_transaction_the_table_is_created_on_a_connec
     assert len(handed) == 1 and handed[0] is not pipe._db._conn
     assert glb.schema == {'v': ('TEXT', '')}
     assert _values(pipe) == ['caller', 'lane'] and _committed(glb) == []
+    pipe.endInstance()
+
+
+@pytest.mark.parametrize('in_transaction', [False, True], ids=['unit', 'transaction'])
+def test_a_table_another_pipe_created_after_the_lane_looked_takes_the_batch(tmp_path, monkeypatch, in_transaction):
+    """The lane found no table, and another pipe created it before the lane's CREATE TABLE: the batch goes in.
+
+    The CREATE fails because the table exists. The batch reads that table's columns and binds them, one its first
+    row lacks included, and publishes no map of its own, since it created nothing.
+    """
+    # A node whose table was missing at its start, created since by another pipe with a column of its own
+    path = tmp_path / 'fresh.db'
+    sqlite3.connect(path).close()
+    glb = _SqliteGlobal(path, table='fresh')
+    glb.beginGlobal()
+    raw = sqlite3.connect(path)
+    raw.execute('CREATE TABLE fresh (id INTEGER PRIMARY KEY, v TEXT, size INTEGER)')
+    raw.commit()
+    raw.close()
+
+    # The lane's look ran before that creation: it reads the table as missing, once
+    looks = []
+    real_exists = glb._tableExists
+
+    def looked_too_early(conn, table):
+        """Answer the lane's first look as missing, and every later one as the database does."""
+        looks.append(table)
+        return len(looks) > 1 and real_exists(conn, table)
+
+    monkeypatch.setattr(glb, '_tableExists', looked_too_early)
+    pipe = _pipe(glb)
+    if in_transaction:
+        pipe.begin({})
+    pipe._insertData([{'v': 'a'}, {'v': 'b', 'size': 7}])
+
+    # Both rows are in, the second with its size, and the shared map is still the one the node started with
+    assert pipe.execute({'sql': 'SELECT v, size FROM fresh ORDER BY id'})['rows'] == [
+        {'v': 'a', 'size': None},
+        {'v': 'b', 'size': 7},
+    ]
+    assert glb.schema == {}
+    if in_transaction:
+        pipe.commit({})
+    pipe.endInstance()
+
+
+def test_a_table_that_could_not_be_created_fails_the_batch(tmp_path, monkeypatch):
+    """A CREATE TABLE that created nothing, with the table still missing after it, fails the batch."""
+    # A node whose table is missing, and a DDL that creates nothing
+    path = tmp_path / 'fresh.db'
+    sqlite3.connect(path).close()
+    glb = _SqliteGlobal(path, table='fresh')
+    glb.beginGlobal()
+    monkeypatch.setattr(glb, '_createTableFromData', lambda conn, table, items: None)
+    pipe = _pipe(glb)
+
+    # The batch fails, naming the table
+    with pytest.raises(RuntimeError, match='"fresh" does not exist and could not be created'):
+        pipe._insertData([{'v': 'a'}])
     pipe.endInstance()
 
 

@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-11-30T11:22:40.302Z
-// Source commit: 7474e090f5817428c9b309229e4c5f59ea05e2a9
+// Generated:     2026-11-30T23:31:32.030Z
+// Source commit: d66a5ba5cf085f22c641e411b1385e674b7e6544
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -149,8 +149,11 @@ export declare class DAPException extends Error {
      * A `TASK_ENV_CHANGED` refusal lists the `ROCKETRIDE_*` variables whose
      * values differ from those the running pipeline uses (names only, never a
      * value), so a caller can show them without parsing the message. Every
-     * exception carries the field: an empty array when the packet lists none
-     * (any other failure, or a server that predates the field).
+     * exception this SDK constructs sets the field: an empty array when the
+     * packet lists none (any other failure, or a server that predates the
+     * field). It is declared optional only so that an exception type of an
+     * older contract, which predates the field, stays assignable to this one;
+     * under strict typing read it as `err.names ?? []`.
      */
     readonly names?: readonly string[];
     /**
@@ -4837,16 +4840,27 @@ export declare function createSequelize(opts: CreateSequelizeOptions): Sequelize
  * `SAVEPOINT <name>`, before sending more (on PostgreSQL the transaction stays
  * aborted until then and commit is refused).
  *
+ * A rollback undoes only what the database can roll back. Work a statement
+ * commits by itself (a COMMIT sent as SQL, DDL on MySQL and MariaDB) and
+ * writes to a table engine or database without transactions (MySQL's MyISAM,
+ * ClickHouse) stay committed: no rollback, close or reap undoes them, and a
+ * rollback still answers `ok: true`.
+ *
  * The server reaps a pipe that receives no call for 60 seconds and rolls its
  * transaction back. The SDK sends no keepalive: keep a transaction's
  * statements together, and do not hold one open across a wait for a person.
- * After a reap the next call on the transaction fails with the server's error
- * and nothing of it is committed.
+ * After a reap the next call on the transaction fails with the server's
+ * error, and nothing of it is committed but what no rollback undoes (above).
  */
 export interface DatabaseTransaction {
     /** Whether the transaction still takes statements (no commit, rollback or close yet). */
     readonly isOpen: boolean;
-    /** Run one statement inside the transaction; options as `DatabaseApi.query` takes them, without `token`/`nodeId`. */
+    /**
+     * Run one statement inside the transaction; options as `DatabaseApi.query` takes them, without `token`/`nodeId`.
+     * `params` is a positional array only (`[7]` for `$1`): only SQL nodes hold transactions, and they take no
+     * named values, so every overload types it as an array and an object passed without the types is refused
+     * before anything is sent. Named binds for graph (Cypher) nodes go through `DatabaseApi.query`.
+     */
     query(options: {
         sql: string;
         params?: unknown[];
@@ -4858,7 +4872,7 @@ export interface DatabaseTransaction {
     }>;
     query(options: {
         sql: string;
-        params?: unknown[] | Record<string, unknown>;
+        params?: unknown[];
         rowMode?: "object";
     }): Promise<{
         rows: Record<string, unknown>[];
@@ -4874,14 +4888,31 @@ export interface DatabaseTransaction {
         affected_rows: number;
         truncated?: boolean;
     }>;
-    /** Commit and close the pipe, whatever the commit answers. Rejects once the transaction has ended. */
+    /**
+     * Commit and close the pipe, whatever the commit answers. Rejects once the
+     * transaction has ended. A refusal carries the PipeException `code`
+     * `TRANSACTION_NOT_COMMITTED` only when the transaction wrote nothing (no
+     * statement or insert batch ran in it, savepoint statements aside), so
+     * nothing of it can be in the database. Every other failure (any other
+     * refusal, the database failing the COMMIT, an answer that never came)
+     * leaves the outcome unknown: some or all of it may have been committed.
+     */
     commit(): Promise<{
         ok: boolean;
     }>;
     /**
      * Roll back and close the pipe. Once the transaction has ended it never
      * rejects, so a rollback in a `catch` never replaces the error it handles:
-     * `ok: true` when it ended without a commit, `ok: false` when it committed.
+     * `ok: true` only when it certainly ended without a commit (rolled back,
+     * closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
+     * once the pipe has closed when another rollback or close is still under
+     * way; `ok: false` when it committed or when a commit's outcome is unknown
+     * (any other commit failure, or an answer that never came or has not come
+     * yet): the server may have applied it, so do not repeat its work then.
+     * `ok` speaks of the transaction's own end only: a rollback cannot undo work
+     * a statement committed by itself, or writes to a table engine or database
+     * without transactions (see {@link DatabaseTransaction}), and still answers
+     * `ok: true`.
      */
     rollback(): Promise<{
         ok: boolean;
@@ -5119,9 +5150,13 @@ export declare class DatabaseApi {
      * closes the pipe either way.
      *
      * @param options.token - Pipeline token (control id or address) for the pipe.
-     * @param options.nodeId - Target database node ID. When empty each call
-     *   broadcasts to the pipe's tool-lane nodes; the first database node
-     *   handles it. Pin it when the pipeline has more than one database node.
+     * @param options.nodeId - Target database node ID. When empty, `begin`
+     *   broadcasts to the pipe's tool-lane nodes and the first database node
+     *   takes it; the transaction's later calls go to the node that answered
+     *   (`begin` names it), so no other node with an `execute` tool runs a
+     *   statement outside the transaction. A server whose `begin` names no node
+     *   leaves them broadcast: pin it then when the pipeline has more than one
+     *   node with an `execute` tool.
      * @param fn - Optional callback that runs inside the transaction.
      * @returns The transaction, or the callback's result.
      * @throws Error if `token` is empty; PipeException if the pipe cannot be opened or `begin` is refused.
@@ -5957,11 +5992,13 @@ export declare class DataPipe {
      * accepted cancel, close() finishes nothing (what the pipe still held is
      * dropped, and no node's close-time work completes the object) and rejects
      * with a PipeException whose `code` is `TASK_CANCELLED`. A cancel is accepted
-     * until close() hands the object to the pipeline's close, including while
-     * close() is still working on a text body. A cancel sent after that is
-     * refused with a PipeException saying it is too late, because a node may
-     * already have committed the object, and close() then returns the object's
-     * result as usual. Work a node finished before the cancel landed is not undone.
+     * until the engine's close pass begins: while close() frames the end of the
+     * object and while the nodes' flush pass runs (where a text body is worked on,
+     * and the nodes finish their output), it still lands. A cancel sent once the
+     * close pass has begun is refused with a PipeException saying it is too late,
+     * because a node may already have committed the object, and close() then
+     * returns the object's result as usual. Work a node finished before the cancel
+     * landed is not undone.
      * Cancelling a pipe with nothing in flight makes its next write fail at once. This is how a caller stops a request:
      * neither the SDK nor the server adds a deadline of its own (a `requestTimeout`
      * configured on the client still applies, as the caller's own bound).
@@ -5970,7 +6007,7 @@ export declare class DataPipe {
      * complete.
      *
      * @throws Error if the pipe is not open
-     * @throws PipeException if the server refuses the cancel, among others because it is too late: close() has already handed the object to the pipeline's close
+     * @throws PipeException if the server refuses the cancel, among others because it is too late: the engine's close pass has begun (the flush pass before it still takes a cancel)
      *
      * @example
      * ```typescript
@@ -6504,7 +6541,9 @@ export declare class RocketRideClient extends DAPClient {
      *
      * Your own dev run restarts with the environment `use()` sends: the
      * client's `ROCKETRIDE_*` values with `options.env` laid over them, the
-     * top layer of its environment chain. A team's DEPLOYED run (`teamId`)
+     * top layer of its environment chain. A one-off value passed to an
+     * earlier `use()` or `submit()` is not kept: pass it in `options.env`
+     * again, where it keeps its precedence. A team's DEPLOYED run (`teamId`)
      * takes no caller environment: the client's values are not sent for it,
      * and an `env` passed is forwarded as given and not applied.
      *

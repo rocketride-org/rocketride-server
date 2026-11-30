@@ -466,16 +466,19 @@ class TestTransaction:
 
     @pytest.mark.asyncio
     async def test_named_params_are_refused_before_anything_is_sent(self):
-        """Only SQL nodes hold transactions and they bind positionally: a dict of params raises, a list binds."""
+        """Only SQL nodes hold transactions and they bind positionally: a dict of params raises, a list or tuple binds."""
         api, fake = make_api()
         tx = await api.transaction(token=TOKEN)
         with pytest.raises(ValueError, match='positional bind values'):
             await tx.query(sql='SELECT :id', params={'id': 7})
         assert fake.pipes[0].tools == ['begin']
 
-        # Positional values still bind, and the transaction is still open
+        # Positional values still bind, as a list or a tuple (the two forms the annotation names), and the
+        # transaction is still open
         await tx.query(sql='SELECT $1', params=[7])
+        await tx.query(sql='SELECT $1, $2', params=(7, 8))
         assert fake.pipes[0].tool_calls[1]['input'] == {'sql': 'SELECT $1', 'params': [7]}
+        assert fake.pipes[0].tool_calls[2]['input'] == {'sql': 'SELECT $1, $2', 'params': (7, 8)}
         assert tx.is_open
         await tx.close()
 

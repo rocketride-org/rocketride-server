@@ -364,7 +364,8 @@ describe('DatabaseApi.transaction', () => {
 		const f = fakeClient();
 		const db = new DatabaseApi(f.client);
 		const tx = await db.transaction({ token: 't' });
-		// The object form type-checks through the shared options shape, and is refused at run time
+		// The object form does not type-check on any overload; passed without the types, it is refused at run time
+		// @ts-expect-error a transaction's params are a positional array only
 		await expect(tx.query({ sql: 'SELECT :id', params: { id: 7 } })).rejects.toThrow('positional bind values');
 		expect(toolsOf(f.pipes[0])).toEqual(['begin']);
 		// Positional values still bind, and the transaction is still open
