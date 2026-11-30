@@ -305,7 +305,7 @@ async def _begin_with_a_row(conn, pipe_id):
         conn: The DataConn.
         pipe_id: The open pipe.
     """
-    assert await _tool(conn, 'begin', pipe_id) == {'ok': True}
+    assert await _tool(conn, 'begin', pipe_id) == {'ok': True, 'nodeId': 'db_1'}
     await _tool(conn, 'execute', pipe_id, sql="INSERT INTO t (v) VALUES ('uncommitted')")
 
 
@@ -603,21 +603,21 @@ async def test_a_standalone_tool_call_is_one_committed_unit_on_a_binding_of_its_
 
 
 @pytest.mark.asyncio
-async def test_two_pipes_of_two_callers_end_independently(glb, monkeypatch):
-    """Two callers' pipes on one IGlobal: one is reaped idle and rolls back, the other commits and closes."""
-    # Two callers, a pipe each
+async def test_two_pipes_on_one_connection_end_independently(glb, monkeypatch):
+    """Two pipes on one IGlobal and one data connection: one is reaped idle and rolls back, the other commits and closes."""
+    # Two pipes of one connection; the node keeps a connection per pipe, so who calls takes no part here
     engine = _Engine(glb)
     conn = _connection(engine, monkeypatch)
     first, second = await _open(conn), await _open(conn)
 
-    # The first caller writes and goes quiet; the second waits for it to be reaped, then writes and commits
+    # The first pipe writes and goes quiet; the second waits for it to be reaped, then writes and commits
     await _begin_with_a_row(conn, first)
     conn._pipe_map[second].in_use = True  # the second caller is busy, so the reap passes it by
     await _reap_idle(conn, engine, monkeypatch)
     conn._pipe_map[second].in_use = False
 
     # The second caller's own transaction, untouched by the first's end
-    assert await _tool(conn, 'begin', second) == {'ok': True}
+    assert await _tool(conn, 'begin', second) == {'ok': True, 'nodeId': 'db_1'}
     await _tool(conn, 'execute', second, sql="INSERT INTO t (v) VALUES ('second')")
     await _tool(conn, 'commit', second)
     await conn._close({}, {'pipeId': second})

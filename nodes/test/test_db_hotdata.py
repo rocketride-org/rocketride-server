@@ -593,13 +593,24 @@ def test_concurrent_first_calls_of_one_request_create_exactly_one():
     g.client = SimpleNamespace(create_database=_slow_create)
     inst = _instance(g)
 
-    results = []
-    threads = [threading.Thread(target=lambda: results.append(inst._database())) for _ in range(8)]
+    # Each worker keeps what its call returned, or what it raised
+    results, errors = [], []
+
+    def call():
+        """One tool call's lookup of the request's database."""
+        try:
+            results.append(inst._database())
+        except Exception as e:  # noqa: BLE001 - every failure is asserted below
+            errors.append(e)
+
+    threads = [threading.Thread(target=call) for _ in range(8)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
 
+    # Every call returned, all with the one database
+    assert errors == [] and len(results) == len(threads)
     assert len(created) == 1, f'expected exactly one database, got {len(created)}'
     assert all(r is results[0] for r in results)
 
@@ -689,6 +700,42 @@ def test_two_first_requests_of_one_caller_keep_one_database():
     )
     assert _instance(g)._database() == {'id': 'db-other'}
     assert deleted == ['db-mine'] and g.node_state.get(_database_key(g)) == {'id': 'db-other'}
+
+
+class _RefusingState(_FakeState):
+    """A caller's state whose save of the database record fails, after storing it or before."""
+
+    def __init__(self, *, stores: bool):
+        """Fail every put; ``stores`` says whether the value lands first (an answer lost after the write)."""
+        super().__init__()
+        self.stores = stores
+
+    def put(self, key, value, ttl=None):
+        """Store the value only when the failure comes after the write, then fail."""
+        if self.stores:
+            super().put(key, value, ttl)
+        raise RuntimeError('state.put: the server did not answer')
+
+
+@pytest.mark.parametrize('stores', [False, True])
+def test_a_database_whose_save_failed_is_deleted_unless_the_save_landed(stores):
+    """A created database the caller's state never names is deleted; one the failed save stored after all stays."""
+    # Step 1: a first request whose save of the new database raises
+    deleted = []
+    g = _global()
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: {'id': 'db-new'}, delete_database=lambda database_id: deleted.append(database_id)
+    )
+    state = _RefusingState(stores=stores)
+
+    # Step 2: the request fails with the save's error, and nothing of it stays on the instance
+    inst = _instance(g, state)
+    with pytest.raises(RuntimeError, match='did not answer'):
+        inst._database()
+    assert inst._database_record is None
+
+    # Step 3: a database no record names is deleted; one the save stored is the caller's and stays
+    assert deleted == ([] if stores else ['db-new'])
 
 
 def test_nothing_of_a_caller_is_left_on_the_global():

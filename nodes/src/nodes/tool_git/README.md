@@ -109,7 +109,8 @@ ends, whether it completed, failed or was cancelled. A clone on one engine's dis
 reached from another request or another engine, so nothing of it is kept: callers never see
 each other's working trees, and each request of the same caller starts afresh, cloning the
 configured URL again when a tool first needs it. **The agent pushes what it wants to keep**;
-commits and files left unpushed are gone when the request ends. A configured local path is
+commits and files left unpushed are gone when the request ends. Only a clone has a remote to
+push to: a repository `init` made has none, and no tool adds one, so its work cannot be kept. A configured local path is
 not a working area: it is opened in place and never deleted. No setting controls this
 lifetime: it is always one request.
 

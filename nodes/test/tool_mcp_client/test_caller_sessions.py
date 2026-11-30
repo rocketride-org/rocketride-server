@@ -62,7 +62,7 @@ try:
     from tool_mcp_client.IGlobal import IGlobal, ToolUnavailableError  # noqa: E402
     from tool_mcp_client.IInstance import IInstance  # noqa: E402
     from tool_mcp_client.mcp_stdio_client import McpToolDef  # noqa: E402
-    from tool_mcp_client.mcp_streamable_http_client import McpHttpStatusError  # noqa: E402
+    from tool_mcp_client.mcp_streamable_http_client import McpHttpStatusError, McpStreamableHttpClient  # noqa: E402
 finally:
     for _name, _mod in _saved_core.items():
         if _mod is None:
@@ -110,11 +110,12 @@ class _FakeServer:
     """A remote MCP server keeping a session per Mcp-Session-Id, with what each session was asked."""
 
     def __init__(self):
-        """No session yet."""
+        """No session yet, and the one tool every session offers."""
         self.sessions = {}
         self.started = 0
         self.attached = []
         self.deleted = []
+        self.tools = ['note']
 
     def end(self, session_id):
         """End a session on the server's side, as an idle timeout does."""
@@ -155,9 +156,10 @@ class _FakeHttpClient:
             raise McpHttpStatusError(status=404, url=self.endpoint)
 
     def list_tools(self):
-        """The one tool the server offers."""
+        """The tools the server offers now."""
         self._live()
-        return [McpToolDef(name='note', description='keep a note', inputSchema={'type': 'object', 'properties': {}})]
+        schema = {'type': 'object', 'properties': {}}
+        return [McpToolDef(name=name, description='keep a note', inputSchema=schema) for name in self._server.tools]
 
     def call_tool(self, *, name, arguments):
         """Record the call in its session and say which session took it."""
@@ -242,13 +244,20 @@ def test_two_callers_on_one_global_get_two_stdio_processes_ended_with_their_requ
 
 def test_a_failed_request_still_terminates_its_stdio_process(monkeypatch):
     """A request whose call failed (a tool the server lacks) still ends its process."""
+    # Step 1: one call starts the process, a second fails on a tool the server lacks; the
+    # request ends whatever happens, so no assertion can leave the process running
     g = _stdio(monkeypatch)
     inst = _request(g)
-    inst._tool_invoke_dynamic(tool_name='srv.echo_tool', input_obj={})
-    with pytest.raises(ToolUnavailableError):
-        inst._tool_invoke_dynamic(tool_name='srv.ghost_tool', input_obj={})
-    process = inst._client._proc
-    inst.endInstance()
+    process = None
+    try:
+        inst._tool_invoke_dynamic(tool_name='srv.echo_tool', input_obj={})
+        process = inst._client._proc
+        with pytest.raises(ToolUnavailableError):
+            inst._tool_invoke_dynamic(tool_name='srv.ghost_tool', input_obj={})
+    finally:
+        inst.endInstance()
+
+    # Step 2: the end of the request terminated the process
     process.wait(timeout=10)
     assert process.poll() is not None
 
@@ -385,6 +394,113 @@ def test_parallel_first_calls_of_one_request_start_one_session(monkeypatch):
     for thread in threads:
         thread.join(timeout=10)
     assert server.started == 2 and len(server.sessions['s-2']) == 6
+
+
+def test_a_catalog_read_on_a_session_the_server_ended_replaces_it_and_reads_the_new_catalog(monkeypatch):
+    """A refresh whose rejoined session answers 404 replaces the session first, rather than keep the old catalog."""
+    # Step 1: the caller's session, saved and then ended by the server, which now offers one tool more
+    clock = [1000.0]
+    monkeypatch.setattr(iglobal_module, '_monotonic', lambda: clock[0])
+    server = _FakeServer()
+    g = _remote(monkeypatch, server)
+    state = _FakeState()
+    _request(g, state)._tool_invoke_dynamic(tool_name='srv.note', input_obj={})
+    server.end('s-2')
+    server.tools.append('pad')
+
+    # Step 2: a later request lists the tools once the catalog is due: a new session, the new catalog
+    clock[0] += iglobal_module.REFRESH_MIN_INTERVAL_S
+    again = _request(g, state)
+    assert sorted(tool['name'] for tool in again._tool_query_dynamic()) == ['srv.note', 'srv.pad']
+    assert state.get(_key(g)) == 's-3'
+
+    # Step 3: the newly offered tool is callable on that session
+    assert again._tool_invoke_dynamic(tool_name='srv.pad', input_obj={}) == {'session': 's-3'}
+
+
+def test_parallel_calls_on_one_ended_session_both_recover(monkeypatch):
+    """Two calls that both get a 404 from one ended rejoined session both run again, on one new session."""
+    # Step 1: a request that rejoined the caller's session, which the server has ended
+    server = _FakeServer()
+    g = _remote(monkeypatch, server)
+    state = _FakeState()
+    _request(g, state)._tool_invoke_dynamic(tool_name='srv.note', input_obj={})
+    server.end('s-2')
+    inst = _request(g, state)
+    ended = inst._session()
+    barrier = threading.Barrier(2)
+
+    def call(client):
+        """Fail on the ended session only once both calls have reached it; run on any other."""
+        if client is ended:
+            barrier.wait(timeout=10)
+            client._live()
+        return client.call_tool(name='note', arguments={})
+
+    # Step 2: both calls fail on the ended client; the first replaces it, the second finds it
+    # replaced and runs again on the replacement instead of failing with the old session's 404
+    results, errors = [], []
+
+    def worker():
+        """One tool call of the request."""
+        try:
+            results.append(inst._with_session(call))
+        except Exception as e:  # noqa: BLE001 - every failure is asserted below
+            errors.append(e)
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    # Step 3: both succeeded, on the one new session, saved in place of the ended one
+    assert errors == [] and results == [{'session': 's-3'}, {'session': 's-3'}]
+    assert server.started == 3 and state.get(_key(g)) == 's-3'
+
+
+def test_a_kept_session_is_kept_for_its_full_time_from_the_end_of_its_request(monkeypatch):
+    """The end of a request writes the session's id again with the full keep time, while it is still the caller's."""
+    # Step 1: a request on the caller's session; its saved id is then left with a shortened ttl
+    server = _FakeServer()
+    g = _remote(monkeypatch, server, sessionKeepMinutes=30)
+    state = _FakeState()
+    inst = _request(g, state)
+    inst._tool_invoke_dynamic(tool_name='srv.note', input_obj={})
+    state.ttls[_key(g)] = 1
+
+    # Step 2: the request's end keeps it for the full keep time again
+    inst.endInstance()
+    assert state.get(_key(g)) == 's-2' and state.ttls[_key(g)] == 30 * 60
+
+    # Step 3: a session another request of the caller saved since is never replaced by an ending one
+    other = _request(g, state)
+    other._tool_invoke_dynamic(tool_name='srv.note', input_obj={})
+    state.put(_key(g), 's-other', ttl=30 * 60)
+    other.endInstance()
+    assert state.get(_key(g)) == 's-other'
+
+
+def test_request_ids_never_repeat_in_a_session_its_clients_share():
+    """Each client that attaches to one session sends ids of its own: never the 1 its initialize used."""
+    # Step 1: the streamable client, its requests recorded instead of sent
+    sent = []
+
+    def recorded(client):
+        """Record every request id ``client`` sends, answering each with an empty result."""
+        client._post_request_and_wait = lambda *, req_id, payload: (sent.append((req_id, payload['id'])), ({}, {}))[1]
+        return client
+
+    # Step 2: two clients on one session, as two requests of the caller rejoin it, each sending twice
+    for _ in range(2):
+        client = recorded(McpStreamableHttpClient(endpoint='https://mcp.example.com/mcp'))
+        client.attach('s-1')
+        client._request('tools/list', None)
+        client._request('tools/list', None)
+
+    # Step 3: four requests, four distinct ids, each answered under the id it was sent with
+    ids = [req_id for req_id, _ in sent]
+    assert len(set(ids)) == 4 and all(req_id == sent_id for req_id, sent_id in sent)
 
 
 def test_the_node_passes_its_lints():

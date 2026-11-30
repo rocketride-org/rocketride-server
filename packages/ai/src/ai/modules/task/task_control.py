@@ -51,6 +51,7 @@ names the held engine, so the many ``control.task.<...>`` call sites read as
 "the engine this control holds".
 """
 
+import asyncio
 import copy
 import hashlib
 import json
@@ -801,10 +802,14 @@ class Drain:
     Attributes:
         engine: The engine the requests are open on.
         global_key: The global key they opened under.
+        index_map: Author id <-> stack index of the pipeline they opened
+            under: their flow events name components as that pipeline did,
+            whatever the control's new pipeline calls its stack indexes.
     """
 
     engine: 'TaskEngine'
     global_key: str
+    index_map: Optional[IndexMap] = field(default=None, compare=False)
 
 
 # ==== The control ==============================================================
@@ -903,6 +908,11 @@ class TaskControl:
             through the control starts or joins that engine.
         draining: The engines this control's spec moved off while requests
             through it were open there, each held until its last one ends.
+        restarting: Set while a restart puts its spec on the control and
+            tells its listeners that the run moved; a request that would start
+            or join the engine the restart moved it to waits for it, so the
+            moved run's ``end`` reaches every listener before the new engine's
+            ``begin`` can.
     """
 
     # Display id: the address
@@ -1040,6 +1050,10 @@ class TaskControl:
     # each keeps this control's hold until its last request ends
     draining: List[Drain] = field(default_factory=list, repr=False, compare=False)
 
+    # Set while a restart applies its spec and announces the move: the next
+    # engine's start waits for it, so the moved run's end is told first
+    restarting: Optional[asyncio.Event] = field(default=None, repr=False, compare=False)
+
     @property
     def owner_type(self) -> str:
         """``'user'``, ``'team'`` or ``'org'``: who owns this control, the run_kind default when unstamped."""
@@ -1091,21 +1105,28 @@ class TaskControl:
             self.index_cache = index_map_of(self.pipeline or {}, self.source)
         return self.index_cache
 
-    def author_flow(self, body: Dict[str, Any]) -> Dict[str, Any]:
+    def author_flow(self, body: Dict[str, Any], engine: Optional['TaskEngine'] = None) -> Dict[str, Any]:
         """
         A flow event body as this control's user wrote the pipeline: stack indexes become author ids (C.23).
 
         ``component`` names a component on ``enter``/``leave`` and the object
         on ``begin``/``end``; ``pipes`` is the object name followed by the
-        component stack. Only components are translated.
+        component stack. Only components are translated. An event from an
+        engine a restart moved the control off (a request still open there,
+        ``draining``) is named by the pipeline that request opened under.
 
         Args:
             body: This control's copy of an ``apaevt_flow`` body, updated in place.
+            engine: The engine the event came from, or None for the control's own.
 
         Returns:
             The same body.
         """
-        names = self.index_map
+        # Step 1: the names of the pipeline the event's request opened under: a drained engine's own, else this one's
+        drained = next((drain.index_map for drain in self.draining if drain.engine is engine), None)
+        names = drained if drained is not None else self.index_map
+
+        # Step 2: the components it names, by those names
         if body.get('op') in ('enter', 'leave'):
             body['component'] = names.author(body.get('component'))
         pipes = body.get('pipes')

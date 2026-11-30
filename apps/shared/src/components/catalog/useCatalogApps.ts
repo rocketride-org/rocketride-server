@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AppManifestEntry } from 'shell';
 import { getShellApi } from 'shell';
 import { signedOutEntries } from './agentEntry';
-import { appendCatalogPage, readCatalog, retryReadState } from './catalogPaging';
+import { appendCatalogPage, firstPageTimeoutState, readCatalog, retryReadState } from './catalogPaging';
 
 // Shell runtime access flows through the single curated contract accessor.
 const { ConnectionManager } = getShellApi();
@@ -100,8 +100,8 @@ export function useCatalogApps(query?: CatalogQuery): CatalogResult {
 
 		// Stops the poll. Safe to call before `timer` is assigned (timeout may fire first).
 		const stopPolling = () => { stopped = true; if (timer) clearInterval(timer); timer = undefined; };
-		// Set once the read itself has begun (the connection was attached).
-		let started = false;
+		// Set once this read's first page has landed: attaching alone is not an answer.
+		let firstPageLanded = false;
 
 		// Re-enter the loading state whenever the query changes or the viewer signs in.
 		// A Retry keeps the entries a partial load holds on screen while it reads again.
@@ -111,12 +111,13 @@ export function useCatalogApps(query?: CatalogQuery): CatalogResult {
 
 		// Surface an error state if nothing ever loads (e.g. the connection never attaches),
 		// and stop retrying — there's no point continuing on the same cadence after timing out.
-		// A Retry over held entries that never got to read fails the same way, so its notice
-		// and its Retry come back instead of "loading the rest" forever.
+		// A Retry over held entries whose first page has not landed fails the same way, whether
+		// its request was never sent or is still pending, so its notice and its Retry come back
+		// instead of "loading the rest" forever.
 		const timeoutId = setTimeout(() => {
 			if (cancelled) return;
 			stopPolling();
-			setResult((r) => (r.loading ? { ...r, loading: false, timedOut: true } : !started && r.loadingMore ? { ...r, loadingMore: false, failed: true } : r));
+			setResult((r) => firstPageTimeoutState(r, firstPageLanded));
 		}, CATALOG_TIMEOUT_MS);
 
 		/**
@@ -128,7 +129,6 @@ export function useCatalogApps(query?: CatalogQuery): CatalogResult {
 			// Not attached yet: the caller polls until it is
 			const client = ConnectionManager.getInstance().getClient();
 			if (!client || !client.isAttached()) return false;
-			started = true;
 
 			try {
 				// Every page, one after another: the category filter and its pills
@@ -144,7 +144,9 @@ export function useCatalogApps(query?: CatalogQuery): CatalogResult {
 						// signed-in catalog, and only its signed-out entries may land.
 						const apps = epoch === logoutsRef.current ? page : signedOutEntries(page);
 						// The first page of a read replaces what was held and ends the
-						// skeleton; a later one is appended after the entries held
+						// skeleton (and the first-page timeout); a later one is appended
+						// after the entries held
+						if (replace) firstPageLanded = true;
 						setResult((prev) => ({ ...prev, apps: replace ? apps : appendCatalogPage(prev.apps, apps), loading: false, loadingMore: more, timedOut: false, failed: false }));
 						return true;
 					}

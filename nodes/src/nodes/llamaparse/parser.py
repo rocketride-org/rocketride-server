@@ -258,6 +258,11 @@ class Parser:
                 # when called from main thread - _safe_load_data isolates it in its own thread
                 debug(f'Using safe_load_data for file_data: {len(file_data)} bytes, extra_info: {extra_info}')
                 parsed_document = self._safe_load_data(parser, file_data, extra_info)
+
+                # A worker that timed out or answered nothing returns its own empty
+                # result, its error in parsing_metadata: that is this parse's result
+                if isinstance(parsed_document, dict):
+                    return parsed_document
                 debug('LlamaParse load_data completed successfully')
             except Exception as e:
                 debug(f'LlamaParse load_data error: {str(e)}')

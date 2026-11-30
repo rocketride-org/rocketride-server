@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import re
 from types import SimpleNamespace
 from typing import Any, Dict, Optional
 from unittest.mock import AsyncMock, MagicMock
@@ -554,14 +555,23 @@ def _bad_parameters() -> Dict[str, Any]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('broken', [_unknown_node, _dotted_id, _renamed_project, _bad_parameters])
-async def test_a_restart_that_fails_a_check_leaves_the_control_as_it_was(catalog, engines, broken):
-    """The spec, the keys, the env, the engine, the hold: all as before, and nothing started or stopped."""
+@pytest.mark.parametrize(
+    'broken, refused, says',
+    [
+        (_unknown_node, TaskError, 'no_such_node'),
+        (_dotted_id, TaskError, 'prompt.1'),
+        (_renamed_project, ValueError, "project_id is part of the task's identity"),
+        (_bad_parameters, TaskError, 'no_such_node'),
+    ],
+)
+async def test_a_restart_that_fails_a_check_leaves_the_control_as_it_was(catalog, engines, broken, refused, says):
+    """Each check refuses in its own words; the spec, the keys, the env, the engine, the hold: all as before."""
     ts = _server()
     control = await _start(ts, _pipeline())
     before = _snapshot(control)
 
-    with pytest.raises(Exception):
+    # The refusal is the check's own, not an error raised before any check ran
+    with pytest.raises(refused, match=re.escape(says)):
         await _restart(ts, control, broken())
 
     assert _snapshot(control) == before and ts._task_control[control.key] is control
@@ -1017,3 +1027,294 @@ async def test_a_name_call_ignores_an_env_and_says_so(catalog, engines, deployme
 
     control = ts._task_control[body['token']]
     assert body['ignored'] == ['env'] and control.env.get(TONE) != 'warm'
+
+
+# =============================================================================
+# TWO CALLS IN THE START GATE: THE VALUES DECIDE THERE TOO
+# =============================================================================
+
+
+async def _racing_toned(ts, monkeypatch, tones, **arguments):
+    """
+    Start the toned pipeline once per tone, all of them passing the lookup before any registers.
+
+    Another project of the same shape holds the engine's start gate while the calls pass the lookup (no control of
+    theirs exists yet) and queue behind it; only then is the gate released.
+
+    Args:
+        ts: The server.
+        monkeypatch: pytest's monkeypatch, for the held engine start.
+        tones: One ``ROCKETRIDE_TONE`` value per call.
+        **arguments: Further ``start_task`` keyword arguments for every call (``apply_env``).
+
+    Returns:
+        Each call's result or exception, in the order of ``tones``, after the holder's.
+    """
+    # Step 1: the engine start waits for the release; every arrival at the gate is counted
+    release = asyncio.Event()
+
+    async def held_start(self, *, credential=None):
+        """An engine that comes up once released."""
+        await release.wait()
+        self.state = EngineState.STARTING
+        self._confirm_running()
+
+    monkeypatch.setattr(TaskEngine, 'start_task', held_start)
+    arrivals = []
+    try_start_lock = ts._engines.try_start_lock
+
+    async def counting(key):
+        """The gate's lock, counting who reached it."""
+        arrivals.append(key)
+        return await try_start_lock(key)
+
+    monkeypatch.setattr(ts._engines, 'try_start_lock', counting)
+
+    # Step 2: the holder, then the calls, every one of them queued at the gate before it opens
+    def start(pipeline, tone):
+        """One spec call of the toned pipeline with its own value."""
+        return ts.start_task(
+            {'command': 'execute', 'arguments': {'pipeline': pipeline}},
+            MagicMock(),
+            client_id='user-a',
+            user_id='user-a',
+            team_id='team-1',
+            org_id='org-1',
+            developer_id='acme',
+            caller_env={TONE: tone},
+            **arguments,
+        )
+
+    holder = asyncio.ensure_future(start(sharing._copy(instructions=['${' + TONE + '}']), tones[0]))
+    calls = [asyncio.ensure_future(start(_toned(), tone)) for tone in tones]
+    while len(arrivals) < 1 + len(tones):
+        await asyncio.sleep(0)
+    release.set()
+    return await asyncio.gather(holder, *calls, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_two_uses_of_other_values_in_the_gate_are_one_control_and_one_refusal(catalog, deployments, monkeypatch):
+    """The second use finds the first registered in the gate: it is refused naming the variable, as it would be in sequence."""
+    ts = _server()
+
+    _, first, second = await _racing_toned(ts, monkeypatch, ['dry', 'warm'])
+
+    # One control of the spec runs, with the first call's value; the second call is refused, naming the variable
+    assert isinstance(second, TaskError) and second.code == TaskError.ENV_CHANGED and second.names == [TONE]
+    controls = [c for c in ts._task_control.values() if c.project_id == 'docBrain']
+    assert len(controls) == 1 and controls[0].control_id == first['token'] and controls[0].env == {TONE: 'dry'}
+
+
+@pytest.mark.asyncio
+async def test_two_submits_of_other_values_in_the_gate_put_the_second_values_on_the_one_control(
+    catalog, deployments, monkeypatch, released
+):
+    """The second submit finds the first registered in the gate: its values go on that control in place."""
+    ts = _server()
+
+    _, first, second = await _racing_toned(ts, monkeypatch, ['dry', 'warm'], apply_env=True)
+    await global_key_tests._drain(ts)
+
+    # One control, the same id answered to both, running with the second call's value
+    controls = [c for c in ts._task_control.values() if c.project_id == 'docBrain']
+    assert len(controls) == 1 and first['token'] == second['token'] == controls[0].control_id
+    assert controls[0].env == {TONE: 'warm'}
+
+
+# =============================================================================
+# WHAT A RESTART CHECKS AGAIN, AND WHAT IT LEAVES TO THE NEXT REQUEST
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_restart_of_a_public_control_never_installs_a_spec_with_roots(catalog, engines):
+    """@public runs no pipeline that declares roots: a restart of a caller's public control is refused as a start is."""
+    # A caller's own control on the store rung, and everything a refused restart must leave as it was
+    ts = _server()
+    control = await sharing._publish(ts, _pipeline(), user='user-a')
+    before = _snapshot(control)
+
+    with pytest.raises(PermissionError, match='declares roots'):
+        await _restart(ts, control, dict(_pipeline(), roots=['@team/kb']))
+
+    assert _snapshot(control) == before and ts._task_control[control.key] is control
+
+
+@pytest.mark.asyncio
+async def test_a_restart_that_shortens_the_ttl_runs_it_from_the_restart(catalog, engines, clock):
+    """A ttl lowered at a restart counts from the restart, not from the control's last request."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), ttl=600)
+
+    # 100 s after the last request, the restart sets 60 s
+    clock.advance(100)
+    await _restart(ts, control, _pipeline(), ttl=60)
+
+    # 59 s on it is still there; at 60 s it goes
+    clock.advance(59)
+    await ts._ttl_cycle()
+    assert ts._task_control[control.key] is control
+    clock.advance(1)
+    await ts._ttl_cycle()
+    assert control.key not in ts._task_control
+
+
+@pytest.mark.asyncio
+async def test_a_restart_whose_engine_an_operator_stopped_during_its_checks_is_refused(catalog, engines):
+    """The restart is refused as the next lookup would refuse it, never applied to a control about to be dropped."""
+    # A running control, and the restart's own checks, which an operator's stop interrupts below
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    checks = ts._build_spec
+
+    async def stopped_during_the_checks(*args, **kwargs):
+        """The restart's checks, with an operator stopping the engine while they run."""
+        await ts.stop_engine(engine.engine_key)
+        return await checks(*args, **kwargs)
+
+    ts._build_spec = stopped_during_the_checks
+    with pytest.raises(TaskError) as err:
+        await _restart(ts, control, _rewired())
+
+    assert err.value.code == TaskError.ENGINE_UNAVAILABLE and control.key not in ts._task_control
+    assert not control.moved
+
+
+@pytest.mark.asyncio
+async def test_the_moved_runs_end_reaches_listeners_before_the_new_engine_starts(catalog, engines, monkeypatch):
+    """A request racing the restart waits for the announcement: the end is told before the new engine's begin."""
+    # A running control with a task-channel listener; what happened is recorded in order
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    listener = _task_listener(ts)
+    order, racing = [], []
+    announce = ts._announce_moved
+    started = TaskEngine.start_task
+
+    async def slow_announcement(moved):
+        """The announcement, with a request through the control arriving just before it is told."""
+        # The request reaches the control while the move is committed but not yet told
+        racing.append(asyncio.ensure_future(ts.ensure_engine(moved)))
+        await asyncio.sleep(0)
+        await announce(moved)
+        order.append('end told')
+
+    async def recorded_start(self, *, credential=None):
+        """The engine start, recorded in the order of what happened."""
+        order.append('engine started')
+        await started(self, credential=credential)
+
+    ts._announce_moved = slow_announcement
+    monkeypatch.setattr(TaskEngine, 'start_task', recorded_start)
+    await _restart(ts, control, _rewired())
+    await racing[0]
+
+    # The end was told first; the racing request then started the engine of the new key
+    assert order == ['end told', 'engine started'] and not control.moved
+    assert listener.send_event.await_args_list[0].args[0] == 'apaevt_task'
+
+
+@pytest.mark.asyncio
+async def test_a_wake_whose_account_check_a_restart_overtook_is_asked_about_the_new_spec(catalog, engines, clock):
+    """The answer stored for the engine covers the spec it starts: a restart during the check is asked about again."""
+    # A dormant control (its engine stopped on its timer), and the account checks of its wake recorded
+    ts = _server()
+    control = await _start(ts, _pipeline(), ttl=3600)
+    await sharing._idle_out(ts, clock)
+    asked = []
+    authorize = ts._authorize_control_db
+
+    async def a_restart_during_the_first_check(checked, *, credential=None):
+        """The account check, with a restart landing while the wake's first one is out."""
+        # The restart's own check runs on its copy of the control; only the wake's are counted
+        if checked is control:
+            asked.append(checked.pipeline)
+            if len(asked) == 1:
+                await _restart(ts, checked, _rewired())
+        return await authorize(checked, credential=credential)
+
+    ts._authorize_control_db = a_restart_during_the_first_check
+    engine = await ts.ensure_engine(control)
+
+    # Asked twice, the second time about the spec the engine starts with
+    assert len(asked) == 2 and asked[1] is control.pipeline and asked[0] is not asked[1]
+    assert engine.engine_key == control.spec_engine_key and not control.moved
+
+
+@pytest.mark.asyncio
+async def test_a_moved_self_driven_control_never_joins_another_holders_engine_of_the_old_values(
+    catalog, engines, deployments
+):
+    """A listener's engine another holder keeps runs on its old values: the restarted control waits for one of its own."""
+    # Two controls of one owner on one self-driven engine, started with dry
+    ts = _server()
+    control = await _start_toned(ts, source='prompt_1')
+    keeper = await _start_toned(ts, source='prompt_1', base=sharing._copy(instructions=['${' + TONE + '}']))
+    old = control.task
+    assert keeper.task is old and old.self_driven
+
+    # Restarted with warm: the engine runs on for the keeper, and the control's next request is refused there
+    await _restart(ts, control, dict(_toned(), source='prompt_1'), env={TONE: 'warm'})
+    assert control.moved and old.is_live and old.holds == {keeper.key}
+    with pytest.raises(TaskError) as err:
+        await ts.ensure_engine(control)
+    assert err.value.code == TaskError.ENGINE_UNAVAILABLE and TONE in str(err.value) and 'warm' not in str(err.value)
+    assert control.moved and control.key not in old.holds
+
+    # Once the keeper goes, the next request starts an engine on the new values
+    await ts.stop_task(keeper.key)
+    new = await ts.ensure_engine(control)
+    assert new is not old and new.started_env == {TONE: 'warm'} and new.holds == {control.key}
+
+
+@pytest.mark.asyncio
+async def test_a_restart_during_a_start_that_fails_keeps_its_own_pending_shape(catalog, engines, monkeypatch):
+    """The failed start's rollback leaves the restart's shape in place: the next request starts the newest spec."""
+    # A control moved by one restart; the start its next request makes is interrupted by a second restart
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    await _restart(ts, control, _rewired('text'))
+    started = TaskEngine.start_task
+    restarted = []
+
+    async def failing_after_a_restart(self, *, credential=None):
+        """An engine start during which the control is restarted again, and which then fails."""
+        restarted.append(await _restart(ts, control, _rewired('table')))
+        raise RuntimeError('the engine did not start')
+
+    monkeypatch.setattr(TaskEngine, 'start_task', failing_after_a_restart)
+    with pytest.raises(RuntimeError):
+        await ts.ensure_engine(control)
+
+    # The restart's shape is the pending one, and the next request starts it
+    assert control.moved and control.moved_to.key == restarted[0]['engineKey'] == control.spec_engine_key
+    monkeypatch.setattr(TaskEngine, 'start_task', started)
+    engine = await ts.ensure_engine(control)
+    assert engine.engine_key == restarted[0]['engineKey'] and not control.moved
+
+
+@pytest.mark.asyncio
+async def test_a_flow_event_from_the_drained_engine_names_components_as_its_request_opened_them(
+    catalog, engines, engine_log
+):
+    """The request still open on the engine a restart left reports by the old pipeline's ids, the next one by the new."""
+    # A request open on the first engine, then a restart onto another shape whose prompt is called brief_1
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    old = control.task
+    conn = _data_conn(ts, control)
+    await _open(conn)
+    index = control.index_map.to_index('prompt_1')
+    renamed = _rewired()
+    renamed['components'][1]['id'] = 'brief_1'
+    await _restart(ts, control, renamed)
+    assert control.finishing_on(old) and control.index_map.to_id(index) != 'prompt_1'
+
+    # The old engine's event is named by the pipeline its request opened under; the control's own by the new one
+    from_old = {'op': 'enter', 'component': str(index)}
+    old._author_flow(control.key, from_old)
+    assert from_old['component'] == 'prompt_1'
+    own = control.author_flow({'op': 'enter', 'component': str(index)})
+    assert own['component'] == control.index_map.to_id(index)

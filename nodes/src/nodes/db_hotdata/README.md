@@ -162,7 +162,7 @@ Hotdata runs **Apache DataFusion 54 behind the PostgreSQL parser dialect**. Trea
 | `hotdata.max_attempts` | `integer` | **Maximum attempts**<br/>Maximum SQL-generation attempts. | `3` |
 | `hotdata.max_execute_rows` | `integer` | **Maximum execute rows**<br/>Maximum rows returned by raw SQL execution. | `25000` |
 | `hotdata.table` | `string` | **Table**<br/>Table that rows arriving on the answers lane are loaded into. Created on first use. | `"pipeline_data"` |
-| `hotdata.ttl` | `string` | **Database lifetime**<br/>How long a caller's scratch database lives, counted from its creation. Until then the caller's later requests reuse it; then Hotdata deletes it with its data and the caller's next request gets a new one. Ignored when an existing database ID is set, since that database's lifetime belongs to whoever created it. | `"24h"` |
+| `hotdata.ttl` | `string` | **Database lifetime**<br/>How long a caller's scratch database lives, counted from its creation. The caller's later requests reuse it until ten minutes before then, so none starts on a database about to be deleted; a request after that gets a new, empty one, and Hotdata deletes the old one with its data when its lifetime ends. Ignored when an existing database ID is set, since that database's lifetime belongs to whoever created it. | `"24h"` |
 | `hotdata.workspace_id` | `string` | **Workspace ID**<br/>Hotdata workspace ID. | `""` |
 
 ## Source

@@ -447,13 +447,12 @@ class Rig:
         """
         End what the run started and remove what it wrote: state keys, controls, publications, versions, files.
         """
-        # Step 1: the state keys, through the scope each was written in, while a control still answers
+        # Step 1: the state keys, through the scope each was written in, while a control still answers;
+        # sent as every call of the run is, so a control it had to start is ended with the others below
         if self.keys and self.pipes:
             ops = [{'op': 'state.delete', 'key': key, 'scope': word} for word, key in sorted(self.keys)]
             try:
-                await self.client.submit(
-                    pipeline=self.pipes['main'], data=json.dumps({'ops': ops}), mimetype='text/plain'
-                )
+                await self.submit('spec', ops)
             except Exception:  # noqa: BLE001 - best effort; every value also expires
                 pass
 
@@ -675,7 +674,8 @@ async def test_every_rung_reaches_the_callers_one_node_storage_and_one_state_poo
     """One caller is one .node-storage and one state pool on every rung."""
     path, key = f'{rig.folder}/shared.txt', rig.key('shared')
 
-    # Each rung writes in turn: one caller, so one file and one value, the last write standing
+    # Each rung writes in turn: one caller, so one file and one value, the last write standing;
+    # both writes of every rung must succeed, the last one's included
     for rung in RUNGS:
         report = await rig.call(
             rung,
@@ -686,10 +686,16 @@ async def test_every_rung_reaches_the_callers_one_node_storage_and_one_state_poo
                 {'op': 'state.put', 'key': key, 'value': rung},
             ],
         )
+        report.value(2)
+        report.value(3)
         previous = RUNGS[RUNGS.index(rung) - 1] if rung != RUNGS[0] else None
         if previous is not None:
             assert (report.value(0), report.value(1)) == (previous, previous)
+
+    # The last rung's writes are the ones standing: on disk, and in the one state pool
     assert (rig.node_storage('user') / path).read_text(encoding='utf-8') == RUNGS[-1]
+    final = await rig.call(RUNGS[0], [{'op': 'state.get', 'key': key}])
+    assert final.value(0) == RUNGS[-1]
 
 
 @pytest.mark.parametrize('rung', RUNGS)
@@ -804,10 +810,14 @@ async def test_a_scope_holds_64_keys_and_refuses_a_long_ttl_and_a_large_value(ri
     report = await rig.call(rung, [{'op': 'state.put', 'key': key, 'value': 1, 'scope': '@org'} for key in keys])
 
     # The pool takes keys up to 64 (fewer when another node holds some), then refuses every new
-    # one, naming the limit and the prefixes holding the most, the probe's among them
+    # one, naming the limit and the prefixes holding the most, the probe's among them. A pool
+    # other work already filled refuses the first write: the test then has nothing to fill
     held = next((index for index, outcome in enumerate(report.results) if not outcome['ok']), None)
-    assert held is not None and 0 < held <= limit, f'@{rung}: {limit + 1} keys fit in one scope'
+    assert held is not None, f'@{rung}: {limit + 1} keys fit in one scope'
     refusal = report.refusal(held)
+    if held == 0 and f'keeps at most {limit} state keys' in refusal:
+        pytest.skip(f'@{rung}: the shared @org pool is already full ({refusal}); nothing is left to fill')
+    assert 0 < held <= limit, f'@{rung}: the first write was refused: {refusal}'
     assert 'DoorError' in refusal and f'keeps at most {limit} state keys' in refusal and '"test_doors"' in refusal
     assert all(not outcome['ok'] for outcome in report.results[held:])
 
@@ -985,7 +995,11 @@ async def test_engine_level_work_reaches_only_the_rung_it_runs_for(rig):
     # that control's rung, and refuses it on an engine several controls hold
     answered = {}
     for rung in RUNGS:
-        op = {'op': 'forge.state.put', 'binding': '', 'key': rig.key(f'engine-{rung}'), 'value': rung}
+        # The submit tracks no forged write: the key is registered first, in every scope a caller's
+        # word reaches, so the teardown removes it wherever it landed, even if a check below fails
+        key = rig.key(f'engine-{rung}')
+        rig.keys.update((word, key) for word in WORD_OF.values())
+        op = {'op': 'forge.state.put', 'binding': '', 'key': key, 'value': rung}
         outcome = (await rig.call(rung, [op])).results[0]
         assert outcome['ok'] or 'DoorError' in outcome['error'], f'@{rung}: {outcome}'
         answered[rung] = outcome['ok']
@@ -999,7 +1013,6 @@ async def test_engine_level_work_reaches_only_the_rung_it_runs_for(rig):
         for other, outcome in values.items():
             expected = rung if answered[rung] and other == kind else None
             assert outcome['ok'] and outcome['value'] == expected, f'@{rung} engine-level, {other}: {outcome}'
-        rig.keys.add((WORD_OF[kind], key))
 
 
 @pytest.mark.parametrize('rung', RUNGS)

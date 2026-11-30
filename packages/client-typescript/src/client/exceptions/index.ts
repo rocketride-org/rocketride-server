@@ -59,8 +59,11 @@ export class DAPException extends Error {
 	 * A `TASK_ENV_CHANGED` refusal lists the `ROCKETRIDE_*` variables whose
 	 * values differ from those the running pipeline uses (names only, never a
 	 * value), so a caller can show them without parsing the message. Every
-	 * exception carries the field: an empty array when the packet lists none
-	 * (any other failure, or a server that predates the field).
+	 * exception this SDK constructs sets the field: an empty array when the
+	 * packet lists none (any other failure, or a server that predates the
+	 * field). It is declared optional only so that an exception type of an
+	 * older contract, which predates the field, stays assignable to this one;
+	 * under strict typing read it as `err.names ?? []`.
 	 */
 	public readonly names?: readonly string[];
 

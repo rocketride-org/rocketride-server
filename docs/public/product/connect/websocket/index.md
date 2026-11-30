@@ -104,7 +104,12 @@ published pipe that is not running is started. The open's response returns the
 control the pipe was opened on, as `controlId` (and its `address`). Every later
 request on the pipe (`write`, `close`, ...) carries that control id as its
 `token` in `arguments`, never an address, so a frame cannot land on another
-control the address resolves to by then.
+control the address resolves to by then. It also carries the `traceId` the
+open answered with, beside the `pipeId`: a slot is reused once its pipe ends
+(an idle reap included) but a request tree never is, so a frame of a pipe that
+has ended is refused (`permission_denied`, the pipe's slot now serving another
+request) instead of reaching the request that took the slot. A frame that names
+no `traceId` is checked by its slot alone.
 
 The open may also carry `pipelineTraceLevel` (`none`, `metadata`, `summary` or
 `full`): the level the engine binds this pipe at for its whole transaction, open
@@ -118,7 +123,7 @@ frame cannot change it. For example:
 	"type": "request",
 	"seq": 3,
 	"command": "rrext_process",
-	"arguments": { "subcommand": "write", "pipeId": 1, "token": "$TASK_TOKEN" }
+	"arguments": { "subcommand": "write", "pipeId": 1, "traceId": "...", "token": "$TASK_TOKEN" }
 }
 ```
 

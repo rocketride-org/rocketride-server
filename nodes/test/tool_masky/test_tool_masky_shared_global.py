@@ -18,6 +18,7 @@ fake client.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import threading
@@ -415,11 +416,46 @@ def test_a_conversation_masky_no_longer_has_is_replaced_and_the_new_one_saved():
     assert _saved(state)[1] == {'slug': 'c-2', 'id': 'C2'} and client.created == 2
 
 
+class _LockWatchingState(FakeState):
+    """A caller's state that records, for every read and write, whether that key's lock was held."""
+
+    def __init__(self):
+        """Start empty, no key held, no access seen."""
+        super().__init__()
+        self.held = set()
+        self.accesses = []
+
+    def get(self, key, default=None):
+        """Read, noting whether the key's lock was held."""
+        self.accesses.append(('get', key, key in self.held))
+        return super().get(key, default)
+
+    def put(self, key, value, ttl=None):
+        """Write, noting whether the key's lock was held."""
+        self.accesses.append(('put', key, key in self.held))
+        super().put(key, value, ttl)
+
+    @contextlib.contextmanager
+    def lock(self, key, timeout=10.0):
+        """Hold the key for the block, marked held while it runs."""
+        with super().lock(key, timeout):
+            self.held.add(key)
+            try:
+                yield
+            finally:
+                self.held.discard(key)
+
+
 def test_the_saved_conversation_is_read_and_written_under_the_lock_and_kept_a_week():
     """The read, the check and the save are one read-modify-write; each use keeps it seven more days."""
-    state = FakeState()
+    # Step 1: one live call on a state that watches the lock around each access
+    state = _LockWatchingState()
     _live(_caller(_shared_global(FakeClient()), 'user-a', 'org-a', state), 'hello')
     key, _ = _saved(state)
+
+    # Step 2: the read and the save both ran while the key's lock was held, under one lock
+    on_key = [(op, held) for op, name, held in state.accesses if name == key]
+    assert ('get', True) in on_key and ('put', True) in on_key and all(held for _, held in on_key)
     assert state.locked == [key] and state.ttls == {key: 7 * 24 * 3600}
 
 

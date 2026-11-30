@@ -27,6 +27,8 @@
 
 from __future__ import annotations
 
+import uuid
+
 
 class DaytonaError(Exception):
     """Mirror of daytona.DaytonaError."""
@@ -80,7 +82,9 @@ class _MockFileSystem:
 
 class _MockSandbox:
     def __init__(self, params=None):
-        self.id = 'mock-sandbox-id'
+        # An id of its own, as Daytona gives each sandbox: the client's registry keys sandboxes by it,
+        # so a second create must not replace the first
+        self.id = f'mock-sandbox-{uuid.uuid4().hex[:12]}'
         self.params = params
         self.state = 'started'
         self.process = _MockProcess()

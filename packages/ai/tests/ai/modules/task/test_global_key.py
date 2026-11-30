@@ -164,7 +164,7 @@ async def test_the_key_hashes_each_nodes_resolved_values_and_its_encrypted_secti
         secured.append(await _start(ts, spec))
     first, second = secured
     assert first.resolved_caller_config()[prompt]['secureParameters'] == {'token': 'sealed-a', 'secure': ['apikey']}
-    assert first.global_key != second.global_key != plain.global_key
+    assert len({first.global_key, second.global_key, plain.global_key}) == 3
 
 
 def _sealed(token: str):

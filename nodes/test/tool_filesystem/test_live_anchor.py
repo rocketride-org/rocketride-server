@@ -161,6 +161,7 @@ async def test_session_writes_in_node_storage_are_visible_to_the_tool(tool_pipel
 @pytest.mark.asyncio
 async def test_nothing_outside_node_storage_is_reachable(tool_pipeline):
     """A file of the caller's own tree beside .node-storage is not the tool's, by any spelling."""
+    # A file the session writes beside .node-storage, in the caller's own tree
     client, token = tool_pipeline
     await client.fs_write_string(f'{_WORKDIR}/outside.txt', 'outside')
 
@@ -168,10 +169,16 @@ async def test_nothing_outside_node_storage_is_reachable(tool_pipeline):
     stat = await _tool(client, token, 'stat_file', path=f'{_WORKDIR}/outside.txt')
     assert stat.get('exists') is False, f'the tool reached a file outside .node-storage: {stat}'
 
-    # Climbing out, or naming the caller's own root, is refused
-    for escape in (f'../{_WORKDIR}/outside.txt', f'@me/{_WORKDIR}/outside.txt'):
-        with pytest.raises(Exception):
-            await _tool(client, token, 'read_file', path=escape)
+    # Climbing out is refused by the path check itself, naming the folder it may not leave
+    with pytest.raises(Exception, match=r'is not a path inside \.node-storage'):
+        await _tool(client, token, 'read_file', path=f'../{_WORKDIR}/outside.txt')
+
+    # @me names the caller's own .node-storage, the same folder: the file is not in it, and
+    # the store says so when the read opens it (a tool failure of any other kind does not match)
+    stat = await _tool(client, token, 'stat_file', path=f'@me/{_WORKDIR}/outside.txt')
+    assert stat.get('exists') is False, f'@me reached a file outside .node-storage: {stat}'
+    with pytest.raises(Exception, match='fs_open'):
+        await _tool(client, token, 'read_file', path=f'@me/{_WORKDIR}/outside.txt')
 
     # And the file outside is untouched
     assert (await client.fs_read_string(f'{_WORKDIR}/outside.txt')) == 'outside'

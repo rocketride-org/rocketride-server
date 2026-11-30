@@ -64,13 +64,10 @@ MAX_HISTORIES = 15
 #: The state key listing the scope's histories: ``{history key: last listed (epoch seconds)}``.
 INDEX_KEY = 'anomaly_detector.histories'
 
-#: The index lives the state store's longest ttl from its last write.
+#: The index lives the state store's longest ttl from its last write. It is
+#: rewritten with every history write, so it outlives every history it lists
+#: (a history's ttl is at most the longest one).
 _INDEX_TTL = float(CONST_STATE_MAX_TTL_SECONDS)
-
-#: A history's index entry is rewritten when it was listed longer ago than
-#: this, so the index (written with the longest ttl) stays alive while any
-#: listed history is written, without a write of the index on every call.
-_INDEX_REFRESH = 3600.0
 
 
 def history_key(series: str, member: str = '') -> str:
@@ -148,24 +145,28 @@ class IInstance(IInstanceBase):
             # Step 2: only a call that added a value writes, and only once the
             # history is listed (a new one is refused here, before its first write)
             if detector.changed:
-                self._list(key, history)
-                self.state.put(key, detector.to_state())
+                self._list_and_write(key, history, detector.to_state())
         return result
 
-    def _list(self, key: str, history: Tuple[str, str]) -> None:
+    def _list_and_write(self, key: str, history: Tuple[str, str], window: Any) -> None:
         """
-        Keep a history listed in the scope's index before it is written.
+        List a history in the scope's index and write its window, both under the index's lock.
 
         The index bounds how many histories the node keeps in the caller's
-        shared pool. An entry listed within ``_INDEX_REFRESH`` needs no write;
-        an older one is rewritten, so the index (the longest ttl) outlives the
-        histories it lists. A history not listed yet takes a place, and when
-        the index is full, the entries whose history has expired give theirs
-        up first, oldest first.
+        shared pool. A history not listed yet takes a place, and when the
+        index is full, the entries whose history has expired give theirs up
+        first, oldest first. The history's own write happens before the
+        index's lock is released: another call that finds the index full
+        reads a history as expired only when it is not stored, so an
+        admission whose window is not written yet cannot be taken for an
+        expired one and lose its place. The index is rewritten with every
+        history write, so (written with the longest ttl) it outlives every
+        history it lists.
 
         Args:
             key: The history's state key.
             history: ``(series, member)``, named in a refusal.
+            window: The detector's state to store under ``key``.
 
         Raises:
             RuntimeError: ``MAX_HISTORIES`` other histories are listed and alive.
@@ -175,13 +176,9 @@ class IInstance(IInstanceBase):
         now = time.time()
         with self.state.lock(INDEX_KEY):
             index = dict(self.state.get(INDEX_KEY) or {})
-
-            # Step 2: a history listed lately needs nothing more
             listed = index.get(key)
-            if listed is not None and now - listed < _INDEX_REFRESH:
-                return
 
-            # Step 3: a new history on a full index: the expired ones leave first, oldest first
+            # Step 2: a new history on a full index: the expired ones leave first, oldest first
             if listed is None and len(index) >= MAX_HISTORIES:
                 for other in sorted(index, key=lambda name: index[name]):
                     if len(index) < MAX_HISTORIES:
@@ -197,9 +194,14 @@ class IInstance(IInstanceBase):
                         'timeout, 7 days at most, after its last value)'
                     )
 
-            # Step 4: the entry, and the index written with the longest ttl
+            # Step 3: the entry, and the index written with the longest ttl on
+            # every history write, so no history it lists outlives it
             index[key] = now
             self.state.put(INDEX_KEY, index, ttl=_INDEX_TTL)
+
+            # Step 4: the window, written before the index's lock is released,
+            # so no other admission can read this history as expired meanwhile
+            self.state.put(key, window)
 
     def writeText(self, text: str):
         """

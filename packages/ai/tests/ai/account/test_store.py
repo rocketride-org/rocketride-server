@@ -134,6 +134,15 @@ class BaseStoreTest:
         assert await store.read_bytes('once/doc.json') == b'{"id": "first"}'
 
     @pytest.mark.asyncio
+    async def test_write_bytes_if_absent_takes_a_name_as_long_as_a_write_does(self, store):
+        """A 255-byte name a plain write takes is created once too: the temporary file's name does not grow with it."""
+        # A plain write of a 255-byte name, then a create-once of another name of the same length beside it
+        name = 'n' * 250 + '.json'
+        await store.write_bytes(f'long/{name}', b'written')
+        assert await store.write_bytes_if_absent(f'long/other-{name[6:]}', b'created') is True
+        assert await store.read_bytes(f'long/other-{name[6:]}') == b'created'
+
+    @pytest.mark.asyncio
     async def test_write_bytes_if_absent_never_replaces_a_written_file(self, store):
         """A file written by any other operation is there too: the create leaves it as it is."""
         await store.write_bytes('kept.json', b'written')

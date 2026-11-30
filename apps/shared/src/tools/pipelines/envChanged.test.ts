@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { CHANGED_VARIABLES, changedNamesOf, isEnvChangedRefusal, restartOfferOf, restartOfferText, restartSource, RESTART_TO_APPLY, TASK_ENV_CHANGED } from './envChanged';
+import { CHANGED_VARIABLES, changedNamesOf, isEnvChangedRefusal, playedSource, restartOfferOf, restartOfferText, restartSource, RESTART_TO_APPLY, TASK_ENV_CHANGED } from './envChanged';
 import type { IRestartClient } from './envChanged';
 
 // =============================================================================
@@ -152,5 +152,28 @@ describe('restartSource', () => {
 	it('lets a refused restart reach the caller', async () => {
 		const client: IRestartClient = { getTaskToken: async () => 'ctl-1', restart: async () => Promise.reject(new Error('refused')) };
 		await assert.rejects(() => restartSource(client, 'p', 's', {}), /refused/);
+	});
+});
+
+describe('playedSource', () => {
+	const source = (id: string) => ({ id, config: { mode: 'Source' } });
+	const filter = (id: string) => ({ id, config: {} });
+
+	it('is the source the Play named', () => {
+		assert.equal(playedSource({ source: 'top', components: [source('chat_1')] }, 'webhook_1'), 'webhook_1');
+	});
+
+	it('is the pipeline source when the Play named none', () => {
+		assert.equal(playedSource({ source: 'top', components: [source('chat_1')] }), 'top');
+	});
+
+	it('is the one component configured as a source when the pipeline names none', () => {
+		assert.equal(playedSource({ components: [filter('llm_1'), source('chat_1')] }), 'chat_1');
+	});
+
+	it('resolves nothing, rather than an empty source, when no single source exists', () => {
+		assert.equal(playedSource({ components: [filter('llm_1')] }), undefined);
+		assert.equal(playedSource({ components: [source('a'), source('b')] }), undefined);
+		assert.equal(playedSource({}, ''), undefined);
 	});
 });

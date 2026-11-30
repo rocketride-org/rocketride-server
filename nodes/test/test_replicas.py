@@ -101,6 +101,17 @@ class IInstance(IInstanceBase):
         return self.preventDefault()
 """
 
+#: Forwards the team its binding's caller context names.
+_TEAM_OF_CALL = """
+from rocketlib import IInstanceBase
+
+
+class IInstance(IInstanceBase):
+    def writeText(self, text):
+        self.instance.writeText(self.caller.teamId)
+        return self.preventDefault()
+"""
+
 #: Records every endGlobal in a module-level list the test reads.
 _ENDS = """
 from rocketlib import IGlobalBase
@@ -250,6 +261,26 @@ def test_two_callers_of_one_team_deployment_keep_their_own_counts(tmp_path):
     alternating, reference = run_alternating_and_alone(node, 'counter', 'counter_1', calls)
     assert alternating == reference
     assert _texts(reference) == [['1'], ['1'], ['2'], ['3']]
+
+
+def test_a_calls_team_is_the_callers_home_team_then_development_team_then_none(tmp_path):
+    """The caller context's team is the server's: home team, else development team, else none; never the control's."""
+    # Step 1: one team deployment of the 'publisher' team, called by a member, a teamless caller with a
+    # development team, a caller with neither, and with no caller at all
+    node = _node(tmp_path, 'team_of_call', _TEAM_OF_CALL)
+    team = Owner(orgId='org-a', userId='publisher', teamId='publisher-team', owner_kind='team', rung='team')
+    callers = [
+        Caller(userId='carol', orgId='org-a', teams=(('dev', 'Development'),), devTeam='ops'),
+        Caller(userId='dave', orgId='org-a', teams=(), devTeam='ops'),
+        Caller(userId='erin', orgId='org-a', teams=()),
+    ]
+    calls = [Call(owner=team, caller=who, invoke=lambda i: i.writeText('')) for who in callers]
+    calls.append(Call(owner=team, callerless=True, invoke=lambda i: i.writeText('')))
+
+    # Step 2: the home team wins, then the development team, then none; a run with no caller has the control's
+    with ReplicaServer() as server:
+        outputs = run(calls, [Replica(server, node, 'team_of_call', 'team_1')])
+    assert _texts(outputs) == [['dev'], ['ops'], [''], ['publisher-team']]
 
 
 def test_the_team_door_is_shared_by_the_team_and_the_org_door_by_the_org(tmp_path):

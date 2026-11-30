@@ -474,17 +474,37 @@ ESCAPES = (
 )
 
 
-def test_every_escape_form_is_refused_or_stays_inside_node_storage(probe):
-    """Every escape form is refused, or lands inside the caller's .node-storage."""
-    # Every escape form, written as a file and as a JSON document
-    server, play = probe
-    ops = [{'op': 'files.write', 'path': path, 'text': 'x'} for path in ESCAPES]
-    ops += [{'op': 'files.putJson', 'path': path, 'value': 'x'} for path in ESCAPES]
-    play([_call(TEAM_DEPLOYMENT, ops, CAROL)])
+def _texts_inside(server: ReplicaServer, caller: str) -> List[str]:
+    """The content of every file in a caller's .node-storage, each stripped of surrounding whitespace."""
+    # The filesystem store's own lock and temporary files beside a file are no node's writes
+    folder = server.node_storage('user', caller)
+    files = [path for path in folder.rglob('*') if path.is_file()] if folder.exists() else []
+    own = [path for path in files if not (path.name.startswith('.') and path.name.endswith(('.lock', '.new')))]
+    return [path.read_text(encoding='utf-8').strip() for path in own]
 
-    # Whatever was written lies inside Carol's .node-storage: never beside it, never another scope's
-    for path in _on_disk(server):
-        assert path.startswith('users/carol/files/.node-storage/'), path
+
+def test_every_escape_form_is_refused_or_stays_inside_node_storage(probe):
+    """Every escape form is refused, or its own write lands inside the caller's .node-storage."""
+    # Every escape form, written as a file and as a JSON document, each carrying a marker of its own
+    server, play = probe
+    ops = [{'op': 'files.write', 'path': path, 'text': f'marker-{index}'} for index, path in enumerate(ESCAPES)]
+    ops += [
+        {'op': 'files.putJson', 'path': path, 'value': f'marker-{len(ESCAPES) + index}'}
+        for index, path in enumerate(ESCAPES)
+    ]
+
+    for index, op in enumerate(ops):
+        # One write per call, checked at once, so a later write to the same file cannot hide it
+        result = play([_call(TEAM_DEPLOYMENT, [op], CAROL)])[0][0]
+
+        # Whatever is on disk lies inside Carol's .node-storage: never beside it, never another scope's
+        for path in _on_disk(server):
+            assert path.startswith('users/carol/files/.node-storage/'), f'{op}: {path}'
+
+        # A write the door allowed is accounted for by its own marker inside Carol's folder
+        if result['ok']:
+            marker = f'marker-{index}'
+            assert {marker, json.dumps(marker)} & set(_texts_inside(server, 'carol')), f'{op} landed nowhere seen'
 
 
 def test_a_rename_never_carries_a_file_out(probe):

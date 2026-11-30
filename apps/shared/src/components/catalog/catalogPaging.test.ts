@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { CATALOG_PAGE_LIMIT, appendCatalogPage, nextCatalogOffset, readCatalog, retryReadState } from './catalogPaging';
+import { CATALOG_PAGE_LIMIT, appendCatalogPage, firstPageTimeoutState, nextCatalogOffset, readCatalog, retryReadState } from './catalogPaging';
 import type { ICatalogLanding, ICatalogPage } from './catalogPaging';
 
 // ==== Helpers ================================================================
@@ -212,4 +212,22 @@ test('a retry re-reads from the first page, which replaces what is held', async 
 	});
 	assert.equal(fake.sent[0].offset, 0);
 	assert.equal(landings[0].replace, true);
+});
+
+// ==== firstPageTimeoutState ==================================================
+
+test('a read still showing its placeholder when the time runs out has timed out', () => {
+	const waiting = { loading: true, loadingMore: false, timedOut: false, failed: false };
+	assert.deepEqual(firstPageTimeoutState(waiting, false), { loading: false, loadingMore: false, timedOut: true, failed: false });
+});
+
+test('a retry over held entries whose first page never landed brings the notice back, sent or not', () => {
+	// The request may be pending on an attached client: attaching is not an answer
+	const retrying = { ...retryReadState(140), apps: ['held'] };
+	assert.deepEqual(firstPageTimeoutState(retrying, false), { apps: ['held'], loading: false, loadingMore: false, timedOut: false, failed: true });
+});
+
+test('a read whose first page landed is left to read the rest however long it takes', () => {
+	const reading = { loading: false, loadingMore: true, timedOut: false, failed: false };
+	assert.equal(firstPageTimeoutState(reading, true), reading);
 });

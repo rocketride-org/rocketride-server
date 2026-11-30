@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 7474e090f5817428c9b309229e4c5f59ea05e2a9
+// Source commit: 81943739c266a66d351a33f86ce1b9cdad91aa19
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -94,8 +94,11 @@ export declare class DAPException extends Error {
      * A `TASK_ENV_CHANGED` refusal lists the `ROCKETRIDE_*` variables whose
      * values differ from those the running pipeline uses (names only, never a
      * value), so a caller can show them without parsing the message. Every
-     * exception carries the field: an empty array when the packet lists none
-     * (any other failure, or a server that predates the field).
+     * exception this SDK constructs sets the field: an empty array when the
+     * packet lists none (any other failure, or a server that predates the
+     * field). It is declared optional only so that an exception type of an
+     * older contract, which predates the field, stays assignable to this one;
+     * under strict typing read it as `err.names ?? []`.
      */
     readonly names?: readonly string[];
     /**
@@ -4813,14 +4816,22 @@ export interface DatabaseTransaction {
         affected_rows: number;
         truncated?: boolean;
     }>;
-    /** Commit and close the pipe, whatever the commit answers. Rejects once the transaction has ended. */
+    /**
+     * Commit and close the pipe, whatever the commit answers. Rejects once the
+     * transaction has ended. A commit the server refuses (a PipeException)
+     * committed nothing; one whose answer never came (the connection lost, a
+     * request timeout) may have been applied: its outcome is unknown.
+     */
     commit(): Promise<{
         ok: boolean;
     }>;
     /**
      * Roll back and close the pipe. Once the transaction has ended it never
      * rejects, so a rollback in a `catch` never replaces the error it handles:
-     * `ok: true` when it ended without a commit, `ok: false` when it committed.
+     * `ok: true` only when it certainly ended without a commit (rolled back,
+     * closed, or a commit the server refused), `ok: false` when it committed or
+     * when a commit's outcome is unknown (its answer never came, or has not come
+     * yet): the server may have applied it, so do not repeat its work then.
      */
     rollback(): Promise<{
         ok: boolean;
@@ -5059,9 +5070,13 @@ export declare class DatabaseApi {
      * closes the pipe either way.
      *
      * @param options.token - Pipeline token (control id or address) for the pipe.
-     * @param options.nodeId - Target database node ID. When empty each call
-     *   broadcasts to the pipe's tool-lane nodes; the first database node
-     *   handles it. Pin it when the pipeline has more than one database node.
+     * @param options.nodeId - Target database node ID. When empty, `begin`
+     *   broadcasts to the pipe's tool-lane nodes and the first database node
+     *   takes it; the transaction's later calls go to the node that answered
+     *   (`begin` names it), so no other node with an `execute` tool runs a
+     *   statement outside the transaction. A server whose `begin` names no node
+     *   leaves them broadcast: pin it then when the pipeline has more than one
+     *   node with an `execute` tool.
      * @param fn - Optional callback that runs inside the transaction.
      * @returns The transaction, or the callback's result.
      * @throws Error if `token` is empty; PipeException if the pipe cannot be opened or `begin` is refused.
@@ -5897,11 +5912,13 @@ export declare class DataPipe {
      * accepted cancel, close() finishes nothing (what the pipe still held is
      * dropped, and no node's close-time work completes the object) and rejects
      * with a PipeException whose `code` is `TASK_CANCELLED`. A cancel is accepted
-     * until close() hands the object to the pipeline's close, including while
-     * close() is still working on a text body. A cancel sent after that is
-     * refused with a PipeException saying it is too late, because a node may
-     * already have committed the object, and close() then returns the object's
-     * result as usual. Work a node finished before the cancel landed is not undone.
+     * until the engine's close pass begins: while close() frames the end of the
+     * object and while the nodes' flush pass runs (where a text body is worked on,
+     * and the nodes finish their output), it still lands. A cancel sent once the
+     * close pass has begun is refused with a PipeException saying it is too late,
+     * because a node may already have committed the object, and close() then
+     * returns the object's result as usual. Work a node finished before the cancel
+     * landed is not undone.
      * Cancelling a pipe with nothing in flight makes its next write fail at once. This is how a caller stops a request:
      * neither the SDK nor the server adds a deadline of its own (a `requestTimeout`
      * configured on the client still applies, as the caller's own bound).
@@ -5910,7 +5927,7 @@ export declare class DataPipe {
      * complete.
      *
      * @throws Error if the pipe is not open
-     * @throws PipeException if the server refuses the cancel, among others because it is too late: close() has already handed the object to the pipeline's close
+     * @throws PipeException if the server refuses the cancel, among others because it is too late: the engine's close pass has begun (the flush pass before it still takes a cancel)
      *
      * @example
      * ```typescript

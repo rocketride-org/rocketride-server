@@ -116,8 +116,9 @@ at least 600 seconds, and a parse that returns no documents is retried once
 without the client's page limit. Both apply to that request only: they are set
 on a copy of the client, so the next document parses with the configured
 values. The worker waits up to 300 seconds for smaller files, 600 seconds above
-100 MiB, and 900 seconds above 500 MiB; a timed-out worker returns an empty
-result with error metadata while its daemon thread is left to finish.
+100 MiB, and 900 seconds above 500 MiB; a timed-out worker's document parses
+as empty text with the timeout in `parsing_metadata.error` while its daemon
+thread is left to finish.
 
 ### Clients shared between callers
 
@@ -126,7 +127,10 @@ configurations, built on first use. Callers of a pipeline whose node
 configuration is identical, API key included, share those clients, and a
 client is reused only by a call whose parse settings match the ones it was
 built from. Parsing is serialized on one lock per configuration, so those
-callers' documents parse one at a time.
+callers' documents parse one at a time while each call waits for its own.
+The one exception is a document whose worker timed out: the call lets go of
+the lock, and its daemon thread may still be parsing when the next document
+starts.
 
 ## Upstream docs
 

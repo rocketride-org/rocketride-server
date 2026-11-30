@@ -595,14 +595,107 @@ def test_two_first_requests_of_one_caller_keep_one_sandbox(monkeypatch):
 
 def test_parallel_first_calls_of_one_request_create_one_sandbox(monkeypatch):
     """Tool calls of one request racing for the sandbox create one."""
+    # Step 1: six tool calls of one request, each worker keeping its result or what it raised
     client = _FakeClient(_FakeSandbox('sb-1'), _FakeSandbox('sb-2'))
     inst = _instance(_begin(monkeypatch, client), _FakeState())
-    threads = [threading.Thread(target=inst.run_command, args=({'command': 'ls'},)) for _ in range(6)]
+    results, errors = [], []
+
+    def call():
+        """One tool call of the request."""
+        try:
+            results.append(inst.run_command({'command': 'ls'}))
+        except Exception as e:  # noqa: BLE001 - every failure is asserted below
+            errors.append(e)
+
+    threads = [threading.Thread(target=call) for _ in range(6)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join(timeout=10)
+
+    # Step 2: every worker finished, every command succeeded, and one sandbox served them all
+    assert not any(thread.is_alive() for thread in threads)
+    assert errors == [] and len(results) == 6 and all(result['exit_code'] == 0 for result in results)
     assert [sandbox.id for sandbox in client.created] == ['sb-1']
+
+
+class _FailingState(_FakeState):
+    """A caller's state whose save of a sandbox id fails, after storing it or before."""
+
+    def __init__(self, *, stores: bool):
+        """Fail every put; ``stores`` says whether the value lands first (an answer lost after the write)."""
+        super().__init__()
+        self.stores = stores
+
+    def put(self, key, value, ttl=None):
+        """Store the value only when the failure comes after the write, then fail."""
+        if self.stores:
+            super().put(key, value, ttl)
+        raise RuntimeError('state.put: the server did not answer')
+
+
+@pytest.mark.parametrize('stores', [False, True])
+def test_a_sandbox_whose_claim_failed_is_deleted_unless_its_id_was_saved(monkeypatch, stores):
+    """A created sandbox no saved id names is deleted when its claim fails; one the failed save stored stays."""
+    # Step 1: a first request whose save of the new sandbox's id raises
+    client = _FakeClient(_FakeSandbox('sb-new'))
+    inst = _instance(_begin(monkeypatch, client), _FailingState(stores=stores))
+
+    # Step 2: the call fails with the save's error, and the request holds no handle
+    with pytest.raises(RuntimeError, match='did not answer'):
+        inst.run_command({'command': 'ls'})
+    assert inst._sandbox is None
+
+    # Step 3: unsaved, the sandbox is deleted at once; saved, it is the caller's and keeps running
+    assert client.known['sb-new'].deleted == (0 if stores else 1)
+
+
+def test_a_late_refresh_never_brings_back_an_ended_or_replaced_id(monkeypatch):
+    """A refresh of the saved id writes only while the id still names that sandbox."""
+    # Step 1: a request's sandbox, its id saved
+    client, state = _FakeClient(_FakeSandbox('sb-1'), _FakeSandbox('sb-2')), _FakeState()
+    glb = _begin(monkeypatch, client)
+    inst = _instance(glb, state)
+    inst.run_command({'command': 'ls'})
+    sandbox = inst._sandbox
+
+    # Step 2: another request ends it; a refresh that ran late does not save its id again
+    _instance(glb, state).end_sandbox({})
+    inst._remember(sandbox)
+    assert state.get(_key(glb)) is None
+
+    # Step 3: a third request saves a new sandbox; the late refresh leaves that id in place
+    _instance(glb, state).run_command({'command': 'ls'})
+    inst._remember(sandbox)
+    assert state.get(_key(glb)) == 'sb-2'
+
+
+def test_a_failed_end_keeps_the_sandbox_reachable_and_a_retry_ends_it(monkeypatch):
+    """end_sandbox whose delete fails keeps the handle and the saved id; calling it again deletes the sandbox."""
+    # Step 1: the caller's sandbox, whose first delete Daytona refuses
+    sandbox, state = _FakeSandbox('sb-1'), _FakeState()
+    glb = _begin(monkeypatch, _FakeClient(sandbox))
+    inst = _instance(glb, state)
+    inst.run_command({'command': 'ls'})
+    deletes = iter([mod.DaytonaError('busy'), None])
+
+    def delete():
+        """Refuse the first delete, then delete it."""
+        failure = next(deletes)
+        if failure is not None:
+            raise failure
+        sandbox.deleted += 1
+        sandbox.state = 'destroyed'
+
+    sandbox.delete = delete
+
+    # Step 2: the failed end reports the error and keeps both the handle and the saved id
+    assert inst.end_sandbox({}) == {'ended': False, 'sandbox_id': 'sb-1', 'error': 'busy'}
+    assert inst._sandbox is sandbox and state.get(_key(glb)) == 'sb-1'
+
+    # Step 3: the retry deletes it and forgets its id
+    assert inst.end_sandbox({}) == {'ended': True, 'sandbox_id': 'sb-1'}
+    assert sandbox.deleted == 1 and state.get(_key(glb)) is None
 
 
 def test_different_settings_keep_different_sandboxes(monkeypatch):
@@ -610,6 +703,21 @@ def test_different_settings_keep_different_sandboxes(monkeypatch):
     python = _begin(monkeypatch, _FakeClient(), language='python')
     javascript = _begin(monkeypatch, _FakeClient(), language='javascript')
     assert python.area != javascript.area and python.area == _begin(monkeypatch, _FakeClient()).area
+
+
+def test_the_sdk_mock_keeps_each_sandbox_under_its_own_id():
+    """The node tests' Daytona SDK mock gives each sandbox an id of its own, so one client finds both again."""
+    # Step 1: the mock, loaded from its file under a name of its own
+    path = Path(__file__).resolve().parent / 'mocks' / 'daytona' / '__init__.py'
+    spec = importlib.util.spec_from_file_location('_daytona_sdk_mock', path)
+    mock = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mock)
+
+    # Step 2: two sandboxes of one client are two ids, each found as itself
+    client = mock.Daytona()
+    first, second = client.create(), client.create()
+    assert first.id != second.id
+    assert client.get(first.id) is first and client.get(second.id) is second
 
 
 def test_the_node_passes_its_lints():

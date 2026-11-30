@@ -189,3 +189,26 @@ export async function restartSource(client: IRestartClient, projectId: string, s
 	await client.restart({ token, projectId, source, pipeline });
 	return true;
 }
+
+/**
+ * The source a Play of `pipeline` ran, resolved as the server resolves it:
+ * the source the Play named, else the pipeline's top-level `source`, else
+ * its one component configured as a source (`config.mode` is `'Source'`).
+ * The restart offer of a refused Play names this source, so it finds the
+ * control that Play reached.
+ *
+ * @param pipeline - The pipeline the Play sent.
+ * @param sourceId - The source the Play named, if any.
+ * @returns The source's component id; undefined when none resolves (no source, or several).
+ */
+export function playedSource(pipeline: Record<string, unknown>, sourceId?: string): string | undefined {
+	// Step 1: a source the Play named, else the pipeline's own
+	if (sourceId) return sourceId;
+	if (typeof pipeline.source === 'string' && pipeline.source) return pipeline.source;
+
+	// Step 2: the one component configured as a source; none, or several, resolves nothing
+	const components = Array.isArray(pipeline.components) ? (pipeline.components as Array<{ id?: unknown; config?: { mode?: unknown } }>) : [];
+	const sources = components.filter((component) => component?.config?.mode === 'Source');
+	const only = sources.length === 1 ? sources[0].id : undefined;
+	return typeof only === 'string' && only ? only : undefined;
+}

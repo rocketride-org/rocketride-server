@@ -76,14 +76,43 @@ class IInstance(IInstanceBase):
             return
 
         # Step 2: a kept remote session stays on the server for the caller's
-        # next request; anything else is ended now: a stdio server's process is
+        # next request, its keep time counted from now, the end of its last
+        # request; anything else is ended now: a stdio server's process is
         # terminated, an SSE stream closed, an unkept remote session deleted
         if self.IGlobal.keeps_sessions:
+            self._keep(client)
             return
         try:
             client.stop()
         except Exception as e:
             warning(f'mcp_client: could not end the MCP session: {e}')
+
+    def _keep(self, client: Any) -> None:  # noqa: ANN401
+        """Restart the keep time of the session ``client`` speaks for, while the caller's state still names it.
+
+        The saved id expires its keep time after its last write, and the
+        writes happen when a request starts or rejoins the session: without
+        this one, a long request would shorten the keep time by its own
+        length. The check and the write are one read-modify-write under the
+        key's lock, so a session another request of the caller saved since
+        is never replaced; an id that expired meanwhile is saved again, the
+        session being the caller's still. A failure only shortens the keep
+        time, so it is logged.
+        """
+        # Step 1: a client with no session id (a server that keeps none) has nothing to keep
+        session_id = getattr(client, 'session_id', None)
+        if not session_id:
+            return
+
+        # Step 2: the conditional rewrite with the full keep time
+        key = self._state_key()
+        try:
+            with self.state.lock(key):
+                saved = self.state.get(key)
+                if saved in (None, session_id):
+                    self.state.put(key, session_id, ttl=self.IGlobal.session_keep_minutes * 60)
+        except Exception as e:
+            warning(f'mcp_client: could not keep the MCP session for the caller: {e}')
 
     def _state_key(self) -> str:
         """The caller's node-state key that holds the id of this configuration's remote session."""
@@ -132,25 +161,50 @@ class IInstance(IInstanceBase):
             self.state.put(self._state_key(), session_id, ttl=glb.session_keep_minutes * 60)
         return client
 
-    def _rejoined_session_ended(self) -> None:
-        """Replace a rejoined session the server no longer has with a new one, saved in its place."""
-        # Step 1: only the session this request rejoined; another thread may have replaced it already
+    def _replacement_for(self, failed: Any) -> Any:  # noqa: ANN401
+        """The client to call again on after ``failed`` answered 404, or None when the 404 is the call's own.
+
+        A 404 on a rejoined session means the server ended it: the first call
+        that sees it replaces the session with a new one, saved in its place,
+        as the protocol says. A parallel call that failed on the same ended
+        session finds it replaced already and calls again on the replacement.
+        A 404 from a session this request started itself is no ended rejoin,
+        so it stays the call's error.
+        """
         with self._session_lock:
+            # Step 1: another call already replaced the failed client: its replacement serves this one too
+            if self._client is not failed:
+                return self._client
+
+            # Step 2: the failed client is the rejoined session itself: a new one takes its place
             if self._rejoined:
                 self._client, self._rejoined = self._start(), False
+                return self._client
+            return None
 
-    def _with_session(self, call: Callable[[], Any]) -> Any:  # noqa: ANN401
-        """Run ``call``; when a rejoined session turns out to have ended on the server, once more on a new one."""
-        # Step 1: the call on this request's session
+    def _with_session(self, call: Callable[[Any], Any]) -> Any:  # noqa: ANN401
+        """Run ``call(client)``; when a rejoined session turns out to have ended on the server, once more on a new one."""
+        # Step 1: the call on this request's session, remembering which client took it
+        client = self._session()
         try:
-            return call()
+            return call(client)
         except McpHttpStatusError as e:
-            # Step 2: a 404 on a rejoined session means the server ended it:
-            # start a new one, as the protocol says, and call again
-            if e.status != 404 or not self._rejoined:
+            # Step 2: only a 404 can mean the server ended the session; once,
+            # on the client that replaced the one that failed
+            if e.status != 404:
                 raise
-            self._rejoined_session_ended()
-            return call()
+            replacement = self._replacement_for(client)
+            if replacement is None:
+                raise
+            return call(replacement)
+
+    def _server_session(self) -> '_RecoveringSession':
+        """This request's session as the IGlobal's catalog and calls use it: every request recovers an ended session.
+
+        Asked for only when the IGlobal sends a request, so a request whose
+        catalog is fresh starts no session (for stdio, spawns no process).
+        """
+        return _RecoveringSession(self)
 
     def _server_name(self) -> str:
         """This call's namespace for the server's tools."""
@@ -163,8 +217,9 @@ class IInstance(IInstanceBase):
 
     def _tool_query_dynamic(self) -> list:
         """Return tools discovered from the MCP server, under this call's namespace and allow list."""
-        # Step 1: the catalog, refreshed through this request's session only when due
-        return self.IGlobal.list_namespaced_tools(self._session, self._server_name(), self._allowed_tools())
+        # Step 1: the catalog, refreshed through this request's session only when due; a rejoined
+        # session the server ended is replaced before the refresh falls back to the cached catalog
+        return self.IGlobal.list_namespaced_tools(self._server_session, self._server_name(), self._allowed_tools())
 
     def _tool_invoke_dynamic(self, *, tool_name: str, input_obj: Any) -> Any:
         """Dispatch a tool call to the MCP server, on this request's session."""
@@ -183,18 +238,41 @@ class IInstance(IInstanceBase):
             # cached tool whose schema normalization actually synthesized it;
             # ``rr_no_args`` remains a valid real MCP argument otherwise.
             arguments = {k: v for k, v in input_obj.items() if k not in _FRAMEWORK_KEYS}
-            tool = self.IGlobal.get_tool(self._session, server_name=server_name, tool_name=bare_tool, allowed=allowed)
+            tool = self.IGlobal.get_tool(
+                self._server_session, server_name=server_name, tool_name=bare_tool, allowed=allowed
+            )
             if tool is not None and getattr(tool, 'has_synthesized_noop_arg', False):
                 arguments = strip_synthesized_args(arguments)
         else:
             raise ValueError('Tool input must be a JSON object (dict)')
 
         # Step 3: the call, on a new session if a rejoined one turns out to have ended
-        return self._with_session(
-            lambda: self.IGlobal.call_tool(
-                self._session, server_name=server_name, tool_name=bare_tool, arguments=arguments, allowed=allowed
-            )
+        return self.IGlobal.call_tool(
+            self._server_session, server_name=server_name, tool_name=bare_tool, arguments=arguments, allowed=allowed
         )
+
+
+class _RecoveringSession:
+    """One request's MCP session as the IGlobal reads and calls it: a rejoined session the server ended is replaced.
+
+    The IGlobal holds no session; it asks the request for one per server
+    request. Each request goes through the request's ``_with_session``, so an
+    HTTP 404 on a rejoined session starts a new one and the request runs
+    again on it, before the IGlobal's own handling (the cached catalog kept
+    on a failed refresh) sees any failure.
+    """
+
+    def __init__(self, request: IInstance) -> None:
+        """Speak for ``request``'s session."""
+        self._request = request
+
+    def list_tools(self) -> Any:  # noqa: ANN401
+        """tools/list on the request's session, once more on a new one when the rejoined one ended."""
+        return self._request._with_session(lambda client: client.list_tools())
+
+    def call_tool(self, *, name: str, arguments: Dict[str, Any]) -> Any:  # noqa: ANN401
+        """tools/call on the request's session, once more on a new one when the rejoined one ended."""
+        return self._request._with_session(lambda client: client.call_tool(name=name, arguments=arguments))
 
 
 def _split_tool_name(tool_name: str) -> tuple[str, str]:

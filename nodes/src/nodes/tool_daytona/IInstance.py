@@ -137,32 +137,80 @@ class IInstance(IInstanceBase):
         The create runs outside the state lock (it can take longer than the
         lock's lease), so two first requests of one caller can each create a
         sandbox. The one whose id is saved first wins; the other request uses
-        the winner and deletes its own, so the caller has one sandbox.
+        the winner and deletes its own, so the caller has one sandbox. A claim
+        that fails before either (the lock, the read, the lookup of the
+        winner or the save raised) deletes ``created`` unless its id was
+        saved after all, then raises: no sandbox is left running unowned.
         """
         key = self._state_key()
-        with self.state.lock(key):
-            # Step 1: an id saved since this request looked, and not by it, is a concurrent request's
-            saved = self.state.get(key)
-            other = self.IGlobal.find_sandbox(saved) if saved and saved not in (seen, created.id) else None
+        try:
+            with self.state.lock(key):
+                # Step 1: an id saved since this request looked, and not by it, is a concurrent request's
+                saved = self.state.get(key)
+                other = self.IGlobal.find_sandbox(saved) if saved and saved not in (seen, created.id) else None
 
-            # Step 2: no live winner: this request's sandbox becomes the caller's
-            if other is None:
-                self.state.put(key, created.id, ttl=self._ttl())
-                return created
+                # Step 2: no live winner: this request's sandbox becomes the caller's
+                if other is None:
+                    self.state.put(key, created.id, ttl=self._ttl())
+                    return created
+        except Exception:
+            # Step 3: the claim failed before ownership was settled: the sandbox goes unless its id was saved
+            self._drop_unclaimed(created)
+            raise
 
-        # Step 3: the other request won: use its sandbox and delete this one, so it never bills idle
+        # Step 4: the other request won: use its sandbox and delete this one, so it never bills idle
         try:
             created.delete()
         except DaytonaError as e:
             warning(f'tool_daytona: could not delete sandbox {created.id}, created alongside {other.id}: {e}')
         return other
 
-    def _remember(self, sandbox: Sandbox) -> None:
-        """Restart the expiry of the saved id: a use restarts the sandbox's own idle timer too."""
-        # Step 1: an unfenced write of the same id; a refusal costs only the
-        # expiry, so it is logged and the tool call's result stands
+    def _drop_unclaimed(self, created: Sandbox) -> None:
+        """Delete a sandbox this request created and could not claim, unless its id was saved after all.
+
+        A save that raised may still have stored the id (the write went
+        through and its answer was lost), and then another request of the
+        caller may already use the sandbox: it is kept. When the saved id
+        cannot be read either, nothing can tell, so the sandbox is left to
+        its auto-stop.
+        """
+        # Step 1: the id the caller's state names now; unreadable, the sandbox ends by its auto-stop
         try:
-            self.state.put(self._state_key(), sandbox.id, ttl=self._ttl())
+            saved = self.state.get(self._state_key())
+        except Exception as e:
+            warning(
+                f'tool_daytona: sandbox {created.id} was created but could not be saved for the caller, and '
+                f'whether it was cannot be read ({e}); it ends at its auto-stop'
+            )
+            return
+
+        # Step 2: the save landed: the sandbox is the caller's, and stays
+        if saved == created.id:
+            return
+
+        # Step 3: nothing names it: delete it now, so it never bills idle
+        try:
+            created.delete()
+        except DaytonaError as e:
+            warning(f'tool_daytona: could not delete sandbox {created.id}, which was never saved: {e}')
+
+    def _remember(self, sandbox: Sandbox) -> None:
+        """Restart the expiry of the saved id while it still names ``sandbox``: a use restarts its idle timer too.
+
+        The check and the write are one read-modify-write under the key's
+        lock, the one the claim and ``end_sandbox`` take, so a refresh that
+        ran late cannot bring back an id ``end_sandbox`` removed, or replace
+        the id of a sandbox another request saved since. A saved id that is
+        gone (ended, or expired) is not written back: the next request
+        creates a sandbox instead of reconnecting.
+        """
+        # Step 1: the conditional rewrite; a refusal costs only the expiry, so
+        # it is logged and the tool call's result stands
+        key = self._state_key()
+        try:
+            with self.state.lock(key):
+                if self.state.get(key) == sandbox.id:
+                    self.state.put(key, sandbox.id, ttl=self._ttl())
         except Exception as e:
             warning(f'tool_daytona: could not keep the sandbox id in node state: {e}')
 
@@ -404,27 +452,43 @@ class IInstance(IInstanceBase):
         ),
     )
     def end_sandbox(self, args):
-        """Delete the caller's sandbox now and forget its id."""
-        # Step 1: this request lets go of its handle first, so no later call of it reaches a deleted sandbox
+        """Delete the caller's sandbox now and forget its id; a delete that fails keeps both, so a retry can end it."""
+        # Step 1: this request lets go of its handle first, so no later call of it reaches a sandbox being deleted
         with self._sandbox_lock:
             sandbox, self._sandbox = self._sandbox, None
 
-        # Step 2: the caller's saved id, taken out of state under its lock so a
-        # concurrent first request cannot claim it in between
+        # Step 2: the sandbox the caller's saved id names, when this request holds none. A
+        # saved id with no running sandbox behind it names nothing to end: it is forgotten
         key = self._state_key()
         with self.state.lock(key):
             saved = self.state.get(key)
             if sandbox is None and saved:
                 sandbox = self.IGlobal.find_sandbox(saved)
-            self.state.delete(key)
-
-        # Step 3: delete it; one Daytona already deleted counts as ended
+                if sandbox is None:
+                    self.state.delete(key)
         if sandbox is None:
             return {'ended': False}
+
+        # Step 3: delete it; one Daytona already deleted counts as ended. A delete that
+        # fails keeps the handle and the saved id, so the caller can call end_sandbox again
         try:
             sandbox.delete()
         except DaytonaNotFoundError:
             pass
         except DaytonaError as e:
+            with self._sandbox_lock:
+                if self._sandbox is None:
+                    self._sandbox = sandbox
             return {'ended': False, 'sandbox_id': sandbox.id, 'error': str(e)}
+
+        # Step 4: the sandbox is gone: forget its id, unless a sandbox another request saved since
+        # replaced it. An id left behind costs nothing: the next request finds it gone and creates one
+        try:
+            with self.state.lock(key):
+                if self.state.get(key) == sandbox.id:
+                    self.state.delete(key)
+        except Exception as e:
+            warning(
+                f'tool_daytona: sandbox {sandbox.id} was deleted, but its id could not be removed from node state: {e}'
+            )
         return {'ended': True, 'sandbox_id': sandbox.id}

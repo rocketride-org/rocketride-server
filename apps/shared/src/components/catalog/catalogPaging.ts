@@ -129,6 +129,28 @@ export function retryReadState(held: number): ICatalogReadState {
 }
 
 /**
+ * The state a read is left in when its first page has not landed in time.
+ *
+ * A read still showing its placeholder times out. A Retry over held entries
+ * that has not had its first page either (whether or not its request was
+ * sent) ends its "loading the rest" and brings the failure notice and its
+ * Retry back. A read whose first page landed is left alone: its later pages
+ * may take as long as they take.
+ *
+ * @param state - The read's state now.
+ * @param firstPageLanded - Whether this read's first page has landed.
+ * @returns The state to show; `state` itself when nothing changes.
+ */
+export function firstPageTimeoutState<S extends ICatalogReadState>(state: S, firstPageLanded: boolean): S {
+	// Step 1: the placeholder is still up: the read timed out
+	if (state.loading) return { ...state, loading: false, timedOut: true };
+
+	// Step 2: a Retry over held entries still waiting for its first page: the notice comes back
+	if (!firstPageLanded && state.loadingMore) return { ...state, loadingMore: false, failed: true };
+	return state;
+}
+
+/**
  * Read the whole catalog, page by page, handing each page to the holder.
  *
  * The pages are asked for one after another (the next once the last has

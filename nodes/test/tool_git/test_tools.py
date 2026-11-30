@@ -19,6 +19,7 @@ import runpy
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -1551,6 +1552,40 @@ def test_a_failed_request_still_removes_its_working_tree() -> None:
     assert inst._git is None and inst._work_dir is None
 
 
+def test_parallel_first_calls_make_one_working_area(tmp_path) -> None:
+    """Tool calls of one request racing for the working area make one folder, and the request's end deletes it."""
+    # Step 1: a working area that takes a moment to make, so parallel first calls overlap
+    made = []
+    guard = threading.Lock()
+
+    def slow_mkdtemp(prefix: str = '') -> str:
+        """Make a folder after a pause, recording each one made."""
+        time.sleep(0.02)
+        with guard:
+            path = tmp_path / f'{prefix}{len(made)}'
+            path.mkdir()
+            made.append(str(path))
+        return str(path)
+
+    # Step 2: eight first calls of one request ask for a folder in the area at once
+    inst = _request(_git_global())
+    paths = []
+    with patch.object(tempfile, 'mkdtemp', side_effect=slow_mkdtemp):
+        threads = [
+            threading.Thread(target=lambda index=index: paths.append(inst._area_path(None, f'repo{index}')))
+            for index in range(8)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+
+    # Step 3: one area holds every folder, and the end of the request deletes it
+    assert len(made) == 1 and len(paths) == 8 and all(_inside(path, made[0]) for path in paths)
+    inst.endInstance()
+    assert not os.path.exists(made[0])
+
+
 def test_a_failed_clone_of_the_configured_url_is_an_error_without_credentials() -> None:
     """A configured clone that fails reports the URL without its credentials, and its area still goes."""
     glb = _git_global('https://alice:secrettoken@example.com/acme/tools.git')
@@ -1613,6 +1648,10 @@ def test_the_tools_tell_the_agent_to_push_what_it_keeps() -> None:
     for name in ('clone', 'init', 'write_file', 'commit'):
         assert 'push what you want to keep' in getattr(IInstance, name).__tool_meta__['description'], name
     assert 'outlives the request' in IInstance.push.__tool_meta__['description']
+
+    # Only a cloned repository has a remote: none of them promises that pushing keeps an initialised one
+    for name in ('init', 'push'):
+        assert 'no remote' in getattr(IInstance, name).__tool_meta__['description'], name
 
 
 def test_the_node_passes_its_lints() -> None:

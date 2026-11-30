@@ -78,7 +78,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tupl
 import rocketlib
 from rocketlib import APERR, Ec, IGlobalBase
 
-from ai.account.models import AccountInfo
+from ai.account.models import AccountInfo, home_team
 from ai.account.state_store import MemoryStateStore, install_state_store
 from ai.account.store import Store
 from ai.account.store_providers.filesystem import FilesystemStore
@@ -104,11 +104,15 @@ class Caller:
         orgId: The caller's organization: every scope of the caller is in it.
         teams: The caller's teams as ``(id, name)``, the default (home) team
             first; empty for a caller with no team.
+        devTeam: The caller's development team (``AccountInfo.devTeam``),
+            '' for none: the team a run's environment falls back to when the
+            caller has no home team.
     """
 
     userId: str
     orgId: str
     teams: Tuple[Tuple[str, str], ...] = (('team-1', 'team-1'),)
+    devTeam: str = ''
 
     def account(self) -> AccountInfo:
         """
@@ -117,7 +121,8 @@ class Caller:
         Returns:
             An ``AccountInfo`` naming the user, the org and its team
             membership, the team order putting the first team first (so it is
-            the caller's default team, ``models.home_team``).
+            the caller's default team, ``models.home_team``), and the
+            development team.
         """
         # Step 1: the membership a named team resolves inside, by the session's own shape
         teams = [{'id': ident, 'name': name, 'permissions': []} for ident, name in self.teams]
@@ -127,6 +132,7 @@ class Caller:
             userId=self.userId,
             organization={'id': self.orgId, 'name': self.orgId, 'permissions': [], 'teams': teams},
             teamOrder=[ident for ident, _ in self.teams],
+            devTeam=self.devTeam,
         )
 
 
@@ -580,11 +586,13 @@ class Replica:
         account = call.account()
         self.server.admit(self.engine, correlation_id, owner, account)
 
-        # Step 2: the identity the caller context names: the caller's, or the control's on a callerless run
+        # Step 2: the identity the caller context names: the caller's, or the control's on a callerless run.
+        # The team is the run's team layer, as the server stamps it (control.env_team): the caller's home
+        # team, else their development team, else none; for a run with no caller, the control's layer
         organization = (account.organization or {}) if account is not None else {}
         user_id = account.userId if account is not None else owner.userId
         org_id = str(organization.get('id') or owner.orgId)
-        team_id = str(((account.teamOrder or [None])[0] if account is not None else None) or owner.teamId)
+        team_id = (home_team(account) or account.devTeam or '') if account is not None else owner.env_team
 
         # Step 3: the call; from the admit on, every exit ends the binding, and
         # the serving mark is undone only when this call set it

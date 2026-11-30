@@ -1453,6 +1453,93 @@ def test_two_first_requests_of_one_caller_keep_one_session(monkeypatch, logs):
     assert state.get(_key(inst.IGlobal)) == 'sb-other'
 
 
+class _RefusingState(_FakeState):
+    """A caller's state whose save of a session id fails, after storing it or before."""
+
+    def __init__(self, *, stores):
+        """Fail every put; ``stores`` says whether the value lands first (an answer lost after the write)."""
+        super().__init__()
+        self.stores = stores
+
+    def put(self, key, value, ttl=None):
+        """Store the value only when the failure comes after the write, then fail."""
+        if self.stores:
+            super().put(key, value, ttl)
+        raise RuntimeError('state.put: the server did not answer')
+
+
+@pytest.mark.parametrize('stores', [False, True])
+def test_a_session_whose_claim_failed_is_closed_unless_its_id_was_saved(monkeypatch, logs, stores):
+    """A created session no saved id names is closed when its claim fails; one the failed save stored keeps running."""
+    # Step 1: a first request whose save of the new session's id raises
+    session = _Session('sb-new')
+    inst, _ = _instance(monkeypatch, session, state=_RefusingState(stores=stores))
+
+    # Step 2: the call fails with the save's error, and the request holds no session
+    assert 'did not answer' in inst.list_files({}).get('error', '')
+    assert _held(inst) is None
+
+    # Step 3: unsaved, the session is closed at once; saved, it is the caller's and keeps running
+    assert (session.state == 'TERMINATED') is not stores
+
+
+def test_a_late_renewal_never_writes_back_an_id_another_request_replaced(monkeypatch, logs):
+    """A reconnect's renewal of the saved id writes only while the id still names the session it reconnected to."""
+    # Step 1: the caller's session S, saved; a reconnect finds it running
+    session = _Session('sb-1')
+    inst, _ = _used(monkeypatch, session)
+    state, glb = inst.state, inst.IGlobal
+    holder = mod.CallerSession(glb, state, _key(glb))
+
+    # Step 2: before the renewal, another request of the caller saved its new session T in S's place
+    get = glb.client.get
+
+    def replaced_meanwhile(sid):
+        """Answer S, as it was running when looked up, once T has been saved in its place."""
+        found = get(sid)
+        state.put(_key(glb), 'sb-2')
+        return found
+
+    glb.client.get = replaced_meanwhile
+    assert holder._reconnect('sb-1') is session
+
+    # Step 3: the late renewal left T in place
+    assert state.get(_key(glb)) == 'sb-2'
+
+
+def test_edits_of_one_file_from_two_requests_of_the_caller_keep_both_changes(monkeypatch, logs):
+    """Two requests of one caller on one session take the same lock for one file, so neither edit drops the other."""
+    # Step 1: the caller's session with one file; a second request reconnects to it
+    session = _Session('sb-1', files={'/home/tenki/a': 'x = 1\ny = 1\n'})
+    first, _ = _used(monkeypatch, session)
+    second = _request(first.IGlobal, first.state)
+    second.list_files({})
+    assert _held(second) is session
+
+    # Step 2: without one lock across the requests, both edits read before either writes
+    read_bytes = session.fs.read_bytes
+    both_read = threading.Barrier(2, timeout=0.5)
+
+    def read_slowly(path):
+        """Read, then wait a moment for the other edit to read too."""
+        text = read_bytes(path)
+        try:
+            both_read.wait()
+        except threading.BrokenBarrierError:
+            pass
+        return text
+
+    session.fs.read_bytes = read_slowly
+    results = _parallel(
+        lambda: first.edit_file({'path': 'a', 'old_text': 'x = 1', 'new_text': 'x = 10'}),
+        lambda: second.edit_file({'path': 'a', 'old_text': 'y = 1', 'new_text': 'y = 10'}),
+    )
+
+    # Step 3: both succeeded and the file holds both changes
+    assert all(result['success'] for result in results), results
+    assert session.files['/home/tenki/a'] == 'x = 10\ny = 10\n'
+
+
 def test_nothing_of_a_caller_is_left_on_the_global(monkeypatch, logs):
     # After two callers' calls, the IGlobal holds only its configuration's client and settings
     client = _Client(_Session('sb-a'), _Session('sb-b'))

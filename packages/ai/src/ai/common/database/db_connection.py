@@ -377,6 +377,8 @@ class PipeConnection:
 
         Raises:
             RuntimeError: A transaction begin opened is open on this pipe; a unit must never commit it.
+            Exception: The commit failed (a deferred constraint the database checks at commit); the connection is
+                dropped and the pipe's next call connects anew.
         """
         with self.connection() as conn:
             # Step 1: work that may run while a transaction is open takes ``work``, which joins it; this keeps a
@@ -389,7 +391,14 @@ class PipeConnection:
             except BaseException:
                 self._rollback_quietly(conn)
                 raise
-            conn.commit()
+            # Step 3: a commit the database refuses leaves SQLAlchemy's transaction inactive but still on the
+            # connection, which would refuse the pipe's next statement (PendingRollbackError), and on some databases
+            # the transaction itself stays open; the connection goes, and the commit's own error is raised
+            try:
+                conn.commit()
+            except BaseException:
+                self._drop()
+                raise
 
     @contextmanager
     def work(self) -> Iterator[Connection]:
@@ -407,6 +416,8 @@ class PipeConnection:
 
         Raises:
             TransactionAbortedError: The open transaction was already aborted by an earlier failed statement.
+            RuntimeError: The connection was lost while the work ran or its savepoint ended, and the transaction
+                with it.
         """
         with self._lock:
             # Step 1: no transaction: the work is a unit of its own
@@ -427,6 +438,8 @@ class PipeConnection:
                     self._end_joined(conn, savepoint, keep=False)
                     raise
                 self._end_joined(conn, savepoint, keep=True)
+                # Step 4: work that succeeded on a connection that was lost meanwhile kept nothing: this call says so
+                self._raise_if_lost(conn)
 
     @contextmanager
     def discarded(self) -> Iterator[Connection]:
@@ -444,6 +457,9 @@ class PipeConnection:
 
         Raises:
             TransactionAbortedError: The open transaction was already aborted by an earlier failed statement.
+            RuntimeError: The block succeeded, but ending it lost the connection and the transaction with it (a
+                session reset or a savepoint rollback that failed): its result came from a transaction the database
+                no longer has.
         """
         with self._lock:
             with self.connection() as conn:
@@ -451,12 +467,18 @@ class PipeConnection:
                 if self._trans is None or not self._transactional:
                     yield conn
                     return
-                # Step 2: inside the transaction, in a savepoint rolled back however the block ends
+                # Step 2: inside the transaction, in a savepoint rolled back however the block ends; a block that
+                # failed keeps its own error, whatever the rollback does
                 savepoint = self._join(conn)
                 try:
                     yield conn
-                finally:
+                except BaseException:
                     self._end_joined(conn, savepoint, keep=False)
+                    raise
+                self._end_joined(conn, savepoint, keep=False)
+                # Step 3: a block that succeeded fails when its cleanup lost the caller's transaction, instead of
+                # returning a read of writes the database has just rolled back
+                self._raise_if_lost(conn)
 
     def execute(self, sql: str, params: list | None, row_mode: str, max_rows: int) -> dict:
         """Run one raw statement: in the open transaction, or as a unit of its own when none is open.
@@ -609,7 +631,12 @@ class PipeConnection:
         return conn.begin_nested()
 
     def _end_joined(self, conn: Connection, savepoint: NestedTransaction, *, keep: bool) -> None:
-        """Release a savepoint taken by ``_join`` to keep its work, or roll back to it to undo it; caller holds the lock.
+        """Release a savepoint taken by ``_join`` to keep its work, or roll back to it and release it to undo it; caller holds the lock.
+
+        A rollback to a savepoint leaves the savepoint in place on every database the nodes reach (PostgreSQL,
+        MySQL, SQLite), and SQLAlchemy forgets it once rolled back; the node's own savepoints are released after
+        the rollback, so work that joins a long transaction does not pile up one open savepoint per call. A
+        savepoint the caller named (``SAVEPOINT x``) never comes here: ``_savepoint`` keeps it re-rollbackable.
 
         Args:
             conn: The pipe's connection.
@@ -623,11 +650,14 @@ class PipeConnection:
         if not savepoint.is_active:
             return
         try:
-            # Step 2: keep the work, or undo it and everything the block changed on the session's transaction
+            # Step 2: keep the work, or undo it and everything the block changed on the session's transaction,
+            # then let go of the savepoint the rollback left behind (SQLAlchemy keeps its name on the handle)
             if keep:
                 savepoint.commit()
             else:
                 savepoint.rollback()
+                if not conn.invalidated:
+                    conn.dialect.do_release_savepoint(conn, savepoint._savepoint)
         except Exception as e:
             # Step 3: the transaction is in a state the pipe cannot tell: the connection goes, and the next call
             # reports the transaction lost (connection()); a release that failed fails the work it was to keep
@@ -635,6 +665,25 @@ class PipeConnection:
             conn.invalidate()
             if keep:
                 raise
+
+    @staticmethod
+    def _raise_if_lost(conn: Connection) -> None:
+        """Fail the call whose work or cleanup lost the connection, and the pipe's transaction with it; caller holds the lock.
+
+        The pipe's next call reports the loss as well (``connection``): nothing of the transaction was committed,
+        and every call until a new begin says so.
+
+        Args:
+            conn: The pipe's connection.
+
+        Raises:
+            RuntimeError: The connection was invalidated.
+        """
+        if conn.invalidated:
+            raise RuntimeError(
+                'The connection to the database was lost while this call ended its work, so the database rolled '
+                'back the transaction that was open on this pipe; nothing of it was committed. Begin again.'
+            )
 
     def _end_implicit(self, conn: Connection) -> None:
         """End what a block began implicitly outside a transaction; a connection that cannot is dropped.

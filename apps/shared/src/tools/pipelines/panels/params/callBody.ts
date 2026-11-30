@@ -19,7 +19,10 @@
  * narrowed to the ones a component of the pipeline reads from it when that
  * is known (the spec's `input` connections from the source, or the running
  * endpoint's own `lanes` note); a webhook declares seven lanes, and a
- * pipeline that wires only `json` takes only a JSON body.
+ * pipeline that wires only `json` takes only a JSON body. A wiring that reads
+ * none of the declared lanes does not narrow anything: the declaration
+ * stands, so the example still shows the first declared lane's body, though
+ * a body on it reaches no component of that pipeline.
  *
  * Where a source accepts several, the example sends the FIRST in this
  * stable order, and says which: JSON, text, a question, a file upload, an
@@ -136,8 +139,11 @@ export function wiredSourceLanes(sourceId: string, components: ReadonlyArray<{ i
 
 /**
  * The lanes a source accepts: the declared ones narrowed to those a
- * component reads, when the reads are known and meet the declaration;
- * otherwise whichever of the two is known.
+ * component reads, when the reads are known and meet the declaration.
+ * Otherwise the declaration when there is one, even when reads are known
+ * and meet none of it (a wiring that does not match the declaration: the
+ * example then shows a declared lane's body, which reaches no component),
+ * and the reads when nothing is declared.
  *
  * @param declared - The lanes the source's service declares.
  * @param read - The lanes a component reads from it (the wiring, or the running endpoint's note).

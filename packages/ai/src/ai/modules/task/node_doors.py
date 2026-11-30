@@ -393,9 +393,15 @@ def _files(
         ChannelRefused: No owner, a path or word the door refuses, two
             scopes in one request, or a scope this binding does not have.
     """
-    # Step 1: the binding, and the scope word the door is bound to
+    # Step 1: the binding, and the scope word the door is bound to: None and '' are the unscoped door, and any
+    # other value that is not a word is refused here in the words the state commands answer it with, before a
+    # path's own word could stand in for it
     control, caller = _binding(task, arguments, command)
-    bound = arguments.get('scope') or ''
+    bound = arguments.get('scope')
+    if bound is None:
+        bound = ''
+    elif not isinstance(bound, str):
+        _resolve(control, caller, bound, command)
 
     # Step 2: each path's own word; a word on a path of a bound door is a second scope
     words, rests = [], []

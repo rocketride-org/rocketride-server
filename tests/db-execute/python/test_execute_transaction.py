@@ -154,8 +154,9 @@ async def test_commit_makes_row_visible(pg_client_and_token):
 
     async with await client.pipe(token, mime_type='text/plain') as pipe:
         # Begin, then the INSERT, as tool calls on the open pipe
+        # begin answers ok, and names the node that holds the transaction (nodeId) when the engine gave it one
         begin_res = await pipe.tool(tool='begin')
-        assert begin_res == {'ok': True}, f'begin did not return ok=True: {begin_res!r}'
+        assert begin_res.get('ok') is True, f'begin did not return ok=True: {begin_res!r}'
         await pipe.tool(tool='execute', input={'sql': f"INSERT INTO {_TX_TABLE} (label) VALUES ('committed')"})
 
         # A standalone query runs on its own connection and must NOT see the uncommitted row
@@ -183,6 +184,11 @@ async def test_rollback_discards_row(pg_client_and_token):
         # Roll back on the same pipe – the INSERT must be discarded
         rb_res = await pipe.tool(tool='rollback')
         assert rb_res == {'ok': True}, f'rollback did not return ok=True: {rb_res!r}'
+
+        # The pipe's own connection still sees an uncommitted INSERT if the rollback did
+        # nothing, and the pipe's end would roll it back anyway: count through the pipe now
+        on_pipe = _row_count(await pipe.tool(tool='execute', input={'sql': f'SELECT count(*) AS n FROM {_TX_TABLE}'}))
+        assert on_pipe == 0, f'The pipe still sees {on_pipe} row(s) after rollback – rollback did nothing'
 
     count = await _count(client, token)
     assert count == 0, f'Expected 0 rows after rollback, got {count} – the rolled-back INSERT leaked'

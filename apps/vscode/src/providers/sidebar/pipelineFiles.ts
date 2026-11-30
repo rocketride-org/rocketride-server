@@ -37,7 +37,7 @@ import { parsePipelineContent } from 'shared/tools/pipelines/utils/parse';
 import type { ParsedPipelineFile, ServiceClassInfo } from 'shared/tools/pipelines/utils/parse';
 import { checkMissingEnvVars } from '../../shared/util/envVarCheck';
 import { offerRestartOnEnvChanged } from '../../shared/util/envChangedRestart';
-import { restartSource } from 'shared/tools/pipelines/envChanged';
+import { playedSource, restartSource } from 'shared/tools/pipelines/envChanged';
 import type { PipelineConfig } from 'rocketride';
 import { getLogger } from '../../shared/util/output';
 import { decidePipeFile, emptyPipelineSkeleton, readPipeProjectId, starterReadme, withProjectId, withStoreBlock, EMPTY_FILE_SETTLE_MS } from '../../shared/util/pipeFileDecision';
@@ -458,10 +458,13 @@ export class PipelineFiles {
 			});
 		} catch (error) {
 			// A Play refused because the live control runs with other
-			// environment values offers the restart that applies them
-			if (client && pipelineJson) {
+			// environment values offers the restart that applies them, on the
+			// source that Play ran (resolved as the server resolved it when the
+			// Play named none)
+			const source = pipelineJson ? playedSource(pipelineJson, sourceId) : undefined;
+			if (client && pipelineJson && source) {
 				const projectId = typeof pipelineJson.project_id === 'string' ? pipelineJson.project_id : '';
-				if (await offerRestartOnEnvChanged(client, error, { projectId, source: sourceId ?? '', pipeline: pipelineJson, name: pipeName })) return;
+				if (await offerRestartOnEnvChanged(client, error, { projectId, source, pipeline: pipelineJson, name: pipeName })) return;
 			}
 			// Any other failure is reported as it always was
 			vscode.window.showErrorMessage(`Failed to run pipeline: ${error}`);

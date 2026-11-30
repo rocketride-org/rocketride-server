@@ -816,6 +816,19 @@ def test_begin_global_rejects_a_value_outside_the_schema(stubs):
         _iglobal({'apikey': KEY, 'fps': 30}).beginGlobal()
 
 
+def test_a_trailing_slash_names_the_same_masky_account(stubs, http):
+    """Two spellings of one endpoint name one account, so a caller keeps one saved conversation for both."""
+    # Step 1: one key, the base URL written with and without its trailing slash
+    plain = _iglobal({'apikey': KEY, 'baseUrl': 'https://masky.example/api'})
+    slashed = _iglobal({'apikey': KEY, 'baseUrl': 'https://masky.example/api/'})
+    plain.beginGlobal()
+    slashed.beginGlobal()
+
+    # Step 2: the client calls one endpoint for both, and the account digest is one
+    assert plain.driver._client._base_url == slashed.driver._client._base_url
+    assert plain.account == slashed.account
+
+
 def test_end_global_clears_client_key_and_driver(stubs):
     ig = _iglobal({'apikey': KEY})
     ig.beginGlobal()

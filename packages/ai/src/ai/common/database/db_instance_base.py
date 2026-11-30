@@ -679,12 +679,22 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
 
     @tool_function(
         input_schema={'type': 'object', 'properties': {}},
-        output_schema={'type': 'object', 'properties': {'ok': {'type': 'boolean'}}},
+        output_schema={
+            'type': 'object',
+            'properties': {
+                'ok': {'type': 'boolean'},
+                'nodeId': {
+                    'type': 'string',
+                    'description': 'The node holding the transaction: send its statements, commit and rollback to it.',
+                },
+            },
+        },
         description=lambda self: (
             f"Begin a transaction on this pipe's connection to the {self._db_display_name()} database. Needs an "
             f'open pipe: send begin, the statements (execute) and commit or rollback as tool calls on that pipe, '
             f'then close it. The transaction lasts until commit or rollback; a pipe that is closed, cancelled or '
-            f'reaped idle without a commit has it rolled back. One transaction per pipe at a time.'
+            f'reaped idle without a commit has it rolled back. One transaction per pipe at a time. The answer '
+            f'names the node that holds it (nodeId): target every later call of the transaction at that node.'
             if self._hasTransactions()
             else f'{self._db_display_name()} has no transactions: begin opens none. Every statement sent with '
             f'execute is applied when it is sent, and commit and rollback undo nothing. Needs an open pipe, as on '
@@ -692,7 +702,12 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         ),
     )
     def begin(self, args):
-        """Begin a transaction on this pipe; refused on a binding that ends with the call."""
+        """Begin a transaction on this pipe; refused on a binding that ends with the call.
+
+        The answer names this node (``nodeId``) when the engine gave it one, so a caller that sent ``begin`` to no
+        node in particular sends the transaction's statements here too, never to another node that also has an
+        ``execute`` tool and would run them outside the transaction.
+        """
         # Step 1: the owner's gate, and the removed session_id refused rather than ignored
         self._requireExecute()
         self._refuseSessionId(args)
@@ -701,7 +716,9 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             raise ValueError(_NEEDS_OPEN_PIPE.format(tool='begin'))
         # Step 3: the transaction opens on this pipe's connection and lasts until commit, rollback or the pipe's end
         self._pipeConnection().begin()
-        return {'ok': True}
+        # Step 4: the node's id as the engine's tool dispatch matches it, so the caller can pin the transaction here
+        node_id = getattr(getattr(self.instance, 'pipeType', None), 'id', '')
+        return {'ok': True, 'nodeId': node_id} if isinstance(node_id, str) and node_id else {'ok': True}
 
     @tool_function(
         input_schema={'type': 'object', 'properties': {}},
@@ -1542,8 +1559,15 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         #
         # A table the caller's open transaction created brought its own map
         # (`batch_schema`), never published; nothing is read for it here.
+        #
+        # Inside the caller's transaction the batch binds the columns the
+        # transaction sees, read through this pipe's connection, whatever the
+        # shared map holds: a column the transaction added (ALTER TABLE before
+        # the insert) is in no committed map, and `refresh_schema` reads
+        # through a connection of its own, so the shared map would drop the
+        # row's value for it. That read publishes nothing.
         with self._reflectLock():
-            if batch_schema is None and not self.IGlobal.schema:
+            if batch_schema is None and (joined or not self.IGlobal.schema):
                 # `_getTableSchema` publishes the map it builds, in one
                 # assignment once the walk is complete, and returns the same
                 # columns as pairs. Rebuilding `IGlobal.schema` from those

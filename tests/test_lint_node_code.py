@@ -1221,6 +1221,41 @@ def test_a_key_named_by_the_provider_passes_and_a_run_time_key_is_not_checked(tm
     assert LINT.lint_node(node) == []
 
 
+def test_a_local_name_is_not_the_module_constant_it_shadows(tmp_path):
+    """A parameter or local named like a module constant is its own run-time value; the constant is still checked."""
+    # One module constant, KEY, read through a parameter, a local, a nested function's
+    # enclosing binding, and once as the module's own (the one finding)
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                KEY = 'legacy'
+
+                class IInstance(IInstanceBase):
+                    def run(self, KEY):
+                        self.state.get(KEY)
+
+                    def rebound(self, text):
+                        KEY = 'fixture.' + text
+                        self.state.put(KEY, 1)
+
+                    def nested(self, KEY):
+                        def inner():
+                            return self.state.get(KEY)
+                        return inner()
+
+                    def module_constant(self):
+                        self.state.get(KEY)
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [f.rule for f in findings] == ['state-key']
+    assert 'legacy' in str(findings[0])
+
+
 def test_each_provider_a_package_declares_may_name_its_keys(tmp_path):
     node = write_node(
         tmp_path,

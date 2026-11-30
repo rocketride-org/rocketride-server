@@ -36,8 +36,12 @@ schema, so the per-call params (a selector among them) are resolved exactly as
 on a running engine.
 """
 
+import time
+from typing import List
+
 import pytest
 
+from ai.account.state_store import MemoryStateStore
 from ai.common.schema import Doc, DocMetadata
 from nodes.anomaly_detector.IInstance import MAX_HISTORIES, history_key
 
@@ -241,3 +245,57 @@ def test_the_node_keeps_at_most_its_share_of_histories_and_an_expired_one_frees_
         keys = {key.rsplit('/', 1)[1] for keys in server.state._scopes.values() for key in keys}
     assert len(keys) == MAX_HISTORIES + 1
     assert 'anomaly_detector.history%3Aoverflow' in keys and 'anomaly_detector.history%3As3' not in keys
+
+
+class _WatchingStore(MemoryStateStore):
+    """The server's state store, recording for each history write whether the index's lock was held."""
+
+    def __init__(self) -> None:
+        """Start empty, with no history write seen."""
+        super().__init__()
+        self.history_writes: List[bool] = []
+
+    async def put(self, scope, key, text, ttl, max_keys, token=None) -> None:
+        """Store the value, noting for a history whether another call could take the index's lock meanwhile."""
+        # A history's physical key ends in its escaped node key; the index's lock key names the index
+        if 'anomaly_detector.history%3A' in key:
+            self.history_writes.append(any('anomaly_detector.histories' in held for held in self._locks))
+        await super().put(scope, key, text, ttl, max_keys, token)
+
+
+def _deadline(server, name):
+    """The monotonic expiry of the one stored value whose node key is ``name``."""
+    return next(entry[1] for key, entry in server.state._values.items() if key.rsplit('/', 1)[1] == name)
+
+
+def test_a_history_is_written_while_its_admission_holds_the_index():
+    """A full index cannot take a history whose first write is still pending for an expired one."""
+    # Every history write, the first one included, happens before the index's
+    # lock is released: an admission on a full index reads a history as expired
+    # only when it is not stored, so it never reads one that is about to be
+    server = ReplicaServer()
+    server.state = _WatchingStore()
+    with server:
+        replica = Replica(server, NODE_DIR, 'anomaly_detector', NODE_ID)
+        try:
+            run([_text(ALICE, 1, series=f's{index}') for index in range(3)] + [_text(ALICE, 2, series='s0')], [replica])
+        finally:
+            replica.end()
+    assert server.state.history_writes == [True, True, True, True]
+
+
+def test_the_index_outlives_every_history_it_lists():
+    """A history written again soon after its listing renews the index too, so the index never expires first."""
+    # No idle limit: a history and the index both live the longest ttl from their
+    # last write, so the index must be written whenever a history is
+    with ReplicaServer() as server:
+        replica = Replica(server, NODE_DIR, 'anomaly_detector', NODE_ID)
+        try:
+            replica.call(_text(ALICE, 1, series='s0'))
+            time.sleep(0.05)
+            replica.call(_text(ALICE, 2, series='s0'))
+            index = _deadline(server, 'anomaly_detector.histories')
+            history = _deadline(server, 'anomaly_detector.history%3As0')
+        finally:
+            replica.end()
+    assert index >= history

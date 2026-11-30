@@ -42,6 +42,8 @@ import threading
 import time
 import urllib.parse
 import uuid
+from contextlib import contextmanager
+from typing import Iterator
 
 from rocketlib import IGlobalBase, debug, warning
 
@@ -521,8 +523,10 @@ class CallerSession:
 
     The session is the caller's working area and outlives the request: its id
     is kept in the caller's node state, and each request reconnects to it.
-    Everything here (the handle, the resume bookkeeping, the per-path locks)
-    lives for one request, so nothing a caller does stays on the shared IGlobal.
+    Everything here (the handle, the resume bookkeeping) lives for one
+    request, so nothing a caller does stays on the shared IGlobal; the locks
+    that keep two changes of one file apart are the caller's node-state locks
+    (``path_lock``), shared by every request of the caller.
     """
 
     def __init__(self, glb: IGlobal, state, key: str) -> None:
@@ -551,14 +555,33 @@ class CallerSession:
         self._given_up: tuple | None = None
         self._warm_id: str | None = None
 
-        # Step 4: the refusals this request already logged, and one lock per file path (see path_lock)
+        # Step 4: the refusals this request already logged
         self._secrets_refusal_logged = False
         self._quota_refusal_logged = False
-        self.path_locks: dict = {}
 
-    def path_lock(self, path: str) -> threading.Lock:
-        """The lock for one normalized path (dict.setdefault is atomic, so concurrent callers get the same one)."""
-        return self.path_locks.setdefault(path, threading.Lock())
+    @contextmanager
+    def path_lock(self, session: Sandbox, path: str) -> Iterator[None]:
+        """Hold one file of ``session`` for a change: every request of the caller on that session waits its turn.
+
+        Two requests of one caller reconnect to the one Luxor session, each
+        with a CallerSession of its own, so a lock of this request alone
+        would not keep another request's edit of the same file from
+        interleaving with this one (both read, both write, the later write
+        drops the earlier change). The lock is the caller's node-state lock,
+        named by the session and the normalized path, so every request on any
+        engine that reaches the caller's state takes the same one; nothing is
+        stored under the name, and a lock counts against no key pool.
+
+        Args:
+            session: The session the file is in.
+            path: The normalized path.
+        """
+        # Step 1: the lock's name, hashed so no path appears in the caller's state
+        digest = hashlib.sha256(f'{session.id}\0{path}'.encode('utf-8')).hexdigest()[:32]
+
+        # Step 2: held for the whole change, read and write alike
+        with self._state.lock(f'tool_tenki.file.{digest}'):
+            yield
 
     def release(self) -> None:
         """Let go of this request's handle: free its local data plane; the session keeps running on Luxor."""
@@ -639,9 +662,15 @@ class CallerSession:
             seen = self._state.get(self._key)
             session = self._reconnect(seen) if seen else None
 
-            # Step 3: none to reconnect to, so create one and save its id
+            # Step 3: none to reconnect to, so create one and save its id; a claim that fails before the id is
+            # saved closes the new session, so it never keeps running and billing unowned
             if session is None:
-                session = self._claim(self._create_session(), seen, events)
+                created = self._create_session()
+                try:
+                    session = self._claim(created, seen, events)
+                except Exception:
+                    self._close_unclaimed(created)
+                    raise
             self.session = session
 
         # Step 4: a session Luxor paused at max_duration is resumed now, through the recovery every failed call
@@ -654,8 +683,14 @@ class CallerSession:
                 return self._get_session(events)
         return session
 
-    def _reconnect(self, session_id: str) -> Sandbox | None:
-        """The session ``session_id`` names when Luxor still has it, with its file calls bounded; else None."""
+    def _reconnect(self, session_id: str, *, locked: bool = False) -> Sandbox | None:
+        """The session ``session_id`` names when Luxor still has it, with its file calls bounded; else None.
+
+        Args:
+            session_id: The saved id to reconnect to.
+            locked: True when the caller already holds the key's state lock (the claim does), so the
+                renewal of the saved id runs inside that read-modify-write instead of taking the lock again.
+        """
         # Step 1: look it up by id; a session Luxor discarded, or one ending, is no working area
         try:
             session = self._glb.client.get(session_id)
@@ -674,9 +709,52 @@ class CallerSession:
             ) from e
 
         # Step 3: the caller uses it again, so its saved id is kept for another lifetime
-        self._state.put(self._key, session.id, ttl=self._glb.session_ttl())
+        self._renew(session.id, locked)
         debug(f'tool_tenki: reconnected to session {session.id} ({session.state})')
         return session
+
+    def _renew(self, session_id: str, locked: bool) -> None:
+        """Keep the saved id for another lifetime, only while it still names ``session_id``.
+
+        The check and the write are one read-modify-write under the key's
+        lock, the one the claim takes, so a renewal that ran late never
+        writes back an id a concurrent request of the caller replaced with
+        its new session's. Called by the claim, which holds that lock
+        already: it is not taken twice.
+        """
+        # Step 1: inside the claim's own read-modify-write, the id was just read: the write alone
+        ttl = self._glb.session_ttl()
+        if locked:
+            self._state.put(self._key, session_id, ttl=ttl)
+            return
+
+        # Step 2: otherwise under the lock, and only while the saved id is still this session's
+        with self._state.lock(self._key):
+            if self._state.get(self._key) == session_id:
+                self._state.put(self._key, session_id, ttl=ttl)
+
+    def _close_unclaimed(self, created: Sandbox) -> None:
+        """Close a session this request created and could not claim, unless its id was saved after all.
+
+        A save that raised may still have stored the id (the write went
+        through and its answer was lost), and then another request of the
+        caller may already use the session: it is kept. When the saved id
+        cannot be read either, nothing can tell, so the session is left to
+        its own lifetime.
+        """
+        # Step 1: the id the caller's state names now; unreadable, the session ends by its lifetime
+        try:
+            saved = self._state.get(self._key)
+        except Exception as e:
+            warning(
+                f'tool_tenki: session {created.id} was created but could not be saved for the caller, and whether '
+                f'it was cannot be read ({e}); it ends at the end of its lifetime'
+            )
+            return
+
+        # Step 2: the save landed: the session is the caller's, and stays; otherwise it is closed now
+        if saved != created.id:
+            self._close(created, f'session {created.id}, never saved')
 
     def _claim(self, created: Sandbox, seen: str | None, events: list) -> Sandbox:
         """Save ``created`` as the caller's session, unless a concurrent request of the caller saved one first.
@@ -688,7 +766,7 @@ class CallerSession:
         with self._state.lock(self._key):
             # Step 1: an id saved since this request looked, and not by it, is a concurrent request's
             saved = self._state.get(self._key)
-            other = self._reconnect(saved) if saved and saved not in (seen, created.id) else None
+            other = self._reconnect(saved, locked=True) if saved and saved not in (seen, created.id) else None
 
             # Step 2: no live winner: this request's session becomes the caller's
             if other is None:

@@ -407,8 +407,12 @@ A control a `restart()` moved off its engine reads stopped until its next reques
 
 ```typescript
 // status.state is a TASK_STATE number (3 = RUNNING, 5 = COMPLETED, ...)
-// Prefer status.completed — it flips true once the task finishes.
-while (!(await client.getTaskStatus(token)).completed) {
+// Prefer status.completed — it flips true once the task finishes. A control a
+// restart() moved reads completed before its next run has started, so keep
+// polling while awaitingRequestAfterRestart is set.
+for (;;) {
+	const status = await client.getTaskStatus(token);
+	if (status.completed && !status.awaitingRequestAfterRestart) break;
 	await new Promise((resolve) => setTimeout(resolve, 1000));
 }
 ```
@@ -537,7 +541,7 @@ A stream-like interface over one server-side data pipe.
 - `open(): Promise<DataPipe>` — open the pipe; must be called before `write()`. Throws `PipeException` when the server rejects the open (wrong token, terminated task, source not `chat`/`webhook`/`dropper`, or MIME type not matching a source lane)
 - `write(buffer: Uint8Array): Promise<void>` — write one chunk; call repeatedly to stream large datasets
 - `close(): Promise<PIPELINE_RESULT | undefined>` — close the pipe and get the processing result; a closed pipe cannot be reopened. After an accepted `cancel()`, `close()` rejects with `PipeException` code `TASK_CANCELLED` instead of returning a result (the object counts as failed); it still releases the pipe
-- `cancel(): Promise<void>` — cancel the request in flight. The pending `write()` (or `tool()`) rejects at the next node boundary with a `PipeException` whose `code` is `TASK_CANCELLED`. The pipe stays open: call `close()` afterwards to release it. After an accepted cancel, `close()` finishes nothing (what the pipe still held is dropped, and no node's close-time work completes the object) and rejects with a `PipeException` whose `code` is `TASK_CANCELLED`. A cancel is accepted until `close()` hands the object to the pipeline's close, including while `close()` is still working on a text body. A cancel sent after that is refused with a `PipeException` saying it is too late, because a node may already have committed the object, and `close()` then returns the object's result as usual. Work a node finished before the cancel landed is not undone. Cancellation is cooperative: a node in the middle of its step finishes it first, and a cancel that arrives while the last node runs lets that write complete. Neither the SDK nor the server adds a deadline of its own: this is how a caller stops a request
+- `cancel(): Promise<void>` — cancel the request in flight. The pending `write()` (or `tool()`) rejects at the next node boundary with a `PipeException` whose `code` is `TASK_CANCELLED`. The pipe stays open: call `close()` afterwards to release it. After an accepted cancel, `close()` finishes nothing (what the pipe still held is dropped, and no node's close-time work completes the object) and rejects with a `PipeException` whose `code` is `TASK_CANCELLED`. A cancel is accepted until the engine's close pass begins: while `close()` frames the end of the object and while the nodes' flush pass runs (where a text body is worked on and the nodes finish their output), it still lands. A cancel sent once the close pass has begun is refused with a `PipeException` saying it is too late, because a node may already have committed the object, and `close()` then returns the object's result as usual. Work a node finished before the cancel landed is not undone. Cancellation is cooperative: a node in the middle of its step finishes it first, and a cancel that arrives while the last node runs lets that write complete. Neither the SDK nor the server adds a deadline of its own: this is how a caller stops a request
 - `tool<T>(tool: string, nodeId?: string, input?: Record<string, unknown>): Promise<T>` — invoke a `@tool_function` on a pipeline node **through this open pipe**, reusing its pipeline instance (no pool borrow). An empty `nodeId` broadcasts to all tool-lane nodes; the first owner of the tool handles it
 - Properties: `isOpened: boolean` (true between a successful `open()` and `close()`), `pipeId: number | undefined` (the server-assigned SLOT, reused across bindings), `traceId: string | undefined` (the request tree the pipe started, `nodeId.engineId.n`; never reused, opaque; what every event of the request carries)
 
@@ -1072,10 +1076,10 @@ Direct SQL/Cypher execution against a database pipeline node, bypassing the LLM 
 A `query` is a standalone tool call: one statement, committed when it succeeds. A transaction belongs to one pipe: `transaction()` opens a pipe on the control, sends `begin` on it, runs each statement as a tool call on that pipe, and ends with `commit` or `rollback` and the pipe's close. There is no session id: the server refuses `session_id`, and so does the SDK, client-side.
 
 - `query(options): Promise<{ rows: Record<string, unknown>[]; affected_rows: number; truncated?: boolean }>` (`rows: unknown[][]` when `rowMode: 'array'`) — execute a raw SQL or Cypher statement. Options: `token` and `sql` (required, non-empty); `nodeId?` (empty broadcasts to all tool-lane nodes — the first database node handles it); `sessionId?` (removed: a non-empty value throws, naming `transaction()`; kept because the frozen contract requires it); `params?: unknown[] | Record<string, unknown>` (an array of positional parameters for SQL nodes, e.g. `[1, 'foo']` for `$1`, `$2`; an object keyed by placeholder name for the graph nodes `rocketride_graph`, `graph_neo4j` and `graph_falkordb`, e.g. `{ rows: [...] }` for `UNWIND $rows` — bound values need no escaping and do not count toward `rocketride_graph`'s query-length limit); `rowMode?: 'object' | 'array'` (`'array'` returns positional `unknown[][]` rows, which is what ORM drivers need — duplicate column names in joins survive). When `graph_falkordb` saves a write but cuts its rows, at `max_execute_rows` or at the server's `RESULTSET_SIZE`, the result also carries `truncated: true`
-- `transaction(options: { token: string; nodeId?: string }): Promise<DatabaseTransaction>` — begin a transaction on a pipe of its own. A refused `begin` (e.g. `allow_execute` off) closes the pipe and rejects with `PipeException`. Pin `nodeId` when the pipeline has more than one database node. The `DatabaseTransaction` handle:
+- `transaction(options: { token: string; nodeId?: string }): Promise<DatabaseTransaction>` — begin a transaction on a pipe of its own. A refused `begin` (e.g. `allow_execute` off) closes the pipe and rejects with `PipeException`. With `nodeId` empty, `begin` broadcasts to the pipe's tool-lane nodes and the first database node takes it; `begin`'s answer names that node (`nodeId`), and the transaction's later calls go to it instead of being broadcast, so no other node with an `execute` tool runs a statement outside the transaction. A server whose `begin` names no node leaves them broadcast: pin `nodeId` then when the pipeline has more than one node with an `execute` tool. The `DatabaseTransaction` handle:
   - `query({ sql, params?, rowMode? })` — run a statement inside the transaction (same options and result as `client.database.query`, without `token`/`nodeId`). A failed statement leaves the transaction open, as the node does: roll back, or `ROLLBACK TO SAVEPOINT <name>` after a `SAVEPOINT <name>`, before sending more (PostgreSQL refuses the commit until then)
-  - `commit(): Promise<{ ok }>` — commit and close the pipe, whatever the commit answers; rejects once the transaction has ended
-  - `rollback(): Promise<{ ok }>` — roll back and close the pipe. Once the transaction has ended it never rejects (so a rollback in a `catch` never replaces the error it handles): `ok: true` when it ended without a commit, `ok: false` when it committed
+  - `commit(): Promise<{ ok }>` — commit and close the pipe, whatever the commit answers; rejects once the transaction has ended. A commit the server refuses (a `PipeException`) committed nothing; any other failure (the connection lost, a request timeout: the answer never came) leaves its outcome unknown, since the server may have applied it
+  - `rollback(): Promise<{ ok }>` — roll back and close the pipe. Once the transaction has ended it never rejects (so a rollback in a `catch` never replaces the error it handles): `ok: true` only when it certainly ended without a commit (rolled back, closed, or a commit the server refused); `ok: false` when it committed or when a commit's outcome is unknown (its answer never came, or has not come yet) — the server may have applied it, so do not repeat its work on `ok: false`
   - `close(): Promise<void>` — close the pipe; an uncommitted transaction is rolled back by the server. Never rejects; idempotent
   - `isOpen` — whether it still takes statements
 - `transaction(options, fn: (tx) => Promise<T>): Promise<T>` — the callback form: commits when `fn` resolves, rolls back when it rejects (a failing rollback never replaces `fn`'s error), closes the pipe either way, and returns `fn`'s result
@@ -1149,7 +1153,7 @@ await client.database.query({ ...graph, sql: 'UNWIND $rows AS row MERGE (:Item {
 await client.database.query({ ...graph, sql: 'UNWIND $rows AS row MATCH (n:Item {id: row.id}) SET n.name = row.name', params: { rows } });
 ```
 
-Pin `nodeId` on every call of a transaction when the pipeline has more than one database node — broadcasts may land on different nodes.
+A transaction opened without `nodeId` is pinned to the node that answered its `begin` (named in `begin`'s answer), so its later calls never land on another node. Pin `nodeId` when a particular database node must hold the transaction, or on a server whose `begin` names no node, where every call of the transaction would be broadcast.
 
 ---
 
@@ -1354,6 +1358,8 @@ Every `DAPException` also exposes the packet's structured fields, so a caller cl
 - `names?: readonly string[]` — the names the error carries; the constructor always sets it, to an empty array when the packet has none (optional in the type only so the frozen contract floors stay assignable). `TASK_ENV_CHANGED` carries the `ROCKETRIDE_*` variables whose values differ (never a value), so a UI can list them.
 
 ```typescript
+import { CommandException } from 'rocketride';
+
 try {
 	await client.use({ pipeline });
 } catch (err) {

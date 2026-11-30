@@ -46,7 +46,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import create_engine, event
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, NestedTransaction
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
 
@@ -77,6 +77,29 @@ def glb(tmp_path):
         The global, with ``connections`` counting from the end of beginGlobal.
     """
     return make_global(tmp_path)
+
+
+class _WatchedLock:
+    """A pipe connection's lock that says when a thread first tries to take it, then takes the real lock."""
+
+    def __init__(self, lock):
+        """
+        Wrap the connection's lock.
+
+        Args:
+            lock: The connection's real (reentrant) lock.
+        """
+        self._lock = lock
+        self.attempted = threading.Event()
+
+    def __enter__(self):
+        """Record the attempt, then wait for the real lock as the connection would."""
+        self.attempted.set()
+        return self._lock.__enter__()
+
+    def __exit__(self, *exc):
+        """Release the real lock."""
+        return self._lock.__exit__(*exc)
 
 
 def _values(pipe):
@@ -191,10 +214,15 @@ def test_end_instance_waits_for_a_statement_in_flight(glb, monkeypatch):
     worker.start()
     assert running.wait(timeout=10)
 
-    # The close on another thread waits for it
+    # The connection's guard says when the close reaches it, so the check below runs after the close tried it
+    guard = _WatchedLock(pipe._db._lock)
+    pipe._db._lock = guard
+
+    # The close on another thread reaches the guard and waits there for the statement
     closer = threading.Thread(target=pipe.endInstance)
     closer.start()
-    closer.join(timeout=0.5)
+    assert guard.attempted.wait(timeout=10), 'the close never reached the connection guard'
+    closer.join(timeout=0.2)
     assert closer.is_alive(), 'the close did not wait for the statement in flight'
     release.set()
     for thread in (worker, closer):
@@ -340,6 +368,31 @@ def test_a_standalone_write_that_overflows_rolls_back(glb):
     glb.max_execute_rows = 1000
     assert _committed(glb) == []
     call.endInstance()
+
+
+def test_a_commit_the_database_refuses_leaves_the_pipe_usable(glb):
+    """A standalone write whose commit fails reports the database's words; the pipe's next statement still runs."""
+    # A child table whose key SQLite checks only at commit, with key checks on for every connection
+    raw = sqlite3.connect(glb._path)
+    raw.execute('CREATE TABLE parent (id INTEGER PRIMARY KEY)')
+    raw.execute(
+        'CREATE TABLE child (id INTEGER PRIMARY KEY, p INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)'
+    )
+    raw.commit()
+    raw.close()
+    event.listen(
+        glb.engine, 'connect', lambda dbapi_connection, record: dbapi_connection.execute('PRAGMA foreign_keys = ON')
+    )
+    pipe = _pipe(glb)
+
+    # The statement runs; its commit is refused, in the database's words
+    with pytest.raises(RuntimeError, match='FOREIGN KEY constraint failed'):
+        pipe.execute({'sql': 'INSERT INTO child (p) VALUES (99)'})
+
+    # The next statement on the same pipe runs, and nothing of the refused write was kept
+    assert pipe.execute({'sql': 'SELECT count(*) AS n FROM child'})['rows'] == [{'n': 0}]
+    pipe.endInstance()
+    assert glb.connections.open == 0
 
 
 @pytest.mark.parametrize('tool', ['begin', 'commit', 'rollback'])
@@ -557,15 +610,17 @@ def test_a_query_that_fails_validation_rolls_back_only_its_own_savepoint(glb):
     result = pipe.get_sql({'question': 'the impossible'})
     assert result['valid'] is False and 'missing_column' in result['error']
 
-    # Each EXPLAIN ran between a savepoint and the rollback to it, inside the transaction the begin opened:
-    # SQLite was already in a transaction when each savepoint was taken, and nothing ended that transaction
+    # Each EXPLAIN ran between a savepoint and the rollback to it, inside the transaction the begin opened, and
+    # its savepoint was rolled back and released before the next attempt began: SQLite was already in a
+    # transaction when each savepoint was taken, and nothing ended that transaction
     sent = statements.texts()
     explains = [index for index, text in enumerate(sent) if text.startswith('EXPLAIN')]
     assert len(explains) == 2
-    for index in explains:
+    for index, following in zip(explains, explains[1:] + [len(sent)]):
         savepoint = next(text for text in reversed(sent[:index]) if text.startswith('SAVEPOINT'))
         name = savepoint.split()[-1]
-        assert f'ROLLBACK TO SAVEPOINT {name}' in sent[index:]
+        rolled_back = sent.index(f'ROLLBACK TO SAVEPOINT {name}', index)
+        assert rolled_back < following and sent[rolled_back + 1] == f'RELEASE SAVEPOINT {name}'
     assert all(in_transaction for text, in_transaction in statements.sent if text.startswith('SAVEPOINT'))
     assert sent[0] == 'BEGIN' and not [text for text in sent if text in ('COMMIT', 'ROLLBACK')]
 
@@ -668,9 +723,10 @@ def test_where_ddl_would_commit_the_transaction_the_table_is_created_on_a_connec
         handed.append(conn)
         return {'v': ('TEXT', '')}
 
-    # The table reads as missing, on a database whose DDL ends transactions
+    # The table reads as missing until it is created, on a database whose DDL ends transactions
+    missing = iter([False])
     monkeypatch.setattr(glb, '_ddl_ends_transaction', lambda conn: True)
-    monkeypatch.setattr(glb, '_tableExists', lambda conn, table: False)
+    monkeypatch.setattr(glb, '_tableExists', lambda conn, table: next(missing, True))
     monkeypatch.setattr(glb, '_createTableFromData', create)
     pipe.writeAnswers(_answers([{'v': 'lane'}]))
 
@@ -691,6 +747,81 @@ def test_an_aborted_transaction_refuses_the_generated_query_in_its_own_words(glb
 
     with pytest.raises(TransactionAbortedError, match='roll it back'):
         pipe.get_data({'question': 'all values'})
+    pipe.endInstance()
+
+
+def test_a_joined_read_whose_session_reset_fails_fails_itself_and_the_commit(glb, monkeypatch):
+    """The reset after a read inside the transaction fails: the connection goes, and the read says so, not only the next call."""
+    # A transaction holding a write, and a session reset that fails after the read-only block
+    pipe = _pipe(glb)
+    _generating(pipe, 'SELECT v FROM t')
+    pipe.begin({})
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('lost')"})
+    real = DatabaseGlobalBase._sqlite_read_only_statements
+
+    def failing_reset(self, conn, timeout, *, joined=False):
+        """The real read-only statements, with an undo the database refuses."""
+        begin, _ = real(self, conn, timeout, joined=joined)
+        return begin, ['PRAGMA query_only = (']
+
+    monkeypatch.setattr(DatabaseGlobalBase, '_sqlite_read_only_statements', failing_reset)
+
+    # The read fails in the pipe's words, the commit after it too, and nothing was committed
+    with pytest.raises(RuntimeError, match='connection to the database was lost'):
+        pipe.get_data({'question': 'all values'})
+    with pytest.raises(RuntimeError, match='connection to the database was lost'):
+        pipe.commit({})
+    assert _committed(glb) == []
+    pipe.endInstance()
+
+
+def test_a_joined_plan_whose_savepoint_rollback_fails_fails_itself(glb, monkeypatch):
+    """The rollback to the plan's savepoint fails: the connection goes, and the plan says so instead of answering."""
+    # A transaction holding a write, and savepoint rollbacks that fail
+    pipe = _pipe(glb)
+    pipe.begin({})
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('lost')"})
+
+    def failing_rollback(self):
+        """A savepoint rollback the database never answers."""
+        raise RuntimeError('the database went away')
+
+    monkeypatch.setattr(NestedTransaction, 'rollback', failing_rollback)
+
+    # The plan is not answered; the pipe's next call reports the transaction lost as well
+    with pytest.raises(RuntimeError, match='connection to the database was lost'):
+        pipe._explain('SELECT v FROM t')
+    monkeypatch.undo()
+    with pytest.raises(RuntimeError, match='connection to the database was lost'):
+        pipe.execute({'sql': 'SELECT 1'})
+    assert _committed(glb) == []
+    pipe.endInstance()
+
+
+def test_a_lane_batch_binds_a_column_the_open_transaction_added(glb):
+    """A column added inside the transaction is in no shared map: the batch binds it from what the transaction sees."""
+    # The shared map is built (committed state: id and v), then the transaction adds a column
+    pipe = _pipe(glb)
+    assert set(glb.schema) == {'id', 'v'}
+    pipe.begin({})
+    pipe.execute({'sql': 'ALTER TABLE t ADD COLUMN size INTEGER'})
+
+    # The lane's row carries the new column; its value is bound, and the shared map still names committed columns only
+    pipe.writeAnswers(_answers([{'v': 'a', 'size': 7}]))
+    assert pipe.execute({'sql': 'SELECT v, size FROM t'})['rows'] == [{'v': 'a', 'size': 7}]
+    assert set(glb.schema) == {'id', 'v'}
+    pipe.commit({})
+    pipe.endInstance()
+
+
+def test_begin_names_the_node_that_holds_the_transaction(glb):
+    """The answer to begin carries the node's id as the engine's dispatch matches it, so a caller can pin the transaction."""
+    # A pipe whose node the engine names db_1
+    pipe = _pipe(glb)
+    pipe.instance.pipeType = SimpleNamespace(id='db_1')
+
+    assert pipe.begin({}) == {'ok': True, 'nodeId': 'db_1'}
+    pipe.rollback({})
     pipe.endInstance()
 
 
@@ -1085,20 +1216,25 @@ def test_live_two_pipes_hold_two_uncommitted_transactions_at_once(tmp_path, env)
         glb.beginGlobal()
         connections = _Connections(glb.engine)
         a, b = _pipe(glb), _pipe(glb)
+        try:
+            # Both write inside their own transactions at the same time; neither sees the other's row
+            a.begin({})
+            b.begin({})
+            a.execute({'sql': f"INSERT INTO {table} (id, v) VALUES (1, 'a')"})
+            b.execute({'sql': f"INSERT INTO {table} (id, v) VALUES (2, 'b')"})
+            assert [r['v'] for r in a.execute({'sql': f'SELECT v FROM {table} ORDER BY id'})['rows']] == ['a']
+            assert [r['v'] for r in b.execute({'sql': f'SELECT v FROM {table} ORDER BY id'})['rows']] == ['b']
 
-        # Both write inside their own transactions at the same time; neither sees the other's row
-        a.begin({})
-        b.begin({})
-        a.execute({'sql': f"INSERT INTO {table} (id, v) VALUES (1, 'a')"})
-        b.execute({'sql': f"INSERT INTO {table} (id, v) VALUES (2, 'b')"})
-        assert [r['v'] for r in a.execute({'sql': f'SELECT v FROM {table} ORDER BY id'})['rows']] == ['a']
-        assert [r['v'] for r in b.execute({'sql': f'SELECT v FROM {table} ORDER BY id'})['rows']] == ['b']
+            # A rolls back, B commits
+            a.rollback({})
+            b.commit({})
+        finally:
+            # Both pipes end, a failed assertion above included: an open transaction's locks would make the
+            # table's drop below wait instead of the failure being reported
+            a.endInstance()
+            b.endInstance()
 
-        # A rolls back, B commits, and A's pipe closing leaves nothing of A
-        a.rollback({})
-        b.commit({})
-        a.endInstance()
-        b.endInstance()
+        # A's pipe closing left nothing of A
         with admin.connect() as conn:
             assert [row[0] for row in conn.exec_driver_sql(f'SELECT v FROM {table} ORDER BY id')] == ['b']
         assert connections.open == 0

@@ -126,7 +126,8 @@ Poll `get_task_status(token)` — it returns `completedCount`, `totalCount`,
 while True:
     status = await client.get_task_status(token)
     print(f'Progress: {status.get("completedCount", 0)}/{status.get("totalCount", 0)}')
-    if status.get('completed'):
+    # A control a restart() moved reads completed before its next run has started
+    if status.get('completed') and not status.get('awaitingRequestAfterRestart'):
         break
     await asyncio.sleep(2)
 ```
@@ -134,7 +135,8 @@ while True:
 A control a `restart()` moved to another engine also reads `completed`, with
 `state` CANCELLED and `status` `'Stopped'`, but nothing of it has run yet:
 `status.get('awaitingRequestAfterRestart')` is `True` until its next request
-starts or joins the new engine. The field is absent from every other status.
+starts or joins the new engine, so the loop above keeps polling through it.
+The field is absent from every other status.
 
 ### Events
 

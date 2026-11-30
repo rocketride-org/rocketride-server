@@ -274,9 +274,16 @@ Authoritative type definitions ship inside the installed SDK packages:
 { action: "restart", name: string, projectId: string, source: string }
 ```
 
-There is **no per-event task `id` or token in begin/end**: correlate by
-`projectId` + `source`. Use `running` for the id↔project+source map at
-subscription time.
+Every `begin`, `end` and `restart` a subscriber receives carries `controlId`:
+the server sends one copy per receiving control, stamped with that control.
+One `projectId` + `source` can have several live controls at once (each
+person's development run, a team's deployed run, a control per
+configuration), so `projectId` + `source` names a pipeline, not a run: key a
+list of running controls by `controlId`. The `running` snapshot, sent once
+when `TASK` is subscribed, lists each row by `id` (the control's address)
+with `projectId` and `source`, and carries no `controlId`; to bring a list
+seeded from it up to date, remove the `TASK` subscription and add it again,
+which sends a new snapshot.
 
 `reason` on an `end` is the stop's reason (`"user"`, `"ttl"`, ...), and
 `"restart"` in two cases: a restart released an engine's last hold, or a
@@ -286,8 +293,9 @@ for the control, not by an engine: it carries the control's identity
 where the control has them) and no `engineKey` or `logSeq`, so it is not
 part of a recorded stream. The control runs nothing until its next request,
 which sends `begin` as any engine start does; its status says the same
-(`awaitingRequestAfterRestart`, §5.2). A list of running pipelines drops an
-entry on every `end`, whatever its reason.
+(`awaitingRequestAfterRestart`, §5.2). A list of running controls drops the
+entry whose `controlId` an `end` names, whatever its reason; another control
+of the same `projectId` + `source` keeps running until its own `end`.
 
 ### 5.2 `apaevt_status_update`: periodic full status (subscribe to `SUMMARY`)
 

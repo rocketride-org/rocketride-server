@@ -200,6 +200,24 @@ class DataMixin(DAPClient):
             """
             return self._trace_id
 
+        def _binding_args(self) -> Dict[str, Any]:
+            """
+            The binding every frame after the open names: the slot, and the request tree the open answered with.
+
+            The server hands a slot out again once its pipe ends (an idle reap
+            included) and never reuses a tree, so naming the tree makes a frame
+            from a pipe that already ended fail with the server's error instead
+            of reaching the request that took the slot.
+
+            Returns:
+                ``{'pipeId': ..., 'traceId': ...}``; no ``traceId`` before the open answered with one.
+            """
+            # The slot always; the tree once the open answered with it
+            named: Dict[str, Any] = {'pipeId': self._pipe_id}
+            if self._trace_id is not None:
+                named['traceId'] = self._trace_id
+            return named
+
         async def open(self) -> 'DataMixin.DataPipe':
             """
             Open the pipe for data transmission.
@@ -330,7 +348,7 @@ class DataMixin(DAPClient):
                 'rrext_process',
                 arguments={
                     'subcommand': 'write',
-                    'pipeId': self._pipe_id,
+                    **self._binding_args(),
                     'data': buffer,
                 },
                 token=self._token,
@@ -377,7 +395,7 @@ class DataMixin(DAPClient):
                     'rrext_process',
                     arguments={
                         'subcommand': 'close',
-                        'pipeId': self._pipe_id,
+                        **self._binding_args(),
                     },
                     token=self._token,
                 )
@@ -415,12 +433,14 @@ class DataMixin(DAPClient):
             accepted cancel, ``close()`` finishes nothing (what the pipe still
             held is dropped, and no node's close-time work completes the
             object) and raises a ``PipeException`` whose ``code`` is
-            ``TASK_CANCELLED``. A cancel is accepted until ``close()`` hands
-            the object to the pipeline's close, including while ``close()`` is
-            still working on a text body. A cancel sent after that is refused
-            with a ``PipeException`` saying it is too late, because a node may
-            already have committed the object, and ``close()`` then returns
-            the object's result as usual. Work a node finished before the
+            ``TASK_CANCELLED``. A cancel is accepted until the engine's close
+            pass begins: while ``close()`` frames the end of the object and
+            while the nodes' flush pass runs (where a text body is worked on,
+            and the nodes finish their output), it still lands. A cancel sent
+            once the close pass has begun is refused with a ``PipeException``
+            saying it is too late, because a node may already have committed
+            the object, and ``close()`` then returns the object's result as
+            usual. Work a node finished before the
             cancel landed is not undone. Cancelling a pipe with nothing in
             flight makes its next write fail at once. This is how a caller stops a
             request: neither the SDK nor the server adds a deadline of its own
@@ -432,8 +452,8 @@ class DataMixin(DAPClient):
             Raises:
                 RuntimeError: If the pipe is not open.
                 PipeException: If the server refuses the cancel, among others
-                    because it is too late: ``close()`` has already handed the
-                    object to the pipeline's close.
+                    because it is too late: the engine's close pass has begun
+                    (the flush pass before it still takes a cancel).
 
             Example:
                 async def bounded(pipe, data, seconds):
@@ -458,7 +478,7 @@ class DataMixin(DAPClient):
                 'rrext_process',
                 arguments={
                     'subcommand': 'cancel',
-                    'pipeId': self._pipe_id,
+                    **self._binding_args(),
                 },
                 token=self._token,
             )
@@ -500,7 +520,7 @@ class DataMixin(DAPClient):
                     'tool': tool,
                     'nodeId': node_id,
                     'input': input or {},
-                    'pipeId': self._pipe_id,
+                    **self._binding_args(),
                 },
                 token=self._token,
             )

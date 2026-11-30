@@ -66,6 +66,8 @@ import { downloadJson } from '../../utils/downloadFile';
 import { scanApps } from '../preview/session/appStore';
 import { INTRO_PAGES } from 'shared/tools/introCatalog';
 import type { IntroMode } from 'shared/tools/introCatalog';
+import { holdConfirm } from './confirmSlot';
+import type { ConfirmResolver } from './confirmSlot';
 
 // A TOOL IS AN APP: the builtin tools register once per realm; this host's
 // sidebar renders them by iterating the registry.
@@ -125,18 +127,22 @@ const SidebarProvider: React.FC = () => {
 	const refreshCountRef = useRef(0);
 
 	// Confirmation dialog — resolve ref avoids state-update cascades
-	const confirmResolveRef = useRef<((v: boolean) => void) | null>(null);
+	const confirmResolveRef = useRef<ConfirmResolver | null>(null);
 	const [confirmState, setConfirmState] = useState<{
 		title: string;
 		message: ReactNode;
 		confirmLabel: string;
 	} | null>(null);
 
-	/** Show a confirm dialog (its message text or markup) and return a promise that resolves to true/false. */
+	/**
+	 * Show a confirm dialog (its message text or markup) and return a promise that resolves to true/false.
+	 * A confirmation still pending when another replaces the dialog resolves to false (cancelled).
+	 */
 	const showConfirm = useCallback((title: string, message: ReactNode, confirmLabel = 'Delete'): Promise<boolean> => {
-		// The dialog renders from state; its resolver waits in a ref until a choice settles it
+		// The dialog renders from state; its resolver waits in a ref until a choice settles it,
+		// and the one it displaces is answered as cancelled so its caller does not wait forever
 		return new Promise((resolve) => {
-			confirmResolveRef.current = resolve;
+			holdConfirm(confirmResolveRef, resolve);
 			setConfirmState({ title, message, confirmLabel });
 		});
 	}, []);
