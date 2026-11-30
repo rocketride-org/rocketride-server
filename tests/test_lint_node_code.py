@@ -1164,6 +1164,66 @@ def test_an_unguarded_release_in_close_is_refused(tmp_path):
     ]
 
 
+def test_a_release_in_a_local_function_close_calls_is_refused(tmp_path):
+    """A local function close calls by name is followed, guarded only where the call is; one never called is not."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def close(self):
+                        def drop():
+                            self.handle.close()
+
+                        def guarded():
+                            self.cache.close()
+
+                        def unused():
+                            self.other.close()
+
+                        drop()
+                        try:
+                            guarded()
+                        except OSError as e:
+                            warning(str(e))
+            """
+        },
+    )
+    assert _flagged(node) == [('close-unguarded', 'self.handle.close()')]
+
+
+def test_a_try_whose_handlers_let_a_release_fail_guards_nothing(tmp_path):
+    """A handler naming only exceptions no release raises, or one that raises, leaves its try body unguarded."""
+    # Two refused (ValueError lets OSError through; a re-raise lets everything through) and two
+    # guarded (a tuple with OSError in it; a library's own error, which no static check can rule out)
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except ValueError:
+                            pass
+                        try:
+                            self.proc.kill()
+                        except OSError:
+                            raise
+                        try:
+                            self.tmp.unlink()
+                        except (KeyError, OSError) as e:
+                            warning(str(e))
+                        try:
+                            self.client.close()
+                        except client_errors.ClientError:
+                            pass
+            """
+        },
+    )
+    assert _flagged(node) == [('close-unguarded', 'self.handle.close()'), ('close-unguarded', 'self.proc.kill()')]
+
+
 # =============================================================================
 # state-key
 # =============================================================================
@@ -1254,6 +1314,38 @@ def test_a_local_name_is_not_the_module_constant_it_shadows(tmp_path):
     findings = LINT.lint_node(node)
     assert [f.rule for f in findings] == ['state-key']
     assert 'legacy' in str(findings[0])
+
+
+def test_a_module_constant_rebound_at_run_time_is_not_checked_at_its_old_literal(tmp_path):
+    """A module name bound to a literal, then to anything else, is a run-time key; the last literal binding wins."""
+    # Three names rebound to run-time values (a call, an unpacking, an augmented assignment) pass;
+    # one rebound to another literal is checked at that literal (the one finding)
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                KEY = 'legacy'
+                KEY = make_key()
+                OTHER = 'legacy'
+                OTHER, SPARE = make_pair()
+                COUNT = 'legacy'
+                COUNT += suffix()
+                LAST = 'fixture.first'
+                LAST = 'stale'
+
+                class IInstance(IInstanceBase):
+                    def run(self):
+                        self.state.get(KEY)
+                        self.state.get(OTHER)
+                        self.state.get(COUNT)
+                        self.state.get(LAST)
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [f.rule for f in findings] == ['state-key'] and '"stale"' in findings[0].message
 
 
 def test_each_provider_a_package_declares_may_name_its_keys(tmp_path):

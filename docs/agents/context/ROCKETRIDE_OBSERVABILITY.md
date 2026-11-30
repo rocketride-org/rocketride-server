@@ -264,8 +264,8 @@ Authoritative type definitions ship inside the installed SDK packages:
 // Initial snapshot, sent once on subscription
 { action: "running", tasks: [{ id: string, projectId: string, source: string }] }
 
-// Task started
-{ action: "begin", name: string, projectId: string, source: string }
+// Task started (no beginSeq on the begin the server sends for a control that joined a running engine)
+{ action: "begin", name: string, projectId: string, source: string, beginSeq?: number }
 
 // Task ended (completed or terminated); reason when the run ended for one
 { action: "end", name: string, projectId: string, source: string, reason?: string }
@@ -279,7 +279,13 @@ the server sends one copy per receiving control, stamped with that control.
 One `projectId` + `source` can have several live controls at once (each
 person's development run, a team's deployed run, a control per
 configuration), so `projectId` + `source` names a pipeline, not a run: key a
-list of running controls by `controlId`. The `running` snapshot, sent once
+list of running controls by `controlId`. A restart keeps the control, so
+`controlId` does not name one run either: identify a run by the `beginSeq`
+its `begin` carries (the key of its chapter in the control's run log), when
+it carries one: the `begin` the server sends for a control that joined a
+running engine (below) carries none. An
+`end` carries no `beginSeq`; it closes the open run of its `controlId`, since
+a control runs nothing between its `end` and its next `begin`. The `running` snapshot, sent once
 when `TASK` is subscribed, lists each row by `id` (the control's address)
 with `projectId` and `source`, and carries no `controlId`; to bring a list
 seeded from it up to date, remove the `TASK` subscription and add it again,
@@ -292,8 +298,16 @@ for the control, not by an engine: it carries the control's identity
 (`controlId`, `runKind`, `eventTime`, and `teamId`/`userId`/`audience`
 where the control has them) and no `engineKey` or `logSeq`, so it is not
 part of a recorded stream. The control runs nothing until its next request,
-which sends `begin` as any engine start does; its status says the same
-(`awaitingRequestAfterRestart`, §5.2). A list of running controls drops the
+which sends `begin`; its status says the same until then
+(`awaitingRequestAfterRestart`, §5.2). A request that starts the engine gets
+the engine's own `begin`, sent to every holder. A request that joins an
+engine already running for another holder gets one from the server instead:
+a control whose engine stopped on its idle timer or crashed once running, or
+that a restart moved, and whose request moves its hold onto that running
+engine receives a `begin` of its own, once, from that request alone
+(concurrent requests of the same control send no second one). It carries the
+control's identity and the `engineKey` of the engine it joined, and no
+`beginSeq` or `logSeq`, so it is not part of a recorded stream. A list of running controls drops the
 entry whose `controlId` an `end` names, whatever its reason; another control
 of the same `projectId` + `source` keeps running until its own `end`.
 
@@ -548,7 +562,7 @@ Sent the same way as `rrext_monitor`:
 | `rrext_get_token`       | `{ projectId, source }`                                                          | `{ token }`      | Resolve a running task's control id (finds a control another session started; a restart keeps the id) |
 | `execute`               | `{ pipeline, token?, threads?, args?, useExisting?, ttl?, pipelineTraceLevel? }` | `{ token, address, ... }` | Start a pipeline; `token` is the control id (transient, never persist it), `address` the stable identity; `pipeline.project_id` is required (`invalid_argument`) |
 | `terminate`             | - (uses `token`, the control id)                                                 | -                | Stop a running pipeline; the control is removed at once |
-| `restart`               | `{ token, pipeline, projectId, source, teamId? }`                                | `{ token, address, ... }` | Put the pipeline on the control `token` names in place: the SAME control id comes back in `token` and monitors keyed on it stay; nothing is started (the next request starts a new engine when one is needed; until then the control's status carries `awaitingRequestAfterRestart: true` and `TASK` listeners get an `end` with `reason: "restart"`); `token` is required (a request without one is `permission_denied`; resolve it with `rrext_get_token` first) |
+| `restart`               | `{ token, pipeline, projectId, source, teamId?, env? }`                          | `{ token, address, ... }` | Put the pipeline on the control `token` names in place: the SAME control id comes back in `token` and monitors keyed on it stay; nothing is started (the next request starts the engine the new pipeline needs, or joins it when it already runs; until then the control's status carries `awaitingRequestAfterRestart: true` and `TASK` listeners get an `end` with `reason: "restart"`); `token` is required (a request without one is `permission_denied`; resolve it with `rrext_get_token` first) |
 | `rrext_engine_stop`     | `{ engineKey, reason? }`                                                         | -                | Stop an engine outright, whoever holds it: `sys.admin`, or the OWNER of an engine whose key carries their owner id; every holder's next request gets `engine_unavailable` |
 
 ---

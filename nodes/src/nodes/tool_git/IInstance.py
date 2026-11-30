@@ -204,9 +204,13 @@ class IInstance(IInstanceBase):
 
     # This request's repository wrapper and working area: the temporary folder
     # its clones and new repositories live in, deleted when the request ends.
+    # Every wrapper the request made is kept until then, the ones a later
+    # clone or init replaced and the ones whose binding failed included, so
+    # each repository's handles are released before its folder is deleted.
     # The locks bind the wrapper once and make the working area once: agents
     # issue parallel tool calls
     _git: GitRepo | None = None
+    _made: list | None = None
     _work_dir: str | None = None
     _git_lock: threading.Lock | None = None
     _area_lock: threading.Lock | None = None
@@ -215,24 +219,42 @@ class IInstance(IInstanceBase):
         """Start the request with no repository and no working area; the first call that needs one makes it."""
         # Step 1: nothing is cloned or created until a tool call needs it
         self._git = None
+        self._made = []
         self._work_dir = None
         self._git_lock = threading.Lock()
         self._area_lock = threading.Lock()
 
     def endInstance(self) -> None:
         """Delete this request's working area, whatever the request's outcome; a local repoPath is never touched."""
-        # Step 1: let go of the repository first, so no handle of it holds the folder open
+        # Step 1: release every repository this request opened, so no libgit2 handle (an open pack
+        # file, on Windows) keeps its folder from being deleted; each release is guarded and logged
         self._git = None
+        made, self._made = self._made or [], []
+        for git in made:
+            try:
+                git.close()
+            except Exception as e:
+                warning(f'tool_git: could not release a repository of this request: {e}')
+
+        # Step 2: the working area, if the request made one; a configured local path is not in it
         work_dir, self._work_dir = self._work_dir, None
         if not work_dir:
             return
 
-        # Step 2: remove the folder and every clone in it; a failure is logged,
+        # Step 3: remove the folder and every clone in it; a failure is logged,
         # since ending the request must not fail on it
         try:
             _rmtree(work_dir)
         except Exception as e:
             warning(f'tool_git: could not delete the working area {work_dir}: {e}')
+
+    def _new_wrapper(self) -> GitRepo:
+        """A fresh wrapper with the configuration's credentials, kept so the end of the request releases it."""
+        # Step 1: recorded before anything is bound to it, so a clone that fails half way is released too;
+        # parallel calls may each record one, and a list append needs no lock
+        git = self.IGlobal.new_repo()
+        self._made.append(git)
+        return git
 
     def _repo(self) -> GitRepo:
         """This request's repository: bound to the configured one on first use, or what clone/init made."""
@@ -241,7 +263,7 @@ class IInstance(IInstanceBase):
             if self._git is None:
                 # Step 2: a fresh wrapper, bound to the configured repository:
                 # a remote URL is cloned into this request's working area
-                git = self.IGlobal.new_repo()
+                git = self._new_wrapper()
                 self.IGlobal.bind_configured(git, lambda: self._area_path(None, 'repo'))
                 self._git = git
             return self._git
@@ -275,9 +297,13 @@ class IInstance(IInstanceBase):
         return full
 
     def _new_repo(self, make: Callable[[GitRepo], Dict[str, Any]]) -> Dict[str, Any]:
-        """Run ``make`` on a fresh wrapper and make its repository this request's, replacing any before it."""
+        """Run ``make`` on a fresh wrapper and make its repository this request's, replacing any before it.
+
+        The wrapper it replaces stays open until the request ends: another
+        call of the request may still be working on it.
+        """
         # Step 1: clone or init with the configuration's credentials, into the working area
-        git = self.IGlobal.new_repo()
+        git = self._new_wrapper()
         result = make(git)
 
         # Step 2: later calls of this request work on it
@@ -310,7 +336,8 @@ class IInstance(IInstanceBase):
         },
         description=(
             "Clone a remote git repository into this request's working area; later calls of this request work on "
-            'it. Returns clone summary including the checked-out branch and HEAD SHA.' + _ONE_REQUEST
+            'it. Returns clone summary including the checked-out branch and HEAD SHA; a remote with no commits yet '
+            'gives an empty clone, reported with empty: true and no SHA.' + _ONE_REQUEST
         ),
         is_write=True,
     )
@@ -331,14 +358,16 @@ class IInstance(IInstanceBase):
                 'path': {
                     'type': 'string',
                     'description': "Folder for the new repository, relative, inside this request's working area "
-                    '(default: "repo").',
+                    '(default: "repo"); it must be new or empty.',
                 },
                 'initial_branch': {'type': 'string', 'description': 'Name for the initial branch (default: "main").'},
             },
         },
         description=(
-            "Initialise a new empty git repository in this request's working area; later calls of this request "
-            'work on it.' + _ONE_REQUEST
+            "Initialise a new empty git repository, with no history and no remote, in this request's working area; "
+            'later calls of this request work on it. A folder that already holds a repository or any file is '
+            'refused: the configured repository is cloned into "repo", so give init another path when this '
+            'request has used it.' + _ONE_REQUEST
         ),
         is_write=True,
     )
@@ -694,6 +723,7 @@ class IInstance(IInstanceBase):
         },
         description=(
             'Push the current (or specified) branch to a remote. Force-push is blocked unless safeMode=false. '
+            'A branch the remote refuses (a hook, a protected branch) fails the call with the reason it gave. '
             'Pushing is how work done in a working tree this request cloned outlives the request. A repository '
             'init made has no remote, so push cannot preserve its work.'
         ),

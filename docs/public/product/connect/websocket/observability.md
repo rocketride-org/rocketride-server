@@ -141,12 +141,19 @@ modules -- `packages/client-typescript/src/client/types/task.ts` and
 `body.action` is one of `running`, `begin`, `end`, or `restart`. `begin` /
 `end` / `restart` carry `name`, `projectId`, `source` and `controlId`, the
 control the event is about: the server sends one copy per receiving control,
-stamped with that control (`begin` also carries `beginSeq`, the run's chapter
-key in the run-log continuum; `end` carries a `reason` when a stop reason
+stamped with that control (an engine's `begin` also carries `beginSeq`, the
+run's chapter key in the run-log continuum; `end` carries a `reason` when a stop reason
 exists). One `projectId` + `source` can have several live controls at once
 (each person's development run, a team's deployed run, a control per
-configuration), so `projectId` + `source` names a pipeline, not a run:
-correlate the events of a run by `controlId`. The `running` snapshot, sent
+configuration), so `projectId` + `source` names a pipeline, not a run.
+`controlId` names the control, which a restart keeps, so it does not name one
+run either: a control's runs follow one another, each from a `begin` to the
+next `end` for its `controlId`, since a control runs nothing between its `end`
+and its next `begin`. Identify a run by the `beginSeq` of its `begin` event,
+the key of its chapter in the control's run log, when it carries one: the
+`begin` the server sends for a control that joined a running engine (below)
+carries none. An `end` carries no `beginSeq`; it closes the open run of its
+`controlId`. The `running` snapshot, sent
 once when `TASK` is subscribed, lists each active task by `id` (the control's
 address) with `projectId` and `source`, and carries no `controlId`; to bring
 a list seeded from it up to date, remove the `TASK` subscription and add it
@@ -164,8 +171,16 @@ control off its engine. The second is the server speaking for the control,
 not an engine: the body carries the control's identity (`controlId`,
 `runKind`, `eventTime`, and `teamId` / `userId` / `audience` where the control
 has them) and no `engineKey` or `logSeq`, so no run log records it. The
-control runs nothing until its next request, which sends `begin` as any
-engine start does. A list of running controls drops the entry whose
+control runs nothing until its next request, which sends `begin`. A request
+that starts the engine gets the engine's own `begin`, sent to every holder.
+A request that joins an engine already running for another holder gets one
+from the server instead: a control whose engine stopped on its idle timer or
+crashed once running, or that a restart moved, and whose request moves its hold onto that
+running engine receives a `begin` of its own, once, from that request alone
+(concurrent requests of the same control send no second one). That `begin`
+carries the control's identity
+and the `engineKey` of the engine it joined, and no `beginSeq` or `logSeq`,
+so no run log records it. A list of running controls drops the entry whose
 `controlId` an `end` names, whatever its reason; another control of the same
 `projectId` + `source` keeps running until its own `end`.
 
@@ -297,7 +312,7 @@ Besides `rrext_monitor`, sent the same way over the socket:
 | `rrext_get_task_status` | `token` (the control id)              | `TASK_STATUS` (carries `controlId`) | Fetch current status synchronously |
 | `rrext_get_token`       | `projectId` + `source` (+ `teamId`)   | `{ token }`   | Resolve a running task's control id — `teamId` addresses the team's deployed run, omitted = your dev run; finds a control another session started |
 | `execute`               | `{ pipeline, pipelineTraceLevel?, … }`| `{ token, address }` | Start a pipeline; `token` is the control id (transient, never persist it), `address` the stable identity; `pipeline.project_id` is required (`invalid_argument`). Sets the trace level that gates `FLOW` |
-| `restart`               | `{ token, projectId, source, pipeline, teamId?, env? }` | - | Put the pipeline on the same control in place: its id and `token`-keyed monitors stay; nothing is started, the next request starts a new engine when one is needed (until then the control's status carries `awaitingRequestAfterRestart: true`, and `TASK` listeners get an `end` with `reason: "restart"`). `token`, the control id, is required: a restart without it is refused (`permission_denied`); with only the project and source, read it with `rrext_get_token` first |
+| `restart`               | `{ token, projectId, source, pipeline, teamId?, env? }` | - | Put the pipeline on the same control in place: its id and `token`-keyed monitors stay; nothing is started, the next request starts the engine the new pipeline needs, or joins it when it already runs (until then the control's status carries `awaitingRequestAfterRestart: true`, and `TASK` listeners get an `end` with `reason: "restart"`). `token`, the control id, is required: a restart without it is refused (`permission_denied`); with only the project and source, read it with `rrext_get_token` first |
 | `rrext_engine_stop`     | `{ engineKey, reason? }`              | -             | Stop an engine outright, whoever holds it: `sys.admin`, or the OWNER of an engine whose key carries their owner id (every rung today). Each holder's next request fails with `engine_unavailable` |
 | `rrext_log`             | `subcommand: "streams"` + `projectId` + `source` | `{ streams }` | Every run-log continuum of that source you may read, each tagged with `teamId`, `teamName`, `runKind`, `ownerKind` and carrying its `chapters` body — the one subcommand that spans the scopes above |
 
@@ -309,8 +324,10 @@ Besides `rrext_monitor`, sent the same way over the socket:
   `beginSeq` as the run's chapter key. Correlate a run by
   `(project_id, source, startTime)` or `beginSeq`, and order within a task by
   `body.logSeq` (the DAP envelope `seq` is only per-connection monotonic). The
-  status and the `end` the server sends for a control a restart moved carry
-  `eventTime` but no `logSeq`: they are not part of any run's stream.
+  status and the `end` the server sends for a control a restart moved, and the
+  `begin` it sends for a control that joined a running engine, carry
+  `eventTime` but no `logSeq` (and that `begin` no `beginSeq`): they are not
+  part of any run's stream.
 - **No dead-letter queue.** If your consumer is offline it misses that window; the
   next `running` snapshot is the only crash-recovery handle.
 - **Tenant scoped.** You only receive events for tasks started with your own API

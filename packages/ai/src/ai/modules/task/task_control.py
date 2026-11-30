@@ -738,6 +738,8 @@ class OpenPipe:
     slot number alone must never reach the subprocess), and the later frames
     of an open pipe go to the engine the pipe opened on, so an engine started
     again for a dormant control never receives another launch's slot numbers.
+    Slots are numbered per engine, so the control keeps a list of records per
+    slot (``TaskControl.open_pipes``): one per engine with that slot open.
 
     Attributes:
         engine: The engine the pipe was opened on.
@@ -912,7 +914,8 @@ class TaskControl:
             tells its listeners that the run moved; a request that would start
             or join the engine the restart moved it to waits for it, so the
             moved run's ``end`` reaches every listener before the new engine's
-            ``begin`` can.
+            ``begin`` can. Only the restart that set it clears it: a later
+            restart of the control waits for it before setting its own.
     """
 
     # Display id: the address
@@ -995,8 +998,11 @@ class TaskControl:
     db_approved: Dict[str, str] = field(default_factory=dict, repr=False, compare=False)
 
     # The pipes this control has open, by slot (plan 3.1 P1/P2), and what its
-    # bindings did so far (plan 7.5)
-    open_pipes: Dict[int, OpenPipe] = field(default_factory=dict)
+    # bindings did so far (plan 7.5). An engine numbers its own slots, so one
+    # slot can name a pipe open on each engine the control holds (the engine
+    # of its spec and one a restart moved it off): every record is kept until
+    # its pipe ends, and a frame resolves to the one its tree names
+    open_pipes: Dict[int, List[OpenPipe]] = field(default_factory=dict)
     stats: ControlStats = field(default_factory=ControlStats)
 
     # The resolved config views of the components the parameters map targets,
@@ -1051,7 +1057,8 @@ class TaskControl:
     draining: List[Drain] = field(default_factory=list, repr=False, compare=False)
 
     # Set while a restart applies its spec and announces the move: the next
-    # engine's start waits for it, so the moved run's end is told first
+    # engine's start waits for it, so the moved run's end is told first, and
+    # a later restart waits for it before setting its own
     restarting: Optional[asyncio.Event] = field(default=None, repr=False, compare=False)
 
     @property

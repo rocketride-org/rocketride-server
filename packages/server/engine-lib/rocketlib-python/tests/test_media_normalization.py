@@ -21,6 +21,7 @@ from unittest.mock import MagicMock
 import pytest
 from rocketlib import AVI_ACTION, IInstanceBase
 from rocketlib import engine
+from rocketlib.filters import _overrides
 
 IMAGE = 'image/png'
 
@@ -421,8 +422,8 @@ def _sequence(node):
 def test_flush_ends_a_complete_stream_before_the_nodes_own_flush(warnings, cls, hook, call):
     """A stream with every declared byte and no END is ended once, before the node's hook, whichever name runs.
 
-    The engine calls whichever name the node defines (and neither for a node with no hook); code may call either
-    one. The node's flush output includes the stream either way, and the END reaches it exactly once.
+    The engine calls whichever name the node defines (a media node that defines neither is given ``flush``); code
+    may call either one. The node's flush output includes the stream either way, and the END reaches it exactly once.
     """
     # A whole stream whose producer never sent its END
     node = cls()
@@ -437,6 +438,70 @@ def test_flush_ends_a_complete_stream_before_the_nodes_own_flush(warnings, cls, 
         expected.append(hook)
     assert _sequence(node) == expected
     assert warnings == []
+
+
+def _engine_hooks(cls):
+    """The per-object hooks the engine calls on a node class, as python-instance.cpp probes them.
+
+    A name counts only where the class overrides ``IInstanceBase``'s; the flush pass calls ``flush``, or
+    ``closing`` when the class defines no ``flush``, or nothing.
+
+    Returns:
+        ``(open, flush hook name or None, close)``.
+    """
+    # The probe: each name against the base's, and one flush hook, flush first
+    flush = 'flush' if _overrides(cls, 'flush') else 'closing' if _overrides(cls, 'closing') else None
+    return _overrides(cls, 'open'), flush, _overrides(cls, 'close')
+
+
+class _TextOnly(IInstanceBase):
+    """A node that consumes no media lane and defines no per-object hook."""
+
+    def writeText(self, text):
+        """Consume text; nothing else."""
+
+
+def test_a_media_node_with_no_hook_of_its_own_is_given_the_ones_the_engine_calls(warnings):
+    """The engine calls only the hooks a class defines: a media node defining none is given open, flush and close.
+
+    Through them the engine's own calls settle its streams: the flush pass ends a whole stream before the nodes
+    downstream flush, the close settles what is left, and the next open clears the object's END debt.
+    """
+    # The engine finds all three on a media node that defines none, and on a node that consumes no media none
+    assert _engine_hooks(_Node) == (True, 'flush', True)
+    assert _engine_hooks(_TextOnly) == (False, None, False)
+
+    # The engine's flush pass ends the whole stream and leaves the short one to its close, which reports it
+    node = _Node()
+    _stream(node, 4, data=b'ABCD')
+    node.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', _descriptor(8, kind='AudioStream'))
+    node.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'ZZ')
+    getattr(node, _engine_hooks(_Node)[1])()
+    assert node.actions('image') == [AVI_ACTION.BEGIN, AVI_ACTION.WRITE, AVI_ACTION.END]
+    assert node.actions('audio') == [AVI_ACTION.BEGIN, AVI_ACTION.WRITE] and warnings == []
+    node.close()
+    assert len(warnings) == 1 and 'declared=8' in warnings[0]
+
+    # The engine's open of the next object finds no debt left: the next stream's own END reaches the node
+    node.open(None)
+    node.writeImage(AVI_ACTION.END, IMAGE, b'')
+    assert node.actions('image').count(AVI_ACTION.END) == 2
+
+
+def test_a_subclass_defining_closing_under_a_media_node_with_no_hook_is_flushed_through_its_own(warnings):
+    """The flush given to the parent never shadows a subclass's own hook under the older name.
+
+    The engine would call ``flush`` first: the subclass keeps no default under it, so its ``closing`` is the hook
+    found, and the whole stream is still ended before it runs.
+    """
+    # The engine finds the subclass's own closing, and no flush
+    assert _engine_hooks(_ClosingNode) == (True, 'closing', True)
+
+    # Its flush pass ends the whole stream, then runs the subclass's hook, once
+    node = _ClosingNode()
+    _stream(node, 4, data=b'ABCD')
+    node.closing()
+    assert _sequence(node) == [AVI_ACTION.BEGIN, AVI_ACTION.WRITE, AVI_ACTION.END, 'closing']
 
 
 def test_flush_leaves_an_incomplete_stream_alone_and_close_reports_it(warnings):

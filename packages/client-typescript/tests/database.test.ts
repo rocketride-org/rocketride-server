@@ -242,14 +242,30 @@ describe('DatabaseApi.transaction', () => {
 		expect(f.pipes[0].closes).toBe(1);
 	});
 
-	it('a commit the server refuses closes the pipe; a later rollback resolves ok without a call', async () => {
-		// The server answers the commit with a refusal: nothing was committed
-		const f = fakeClient({ commit: new PipeException({ message: 'commit refused: an earlier statement failed' }) });
+	it('a commit refused before the database applied it closes the pipe; a later rollback resolves ok without a call', async () => {
+		// The server answers the commit with a refusal it made before COMMIT reached the database
+		const refused = new PipeException({ message: 'commit refused: an earlier statement failed', code: 'TRANSACTION_NOT_COMMITTED' });
+		const f = fakeClient({ commit: refused });
 		const db = new DatabaseApi(f.client);
 		const tx = await db.transaction({ token: 't' });
 		await expect(tx.commit()).rejects.toThrow('commit refused');
 		expect(f.pipes[0].closes).toBe(1);
 		await expect(tx.rollback()).resolves.toEqual({ ok: true });
+		expect(toolsOf(f.pipes[0])).toEqual(['begin', 'commit']);
+	});
+
+	it.each([undefined, 'TASK_ENGINE_UNAVAILABLE'])('any other commit failure the server reports leaves the outcome unknown (code %s)', async (code) => {
+		// A commit failure without the not-committed code: a lost acknowledgement looks like this
+		const packet: Record<string, unknown> = { message: 'commit failed: server closed the connection unexpectedly' };
+		if (code !== undefined) packet.code = code;
+		const f = fakeClient({ commit: new PipeException(packet) });
+		const db = new DatabaseApi(f.client);
+		const tx = await db.transaction({ token: 't' });
+		await expect(tx.commit()).rejects.toThrow('commit failed');
+
+		// The pipe is closed, and the rollback says the commit may have been applied, sending nothing
+		expect(f.pipes[0].closes).toBe(1);
+		await expect(tx.rollback()).resolves.toEqual({ ok: false });
 		expect(toolsOf(f.pipes[0])).toEqual(['begin', 'commit']);
 	});
 

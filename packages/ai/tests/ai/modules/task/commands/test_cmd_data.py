@@ -615,7 +615,9 @@ async def test_a_handle_whose_slot_a_later_open_took_is_refused_by_its_tree(cata
     for subcommand in ('write', 'tool', 'close'):
         with pytest.raises(PermissionError, match='its slot now serves another request'):
             await _frame(conn, subcommand=subcommand, pipeId=1, traceId='1.1.7', data=b'x', tool='execute')
-    assert len(sent) == opens and control.open_pipes[1].trace_id == '1.1.8'
+    assert len(sent) == opens and [record.trace_id for record in control.open_pipes[1]] == ['1.1.8']
+    # The reaped pipe's record went when its engine gave the slot out again: a binding that ended without its close
+    assert (control.stats.totalCount, control.stats.failedCount) == (2, 1)
 
     # The handle the slot belongs to goes through, and so does a frame that names no tree (an older SDK)
     await _frame(conn, subcommand='write', pipeId=1, traceId='1.1.8', data=b'x')
@@ -631,8 +633,8 @@ async def test_frames_of_an_open_pipe_stay_on_the_engine_it_opened_on(catalog, e
     conn = _data_conn(ts, control)
     slot = await _opened(ts, conn)
     opened_on = engine_log[0]['engine']
-    assert control.open_pipes[slot].engine is opened_on
-    assert control.open_pipes[slot].trace_id == '1.1.7'
+    assert [record.engine for record in control.open_pipes[slot]] == [opened_on]
+    assert [record.trace_id for record in control.open_pipes[slot]] == ['1.1.7']
 
     # The control moves to another engine (an engine started again for a dormant control)
     control.task = MagicMock(name='new-engine')

@@ -4471,11 +4471,12 @@ class TaskServer(DAPBase):
         - the task channel (a list of running pipelines, ``addMonitor('*',
           ['task'])``) gets the lifecycle event it reads for any run that
           ended, ``apaevt_task`` with ``action: 'end'`` and ``reason:
-          'restart'``. The control's next request sends ``begin`` as any
-          start does when it starts an engine.
+          'restart'``. The control's next request sends ``begin``: the
+          engine's own when it starts one, the control's
+          (``_announce_joined``) when it joins one already running.
 
-        The ``end`` goes first, and a request that would start the engine the
-        control moved to waits for this whole announcement
+        The ``end`` goes first, and a request that would start or join the
+        engine the control moved to waits for this whole announcement
         (``TaskControl.restarting``), so no listener hears the new run begin
         before the moved one ended.
 
@@ -4502,6 +4503,36 @@ class TaskServer(DAPBase):
         await self.broadcast_task_event(
             EVENT_TYPE.SUMMARY, key=control.key, event={'event': 'apaevt_status_update', 'body': status}
         )
+
+    async def _announce_joined(self, control: TaskControl, engine: TaskEngine) -> None:
+        """
+        Tell the control's task-channel listeners its run began again: a dormant control's request joined a running engine.
+
+        An engine that starts tells every holder its run began
+        (``apaevt_task`` ``begin``, ``TaskEngine.start_task``). A dormant
+        control (its engine stopped on its timer or crashed, or a restart
+        moved it and ``_announce_moved`` told its listeners the run ended)
+        whose next request JOINS an engine another holder already runs gets no
+        such event from that engine, and a list of running pipelines would go
+        on reading it ended while it serves requests. So the server sends the
+        control's own ``begin``, in the engine's lifecycle shape, once per
+        wake: only the request that moved the control's hold onto the engine
+        sends it.
+
+        Args:
+            control: The registered control, now holding ``engine``.
+            engine: The running engine it joined.
+        """
+        # Step 1: the run's begin on the task channel, as the engine's start says it, naming the engine joined
+        began = {
+            'action': 'begin',
+            'name': control.display_name,
+            'projectId': control.project_id or '',
+            'source': control.source or '',
+            'engineKey': engine.engine_key,
+            **self._control_identity(control),
+        }
+        await self.broadcast_task_event(EVENT_TYPE.TASK, key=control.key, event={'event': 'apaevt_task', 'body': began})
 
     # ==== Spec calls: the two identities ========================================
 
@@ -4764,7 +4795,9 @@ class TaskServer(DAPBase):
 
         # Step 2: a source that drives itself runs on the values of the control
         # that starts it; a control restarted with others is never joined to it
-        # (``_self_driven_env_differs``)
+        # (``_self_driven_env_differs``). These are the values the building
+        # control expects; the start replaces them with the ones it loads
+        # (``TaskEngine.start_task``), which are what the engine runs on
         if shape.self_driven:
             engine.started_env = dict(control.env)
         return engine
@@ -4913,37 +4946,74 @@ class TaskServer(DAPBase):
         # A restart still applying its spec or announcing the move goes
         # first: the engine it moved the control to starts only once every
         # listener heard the moved run end. A control that is not waiting for
-        # an engine never waits for a restart
-        if control.dormant and control.restarting is not None:
-            await control.restarting.wait()
-        current = control.task
-        if current is None or not control.dormant:
-            return current
-
+        # an engine never waits for a restart.
+        #
         # The account answers again before a dormant control takes a hold:
         # membership revoked since the control started refuses the rejoin and
         # leaves it as it was. It is asked as the request that wakes the
         # engine: the databases go to a new process for that caller. The
-        # answer covers the spec it was asked for: a restart that put another
-        # spec on the control meanwhile is asked about again, never given the
-        # earlier spec's answer
+        # answer covers the spec it was asked for: a restart that began while
+        # it was asked (another spec put on the control, its move perhaps
+        # still being told) sends the request back to wait for that restart
+        # and ask about the new spec, never given the earlier spec's answer
         while True:
+            # Step 1a: every restart in progress goes first, its announcement included
+            while control.dormant and control.restarting is not None:
+                await control.restarting.wait()
+            current = control.task
+            if current is None or not control.dormant:
+                return current
+
+            # Step 1b: the account's answer for the spec on the control now
             asked_for = control.pipeline
             approved = await self._authorize_control_db(control, credential=credential)
-            if control.pipeline is asked_for:
+
+            # Step 1c: kept only when no restart began while it was asked
+            if control.pipeline is asked_for and control.restarting is None:
                 break
         control.db_approved = approved
 
         # Step 2: the engine to start or join: the one a restart moved the
         # spec to, else the stopped engine's own key and shape (key, sharing,
         # threads, launch args, env source); the identity is the control's.
-        # The spec it runs is the one the approval above covers
+        # The spec it runs is the one the approval above covers. Captured
+        # with no await since the loop above, so no restart is in progress
         moved = control.moved_to
         shape = moved if moved is not None else self._shape_of(current)
         spec = control.pipeline
 
+        # What the start gate did for this request: whether it built the
+        # engine, and whether its hold is what moved the control onto it
+        built = False
+        took_hold = False
+
+        def _require_captured() -> None:
+            """Refuse, under the start gate, when a restart replaced the spec or the pending shape captured above."""
+            # A restart that ran while this request waited in the gate put a
+            # new spec (and, for a moved control, a new pending shape) on the
+            # control, perhaps under the same engine key: the captured pair
+            # would build or join an engine of the new spec with the old
+            # shape's default values, under an approval for the old spec
+            if control.pipeline is not spec or control.moved_to is not moved:
+                raise TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    f'Task "{control.id}" was restarted while its engine was being started; send the request again',
+                    address=control.address,
+                    engineKey=control.spec_engine_key,
+                )
+
+        def _build() -> TaskEngine:
+            """Build the engine of the captured shape for the captured spec, unless a restart replaced either meanwhile."""
+            nonlocal built
+            # Step 1: the pair captured before the gate must still be the control's
+            _require_captured()
+            # Step 2: the engine of that shape, for this control
+            built = True
+            return self._new_engine(control, shape)
+
         def _hold(engine: TaskEngine) -> None:
             """Take the control's hold on ``engine`` under the start gate, or refuse when the control can no longer run there."""
+            nonlocal took_hold
             # A control removed while this request waited (the account
             # question, the start gate) takes no hold: nothing could release it
             if self._task_control.get(control.key) is not control:
@@ -4955,6 +5025,9 @@ class TaskServer(DAPBase):
             # A concurrent request through this control may have moved it
             if control.task is engine and not control.moved:
                 return
+            # A restart while this request waited in the gate: the pair it
+            # captured is not the control's any more, whatever its key
+            _require_captured()
             # A restart moved the spec to another engine while this request
             # waited: the engine of the old key is not the spec's any more
             if shape.key != control.spec_engine_key:
@@ -4997,6 +5070,8 @@ class TaskServer(DAPBase):
             for drain in rejoined:
                 if drain.global_key != control.global_key:
                     self._drop_global_key(engine, control, drain.global_key)
+            # This request's hold is what moved the control onto the engine
+            took_hold = True
 
         # Step 3: through the start gate; while the request waits there the
         # control reads 'starting'
@@ -5009,9 +5084,7 @@ class TaskServer(DAPBase):
             )
         control.engine_starting = True
         try:
-            return await self._acquire_engine(
-                shape.key, lambda: self._new_engine(control, shape), _hold, credential=credential
-            )
+            engine = await self._acquire_engine(shape.key, _build, _hold, credential=credential)
 
         except Exception:
             # Step 4: a failed start leaves the control as it was, so the next
@@ -5037,6 +5110,14 @@ class TaskServer(DAPBase):
             # Step 5: the gate is behind this request either way
             control.engine_starting = False
 
+        # Step 6: an engine this request started told the control's listeners
+        # its run began; one it joined, already running for another holder,
+        # told them nothing, so the request whose hold moved the control there
+        # says so, once per wake
+        if took_hold and not built:
+            await self._announce_joined(control, engine)
+        return engine
+
     async def restart_task(self, request: Dict[str, Any], conn: TaskConn = None) -> Dict[str, Any]:
         """
         Restart a control on a new pipeline IN PLACE: the control, its id and its registry entry stay.
@@ -5053,9 +5134,10 @@ class TaskServer(DAPBase):
         Then the new spec goes on the control by ``_apply_spec``: by its two
         keys, nothing restarts, the same engine runs the new global key, or
         the next request starts or joins the engine of the new key. Nothing
-        is started here, nothing is waited for, and open requests finish on
-        what they opened on. The ttl, the trace level and a ``launch``
-        control's launching connection follow the request.
+        is started here, nothing is waited for but an earlier restart of the
+        same control that is still applying its spec or telling its move, and
+        open requests finish on what they opened on. The ttl, the trace level
+        and a ``launch`` control's launching connection follow the request.
 
         Args:
             request: DAP request (``token`` = the control id, ``pipeline``,
@@ -5137,7 +5219,16 @@ class TaskServer(DAPBase):
                 credential=self._presenting_credential(conn),
             )
 
-            # Step 4: the control as it is after the checks: one terminated
+            # Step 4: an earlier restart of this control still applying its
+            # spec or announcing its move finishes first. Its barrier is its
+            # own until its end has been told: this restart never replaces or
+            # clears it, and no await separates the wait from this restart
+            # installing its own (step 5), so the restarts of one control run
+            # their steps 5 to 7 one at a time
+            while control.restarting is not None:
+                await control.restarting.wait()
+
+            # Then the control as it is after the checks: one terminated
             # meanwhile has nothing left to restart, and one whose deployment
             # was revoked meanwhile goes the way the kill switch takes every
             # hold

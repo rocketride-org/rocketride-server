@@ -126,22 +126,37 @@ class IInstance(IInstanceBase):
             if self._client is not None:
                 return self._client
 
-            # Step 2: a kept remote session is rejoined by the id in the caller's
-            # state, and its keep time restarted; the server answers 404 if it ended
-            saved = self.state.get(self._state_key()) if glb.keeps_sessions else None
-            if saved:
-                client = glb.new_client()
-                client.attach(saved)
-                self.state.put(self._state_key(), saved, ttl=glb.session_keep_minutes * 60)
-                self._client, self._rejoined = client, True
-                return client
+            # Step 2: a kept remote session is rejoined by the id in the caller's state, and its keep time
+            # restarted while the state still names it; the server answers 404 if it ended
+            seen = self.state.get(self._state_key()) if glb.keeps_sessions else None
+            if seen:
+                self._client, self._rejoined = self._rejoin(seen), True
+                self._keep(self._client)
+                return self._client
 
-            # Step 3: otherwise a new session, its id saved when it is kept for the caller
-            self._client, self._rejoined = self._start(), False
+            # Step 3: otherwise a new session, claimed for the caller when it is kept
+            self._client, self._rejoined = self._start(seen)
             return self._client
 
-    def _start(self) -> Any:  # noqa: ANN401
-        """Start a new session of the configured transport, saving its id when the caller keeps it."""
+    def _rejoin(self, session_id: str) -> Any:  # noqa: ANN401
+        """A client of the caller's kept remote session ``session_id``, attached to it without initializing."""
+        # Step 1: every request of the client names the session; the server answers 404 if it ended
+        client = self.IGlobal.new_client()
+        client.attach(session_id)
+        return client
+
+    def _start(self, seen: Optional[str]) -> tuple:
+        """Start a new session of the configured transport; return ``(client, rejoined)``.
+
+        A kept remote session is claimed for the caller: its id is saved,
+        unless another request of the caller saved one since this request
+        looked (``seen``: the id it found ended, or None). The start runs
+        outside the state lock, since an initialize is two requests to the
+        server and can outlast the lock's lease, so two first requests of one
+        caller can each start a session. The one saved first wins: the other
+        request rejoins it and ends its own, so the caller keeps one session
+        and none is left on the server that no request will end.
+        """
         # Step 1: start it; one that fails half way (a stdio process that never
         # answered initialize) is stopped at once, so no process is left behind
         glb = self.IGlobal
@@ -149,17 +164,77 @@ class IInstance(IInstanceBase):
         try:
             client.start()
         except Exception:
-            try:
-                client.stop()
-            except Exception as e:
-                warning(f'mcp_client: could not stop a session that failed to start: {e}')
+            self._stop(client, 'a session that failed to start')
             raise
 
-        # Step 2: a kept remote session's id goes into the caller's state for their later requests
+        # Step 2: a session nobody keeps (stdio, SSE, a keep time of 0, a server that gives no id) is this request's
         session_id = getattr(client, 'session_id', None) if glb.keeps_sessions else None
-        if session_id:
-            self.state.put(self._state_key(), session_id, ttl=glb.session_keep_minutes * 60)
-        return client
+        if not session_id:
+            return client, False
+
+        # Step 3: claim it for the caller; a claim that fails ends the session, unless its id was saved after all
+        try:
+            winner = self._claim(session_id, seen)
+        except Exception:
+            self._stop_unclaimed(client, session_id)
+            raise
+        if winner is None:
+            return client, False
+
+        # Step 4: another request of the caller saved its session first: this request rejoins that one and ends
+        # its own, which no state names
+        self._stop(client, 'a session started alongside the one another request of the caller saved')
+        return self._rejoin(winner), True
+
+    def _claim(self, session_id: str, seen: Optional[str]) -> Optional[str]:
+        """Save ``session_id`` as the caller's session; return the id another request saved first instead, if any.
+
+        The read and the write are one read-modify-write under the key's
+        lock, the one ``_keep`` takes, so of two first requests the second
+        reads the first one's id and rejoins it.
+        """
+        # Step 1: an id saved since this request looked, and not by it, is a concurrent request's: it wins
+        key = self._state_key()
+        with self.state.lock(key):
+            saved = self.state.get(key)
+            if saved and saved not in (seen, session_id):
+                return saved
+
+            # Step 2: none: this request's session becomes the caller's, for the keep time
+            self.state.put(key, session_id, ttl=self.IGlobal.session_keep_minutes * 60)
+        return None
+
+    def _stop_unclaimed(self, client: Any, session_id: str) -> None:  # noqa: ANN401
+        """End a session whose claim failed, unless its id was saved after all.
+
+        A save that raised may still have stored the id (the write went
+        through and its answer was lost), and then another request of the
+        caller may already use the session: it is kept. When the saved id
+        cannot be read either, nothing can tell, so the session is left to
+        the server, which ends it by its own policy.
+        """
+        # Step 1: the id the caller's state names now; unreadable, the session is left to the server
+        try:
+            saved = self.state.get(self._state_key())
+        except Exception as e:
+            warning(
+                'mcp_client: a session was started but could not be saved for the caller, and whether it was '
+                f'cannot be read ({e}); the server ends it by its own policy'
+            )
+            return
+
+        # Step 2: the save landed: the session is the caller's, and stays; otherwise it is ended now
+        if saved != session_id:
+            self._stop(client, 'a session that could not be saved for the caller')
+
+    @staticmethod
+    def _stop(client: Any, what: str) -> None:  # noqa: ANN401
+        """End ``client``'s session; a failure is logged, since nothing more can be done about it here."""
+        # Step 1: stop it (a stdio process terminated, a remote session deleted); a failure must not mask the caller's
+        try:
+            client.stop()
+        except Exception as e:
+            warning(f'mcp_client: could not stop {what}: {e}')
 
     def _replacement_for(self, failed: Any) -> Any:  # noqa: ANN401
         """The client to call again on after ``failed`` answered 404, or None when the 404 is the call's own.
@@ -176,9 +251,10 @@ class IInstance(IInstanceBase):
             if self._client is not failed:
                 return self._client
 
-            # Step 2: the failed client is the rejoined session itself: a new one takes its place
+            # Step 2: the failed client is the rejoined session itself: a new one takes its place, claimed in
+            # place of the ended one's id, or the replacement another request of the caller saved first
             if self._rejoined:
-                self._client, self._rejoined = self._start(), False
+                self._client, self._rejoined = self._start(getattr(failed, 'session_id', None))
                 return self._client
             return None
 

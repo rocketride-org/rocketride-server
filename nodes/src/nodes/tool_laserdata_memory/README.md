@@ -19,7 +19,8 @@ streams with memory/context/state SDKs on top. This node wraps the Laser SDK's `
 Every `remember` appends to a durable memory topic (an auditable event stream), `recall` folds the
 topic back into the current items, `improve` records a ranking feedback signal, and `forget`
 appends a tombstone. Memory survives pipeline restarts and is shared by every agent of one caller
-pointing at the same deployment and namespace.
+pointing at the same deployment, stream and namespace; nodes with different streams never share a
+memory.
 
 Memory is grouped by **namespace** (e.g. `customer:42`). By default the agent may pass a
 namespace per call, falling back to the one configured on the node; turn

@@ -16,7 +16,7 @@ Exposes four agent tools backed by LaserData's Laser SDK ``memory`` primitive
 
 Unlike the run-scoped ``memory_internal`` node, this store is persistent and
 shared: every agent/run of one caller pointing at the same LaserData
-deployment and namespace reads and writes the same memory, so it is never
+deployment, stream and namespace reads and writes the same memory, so it is never
 cleared on open. The topic is the caller's: the namespace a call names is
 qualified by a prefix created once in the caller's ``.node-storage`` (the
 files door's default scope: the caller of a request, the rung of a run with

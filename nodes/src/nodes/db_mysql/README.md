@@ -92,8 +92,13 @@ query execution**, and a caller who has it can read the same data with a
 `SELECT`. The full text is written to the server log. For ClickHouse, use the
 `db_clickhouse` node: pointed at ClickHouse's MySQL interface, this node
 returns ClickHouse's error text as is, which can repeat the statement and its
-bound values. `begin`, `commit` and `rollback` take no arguments and return
-`{ok: true}`. These four write-capable operations fail when **Allow direct
+bound values. `begin`, `commit` and `rollback` take no arguments. `commit` and
+`rollback` return `{ok: true}`; `begin` returns `{ok: true, nodeId}`, where
+`nodeId` names this node, the one holding the transaction (it is left out when
+the engine gave the node no id). Send the transaction's `execute`, `commit`
+and `rollback` calls to that node: a call sent to no node in particular can
+reach another node of the pipeline that also has an `execute` tool and run
+there, outside the transaction. These four write-capable operations fail when **Allow direct
 query execution** is off. Invalid tool input raises an error, and so does the
 `session_id` argument of earlier versions: it is refused rather than ignored,
 because ignoring it would commit a statement its caller believed was inside a
@@ -101,8 +106,10 @@ transaction.
 
 The node keeps no connection pool. Each pipe has its own connection: opened by
 the pipe's first call that needs the database, closed when the pipe ends —
-closed by the client, cancelled, failed, or reaped after 60 seconds idle when
-its client has gone away. A transaction is plain tool calls on one open pipe:
+closed by the client, cancelled, failed, or reaped after 60 seconds with no
+call, whether or not its client is still connected (a call still running is
+not reaped, and each call starts the 60 seconds again), so keep a
+transaction's calls together. A transaction is plain tool calls on one open pipe:
 open a pipe, send `begin`, `execute` as often as needed, then `commit` or
 `rollback`, and close the pipe; any number of such cycles may run on one pipe.
 A pipe that ends with a transaction open has it rolled back: closing the

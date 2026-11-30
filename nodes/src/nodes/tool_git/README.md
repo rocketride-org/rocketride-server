@@ -46,8 +46,14 @@ The tool server prefix is `git` by default. It registers the following functions
 All calls require an initialized repository and reject unknown arguments. `clone` requires
 `url` (optional `path`, default the repository name, and `branch`); `init` takes an optional
 `path` (default `repo`) and `initial_branch`. Both `path`s are relative folders inside the
-request's working area; an absolute path or one leading out of it is refused. A repository
-`clone` or `init` makes becomes the one every later call of the request works on. `show` requires `ref`; `blame` requires `path`; `file_at`
+request's working area; an absolute path or one leading out of it is refused, and so is a
+folder that already holds a repository or any file. `init` makes a new empty repository with
+no history and no remote, never a repository that was there before: the configured URL is
+cloned into `repo`, so a request that used it gives `init` another `path`. A clone of a remote
+with no commits yet is an empty clone, reported with `empty: true` and no `sha`. A repository
+`clone` or `init` makes becomes the one every later call of the request works on. `push`
+fails when the remote refuses the branch (a hook, a protected branch), with the remote's
+reason, rather than reporting it pushed. `show` requires `ref`; `blame` requires `path`; `file_at`
 requires both `path` and `ref`; `write_file` requires `path` and `content`; and
 `commit` requires `message`. `stash` requires `op` of `push`, `pop`, `list`,
 or `drop`; branch creation, checkout, deletion, and merge require their named branch
@@ -105,7 +111,8 @@ passphrase. Secret fields are stored as secure configuration fields.
 A clone (of the configured URL, or the agent's `clone`) and a new repository (`init`) are the
 request's working area: they live in a temporary folder of that request's own on the engine
 that serves it, are used by that request's tool calls only, and are deleted when the request
-ends, whether it completed, failed or was cancelled. A clone on one engine's disk cannot be
+ends, whether it completed, failed or was cancelled; every repository the request opened is
+released first, so no open file of it stops the folder from being deleted. A clone on one engine's disk cannot be
 reached from another request or another engine, so nothing of it is kept: callers never see
 each other's working trees, and each request of the same caller starts afresh, cloning the
 configured URL again when a tool first needs it. **The agent pushes what it wants to keep**;
@@ -188,8 +195,8 @@ freshly added node can only inspect a repository until you turn read-only mode o
 
 | Tool | Description |
 |---|---|---|
-| `clone` | Clone a remote git repository into this request's working area. Returns clone summary including the checked-out branch and HEAD SHA. The clone is deleted when the request ends. |
-| `init` | Initialise a new empty git repository in this request's working area. It is deleted when the request ends. |
+| `clone` | Clone a remote git repository into this request's working area. Returns clone summary including the checked-out branch and HEAD SHA (`empty: true` and no SHA for a remote with no commits yet). The clone is deleted when the request ends. |
+| `init` | Initialise a new empty git repository, with no history and no remote, in this request's working area; a folder that already holds a repository or any file is refused. It is deleted when the request ends. |
 | `status` | Return the working-tree status: current branch, staged files, unstaged modifications, and untracked files. |
 | `log` | Return commit history. Supports filtering by branch, file path, author name, and date range. |
 | `show` | Show full details of a single commit: metadata, diff patch, and file-change statistics. |
@@ -207,7 +214,7 @@ freshly added node can only inspect a repository until you turn read-only mode o
 | `merge` | Merge a branch into the current branch. A merge that would change the repository requires a clean working tree. Fast-forwards if possible, otherwise creates a merge commit. Raises on conflicts. |
 | `fetch` | Fetch updates from a remote without merging. |
 | `pull` | Fetch from a remote and fast-forward merge the current branch. |
-| `push` | Push the current (or specified) branch to a remote. Force-push is blocked unless safeMode=false. |
+| `push` | Push the current (or specified) branch to a remote. Force-push is blocked unless safeMode=false. A branch the remote refuses (a hook, a protected branch) fails the call with the remote's reason. |
 | `grep` | Search tracked file contents for a regex pattern. Returns file, line number, and matching line for each hit. Capped at max_results hits to keep responses bounded. |
 | `ls_files` | List all tracked files in the repository, optionally filtered by path prefix. |
 
