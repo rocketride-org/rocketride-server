@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AppManifestEntry } from 'shell';
 import { getShellApi } from 'shell';
 import { signedOutEntries } from './agentEntry';
+import { appendCatalogPage, readCatalog } from './catalogPaging';
 
 // Shell runtime access flows through the single curated contract accessor.
 const { ConnectionManager } = getShellApi();
@@ -15,28 +16,27 @@ const { ConnectionManager } = getShellApi();
 // TYPES
 // =============================================================================
 
-/** Catalog query parameters for rrext_public_catalog. */
+/**
+ * Catalog query parameters for rrext_public_catalog. The paging (`offset`,
+ * `limit`) is the hook's own: it reads every page.
+ */
 export interface CatalogQuery {
-	/** Pagination offset (default 0). */
-	offset?: number;
-	/** Page size (default 20, max 100). */
-	limit?: number;
-	/** Substring filter on name/description. */
+	/** Substring filter on name/description, sent as given: neither edition applies it to the app catalog yet. */
 	search?: string;
-	/** Category filter. */
+	/** Category filter, sent as given: neither edition applies it yet, so the picker filters the entries it holds. */
 	category?: string;
-	/** Shell compatibility filter ("saas", "oss", "vscode"). */
+	/** Shell compatibility filter ("saas", "oss", "vscode"), applied by the server before a page is cut. */
 	shell?: string;
 }
 
 /** Result shape from the catalog query. */
 interface CatalogResult {
+	/** Every entry read so far, in catalog order (by name). */
 	apps: AppManifestEntry[];
-	total: number;
-	offset: number;
-	limit: number;
 	/** True until the first catalog response arrives (drives skeleton state). */
 	loading: boolean;
+	/** True while the pages after the first are still being read. */
+	loadingMore: boolean;
 	/** True if no catalog response arrived within CATALOG_TIMEOUT_MS (drives the error state). */
 	timedOut: boolean;
 	/** True when the catalog request itself failed: not an empty catalog. Cleared by the next read. */
@@ -53,17 +53,19 @@ const CATALOG_TIMEOUT_MS = 5000;
 // =============================================================================
 
 /**
- * Fetches the app catalog via the ``rrext_public_catalog`` DAP command.
+ * Fetches the whole app catalog via the ``rrext_public_catalog`` DAP command,
+ * page after page (see catalogPaging): the first page ends the loading state
+ * and each later one is appended as it lands, until the server's total.
  *
  * Works on both authenticated and unauthenticated connections. When
  * authenticated, the response includes ``appStatus`` and ``onDesktop`` per app.
  * Retries until the WebSocket connection is ready.
  *
- * @param query - Optional pagination and filter parameters.
- * @returns The catalog result with apps array and total count.
+ * @param query - Optional filter parameters.
+ * @returns The catalog result: the entries read so far and the read's state.
  */
 export function useCatalogApps(query?: CatalogQuery): CatalogResult {
-	const [result, setResult] = useState<Omit<CatalogResult, 'patchApp'>>({ apps: [], total: 0, offset: 0, limit: 20, loading: true, timedOut: false, failed: false });
+	const [result, setResult] = useState<Omit<CatalogResult, 'patchApp'>>({ apps: [], loading: true, loadingMore: false, timedOut: false, failed: false });
 
 	// Stable query key so useEffect doesn't re-fire on every render
 	const queryKey = JSON.stringify(query ?? {});
@@ -92,7 +94,7 @@ export function useCatalogApps(query?: CatalogQuery): CatalogResult {
 		const stopPolling = () => { stopped = true; if (timer) clearInterval(timer); timer = undefined; };
 
 		// Re-enter the loading state whenever the query changes or the viewer signs in.
-		setResult((r) => ({ ...r, loading: true, timedOut: false, failed: false }));
+		setResult((r) => ({ ...r, loading: true, loadingMore: false, timedOut: false, failed: false }));
 
 		// Surface an error state if nothing ever loads (e.g. the connection never attaches),
 		// and stop retrying — there's no point continuing on the same cadence after timing out.
@@ -103,38 +105,40 @@ export function useCatalogApps(query?: CatalogQuery): CatalogResult {
 		}, CATALOG_TIMEOUT_MS);
 
 		/**
-		 * Attempt one catalog fetch. Returns false if the WebSocket connection
-		 * isn't attached yet (so the caller can retry), true once a request was
-		 * actually issued (regardless of success).
+		 * Attempt the catalog read. Returns false if the WebSocket connection
+		 * isn't attached yet (so the caller can retry), true once the read was
+		 * actually started (regardless of success), after it is over.
 		 */
 		const attempt = async (): Promise<boolean> => {
+			// Not attached yet: the caller polls until it is
 			const client = ConnectionManager.getInstance().getClient();
 			if (!client || !client.isAttached()) return false;
 
-			const logouts = logoutsRef.current;
 			try {
-				const body = await client.call('rrext_public_catalog', { action: 'list', ...(query ?? {}) });
-				if (cancelled) return true;
-				if (body && Array.isArray(body.apps)) {
-					// The viewer signed out while this was in flight: the response is the
-					// signed-in catalog, and only its signed-out entries may land.
-					const apps = logouts === logoutsRef.current ? body.apps : signedOutEntries(body.apps);
-					setResult({
-						apps,
-						total: Math.max(0, (body.total ?? body.apps.length) - (body.apps.length - apps.length)),
-						offset: body.offset ?? 0,
-						limit: body.limit ?? 20,
-						loading: false,
-						timedOut: false,
-						failed: false,
-					});
-				} else {
-					setResult((r) => ({ ...r, loading: false, timedOut: false }));
-				}
+				// Every page, one after another: the category filter and its pills
+				// work on the entries held, so the whole catalog is read
+				await readCatalog<AppManifestEntry>(
+					(args) => client.call('rrext_public_catalog', args),
+					{ action: 'list', ...(query ?? {}) },
+					() => logoutsRef.current,
+					({ apps: page, replace, more, epoch }) => {
+						// Torn down (the query changed, a sign-in, unmount): the read stops here
+						if (cancelled) return false;
+						// The viewer signed out while this page was in flight: it is the
+						// signed-in catalog, and only its signed-out entries may land.
+						const apps = epoch === logoutsRef.current ? page : signedOutEntries(page);
+						// The first page of a read replaces what was held and ends the
+						// skeleton; a later one is appended after the entries held
+						setResult((prev) => ({ ...prev, apps: replace ? apps : appendCatalogPage(prev.apps, apps), loading: false, loadingMore: more, timedOut: false, failed: false }));
+						return true;
+					}
+				);
+				// An answer that was no page ends the waits and keeps what was held
+				if (!cancelled) setResult((r) => (r.loading || r.loadingMore ? { ...r, loading: false, loadingMore: false, timedOut: false } : r));
 			} catch {
-				// The request failed: stop the skeleton, keep whatever was held, and say so
-				// (an empty catalog is a successful read, not this).
-				if (!cancelled) setResult((r) => ({ ...r, loading: false, timedOut: false, failed: true }));
+				// A request failed: stop the skeleton and the read, keep the pages that
+				// landed, and say so (an empty catalog is a successful read, not this).
+				if (!cancelled) setResult((r) => ({ ...r, loading: false, loadingMore: false, timedOut: false, failed: true }));
 			}
 			return true;
 		};
@@ -197,15 +201,14 @@ export function useCatalogApps(query?: CatalogQuery): CatalogResult {
 	// "Open"/subscription CTAs. Agents, the caller's own non-public publications
 	// and permission-gated apps are listed for a signed-in caller only and must
 	// not stay on a signed-out screen. The count also marks every fetch still in
-	// flight as asked-for-before-logout (see attempt).
+	// flight as asked-for-before-logout (see attempt), and makes a read with
+	// pages still to come start again from the top (see readCatalog).
 	useEffect(() => {
 		const cm = ConnectionManager.getInstance();
 		return cm.on('shell:logout', () => {
+			// Count the sign-out first, so a page landing after it is filtered too
 			logoutsRef.current += 1;
-			setResult((prev) => {
-				const apps = signedOutEntries(prev.apps);
-				return { ...prev, apps, total: Math.max(0, prev.total - (prev.apps.length - apps.length)) };
-			});
+			setResult((prev) => ({ ...prev, apps: signedOutEntries(prev.apps) }));
 		});
 	}, []);
 

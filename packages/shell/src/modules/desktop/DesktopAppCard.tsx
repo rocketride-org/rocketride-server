@@ -21,6 +21,7 @@
 import React, { useState, useRef, useEffect, type CSSProperties } from 'react';
 import { X } from 'lucide-react';
 import { AGENT_LABEL, isAgent } from './launch';
+import { formatCategory } from './formatCategory';
 import type { DesktopApp, DesktopAdapter, DesktopVersionRow, DesktopVersionOverride } from './types';
 
 // =============================================================================
@@ -32,27 +33,12 @@ const REDUCE_MOTION =
 	typeof window !== 'undefined' &&
 	window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-/** Category ids whose display label is not a simple capitalisation. */
-const CATEGORY_LABELS: Record<string, string> = {
-	ai: 'AI',
-	devtool: 'Dev Tool',
-};
-
 /** Tallest the version drop list gets before it scrolls (about ten rows). */
 const VERSION_LIST_MAX_HEIGHT = 360;
 /** Shortest cap worth showing; below this the list scrolls in a tiny box. */
 const VERSION_LIST_MIN_HEIGHT = 140;
 /** Breathing room kept between the list's edge and the sticky nav or viewport. */
 const VERSION_LIST_GAP = 12;
-
-/**
- * Format a manifest category id for display.
- *
- * @param cat - Raw category id from the app manifest (e.g. "tools").
- * @returns Display label (e.g. "Tools").
- */
-const formatCategory = (cat: string): string =>
-	CATEGORY_LABELS[cat.toLowerCase()] ?? cat.charAt(0).toUpperCase() + cat.slice(1);
 
 /** Where the version drop list opens and how tall it may get. */
 interface VersionListPlacement {
