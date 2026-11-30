@@ -723,10 +723,12 @@ your backfill and crash-recovery source.
 3. Send `rrext_monitor` with `token: "*"` and
    `types: ["TASK", "SUMMARY", "FLOW", "OUTPUT", "SSE"]`.
 4. For every inbound `event` message, switch on `event` and write to your DB:
-   - `apaevt_task` → `pipeline_runs`: insert a row on `begin`, keyed by its
-     `controlId` (and its `beginSeq` when it carries one, §5.1), and on `end`
-     update the open row of that `end`'s `controlId`: several controls of one
-     `projectId` + `source` can run at once. Record `end`'s `reason`:
+   - `apaevt_task` → `pipeline_runs`: insert a row on every `begin` under a
+     run id of your own, storing its `controlId` (and its `beginSeq` when it
+     carries one): one control can send several `begin`s without a
+     `beginSeq` (§5.1). On `end`, update the open row of that `end`'s
+     `controlId`: several controls of one `projectId` + `source` can run at
+     once. Record `end`'s `reason`:
      `"restart"` from a moved control ends its run without a crash or a stop
      by anyone, and its next request opens a new run with `begin`. The
      `running` snapshot lists the active controls by address and carries no
@@ -736,15 +738,16 @@ your backfill and crash-recovery source.
      `trace.result`, `trace.error` as JSONB.
    - `apaevt_sse` → append to `pipeline_run_node_events`.
    - `output` events → append to `pipeline_run_logs`.
-5. Correlate runs: there is no global run-id. Use
-   `(project_id, source, startTime)` from `TASK_STATUS` as the run key, or
-   the `controlId` on `apaevt_task` (the `token` your own `execute`
-   responses return is the same control id) with its `begin`'s `beginSeq`
-   when it carries one.
+5. Correlate runs: there is no global run id, so the run id step 4 assigns
+   is the key. The `controlId` on `apaevt_task` is the `token` your own
+   `execute` responses return.
 6. Reconnect on disconnect; the SDK handles auto-resubscribe of monitors,
    and the next `running` snapshot lists what runs now (by address, with no
    `controlId`), so an open row whose address it no longer lists ended while
-   you slept; the recorded run streams (§8) backfill the missed window.
+   you slept. A listed address may have ended and begun again meanwhile, and
+   the recorded run streams (§8) do not hold the server's `end` for a moved
+   control or its `begin` for a control that joined an engine (§5.1): mark
+   an open row that spans the gap as uncertain.
 7. If you need full per-component data flow, ensure pipelines are launched
    with `pipelineTraceLevel: "summary"` (or `"full"` for debugging). Without
    it `apaevt_flow` does not fire.
@@ -756,7 +759,8 @@ your backfill and crash-recovery source.
 - There is no built-in dead-letter queue, if your ingester is offline, you
   miss live events for that window. The next `apaevt_task` `running` snapshot
   is your live crash-recovery handle; the recorded run streams (§8) can
-  backfill the missed window.
+  backfill the missed window, except the server-sent `end` and `begin` of
+  §5.1 (§9 step 6).
 - There is no `event_id` / global ordering key. Use the DAP envelope `seq`
   (per-connection monotonic) plus your own ingest timestamp.
 - `apaevt_flow` `trace` is a free-form dict; schema varies by node and trace

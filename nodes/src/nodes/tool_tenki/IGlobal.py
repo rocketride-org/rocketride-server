@@ -560,9 +560,10 @@ class CallerSession:
         self._key = key
 
         # Step 2: this request's handle, and the lock that serializes creating, warming up, recovering and
-        # dropping it: agents send tool calls in parallel
+        # dropping it: agents send tool calls in parallel. Reentrant, so finding the session holds it through the
+        # recovery that finding starts
         self.session: Sandbox | None = None
-        self._session_lock = threading.Lock()
+        self._session_lock = threading.RLock()
 
         # Step 3: how many resumes the node has done, so a call that failed in the same pause as another sees
         # that the other already resumed the session; the (session id, resume count) of the pause whose resume
@@ -704,16 +705,18 @@ class CallerSession:
                     raise
             self.session = session
 
-        # Step 4: a session Luxor paused at max_duration is resumed now, and one another request of the caller is
-        # resuming is waited for, both through the recovery every failed call takes, rather than after a warm-up
-        # command that cannot start on it
-        if session.state in ('PAUSED', 'RESUMING'):
-            event = self._recover(session, self._resumes, True)
-            if event is not None:
-                events.append(event)
-            if event == 'replaced':
-                return self._get_session(events)
-        return session
+            # Step 4: a session Luxor paused at max_duration is resumed now, and one another request of the caller
+            # is resuming is waited for, both through the recovery every failed call takes, rather than after a
+            # warm-up command that cannot start on it. Still under the lock, so a parallel call of this request
+            # waits at step 1 instead of warming up the session before it runs. Any call may be served by a new
+            # session here, as when the reconnect finds the session ended: this request has used nothing of it yet
+            if session.state in ('PAUSED', 'RESUMING'):
+                event = self._recover(session, self._resumes, True)
+                if event is not None:
+                    events.append(event)
+                if event == 'replaced':
+                    return self._get_session(events)
+            return session
 
     def _reconnect(self, session_id: str, *, locked: bool = False) -> Sandbox | None:
         """The session ``session_id`` names when Luxor still has it, with its file calls bounded; else None.

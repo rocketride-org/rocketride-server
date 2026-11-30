@@ -120,10 +120,11 @@ ClickHouse has no transactions. `begin` opens none: every statement is
 executed when it is sent, and other connections see its effect without
 waiting for a `commit`; `commit` and `rollback` only end what `begin` started,
 so `rollback` discards nothing, and neither does closing the pipe, though
-`rollback` answers `{ok: true}`. For the same reason, once a statement or an
-insert batch has run after `begin`, a commit the node refuses (the connection
-lost, for example) never carries the `TRANSACTION_NOT_COMMITTED` code: what
-ran is in the database, so check it before repeating the work. Savepoints
+`rollback` answers `{ok: true}`. As on every database, a commit the node
+refuses (the connection lost, for example) carries the
+`TRANSACTION_NOT_COMMITTED` code only when nothing was written or committed
+since the pipe's last `begin`; otherwise it carries none: what ran is in the
+database, so check it before repeating the work. Savepoints
 do not exist either: `SAVEPOINT` is a syntax error, and
 `rollback to savepoint <name>` fails with `unknown savepoint`. To undo a
 write, run a statement that reverses it. A failed statement leaves the pipe

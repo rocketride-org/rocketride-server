@@ -31,11 +31,17 @@
  * Transaction handling: one pipe per transaction. `START TRANSACTION` and
  * `BEGIN` call `db.transaction`, which opens a pipe and sends `begin` on it,
  * and pin the transaction on the client (`_tx`); subsequent queries run on
- * that pipe. A statement submitted before that open answers waits for it and
- * runs on the transaction, as a pg connection queues it behind `BEGIN`.
- * `COMMIT` and `ROLLBACK` end the transaction, which closes its pipe, and
- * clear `_tx`; `end()` closes a pipe still open (or still opening), which
- * rolls back.
+ * that pipe. `COMMIT` and `ROLLBACK` end the transaction, which closes its
+ * pipe, and clear `_tx`; `end()` closes a pipe still open, which rolls back.
+ *
+ * Order: like a pg connection, a client runs what it is given one at a time,
+ * in the order it was submitted. A statement sent while `BEGIN` is opening
+ * runs on the transaction, one sent after `COMMIT` runs after the commit, and
+ * `end()` releases the connection after everything sent before it; nothing
+ * is taken after `end()`. A `BEGIN` whose open fails leaves the block failed,
+ * as PostgreSQL leaves an aborted transaction: every statement fails with the
+ * open's error until `COMMIT` or `ROLLBACK`, so none sent for the transaction
+ * runs outside it.
  *
  * Nested transactions: Sequelize takes a savepoint (`SAVEPOINT "<uuid>-sp-<n>"`)
  * and rolls back to it (`ROLLBACK TO SAVEPOINT "..."`), always quoting the
@@ -112,7 +118,7 @@ export interface PgShimClientInstance {
 	connect(cb: (err: Error | null) => void): undefined;
 	/** Promise form. */
 	end(): Promise<void>;
-	/** Callback form — calls cb() synchronously, returns undefined. */
+	/** Callback form — calls cb() once the connection is released (at once when nothing is running and no transaction is open), returns undefined. */
 	end(cb: () => void): undefined;
 	on(event: string, cb: unknown): this;
 	once(event: string, cb: unknown): this;
@@ -161,19 +167,39 @@ const NO_TRANSACTION =
 /** What a second `BEGIN` on one connection answers: Sequelize nests with a savepoint, never a second begin. */
 const ALREADY_IN_TRANSACTION = 'A transaction is already open on this connection: nest with a savepoint.';
 
+/** What a statement submitted after `end()` answers, as a closed pg connection refuses one. */
+const CONNECTION_ENDED = 'This connection has ended (end() was called): it takes no more statements.';
+
 /**
- * A savepoint statement in every form the database node maps: `SAVEPOINT x`, `RELEASE [SAVEPOINT] x` and
- * `ROLLBACK TO [SAVEPOINT] x`, its name quoted (group 2, as Sequelize writes every one) or not (group 3).
+ * Bare transaction control, the only statements the shim runs itself: `START TRANSACTION`, and `BEGIN`, `COMMIT`
+ * and `ROLLBACK` with PostgreSQL's optional `WORK` or `TRANSACTION`, with `END` and `ABORT`, PostgreSQL's other
+ * names for `COMMIT` and `ROLLBACK` (group 1; none for `START TRANSACTION`). Anchored to the whole statement, so
+ * `ROLLBACK TO SAVEPOINT x` and `RELEASE SAVEPOINT x` run as statements on the transaction's pipe.
+ */
+const TRANSACTION_CONTROL = /^\s*(?:START\s+TRANSACTION|(BEGIN|COMMIT|END|ROLLBACK|ABORT)(?:\s+(?:WORK|TRANSACTION))?)\s*;?\s*$/i;
+
+/** What each transaction-control word does, as PostgreSQL runs it: `END` commits and `ABORT` rolls back. */
+const TRANSACTION_VERB: Record<string, 'BEGIN' | 'COMMIT' | 'ROLLBACK'> = { BEGIN: 'BEGIN', COMMIT: 'COMMIT', END: 'COMMIT', ROLLBACK: 'ROLLBACK', ABORT: 'ROLLBACK' };
+
+/**
+ * A savepoint statement in every form PostgreSQL takes: `SAVEPOINT x`, `RELEASE [SAVEPOINT] x` and
+ * `ROLLBACK [WORK | TRANSACTION] TO [SAVEPOINT] x`, its name quoted (group 2, as Sequelize writes every one) or
+ * not (group 3).
  */
 const SAVEPOINT_STATEMENT =
-	/^\s*(SAVEPOINT|RELEASE(?:\s+SAVEPOINT)?|ROLLBACK\s+TO(?:\s+SAVEPOINT)?)\s+(?:"((?:[^"]|"")+)"|([A-Za-z_\u0080-￿][A-Za-z0-9_$\u0080-￿]*))\s*;?\s*$/i;
+	/^\s*(SAVEPOINT|RELEASE(?:\s+SAVEPOINT)?|ROLLBACK(?:\s+(?:WORK|TRANSACTION))?\s+TO(?:\s+SAVEPOINT)?)\s+(?:"((?:[^"]|"")+)"|([A-Za-z_\u0080-￿][A-Za-z0-9_$\u0080-￿]*))\s*;?\s*$/i;
+
+/** The one form the shim sends each savepoint statement in, by its first word: a form the database node maps. */
+const SAVEPOINT_VERB: Record<string, string> = { SAVEPOINT: 'SAVEPOINT', RELEASE: 'RELEASE SAVEPOINT', ROLLBACK: 'ROLLBACK TO SAVEPOINT' };
 
 /**
  * Rewrite a savepoint statement to the identifier the database node maps, one per distinct savepoint name.
  *
  * The node runs `SAVEPOINT x`, `RELEASE [SAVEPOINT] x` and `ROLLBACK TO
  * [SAVEPOINT] x` as nested transactions, the only form that recovers after a
- * failed statement; a quoted name falls through as raw SQL. The node matches
+ * failed statement; a quoted name, or a form such as `ROLLBACK WORK TO x`,
+ * falls through as raw SQL. The statement is therefore sent in one canonical
+ * form (`SAVEPOINT`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT`). The node matches
  * names ignoring case and resolves the newest of a name, so two distinct
  * names must never become one (`"a-b"` and `"a_b"` merged, or `"a"` and an
  * unquoted `sp_a`, would roll back to the wrong savepoint). So every name is
@@ -203,7 +229,10 @@ function nodeSavepoint(sql: string): string {
 	for (const char of written) {
 		name += /^[a-z0-9]$/.test(char) ? char : '_' + (char.codePointAt(0) ?? 0).toString(16).padStart(6, '0');
 	}
-	return `${match[1].toUpperCase().replace(/\s+/g, ' ')} ${name}`;
+
+	// Step 4: the statement in its one canonical form, whatever optional words it was written with, so a form the
+	// node does not read never reaches the database as raw SQL naming a savepoint it does not have
+	return `${SAVEPOINT_VERB[match[1].split(/\s+/)[0].toUpperCase()]} ${name}`;
 }
 
 // =============================================================================
@@ -247,22 +276,37 @@ export function makePgShim(ctx: ShimContext): PgShim {
 	/**
 	 * pg-compatible Client class.  Instances are created by Sequelize for each
 	 * pooled connection.  All SQL is forwarded over `ctx.db`.
+	 *
+	 * Every statement and `end()` joins one queue and runs once everything
+	 * submitted before it has settled, as a pg connection runs its queries.
 	 */
 	class PgShimClientImpl implements PgShimClientInstance {
 		/**
-		 * The open transaction, or `undefined` when none is open. Set by
-		 * `START TRANSACTION`/`BEGIN` interception once its open answers, and
-		 * cleared by `COMMIT`/`ROLLBACK` interception or `end()`.
+		 * The open transaction, or `undefined` when none is open. Set when a
+		 * `START TRANSACTION`/`BEGIN` opens one, and cleared by `COMMIT`,
+		 * `ROLLBACK` or `end()`.
 		 */
 		_tx?: DatabaseTransaction;
 
 		/**
-		 * The open a `BEGIN` started that has not answered yet. A statement
-		 * submitted meanwhile waits for it and runs on the transaction it opens;
-		 * a `COMMIT`, `ROLLBACK` or `end()` submitted meanwhile takes it over and
-		 * ends that transaction, so it is never installed on `_tx` afterwards.
+		 * Set by `end()`: the connection takes no more statements. Named as pg
+		 * names it, since Sequelize reads it to keep an ended connection out of
+		 * its pool.
 		 */
-		private _opening?: Promise<DatabaseTransaction>;
+		_ending = false;
+
+		/**
+		 * Why the last `BEGIN` failed to open its transaction, until `COMMIT` or
+		 * `ROLLBACK` closes the block it began. Every statement meanwhile fails
+		 * with it, as PostgreSQL refuses statements in an aborted transaction.
+		 */
+		private _failed?: Error;
+
+		/** The last operation submitted, settled or not: the next one starts once it has settled. */
+		private _queue: Promise<unknown> = Promise.resolve();
+
+		/** How many submitted operations have not settled yet. */
+		private _pending = 0;
 
 		/** Inner connection object — exposes parameterStatus event hooks. */
 		connection: ShimConnection = shimConnection;
@@ -293,21 +337,25 @@ export function makePgShim(ctx: ShimContext): PgShim {
 		/**
 		 * Release the connection.
 		 *
-		 * If a transaction is still open, closes its pipe first, which rolls it
-		 * back, so nothing stays held until the server reaps the pipe. If a
-		 * `BEGIN` is still opening one, waits for that open and closes the
-		 * transaction it began; an open that fails leaves nothing to close. The
-		 * release never rejects.
+		 * The connection takes no statement after this call. The release runs
+		 * after everything submitted before it (a `BEGIN` still opening, a
+		 * `COMMIT` still answering), then closes the pipe of a transaction still
+		 * open, which rolls it back, so nothing stays held until the server
+		 * reaps the pipe. The release never rejects.
 		 *
-		 * Dual-mode: callback form closes the pipe async, calls `cb()` when
-		 * done, and returns `undefined`; promise form awaits the close then
-		 * resolves `Promise<void>`.
+		 * Dual-mode: callback form calls `cb()` once released and returns
+		 * `undefined`; promise form resolves `Promise<void>` once released. With
+		 * nothing running and no transaction open, both complete at once.
 		 */
 		end(): Promise<void>;
 		end(cb: () => void): undefined;
 		end(cb?: () => void): Promise<void> | undefined {
-			// Step 1: nothing open or opening: the callback runs at once, as a pg client's end does with nothing to flush
-			if (!this._tx && !this._opening) {
+			// Step 1: nothing submitted from here on runs, so no BEGIN can open a transaction the release would miss
+			this._ending = true;
+
+			// Step 2: nothing running and no transaction open: the callback runs at once, as a pg client's end does
+			// with nothing to flush
+			if (this._pending === 0 && !this._tx) {
 				if (typeof cb === 'function') {
 					cb();
 					return undefined;
@@ -315,14 +363,15 @@ export function makePgShim(ctx: ShimContext): PgShim {
 				return Promise.resolve();
 			}
 
-			// Step 2: the connection forgets its transaction first, so nothing more runs on that pipe, and one still
-			// opening is waited for and closed, never left held; an open that fails has nothing to close, and a close
-			// that rejects anyway (a DatabaseLike of the caller's own) must not keep the pool's callback waiting
-			const release = this.takeTransaction()
-				.then((tx) => tx?.close())
-				.catch(() => undefined);
+			// Step 3: in its turn, close the transaction still open (an open that failed left none); a close that
+			// rejects anyway (a DatabaseLike of the caller's own) must not keep the pool's callback waiting
+			const release = this.enqueue(async () => {
+				const tx = this._tx;
+				this._tx = undefined;
+				await tx?.close();
+			}).catch(() => undefined);
 
-			// Step 3: the pg calling convention: a callback after the close, or its promise
+			// Step 4: the pg calling convention: a callback after the release, or its promise
 			if (typeof cb === 'function') {
 				const capturedCb = cb;
 				void release.then(() => capturedCb());
@@ -332,26 +381,24 @@ export function makePgShim(ctx: ShimContext): PgShim {
 		}
 
 		/**
-		 * Take the connection's transaction away from it, open or still opening.
+		 * Run an operation once every operation submitted before it has settled.
 		 *
-		 * Used by `COMMIT`, `ROLLBACK` and `end()`. The connection forgets the
-		 * transaction before anything is awaited, so a statement submitted after
-		 * the call runs standalone, as one sent after a `COMMIT` on a pg
-		 * connection runs outside the transaction.
-		 *
-		 * @returns The transaction (once a pending open has answered), or `undefined` when none is open or opening.
-		 * @throws The open's error when a pending open fails: no transaction was begun.
+		 * @param operation - The work, started only when its turn comes.
+		 * @returns What the operation answers.
 		 */
-		private async takeTransaction(): Promise<DatabaseTransaction | undefined> {
-			// Step 1: forget the transaction, open or opening, synchronously, so nothing submitted later joins it
-			const tx = this._tx;
-			const opening = this._opening;
-			this._tx = undefined;
-			this._opening = undefined;
+		private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+			// Step 1: its turn comes when the one submitted before it settles, answered or failed: one statement's
+			// failure does not stop the next, as on a pg connection
+			const run = this._queue.then(operation);
 
-			// Step 2: a pending open is waited for, so the transaction it begins is ended by the caller instead of
-			// being left held on its pipe until the server reaps it
-			return tx ?? (await opening);
+			// Step 2: the next operation waits for this one to settle, never for its answer, and the count lets end()
+			// see a connection with nothing left to run
+			this._pending += 1;
+			const settled = (): void => {
+				this._pending -= 1;
+			};
+			this._queue = run.then(settled, settled);
+			return run;
 		}
 
 		// ------------------------------------------------------------------
@@ -385,20 +432,22 @@ export function makePgShim(ctx: ShimContext): PgShim {
 		/**
 		 * Execute a SQL statement via the RocketRide database transport.
 		 *
+		 * The statement runs once everything submitted on this connection before
+		 * it has settled ({@link PgShimClientImpl}); after `end()` it is refused.
 		 * Transaction-control SQL is intercepted before forwarding:
-		 * - `START TRANSACTION` / `BEGIN` → calls `db.transaction` (a pipe of its
-		 *   own, begun) and pins the transaction on `this._tx` once it answers.
-		 * - `COMMIT` → commits the open transaction (closing its pipe) then clears `_tx`.
-		 * - `ROLLBACK` → rolls the open transaction back (closing its pipe) then clears `_tx`.
-		 * - `SAVEPOINT`, `RELEASE [SAVEPOINT]`, `ROLLBACK TO [SAVEPOINT]` → run on the
-		 *   transaction's pipe, the name (quoted or not) rewritten for the node ({@link nodeSavepoint}).
+		 * - `START TRANSACTION` / `BEGIN [WORK | TRANSACTION]` → calls `db.transaction`
+		 *   (a pipe of its own, begun) and pins the transaction on `this._tx`.
+		 * - `COMMIT` / `END [WORK | TRANSACTION]` → commits the open transaction (closing its pipe) then clears `_tx`.
+		 * - `ROLLBACK` / `ABORT [WORK | TRANSACTION]` → rolls the open transaction back (closing its pipe) then clears `_tx`.
+		 * - `SAVEPOINT`, `RELEASE [SAVEPOINT]`, `ROLLBACK [WORK | TRANSACTION] TO [SAVEPOINT]` → run on the
+		 *   transaction's pipe in canonical form, the name (quoted or not) rewritten for the node ({@link nodeSavepoint}).
 		 * - `SET TRANSACTION` and every other statement → run on the
 		 *   transaction's pipe while one is open, standalone otherwise.
 		 *
-		 * A statement submitted while a `BEGIN` is still opening its transaction
-		 * waits for that open, as a pg connection queues it, and runs on the
-		 * transaction (a `COMMIT` or `ROLLBACK` ends it); when the open fails, the
-		 * statement fails with the open's error instead of running standalone.
+		 * A `BEGIN` whose open fails leaves the block failed: every statement up
+		 * to `COMMIT` or `ROLLBACK` fails with the open's error (a `COMMIT` too,
+		 * since nothing was committed), so none sent for the transaction runs
+		 * standalone.
 		 *
 		 * Interception honours the dual callback/promise calling convention:
 		 * callback form calls `cb(null, result)` and returns `undefined`;
@@ -445,85 +494,70 @@ export function makePgShim(ctx: ShimContext): PgShim {
 				}
 			}
 
-			// Intercept transaction-control SQL and drive the transaction's pipe.
-			// Only START TRANSACTION / BEGIN / COMMIT / ROLLBACK are intercepted.
-			// Anchored to the whole statement so only bare transaction control is
-			// intercepted. Forms like `ROLLBACK TO SAVEPOINT x` / `RELEASE SAVEPOINT x`
-			// must NOT match here — they run on the transaction's pipe as
-			// statements, so nested savepoints keep working.
-			const txMatch = /^\s*(START TRANSACTION|BEGIN|COMMIT|ROLLBACK)\s*;?\s*$/i.exec(sql);
-			if (txMatch) {
-				const kw = txMatch[1].toUpperCase();
-				const intercept = async (): Promise<QueryResult> => {
-					if (kw === 'START TRANSACTION' || kw === 'BEGIN') {
-						// BEGIN: a pipe of its own for the transaction, begun, unless one is open or opening already
-						if (this._tx || this._opening) throw new Error(ALREADY_IN_TRANSACTION);
-						if (typeof ctx.db.transaction !== 'function') throw new Error(NO_TRANSACTION);
+			// A connection end() was called on refuses the statement, as a closed pg connection does; any other
+			// statement waits its turn behind everything submitted before it
+			const run: Promise<QueryResult> = this._ending ? Promise.reject(new Error(CONNECTION_ENDED)) : this.enqueue(() => this.execute(sql, values));
 
-						// Until the open answers, statements submitted on this connection wait for it, so none runs
-						// standalone, outside the transaction it was sent for
-						const opening = ctx.db.transaction({ token: ctx.token, nodeId: ctx.nodeId });
-						this._opening = opening;
-						try {
-							// Installed only while the connection still waits for it: a COMMIT, ROLLBACK or end()
-							// submitted meanwhile took the transaction over and ends it
-							const tx = await opening;
-							if (this._opening === opening) this._tx = tx;
-						} finally {
-							// The open has answered, begun or failed: later statements choose their transport from _tx
-							if (this._opening === opening) this._opening = undefined;
-						}
-					} else {
-						// COMMIT / ROLLBACK: the connection forgets the transaction first, open or still opening (whose
-						// failed open is this statement's error); either call closes its pipe
-						const tx = await this.takeTransaction();
-						if (tx) await (kw === 'COMMIT' ? tx.commit() : tx.rollback());
-					}
-					// A COMMIT or ROLLBACK with no transaction open has nothing to end
-					return { rows: [], rowCount: 0, fields: [], command: kw };
-				};
-
-				if (typeof cb === 'function') {
-					const capturedCb = cb;
-					intercept()
-						.then((result) => capturedCb(null, result))
-						.catch((err: Error) => capturedCb(err, null as unknown as QueryResult));
-					return undefined;
-				}
-				return intercept();
-			}
-
-			// Any other statement: on the transaction's pipe while one is open (a
-			// savepoint name rewritten for the node), a standalone statement otherwise
-			const params = values !== undefined && values.length > 0 ? { params: values } : {};
-			const tx = this._tx;
-			const opening = this._opening;
-			let run: ReturnType<DatabaseLike['query']>;
-			if (tx) {
-				run = tx.query({ sql: nodeSavepoint(sql), ...params });
-			} else if (opening) {
-				// BEGIN is still opening the transaction: the statement waits for it and runs on it, as a pg
-				// connection runs it after BEGIN; a failed open fails it rather than run it outside the transaction
-				run = opening.then((opened) => opened.query({ sql: nodeSavepoint(sql), ...params }));
-			} else {
-				run = ctx.db.query({ token: ctx.token, sql, nodeId: ctx.nodeId, ...params });
-			}
-
+			// Callback mode: invoke cb once with the result or the error, return undefined
 			if (typeof cb === 'function') {
-				// Callback mode: run async, invoke cb, return undefined
 				const capturedCb = cb;
-				run
-					.then((raw) => {
-						capturedCb(null, mapResult(raw, sql));
-					})
-					.catch((err: Error) => {
-						capturedCb(err, null as unknown as QueryResult);
-					});
+				run.then((result) => capturedCb(null, result), (err: Error) => capturedCb(err, null as unknown as QueryResult));
 				return undefined;
 			}
 
 			// Promise mode
-			return run.then((raw) => mapResult(raw, sql));
+			return run;
+		}
+
+		/**
+		 * Run one statement in its turn on the queue.
+		 *
+		 * @param sql - The statement.
+		 * @param values - Its positional bind values.
+		 * @returns The statement's result in pg's shape.
+		 * @throws The statement's error; inside a block whose `BEGIN` failed, the open's error.
+		 */
+		private async execute(sql: string, values: unknown[] | undefined): Promise<QueryResult> {
+			// Step 1: bare transaction control only, so ROLLBACK TO SAVEPOINT x runs as a statement on the pipe
+			const control = TRANSACTION_CONTROL.exec(sql);
+			const verb = control ? TRANSACTION_VERB[(control[1] ?? 'BEGIN').toUpperCase()] : undefined;
+
+			// Step 2: COMMIT and ROLLBACK close the block, whether a transaction is open (its commit or rollback closes
+			// its pipe) or a failed BEGIN left it; a COMMIT of a transaction that never opened fails with why, since
+			// nothing was committed, and with neither there is nothing to end
+			if (verb === 'COMMIT' || verb === 'ROLLBACK') {
+				const tx = this._tx;
+				const failed = this._failed;
+				this._tx = undefined;
+				this._failed = undefined;
+				if (failed && verb === 'COMMIT') throw failed;
+				if (tx) await (verb === 'COMMIT' ? tx.commit() : tx.rollback());
+				return { rows: [], rowCount: 0, fields: [], command: verb };
+			}
+
+			// Step 3: inside a block whose BEGIN failed nothing runs, as PostgreSQL refuses statements in an aborted
+			// transaction, so a statement sent for the transaction never runs standalone, outside it
+			if (this._failed) throw this._failed;
+
+			// Step 4: BEGIN opens a pipe of its own for the transaction, unless one is open; an open that fails leaves
+			// the block failed until COMMIT or ROLLBACK
+			if (verb === 'BEGIN') {
+				if (this._tx) throw new Error(ALREADY_IN_TRANSACTION);
+				try {
+					if (typeof ctx.db.transaction !== 'function') throw new Error(NO_TRANSACTION);
+					this._tx = await ctx.db.transaction({ token: ctx.token, nodeId: ctx.nodeId });
+				} catch (err) {
+					this._failed = err instanceof Error ? err : new Error(String(err));
+					throw this._failed;
+				}
+				return { rows: [], rowCount: 0, fields: [], command: verb };
+			}
+
+			// Step 5: any other statement: on the transaction's pipe while one is open (a savepoint statement rewritten
+			// for the node), standalone otherwise
+			const params = values !== undefined && values.length > 0 ? { params: values } : {};
+			const raw = this._tx ? await this._tx.query({ sql: nodeSavepoint(sql), ...params }) : await ctx.db.query({ token: ctx.token, sql, nodeId: ctx.nodeId, ...params });
+			return mapResult(raw, sql);
 		}
 	}
 

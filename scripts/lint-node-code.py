@@ -56,8 +56,8 @@ directory and never imports it. One check per rule of the contract:
   glb-pipetype     any ``.glb`` or ``.pipeType`` read: the node's identity is
                    ``self.config.node`` (plan 5.6.4).
   state-key        a state key the node names statically (a string literal, a
-                   module constant bound to one, or the literal start of an
-                   f-string or a ``+``) in ``self.state.<op>(...)`` or
+                   module constant spelled from literals, or the known start
+                   of an f-string or a ``+``) in ``self.state.<op>(...)`` or
                    ``self.state.at(...).<op>(...)`` that does not start with
                    one of the node's own providers and a dot: every node of
                    a scope shares one pool of keys, so a key is named
@@ -70,14 +70,16 @@ directory and never imports it. One check per rule of the contract:
                    stopping a process or thread, deleting a temporary file or
                    folder, ``del self.<attr>``. ``flush`` may run more than once
                    per object; releases belong in ``close``, which always runs.
-                   A line carrying ``# flush-release-ok: <why>`` is exempt.
+                   A line whose comment carries ``# flush-release-ok: <why>``,
+                   with a reason, is exempt.
   close-unguarded  a release call in a node's ``close`` (or a method it calls
                    through ``self.<m>()``, or a local function it calls by
                    name) that no ``try``/``except`` guards: a ``close`` that
                    raises stops the close pass of every node after it, so each
                    release is guarded and its failure logged. A guard's handler
                    catches the release's failure (not only exceptions no
-                   release raises, such as ``ValueError``) and raises nothing.
+                   release raises, such as ``ValueError``) and raises nothing;
+                   a ``try`` with ``except*`` guards nothing.
 
 The checks are best-effort static analysis: they refuse the patterns, they do
 not prove their absence. The runtime half is the two-replica test (plan 4.3).
@@ -90,6 +92,7 @@ import ast
 import json
 import re
 import sys
+import tokenize
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, FrozenSet, Iterable, Iterator, List, Optional, Set
@@ -264,7 +267,7 @@ NOT_RELEASE_FAILURES = frozenset(
     }
 )
 
-#: The comment that exempts one line from flush-release; the reason follows it.
+#: The comment that exempts one line from flush-release; a reason must follow it.
 FLUSH_RELEASE_OK = '# flush-release-ok:'
 
 
@@ -504,12 +507,15 @@ def own_nodes(scope: ast.AST) -> Iterator[ast.AST]:
 
 
 def local_names(func: ast.AST) -> Set[str]:
-    """Return the names ``func`` binds in its own scope: parameters, assignments, imports, defs."""
+    """Return the names ``func`` binds in its own scope: parameters, assignments, imports, defs, case captures."""
+    # Step 1: its parameters
     names: Set[str] = set()
     args = func.args
     for a in args.posonlyargs + args.args + args.kwonlyargs + [args.vararg, args.kwarg]:
         if a is not None:
             names.add(a.arg)
+
+    # Step 2: every name its own body binds, a ``match`` pattern's captures included
     declared: Set[str] = set()
     for sub in own_nodes(func):
         if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)):
@@ -518,8 +524,12 @@ def local_names(func: ast.AST) -> Set[str]:
             names.add(sub.name)
         elif isinstance(sub, (ast.Import, ast.ImportFrom)):
             names.update((a.asname or a.name).split('.')[0] for a in sub.names)
+        elif isinstance(sub, ast.match_case):
+            names |= pattern_names(sub.pattern)
         elif isinstance(sub, ast.Global):
             declared.update(sub.names)
+
+    # Step 3: a name declared global is the module's, not this scope's
     return names - declared
 
 
@@ -623,6 +633,18 @@ def _bound_names(target: Optional[ast.AST]) -> Set[str]:
     return {name for t in flat_targets(target) for name in assigned_names(t)}
 
 
+def pattern_names(pattern: ast.AST) -> Set[str]:
+    """The names a ``match`` pattern binds: each capture (``case x``, ``case [*rest]``, ``case {**rest}``, ``as x``)."""
+    names: Set[str] = set()
+    for sub in ast.walk(pattern):
+        # A capture or a starred capture binds one name; a mapping pattern's ``**rest`` binds the rest
+        if isinstance(sub, (ast.MatchAs, ast.MatchStar)) and sub.name:
+            names.add(sub.name)
+        elif isinstance(sub, ast.MatchMapping) and sub.rest:
+            names.add(sub.rest)
+    return names
+
+
 def identity_taint(func: ast.AST) -> Dict[int, FrozenSet[str]]:
     """
     The names holding a caller identity where each node of ``func`` runs, followed in statement order.
@@ -633,7 +655,10 @@ def identity_taint(func: ast.AST) -> Dict[int, FrozenSet[str]]:
     loop body is followed until the taint at its head stops growing (a
     ``break`` skips the loop's ``else``), an exception handler sees every state
     its try body passed through, and a ``finally`` also every state an
-    ``else`` or a handler passed through.
+    ``else`` or a handler passed through. A ``match`` case's captures are
+    assigned from its subject. A ``try`` with ``except*`` is followed like one
+    with ``except``: each handler starts from the states its body passed
+    through, not from another handler's.
 
     Returns:
         The taint in effect BEFORE each node of the function's own statements
@@ -729,12 +754,17 @@ def identity_taint(func: ast.AST) -> Dict[int, FrozenSet[str]]:
                 block(stmt.finalbody, exceptional | merged)
             return block(stmt.finalbody, merged)
         if isinstance(stmt, ast.Match):
+            # A case's pattern binds its captures from the subject, as an assignment would, before
+            # its guard and body run; a capture stays bound when its guard fails, so a later case
+            # and the exit with no case taken see it too
             mark([stmt.subject], tainted)
-            merged = set(tainted)
+            merged = set()
             for case in stmt.cases:
-                mark([case.guard], tainted)
-                merged |= block(case.body, set(tainted))
-            return merged
+                bound = bind(pattern_names(case.pattern), stmt.subject, set(tainted))
+                mark([case.guard], bound)
+                merged |= block(case.body, set(bound))
+                tainted = tainted | bound
+            return merged | tainted
 
         # Step 3: a simple statement runs with the taint before it, then binds;
         # a break or continue hands its state to its loop and ends the block
@@ -870,14 +900,18 @@ def alias_flow(
     with those exceptional states as well as the normal exits, while only the
     normal exits flow past the ``try`` and an exception leaving it carries the
     state its ``finally`` left; a plain rebinding on the straight line ends
-    the alias. Nested function and class bodies do not run
-    here. ``trace``, when given, receives the set after every statement.
+    the alias, and a ``match`` case's value patterns are read as it is tried
+    and its captures bound from its subject as an assignment would bind them.
+    Nested function and class bodies do not run here. ``trace``, when given,
+    receives the set after every statement.
 
     Limits (a static pass, not an interpreter): only plain names alias; an
     alias stored in an attribute, a container or passed through a call is not
     followed, and an exception is assumed possible after any statement (in a
     ``finally``, after each of its own statements: one raised by its first
-    statement before that statement binds is not modelled).
+    statement before that statement binds is not modelled). A ``try`` with
+    ``except*`` is walked like one with ``except``: each handler starts from
+    the states its body passed through, not from another handler's.
     """
     # Step 1: a copy, so the caller's set is never changed under it
     aliases = set(aliases)
@@ -944,14 +978,22 @@ def alias_flow(
                 trace.extend(leaving + [ended])
             aliases = walk(stmt.finalbody, normal)
         elif isinstance(stmt, ast.Match):
-            # A match: its subject runs first, then each case's guard as its case is tried, before any
-            # case body has bound a name; the state after it is any case's, or the entry when none matched
+            # A match: its subject runs first. A case's pattern reads its value patterns (case cfg.mode)
+            # as the case is tried, then binds its captures from the subject, as an assignment would (onto
+            # the alias when the subject is a source, off it otherwise), before that case's guard and body
+            # run; a capture stays bound when its guard fails, so a later case and the exit with no case
+            # taken see it too. The state after it is any case's, or that exit's
             scan(stmt.subject, aliases)
+            outs = []
             for case in stmt.cases:
+                scan(case.pattern, aliases)
+                captured = pattern_names(case.pattern)
+                bound = (aliases | captured) if is_source(stmt.subject) else (aliases - captured)
                 if case.guard is not None:
-                    scan(case.guard, aliases)
-            outs = [aliases] + [walk(case.body, aliases) for case in stmt.cases]
-            aliases = set().union(*outs)
+                    scan(case.guard, bound)
+                outs.append(walk(case.body, bound))
+                aliases = aliases | bound
+            aliases = set().union(aliases, *outs)
         else:
             # A simple statement: its reads run before its bindings.
             scan(stmt, aliases)
@@ -1042,6 +1084,16 @@ def released(node: ast.AST, deletes: bool = True) -> Optional[str]:
     return None
 
 
+def line_comments(path: Path) -> Dict[int, str]:
+    """The comment each line of a source file ends in, by line number; a ``#`` inside a string is no comment."""
+    # Step 1: the file's own tokens, so a string that holds a ``#`` is read as the string it is
+    with path.open(encoding='utf-8') as source:
+        tokens = list(tokenize.generate_tokens(source.readline))
+
+    # Step 2: each comment token, by the line it is on
+    return {token.start[0]: token.string for token in tokens if token.type == tokenize.COMMENT}
+
+
 def self_method_called(node: ast.AST, methods: Dict[str, ast.AST]) -> Optional[str]:
     """Return the same-class method ``node`` calls through ``self.<m>()``, else None."""
     if (
@@ -1114,18 +1166,25 @@ def unguarded_releases(method: ast.AST, methods: Dict[str, ast.AST]) -> Iterator
     release's failure contains it (``guards_releases``): nothing it runs, the
     functions it calls included, raises past it. That try's handlers (their
     types as well as their bodies), ``else`` and ``finally`` are not guarded,
-    and neither is the body of a try whose handlers let the failure through.
-    A ``match`` runs its subject and each case's guard where it stands. A
-    ``self.<m>()`` call outside a guard is followed into that method of the
-    class, and a call of a local function by its name (``drop()``, defined
-    in ``close`` or in a function it reached) into that function, each once;
-    a local function nothing calls runs nothing. Removing an attribute
-    (``del self.x``) is not a release that fails.
+    and neither is the body of a try whose handlers let the failure through,
+    nor that of a try with ``except*``, whose handlers each take only their
+    own part of an exception group. A ``match`` runs its subject and each
+    case's guard where it stands. A ``self.<m>()`` call outside a guard is
+    followed into that method of the class, and a call of a local function
+    by its name (``drop()``, defined in ``close`` or in a function it
+    reached) into that function, each once; the name is resolved where the
+    call is, as Python resolves it (a parameter or a local of that name hides
+    an enclosing function), and the function's own names where it is
+    defined, not where it is called from. A local function nothing calls runs
+    nothing. Removing an attribute (``del self.x``) is not a release that
+    fails.
     """
     seen: Set[str] = {method.name}
     followed: Set[int] = set()
+    defined_in: Dict[int, Dict[str, ast.AST]] = {}
 
     def scan(expr: ast.AST, owner: str, local: Dict[str, ast.AST]) -> Iterator[tuple]:
+        """Yield the releases ``expr`` runs, following the self-calls and the local calls it makes."""
         # An expression runs whole: report its releases, follow its self-calls and its local calls
         for sub in _own_walk(expr):
             # A release made right here
@@ -1137,15 +1196,25 @@ def unguarded_releases(method: ast.AST, methods: Dict[str, ast.AST]) -> Iterator
             if name is not None and name not in seen:
                 seen.add(name)
                 yield from function(methods[name], name, {})
-            # A local function it calls by name, followed once, with the locals in scope where it is called
+            # A local function it calls by name, followed once, with the names in scope where it is defined
             called = local.get(sub.func.id) if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) else None
             if called is not None and id(called) not in followed:
                 followed.add(id(called))
-                yield from function(called, called.name, local)
+                yield from function(called, called.name, defined_in[id(called)])
 
     def function(func: ast.AST, owner: str, enclosing: Dict[str, ast.AST]) -> Iterator[tuple]:
-        # A function's body runs with the local functions it defines and those of the functions around it
-        yield from block(func.body, owner, {**enclosing, **local_functions(func)})
+        """Yield the releases ``func``'s body runs, a name it calls resolved as Python resolves it."""
+        # Step 1: the local functions of the functions around it, less every name it binds itself (a
+        # parameter or a local named drop is not the enclosing drop), and the local functions it defines
+        own = local_functions(func)
+        hidden = local_names(func) | global_names(func)
+        scope = {name: f for name, f in enclosing.items() if name not in hidden}
+        scope.update(own)
+
+        # Step 2: a local function it defines sees this scope wherever it is called from
+        for defined in own.values():
+            defined_in[id(defined)] = scope
+        yield from block(func.body, owner, scope)
 
     def block(statements: List[ast.stmt], owner: str, local: Dict[str, ast.AST]) -> Iterator[tuple]:
         """Yield the releases ``statements`` run outside a guard, following the calls they make."""
@@ -1156,9 +1225,10 @@ def unguarded_releases(method: ast.AST, methods: Dict[str, ast.AST]) -> Iterator
 
             # Step 2: a try whose first handler that may receive a release's failure contains it guards
             # its body; the rest of the try, and the body of a try whose handlers let the failure
-            # through, are not guarded
+            # through, are not guarded. A try with except* guards nothing: each of its handlers takes
+            # only its own part of an exception group, and the rest leaves the try
             if isinstance(stmt, ast.Try) or type(stmt).__name__ == 'TryStar':
-                if not guards_releases(stmt.handlers):
+                if not isinstance(stmt, ast.Try) or not guards_releases(stmt.handlers):
                     yield from block(stmt.body, owner, local)
                 for handler in stmt.handlers:
                     # A handler's type is evaluated as an exception reaches it, outside this try's guard
@@ -1213,47 +1283,57 @@ def is_state_door(expr: ast.AST) -> bool:
     )
 
 
-def module_bindings(stmt: ast.stmt) -> Set[str]:
-    """The names a module-level statement binds in the module's scope: assigned, imported, defined or caught."""
+def module_bindings(stmt: ast.AST) -> Set[str]:
+    """The names a module-level statement binds in the module's scope: assigned, imported, defined, caught or captured."""
     names: Set[str] = set()
     for sub in _own_walk(stmt):
         # Step 1: an assignment of any shape, a loop or ``with`` target, a walrus, a ``del``
         if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)):
             names.add(sub.id)
-        # Step 2: a def or class, an import, and an ``except ... as`` name
+        # Step 2: a def or class, an import, an ``except ... as`` name and a ``match`` pattern's captures
         elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             names.add(sub.name)
         elif isinstance(sub, (ast.Import, ast.ImportFrom)):
             names.update((a.asname or a.name).split('.')[0] for a in sub.names)
         elif isinstance(sub, ast.ExceptHandler) and sub.name:
             names.add(sub.name)
+        elif isinstance(sub, ast.match_case):
+            names |= pattern_names(sub.pattern)
     return names
 
 
 def module_strings(tree: ast.Module) -> Dict[str, str]:
     """
-    The module-level names bound to a string literal (``_LOADS_KEY = 'loads'``), the last binding winning.
+    The module-level names bound to a string known whole, the last binding winning.
 
-    A name the module binds any other way after its literal (a value that is
-    not a string literal, an unpacking, an augmented assignment, an import, a
+    A string is known whole as ``static_text`` reads a key: a literal
+    (``_LOADS_KEY = 'loads'``), a name already bound to one, or an f-string or
+    a ``+`` of such pieces. A name the module binds any other way after it (a
+    value not known whole, an unpacking, an augmented assignment, an import, a
     def, a binding inside an ``if``, a loop or a ``try``) is known only at
     run time from there on, so it is dropped rather than kept at its stale
-    literal.
+    text. An annotation without a value (``KEY: str``) assigns nothing and
+    keeps it.
     """
     bound: Dict[str, str] = {}
     for stmt in tree.body:
-        # Step 1: a plain or annotated assignment of a string literal to one name binds it to that text
+        # Step 1: a plain or annotated assignment to one name of a string known whole binds it to that text
         name, value = None, None
         if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
             name, value = stmt.targets[0].id, stmt.value
         elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
             name, value = stmt.target.id, stmt.value
-        if name is not None and isinstance(value, ast.Constant) and isinstance(value.value, str):
-            bound[name] = value.value
+        text, whole = static_text(value, bound) if name is not None else ('', False)
+        if name is not None and whole:
+            bound[name] = text
             continue
 
-        # Step 2: every name the statement binds any other way is no longer a known literal
-        for dropped in module_bindings(stmt):
+        # Step 2: every name the statement binds any other way is no longer a known literal; a name
+        # annotated without a value keeps its value, so only what its annotation binds is dropped
+        runs: ast.AST = stmt
+        if isinstance(stmt, ast.AnnAssign) and stmt.value is None and isinstance(stmt.target, ast.Name):
+            runs = stmt.annotation
+        for dropped in module_bindings(runs):
             bound.pop(dropped, None)
     return bound
 
@@ -1262,8 +1342,11 @@ def static_text(expr: Optional[ast.AST], constants: Dict[str, str]) -> 'tuple[st
     """
     The text a key expression is known to start with, and whether that text is the whole key.
 
-    ``('', False)`` for a key built at run time (a local, a call, an
-    f-string that opens with a formatted value).
+    A literal, and a module constant bound to one, is known whole. An
+    f-string and a ``+`` are their pieces in order, each read the same way:
+    the known text runs on to the first piece not known whole, and the key
+    is whole when every piece is. ``('', False)`` for a key built at run
+    time (a local, a call, an f-string that opens with one).
     """
     # Step 1: a literal, or a module constant bound to one
     if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
@@ -1271,19 +1354,26 @@ def static_text(expr: Optional[ast.AST], constants: Dict[str, str]) -> 'tuple[st
     if isinstance(expr, ast.Name) and expr.id in constants:
         return constants[expr.id], True
 
-    # Step 2: an f-string: its literal parts up to the first formatted value
+    # Step 2: an f-string or a concatenation is its pieces in order; anything else is built at run time
     if isinstance(expr, ast.JoinedStr):
-        text = ''
-        for part in expr.values:
-            if not (isinstance(part, ast.Constant) and isinstance(part.value, str)):
-                return text, False
-            text += part.value
-        return text, True
+        pieces = list(expr.values)
+    elif isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+        pieces = [expr.left, expr.right]
+    else:
+        return '', False
 
-    # Step 3: a concatenation starts with what its left side starts with
-    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
-        return static_text(expr.left, constants)[0], False
-    return '', False
+    # Step 3: each piece's known text, up to the first piece not known whole; a formatted value is
+    # its expression's text, unless a conversion or a format spec makes it something else
+    text = ''
+    for piece in pieces:
+        value: Optional[ast.AST] = piece
+        if isinstance(piece, ast.FormattedValue):
+            value = piece.value if piece.conversion == -1 and piece.format_spec is None else None
+        known, whole = static_text(value, constants)
+        text += known
+        if not whole:
+            return text, False
+    return text, True
 
 
 class FileLint:
@@ -1746,9 +1836,10 @@ class FileLint:
                 key = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == 'key'), None)
                 text, whole = static_text(key, visible)
 
-                # Step 4: a known start that opens with a provider and a dot passes; so does
-                # an unknown key, and a literal start too short to decide
-                if not text or any(text.startswith(prefix) for prefix in prefixes):
+                # Step 4: a known start that opens with a provider and a dot passes; so does a key
+                # whose known start a provider's prefix can still follow (an unknown key's start is
+                # empty). A key known whole is checked as it stands, the empty key included
+                if any(text.startswith(prefix) for prefix in prefixes):
                     continue
                 if not whole and any(prefix.startswith(text) for prefix in prefixes):
                     continue
@@ -1786,8 +1877,8 @@ class FileLint:
     # -------------------------------------------------------------------------
 
     def flush_release(self) -> None:
-        """A release in a node's ``flush``, or in a method it calls through ``self.<m>()``, unless its line says why."""
-        lines: Optional[List[str]] = None
+        """A release in a node's ``flush``, or in a method it calls through ``self.<m>()``, unless its line's comment says why."""
+        comments: Optional[Dict[int, str]] = None
         for cls in ast.walk(self.tree):
             # Step 1: a node instance class that defines flush
             if not isinstance(cls, ast.ClassDef) or not is_instance_class(cls):
@@ -1803,10 +1894,11 @@ class FileLint:
                     if what is None:
                         continue
 
-                    # Step 3: a release whose line carries the marker and a reason is exempt
-                    if lines is None:
-                        lines = self.path.read_text(encoding='utf-8').splitlines()
-                    if FLUSH_RELEASE_OK in lines[sub.lineno - 1]:
+                    # Step 3: a release whose line ends in a comment carrying the marker and a reason after
+                    # it is exempt; the marker in a string, or with no reason, exempts nothing
+                    if comments is None:
+                        comments = line_comments(self.path)
+                    if comments.get(sub.lineno, '').partition(FLUSH_RELEASE_OK)[2].strip():
                         continue
                     where = 'flush' if method.name == 'flush' else f'{method.name}, which flush calls'
                     self.add(

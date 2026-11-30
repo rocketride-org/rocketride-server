@@ -35,6 +35,9 @@ function ctx() {
 	return { db: { query } as unknown as DatabaseLike, token: 'tok', nodeId: 'n1', _query: query };
 }
 
+/** Let the shim's callback-form promises settle: a statement runs in its turn on the connection's queue. */
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
 describe('pg-shim Client (no transaction)', () => {
 	// -------------------------------------------------------------------------
 	// Core query forwarding (from task-A2-brief)
@@ -102,9 +105,8 @@ describe('pg-shim Client (no transaction)', () => {
 		});
 		// Return value must NOT be a thenable (Sequelize distinguishes callback vs promise mode)
 		expect(returnVal).toBeUndefined();
-		// cb is async; wait a tick
-		await Promise.resolve();
-		await Promise.resolve();
+		// cb is async: let the statement run
+		await flush();
 		expect(cbErr).toBeNull();
 		expect((cbResult as any).rows).toEqual([{ v: 'b' }]);
 		expect((cbResult as any).command).toBe('SELECT');
@@ -120,8 +122,7 @@ describe('pg-shim Client (no transaction)', () => {
 			cbResult = res;
 		});
 		expect(returnVal).toBeUndefined();
-		await Promise.resolve();
-		await Promise.resolve();
+		await flush();
 		expect(c._query).toHaveBeenCalledWith({
 			token: 'tok',
 			sql: 'INSERT INTO t (v) VALUES ($1)',
@@ -279,8 +280,7 @@ describe('pg-shim Client (no transaction)', () => {
 			cbResult = res;
 		});
 		expect(returnVal).toBeUndefined();
-		await Promise.resolve();
-		await Promise.resolve();
+		await flush();
 		expect(c._query).toHaveBeenCalledWith({
 			token: 'tok',
 			sql: 'UPDATE t SET v=$1 WHERE id=$2',

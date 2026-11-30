@@ -320,16 +320,18 @@ Besides `rrext_monitor`, sent the same way over the socket:
 
 - **No global run id.** There is no `event_id`, but task-built event bodies are
   stamped with `eventTime` and `logSeq` — a per-task sequence, strictly monotonic
-  across runs and engine restarts — and the `apaevt_task` `begin` body carries
-  `beginSeq` as the run's chapter key. Correlate a run by
-  `(project_id, source, startTime)` or `beginSeq`, and order within a task by
+  across runs and engine restarts — and an engine's `apaevt_task` `begin` body
+  carries `beginSeq` as the run's chapter key. Give each `begin` a run id of
+  your own and close it on the next `end` of its `controlId`: one control can
+  send several `begin`s without a `beginSeq`. Order within a task by
   `body.logSeq` (the DAP envelope `seq` is only per-connection monotonic). The
   status and the `end` the server sends for a control a restart moved, and the
   `begin` it sends for a control that joined a running engine, carry
   `eventTime` but no `logSeq` (and that `begin` no `beginSeq`): they are not
   part of any run's stream.
 - **No dead-letter queue.** If your consumer is offline it misses that window; the
-  next `running` snapshot is the only crash-recovery handle.
+  next `running` snapshot is the only crash-recovery handle, and a task it lists
+  may have ended and begun again in that window.
 - **Tenant scoped.** You only receive events for tasks started with your own API
   token.
 

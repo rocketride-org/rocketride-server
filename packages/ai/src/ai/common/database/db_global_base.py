@@ -73,8 +73,6 @@ from sqlalchemy.pool import NullPool
 
 from rocketlib import IGlobalBase, error, warning
 
-from .db_connection import ddl_ends_transaction
-
 DEFAULT_MAX_EXECUTE_ROWS = 25000
 
 # Everything a driver or SQLAlchemy appends to its primary message that can
@@ -441,8 +439,8 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         Returns:
             True on MySQL and MariaDB.
         """
-        # One answer for the node's table creation and for the pipe's transactions, which read it as well
-        return ddl_ends_transaction(conn)
+        # The dialect alone decides: every connection to one server answers the same way
+        return conn.dialect.name in ('mysql', 'mariadb')
 
     def _tableExists(self, conn: Connection, table: str) -> bool:
         """Return True if the table exists in the connected database.
