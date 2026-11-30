@@ -455,8 +455,11 @@ export class ConnectionManager extends EventEmitter {
 		if (connectionModeRequiresApiKey(mode) && groupConfig.apiKey) {
 			return groupConfig.apiKey;
 		}
-		// Docker: the container is started with CONTAINER_APIKEY unless its key was changed to the configured one
-		if (mode === 'docker') return groupConfig.apiKey || CONTAINER_APIKEY;
+		// Docker: the extension creates the container with CONTAINER_APIKEY and owns it
+		// (docker-manager.ts publishes it on 127.0.0.1 only). Docker mode has no key
+		// setting, so a groupConfig.apiKey seen here is left over from onprem mode and
+		// would not match the container.
+		if (mode === 'docker') return CONTAINER_APIKEY;
 		// Local, service: use default key
 		return groupConfig.apiKey || 'MYAPIKEY';
 	}

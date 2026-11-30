@@ -318,11 +318,13 @@ class Account(AccountBase):
             server: ``WebServer`` instance; its ``config['host']`` is the bind address.
 
         Raises:
-            RuntimeError: The bind address is not loopback and ``ROCKETRIDE_APIKEY`` is unset.
+            SystemExit: The bind address is not loopback and ``ROCKETRIDE_APIKEY``
+                is unset. Like the other startup refusals in eaas.py, it exits with
+                code 1 and the message, without a traceback.
         """
         host = (getattr(server, 'config', None) or {}).get('host', 'localhost')
         if not os.environ.get('ROCKETRIDE_APIKEY') and not _is_loopback(host):
-            raise RuntimeError(
+            raise SystemExit(
                 f'Refusing to listen on {host!r} without ROCKETRIDE_APIKEY: without a key the engine '
                 'accepts any credential as an admin. Set ROCKETRIDE_APIKEY, or bind to 127.0.0.1.'
             )
