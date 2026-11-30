@@ -1018,6 +1018,62 @@ def _avi_flush_wrapper(method: Callable) -> Callable:
     return wrapper
 
 
+def _avi_default_hook(self, *args, **kwargs) -> None:
+    """
+    The body of a per-object hook a media node does not define: nothing of its own.
+
+    The wrapper around it (``_avi_open_wrapper``, ``_avi_flush_wrapper``, ``_avi_close_wrapper``) does the work;
+    this only stands where the node's own body would.
+
+    Args:
+        *args: What the engine passes the hook (``open`` gets the object), unused.
+        **kwargs: Unused.
+    """
+    return None
+
+
+def _avi_default_hooks(cls: type) -> None:
+    """
+    Give a node class that consumes a media lane the per-object hooks it does not define, so the engine calls them.
+
+    The engine calls a node's ``open``, its flush hook (``flush``, or ``closing``, the older name) and ``close`` only
+    when the node's class defines them: it probes each name against ``IInstanceBase``'s (python-instance.cpp). The
+    settle those base bodies carry therefore never ran for a node defining none of them, though it consumes media:
+    a byte-complete stream got no END before the flush pass (so text its END produces missed a downstream node that
+    writes at its own flush), an unfinished one was never settled or reported at close, and an object's leftover
+    END debt crossed into the next object. Each missing hook is given here as the normalization's wrapper around a
+    body that does nothing else, which the engine's probe counts as defined. A node that consumes no media lane has
+    no stream to settle, and is left with the hooks it defines.
+
+    Args:
+        cls: The node class being created.
+    """
+    # Step 1: only a node that consumes a media lane has streams to settle
+    if not any(_overrides(cls, name) for name in _AVI_MEDIA_METHODS):
+        return
+
+    # Step 2: a class defining one name of the flush hook drops a default it inherited under the other, so the
+    # engine finds one flush hook on it, its own, and never a default that would shadow it
+    for own, other in (('flush', 'closing'), ('closing', 'flush')):
+        if own in cls.__dict__ and getattr(getattr(cls, other, None), '__avi_default__', False):
+            setattr(cls, other, getattr(IInstanceBase, other))
+
+    # Step 3: open clears what the last object left and close settles what is still open, where the node (or a
+    # class between it and the base) defines neither
+    for name, wrap in (('open', _avi_open_wrapper), ('close', _avi_close_wrapper)):
+        if not _overrides(cls, name):
+            hook = wrap(_avi_default_hook)
+            hook.__avi_default__ = True
+            setattr(cls, name, hook)
+
+    # Step 4: the flush hook, under the name the engine calls first, where the node defines neither name: it
+    # ends every byte-complete stream before the flush pass reaches the nodes downstream
+    if not _overrides(cls, 'flush') and not _overrides(cls, 'closing'):
+        hook = _avi_flush_wrapper(_avi_default_hook)
+        hook.__avi_default__ = True
+        setattr(cls, 'flush', hook)
+
+
 # =========================================================================
 # The caller of a binding (plan 4.1 rule 7)
 #
@@ -1414,6 +1470,8 @@ class IInstanceBase:
 
         Only what the subclass defines itself is wrapped, once: an inherited handler is already its parent's
         wrapper. Both names of the flush hook are wrapped, since the engine calls whichever one the node defines.
+        A subclass that consumes a media lane is then given the per-object hooks it lacks (``_avi_default_hooks``),
+        since the engine calls only the hooks a node defines.
         """
         super().__init_subclass__(**kwargs)
 
@@ -1435,6 +1493,9 @@ class IInstanceBase:
             fn = cls.__dict__.get(name)
             if callable(fn) and not getattr(fn, '__avi_normalized__', False):
                 setattr(cls, name, wrap(fn))
+
+        # Step 3: a media node is given the per-object hooks it lacks, so the engine calls the settle in them
+        _avi_default_hooks(cls)
 
     def _avi_lane(self, lane: str) -> '_AviLane':
         """

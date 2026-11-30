@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 81943739c266a66d351a33f86ce1b9cdad91aa19
+// Source commit: bea7e89782ce16e8516e84cbe28a18772b99b6bf
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -4818,9 +4818,14 @@ export interface DatabaseTransaction {
     }>;
     /**
      * Commit and close the pipe, whatever the commit answers. Rejects once the
-     * transaction has ended. A commit the server refuses (a PipeException)
-     * committed nothing; one whose answer never came (the connection lost, a
-     * request timeout) may have been applied: its outcome is unknown.
+     * transaction has ended. A commit the server refused before the database
+     * applied anything (PostgreSQL after a failed statement, a transaction
+     * already lost) rejects with a PipeException whose `code` is
+     * `TRANSACTION_NOT_COMMITTED`: nothing was committed. Every other failure
+     * leaves the outcome unknown, whether the server reports it (the database
+     * failed the COMMIT itself: a refusal, or a connection lost while it was
+     * answered) or its answer never came (the connection lost, a request
+     * timeout): the commit may have been applied.
      */
     commit(): Promise<{
         ok: boolean;
@@ -4829,9 +4834,10 @@ export interface DatabaseTransaction {
      * Roll back and close the pipe. Once the transaction has ended it never
      * rejects, so a rollback in a `catch` never replaces the error it handles:
      * `ok: true` only when it certainly ended without a commit (rolled back,
-     * closed, or a commit the server refused), `ok: false` when it committed or
-     * when a commit's outcome is unknown (its answer never came, or has not come
-     * yet): the server may have applied it, so do not repeat its work then.
+     * closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`), `ok: false`
+     * when it committed or when a commit's outcome is unknown (any other commit
+     * failure, or an answer that never came or has not come yet): the server
+     * may have applied it, so do not repeat its work then.
      */
     rollback(): Promise<{
         ok: boolean;
@@ -6461,7 +6467,9 @@ export declare class RocketRideClient extends DAPClient {
      *
      * Your own dev run restarts with the environment `use()` sends: the
      * client's `ROCKETRIDE_*` values with `options.env` laid over them, the
-     * top layer of its environment chain. A team's DEPLOYED run (`teamId`)
+     * top layer of its environment chain. A one-off value passed to an
+     * earlier `use()` or `submit()` is not kept: pass it in `options.env`
+     * again, where it keeps its precedence. A team's DEPLOYED run (`teamId`)
      * takes no caller environment: the client's values are not sent for it,
      * and an `env` passed is forwarded as given and not applied.
      *

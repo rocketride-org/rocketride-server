@@ -46,6 +46,7 @@ from contextlib import contextmanager
 from typing import Iterator
 
 from rocketlib import IGlobalBase, debug, warning
+from rocketlib.doors import STATE_LOCK_LEASE
 
 from depends import depends
 
@@ -73,10 +74,13 @@ from luxor_ai import (
 
 # The Tenki-era names and their warnings live with the validator, which the editor loads without the SDK
 from .IValidator import _effective_base_url, _retired_names
-from .sdk_shims import bound_file_calls, reset_data_plane, stop_keeping_output
+from .sdk_shims import bound_file_calls, calls_until, reset_data_plane, stop_keeping_output
 
 # The deadline of every control-plane and file call; git clones share it, so it never drops below the exec timeout.
 _MIN_RPC_TIMEOUT_SECS = 60
+# Seconds of a path lock's lease its file calls leave unused: the lease runs on the server from the grant, which this
+# side can only bound by when it asked for the lock, and a call's answer takes time to come back.
+_LEASE_MARGIN_SECS = 5.0
 _READY_WAIT_SECS = 180  # the SDK's own readiness budget
 # Measured 2026-10-05 and 2026-10-09: after a pause Luxor refuses a resume for up to about 48 s ("paused source is still
 # being torn down", "snapshot not yet durable"), so a refused resume is asked again while the session still waits.
@@ -107,6 +111,19 @@ class SessionEndedError(SandboxError):
 
 class CommandNotStartedError(SandboxError):
     """The sandbox never confirmed a command's start, so it was cancelled (not the command timing out)."""
+
+
+class FileLockExpiredError(SandboxError):
+    """A file call was not sent: the lock on its file had too little of its lease left for the call to end inside it."""
+
+    def __init__(self, path: str, call: str) -> None:
+        """Say which file and which call, and that nothing of the call reached the sandbox."""
+        # Step 1: the agent's message: what was not sent, why, and what to do before trying again
+        super().__init__(
+            f'the change to {path} was stopped before its {call} call was sent: the calls before it held the lock '
+            'on the file for most of the time the lock lasts, and a call that ran past it could overwrite a change '
+            'another request made meanwhile. Nothing more was sent. Check the file with read_file, then try again.'
+        )
 
 
 # Measured on a paused session: "failed to read vsock CONNECT response ... failed to connect to vsock at
@@ -572,6 +589,15 @@ class CallerSession:
         engine that reaches the caller's state takes the same one; nothing is
         stored under the name, and a lock counts against no key pool.
 
+        The state door grants the lock for ``STATE_LOCK_LEASE`` seconds and
+        never renews it, while a file call may take longer. A holder still
+        calling when the lease runs out would no longer hold the lock, and a
+        write it sent then could overwrite a change the next holder made
+        after this one read the file. So every file call this thread makes
+        inside the block is sent with a deadline that ends before the lease
+        does, and a call with too little of the lease left is not sent at
+        all (``FileLockExpiredError``).
+
         Args:
             session: The session the file is in.
             path: The normalized path.
@@ -579,9 +605,14 @@ class CallerSession:
         # Step 1: the lock's name, hashed so no path appears in the caller's state
         digest = hashlib.sha256(f'{session.id}\0{path}'.encode('utf-8')).hexdigest()[:32]
 
-        # Step 2: held for the whole change, read and write alike
+        # Step 2: the lease starts when the server grants the lock, so counting it from before the lock is asked
+        # for never overstates what is left; the margin covers the answers on their way back
+        asked = time.monotonic()
         with self._state.lock(f'tool_tenki.file.{digest}'):
-            yield
+            # Step 3: held for the whole change, read and write alike, each file call ending inside the lease
+            ends = asked + STATE_LOCK_LEASE - _LEASE_MARGIN_SECS
+            with calls_until(session, ends, lambda call: FileLockExpiredError(path, call)):
+                yield
 
     def release(self) -> None:
         """Let go of this request's handle: free its local data plane; the session keeps running on Luxor."""
@@ -699,17 +730,24 @@ class CallerSession:
         if session.state in _GONE_STATES:
             return None
 
-        # Step 2: every file call gets the deadline, as on a session this node created
+        # Step 2: every file call gets the deadline, as on a session this node created; a handle this request will
+        # not use is released, the session itself running on
         try:
             bound_file_calls(session, self._glb.rpc_timeout_secs)
         except AttributeError as e:
+            self._release_kept(session)
             raise SessionUnavailableError(
                 'tool_tenki cannot put a deadline on file calls with this version of the Luxor SDK, '
                 f"so the caller's sandbox session is not used ({e})"
             ) from e
 
-        # Step 3: the caller uses it again, so its saved id is kept for another lifetime
-        self._renew(session.id, locked)
+        # Step 3: the caller uses it again, so its saved id is kept for another lifetime; a renewal that fails
+        # fails the lookup, and the handle it found is released
+        try:
+            self._renew(session.id, locked)
+        except Exception:
+            self._release_kept(session)
+            raise
         debug(f'tool_tenki: reconnected to session {session.id} ({session.state})')
         return session
 
@@ -740,7 +778,8 @@ class CallerSession:
         through and its answer was lost), and then another request of the
         caller may already use the session: it is kept. When the saved id
         cannot be read either, nothing can tell, so the session is left to
-        its own lifetime.
+        its own lifetime. A session left running is not this request's to
+        use (the call failed), so its local handle is released either way.
         """
         # Step 1: the id the caller's state names now; unreadable, the session ends by its lifetime
         try:
@@ -750,11 +789,24 @@ class CallerSession:
                 f'tool_tenki: session {created.id} was created but could not be saved for the caller, and whether '
                 f'it was cannot be read ({e}); it ends at the end of its lifetime'
             )
+            self._release_kept(created)
             return
 
-        # Step 2: the save landed: the session is the caller's, and stays; otherwise it is closed now
-        if saved != created.id:
+        # Step 2: the save landed: the session is the caller's, and stays, without this request's handle on it;
+        # otherwise it is closed now
+        if saved == created.id:
+            self._release_kept(created)
+        else:
             self._close(created, f'session {created.id}, never saved')
+
+    @staticmethod
+    def _release_kept(session: Sandbox) -> None:
+        """Free this request's local handle on a session that keeps running: its data plane and credential renewal."""
+        # Step 1: release, not close: closing would end a session the caller may still use; a failure is only logged
+        try:
+            session.release()
+        except Exception as e:
+            warning(f'tool_tenki: could not release the handle on session {session.id}: {e}')
 
     def _claim(self, created: Sandbox, seen: str | None, events: list) -> Sandbox:
         """Save ``created`` as the caller's session, unless a concurrent request of the caller saved one first.

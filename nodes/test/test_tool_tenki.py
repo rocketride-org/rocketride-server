@@ -1479,8 +1479,41 @@ def test_a_session_whose_claim_failed_is_closed_unless_its_id_was_saved(monkeypa
     assert 'did not answer' in inst.list_files({}).get('error', '')
     assert _held(inst) is None
 
-    # Step 3: unsaved, the session is closed at once; saved, it is the caller's and keeps running
+    # Step 3: unsaved, the session is closed at once; saved, it is the caller's and keeps running, without this
+    # request's handle on it
     assert (session.state == 'TERMINATED') is not stores
+    assert session.calls.count('release') == (1 if stores else 0)
+
+
+class _UnreadableState(_RefusingState):
+    """A caller's state that stops answering once a save fails, so the saved id cannot be read either."""
+
+    def __init__(self):
+        """Answer until the first save, which fails without storing."""
+        super().__init__(stores=False)
+        self.down = False
+
+    def put(self, key, value, ttl=None):
+        """Fail, and stop answering reads from now on."""
+        self.down = True
+        super().put(key, value, ttl)
+
+    def get(self, key, default=None):
+        """The stored value, until a save has failed."""
+        if self.down:
+            raise RuntimeError('state.get: the server did not answer')
+        return super().get(key, default)
+
+
+def test_a_session_whose_claim_cannot_be_read_back_keeps_running_without_the_requests_handle(monkeypatch, logs):
+    """A created session whose save failed, and whose saved id cannot be read, is left to its lifetime, its handle freed."""
+    # Step 1: a first request whose save fails, after which the caller's state cannot be read
+    session = _Session('sb-new')
+    inst, _ = _instance(monkeypatch, session, state=_UnreadableState())
+
+    # Step 2: the call fails with the save's error; the session runs on, and this request let go of its handle
+    assert 'did not answer' in inst.list_files({}).get('error', '')
+    assert session.state == 'RUNNING' and session.calls.count('release') == 1 and _held(inst) is None
 
 
 def test_a_late_renewal_never_writes_back_an_id_another_request_replaced(monkeypatch, logs):
@@ -1611,7 +1644,10 @@ def test_every_file_call_is_sent_with_the_deadline(monkeypatch, logs):
     inst.make_directory({'path': 'd'})
     inst.delete_path({'path': 'd'})
     assert {name for name, _ in session.deadlines} == shims.UNARY_FILE_CALLS
-    assert {timeout for _, timeout in session.deadlines} == {90}
+    # A change made under its file's lock ends before the lock's lease does, which is shorter than the deadline
+    locked = [timeout for name, timeout in session.deadlines if name in ('write_file', 'remove')]
+    assert {timeout for name, timeout in session.deadlines if name not in ('write_file', 'remove')} == {90}
+    assert locked and all(0 < timeout <= mod.STATE_LOCK_LEASE - mod._LEASE_MARGIN_SECS for timeout in locked)
 
 
 def test_a_session_whose_file_calls_cannot_be_bounded_is_closed_instead_of_used(monkeypatch, logs):
@@ -2025,6 +2061,35 @@ def test_a_write_sent_with_an_edit_of_the_same_file_is_not_lost(monkeypatch, log
     session.fs.read_bytes = slow_read
     edit, write = _parallel(lambda: inst.edit_file({'path': 'app.py', 'old_text': 'a = 1', 'new_text': 'a = 2'}), write)
     assert edit['success'] and write['success'] and session.files['/home/tenki/app.py'] == 'rewritten\n'
+
+
+def test_an_edit_that_held_its_lock_for_most_of_the_lease_does_not_send_its_write(monkeypatch, logs):
+    """A read that ran nearly to the end of the lock's lease stops the edit before its write, so no later change is lost."""
+    # Step 1: a clock the test moves, for the node and its file calls alike
+    clock = [1000.0]
+    moved = SimpleNamespace(monotonic=lambda: clock[0], sleep=time.sleep)
+    monkeypatch.setattr(mod, 'time', moved)
+    monkeypatch.setattr(shims, 'time', moved)
+
+    # Step 2: a read that answers only when the lease has nearly run out, as a stalled read does
+    session = _Session(files={'/home/tenki/app.py': 'a = 1\n'})
+    inst, _ = _used(monkeypatch, session)
+    read_bytes = session.fs.read_bytes
+
+    def slow_read(path):
+        """Read the file, then let most of the lock's lease pass before answering."""
+        # The read itself is sent in time; the answer comes back with a second of the lease left
+        text = read_bytes(path)
+        clock[0] += mod.STATE_LOCK_LEASE - 1
+        return text
+
+    session.fs.read_bytes = slow_read
+
+    # Step 3: the write is never sent, the file is as it was, and the agent is told why
+    result = inst.edit_file({'path': 'app.py', 'old_text': 'a = 1', 'new_text': 'a = 2'})
+    assert not result['success'] and 'stopped before its write_file call was sent' in result['error']
+    assert session.files['/home/tenki/app.py'] == 'a = 1\n'
+    assert 'write_file' not in [name for name, _ in session.deadlines]
 
 
 def test_edits_of_different_files_run_together_and_edits_of_one_file_keep_both_changes(monkeypatch, logs):

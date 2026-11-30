@@ -106,7 +106,7 @@ class IInstance(IInstanceBase):
         return f'tool_daytona.sandbox.{self.IGlobal.area}'
 
     def _ttl(self) -> int:
-        """Seconds the saved id is kept: the sandbox's own idle lifetime, restarted by every use."""
+        """Seconds the saved id is kept: the sandbox's own idle lifetime, restarted by each call that completes on it."""
         return int(self.IGlobal.auto_stop_minutes) * 60
 
     def _get_sandbox(self) -> Sandbox:
@@ -448,24 +448,34 @@ class IInstance(IInstanceBase):
         },
         description=(
             'Delete your Daytona sandbox now, with its files and installed packages, instead of waiting for the '
-            'auto-stop interval to end it. The next call that needs a sandbox starts a fresh, empty one.'
+            'auto-stop interval to end it. Once it is deleted, the next call that needs a sandbox starts a fresh, '
+            'empty one; a delete that fails keeps the sandbox, its files included, and calling end_sandbox again '
+            'retries it.'
         ),
     )
     def end_sandbox(self, args):
-        """Delete the caller's sandbox now and forget its id; a delete that fails keeps both, so a retry can end it."""
+        """Delete the caller's sandbox now and forget its id; a delete that fails keeps both, so a retry can end it.
+
+        The sandbox ended is the one the caller's saved id names. A handle this
+        request holds on another one is stale: its sandbox expired and another
+        request of the caller saved a replacement, which is the one to end.
+        """
         # Step 1: this request lets go of its handle first, so no later call of it reaches a sandbox being deleted
         with self._sandbox_lock:
-            sandbox, self._sandbox = self._sandbox, None
+            held, self._sandbox = self._sandbox, None
 
-        # Step 2: the sandbox the caller's saved id names, when this request holds none. A
-        # saved id with no running sandbox behind it names nothing to end: it is forgotten
+        # Step 2: the sandbox the caller's saved id names, looked up when this request holds no
+        # handle on it. A saved id with no running sandbox behind it names nothing to end: it is
+        # forgotten, and the held handle, if any, is what is left to end
         key = self._state_key()
+        sandbox = held
         with self.state.lock(key):
             saved = self.state.get(key)
-            if sandbox is None and saved:
-                sandbox = self.IGlobal.find_sandbox(saved)
-                if sandbox is None:
+            if saved and (held is None or held.id != saved):
+                found = self.IGlobal.find_sandbox(saved)
+                if found is None:
                     self.state.delete(key)
+                sandbox = found or held
         if sandbox is None:
             return {'ended': False}
 
@@ -480,6 +490,13 @@ class IInstance(IInstanceBase):
                 if self._sandbox is None:
                     self._sandbox = sandbox
             return {'ended': False, 'sandbox_id': sandbox.id, 'error': str(e)}
+
+        # Step 3b: a call of this request that ran during the delete may have reconnected to it by
+        # the saved id, which still named it then: that handle names a deleted sandbox, so it goes,
+        # and the next call creates one. Matched by id, since a lookup returns a handle of its own
+        with self._sandbox_lock:
+            if self._sandbox is not None and self._sandbox.id == sandbox.id:
+                self._sandbox = None
 
         # Step 4: the sandbox is gone: forget its id, unless a sandbox another request saved since
         # replaced it. An id left behind costs nothing: the next request finds it gone and creates one

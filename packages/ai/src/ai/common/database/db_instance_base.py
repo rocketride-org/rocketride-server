@@ -765,7 +765,12 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         return self._finishTx(args, commit=False)
 
     def _finishTx(self, args, *, commit: bool):
-        """Shared commit/rollback: the gate, the pipe, then the transaction on this pipe's connection."""
+        """Shared commit/rollback: the gate, the pipe, then the transaction on this pipe's connection.
+
+        A commit refused before COMMIT reached the database (``PipeConnection.finish``) raises with the
+        ``TRANSACTION_NOT_COMMITTED`` code, which reaches the client: nothing was committed, for certain. A failure
+        of the COMMIT itself is the database's, reported without a code: whether it was applied is not known.
+        """
         # Step 1: the owner's gate, and the removed session_id refused rather than ignored
         self._requireExecute()
         self._refuseSessionId(args)
@@ -773,7 +778,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         tool = 'commit' if commit else 'rollback'
         if not self._onOpenPipe():
             raise ValueError(_NEEDS_OPEN_PIPE.format(tool=tool))
-        # Step 3: finish it; a database failure is reported like execute's, without the statement echo
+        # Step 3: finish it. A refusal before COMMIT passes through with its code; a database failure is reported
+        # like execute's, without the statement echo, and with no code
         try:
             self._pipeConnection().finish(commit=commit)
         except Exception as e:
@@ -1453,7 +1459,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
     # ------------------------------------------------------------------
 
     def _createTableIfMissing(
-        self, db: PipeConnection, items: List[Dict[str, Any]], *, joined: bool
+        self, db: PipeConnection, items: List[Dict[str, Any]]
     ) -> Optional[Dict[str, Tuple[str, str]]]:
         """Create the configured table from the batch's shape when it does not exist yet.
 
@@ -1466,10 +1472,13 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
           transaction (MySQL, MariaDB) the table is created on a connection of the node's own, committed by
           itself, and its map is published.
 
+        Whether a transaction is open is read inside the work, under the pipe connection's lock: a ``begin`` from
+        another thread lands either before the work (which then joins it) or after it, never between the read and
+        the DDL.
+
         Args:
             db: The pipe's connection.
             items: The batch, whose rows decide the columns and their types.
-            joined: Whether the work joins a transaction open on the pipe.
 
         Returns:
             The new table's column map when it was created inside the caller's transaction; None when the table
@@ -1480,7 +1489,9 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         """
         table = self.IGlobal.table
         with db.work() as conn:
-            # Step 1: a table that exists, as this pipe's work sees it, needs nothing
+            # Step 1: whether this work joined a transaction, read where the work runs; then a table that exists,
+            # as this pipe's work sees it, needs nothing
+            joined = db.joins_transaction
             if self.IGlobal._tableExists(conn, table):
                 return None
             debug(f'Table "{table}" does not exist. Creating it from data structure...')
@@ -1527,16 +1538,18 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             debug('No items to insert.')
             return
 
-        # The pipe's connection, and whether the work below joins a transaction open on it
+        # The pipe's connection. Whether a transaction is open on it is read
+        # inside each scope that acts on the answer, under the connection's
+        # lock, never once up here: a begin from another thread may land
+        # between here and any of them
         db = self._pipeConnection()
-        joined = db.joins_transaction
 
         # Auto-create the table from the incoming data shape if it doesn't
         # exist. Outside a transaction the DDL is a unit of its own, committed
         # before the column map that names the table is published to the other
         # callers; inside one the check sees the transaction's own tables, and
         # a table created in it keeps its map to this batch
-        batch_schema = self._createTableIfMissing(db, items, joined=joined)
+        batch_schema = self._createTableIfMissing(db, items)
 
         # Fetch the schema if it wasn't populated at startup (e.g. the table
         # was just created above, or beginGlobal found no table), then take a
@@ -1585,28 +1598,36 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         # the insert) is in no committed map, and `refresh_schema` reads
         # through a connection of its own, so the shared map would drop the
         # row's value for it. That read publishes nothing.
+        #
+        # Whether a transaction is open is read inside the read's own scope,
+        # under the pipe connection's lock, and that one answer decides both
+        # whether to read and whether to publish: a begin landing just before
+        # the scope (and a table change made in it) is seen here, so the
+        # transaction's uncommitted columns never reach the shared map.
         with self._reflectLock():
-            if batch_schema is None and (joined or not self.IGlobal.schema):
-                # `_getTableSchema` publishes the map it builds, in one
-                # assignment once the walk is complete, and returns the same
-                # columns as pairs. Rebuilding `IGlobal.schema` from those
-                # pairs here produced the identical key set with the reflected
-                # column comment blanked to '' -- a second publisher for no
-                # gain, since this map is only ever read by key. `refresh_schema`
-                # does publish exactly that comment-less shape, out of its own
-                # walk, which is fine for a map read by key; what this block
-                # avoids is a THIRD publisher, running on every batch. It reads
-                # through this pipe's connection; inside a transaction it
-                # reads what the transaction sees and publishes nothing, so
-                # the shared map is only ever committed state, and this batch
-                # takes the map it read.
+            if batch_schema is None:
                 with db.discarded() as conn:
-                    rebuilt = self.IGlobal._getTableSchema(conn, self.IGlobal.table, publish=not joined)
-                if not rebuilt:
-                    error(f'Unable to retrieve schema for table "{self.IGlobal.table}"')
-                    raise RuntimeError(f'Table "{self.IGlobal.table}" schema could not be retrieved.')
-                if joined:
-                    batch_schema = {name: (col_type, '') for name, col_type in rebuilt}
+                    in_transaction = db.joins_transaction
+                    if in_transaction or not self.IGlobal.schema:
+                        # `_getTableSchema` publishes the map it builds, in one
+                        # assignment once the walk is complete, and returns the
+                        # same columns as pairs. Rebuilding `IGlobal.schema` from
+                        # those pairs here produced the identical key set with
+                        # the reflected column comment blanked to '' -- a second
+                        # publisher for no gain, since this map is only ever
+                        # read by key. `refresh_schema` does publish exactly
+                        # that comment-less shape, out of its own walk, which is
+                        # fine for a map read by key; what this block avoids is
+                        # a THIRD publisher, running on every batch. Inside a
+                        # transaction it reads what the transaction sees and
+                        # publishes nothing, so the shared map is only ever
+                        # committed state, and this batch takes the map it read.
+                        rebuilt = self.IGlobal._getTableSchema(conn, self.IGlobal.table, publish=not in_transaction)
+                        if not rebuilt:
+                            error(f'Unable to retrieve schema for table "{self.IGlobal.table}"')
+                            raise RuntimeError(f'Table "{self.IGlobal.table}" schema could not be retrieved.')
+                        if in_transaction:
+                            batch_schema = {name: (col_type, '') for name, col_type in rebuilt}
             schema = dict(batch_schema if batch_schema is not None else self.IGlobal.schema)
 
         metadata = MetaData()

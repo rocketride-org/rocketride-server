@@ -201,9 +201,11 @@ const LIVE_STATES: ReadonlySet<number> = new Set([TASK_STATE.STARTING, TASK_STAT
  * Fold one `apaevt_status_update` body into the sidebar task state.
  *
  * The list follows the STATUS the server announces as well as the lifecycle
- * events, and still needs both: a control whose next request joins an
- * engine already running sends no begin, only a status that reads live; and
- * a server that predates the restart `end` announces a control a restart
+ * events, and still needs both for the servers that predate two of those
+ * events. A current server sends a control whose request joins an engine
+ * already running for another holder its own `begin`, once; a server that
+ * predates it sends no begin then, only a status that reads live. And a
+ * server that predates the restart `end` announces a control a restart
  * moved to another engine only by a status that reads stopped (a current
  * server sends that status with `awaitingRequestAfterRestart` AND an `end`
  * with reason `'restart'`, and the two fold to the same entry). So a status

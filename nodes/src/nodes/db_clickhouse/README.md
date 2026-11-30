@@ -95,15 +95,21 @@ message. If the cut leaves only the exception class, the result says the
 server's message only repeated the statement. That is deliberate:
 reaching this tool at all requires **Allow direct query execution**, and a
 caller who has it can read the same data with a `SELECT`. The full text is
-written to the server log. `begin`, `commit` and `rollback` take no arguments
-and return `{ok: true}`. These four write-capable operations fail when
+written to the server log. `begin`, `commit` and `rollback` take no arguments.
+`commit` and `rollback` return `{ok: true}`; `begin` returns `{ok: true,
+nodeId}`, where `nodeId` names this node (it is left out when the engine gave
+the node no id). Send the sequence's `execute`, `commit` and `rollback` calls
+to that node: a call sent to no node in particular can reach another node of
+the pipeline that also has an `execute` tool. These four write-capable operations fail when
 **Allow direct query execution** is off. Invalid tool input raises an error,
 and so does the `session_id` argument of earlier versions: it is refused
 rather than ignored.
 
 The node keeps no connection pool. Each pipe has its own connection, opened by
 its first call that needs the database and closed when the pipe ends — closed
-by the client, cancelled, failed, or reaped after 60 seconds idle. The native
+by the client, cancelled, failed, or reaped after 60 seconds with no call,
+whether or not its client is still connected (a call still running is not
+reaped, and each call starts the 60 seconds again). The native
 driver's own close does nothing, so the node disconnects the driver's socket
 whenever a connection closes; a pipe that has ended leaves no socket open. A
 tool call that names no pipe runs on a connection of its own, closed after

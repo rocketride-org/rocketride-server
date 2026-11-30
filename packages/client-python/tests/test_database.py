@@ -331,16 +331,36 @@ class TestTransaction:
         assert fake.pipes[0].closes == 1
 
     @pytest.mark.asyncio
-    async def test_a_failed_commit_closes_the_pipe_and_ends_the_transaction(self):
-        """A commit the server refuses closes the pipe; a later rollback answers ok without a call and raises nothing."""
-        # The server answers the commit with a refusal: nothing was committed
-        refused = PipeException({'message': 'commit refused: an earlier statement failed'})
+    async def test_a_commit_refused_before_the_database_applied_it_ends_the_transaction(self):
+        """A refusal the server codes TRANSACTION_NOT_COMMITTED closes the pipe; a later rollback answers ok True."""
+        # The server answers the commit with a refusal it made before COMMIT reached the database
+        refused = PipeException(
+            {'message': 'commit refused: an earlier statement failed', 'code': 'TRANSACTION_NOT_COMMITTED'}
+        )
         api, fake = make_api(fail={'commit': refused})
         tx = await api.transaction(token=TOKEN)
         with pytest.raises(PipeException, match='commit refused'):
             await tx.commit()
         assert fake.pipes[0].closes == 1
         assert await tx.rollback() == {'ok': True}
+        assert fake.pipes[0].tools == ['begin', 'commit']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('code', [None, 'TASK_ENGINE_UNAVAILABLE'])
+    async def test_any_other_commit_failure_the_server_reports_leaves_the_outcome_unknown(self, code):
+        """The database failed the COMMIT itself (or the server failed it): it may have been applied, so ok False."""
+        # A commit failure the server reports without the not-committed code: a lost acknowledgement looks like this
+        packet = {'message': 'commit failed: server closed the connection unexpectedly'}
+        if code is not None:
+            packet['code'] = code
+        api, fake = make_api(fail={'commit': PipeException(packet)})
+        tx = await api.transaction(token=TOKEN)
+        with pytest.raises(PipeException, match='commit failed'):
+            await tx.commit()
+
+        # The pipe is closed, and the rollback says the commit may have been applied, sending nothing
+        assert fake.pipes[0].closes == 1
+        assert await tx.rollback() == {'ok': False}
         assert fake.pipes[0].tools == ['begin', 'commit']
 
     @pytest.mark.asyncio

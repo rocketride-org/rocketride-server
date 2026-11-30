@@ -33,6 +33,7 @@ Daytona has deleted it, held for one request, never on the shared IGlobal.
 from __future__ import annotations
 
 import contextlib
+import copy
 import importlib
 import importlib.util
 import json
@@ -696,6 +697,59 @@ def test_a_failed_end_keeps_the_sandbox_reachable_and_a_retry_ends_it(monkeypatc
     # Step 3: the retry deletes it and forgets its id
     assert inst.end_sandbox({}) == {'ended': True, 'sandbox_id': 'sb-1'}
     assert sandbox.deleted == 1 and state.get(_key(glb)) is None
+
+
+class _HandleClient(_FakeClient):
+    """daytona.Daytona whose lookup returns a handle of its own each time, as the SDK does."""
+
+    def get(self, sid):
+        """A new handle on the sandbox ``sid`` names; its process and files are that sandbox's."""
+        return copy.copy(super().get(sid))
+
+
+def test_a_call_during_end_sandbox_does_not_keep_the_deleted_sandbox(monkeypatch):
+    """A call that reconnects while end_sandbox deletes the sandbox leaves no handle on it behind."""
+    # Step 1: the caller's sandbox, used by this request
+    client, state = _HandleClient(_FakeSandbox('sb-1'), _FakeSandbox('sb-2')), _FakeState()
+    glb = _begin(monkeypatch, client)
+    inst = _instance(glb, state)
+    inst.run_command({'command': 'ls'})
+    first = client.known['sb-1']
+    delete = first.delete
+
+    def delete_while_a_call_reconnects():
+        """A download of this request runs during the delete, reconnecting by the id still saved."""
+        inst.download_file({'path': 'notes.txt'})
+        delete()
+
+    first.delete = delete_while_a_call_reconnects
+
+    # Step 2: the end deletes it, and the handle the download took on it goes too
+    assert inst.end_sandbox({}) == {'ended': True, 'sandbox_id': 'sb-1'}
+    assert inst._sandbox is None and state.get(_key(glb)) is None
+
+    # Step 3: the next call starts a fresh sandbox at once, sending nothing to the deleted one
+    sent = len(first.process.calls)
+    assert inst.run_command({'command': 'ls'})['exit_code'] == 0
+    assert len(first.process.calls) == sent and state.get(_key(glb)) == 'sb-2'
+
+
+def test_end_sandbox_ends_the_saved_sandbox_not_a_stale_handle(monkeypatch):
+    """A request holding a handle on an expired sandbox ends the replacement the caller's saved id names."""
+    # Step 1: this request's sandbox, which then expires
+    client, state = _FakeClient(_FakeSandbox('sb-1'), _FakeSandbox('sb-2')), _FakeState()
+    glb = _begin(monkeypatch, client)
+    stale = _instance(glb, state)
+    stale.run_command({'command': 'ls'})
+    client.known['sb-1'].state = 'stopped'
+
+    # Step 2: another request of the caller replaces it, saving its new sandbox's id
+    _instance(glb, state).run_command({'command': 'ls'})
+    assert state.get(_key(glb)) == 'sb-2'
+
+    # Step 3: the request still holding the expired handle ends the replacement and forgets its id
+    assert stale.end_sandbox({}) == {'ended': True, 'sandbox_id': 'sb-2'}
+    assert client.known['sb-2'].deleted == 1 and state.get(_key(glb)) is None
 
 
 def test_different_settings_keep_different_sandboxes(monkeypatch):

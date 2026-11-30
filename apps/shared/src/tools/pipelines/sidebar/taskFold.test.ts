@@ -10,7 +10,8 @@
 // VS Code webviews) delegate to — a regression here breaks both UIs at once.
 // Pinned: deploy filtering on every foldTaskEvent path (top-level event AND
 // each bulk-snapshot row), errors/warnings surviving the bulk rebuild, the
-// end a restart sends for a control it moved, and the team/project scoping of
+// end a restart sends for a control it moved, the begin a control that joined
+// a running engine gets while already listed, and the team/project scoping of
 // the two deploy-run folds.
 //
 // Run via `shared:test` (node --import tsx --test), matching the package
@@ -163,6 +164,28 @@ test('foldTaskEvent: the begin of the moved control\'s next request lists it aga
 	assert.deepEqual(begun?.activeTasks.get('proj-1.src-1'), { running: true, errors: [], warnings: [] });
 });
 
+test('foldTaskEvent: the begin of a control that joined a running engine, already listed, keeps one entry and one row', () => {
+	// Pinned: the server sends a control whose request joins a running engine
+	// its own begin, and its live status may have listed it first: the begin
+	// lands on the same entry (a new run, so its chips reset) and adds no row
+	const known = foldTaskStatus({ project_id: 'proj-1', source: 'src-1', completed: false, state: TASK_STATE.RUNNING }, new Map(), NO_UNKNOWN, isKnown);
+	assert.ok(known);
+	const knownBegun = foldTaskEvent({ action: 'begin', projectId: 'proj-1', source: 'src-1' }, known.activeTasks, known.unknownTasks, isKnown);
+	assert.ok(knownBegun);
+	assert.equal(knownBegun.activeTasks.size, 1);
+	assert.deepEqual(knownBegun.activeTasks.get('proj-1.src-1'), { running: true, errors: [], warnings: [] });
+	assert.deepEqual(knownBegun.unknownTasks, []);
+
+	// The same for a pipeline with no local file: one entry, and the row it already had
+	const unknown = foldTaskStatus({ project_id: 'proj-9', source: 'src-9', name: 'Other', completed: false, state: TASK_STATE.RUNNING }, new Map(), NO_UNKNOWN, isKnown);
+	assert.ok(unknown);
+	const unknownBegun = foldTaskEvent({ action: 'begin', projectId: 'proj-9', source: 'src-9', name: 'Other' }, unknown.activeTasks, unknown.unknownTasks, isKnown);
+	assert.ok(unknownBegun);
+	assert.equal(unknownBegun.activeTasks.size, 1);
+	assert.equal(unknownBegun.activeTasks.get('proj-9.src-9')?.running, true);
+	assert.deepEqual(unknownBegun.unknownTasks, [{ projectId: 'proj-9', sourceId: 'src-9', displayName: 'Other', projectLabel: 'proj-9' }]);
+});
+
 test('foldTaskEvent: the moved status and the restart end fold to the same entry, in either order', () => {
 	// A current server sends both when an editor monitors the run: the status, then the end
 	const moved: TaskStatusEvent = { project_id: 'proj-1', source: 'src-1', completed: true, state: TASK_STATE.CANCELLED, errors: [], warnings: [] };
@@ -208,7 +231,7 @@ test('foldTaskStatus: a completed status with errors keeps them as the last run\
 	assert.deepEqual(result?.activeTasks.get('proj-1.src-1'), { running: false, errors: ['late'], warnings: [] });
 });
 
-test('foldTaskStatus: a running status starts a stopped entry (a request that joined a running engine sends no begin)', () => {
+test('foldTaskStatus: a running status starts a stopped entry (all a server that predates the joined begin sends when a request joins a running engine)', () => {
 	const active = new Map([['proj-1.src-1', { running: false, errors: ['old'], warnings: [] }]]);
 	const body: TaskStatusEvent = { project_id: 'proj-1', source: 'src-1', completed: false, state: TASK_STATE.RUNNING, errors: [], warnings: ['new'] };
 	const result = foldTaskStatus(body, active, NO_UNKNOWN, isKnown);

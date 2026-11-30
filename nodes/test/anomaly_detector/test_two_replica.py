@@ -284,11 +284,29 @@ def test_a_history_is_written_while_its_admission_holds_the_index():
     assert server.state.history_writes == [True, True, True, True]
 
 
+class _OrderedStore(MemoryStateStore):
+    """The server's state store, recording the node key of every value written, in order."""
+
+    def __init__(self) -> None:
+        """Start empty, with no write seen."""
+        super().__init__()
+        self.writes: List[str] = []
+
+    async def put(self, scope, key, text, ttl, max_keys, token=None) -> None:
+        """Store the value, noting its node key (the last part of its physical key)."""
+        self.writes.append(key.rsplit('/', 1)[1])
+        await super().put(scope, key, text, ttl, max_keys, token)
+
+
 def test_the_index_outlives_every_history_it_lists():
-    """A history written again soon after its listing renews the index too, so the index never expires first."""
-    # No idle limit: a history and the index both live the longest ttl from their
-    # last write, so the index must be written whenever a history is
-    with ReplicaServer() as server:
+    """The index is written after every history write, so its deadline is the later one and it never expires first."""
+    # No idle limit: a history and the index both live the longest ttl from
+    # their last write, so the index must be written after the history each
+    # time. A clock too coarse to tell two writes apart gives both the same
+    # deadline, so the order of the writes is checked too
+    server = ReplicaServer()
+    server.state = _OrderedStore()
+    with server:
         replica = Replica(server, NODE_DIR, 'anomaly_detector', NODE_ID)
         try:
             replica.call(_text(ALICE, 1, series='s0'))
@@ -299,3 +317,6 @@ def test_the_index_outlives_every_history_it_lists():
         finally:
             replica.end()
     assert index >= history
+    writes = server.state.writes
+    after = [writes[at + 1 : at + 2] for at, name in enumerate(writes) if name == 'anomaly_detector.history%3As0']
+    assert after == [['anomaly_detector.histories'], ['anomaly_detector.histories']]

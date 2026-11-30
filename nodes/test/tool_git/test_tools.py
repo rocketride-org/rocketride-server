@@ -1216,6 +1216,38 @@ def test_real_up_to_date_merge_preserves_dirty_tree(tmp_path, real_git_modules) 
     assert repo.status() == before_status
 
 
+@pytest.mark.integration
+def test_real_clone_of_an_empty_remote_is_an_empty_repository_the_wrapper_works_on(tmp_path, real_git_modules) -> None:
+    """A remote with no commits clones as an empty repository, bound to the wrapper, with no SHA to report."""
+    # Step 1: a bare remote with nothing pushed to it
+    pygit2_module, module = real_git_modules
+    remote = tmp_path / 'remote.git'
+    pygit2_module.init_repository(str(remote), bare=True)
+
+    # Step 2: the clone succeeds as an empty one, and the wrapper works on it
+    wrapper = module.GitRepo(repo_path='')
+    result = wrapper.clone(url=str(remote), path=str(tmp_path / 'work'))
+    assert (result['status'], result['empty'], result['sha']) == ('cloned', True, None)
+    assert isinstance(result['branch'], str) and wrapper.status()['branch'] == '(unborn)'
+    wrapper.close()
+
+
+@pytest.mark.integration
+def test_real_init_refuses_a_folder_that_holds_a_repository(tmp_path, real_git_modules) -> None:
+    """An init over an existing repository fails instead of handing back its history and remotes as a new one."""
+    # Step 1: a repository with a commit and a remote in the folder init is given
+    pygit2_module, module = real_git_modules
+    existing = tmp_path / 'existing'
+    repo, _ = _temporary_repo(pygit2_module, existing)
+    repo.remotes.create('origin', 'https://example.com/acme/tools.git')
+
+    # Step 2: refused, with nothing bound to the wrapper
+    wrapper = module.GitRepo(repo_path='')
+    with pytest.raises(module.GitError, match='exists and is not empty'):
+        wrapper.init(path=str(existing))
+    assert wrapper._repo is None
+
+
 class TestPathTraversalGuards(unittest.TestCase):
     """Verify write_file and stage reject paths that escape the working directory or target .git/."""
 
@@ -1487,6 +1519,7 @@ def _cloned(clones: list):
         os.makedirs(path)
         clones.append((url, path))
         repo = MagicMock()
+        repo.head_is_unborn = False
         repo.head.shorthand = 'main'
         return repo
 
@@ -1652,6 +1685,77 @@ def test_the_tools_tell_the_agent_to_push_what_it_keeps() -> None:
     # Only a cloned repository has a remote: none of them promises that pushing keeps an initialised one
     for name in ('init', 'push'):
         assert 'no remote' in getattr(IInstance, name).__tool_meta__['description'], name
+
+
+def test_the_end_of_a_request_releases_every_repository_it_opened_before_deleting_the_area() -> None:
+    """Each repository the request opened, one a later init replaced included, is released before its folder goes."""
+    # Step 1: two repositories made in turn, the second replacing the first as the request's
+    made: list = []
+
+    def init_repository(path: str, **_kwargs: Any) -> MagicMock:
+        """Answer each init with a repository of its own."""
+        # A distinct repository per init, so each one's release is counted on its own
+        repo = MagicMock()
+        made.append(repo)
+        return repo
+
+    inst = _request(_git_global())
+    with patch.object(_pygit2_stub, 'init_repository', side_effect=init_repository):
+        _ok(_invoke(inst, 'git.init', {'path': 'first'}))
+        _ok(_invoke(inst, 'git.init', {'path': 'second'}))
+
+    # Step 2: the end of the request releases both, and only then deletes the area. The module was
+    # loaded with stubbed imports and is not in sys.modules, so its names are reached through its globals
+    instance_globals = IInstance.endInstance.__globals__
+    delete, released = instance_globals['_rmtree'], []
+
+    def rmtree(path: str) -> None:
+        """Note how many times each repository was released when the area is deleted, then delete it."""
+        released.append([repo.free.call_count for repo in made])
+        delete(path)
+
+    area = inst._work_dir
+    with patch.dict(instance_globals, {'_rmtree': rmtree}):
+        inst.endInstance()
+    assert released == [[1, 1]] and not os.path.exists(area) and inst._made == []
+
+
+def test_init_never_reopens_the_configured_clone() -> None:
+    """An init in a folder holding a repository (the configured clone's, by default) is refused, nothing replaced."""
+    # Step 1: the request clones the configured URL into "repo"
+    clones: list = []
+    inst = _request(_git_global('https://example.com/acme/tools.git'))
+    with patch.object(_pygit2_stub, 'clone_repository', side_effect=_cloned(clones)):
+        cloned = inst._repo()
+    (Path(clones[0][1]) / '.git').mkdir()
+
+    # Step 2: init with the default path names that folder: refused, and the request keeps its clone
+    assert 'exists and is not empty' in _err(_invoke(inst, 'git.init', {}))
+    assert inst._git is cloned
+    inst.endInstance()
+
+
+@pytest.mark.parametrize('auth', ['none', 'token'])
+def test_a_branch_the_remote_refuses_fails_the_push(auth: str) -> None:
+    """A reference the remote refuses (a hook, a protected branch) is an error, whatever the authentication."""
+    # Step 1: a repository on main whose remote reports each reference through the push callbacks
+    wrapper = GitRepo(repo_path='', auth_type=auth, username='u', token='t')
+    repo = wrapper._repo = MagicMock()
+    repo.head_is_unborn = False
+    repo.head.shorthand = 'main'
+    remote = MagicMock()
+    repo.remotes = {'origin': remote}
+
+    # Step 2: a refused reference fails the call with the remote's reason
+    remote.push.side_effect = lambda specs, callbacks: callbacks.push_update_reference(
+        'refs/heads/main', 'pre-receive hook declined'
+    )
+    with pytest.raises(GitError, match='push rejected by the remote .*pre-receive hook declined'):
+        wrapper.push(remote='origin')
+
+    # Step 3: an accepted reference (no message) still reports the push as before
+    remote.push.side_effect = lambda specs, callbacks: callbacks.push_update_reference('refs/heads/main', None)
+    assert wrapper.push(remote='origin') == {'remote': 'origin', 'branch': 'main', 'status': 'pushed'}
 
 
 def test_the_node_passes_its_lints() -> None:

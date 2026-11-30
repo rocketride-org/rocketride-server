@@ -72,8 +72,13 @@ returns {error, sql, valid: false}. execute, begin, commit, and rollback raise
 for invalid input (the session_id argument of earlier versions included: it is
 refused rather than ignored), for begin, commit or rollback without an open
 pipe or a commit with no transaction open, or when direct execution is
-disabled. A successful raw execution returns {rows, affected_rows}; begin,
-commit and rollback return {ok: true}. A failed
+disabled. A successful raw execution returns {rows, affected_rows}; commit
+and rollback return {ok: true}, and begin returns {ok: true, nodeId}, where
+nodeId names this node, the one holding the transaction (it is left out when
+the engine gave the node no id). Send the transaction's execute, commit and
+rollback calls to that node: a call sent to no node in particular can reach
+another node of the pipeline that also has an execute tool and run there,
+outside the transaction. A failed
 execute raises "SQL execution failed:" followed by the database's own primary
 message, identically inside a transaction and outside one. What is removed is the
 tail: SQLAlchemy's [SQL: ...] / [parameters: ...] echo, PostgreSQL's LINE n:
@@ -88,8 +93,10 @@ in the server log.
 The node keeps no connection pool of its own (PgBouncer pools in front of the
 tenant database). Each pipe has its own connection: opened by the pipe's first
 call that needs the database, closed when the pipe ends — closed by the
-client, cancelled, failed, or reaped after 60 seconds idle when its client has
-gone away. A transaction is plain tool calls on one open pipe: open a pipe,
+client, cancelled, failed, or reaped after 60 seconds with no call, whether or
+not its client is still connected (a call still running is not reaped, and
+each call starts the 60 seconds again), so keep a transaction's calls
+together. A transaction is plain tool calls on one open pipe: open a pipe,
 send begin, execute as often as needed, then commit or rollback, and close the
 pipe; any number of such cycles may run on one pipe. A pipe that ends with a
 transaction open has it rolled back. A tool call that names no pipe runs as

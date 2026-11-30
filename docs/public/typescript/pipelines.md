@@ -84,12 +84,17 @@ accumulated. Benchmarks and A/B comparisons are where an unnoticed reuse costs t
 most. Call `restart()` to apply new configuration to a running task: it puts the
 pipeline on the same control, so the control id you hold stays valid. Nothing is
 started by the restart: when the new configuration needs another engine, the
-control's next request starts it, and requests already open finish on what they
+control's next request starts it (or joins it, when it already runs for another
+holder), and requests already open finish on what they
 opened on. Until then the control reads stopped and says why: its status carries
 `awaitingRequestAfterRestart: true`, and `task` listeners get an `apaevt_task`
 `end` with `reason: 'restart'` (see [Watch progress](#watch-progress)). It runs
 with the environment `use()` sends: your client's
-`ROCKETRIDE_*` values, with the call's `env` laid over them. A `use()` whose
+`ROCKETRIDE_*` values, with the call's `env` laid over them. Only the
+restart's own `env` is laid over them: a one-off value you passed to an
+earlier `use()` or `submit()` is not kept, so pass it to
+`restart({ env })` again, or the restarted run reads that variable from your
+client's values and your account's, if either has it. A `use()` whose
 values differ from the ones your live control runs with rejects with
 `TASK_ENV_CHANGED`, naming the variables in its message and listing them in the
 exception's `names`: restart the task to apply them, or

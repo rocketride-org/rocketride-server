@@ -32,7 +32,8 @@ Three scenarios are covered:
 1. **Commit** — an INSERT inside the transaction is invisible to a standalone query (its own connection) before
    the commit, then visible after.
 2. **Rollback** — an INSERT inside the transaction leaves the table empty after rollback.
-3. **Close without commit** — closing the pipe rolls the transaction back.
+3. **Close without commit** — closing the pipe rolls the transaction back: nothing is committed, and no transaction
+   is left holding the table (a NOWAIT lock from another connection succeeds).
 
 The tests skip automatically when the engine is unreachable or the required pipe file is absent, so CI only runs
 them where Postgres infrastructure exists.
@@ -142,6 +143,31 @@ async def _count(client: RocketRideClient, token: str) -> int:
     return _row_count(await client.database.query(token=token, sql=f'SELECT count(*) AS n FROM {_TX_TABLE}'))
 
 
+async def _assert_no_transaction_holds_the_table(client: RocketRideClient, token: str) -> None:
+    """Fail when a transaction still open on another connection holds the table, without waiting for it.
+
+    A count from another connection cannot see an uncommitted INSERT, so it reads zero whether or not the
+    transaction that made it is still open. The INSERT holds a ROW EXCLUSIVE lock until its transaction ends,
+    and ACCESS EXCLUSIVE conflicts with it: taken with NOWAIT in a transaction of its own, on a pipe of its own,
+    the lock succeeds at once when nothing holds the table and fails at once when a transaction does.
+
+    Args:
+        client: The connected client.
+        token: The pipeline's token.
+    """
+    # Step 1: a transaction of its own, so the lock lasts until its rollback and touches nothing
+    async with await client.pipe(token, mime_type='text/plain') as probe:
+        await probe.tool(tool='begin')
+        try:
+            # Step 2: the conflicting lock, refused at once rather than waited for when anything holds the table
+            await probe.tool(tool='execute', input={'sql': f'LOCK TABLE {_TX_TABLE} IN ACCESS EXCLUSIVE MODE NOWAIT'})
+        except Exception as exc:
+            pytest.fail(f'A transaction still holds {_TX_TABLE} after its pipe closed: {exc}')
+        finally:
+            # Step 3: the probe's own transaction ends without touching anything
+            await probe.tool(tool='rollback')
+
+
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
@@ -203,5 +229,9 @@ async def test_closing_the_pipe_without_commit_rolls_back(pg_client_and_token):
         await pipe.tool(tool='begin')
         await pipe.tool(tool='execute', input={'sql': f"INSERT INTO {_TX_TABLE} (label) VALUES ('never committed')"})
 
+    # Nothing was committed: a commit on close would show the row here
     count = await _count(client, token)
     assert count == 0, f'Expected 0 rows after the pipe closed without commit, got {count}'
+
+    # And nothing is still open: a transaction the close left behind would hold the table, invisible to the count
+    await _assert_no_transaction_holds_the_table(client, token)

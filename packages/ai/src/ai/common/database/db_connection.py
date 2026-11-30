@@ -222,8 +222,33 @@ def shape_execute_result(result, max_rows: int, row_mode: str = 'object') -> dic
     return {'rows': [], 'affected_rows': rc if isinstance(rc, int) and rc >= 0 else 0}
 
 
+#: The code a failure carries when nothing of the pipe's transaction was committed, for certain: the commit was
+#: refused before COMMIT reached the database (no transaction open, the transaction already aborted), or the
+#: transaction was lost with its connection before anything committed it. The engine's data path copies a string
+#: ``code`` onto the error a client receives, and the SDKs end a transaction whose commit fails with it as rolled
+#: back. Any other commit failure carries no code: COMMIT reached the database, and whether it was applied is
+#: unknown to the caller (a connection lost before its answer came)
+TRANSACTION_NOT_COMMITTED = 'TRANSACTION_NOT_COMMITTED'
+
+
+class TransactionNotCommittedError(RuntimeError):
+    """The pipe's transaction is gone and nothing of it was committed; carries ``TRANSACTION_NOT_COMMITTED``."""
+
+    code = TRANSACTION_NOT_COMMITTED
+
+
+class NoTransactionOpenError(ValueError):
+    """A commit or rollback found no transaction open on the pipe: nothing to commit, so nothing was committed."""
+
+    code = TRANSACTION_NOT_COMMITTED
+
+
 class TransactionAbortedError(RuntimeError):
     """A failed statement left the transaction unrecoverable: its commit, or work joining it, is refused."""
+
+
+class AbortedCommitError(TransactionAbortedError, TransactionNotCommittedError):
+    """A commit of a transaction an earlier statement aborted: it was rolled back instead, and nothing committed."""
 
 
 class GeneratedQueryInTransactionError(ValueError):
@@ -358,7 +383,8 @@ class PipeConnection:
             The connection.
 
         Raises:
-            RuntimeError: The connection was lost while a transaction was open on it.
+            TransactionNotCommittedError: The connection was lost while a transaction was open on it; the database
+                rolled the transaction back.
         """
         with self._lock:
             # Step 1: a connection SQLAlchemy invalidated (the database went away) is no use; a transaction that was
@@ -367,7 +393,7 @@ class PipeConnection:
                 lost = self._trans is not None
                 self._drop()
                 if lost:
-                    raise RuntimeError(
+                    raise TransactionNotCommittedError(
                         'The connection to the database was lost, so the database rolled back the transaction '
                         'that was open on this pipe; nothing of it was committed. Begin again.'
                     )
@@ -563,18 +589,24 @@ class PipeConnection:
     def finish(self, *, commit: bool) -> None:
         """Commit or roll back the transaction begin opened on this pipe; the pipe keeps its connection.
 
+        A commit that fails before COMMIT is sent says so with ``TRANSACTION_NOT_COMMITTED`` (no transaction open,
+        the transaction lost with its connection, or already aborted): nothing of it was committed, for certain. A
+        failure of the COMMIT itself (the database refused it, or the connection went while it was answered) is
+        raised as the database's own error, with no code: the server cannot always tell whether it was applied.
+
         Args:
             commit: True to commit, False to roll back.
 
         Raises:
-            ValueError: No transaction is open on this pipe.
-            TransactionAbortedError: ``commit`` was asked of a transaction PostgreSQL had already aborted; it has
-                been rolled back.
+            NoTransactionOpenError: No transaction is open on this pipe.
+            TransactionNotCommittedError: The connection, and the transaction with it, was lost before this call.
+            AbortedCommitError: ``commit`` was asked of a transaction PostgreSQL had already aborted; it has been
+                rolled back.
         """
         with self._lock:
             # Step 1: checked before connecting, so a commit with nothing to commit costs no connection
             if self._trans is None:
-                raise ValueError('No transaction is open on this pipe: send begin on it first')
+                raise NoTransactionOpenError('No transaction is open on this pipe: send begin on it first')
             with self.connection() as conn:
                 # Step 2: the transaction leaves the pipe whatever happens below; the caller begins anew to retry
                 trans, savepoints = self._trans, self._savepoints
@@ -593,7 +625,7 @@ class PipeConnection:
                     self._rollback_quietly(conn)
                     raise
                 if aborted:
-                    raise TransactionAbortedError(
+                    raise AbortedCommitError(
                         'commit refused: an earlier statement failed and aborted this transaction. '
                         'It has been rolled back; no changes were committed. The pipe stays open: begin again to retry.'
                     )
@@ -715,10 +747,10 @@ class PipeConnection:
             conn: The pipe's connection.
 
         Raises:
-            RuntimeError: The connection was invalidated.
+            TransactionNotCommittedError: The connection was invalidated; the database rolled the transaction back.
         """
         if conn.invalidated:
-            raise RuntimeError(
+            raise TransactionNotCommittedError(
                 'The connection to the database was lost while this call ended its work, so the database rolled '
                 'back the transaction that was open on this pipe; nothing of it was committed. Begin again.'
             )

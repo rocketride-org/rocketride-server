@@ -72,9 +72,12 @@ directory and never imports it. One check per rule of the contract:
                    per object; releases belong in ``close``, which always runs.
                    A line carrying ``# flush-release-ok: <why>`` is exempt.
   close-unguarded  a release call in a node's ``close`` (or a method it calls
-                   through ``self.<m>()``) that no ``try``/``except`` guards: a
-                   ``close`` that raises stops the close pass of every node
-                   after it, so each release is guarded and its failure logged.
+                   through ``self.<m>()``, or a local function it calls by
+                   name) that no ``try``/``except`` guards: a ``close`` that
+                   raises stops the close pass of every node after it, so each
+                   release is guarded and its failure logged. A guard's handler
+                   catches the release's failure (not only exceptions no
+                   release raises, such as ``ValueError``) and raises nothing.
 
 The checks are best-effort static analysis: they refuse the patterns, they do
 not prove their absence. The runtime half is the two-replica test (plan 4.3).
@@ -225,6 +228,41 @@ RELEASE_FUNCTIONS = {'os': {'remove', 'removedirs', 'rmdir', 'unlink'}, 'shutil'
 
 #: The same functions called by a bare imported name.
 RELEASE_NAMES = {'rmtree'}
+
+#: Built-in exceptions a release does not raise. An ``except`` naming only these
+#: (``except ValueError``) lets a release's own failure (an ``OSError``, a driver's
+#: error) through, so it guards nothing for close-unguarded.
+NOT_RELEASE_FAILURES = frozenset(
+    {
+        'ArithmeticError',
+        'AssertionError',
+        'AttributeError',
+        'FloatingPointError',
+        'GeneratorExit',
+        'ImportError',
+        'IndexError',
+        'KeyError',
+        'KeyboardInterrupt',
+        'LookupError',
+        'ModuleNotFoundError',
+        'NameError',
+        'NotImplementedError',
+        'OverflowError',
+        'RecursionError',
+        'StopAsyncIteration',
+        'StopIteration',
+        'SyntaxError',
+        'SystemExit',
+        'TypeError',
+        'UnboundLocalError',
+        'UnicodeDecodeError',
+        'UnicodeEncodeError',
+        'UnicodeError',
+        'UnicodeTranslateError',
+        'ValueError',
+        'ZeroDivisionError',
+    }
+)
 
 #: The comment that exempts one line from flush-release; the reason follows it.
 FLUSH_RELEASE_OK = '# flush-release-ok:'
@@ -998,43 +1036,105 @@ def self_method_called(node: ast.AST, methods: Dict[str, ast.AST]) -> Optional[s
     return None
 
 
+def handler_types(handler: ast.ExceptHandler) -> Optional[List[str]]:
+    """The plain names of the exceptions ``handler`` catches (``psycopg2.Error`` gives ``Error``), None for all."""
+    # Step 1: a bare ``except:`` catches everything
+    if handler.type is None:
+        return None
+
+    # Step 2: one type or a tuple of them, each by its last name
+    named = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    names = []
+    for node in named:
+        if isinstance(node, ast.Name):
+            names.append(node.id)
+        elif isinstance(node, ast.Attribute):
+            names.append(node.attr)
+        else:
+            return None  # a type computed at run time: it may catch anything
+    return names
+
+
+def guards_releases(handler: ast.ExceptHandler) -> bool:
+    """
+    Whether ``handler`` contains a release's failure: it catches one, and raises nothing.
+
+    A release's failure is of a type no static check can name (an ``OSError``,
+    a driver's or an SDK's own error), so a handler catches one unless every
+    type it names is a built-in exception no release raises
+    (``NOT_RELEASE_FAILURES``). A handler with a ``raise`` in it, a re-raise
+    included, lets the failure out of ``close`` again.
+    """
+    # Step 1: a handler that raises, on any path, does not contain the failure
+    if any(isinstance(sub, ast.Raise) for statement in handler.body for sub in _own_walk(statement)):
+        return False
+
+    # Step 2: it catches a release's failure unless it names only exceptions no release raises
+    names = handler_types(handler)
+    return names is None or any(name not in NOT_RELEASE_FAILURES for name in names)
+
+
+def local_functions(func: ast.AST) -> Dict[str, ast.AST]:
+    """The functions ``func`` defines in its own body (not inside another function), by name."""
+    # Step 1: own_nodes yields a nested def but never enters it, so its own locals stay its own
+    return {sub.name: sub for sub in own_nodes(func) if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+
 def unguarded_releases(method: ast.AST, methods: Dict[str, ast.AST]) -> Iterator[tuple]:
     """
-    Yield ``(node, release, method name)`` for each release call ``method`` runs outside a guard.
+    Yield ``(node, release, function name)`` for each release call ``method`` runs outside a guard.
 
-    A guard is the body of a ``try`` that has an ``except``: nothing it runs,
-    the methods it calls included, raises past it. That try's handlers,
-    ``else`` and ``finally`` are not guarded. A ``self.<m>()`` call outside a
-    guard is followed into that method of the class, each method once.
-    Removing an attribute (``del self.x``) is not a release that fails.
+    A guard is the body of a ``try`` with a handler that contains a
+    release's failure (``guards_releases``): nothing it runs, the functions
+    it calls included, raises past it. That try's handlers, ``else`` and
+    ``finally`` are not guarded, and neither is the body of a try whose
+    handlers all let the failure through. A ``self.<m>()`` call outside a
+    guard is followed into that method of the class, and a call of a local
+    function by its name (``drop()``, defined in ``close`` or in a function
+    it reached) into that function, each once; a local function nothing
+    calls runs nothing. Removing an attribute (``del self.x``) is not a
+    release that fails.
     """
     seen: Set[str] = {method.name}
+    followed: Set[int] = set()
 
-    def scan(expr: ast.AST, owner: str) -> Iterator[tuple]:
-        # An expression runs whole: report its releases, follow its self-calls
+    def scan(expr: ast.AST, owner: str, local: Dict[str, ast.AST]) -> Iterator[tuple]:
+        # An expression runs whole: report its releases, follow its self-calls and its local calls
         for sub in _own_walk(expr):
+            # A release made right here
             what = released(sub, deletes=False)
             if what is not None:
                 yield sub, what, owner
+            # A method of the class it calls, followed once, with the locals that method defines
             name = self_method_called(sub, methods)
             if name is not None and name not in seen:
                 seen.add(name)
-                yield from block(methods[name].body, name)
+                yield from function(methods[name], name, {})
+            # A local function it calls by name, followed once, with the locals in scope where it is called
+            called = local.get(sub.func.id) if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) else None
+            if called is not None and id(called) not in followed:
+                followed.add(id(called))
+                yield from function(called, called.name, local)
 
-    def block(statements: List[ast.stmt], owner: str) -> Iterator[tuple]:
+    def function(func: ast.AST, owner: str, enclosing: Dict[str, ast.AST]) -> Iterator[tuple]:
+        # A function's body runs with the local functions it defines and those of the functions around it
+        yield from block(func.body, owner, {**enclosing, **local_functions(func)})
+
+    def block(statements: List[ast.stmt], owner: str, local: Dict[str, ast.AST]) -> Iterator[tuple]:
         for stmt in statements:
-            # Step 1: a nested definition runs nothing where it stands
+            # Step 1: a nested definition runs nothing where it stands; a call of it is followed
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
 
-            # Step 2: a try with a handler guards its body; the rest of the try is not guarded
+            # Step 2: a try whose handler contains a release's failure guards its body; the rest
+            # of the try, and the body of a try whose handlers let the failure through, are not guarded
             if isinstance(stmt, ast.Try) or type(stmt).__name__ == 'TryStar':
-                if not stmt.handlers:
-                    yield from block(stmt.body, owner)
+                if not any(guards_releases(handler) for handler in stmt.handlers):
+                    yield from block(stmt.body, owner, local)
                 for handler in stmt.handlers:
-                    yield from block(handler.body, owner)
-                yield from block(stmt.orelse, owner)
-                yield from block(stmt.finalbody, owner)
+                    yield from block(handler.body, owner, local)
+                yield from block(stmt.orelse, owner, local)
+                yield from block(stmt.finalbody, owner, local)
                 continue
 
             # Step 3: a compound statement runs its header, then its bodies
@@ -1046,15 +1146,15 @@ def unguarded_releases(method: ast.AST, methods: Dict[str, ast.AST]) -> Iterator
             if bodies:
                 for child in ast.iter_child_nodes(stmt):
                     if not isinstance(child, (ast.stmt, ast.match_case)):
-                        yield from scan(child, owner)
+                        yield from scan(child, owner, local)
                 for body in bodies:
-                    yield from block(body, owner)
+                    yield from block(body, owner, local)
                 continue
 
             # Step 4: a simple statement runs whole
-            yield from scan(stmt, owner)
+            yield from scan(stmt, owner, local)
 
-    yield from block(method.body, method.name)
+    yield from function(method, method.name, {})
 
 
 # =============================================================================
@@ -1077,21 +1177,48 @@ def is_state_door(expr: ast.AST) -> bool:
     )
 
 
+def module_bindings(stmt: ast.stmt) -> Set[str]:
+    """The names a module-level statement binds in the module's scope: assigned, imported, defined or caught."""
+    names: Set[str] = set()
+    for sub in _own_walk(stmt):
+        # Step 1: an assignment of any shape, a loop or ``with`` target, a walrus, a ``del``
+        if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)):
+            names.add(sub.id)
+        # Step 2: a def or class, an import, and an ``except ... as`` name
+        elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(sub.name)
+        elif isinstance(sub, (ast.Import, ast.ImportFrom)):
+            names.update((a.asname or a.name).split('.')[0] for a in sub.names)
+        elif isinstance(sub, ast.ExceptHandler) and sub.name:
+            names.add(sub.name)
+    return names
+
+
 def module_strings(tree: ast.Module) -> Dict[str, str]:
-    """The module-level names bound to a string literal (``_LOADS_KEY = 'loads'``), the last binding winning."""
+    """
+    The module-level names bound to a string literal (``_LOADS_KEY = 'loads'``), the last binding winning.
+
+    A name the module binds any other way after its literal (a value that is
+    not a string literal, an unpacking, an augmented assignment, an import, a
+    def, a binding inside an ``if``, a loop or a ``try``) is known only at
+    run time from there on, so it is dropped rather than kept at its stale
+    literal.
+    """
     bound: Dict[str, str] = {}
     for stmt in tree.body:
-        # Step 1: a plain or annotated assignment to one name
+        # Step 1: a plain or annotated assignment of a string literal to one name binds it to that text
+        name, value = None, None
         if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
             name, value = stmt.targets[0].id, stmt.value
         elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
             name, value = stmt.target.id, stmt.value
-        else:
+        if name is not None and isinstance(value, ast.Constant) and isinstance(value.value, str):
+            bound[name] = value.value
             continue
 
-        # Step 2: kept when the value is a string literal
-        if isinstance(value, ast.Constant) and isinstance(value.value, str):
-            bound[name] = value.value
+        # Step 2: every name the statement binds any other way is no longer a known literal
+        for dropped in module_bindings(stmt):
+            bound.pop(dropped, None)
     return bound
 
 

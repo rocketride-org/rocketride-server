@@ -182,11 +182,13 @@ export const PipelinesTool: React.FC<DevToolProps> = () => {
 			}
 			if (e?.event === 'apaevt_status_update' && e.body) {
 				// Incremental per-source status straight off the engine feed:
-				// the list follows the status the server announces (a request
-				// that joins a running engine sends no begin, and a server that
-				// predates the restart end announces a moved control only by
-				// its stopped status) as well as the lifecycle events. Deploy
-				// runs never touch the dev lists (same classification as the fold).
+				// the list follows the status the server announces as well as
+				// the lifecycle events, for the servers that predate two of
+				// them: one that sends no begin when a request joins a running
+				// engine (a current server sends the control its own), and one
+				// that announces a moved control only by its stopped status
+				// (a current server also sends the restart end). Deploy runs
+				// never touch the dev lists (same classification as the fold).
 				handleTaskStatus(e.body as TaskStatusEvent);
 			}
 		});

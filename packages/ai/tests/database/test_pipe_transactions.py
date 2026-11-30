@@ -41,6 +41,7 @@ import os
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -54,6 +55,7 @@ from ai.common.database import db_connection as db_connection_module
 from ai.common.database import db_global_base as db_global_base_module
 from ai.common.database.db_connection import (
     GENERATED_QUERY_IN_TRANSACTION,
+    TRANSACTION_NOT_COMMITTED,
     GeneratedQueryInTransactionError,
     PipeConnection,
     TransactionAbortedError,
@@ -954,6 +956,80 @@ def test_a_lane_batch_binds_a_column_the_open_transaction_added(glb):
     pipe.endInstance()
 
 
+def _begin_before_first(monkeypatch, pipe, method, *statements):
+    """Make the caller's begin (and ``statements``) land on the pipe just before the lane's first ``method`` scope.
+
+    The begin is another tool call on the same pipe, arriving between the lane's start and the scope in which it
+    acts on whether a transaction is open: the window a read taken outside that scope would miss.
+
+    Args:
+        monkeypatch: pytest's monkeypatch.
+        pipe: The instance.
+        method: The ``PipeConnection`` scope the lane enters (``'work'`` or ``'discarded'``).
+        *statements: SQL the transaction runs right after its begin.
+    """
+    real = getattr(PipeConnection, method)
+    began = []
+
+    @contextmanager
+    def begin_first(self):
+        """The lane's scope, with the caller's begin and its statements arriving just before the first one."""
+        # Step 1: the first scope only: the caller's calls land before the lane's work takes the pipe's lock
+        if not began:
+            began.append(True)
+            pipe.begin({})
+            for sql in statements:
+                pipe.execute({'sql': sql})
+        # Step 2: the lane's own scope, as it would have run
+        with real(self) as conn:
+            yield conn
+
+    monkeypatch.setattr(PipeConnection, method, begin_first)
+
+
+def test_a_begin_landing_before_the_lanes_column_read_keeps_the_transactions_columns_out_of_the_shared_map(
+    glb, monkeypatch
+):
+    """The lane reads the columns itself (the shared map is empty); a transaction that added one opened just before.
+
+    The read sees the transaction it runs in, so it binds the new column for this batch and publishes nothing: the
+    column exists only in the transaction, and the shared map is committed state for every caller.
+    """
+    # An empty shared map (a refresh that found no table leaves it so), and a begin with an ALTER TABLE just ahead
+    pipe = _pipe(glb)
+    glb.schema = {}
+    _begin_before_first(monkeypatch, pipe, 'discarded', 'ALTER TABLE t ADD COLUMN size INTEGER')
+
+    pipe.writeAnswers(_answers([{'v': 'a', 'size': 7}]))
+
+    # The batch bound the transaction's column; the shared map names nothing the transaction alone sees
+    assert pipe.execute({'sql': 'SELECT v, size FROM t'})['rows'] == [{'v': 'a', 'size': 7}]
+    assert 'size' not in glb.schema
+    pipe.rollback({})
+    pipe.endInstance()
+
+
+def test_a_begin_landing_before_the_lanes_table_creation_keeps_the_new_table_the_transactions(tmp_path, monkeypatch):
+    """A table the lane creates after a begin landed is created in that transaction and never published."""
+    # A node configured for a table the database does not have, and a begin just ahead of the lane's work
+    path = tmp_path / 'fresh.db'
+    sqlite3.connect(path).close()
+    glb = _SqliteGlobal(path, table='fresh')
+    glb.beginGlobal()
+    pipe = _pipe(glb)
+    _begin_before_first(monkeypatch, pipe, 'work')
+
+    pipe.writeAnswers(_answers([{'v': 'in the new table'}]))
+
+    # The transaction holds the table and its row; the shared map names neither, and the rollback takes both
+    assert pipe.execute({'sql': 'SELECT v FROM fresh'})['rows'] == [{'v': 'in the new table'}]
+    assert glb.schema == {}
+    pipe.rollback({})
+    with pytest.raises(RuntimeError, match='no such table: fresh'):
+        pipe.execute({'sql': 'SELECT v FROM fresh'})
+    pipe.endInstance()
+
+
 def test_begin_names_the_node_that_holds_the_transaction(glb):
     """The answer to begin carries the node's id as the engine's dispatch matches it, so a caller can pin the transaction."""
     # A pipe whose node the engine names db_1
@@ -1255,6 +1331,71 @@ def test_a_refused_commit_is_reported_and_the_pipe_begins_again(glb, monkeypatch
 
     assert _committed(glb) == []
     assert pipe.begin({}) == {'ok': True}
+    pipe.endInstance()
+
+
+def _abort(pipe, monkeypatch):
+    """The driver reports the open transaction aborted, as psycopg does after a failed statement."""
+    monkeypatch.setattr(db_connection_module, '_transaction_aborted', lambda conn: True)
+
+
+def _lose_the_connection(pipe, monkeypatch):
+    """The database goes away under the open transaction: SQLAlchemy invalidates the pipe's connection."""
+    pipe._db._conn.invalidate()
+
+
+@pytest.mark.parametrize(
+    'before_commit',
+    [_abort, _lose_the_connection, None],
+    ids=['aborted', 'connection-lost', 'nothing-begun'],
+)
+def test_a_commit_refused_before_it_reached_the_database_says_nothing_was_committed(glb, monkeypatch, before_commit):
+    """Refused before COMMIT was sent: the error carries the code a client reads as "nothing was committed".
+
+    The engine's data path copies a string ``code`` onto the error the client receives; the SDKs end the
+    transaction as rolled back on this code alone.
+    """
+    # A transaction holding a write (or, for the last case, none begun), then what happens before the commit
+    pipe = _pipe(glb)
+    if before_commit is not None:
+        pipe.begin({})
+        pipe.execute({'sql': "INSERT INTO t (v) VALUES ('doomed')"})
+        before_commit(pipe, monkeypatch)
+
+    # The commit is refused with the code, before anything reaches the database
+    with pytest.raises((RuntimeError, ValueError)) as refused:
+        pipe.commit({})
+    assert refused.value.code == TRANSACTION_NOT_COMMITTED
+    monkeypatch.undo()
+    assert _committed(glb) == []
+    pipe.endInstance()
+
+
+def test_a_commit_the_database_itself_fails_carries_no_code(glb):
+    """COMMIT reached the database and failed: the server does not claim to know it applied nothing.
+
+    A database's refusal at COMMIT and a connection lost while COMMIT was answered both reach the node as the
+    driver's error; only the first means nothing was committed, so neither carries the code.
+    """
+    # A child table whose key SQLite checks only at commit, with key checks on for every connection
+    raw = sqlite3.connect(glb._path)
+    raw.execute('CREATE TABLE parent (id INTEGER PRIMARY KEY)')
+    raw.execute(
+        'CREATE TABLE child (id INTEGER PRIMARY KEY, p INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)'
+    )
+    raw.commit()
+    raw.close()
+    event.listen(
+        glb.engine, 'connect', lambda dbapi_connection, record: dbapi_connection.execute('PRAGMA foreign_keys = ON')
+    )
+    pipe = _pipe(glb)
+    pipe.begin({})
+    pipe.execute({'sql': 'INSERT INTO child (p) VALUES (99)'})
+
+    # The COMMIT fails in the database's words, with no code
+    with pytest.raises(RuntimeError, match='commit failed: .*FOREIGN KEY constraint failed') as failed:
+        pipe.commit({})
+    assert getattr(failed.value, 'code', None) is None
     pipe.endInstance()
 
 

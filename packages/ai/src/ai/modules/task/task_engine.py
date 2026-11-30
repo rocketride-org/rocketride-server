@@ -1171,9 +1171,10 @@ class TaskEngine(DAPBase):
         # here, so a change of its owner's values is a change of the engine
         self.self_driven = self_driven
 
-        # The values of the control that started a self-driven engine (the
-        # server sets them when it builds one): its own work runs on them, so
-        # a control restarted with others never joins it. None otherwise
+        # The values a self-driven engine's own work runs on: the ones its
+        # start loaded (the server sets the building control's values when it
+        # builds one, and the start replaces them with what it loaded), so a
+        # control restarted with others never joins it. None otherwise
         self.started_env: Optional[Dict[str, str]] = None
 
         # Holds: the key of every control that holds this engine, with
@@ -3937,6 +3938,15 @@ class TaskEngine(DAPBase):
             # stored on self: secrets live in the task file and nowhere else.
             default_env = await self._default_env(self._pipeline)
             resolved = resolve_pipeline_env(self._pipeline, default_env)
+
+            # A source that drives itself runs its own work on exactly these
+            # values, loaded now, not on the snapshot of the control that built
+            # the engine (a stored value may have changed since that control
+            # resolved its own): they are what a control joining this engine
+            # later is compared with (``TaskServer._self_driven_env_differs``).
+            # Names only of what the spec references, as a control's values are
+            if self.self_driven:
+                self.started_env = dict(default_env)
 
             # Check it - throws on error
             self._check_pipeline(resolved)

@@ -79,12 +79,14 @@ STUB_SERVER = os.path.join(os.path.dirname(__file__), 'stub_mcp_server.py')
 
 
 class _FakeState:
-    """One caller's node state (``self.state``): JSON values with their ttl."""
+    """One caller's node state (``self.state``): JSON values with their ttl, and a lock per key."""
 
     def __init__(self):
         """Start empty."""
         self.values = {}
         self.ttls = {}
+        self._locks = {}
+        self._guard = threading.Lock()
 
     def get(self, key, default=None):
         """The stored value, a fresh copy, or ``default``."""
@@ -102,8 +104,55 @@ class _FakeState:
 
     @contextlib.contextmanager
     def lock(self, key, timeout=10.0):
-        """Hold ``key``; the MCP node never needs to."""
-        yield
+        """Serialize a read-modify-write of one key, as the state door's lock does."""
+        with self._guard:
+            held = self._locks.setdefault(key, threading.RLock())
+        with held:
+            yield
+
+
+class _FailingState(_FakeState):
+    """A caller's state whose save of a session id fails, after storing it or before."""
+
+    def __init__(self, *, stores):
+        """Fail every put; ``stores`` says whether the value lands first (an answer lost after the write)."""
+        super().__init__()
+        self.stores = stores
+
+    def put(self, key, value, ttl=None):
+        """Store the value only when the failure comes after the write, then fail."""
+        if self.stores:
+            super().put(key, value, ttl)
+        raise RuntimeError('state.put: the server did not answer')
+
+
+class _CountingLock:
+    """A lock that counts the threads that asked for it, so a test can wait until they all queue on it."""
+
+    def __init__(self):
+        """Free, and asked for by nobody yet."""
+        # The lock itself, and a condition the test waits on until enough threads have asked for it
+        self._lock = threading.Lock()
+        self._asked = threading.Condition()
+        self.asked = 0
+
+    def __enter__(self):
+        """Note the request, then wait for the lock."""
+        # Counted before the wait, so a thread queued behind the holder is already counted
+        with self._asked:
+            self.asked += 1
+            self._asked.notify_all()
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        """Let the next waiter in."""
+        self._lock.release()
+
+    def wait_for(self, count, timeout=10):
+        """Whether ``count`` threads have asked for the lock within ``timeout`` seconds."""
+        with self._asked:
+            return self._asked.wait_for(lambda: self.asked >= count, timeout=timeout)
 
 
 class _FakeServer:
@@ -382,18 +431,97 @@ def test_nothing_of_a_caller_is_left_on_the_global(monkeypatch):
 
 
 def test_parallel_first_calls_of_one_request_start_one_session(monkeypatch):
-    """Tool calls of one request racing for the session start one."""
+    """Tool calls of one request racing for the session start one, the others waiting for it."""
+    # Step 1: a request whose session lock counts who asks for it, and a start that holds until the test lets it go
     server = _FakeServer()
     inst = _request(_remote(monkeypatch, server), _FakeState())
-    threads = [
-        threading.Thread(target=inst._tool_invoke_dynamic, kwargs={'tool_name': 'srv.note', 'input_obj': {}})
-        for _ in range(6)
-    ]
+    inst._session_lock = lock = _CountingLock()
+    starting, release = threading.Event(), threading.Event()
+    start = _FakeHttpClient.start
+
+    def held_start(client):
+        """Hold the start until released: the other calls arrive while it runs."""
+        # Say the start is under way, wait for the test's word, then start as the fake does
+        starting.set()
+        release.wait(timeout=10)
+        start(client)
+
+    monkeypatch.setattr(_FakeHttpClient, 'start', held_start)
+
+    # Step 2: six calls enter together; once one is starting the session and all six have asked for the lock,
+    # the start is let go
+    entry = threading.Barrier(6)
+
+    def call():
+        """One tool call of the request, entering with the others."""
+        entry.wait(timeout=10)
+        inst._tool_invoke_dynamic(tool_name='srv.note', input_obj={})
+
+    threads = [threading.Thread(target=call) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    assert starting.wait(timeout=10) and lock.wait_for(6)
+    release.set()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    # Step 3: one session was started for the request, and it took all six calls
+    assert not any(thread.is_alive() for thread in threads)
+    assert server.started == 2 and len(server.sessions['s-2']) == 6
+
+
+def test_two_first_requests_of_one_caller_keep_one_remote_session(monkeypatch):
+    """Two first requests of one caller that each start a session end with one: the first saved; the other is ended."""
+    # Step 1: both requests' initializes finish together, so each has started a session before either saves one
+    server = _FakeServer()
+    g = _remote(monkeypatch, server)
+    state = _FakeState()
+    both_started, numbering = threading.Barrier(2), threading.Lock()
+    start = _FakeHttpClient.start
+
+    def start_together(client):
+        """Start the session (the fake numbers sessions one at a time), then wait for the other request's start."""
+        with numbering:
+            start(client)
+        both_started.wait(timeout=10)
+
+    monkeypatch.setattr(_FakeHttpClient, 'start', start_together)
+    first, second = _request(g, state), _request(g, state)
+
+    # Step 2: each request makes its first call at once
+    results = []
+
+    def call(inst):
+        """One request's first tool call."""
+        results.append(inst._tool_invoke_dynamic(tool_name='srv.note', input_obj={}))
+
+    threads = [threading.Thread(target=call, args=(inst,)) for inst in (first, second)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join(timeout=10)
-    assert server.started == 2 and len(server.sessions['s-2']) == 6
+
+    # Step 3: the saved session took both calls; the other was ended on the server instead of left behind
+    kept = state.get(_key(g))
+    assert results == [{'session': kept}, {'session': kept}]
+    assert server.started == 3 and len(server.deleted) == 2 and set(server.sessions) == {kept}
+    assert first._client.session_id == second._client.session_id == kept
+
+
+@pytest.mark.parametrize('stores', [False, True])
+def test_a_session_whose_save_failed_is_ended_unless_its_id_was_saved(monkeypatch, stores):
+    """A started session no saved id names is ended when its save fails; one the failed save stored stays."""
+    # Step 1: a first request whose save of the new session's id raises
+    server = _FakeServer()
+    inst = _request(_remote(monkeypatch, server), _FailingState(stores=stores))
+
+    # Step 2: the call fails with the save's error, and the request holds no session
+    with pytest.raises(RuntimeError, match='did not answer'):
+        inst._session()
+    assert inst._client is None
+
+    # Step 3: unsaved, the session is ended at once; saved, it is the caller's and stays on the server
+    assert ('s-2' in server.sessions) is stores and ('s-2' in server.deleted) is not stores
 
 
 def test_a_catalog_read_on_a_session_the_server_ended_replaces_it_and_reads_the_new_catalog(monkeypatch):
