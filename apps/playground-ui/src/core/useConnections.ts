@@ -34,6 +34,12 @@ export interface ConnectionsApi {
 	tree: ConnectionNode[];
 	/** True until the first read settles. */
 	loading: boolean;
+	/**
+	 * True once a read has set the tree. Until then (a first read still out,
+	 * or one that failed) the tree is the empty placeholder, so a decision
+	 * that deletes never reads "not in the tree" as "not in the store".
+	 */
+	loaded: boolean;
 	/** Why the last read or write failed, if it did. */
 	error: string | null;
 	/** Re-reads the tree. */
@@ -102,7 +108,9 @@ async function track(pending: Map<string, Set<Attempt>>, key: string, op: () => 
  * @returns {@link ConnectionsApi}.
  */
 export function useConnections(connected: boolean): ConnectionsApi {
+	// The tree as last read, whether a read has set it, whether the first read is still out, and the last failure.
 	const [tree, setTree] = useState<ConnectionNode[]>([]);
+	const [loaded, setLoaded] = useState(false);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
 	const mounted = useRef(true);
@@ -131,15 +139,20 @@ export function useConnections(connected: boolean): ConnectionsApi {
 	}, []);
 
 	const refresh = useCallback(async () => {
+		// step: this read's ticket, so an older read that answers late is dropped
 		const seq = ++readSeq.current;
 		try {
+			// step: the newest read sets the tree and marks it read; one superseded or unmounted sets nothing
 			const next = await loadTree();
 			if (!mounted.current || seq !== readSeq.current) return;
 			setTree(next);
+			setLoaded(true);
 			setError(null);
 		} catch (err) {
+			// step: a failed read keeps the tree (and `loaded`) as they were and says why
 			if (mounted.current && seq === readSeq.current) setError(failureOf(err).message);
 		} finally {
+			// step: the first read has settled either way
 			if (mounted.current) setLoading(false);
 		}
 	}, []);
@@ -201,5 +214,5 @@ export function useConnections(connected: boolean): ConnectionsApi {
 		[write]
 	);
 
-	return { tree, loading, error, refresh, openAgent, removeConnection: remove, deleteConversation, commit };
+	return { tree, loaded, loading, error, refresh, openAgent, removeConnection: remove, deleteConversation, commit };
 }

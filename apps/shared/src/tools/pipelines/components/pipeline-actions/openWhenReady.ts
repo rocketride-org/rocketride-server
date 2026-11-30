@@ -16,8 +16,9 @@
 // dropped, opening nothing, when the run ends without one (a failed start,
 // a Stop).
 //
-// Pure: which button a node shows and what a status change does to a wanted
-// open are decided here and tested without React.
+// Pure: which button a node shows, when a press may ask for a run, and what
+// a status change does to a wanted open are decided here and tested without
+// React.
 // =============================================================================
 
 import { TASK_STATE } from '../../types';
@@ -125,6 +126,44 @@ export function startToolButton({ isSource, sourceKind, live, canStart, hostsToo
  */
 export function startActionButton(button: IStartToolButton, disabled: boolean): IActionButton {
 	return { key: `start/${button.appId}`, kind: 'start', label: button.label, disabled };
+}
+
+// =============================================================================
+// THE PRESS
+// =============================================================================
+
+/** Whether a press's run request is out, kept by the caller across renders (a ref). */
+export interface IPressGate {
+	/** True from a press until its request answers. */
+	out: boolean;
+}
+
+/**
+ * Sends one press through its gate, so a run is asked for once however fast
+ * the button is pressed again. While an earlier press's request is out the
+ * press is refused and sends nothing. Otherwise the gate closes before the
+ * request is sent and opens again once its answer settles, whether it
+ * answered, failed or threw; `onBusy` hears both edges, so the button is
+ * drawn busy for exactly that long.
+ *
+ * @param gate - The caller's gate.
+ * @param press - Sends the request; its answer may come back at once or later.
+ * @param onBusy - Told true as the gate closes, false as it opens.
+ * @returns The request's answer, or null when the press was refused.
+ */
+export function pressOnce<T>(gate: IPressGate, press: () => T | PromiseLike<T>, onBusy: (busy: boolean) => void): Promise<T> | null {
+	// step: an earlier press's request is still out: this press sends nothing
+	if (gate.out) return null;
+	// step: the gate closes before the request is sent, so a press made meanwhile is refused
+	gate.out = true;
+	onBusy(true);
+	// step: the request is sent now; a throw becomes the answer's failure, so the gate still opens
+	const answer = new Promise<T>((resolve) => resolve(press()));
+	// step: however the answer settles, the gate opens and the button takes presses again
+	return answer.finally(() => {
+		gate.out = false;
+		onBusy(false);
+	});
 }
 
 // =============================================================================

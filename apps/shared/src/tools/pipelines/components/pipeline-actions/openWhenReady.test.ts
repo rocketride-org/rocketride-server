@@ -13,8 +13,8 @@ import { test } from 'node:test';
 import { TASK_STATE } from '../../types';
 import { actionButtons } from './openTool';
 import type { IOpenToolNote } from './openTool';
-import { afterPress, isRunEnded, isRunLive, REQUEST_SOURCE_APP, startActionButton, startToolButton, wantOpen, wantedOpenMessage, wantedOpenStep } from './openWhenReady';
-import type { IRunStatus, IStartToolButton } from './openWhenReady';
+import { afterPress, isRunEnded, isRunLive, pressOnce, REQUEST_SOURCE_APP, startActionButton, startToolButton, wantOpen, wantedOpenMessage, wantedOpenStep } from './openWhenReady';
+import type { IPressGate, IRunStatus, IStartToolButton } from './openWhenReady';
 
 // ==== Fixtures ===============================================================
 
@@ -100,6 +100,66 @@ test('the strip draws the start button alone, as a primary press, disabled with 
 	// Its key never collides with a note's button for the same app
 	const noteKeys = actionButtons([PLAYGROUND_NOTE], true, false).map((b) => b.key);
 	assert.ok(!noteKeys.includes(startActionButton(button, false).key));
+});
+
+// ==== The press ==============================================================
+
+/** A host's run request that answers when the test says. */
+function heldRun() {
+	// step: each press counts as one request sent and keeps its answer for the test to give
+	let answer: (started: boolean) => void = () => undefined;
+	let sent = 0;
+	const press = () => {
+		sent += 1;
+		return new Promise<boolean>((resolve) => (answer = resolve));
+	};
+	return { press, answer: (started: boolean) => answer(started), sent: () => sent };
+}
+
+test('a second press before the first run request answers sends nothing; the button is busy until it answers', async () => {
+	const gate: IPressGate = { out: false };
+	const busy: boolean[] = [];
+	const run = heldRun();
+	const first = pressOnce(gate, run.press, (b) => busy.push(b));
+	assert.ok(first);
+	// Pressed again (twice) while the first request is out: refused, nothing sent
+	assert.equal(pressOnce(gate, run.press, (b) => busy.push(b)), null);
+	assert.equal(pressOnce(gate, run.press, (b) => busy.push(b)), null);
+	assert.equal(run.sent(), 1);
+	assert.deepEqual(busy, [true]);
+	// The host answers: the answer comes through, the button is free, and the next press goes out
+	run.answer(true);
+	assert.equal(await first, true);
+	assert.deepEqual(busy, [true, false]);
+	const second = pressOnce(gate, run.press, (b) => busy.push(b));
+	assert.ok(second);
+	assert.equal(run.sent(), 2);
+	run.answer(false);
+	assert.equal(await second, false);
+});
+
+test('a request that fails, throws, or answers at once still frees the button', async () => {
+	const gate: IPressGate = { out: false };
+	const busy: boolean[] = [];
+	// A refused request (the host rejects): the gate opens, the failure is passed on
+	const failed = pressOnce(gate, () => Promise.reject(new Error('refused')), (b) => busy.push(b));
+	await assert.rejects(failed!, /refused/);
+	assert.equal(gate.out, false);
+	// A press that throws before it sends: the same
+	const thrown = pressOnce(
+		gate,
+		() => {
+			throw new Error('no project');
+		},
+		(b) => busy.push(b)
+	);
+	await assert.rejects(thrown!, /no project/);
+	assert.equal(gate.out, false);
+	// A host whose run answers nothing (void): free again once that settles
+	const quiet = pressOnce(gate, () => undefined, (b) => busy.push(b));
+	assert.equal(await quiet, undefined);
+	assert.equal(gate.out, false);
+	assert.deepEqual(busy, [true, false, true, false, true, false]);
 });
 
 // ==== The wanted open ========================================================

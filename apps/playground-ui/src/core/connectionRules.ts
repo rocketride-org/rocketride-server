@@ -4,14 +4,15 @@
 // =============================================================================
 
 /**
- * When a connection's row is written, and where a connection moves once its
- * agent is read. Shared by the browser app and the dev tool, so both keep
- * one connection per source and both date a connection by its last open
- * (the browser lands on the newest). Pure functions over plain data, so
- * node:test drives them directly.
+ * When a connection's row is written, where a connection moves once its
+ * agent is read, and when the row it moved from may be removed. Shared by
+ * the browser app and the dev tool, so both keep one connection per source
+ * and both date a connection by its last open (the browser lands on the
+ * newest). Pure functions over plain data (the one store read is passed
+ * in), so node:test drives them directly.
  */
 
-import type { AgentSessionGroup } from './history';
+import type { AgentSessionGroup, ConnectionNode } from './history';
 import type { AgentSource } from './model';
 import { connectionKey } from './sources';
 import type { ConnectionLabel } from './useConnections';
@@ -61,4 +62,62 @@ export function movedKey(source: AgentSource | null, openedWith: string, session
 	// step: a connection already under its source's address, or an agent with no source, stays too
 	const key = connectionKey(source, openedWith);
 	return key !== openedWith ? key : null;
+}
+
+// =============================================================================
+// THE PLACEHOLDER
+// =============================================================================
+
+/**
+ * Whether a move may remove the row under the address a connection moved
+ * from (the placeholder an open that could not read its pipe wrote there).
+ * Removing a connection deletes every conversation stored under it, so the
+ * row goes only when a tree that has been read holds it with nothing under
+ * it. Before a read has set the tree, the empty tree says nothing about the
+ * store; a row the tree does not hold is one the move cannot see. Either
+ * way the row stays: an empty row left behind costs a line in the tree, a
+ * wrong removal costs the conversations.
+ *
+ * @param tree - The connections as last read.
+ * @param loaded - Whether a read has set the tree.
+ * @param id - The address the connection moved from.
+ * @returns True when the row is to be removed.
+ */
+export function placeholderRemovable(tree: ReadonlyArray<Pick<ConnectionNode, 'group' | 'conversations'>>, loaded: boolean, id: string): boolean {
+	// step: an unread tree says nothing about what the row holds, so nothing is removed on it
+	if (!loaded) return false;
+	// step: a row the tree does not hold is not known to be empty, so it is left alone
+	const node = tree.find((n) => n.group.id === id);
+	if (!node) return false;
+	// step: only a row the tree shows with no conversation under it goes
+	return node.conversations.length === 0;
+}
+
+/**
+ * Whether the placeholder is removed, decided in two gates. The first is
+ * {@link placeholderRemovable} over the tree, synchronous: a tree that says
+ * anything but "read, and empty" ends it, and the store is never asked. The
+ * tree holds only the newest conversations, though, so an empty row there
+ * may still have older ones stored; the second gate asks the store about
+ * its whole catalog. The row goes only when that read succeeds and says
+ * the connection holds none: a failed or refused read, or any answer but
+ * "none", keeps it.
+ *
+ * @param tree - The connections as last read.
+ * @param loaded - Whether a read has set the tree.
+ * @param id - The address the connection moved from.
+ * @param storeHolds - Asks the store whether any conversation is kept under an address.
+ * @returns True when the row is to be removed.
+ */
+export async function placeholderConfirmed(tree: ReadonlyArray<Pick<ConnectionNode, 'group' | 'conversations'>>, loaded: boolean, id: string, storeHolds: (id: string) => Promise<boolean>): Promise<boolean> {
+	// step: the tree's gate first: an unread tree, a row it does not hold, or a row with
+	// conversations keeps the row without asking the store
+	if (!placeholderRemovable(tree, loaded, id)) return false;
+	try {
+		// step: the store's own answer over its whole catalog; only a plain "none" removes
+		return (await storeHolds(id)) === false;
+	} catch {
+		// step: a failed or refused read is no answer, and nothing is deleted on no answer
+		return false;
+	}
 }

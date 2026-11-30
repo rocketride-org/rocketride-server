@@ -95,6 +95,8 @@ interface INodeStatusProps {
 	startTool?: IStartToolButton | null;
 	/** Presses Play for {@link startTool} and records that its front end is wanted. */
 	onStartTool?: () => void;
+	/** The start button's press is out (its run request has not answered): the button is drawn disabled. */
+	startToolBusy?: boolean;
 	/** The status line while a wanted open waits for its run ("The Playground opens when it is ready"); null = the run's own. */
 	waitText?: string | null;
 }
@@ -107,9 +109,9 @@ interface INodeStatusProps {
  * @param props - {@link INodeStatusProps}.
  * @returns The footer, or null when there is nothing to show.
  */
-export default function NodeStatus({ componentProvider, isSourceNode, taskStatus, componentPipeCounts, totalPipes, onOpenStatus, onOpenLink, onOpenTool, openTools, serverHost, onCreateEndpointKey, displayName, params, startTool, onStartTool, waitText }: INodeStatusProps): ReactElement | null {
-	// A request source that is not live: its start button, drawn alone
-	const startActions = startTool && onStartTool ? <PipelineActions startTool={startTool} onStartTool={onStartTool} displayName={displayName} /> : null;
+export default function NodeStatus({ componentProvider, isSourceNode, taskStatus, componentPipeCounts, totalPipes, onOpenStatus, onOpenLink, onOpenTool, openTools, serverHost, onCreateEndpointKey, displayName, params, startTool, onStartTool, startToolBusy = false, waitText }: INodeStatusProps): ReactElement | null {
+	// A request source that is not live: its start button, drawn alone, disabled while its press is out
+	const startActions = startTool && onStartTool ? <PipelineActions startTool={startTool} onStartTool={onStartTool} disabled={startToolBusy} displayName={displayName} /> : null;
 
 	// ========================================================================
 	// Source node, never run: the start button alone

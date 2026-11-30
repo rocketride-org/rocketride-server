@@ -96,7 +96,7 @@ export interface IPipelineActionsProps {
 	tools?: IOpenToolNote[];
 	/** The source component the notes belong to: tells its own endpoint note from a database node's. */
 	sourceId?: string;
-	/** Inert strip: the panel is replaying a past run and these buttons act on the LIVE task (pointer and keyboard alike). */
+	/** Inert strip (pointer and keyboard alike): the panel is replaying a past run and these buttons act on the LIVE task, or the start button's press is still out. */
 	disabled?: boolean;
 	/** Host address used to replace `{host}` placeholders in URLs. */
 	host?: string;

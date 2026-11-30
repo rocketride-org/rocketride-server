@@ -56,6 +56,14 @@ export interface StoreAnswer {
 	entries: IPipeEntry[];
 }
 
+/** The row the user put the highlight on (an arrow key, the pointer), with the term it was put on under. */
+export interface HighlightPick {
+	/** The term in the field when the row was picked, as typed. */
+	term: string;
+	/** The picked row's key. */
+	key: string;
+}
+
 // =============================================================================
 // ROWS
 // =============================================================================
@@ -163,4 +171,27 @@ export function moveHighlight(index: number, delta: number, count: number): numb
 	if (count === 0) return -1;
 	if (index < 0) return delta > 0 ? 0 : count - 1;
 	return Math.min(count - 1, Math.max(0, index + delta));
+}
+
+/**
+ * Where the highlight is, given the lists as they stand. A row picked under
+ * the term in the field stays highlighted wherever the lists move it (a
+ * store answer or a Play run that arrives after an arrow key adds rows
+ * around it), so Enter opens the row the user chose. A new term, or a
+ * picked row the lists no longer hold, starts again on the first row; an
+ * empty field with nothing picked highlights nothing.
+ *
+ * @param rows - Every row, in the order the arrows walk them.
+ * @param term - The search term in the field, as typed.
+ * @param picked - The row last picked, if any.
+ * @returns The highlight's index (-1 for none).
+ */
+export function highlightAt(rows: ReadonlyArray<OpenRow>, term: string, picked: HighlightPick | null): number {
+	// step: the picked row, when it was picked under this term and the lists still hold it
+	if (picked && picked.term === term) {
+		const at = rows.findIndex((row) => row.key === picked.key);
+		if (at >= 0) return at;
+	}
+	// step: otherwise a term starts on its first row, and an empty field highlights nothing
+	return term.trim() && rows.length > 0 ? 0 : -1;
 }

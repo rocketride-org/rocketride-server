@@ -22,8 +22,8 @@ import { fetchOwnPipes, searchStorePipes } from 'shared/components/pipe-picker';
 import type { IPipeEntry, PipeCatalogCall } from 'shared/components/pipe-picker';
 import { PANEL_HOVER_BG, panelStyles } from 'shared/tools/core/chrome/panelStyles';
 import { AgentTile } from './AgentTile';
-import { addressRow, allRows, moveHighlight, pipeRows, runningRows, storeRows } from '../core/openList';
-import type { OpenRow, OpenSection, StoreAnswer, TaskLike } from '../core/openList';
+import { addressRow, allRows, highlightAt, moveHighlight, pipeRows, runningRows, storeRows } from '../core/openList';
+import type { HighlightPick, OpenRow, OpenSection, StoreAnswer, TaskLike } from '../core/openList';
 import { failureOf } from '../core/send';
 
 // =============================================================================
@@ -123,7 +123,8 @@ export const OpenSearch: React.FC<IOpenSearchProps> = ({ simple, alwaysOpen, onO
 	const { client, isConnected } = useShellConnection();
 	const [term, setTerm] = useState('');
 	const [focused, setFocused] = useState(false);
-	const [highlight, setHighlight] = useState(-1);
+	// The row the user put the highlight on, by key, so a list that changes under it keeps it.
+	const [picked, setPicked] = useState<HighlightPick | null>(null);
 	const [own, setOwn] = useState<Loaded<IPipeEntry[]>>({ value: [], loading: true, error: null });
 	const [store, setStore] = useState<Loaded<StoreAnswer>>({ value: { term: '', entries: [] }, loading: false, error: null });
 	const [tasks, setTasks] = useState<TaskLike[]>([]);
@@ -209,35 +210,52 @@ export const OpenSearch: React.FC<IOpenSearchProps> = ({ simple, alwaysOpen, onO
 	}, [own, store, tasks, term, simple]);
 	const rows = useMemo(() => allRows(sections), [sections]);
 
-	// The highlight starts on the first row whenever the lists change under a term.
-	useEffect(() => {
-		setHighlight(term.trim() && rows.length > 0 ? 0 : -1);
-	}, [rows, term]);
+	// The highlight stays on the row picked under this term wherever an answer that
+	// arrives later moves it; a new term, or a picked row that left, starts on the first row.
+	const highlight = useMemo(() => highlightAt(rows, term, picked), [rows, term, picked]);
 
 	// ── Moves ─────────────────────────────────────────────────────────────
-	// The field gives up the focus (a clicked row kept it), so the tree comes back.
+
+	/**
+	 * Opens a row and gives the tree back.
+	 *
+	 * @param row - The row to open.
+	 */
 	const openRow = useCallback(
 		(row: OpenRow) => {
+			// step: the search is done: its term and pick go
 			setTerm('');
-			setHighlight(-1);
+			setPicked(null);
+			// step: the field gives up the focus (a clicked row kept it), so the tree comes back
 			if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
 			onOpen(row.address, row.name);
 		},
 		[onOpen]
 	);
 
+	/**
+	 * The field's keys: the arrows move the highlight, Enter opens it, Esc clears the search.
+	 *
+	 * @param e - The key event.
+	 */
 	const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>): void => {
 		if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+			// step: the arrow picks the next row (stopping at the ends); the pick keeps it
+			// highlighted while answers that arrive later change the lists around it
 			e.preventDefault();
-			setHighlight((cur) => moveHighlight(cur, e.key === 'ArrowDown' ? 1 : -1, rows.length));
+			const next = rows[moveHighlight(highlight, e.key === 'ArrowDown' ? 1 : -1, rows.length)];
+			if (next) setPicked({ term, key: next.key });
 		} else if (e.key === 'Enter') {
+			// step: Enter opens the highlighted row, when there is one
 			const row = rows[highlight];
 			if (!row) return;
 			e.preventDefault();
 			openRow(row);
 		} else if (e.key === 'Escape') {
+			// step: Esc clears the search and its pick, and gives the tree back
 			e.preventDefault();
 			setTerm('');
+			setPicked(null);
 			e.currentTarget.blur();
 		}
 	};
@@ -268,7 +286,7 @@ export const OpenSearch: React.FC<IOpenSearchProps> = ({ simple, alwaysOpen, onO
 											aria-selected={at === highlight}
 											title={row.address}
 											style={{ ...styles.row, ...(at === highlight ? styles.highlighted : {}) }}
-											onMouseEnter={() => setHighlight(at)}
+											onMouseEnter={() => setPicked({ term, key: row.key })}
 											// Keep the field's focus through the click, so the lists stay until the row opens.
 											onMouseDown={(e) => e.preventDefault()}
 											onClick={() => openRow(row)}

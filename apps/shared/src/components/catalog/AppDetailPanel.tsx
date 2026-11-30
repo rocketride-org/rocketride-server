@@ -13,7 +13,7 @@ import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
 import { ChevronLeft, Check } from 'lucide-react';
-import { getShellApi } from 'shell';
+import { Banner, getShellApi } from 'shell';
 import type { AppManifestEntry } from 'shell';
 import { iconOf, type ICatalogPalette } from './palette';
 import { entryLabel, isAgentEntry } from './agentEntry';
@@ -56,6 +56,8 @@ interface AppDetailPanelProps {
 	ctaLabel: string;
 	/** Called when the CTA button is clicked. */
 	onCta: (app: AppManifestEntry) => void;
+	/** A warning shown under the CTA (an agent this host cannot open says so); absent = none. */
+	notice?: string;
 	/** Render full-screen (mobile) instead of the 60%-width slide-in. */
 	isMobile?: boolean;
 	/** True for a brief window right after the app was added — plays a one-shot success animation on the CTA. */
@@ -165,7 +167,7 @@ const ApiGroup: React.FC<ApiGroupProps> = ({ s, title, hint, rows, idOf, onEndpo
  * an agent's panel ends with its API (its address, its sources, its other nodes).
  */
 export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
-	app, t, open, onClose, ctaLabel, onCta, isMobile = false, justAdded = false,
+	app, t, open, onClose, ctaLabel, onCta, notice, isMobile = false, justAdded = false,
 }) => {
 	const apiS = useMemo(() => apiStyles(t), [t]);
 	const [readmeContent, setReadmeContent] = useState('');
@@ -391,6 +393,13 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 								? <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Check size={15} /> Added</span>
 								: ctaLabel}
 						</button>
+
+						{/* Why the action cannot open the entry here (an agent on a host that predates agents) */}
+						{notice && (
+							<div style={{ marginTop: 12 }}>
+								<Banner variant="warning">{notice}</Banner>
+							</div>
+						)}
 					</div>
 				</div>
 

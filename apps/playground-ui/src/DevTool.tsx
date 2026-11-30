@@ -33,7 +33,8 @@ import { AgentPicker } from './components/AgentPicker';
 import { ConnectionsTree } from './components/ConnectionsTree';
 import { ConversationPane } from './components/ConversationPane';
 import { loadAgent } from './core/agentInfo';
-import { movedKey, rowWanted } from './core/connectionRules';
+import { movedKey, placeholderConfirmed, rowWanted } from './core/connectionRules';
+import { hasConversations } from './core/history';
 import type { AgentSessionMeta } from './core/history';
 import type { AgentInfo } from './core/model';
 import { useSelection, useViewChoice } from './core/selection';
@@ -104,7 +105,7 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 	const [onItsOwn, setOnItsOwn] = useState<ReadonlySet<string>>(new Set());
 	// Connections opened under a pipe's address whose frame has read the source they belong under, by that address.
 	const [moves, setMoves] = useState<Readonly<Record<string, PendingMove>>>({});
-	const { tree, commit, openAgent, removeConnection } = connections;
+	const { tree, loaded, commit, openAgent, removeConnection } = connections;
 	// The tree as of the latest render, for handlers subscribed once.
 	const treeRef = useRef(tree);
 	treeRef.current = tree;
@@ -159,18 +160,24 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 	/**
 	 * Moves a connection open under a pipe's address to its source's, once its
 	 * frame has read it: the row under the source records the open, the
-	 * pipe's row goes when it holds no conversations (it was only the
-	 * placeholder an unread open wrote) and stays when it holds older ones,
-	 * and the source's tab takes the pipe's place in front.
+	 * pipe's row goes when the read tree shows it with no conversations and
+	 * the store confirms none is kept under it (it was only the placeholder
+	 * an unread open wrote) and stays otherwise, and the source's tab takes
+	 * the pipe's place in front.
+	 *
+	 * @param from - The pipe's address the connection is open under.
+	 * @param move - Where it belongs, and the agent's label.
 	 */
 	const moveConnection = useCallback(
 		(from: string, move: PendingMove) => {
 			// step: the source's row first, so the tree never lacks the connection
 			void openAgent(move.to, move.label);
-			// step: the pipe's row goes only when the tree holds nothing under it: a removal
-			// deletes every conversation the group has, so one kept there keeps its row
-			const node = treeRef.current.find((n) => n.group.id === from);
-			if (!node || node.conversations.length === 0) void removeConnection(from);
+			// step: the pipe's row goes only when a read tree shows it with nothing under it and the
+			// store, asked about its whole catalog, confirms none is kept there: a removal deletes
+			// every conversation the group has, so anything less certain keeps it (placeholderConfirmed)
+			void placeholderConfirmed(treeRef.current, loaded, from, hasConversations).then((gone) => {
+				if (gone) void removeConnection(from);
+			});
 			// step: the source's tab opens before the pipe's closes, so the host never fronts a
 			// third one between; a single-frame host's one frame follows the 'open'
 			documents?.open(move.to, move.label.name);
@@ -178,14 +185,17 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 			channel.sendEvent('open', { connectionId: move.to, sessionId: null } satisfies OpenEvent);
 			markActive({ connectionId: move.to, sessionId: null });
 		},
-		[channel, documents, markActive, openAgent, removeConnection]
+		[channel, documents, loaded, markActive, openAgent, removeConnection]
 	);
 
 	// A connection waiting to move moves when its tab is the one in front: moved from
-	// behind, its new tab would come to the front over the one the user is on.
+	// behind, its new tab would come to the front over the one the user is on. It also
+	// waits for a read to set the tree, because the move decides from the tree whether
+	// the pipe's row may go (a tab the host restored can read its agent first).
 	useEffect(() => {
 		const move = shownConnection ? moves[shownConnection] : undefined;
-		if (!shownConnection || !move) return;
+		// step: nothing waits on the tab in front, or the tree is not read yet (this runs again once it is)
+		if (!shownConnection || !move || !loaded) return;
 		// step: off the waiting list first, so the re-render the move causes never runs it twice
 		setMoves((cur) => {
 			const next = { ...cur };
@@ -196,7 +206,7 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 		// conversation any more, so the conversation stays where it is kept
 		if (shownSessions[shownConnection]) return;
 		moveConnection(shownConnection, move);
-	}, [moveConnection, moves, shownConnection, shownSessions]);
+	}, [loaded, moveConnection, moves, shownConnection, shownSessions]);
 
 	// ── Frames → controller ───────────────────────────────────────────────
 	useEffect(() => {
