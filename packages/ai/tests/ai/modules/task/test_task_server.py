@@ -123,6 +123,7 @@ def _make_control(*, key=KEY, user_id='user-1', team_id='team-1', task=None, ttl
         deployment=None,
         registered_at=0.0,
         launch_owner=None,
+        draining=[],
         task=task or MagicMock(),
     )
 

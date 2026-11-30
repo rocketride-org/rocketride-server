@@ -63,7 +63,7 @@
 		"tenki.pause_retention_hours": {
 			"type": "integer",
 			"title": "Pause Retention (hours)",
-			"description": "How long Luxor keeps a caller's paused session, memory and files, before discarding them. The caller's request within this time resumes it where it left off; after it, their next request starts a new, empty session. The node keeps the session's id for the caller for one running stretch plus this, at most seven days. Luxor's own default is seven days; a session its caller left behind should not hold its code that long.",
+			"description": "How long Luxor keeps a caller's paused session, memory and files, before discarding them. The node keeps the session's id for the caller for one running stretch plus this after their last request, but never more than seven days: the caller's request within that time resumes the session where it left off, and after it their next request starts a new, empty session. A retention near or above seven days is cut short by that cap, and a paused session the node no longer reaches stays on Luxor until this time ends. Luxor's own default is seven days; a session its caller left behind should not hold its code that long.",
 			"default": 24,
 			"minimum": 1,
 			"maximum": 8760

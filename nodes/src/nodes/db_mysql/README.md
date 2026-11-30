@@ -118,11 +118,10 @@ goes away. DDL is the exception MySQL makes: it commits the transaction open
 before it implicitly, so a transaction that ran DDL cannot be rolled back past
 it, though `rollback` still answers `{ok: true}`. A commit the node refuses
 (the transaction lost with its connection, for example) carries the
-`TRANSACTION_NOT_COMMITTED` code only when nothing of the transaction can have
-been committed. After a statement that may have committed part of it (DDL or
-another statement MySQL commits implicitly, SQL that commits, or text holding
-more than one statement) the refusal carries no code: check what is in the
-database before repeating the work. A tool call that names no pipe runs as
+`TRANSACTION_NOT_COMMITTED` code only when nothing was written or committed
+since the pipe's last `begin` (a savepoint statement aside); otherwise it
+carries none, whatever the SQL: check what is in the database before
+repeating the work. A tool call that names no pipe runs as
 one committed unit on a connection of its own; `begin`, `commit` and
 `rollback` without an open pipe are refused,
 because the transaction would end with the call. While a transaction is open

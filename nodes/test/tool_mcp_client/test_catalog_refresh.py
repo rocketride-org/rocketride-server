@@ -34,33 +34,43 @@ sys.path.insert(0, _NODE_SRC)
 
 
 def _ensure_iglobal_import_stubs():
-    """Provide the minimal engine imports required by the real IGlobal module."""
+    """Provide the minimal engine imports required by the real IGlobal module; return the names added to rocketlib.
+
+    A rocketlib already loaded is extended in place, never replaced, so its own
+    exports stay; the names added to it are returned, for the import window to
+    take off it again.
+    """
+    # Step 1: the loaded rocketlib or a stand-in, given each engine name it lacks; the names added are remembered
     rocketlib = sys.modules.get('rocketlib') or types.ModuleType('rocketlib')
-    if not hasattr(rocketlib, 'IGlobalBase'):
-        rocketlib.IGlobalBase = type('IGlobalBase', (), {})
-    if not hasattr(rocketlib, 'IInstanceBase'):
-        rocketlib.IInstanceBase = type('IInstanceBase', (), {})
-    if not hasattr(rocketlib, 'OPEN_MODE'):
-        rocketlib.OPEN_MODE = type('OPEN_MODE', (), {'CONFIG': 'config'})
-    if not hasattr(rocketlib, 'warning'):
-        rocketlib.warning = lambda *_args, **_kwargs: None
+    stubs = {
+        'IGlobalBase': type('IGlobalBase', (), {}),
+        'IInstanceBase': type('IInstanceBase', (), {}),
+        'OPEN_MODE': type('OPEN_MODE', (), {'CONFIG': 'config'}),
+        'warning': lambda *_args, **_kwargs: None,
+    }
+    added = [name for name in stubs if not hasattr(rocketlib, name)]
+    for name in added:
+        setattr(rocketlib, name, stubs[name])
     sys.modules['rocketlib'] = rocketlib
 
+    # Step 2: empty stand-ins for the ai packages the import passes through
     for name in ('ai', 'ai.common'):
         if name not in sys.modules:
             sys.modules[name] = types.ModuleType(name)
 
+    # Step 3: the node's package, so its modules import by their package-relative names
     if 'tool_mcp_client' not in sys.modules:
         package = types.ModuleType('tool_mcp_client')
         package.__path__ = [str(Path(_NODE_SRC).resolve())]
         sys.modules['tool_mcp_client'] = package
+    return added
 
 
 # Stub engine-only deps just long enough to import the node, then restore
 # sys.modules so the stubs never leak to sibling tests (see _sys_modules_guard).
 _CORE_STUBS = ('rocketlib', 'ai', 'ai.common')
 _saved_core = {_name: sys.modules.get(_name) for _name in _CORE_STUBS}
-_ensure_iglobal_import_stubs()
+_added_to_rocketlib = _ensure_iglobal_import_stubs()
 try:
     from tool_mcp_client import IGlobal as iglobal_module  # noqa: E402
     from tool_mcp_client.IGlobal import (  # noqa: E402
@@ -71,6 +81,11 @@ try:
     from tool_mcp_client.IInstance import IInstance  # noqa: E402
     from tool_mcp_client.mcp_stdio_client import McpStdioClient, McpToolDef  # noqa: E402
 finally:
+    # The names added to a rocketlib loaded before come off it again (the node's modules keep what they imported),
+    # then every sys.modules entry is put back, so no stub outlives the import
+    if _saved_core['rocketlib'] is not None:
+        for _attr in _added_to_rocketlib:
+            delattr(_saved_core['rocketlib'], _attr)
     for _name, _mod in _saved_core.items():
         if _mod is None:
             sys.modules.pop(_name, None)

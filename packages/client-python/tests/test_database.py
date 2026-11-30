@@ -402,6 +402,84 @@ class TestTransaction:
         assert pipe.tools == ['begin', 'commit']
 
     @pytest.mark.asyncio
+    async def test_a_rollback_while_another_rollback_awaits_its_answer_waits_for_it(self):
+        """A second rollback says the transaction ended only once the first is answered and the pipe closed."""
+        # A transaction whose rollback answer is held until released
+        api, fake = make_api()
+        tx = await api.transaction(token=TOKEN)
+        answered = asyncio.Event()
+        pipe = fake.pipes[0]
+        answer = pipe.tool
+
+        async def slow_rollback(*, tool, node_id='', input=None):
+            """The rollback's answer arrives only once released."""
+            if tool == 'rollback':
+                await answered.wait()
+            return await answer(tool=tool, node_id=node_id, input=input)
+
+        # The first rollback waits for its answer; the second, called meanwhile, has not finished
+        pipe.tool = slow_rollback
+        first = asyncio.ensure_future(tx.rollback())
+        await asyncio.sleep(0)
+        second = asyncio.ensure_future(tx.rollback())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not second.done()
+
+        # Once the first is answered and the pipe closed, both say it ended without a commit; one rollback was sent
+        answered.set()
+        assert await first == {'ok': True}
+        assert await second == {'ok': True}
+        assert pipe.tools == ['begin', 'rollback']
+        assert pipe.closes == 1
+
+    @pytest.mark.asyncio
+    async def test_a_rollback_while_a_close_is_under_way_waits_for_the_close(self):
+        """A rollback called while the pipe is closing says the transaction ended only once the pipe has closed."""
+        # A transaction whose pipe close is held until released
+        api, fake = make_api()
+        tx = await api.transaction(token=TOKEN)
+        released = asyncio.Event()
+        pipe = fake.pipes[0]
+        close = pipe.close
+
+        async def slow_close():
+            """The pipe closes only once released."""
+            await released.wait()
+            return await close()
+
+        # The close is under way; the rollback, called meanwhile, has not finished
+        pipe.close = slow_close
+        closing = asyncio.ensure_future(tx.close())
+        await asyncio.sleep(0)
+        rollback = asyncio.ensure_future(tx.rollback())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not rollback.done()
+
+        # Once the pipe has closed, the rollback says it ended without a commit, sending nothing
+        released.set()
+        await closing
+        assert await rollback == {'ok': True}
+        assert pipe.tools == ['begin']
+        assert pipe.closes == 1
+
+    @pytest.mark.asyncio
+    async def test_named_params_are_refused_before_anything_is_sent(self):
+        """Only SQL nodes hold transactions and they bind positionally: a dict of params raises, a list binds."""
+        api, fake = make_api()
+        tx = await api.transaction(token=TOKEN)
+        with pytest.raises(ValueError, match='positional bind values'):
+            await tx.query(sql='SELECT :id', params={'id': 7})
+        assert fake.pipes[0].tools == ['begin']
+
+        # Positional values still bind, and the transaction is still open
+        await tx.query(sql='SELECT $1', params=[7])
+        assert fake.pipes[0].tool_calls[1]['input'] == {'sql': 'SELECT $1', 'params': [7]}
+        assert tx.is_open
+        await tx.close()
+
+    @pytest.mark.asyncio
     async def test_a_transaction_without_a_node_goes_to_the_node_that_took_begin(self):
         """A begin sent to no node names the node that took it; every later call of the transaction targets that node."""
         # A server whose begin names its node, and a transaction opened without one

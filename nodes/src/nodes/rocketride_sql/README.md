@@ -117,7 +117,9 @@ instead. Recovery is the client's: issue rollback to discard the transaction,
 or rollback to savepoint <name> to undo only the failed portion and continue.
 A statement PostgreSQL refuses aborts the whole transaction, so every later
 statement in it fails until one of those runs, and a commit is refused rather
-than allowed to degrade into a silent rollback. An execute whose result
+than allowed to degrade into a silent rollback. That refusal carries no
+TRANSACTION_NOT_COMMITTED code: the failed statement was sent in the
+transaction, and the code is sent only when nothing was. An execute whose result
 exceeds the execution-row maximum (25,000 rows by default) is different: the
 node refuses the result after PostgreSQL has run the statement, so the
 transaction is not aborted, and a later commit keeps what that statement

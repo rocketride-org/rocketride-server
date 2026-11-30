@@ -141,7 +141,7 @@ await db.transaction(async (tx) => {
 
 If the callback throws, the driver rolls back and re-throws your original error — a failure during that rollback (the pipe already reaped, transport down) is swallowed rather than replacing it, so `catch` always sees the error that caused the rollback, not a secondary one.
 
-The server reaps a pipe that receives no call for 60 seconds and rolls its transaction back. The driver sends no keepalive, so keep a transaction's statements together and never hold one open across a wait for a person (a statement that runs long does not count: the pipe is busy while it runs). After a reap the next statement fails with the server's error, the driver rolls back as for any other failure, and nothing of the transaction is committed.
+The server reaps a pipe that receives no call for 60 seconds and rolls its transaction back. The driver sends no keepalive, so keep a transaction's statements together and never hold one open across a wait for a person (a statement that runs long does not count: the pipe is busy while it runs). After a reap the next statement fails with the server's error and the driver rolls back as for any other failure.
 
 The driver needs `client.database` (or a `DrizzleDatabaseLike` with `transaction()`) for transactions: a transport without it refuses `db.transaction()`. There is no session id: the session-id members of `DatabaseLike` (`beginTransaction`, `commit`, `rollback`) refuse on `client.database` and the driver never calls them.
 

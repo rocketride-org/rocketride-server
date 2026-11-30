@@ -56,6 +56,9 @@ const SESSIONS_REMOVED =
 /** What a call on a transaction that has already ended is refused with. */
 const TRANSACTION_ENDED = 'This transaction has ended (committed, rolled back or closed); open another with client.database.transaction().';
 
+/** What a statement in a transaction with named bind values is refused with: only SQL nodes hold transactions. */
+const POSITIONAL_PARAMS_ONLY = 'params in a transaction must be an array of positional bind values ($1, $2, ...): only SQL nodes hold transactions, and they take no named parameters.';
+
 /**
  * The MIME type a transaction's pipe opens with. The pipe carries no data,
  * only tool calls; text is the type the sources a pipe opens on (chat,
@@ -64,12 +67,9 @@ const TRANSACTION_ENDED = 'This transaction has ended (committed, rolled back or
 const TRANSACTION_PIPE_MIME = 'text/plain';
 
 /**
- * The code a commit refusal carries only when nothing of the transaction can
- * have been committed: no transaction open, one lost with its connection, or
- * one the database had already aborted. A refusal carries none once a
- * statement sent since begin may have committed part of the transaction, or
- * work ran after begin on a database without transactions, and neither does
- * a failure of the COMMIT itself: the outcome of each is unknown.
+ * The code a commit refusal carries only when the transaction wrote nothing,
+ * so nothing of it can be in the database. Once anything ran in it, every
+ * refusal carries none until the next begin: the outcome is unknown.
  */
 const TRANSACTION_NOT_COMMITTED = 'TRANSACTION_NOT_COMMITTED';
 
@@ -88,13 +88,10 @@ const TRANSACTION_NOT_COMMITTED = 'TRANSACTION_NOT_COMMITTED';
  * `SAVEPOINT <name>`, before sending more (on PostgreSQL the transaction stays
  * aborted until then and commit is refused).
  *
- * Work a statement commits by itself stays committed. A statement sent with
- * `query` may commit part of the transaction on its own (a commit sent as
- * SQL, or one the database commits implicitly, such as DDL on MySQL and
- * MariaDB), and on a database without transactions (ClickHouse) every
- * statement is applied as it is sent. No rollback, close or reap undoes that
- * work, and a rollback still answers `ok: true`. From then on a commit refusal
- * carries no `TRANSACTION_NOT_COMMITTED`: its outcome is unknown.
+ * Work a statement commits by itself (a COMMIT sent as SQL, DDL on MySQL and
+ * MariaDB, any statement on a database without transactions such as
+ * ClickHouse) stays committed: no rollback, close or reap undoes it, and a
+ * rollback still answers `ok: true`.
  *
  * The server reaps a pipe that receives no call for 60 seconds and rolls its
  * transaction back. The SDK sends no keepalive: keep a transaction's
@@ -106,37 +103,36 @@ const TRANSACTION_NOT_COMMITTED = 'TRANSACTION_NOT_COMMITTED';
 export interface DatabaseTransaction {
 	/** Whether the transaction still takes statements (no commit, rollback or close yet). */
 	readonly isOpen: boolean;
-	/** Run one statement inside the transaction; options as `DatabaseApi.query` takes them, without `token`/`nodeId`. */
+	/**
+	 * Run one statement inside the transaction; options as `DatabaseApi.query` takes them, without `token`/`nodeId`.
+	 * `params` is a positional array (`[7]` for `$1`): only SQL nodes hold transactions, so an object of named
+	 * values is refused before anything is sent.
+	 */
 	query(options: { sql: string; params?: unknown[]; rowMode: 'array' }): Promise<{ rows: unknown[][]; affected_rows: number; truncated?: boolean }>;
 	query(options: { sql: string; params?: unknown[] | Record<string, unknown>; rowMode?: 'object' }): Promise<{ rows: Record<string, unknown>[]; affected_rows: number; truncated?: boolean }>;
 	query(options: { sql: string; params?: unknown[]; rowMode?: 'object' | 'array' }): Promise<{ rows: unknown[][] | Record<string, unknown>[]; affected_rows: number; truncated?: boolean }>;
 	/**
 	 * Commit and close the pipe, whatever the commit answers. Rejects once the
-	 * transaction has ended. A refusal rejects with a PipeException whose
-	 * `code` is `TRANSACTION_NOT_COMMITTED` only when nothing of the
-	 * transaction can have been committed (no transaction open, one lost with
-	 * its connection, or one the database had already aborted, as PostgreSQL
-	 * does after a failed statement). A refusal carries no code once a
-	 * statement sent since the transaction began may have committed part of it,
-	 * or any work ran on a database without transactions (see
-	 * {@link DatabaseTransaction}). Every failure without that code leaves the
-	 * outcome unknown, whether the server reports it (such a refusal, or the
-	 * database failing the COMMIT itself: a refusal, or a connection lost while
-	 * it was answered) or its answer never came (the connection lost, a request
-	 * timeout): some or all of the transaction may have been committed.
+	 * transaction has ended. A refusal carries the PipeException `code`
+	 * `TRANSACTION_NOT_COMMITTED` only when the transaction wrote nothing (no
+	 * statement or insert batch ran in it, savepoint statements aside), so
+	 * nothing of it can be in the database. Every other failure (any other
+	 * refusal, the database failing the COMMIT, an answer that never came)
+	 * leaves the outcome unknown: some or all of it may have been committed.
 	 */
 	commit(): Promise<{ ok: boolean }>;
 	/**
 	 * Roll back and close the pipe. Once the transaction has ended it never
 	 * rejects, so a rollback in a `catch` never replaces the error it handles:
 	 * `ok: true` only when it certainly ended without a commit (rolled back,
-	 * closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`), `ok: false`
-	 * when it committed or when a commit's outcome is unknown (any other commit
-	 * failure, or an answer that never came or has not come yet): the server
-	 * may have applied it, so do not repeat its work then. `ok` speaks of the
-	 * transaction's own end only: a rollback cannot undo work a statement
-	 * committed by itself before it (see {@link DatabaseTransaction}), and
-	 * still answers `ok: true`.
+	 * closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
+	 * once the pipe has closed when another rollback or close is still under
+	 * way; `ok: false` when it committed or when a commit's outcome is unknown
+	 * (any other commit failure, or an answer that never came or has not come
+	 * yet): the server may have applied it, so do not repeat its work then.
+	 * `ok` speaks of the transaction's own end only: a rollback cannot undo work
+	 * a statement committed by itself before it (see {@link DatabaseTransaction}),
+	 * and still answers `ok: true`.
 	 */
 	rollback(): Promise<{ ok: boolean }>;
 	/** Close the pipe; a transaction not committed is rolled back by the server. Never rejects. */
@@ -175,6 +171,18 @@ class PipeTransaction implements DatabaseTransaction {
 	 */
 	private _state: 'open' | 'committed' | 'ended' | 'unknown' = 'open';
 
+	/** Settles `_closed`; called by the one release that closes the pipe. */
+	private _markClosed: () => void = () => undefined;
+
+	/**
+	 * Settles once the pipe has closed. A rollback of a transaction that ended
+	 * without a commit waits for it, so a rollback or close still under way is
+	 * never reported done while the server may still hold the transaction.
+	 */
+	private readonly _closed = new Promise<void>((resolve) => {
+		this._markClosed = resolve;
+	});
+
 	/**
 	 * Hold an open pipe on which `begin` has been sent.
 	 *
@@ -196,19 +204,23 @@ class PipeTransaction implements DatabaseTransaction {
 	/**
 	 * Run one statement inside the transaction, on its pipe.
 	 *
-	 * @param options.sql - Raw SQL (or Cypher) statement.
-	 * @param options.params - Parameters bound to it, as `DatabaseApi.query` takes them.
+	 * @param options.sql - Raw SQL statement.
+	 * @param options.params - Positional values bound to it (`[7]` for `$1`); only SQL nodes hold transactions, so named values are refused.
 	 * @param options.rowMode - `'array'` for positional rows.
 	 * @returns `rows` and `affected_rows`.
-	 * @throws Error if `sql` is empty or the transaction has ended; PipeException if the server fails the statement (the transaction stays open for a rollback).
+	 * @throws Error if `sql` is empty, `params` is not an array, or the transaction has ended; PipeException if the server fails the statement (the transaction stays open for a rollback).
 	 */
 	async query(options: { sql: string; params?: unknown[]; rowMode: 'array' }): Promise<{ rows: unknown[][]; affected_rows: number; truncated?: boolean }>;
 	async query(options: { sql: string; params?: unknown[] | Record<string, unknown>; rowMode?: 'object' }): Promise<{ rows: Record<string, unknown>[]; affected_rows: number; truncated?: boolean }>;
 	async query(options: { sql: string; params?: unknown[]; rowMode?: 'object' | 'array' }): Promise<{ rows: unknown[][] | Record<string, unknown>[]; affected_rows: number; truncated?: boolean }>;
 	async query(options: { sql: string; params?: unknown[] | Record<string, unknown>; rowMode?: 'object' | 'array' }): Promise<{ rows: unknown[][] | Record<string, unknown>[]; affected_rows: number; truncated?: boolean }> {
-		// Step 1: the statement and the transaction's state, checked before anything is sent
+		// Step 1: the statement, its bind values and the transaction's state, checked before anything is sent; only a
+		// SQL node holds a transaction, and it binds positional values only
 		if (typeof options.sql !== 'string' || options.sql.trim() === '') {
 			throw new Error('sql must be a non-empty string');
+		}
+		if (options.params != null && !Array.isArray(options.params)) {
+			throw new Error(POSITIONAL_PARAMS_ONLY);
 		}
 		const pipe = this.requireOpen();
 
@@ -225,7 +237,7 @@ class PipeTransaction implements DatabaseTransaction {
 	 * Commit the transaction and close its pipe, whatever the commit answers.
 	 *
 	 * @returns `{ ok: true }` on success.
-	 * @throws Error if the transaction has ended; PipeException if the server refuses or fails the commit (nothing was committed only when its `code` is `TRANSACTION_NOT_COMMITTED`, which a refusal carries only when nothing of the transaction can have been committed; otherwise the outcome is unknown); any other error (the connection lost, a timeout) leaves the outcome unknown.
+	 * @throws Error if the transaction has ended; PipeException if the server refuses or fails the commit (nothing was committed only when its `code` is `TRANSACTION_NOT_COMMITTED`, which a refusal carries only when the transaction wrote nothing; otherwise the outcome is unknown); any other error (the connection lost, a timeout) leaves the outcome unknown.
 	 */
 	async commit(): Promise<{ ok: boolean }> {
 		// Step 1: only an open transaction commits
@@ -253,13 +265,15 @@ class PipeTransaction implements DatabaseTransaction {
 	/**
 	 * Roll the transaction back and close its pipe; never rejects once the transaction has ended.
 	 *
-	 * @returns `{ ok }`: on an ended transaction, true only when it certainly ended without a commit, false when it committed or a commit's outcome is unknown.
+	 * @returns `{ ok }`: on an ended transaction, true only when it certainly ended without a commit (once its pipe has closed, when a rollback or close is still under way), false at once when it committed or a commit's outcome is unknown.
 	 * @throws PipeException if the server refuses or fails the rollback of an open transaction (the pipe is closed, which rolls it back).
 	 */
 	async rollback(): Promise<{ ok: boolean }> {
 		// Step 1: an ended transaction has nothing to roll back: say how it ended instead of rejecting; only an end
-		// known to be without a commit is ok
+		// known to be without a commit is ok, and only once the pipe has closed, so a rollback or close another
+		// caller still has under way is never reported done while the server may hold the transaction
 		if (this._state !== 'open') {
+			if (this._state === 'ended') await this._closed;
 			return { ok: this._state === 'ended' };
 		}
 
@@ -297,13 +311,16 @@ class PipeTransaction implements DatabaseTransaction {
 		return this._pipe;
 	}
 
-	/** Close the pipe once; later calls find nothing to close. */
+	/** Close the pipe once; later calls find nothing to close. The call that closes it settles `_closed`. */
 	private async release(): Promise<void> {
-		// The handle forgets the pipe first, so a close that fails cannot be retried into a second close
+		// Step 1: the handle forgets the pipe first, so a close that fails cannot be retried into a second close
 		const pipe = this._pipe;
 		this._pipe = undefined;
+
+		// Step 2: the pipe is closed, whatever its close answered, and a rollback waiting for the end may say so
 		if (pipe) {
 			await closeQuietly(pipe);
+			this._markClosed();
 		}
 	}
 }

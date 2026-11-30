@@ -30,6 +30,7 @@ it and never imports it.
 
 import importlib.util
 import json
+import sys
 import textwrap
 from pathlib import Path
 
@@ -465,6 +466,32 @@ def test_identity_taint_breaks_skip_the_loop_else_and_finally_sees_handler_state
         ('identity-persist', 'self.store.put(owner, 1)'),
         ('identity-persist', 'self.store.put(owner, 3)'),
     ]
+
+
+def test_identity_taint_follows_a_case_capture(tmp_path):
+    """A case pattern binds its captures from the subject: a captured identity is followed, a recapture of a clean subject is clean."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def captured(self):
+                        match self.caller.userId:
+                            case owner if owner:
+                                self.store.put(owner, 1)
+
+                    def recaptured(self):
+                        owner = self.caller.userId
+                        match self.mode:
+                            case owner:
+                                self.store.put(owner, 2)
+            """
+        },
+    )
+    lines = (node / 'IInstance.py').read_text(encoding='utf-8').splitlines()
+    found = [(f.rule, lines[f.line - 1].strip()) for f in LINT.lint_node(node)]
+    # The first capture holds the identity; the second rebinds owner to the mode before its body runs
+    assert found == [('identity-persist', 'self.store.put(owner, 1)')]
 
 
 def test_logging_and_the_doors_are_not_identity_sinks(tmp_path):
@@ -997,6 +1024,32 @@ def test_a_case_guard_and_a_handler_type_are_read_with_the_alias_in_effect(tmp_p
     ]
 
 
+def test_a_case_pattern_binds_its_captures_before_its_guard_and_body(tmp_path):
+    """A value pattern reads through the alias; a capture rebinds its name from the subject, off the alias or onto it."""
+    # A value pattern reads cfg as its case is tried; the capture of self.options hides cfg in that case's
+    # guard and body only (no case need be taken, so cfg still aliases after the match); a capture of
+    # self.config is an alias
+    assert _param_reads(
+        tmp_path,
+        [
+            'cfg = self.config',
+            'match self.options:',
+            '    case cfg.maxEdge:',
+            '        pass',
+            "    case cfg if cfg.get('maxEdge'):",
+            "        self.edge = cfg.get('maxEdge')",
+            'match self.config:',
+            "    case {'mode': 'fast'} as conf:",
+            "        self.mode = conf.get('maxEdge')",
+            "self.after = cfg.get('maxEdge')",
+        ],
+    ) == [
+        ('param-in-global', 'case cfg.maxEdge:'),
+        ('param-in-global', "self.mode = conf.get('maxEdge')"),
+        ('param-in-global', "self.after = cfg.get('maxEdge')"),
+    ]
+
+
 @pytest.mark.parametrize('argv', [['--all'], ['no-such-node-dir'], ['--all', 'no-such-root']])
 def test_the_cli_refuses_what_it_cannot_lint(monkeypatch, argv):
     monkeypatch.setattr(LINT.sys, 'argv', ['lint-node-code.py', *argv])
@@ -1117,6 +1170,27 @@ def test_a_release_in_flush_with_a_reason_on_its_line_is_allowed(tmp_path):
     assert _flagged(node) == [('flush-release', 'self.handle.close()')]
 
 
+def test_the_flush_release_marker_counts_only_in_a_comment_with_a_reason(tmp_path):
+    """The marker exempts a release only from its line's comment, and only with a reason after it."""
+    # Refused: a marker with no reason, and one inside a string; exempt: a marker later in a comment
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def flush(self):
+                        self.handle.close()  # flush-release-ok:
+                        self.proc.kill('# flush-release-ok: a string, not a comment')
+                        self.lock.release()  # noqa: E501  # flush-release-ok: a lock this flush took itself
+            """
+        },
+    )
+    assert _flagged(node) == [
+        ('flush-release', 'self.handle.close()  # flush-release-ok:'),
+        ('flush-release', "self.proc.kill('# flush-release-ok: a string, not a comment')"),
+    ]
+
+
 def test_releases_in_close_and_container_writes_in_flush_are_clean(tmp_path):
     """Guarded releases in close pass, and a list's remove or a set's discard in flush is no release."""
     node = write_node(
@@ -1212,6 +1286,42 @@ def test_a_release_in_a_local_function_close_calls_is_refused(tmp_path):
     assert _flagged(node) == [('close-unguarded', 'self.handle.close()')]
 
 
+def test_a_local_call_resolves_its_names_as_python_does(tmp_path):
+    """A callee's parameter hides an enclosing function of its name, and a callee sees the functions around its definition."""
+    # run's drop is its parameter, so the releasing drop never runs; helper is defined in close, so the
+    # sweep it calls is close's (which releases) even when outer, whose own sweep does not, calls it
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def close(self):
+                        def drop():
+                            self.handle.close()
+
+                        def run(drop):
+                            drop()
+
+                        def sweep():
+                            self.cache.close()
+
+                        def helper():
+                            sweep()
+
+                        def outer():
+                            def sweep():
+                                pass
+
+                            helper()
+
+                        run(lambda: None)
+                        outer()
+            """
+        },
+    )
+    assert _flagged(node) == [('close-unguarded', 'self.cache.close()')]
+
+
 def test_a_try_whose_handlers_let_a_release_fail_guards_nothing(tmp_path):
     """A handler naming only exceptions no release raises, or one that raises, leaves its try body unguarded."""
     # Two refused (ValueError lets OSError through; a re-raise lets everything through) and two
@@ -1270,6 +1380,30 @@ def test_a_raising_handler_ahead_of_a_containing_one_leaves_its_try_body_unguard
         },
     )
     assert _flagged(node) == [('close-unguarded', 'self.handle.close()')]
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason='except* needs Python 3.11')
+def test_a_try_with_except_star_guards_nothing(tmp_path):
+    """A handler of a try with except* takes only its own part of an exception group, so the try guards no release."""
+    # Both refused: a handler naming a release's failure, and one naming every exception
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except* OSError:
+                            pass
+                        try:
+                            self.proc.kill()
+                        except* Exception as group:
+                            warning(str(group))
+            """
+        },
+    )
+    assert _flagged(node) == [('close-unguarded', 'self.handle.close()'), ('close-unguarded', 'self.proc.kill()')]
 
 
 def test_a_release_in_a_case_guard_is_refused(tmp_path):
@@ -1451,6 +1585,83 @@ def test_a_module_constant_rebound_at_run_time_is_not_checked_at_its_old_literal
     )
     findings = LINT.lint_node(node)
     assert [f.rule for f in findings] == ['state-key'] and '"stale"' in findings[0].message
+
+
+def test_a_bare_module_annotation_keeps_the_constant_it_annotates(tmp_path):
+    """An annotation without a value assigns nothing, so its name keeps its literal; one with a value rebinds it."""
+    # KEY keeps 'legacy' through its bare annotation (the one finding); OTHER is rebound at run time
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                KEY = 'legacy'
+                KEY: str
+                OTHER = 'legacy'
+                OTHER: str = make_key()
+
+                class IInstance(IInstanceBase):
+                    def run(self):
+                        self.state.get(KEY)
+                        self.state.get(OTHER)
+            """
+        },
+    )
+    assert _flagged(node) == [('state-key', 'self.state.get(KEY)')]
+
+
+def test_a_key_known_whole_from_its_pieces_is_checked_whole(tmp_path):
+    """A concatenation or an f-string of known pieces, in a call or in a module constant, is checked as the whole key it spells."""
+    # Refused: fixturex.y spelled three ways. Passing: fixture.y spelled the same ways, and two keys
+    # whose known start, fixture, a run-time piece can still complete with the dot
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                _BASE = 'fixture'
+                _WRONG = _BASE + 'x.y'
+                _RIGHT = f'{_BASE}.y'
+
+                class IInstance(IInstanceBase):
+                    def writeText(self, text):
+                        self.state.get('fix' + 'turex.y')
+                        self.state.get(f'{_BASE}x.y')
+                        self.state.get(_WRONG)
+                        self.state.get('fix' + 'ture.y')
+                        self.state.get(f'{_BASE}.y')
+                        self.state.get(_RIGHT)
+                        self.state.get('fix' + 'ture' + text)
+                        self.state.get(f'{_BASE}{text}')
+            """
+        },
+    )
+    assert _flagged(node) == [
+        ('state-key', "self.state.get('fix' + 'turex.y')"),
+        ('state-key', "self.state.get(f'{_BASE}x.y')"),
+        ('state-key', 'self.state.get(_WRONG)'),
+    ]
+
+
+def test_an_empty_key_known_whole_is_refused(tmp_path):
+    """The empty key names no provider, so it is refused; a key that only starts empty is built at run time."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                class IInstance(IInstanceBase):
+                    def writeText(self, text):
+                        self.state.get('')
+                        self.state.put('' + text, 1)
+                        self.state.incr(f'{text}')
+            """
+        },
+    )
+    assert _flagged(node) == [('state-key', "self.state.get('')")]
 
 
 def test_each_provider_a_package_declares_may_name_its_keys(tmp_path):

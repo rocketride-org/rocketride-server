@@ -1925,6 +1925,45 @@ async def test_a_stop_while_the_runtime_starts_the_task_ends_it(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_start_cancelled_while_the_runtime_starts_the_task_ends_its_run(monkeypatch):
+    """A start withdrawn part way (the server stopping) still goes through _terminated() before it ends cancelled.
+
+    Nothing else would end it: it would stay STARTING for good, and a stop that arrived meanwhile would wait for
+    an end that never comes.
+    """
+    import ai.modules.task.task_engine as engine
+
+    # A start whose runtime never comes back with the task
+    _fake_db_account(monkeypatch)
+    t = _env_task(pipeline={'components': [{'id': 'src', 'provider': 'tools'}]})
+    t.source = 'src'
+    t._env_source = AsyncMock(return_value={})
+    t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
+    t._launch_args = {}
+    t._server = MagicMock(_config={})
+    t._is_debugging = lambda: False
+    t._task_file_bytes = MagicMock(return_value=b'{}')
+    t._send_status_update = AsyncMock()
+    t._terminated = AsyncMock()
+    reached = asyncio.Event()
+
+    async def start_that_never_returns(spec):
+        """The runtime starting the task, held until the start is cancelled."""
+        reached.set()
+        await asyncio.Event().wait()
+
+    t._launcher = MagicMock(task_data_path='/opt/data', start=start_that_never_returns)
+
+    # The start is cancelled while the runtime starts the task: the run is ended, then the cancellation goes on
+    start = asyncio.ensure_future(TaskEngine.start_task(t))
+    await asyncio.wait_for(reached.wait(), 5)
+    start.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await start
+    t._terminated.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_task_loads_placeholder_values_at_each_resolve():
     """A Task given an env_source calls it every time it resolves the pipeline
     and keeps no copy of the values; a plain env dict still works.

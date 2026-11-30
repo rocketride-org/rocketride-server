@@ -624,24 +624,26 @@ class _MeetAtTheFileLock:
     """
 
     def __init__(self, state, read_bytes):
-        """Count the asks for each file lock of the caller's ``state``; read through the session's ``read_bytes``."""
-        # Step 1: the state's own lock, behind a count of the asks for each file's lock
+        """Note who asks for each file lock of the caller's ``state``; read through the session's ``read_bytes``."""
+        # Step 1: the state's own lock, behind a record of the threads that asked for each file's lock
         self._lock, self._read_bytes = state.lock, read_bytes
         self._asks, self._guard = {}, threading.Lock()
         state.lock = self._counted_lock
 
-        # Step 2: set once the first change has read, and once a second ask for one file's lock has come in
+        # Step 2: set once the first change has read, and once a second thread has asked for one file's lock
         self.reading, self._asked_again = threading.Event(), threading.Event()
         self._reads = itertools.count()
         self.met = False
 
     def _counted_lock(self, key, *args, **kwargs):
-        """The state's lock, taken after counting an ask for a file's lock: a second ask for one is a change waiting."""
-        # Step 1: only file locks are counted; the session id's own lock is taken as it is
+        """The state's lock, after noting which thread asked for a file's lock: a second thread is a change waiting."""
+        # Step 1: only file locks are counted, by thread, so a change that asks again (a retry after a recovery) is
+        # not taken for a second change; the session id's own lock is taken as it is
         if key.startswith('tool_tenki.file.'):
             with self._guard:
-                self._asks[key] = self._asks.get(key, 0) + 1
-                if self._asks[key] == 2:
+                askers = self._asks.setdefault(key, set())
+                askers.add(threading.get_ident())
+                if len(askers) == 2:
                     self._asked_again.set()
         return self._lock(key, *args, **kwargs)
 
@@ -1515,6 +1517,54 @@ def test_a_call_that_failed_while_another_request_resumes_the_session_waits_for_
     assert 'resume' not in session.calls
 
 
+def test_a_parallel_call_waits_while_its_request_recovers_the_session_it_reconnected_to(monkeypatch, logs):
+    """A call that comes in while its request recovers the reconnected session waits until the session runs."""
+    # Step 1: the caller's session, which another request of the caller is resuming as this request reconnects
+    session = _Session('sb-1', files={'/home/tenki/a': '1'})
+    inst, client = _used(monkeypatch, session)
+    inst.endInstance()
+    session.state = 'RESUMING'
+    _ready_once_resumed(session)
+
+    # Step 2: every command start is noted with the state it met, and refused while the session still resumes, as the
+    # SDK refuses it
+    start, met, started = session.start, [], threading.Event()
+
+    def start_noting_the_state(*argv, **kwargs):
+        """Note the state the start met, then start, refused while the session still resumes."""
+        met.append(session.state)
+        started.set()
+        if session.state == 'RESUMING':
+            raise RuntimeError('sandbox data-plane endpoint unavailable')
+        return start(*argv, **kwargs)
+
+    session.start = start_noting_the_state
+
+    # Step 3: as the first call turns to the recovery, a second call of the request comes in and is given a second
+    # to start a command before the recovery goes on
+    second = _request(inst.IGlobal, inst.state)
+    holder = second._session()
+    recover, parallel, results = holder._recover, [], {}
+
+    def with_a_second_call_coming_in(*args):
+        """Start the second call, wait until it starts a command or a second has passed, then recover."""
+        if not parallel:
+            parallel.append(threading.Thread(target=lambda: results.update(b=second.read_file({'path': 'a'}))))
+            parallel[0].start()
+            started.wait(timeout=1)
+        return recover(*args)
+
+    holder._recover = with_a_second_call_coming_in
+    first = second.read_file({'path': 'a'})
+    parallel[0].join(timeout=10)
+
+    # Step 4: both calls read the file; the one warm-up ran once the resume landed, and nothing asked for a resume
+    assert (first['content'], first['session']) == ('1', 'resumed')
+    assert results['b']['content'] == '1'
+    assert met == ['RUNNING']
+    assert 'resume' not in session.calls and len(client.created) == 1
+
+
 @pytest.mark.parametrize('state', ['TERMINATED', 'USER_SHUTDOWN', 'GONE'])
 def test_a_session_luxor_ended_or_discarded_is_recreated_and_the_new_id_saved(monkeypatch, logs, state):
     # Step 1: the caller's saved session was terminated, or discarded after the pause retention
@@ -1594,6 +1644,10 @@ def test_a_session_whose_claim_failed_is_closed_unless_its_id_was_saved(monkeypa
     # request's handle on it
     assert (session.state == 'TERMINATED') is not stores
     assert session.calls.count('release') == (1 if stores else 0)
+
+    # Step 4: the cleanup leaves the caller's state as the save left it: naming the session that keeps running, or
+    # naming none
+    assert inst.state.get(_key(inst.IGlobal)) == ('sb-new' if stores else None)
 
 
 class _UnreadableState(_RefusingState):

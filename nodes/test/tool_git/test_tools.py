@@ -1639,8 +1639,10 @@ def test_parallel_first_calls_make_one_working_area(tmp_path) -> None:
     def held_mkdtemp(prefix: str = '') -> str:
         """Make a folder once all eight calls have reached the area's lock, recording each one made."""
         # Step 1: the call making the area holds the lock until the other seven wait on it, so every one of
-        # them reaches the lock before the area exists: the race is certain, not left to timing
-        lock.wait_for_attempts(8)
+        # them reaches the lock before the area exists: the race is certain, not left to timing. A wait that
+        # times out raises instead, failing its call, so no folder is made before all eight have come
+        if not lock.wait_for_attempts(8):
+            raise AssertionError('the other calls never reached the area lock while the area was being made')
 
         # Step 2: the folder, named by its count, so a second one made would be seen
         with guard:
@@ -1649,20 +1651,29 @@ def test_parallel_first_calls_make_one_working_area(tmp_path) -> None:
             made.append(str(path))
         return str(path)
 
+    # The folders the calls were given, and what any call raised
+    paths, errors = [], []
+
+    def call(index: int) -> None:
+        """One first call of the request asking for a folder in the area, keeping its path or what it raised."""
+        # Step 1: a failure, the held allocation's timed-out wait included, is kept for the asserts below
+        # rather than lost in the worker thread
+        try:
+            paths.append(inst._area_path(None, f'repo{index}'))
+        except Exception as e:  # every failure is asserted below
+            errors.append(e)
+
     # Step 2: eight first calls of one request ask for a folder in the area at once
-    paths = []
     with patch.object(tempfile, 'mkdtemp', side_effect=held_mkdtemp):
-        threads = [
-            threading.Thread(target=lambda index=index: paths.append(inst._area_path(None, f'repo{index}')))
-            for index in range(8)
-        ]
+        threads = [threading.Thread(target=call, args=(index,)) for index in range(8)]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join(timeout=10)
 
-    # Step 3: all eight raced at the lock, one area holds every folder, and the end of the request deletes it
-    assert lock.attempts == 8
+    # Step 3: all eight raced at the lock before the area was made, one area holds every folder, and the
+    # end of the request deletes it
+    assert errors == [] and lock.attempts == 8
     assert len(made) == 1 and len(paths) == 8 and all(_inside(path, made[0]) for path in paths)
     inst.endInstance()
     assert not os.path.exists(made[0])

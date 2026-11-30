@@ -776,8 +776,10 @@ def test_a_database_whose_save_failed_is_deleted_unless_the_save_landed(stores):
         inst._database()
     assert inst._database_record is None
 
-    # Step 3: a database no record names is deleted; one the save stored is the caller's and stays
+    # Step 3: a database no record names is deleted and no record is left; one the save stored is the
+    # caller's, stays, and its record stays saved, so the caller's next request finds it again
     assert deleted == ([] if stores else ['db-new'])
+    assert state.get(_database_key(g)) == ({'id': 'db-new'} if stores else None)
 
 
 def test_nothing_of_a_caller_is_left_on_the_global():

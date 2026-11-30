@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 289b36e2d22f79d0a00d0fe106fb4357f7badf02
+// Source commit: 164dd810cd3c6f74c74cc96dcdc3f5b1207e30a8
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -4779,13 +4779,10 @@ export declare function createSequelize(opts: CreateSequelizeOptions): Sequelize
  * `SAVEPOINT <name>`, before sending more (on PostgreSQL the transaction stays
  * aborted until then and commit is refused).
  *
- * Work a statement commits by itself stays committed. A statement sent with
- * `query` may commit part of the transaction on its own (a commit sent as
- * SQL, or one the database commits implicitly, such as DDL on MySQL and
- * MariaDB), and on a database without transactions (ClickHouse) every
- * statement is applied as it is sent. No rollback, close or reap undoes that
- * work, and a rollback still answers `ok: true`. From then on a commit refusal
- * carries no `TRANSACTION_NOT_COMMITTED`: its outcome is unknown.
+ * Work a statement commits by itself (a COMMIT sent as SQL, DDL on MySQL and
+ * MariaDB, any statement on a database without transactions such as
+ * ClickHouse) stays committed: no rollback, close or reap undoes it, and a
+ * rollback still answers `ok: true`.
  *
  * The server reaps a pipe that receives no call for 60 seconds and rolls its
  * transaction back. The SDK sends no keepalive: keep a transaction's
@@ -4797,7 +4794,11 @@ export declare function createSequelize(opts: CreateSequelizeOptions): Sequelize
 export interface DatabaseTransaction {
     /** Whether the transaction still takes statements (no commit, rollback or close yet). */
     readonly isOpen: boolean;
-    /** Run one statement inside the transaction; options as `DatabaseApi.query` takes them, without `token`/`nodeId`. */
+    /**
+     * Run one statement inside the transaction; options as `DatabaseApi.query` takes them, without `token`/`nodeId`.
+     * `params` is a positional array (`[7]` for `$1`): only SQL nodes hold transactions, so an object of named
+     * values is refused before anything is sent.
+     */
     query(options: {
         sql: string;
         params?: unknown[];
@@ -4827,18 +4828,12 @@ export interface DatabaseTransaction {
     }>;
     /**
      * Commit and close the pipe, whatever the commit answers. Rejects once the
-     * transaction has ended. A refusal rejects with a PipeException whose
-     * `code` is `TRANSACTION_NOT_COMMITTED` only when nothing of the
-     * transaction can have been committed (no transaction open, one lost with
-     * its connection, or one the database had already aborted, as PostgreSQL
-     * does after a failed statement). A refusal carries no code once a
-     * statement sent since the transaction began may have committed part of it,
-     * or any work ran on a database without transactions (see
-     * {@link DatabaseTransaction}). Every failure without that code leaves the
-     * outcome unknown, whether the server reports it (such a refusal, or the
-     * database failing the COMMIT itself: a refusal, or a connection lost while
-     * it was answered) or its answer never came (the connection lost, a request
-     * timeout): some or all of the transaction may have been committed.
+     * transaction has ended. A refusal carries the PipeException `code`
+     * `TRANSACTION_NOT_COMMITTED` only when the transaction wrote nothing (no
+     * statement or insert batch ran in it, savepoint statements aside), so
+     * nothing of it can be in the database. Every other failure (any other
+     * refusal, the database failing the COMMIT, an answer that never came)
+     * leaves the outcome unknown: some or all of it may have been committed.
      */
     commit(): Promise<{
         ok: boolean;
@@ -4847,13 +4842,14 @@ export interface DatabaseTransaction {
      * Roll back and close the pipe. Once the transaction has ended it never
      * rejects, so a rollback in a `catch` never replaces the error it handles:
      * `ok: true` only when it certainly ended without a commit (rolled back,
-     * closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`), `ok: false`
-     * when it committed or when a commit's outcome is unknown (any other commit
-     * failure, or an answer that never came or has not come yet): the server
-     * may have applied it, so do not repeat its work then. `ok` speaks of the
-     * transaction's own end only: a rollback cannot undo work a statement
-     * committed by itself before it (see {@link DatabaseTransaction}), and
-     * still answers `ok: true`.
+     * closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
+     * once the pipe has closed when another rollback or close is still under
+     * way; `ok: false` when it committed or when a commit's outcome is unknown
+     * (any other commit failure, or an answer that never came or has not come
+     * yet): the server may have applied it, so do not repeat its work then.
+     * `ok` speaks of the transaction's own end only: a rollback cannot undo work
+     * a statement committed by itself before it (see {@link DatabaseTransaction}),
+     * and still answers `ok: true`.
      */
     rollback(): Promise<{
         ok: boolean;

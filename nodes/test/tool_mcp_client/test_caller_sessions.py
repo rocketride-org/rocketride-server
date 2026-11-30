@@ -32,38 +32,53 @@ _LINT_SCRIPT = Path(__file__).resolve().parents[3] / 'scripts' / 'lint-node-code
 
 
 def _ensure_iglobal_import_stubs():
-    """Provide the minimal engine imports required by the real IGlobal module."""
+    """Provide the minimal engine imports required by the real IGlobal module; return the names added to rocketlib.
+
+    A rocketlib already loaded is extended in place, never replaced, so its own
+    exports stay; the names added to it are returned, for the import window to
+    take off it again.
+    """
+    # Step 1: the loaded rocketlib or a stand-in, given each engine name it lacks; the names added are remembered
     rocketlib = sys.modules.get('rocketlib') or types.ModuleType('rocketlib')
-    if not hasattr(rocketlib, 'IGlobalBase'):
-        rocketlib.IGlobalBase = type('IGlobalBase', (), {})
-    if not hasattr(rocketlib, 'IInstanceBase'):
-        rocketlib.IInstanceBase = type('IInstanceBase', (), {})
-    if not hasattr(rocketlib, 'OPEN_MODE'):
-        rocketlib.OPEN_MODE = type('OPEN_MODE', (), {'CONFIG': 'config'})
-    if not hasattr(rocketlib, 'warning'):
-        rocketlib.warning = lambda *_args, **_kwargs: None
+    stubs = {
+        'IGlobalBase': type('IGlobalBase', (), {}),
+        'IInstanceBase': type('IInstanceBase', (), {}),
+        'OPEN_MODE': type('OPEN_MODE', (), {'CONFIG': 'config'}),
+        'warning': lambda *_args, **_kwargs: None,
+    }
+    added = [name for name in stubs if not hasattr(rocketlib, name)]
+    for name in added:
+        setattr(rocketlib, name, stubs[name])
     sys.modules['rocketlib'] = rocketlib
 
+    # Step 2: empty stand-ins for the ai packages the import passes through
     for name in ('ai', 'ai.common'):
         if name not in sys.modules:
             sys.modules[name] = types.ModuleType(name)
 
+    # Step 3: the node's package, so its modules import by their package-relative names
     if 'tool_mcp_client' not in sys.modules:
         package = types.ModuleType('tool_mcp_client')
         package.__path__ = [str(Path(_NODE_SRC).resolve())]
         sys.modules['tool_mcp_client'] = package
+    return added
 
 
 _CORE_STUBS = ('rocketlib', 'ai', 'ai.common')
 _saved_core = {_name: sys.modules.get(_name) for _name in _CORE_STUBS}
-_ensure_iglobal_import_stubs()
+_added_to_rocketlib = _ensure_iglobal_import_stubs()
 try:
     from tool_mcp_client import IGlobal as iglobal_module  # noqa: E402
     from tool_mcp_client.IGlobal import IGlobal, ToolUnavailableError  # noqa: E402
     from tool_mcp_client.IInstance import IInstance  # noqa: E402
-    from tool_mcp_client.mcp_stdio_client import McpToolDef  # noqa: E402
+    from tool_mcp_client.mcp_stdio_client import McpStdioClient, McpToolDef  # noqa: E402
     from tool_mcp_client.mcp_streamable_http_client import McpHttpStatusError, McpStreamableHttpClient  # noqa: E402
 finally:
+    # The names added to a rocketlib loaded before come off it again (the node's modules keep what they imported),
+    # then every sys.modules entry is put back, so no stub outlives the import
+    if _saved_core['rocketlib'] is not None:
+        for _attr in _added_to_rocketlib:
+            delattr(_saved_core['rocketlib'], _attr)
     for _name, _mod in _saved_core.items():
         if _mod is None:
             sys.modules.pop(_name, None)
@@ -267,6 +282,20 @@ def _stdio(monkeypatch):
     return _begin({'transport': 'stdio', 'commandLine': f'"{sys.executable}" "{STUB_SERVER}"', 'env': {}})
 
 
+def _count_stdio_starts(monkeypatch):
+    """Count every stdio server start from now on; return the list of the clients started, in order."""
+    # The real start runs after the count, so a counted process is a real one, ended as any other
+    starts, start = [], McpStdioClient.start
+
+    def counted(client):
+        """Note the client, then start its server process."""
+        starts.append(client)
+        start(client)
+
+    monkeypatch.setattr(McpStdioClient, 'start', counted)
+    return starts
+
+
 def _request(g, state=None):
     """One request's instance on ``g`` with the caller's ``state``, begun as the engine begins it."""
     inst = type('IInstanceUnderTest', (IInstance,), {'settings': None, 'state': None})()
@@ -289,16 +318,19 @@ def _key(g):
 
 def test_two_callers_on_one_global_get_two_stdio_processes_ended_with_their_requests(monkeypatch):
     """Each caller's request spawns its own server process on first use; its end terminates that process."""
-    # Step 1: one IGlobal; its startup read of the catalog left no process behind
+    # Step 1: one IGlobal, its startup read of the catalog done; the two requests begin without starting a process,
+    # neither one they hold nor one they end at once
     g = _stdio(monkeypatch)
+    starts = _count_stdio_starts(monkeypatch)
     alice, bob = _request(g), _request(g)
-    assert alice._client is None and bob._client is None
+    assert starts == [] and alice._client is None and bob._client is None
 
-    # Step 2: each caller's call runs on a process of its own request
+    # Step 2: each caller's call runs on a process of its own request, started by that call and no other
     try:
         alice._tool_invoke_dynamic(tool_name='srv.echo_tool', input_obj={'who': 'alice'})
         bob._tool_invoke_dynamic(tool_name='srv.echo_tool', input_obj={'who': 'bob'})
         mine, theirs = alice._client._proc, bob._client._proc
+        assert starts == [alice._client, bob._client]
         assert mine.pid != theirs.pid and mine.poll() is None and theirs.poll() is None
     finally:
         # Step 3: each request's end terminates its own process
@@ -330,12 +362,19 @@ def test_a_failed_request_still_terminates_its_stdio_process(monkeypatch):
 
 
 def test_a_stdio_request_that_never_calls_spawns_nothing(monkeypatch):
-    """A request whose catalog is still fresh starts no process just to list the tools."""
+    """A request whose catalog is still fresh starts no process just to list the tools, not even one ended at once."""
+    # Step 1: the startup catalog read done; from here on every stdio start is counted
     g = _stdio(monkeypatch)
+    starts = _count_stdio_starts(monkeypatch)
+
+    # Step 2: the tools are listed from the fresh catalog: no process was started, whether held or already ended;
+    # the request ends whatever happens, so a failed assertion leaves no process running
     inst = _request(g)
-    assert [t['name'] for t in inst._tool_query_dynamic()]
-    assert inst._client is None
-    inst.endInstance()
+    try:
+        assert [t['name'] for t in inst._tool_query_dynamic()]
+        assert starts == [] and inst._client is None
+    finally:
+        inst.endInstance()
 
 
 def test_stdio_keeps_nothing_in_the_callers_state(monkeypatch):
@@ -599,15 +638,19 @@ def test_a_session_whose_save_failed_is_ended_unless_its_id_was_saved(monkeypatc
     """A started session no saved id names is ended when its save fails; one the failed save stored stays."""
     # Step 1: a first request whose save of the new session's id raises
     server = _FakeServer()
-    inst = _request(_remote(monkeypatch, server), _FailingState(stores=stores))
+    g = _remote(monkeypatch, server)
+    state = _FailingState(stores=stores)
+    inst = _request(g, state)
 
     # Step 2: the call fails with the save's error, and the request holds no session
     with pytest.raises(RuntimeError, match='did not answer'):
         inst._session()
     assert inst._client is None
 
-    # Step 3: unsaved, the session is ended at once; saved, it is the caller's and stays on the server
+    # Step 3: unsaved, the session is ended at once and the caller's state names none; saved, it is the caller's:
+    # it stays on the server and its id stays in the state, for the caller's later requests to rejoin
     assert ('s-2' in server.sessions) is stores and ('s-2' in server.deleted) is not stores
+    assert state.get(_key(g)) == ('s-2' if stores else None)
 
 
 def test_a_catalog_read_on_a_session_the_server_ended_replaces_it_and_reads_the_new_catalog(monkeypatch):
@@ -687,12 +730,13 @@ def test_a_kept_session_is_kept_for_its_full_time_from_the_end_of_its_request(mo
     inst.endInstance()
     assert state.get(_key(g)) == 's-2' and state.ttls[_key(g)] == 30 * 60
 
-    # Step 3: a session another request of the caller saved since is never replaced by an ending one
+    # Step 3: a session another request of the caller saved since is never replaced or renewed by an ending one:
+    # it is saved with a keep time no renewal writes, and both its id and that keep time survive the end
     other = _request(g, state)
     other._tool_invoke_dynamic(tool_name='srv.note', input_obj={})
-    state.put(_key(g), 's-other', ttl=30 * 60)
+    state.put(_key(g), 's-other', ttl=7)
     other.endInstance()
-    assert state.get(_key(g)) == 's-other'
+    assert state.get(_key(g)) == 's-other' and state.ttls[_key(g)] == 7
 
 
 def test_request_ids_never_repeat_in_a_session_its_clients_share():

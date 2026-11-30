@@ -692,17 +692,20 @@ class _FailingState(_FakeState):
 @pytest.mark.parametrize('stores', [False, True])
 def test_a_sandbox_whose_claim_failed_is_deleted_unless_its_id_was_saved(monkeypatch, stores):
     """A created sandbox no saved id names is deleted when its claim fails; one the failed save stored stays."""
-    # Step 1: a first request whose save of the new sandbox's id raises
-    client = _FakeClient(_FakeSandbox('sb-new'))
-    inst = _instance(_begin(monkeypatch, client), _FailingState(stores=stores))
+    # Step 1: a first request whose save of the new sandbox's id raises, its state kept to read the saved id back
+    client, state = _FakeClient(_FakeSandbox('sb-new')), _FailingState(stores=stores)
+    glb = _begin(monkeypatch, client)
+    inst = _instance(glb, state)
 
     # Step 2: the call fails with the save's error, and the request holds no handle
     with pytest.raises(RuntimeError, match='did not answer'):
         inst.run_command({'command': 'ls'})
     assert inst._sandbox is None
 
-    # Step 3: unsaved, the sandbox is deleted at once; saved, it is the caller's and keeps running
+    # Step 3: unsaved, the sandbox is deleted at once and no id names it; saved, it is the caller's, keeps
+    # running, and its id stays saved, so the caller's next request reconnects to it
     assert client.known['sb-new'].deleted == (0 if stores else 1)
+    assert state.get(_key(glb)) == ('sb-new' if stores else None)
 
 
 def test_a_late_refresh_never_brings_back_an_ended_or_replaced_id(monkeypatch):
@@ -763,26 +766,36 @@ class _HandleClient(_FakeClient):
 
 def test_a_call_during_end_sandbox_does_not_keep_the_deleted_sandbox(monkeypatch):
     """A call that reconnects while end_sandbox deletes the sandbox leaves no handle on it behind."""
-    # Step 1: the caller's sandbox, used by this request
+    # Step 1: the caller's sandbox, used by this request, holding a file the download reads
     client, state = _HandleClient(_FakeSandbox('sb-1'), _FakeSandbox('sb-2')), _FakeState()
     glb = _begin(monkeypatch, client)
     inst = _instance(glb, state)
     inst.run_command({'command': 'ls'})
     first = client.known['sb-1']
+    first.fs.files['notes.txt'] = b'kept'
     delete = first.delete
+    during = {}
 
     def delete_while_a_call_reconnects():
         """A download of this request runs during the delete, reconnecting by the id still saved."""
-        inst.download_file({'path': 'notes.txt'})
+        # Step 1: the download, and the handle it left on the request, both kept before the delete runs
+        during['download'] = inst.download_file({'path': 'notes.txt'})
+        during['handle'] = inst._sandbox
+
+        # Step 2: then the sandbox is deleted
         delete()
 
     first.delete = delete_while_a_call_reconnects
 
-    # Step 2: the end deletes it, and the handle the download took on it goes too
+    # Step 2: the download read the file through a fresh handle on sb-1, taken by id after the end let go of its own
     assert inst.end_sandbox({}) == {'ended': True, 'sandbox_id': 'sb-1'}
+    assert during['download'] == {'content': 'kept', 'truncated': False}
+    assert during['handle'] is not None and during['handle'] is not first and during['handle'].id == 'sb-1'
+
+    # Step 3: the end deleted it, and the handle the download took on it went too
     assert inst._sandbox is None and state.get(_key(glb)) is None
 
-    # Step 3: the next call starts a fresh sandbox at once, sending nothing to the deleted one
+    # Step 4: the next call starts a fresh sandbox at once, sending nothing to the deleted one
     sent = len(first.process.calls)
     assert inst.run_command({'command': 'ls'})['exit_code'] == 0
     assert len(first.process.calls) == sent and state.get(_key(glb)) == 'sb-2'
