@@ -62,6 +62,7 @@ import NodeTop from './top';
 import NodeHeader from './header';
 import NodeLanes from './lanes';
 import NodeStatus from './status';
+import { useStartTool } from './status/useStartTool';
 import RunButton from './run-button';
 import { InvokeHandle } from '../../handles';
 
@@ -208,8 +209,22 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 	/** This node's front-end buttons (plan 3.6): its `open-tool` notes, found across every running source's status. */
 	const openTools = useMemo(() => openToolNotesFor(taskStatuses, id), [taskStatuses, id]);
 
+	/**
+	 * How work reaches this source, as its service declares it in the catalog
+	 * summary (the SDK's `ServiceSummary.sourceKind`). The shell's `IService`
+	 * does not name the field; the raw catalog entry carries it, and
+	 * `startToolButton` takes it unchecked.
+	 */
+	const sourceKind = (service as { sourceKind?: unknown } | undefined)?.sourceKind;
+
+	/** Whether the source is entered by tool calls: its service declares a `tool` invoke channel (the Tools endpoint). */
+	const hostsTools = !!invokeConfig && 'tool' in invokeConfig;
+
+	/** A request source's Open in Playground while it is not live (W1): presses Play, opens when ready. */
+	const startTool = useStartTool(id, isSourceNode, sourceKind, hostsTools, taskStatus, openTools);
+
 	/** Status section is visible when running OR when completed status should persist, OR when the node has a button. */
-	const hasStatus = isSourceNode ? !!(taskStatus && taskStatus.state !== ITaskState.NONE) : !!(componentPipeCounts && id in componentPipeCounts && (totalPipes ?? 0) > 0) || openTools.length > 0;
+	const hasStatus = isSourceNode ? !!(taskStatus && taskStatus.state !== ITaskState.NONE) || startTool.button !== null : !!(componentPipeCounts && id in componentPipeCounts && (totalPipes ?? 0) > 0) || openTools.length > 0;
 
 	// Bottom cap color:
 	//   - If the node has lanes, status, OR invoke source diamonds, use canvas bg
@@ -239,7 +254,7 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 
 			{/* Pipeline execution status — persists after completion for source nodes */}
 			<ConditionalRender condition={hasStatus}>
-				<NodeStatus componentProvider={id} isSourceNode={isSourceNode} taskStatus={taskStatus} componentPipeCounts={componentPipeCounts} totalPipes={totalPipes} onOpenStatus={onOpenStatus} onOpenLink={onOpenLink} serverHost={serverHost} onOpenTool={onOpenTool} openTools={openTools} onCreateEndpointKey={onCreateEndpointKey} displayName={displayTitle} />
+				<NodeStatus componentProvider={id} isSourceNode={isSourceNode} taskStatus={taskStatus} componentPipeCounts={componentPipeCounts} totalPipes={totalPipes} onOpenStatus={onOpenStatus} onOpenLink={onOpenLink} serverHost={serverHost} onOpenTool={onOpenTool} openTools={openTools} onCreateEndpointKey={onCreateEndpointKey} displayName={displayTitle} startTool={startTool.button} onStartTool={startTool.onStart} waitText={startTool.waitText} />
 			</ConditionalRender>
 
 			{/* Spacer to reserve vertical space for invoke source labels */}

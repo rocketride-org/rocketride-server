@@ -32,23 +32,28 @@
 //                                         never consulted by the strip
 //   STRIP    this workspace's sidebar   — the pins + order below
 //
-// Pins and order live in the SHELL PARTITION of the workspace prefs — the
-// same bag VS Code's DevToolStore writes — so both hosts read one strip per
-// server workspace, and the list cannot change underfoot when the active
-// app switches (the old home, the active app's bag, did exactly that).
+// Pins and order live in the ACTIVE APP's partition of the workspace prefs
+// (the toolbar is app state, workspace/devToolPins). Here that app is Rocket
+// Builder itself, `rocketride.pipeBuilder`: the same bag VS Code's
+// DevToolStore writes, so both hosts read one strip per server workspace.
 //
 // The pinned TABS still resolve against the login manifest (appManifest):
 // a tab must be loadable this session, and the manifest is the loadable
 // set. The PICKER list is the fetched catalog — a reachable tool that is
 // not yet loadable may be pinned; its tab mounts once the manifest carries
 // it (the same tolerance VS Code's bare-row fallback gives).
+//
+// A workspace with NO list yet reads as today's default with the Playground
+// added (workspace/devToolPins' readDevToolPinsOrDefault): the builtins, as
+// pin() materialises them, then the Playground. Every write below starts
+// from that list, so the first install, removal or move stores it.
 // =============================================================================
 
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { ConnectionManager, realmPrefsHub, registerSettings, useWorkspace } from 'shell';
 import { TOOL_SETTINGS_GROUP } from 'shared/tools/toolSettings';
 import type { AppManifestEntry, PrefsStore } from 'shell';
-import { applyContainerOrder, containerIdOf, readDevToolPins, storeToolIds, DEV_TOOL_PINS_KEY } from 'shell/src/workspace/devToolPins';
+import { applyContainerOrder, containerIdOf, readDevToolPins, readDevToolPinsOrDefault, storeToolIds, DEV_TOOL_PINS_KEY } from 'shell/src/workspace/devToolPins';
 import { builtinServesHost, getBuiltinTools } from 'shared/tools/core';
 import { appPartition } from 'shell/src/workspace/workspaceStore';
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
@@ -79,6 +84,15 @@ export function toToolTab(entry: Pick<AppManifestEntry, 'id' | 'name' | 'icon' |
 // in global.json (which is for what the shell itself is).
 function appPrefsStore(appId: string): PrefsStore {
 	return realmPrefsHub(ConnectionManager.getInstance()).partition(appPartition(appId));
+}
+
+// This host's builtins as pin ids, in registration order: what a first write
+// materialises, and the default a workspace with no list starts from. A
+// builtin's manifest id IS its pin id (`builtin.<tool>`).
+function builtinPins(): string[] {
+	return getBuiltinTools()
+		.filter((t) => builtinServesHost(t, 'rocket'))
+		.map((t) => t.manifest.id);
 }
 
 // ── The catalog: one page-level fetch, refreshed on account change ──────────
@@ -164,8 +178,23 @@ export function useDevToolPins(): DevToolPins {
 	const prefsSnap = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
 	const catalog = useSyncExternalStore(subscribeCatalog, catalogSnapshot, catalogSnapshot);
 
-	// ONE list: the toolbar order AND the tool set (workspace/devToolPins).
-	const list = useMemo<string[]>(() => readDevToolPins(prefsSnap), [prefsSnap]);
+	// The bag is read for a list only once its first snapshot has landed:
+	// until then it is empty whatever the workspace file holds, and reading
+	// that as "no list" would show the Playground in a rail that removed it.
+	const [readyStore, setReadyStore] = useState<PrefsStore | null>(null);
+	useEffect(() => {
+		let current = true;
+		void store.ready.then(() => {
+			if (current) setReadyStore(store);
+		});
+		return () => {
+			current = false;
+		};
+	}, [store]);
+
+	// ONE list: the toolbar order AND the tool set (workspace/devToolPins),
+	// today's default with the Playground while the workspace has none.
+	const list = useMemo<string[]>(() => (readyStore === store ? readDevToolPinsOrDefault(prefsSnap, builtinPins()) : readDevToolPins(prefsSnap)), [prefsSnap, readyStore, store]);
 	const pins = useMemo<string[]>(() => storeToolIds(list), [list]);
 	const tabOrder = useMemo<string[]>(() => list.map(containerIdOf), [list]);
 
@@ -201,16 +230,15 @@ export function useDevToolPins(): DevToolPins {
 
 	const pin = useCallback((appId: string) => {
 		if (list.includes(appId)) return;
-		// FIRST pin has to materialise the list: an EMPTY list means "never
-		// arranged — every builtin shows", but a list that EXISTS is the
+		// FIRST pin has to materialise the list: an EMPTY list (a stored one,
+		// or the bag before its snapshot lands; a workspace with no list
+		// already reads as the default above) means "every builtin shows",
+		// but a list that EXISTS is the
 		// enablement allowlist. Appending to the empty list would therefore
 		// silently disable every builtin tab (the pane stack then falls back
 		// to this very pin while the rail still shows the builtin icons).
 		// Same rule as useToolStrip's toggleBuiltin materialisation.
-		const base = list.length === 0
-			// A builtin's manifest id IS its pin id (`builtin.<tool>`).
-			? getBuiltinTools().filter((t) => builtinServesHost(t, 'rocket')).map((t) => t.manifest.id)
-			: list;
+		const base = list.length === 0 ? builtinPins() : list;
 		store.set(DEV_TOOL_PINS_KEY, [...base, appId]);
 	}, [list, store]);
 

@@ -71,8 +71,10 @@ export interface PipelineHostOpMap extends ShellOpMap {
 	/** Runs (or restarts) the document's pipeline: the host saves first
 	 *  (untitled documents drive the OS Save dialog; a cancelled dialog
 	 *  cancels the run), injects run policy, and gates on the subscription
-	 *  (the gate pushes checkout:required back to the panel). */
-	'host.pipeline.run': ShellOpSpec<{ doc: string; source?: string; action: 'run' | 'restart' }, void>;
+	 *  (the gate pushes checkout:required back to the panel). Answers whether
+	 *  a run was started: false when the gate, the save or the start stopped
+	 *  it. */
+	'host.pipeline.run': ShellOpSpec<{ doc: string; source?: string; action: 'run' | 'restart' }, boolean>;
 	/** Stops the document's running source. */
 	'host.pipeline.stop': ShellOpSpec<{ doc: string; source: string }, void>;
 	/** Saves the document — same flow as the Ctrl+S keybinding. */

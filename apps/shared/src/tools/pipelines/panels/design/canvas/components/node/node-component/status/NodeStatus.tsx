@@ -14,6 +14,11 @@
  *   - Completed (errors): counts + orange accent bar + persists
  *   - Startup error: "✕ Failed to start" + error message inline + red accent bar
  *
+ * A **request source** that is not live (stopped, completed, failed) shows its
+ * start button (W1): Open in Playground, which presses Play and opens the
+ * Playground once the source is ready; while that run starts, the status line
+ * reads the start button's wait message instead of the run's own.
+ *
  * For **non-source nodes**, shows a "Pipes X/Y" progress bar during execution.
  */
 
@@ -21,6 +26,7 @@ import React, { ReactElement } from 'react';
 import type { EndpointKeyMinter } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
 import type { OpenToolHandler } from 'shared/tools/pipelines/components/pipeline-actions/PipelineActions';
 import type { IOpenToolNote } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
+import type { IStartToolButton } from 'shared/tools/pipelines/components/pipeline-actions/openWhenReady';
 
 import { ITaskStatus, ITaskState } from '../../../../types';
 import { PipelineActions } from 'shared/tools/pipelines/components/pipeline-actions';
@@ -82,13 +88,32 @@ interface INodeStatusProps {
 	onCreateEndpointKey?: EndpointKeyMinter;
 	/** Display name for the source node (the endpoint modal's title). */
 	displayName?: string;
+	/** A request source's button while its run is not live (W1); null or absent = none. */
+	startTool?: IStartToolButton | null;
+	/** Presses Play for {@link startTool} and records that its front end is wanted. */
+	onStartTool?: () => void;
+	/** The status line while a wanted open waits for its run ("The Playground opens when it is ready"); null = the run's own. */
+	waitText?: string | null;
 }
 
-export default function NodeStatus({ componentProvider, isSourceNode, taskStatus, componentPipeCounts, totalPipes, onOpenStatus, onOpenLink, onOpenTool, openTools, serverHost, onCreateEndpointKey, displayName }: INodeStatusProps): ReactElement | null {
+export default function NodeStatus({ componentProvider, isSourceNode, taskStatus, componentPipeCounts, totalPipes, onOpenStatus, onOpenLink, onOpenTool, openTools, serverHost, onCreateEndpointKey, displayName, startTool, onStartTool, waitText }: INodeStatusProps): ReactElement | null {
+	// A request source that is not live: its start button, drawn alone
+	const startActions = startTool && onStartTool ? <PipelineActions startTool={startTool} onStartTool={onStartTool} displayName={displayName} /> : null;
+
+	// ========================================================================
+	// Source node, never run: the start button alone
+	// ========================================================================
+	if (isSourceNode && !taskStatus) {
+		return startActions ? <div style={styles.footer}>{startActions}</div> : null;
+	}
+
 	// ========================================================================
 	// Source node: persistent mini dashboard
 	// ========================================================================
 	if (isSourceNode && taskStatus) {
+		// The status line: the wanted open's wait message while it waits, else the run's own
+		const statusText = waitText ?? taskStatus.status;
+
 		const runningStates = [ITaskState.STARTING, ITaskState.INITIALIZING, ITaskState.RUNNING];
 		const isRunning = runningStates.includes(taskStatus.state) && !taskStatus.completed;
 		const isCompleted = taskStatus.completed || taskStatus.state === ITaskState.COMPLETED || taskStatus.state === ITaskState.CANCELLED;
@@ -122,9 +147,9 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 						<span style={{ ...styles.footerText, color: 'var(--rr-text-disabled)' }}>Initializing...</span>
 						{statusLink}
 					</div>
-					{taskStatus.status && (
-						<span style={styles.statusMessage} title={taskStatus.status}>
-							{taskStatus.status}
+					{statusText && (
+						<span style={styles.statusMessage} title={statusText}>
+							{statusText}
 						</span>
 					)}
 					{pipelineActions}
@@ -152,9 +177,9 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 						</span>
 						{statusLink}
 					</div>
-					{taskStatus.status && (
-						<span style={styles.statusMessage} title={taskStatus.status}>
-							{taskStatus.status}
+					{statusText && (
+						<span style={styles.statusMessage} title={statusText}>
+							{statusText}
 						</span>
 					)}
 					{pipelineActions}
@@ -186,6 +211,7 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 								{parsed.message}
 							</span>
 						)}
+						{startActions}
 						<div style={styles.accentBarError} />
 					</div>
 				);
@@ -207,13 +233,13 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 						</span>
 						{statusLink}
 					</div>
-					{pipelineActions}
+					{startActions ?? pipelineActions}
 				</div>
 			);
 		}
 
-		// No status to show (NONE state, no data yet)
-		return null;
+		// No status to show (NONE state, no data yet, stopping): the start button alone, if any
+		return startActions ? <div style={styles.footer}>{startActions}</div> : null;
 	}
 
 	// ========================================================================

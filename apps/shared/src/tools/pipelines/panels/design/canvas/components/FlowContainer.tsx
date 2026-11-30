@@ -119,7 +119,7 @@ export interface IFlowContainerProps {
 	googlePickerClientId?: string;
 
 	/** Runs a pipeline: host saves to disk then executes. */
-	onRunPipeline?: (source: string, project: IProject) => void;
+	onRunPipeline?: (source: string, project: IProject) => void | Promise<boolean>;
 
 	/** Stops a running pipeline for the given source node. */
 	onStopPipeline?: (source: string) => void;

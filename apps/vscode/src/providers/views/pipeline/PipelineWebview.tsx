@@ -43,6 +43,17 @@ import { CheckoutUnavailableNotice } from '../components';
 import type { PipelineHostToWebview, PipelineWebviewToHost } from '../../types/pipelineTypes';
 
 // =============================================================================
+// CONSTANTS
+// =============================================================================
+
+/**
+ * How long a run's answer may take: the host saves first, and an untitled
+ * pipeline waits on the OS Save dialog, so the answer can follow a person,
+ * not a round trip. A slower answer reads as not started.
+ */
+const RUN_ANSWER_TIMEOUT_MS = 10 * 60_000;
+
+// =============================================================================
 // COMPONENT
 // =============================================================================
 
@@ -257,7 +268,14 @@ const PipelineWebview: React.FC = () => {
 					if (source) cm.emitOp('host.pipeline.stop', { doc: docRef.current, source });
 					return;
 				}
-				cm.emitOp('host.pipeline.run', { doc: docRef.current, action, source });
+				// A request, so the host's answer (did a run start?) comes back:
+				// the canvas's Open in Playground stops waiting on a false. A
+				// failure or an answer slower than the save dialog allows reads
+				// as not started.
+				return cm.request('host.pipeline.run', { doc: docRef.current, action, source }, { timeoutMs: RUN_ANSWER_TIMEOUT_MS }).then(
+					(started) => started === true,
+					() => false
+				);
 			},
 			isSubscribed: subscribed,
 			// The host's run gate also signals the overlay; the lock icon's own

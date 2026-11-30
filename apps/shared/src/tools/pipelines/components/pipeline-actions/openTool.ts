@@ -141,8 +141,12 @@ export function sourceEndpointNote<T>(notes: ReadonlyArray<T> | undefined, sourc
 export interface IActionButton {
 	/** Stable React key. */
 	key: string;
-	/** `tool`: opens a node's front end; `endpoint`: opens the Endpoint Info modal. */
-	kind: 'tool' | 'endpoint';
+	/**
+	 * `tool`: opens a node's front end; `endpoint`: opens the Endpoint Info
+	 * modal; `start`: a stopped request source's button, which presses Play
+	 * and opens the front end once the source is ready (openWhenReady.ts).
+	 */
+	kind: 'tool' | 'endpoint' | 'start';
 	/** The button's text. */
 	label: string;
 	/** Whether the button is inert: the strip shows LIVE state while the panel replays a past run. */

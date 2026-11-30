@@ -24,6 +24,8 @@ export interface ConnectionLabel {
 	name: string;
 	/** Its icon URL. */
 	icon?: string;
+	/** The way in this connection uses, when the agent has more than one (the tree names it under the agent). */
+	way?: string;
 }
 
 /** The tree and its actions. */
@@ -161,7 +163,7 @@ export function useConnections(connected: boolean): ConnectionsApi {
 		[refresh]
 	);
 
-	const openAgent = useCallback((address: string, label: ConnectionLabel) => write(() => saveConnection({ id: address, title: label.name, ...(label.icon ? { icon: label.icon } : {}), date: Date.now() })), [write]);
+	const openAgent = useCallback((address: string, label: ConnectionLabel) => write(() => saveConnection({ id: address, title: label.name, ...(label.icon ? { icon: label.icon } : {}), ...(label.way ? { subtitle: label.way } : {}), date: Date.now() })), [write]);
 	const remove = useCallback(
 		(id: string) =>
 			write(() =>

@@ -63,7 +63,7 @@ import { BxDockLeft, BxDotsHorizontal } from '../BoxIcon';
 import { ConnectionManager } from '../../connection/connection';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import type { ShellThemeConfig, ShellAccountConfig, ShellConfig } from '../workspace/types';
-import { applyContainerOrder, orderByPins } from '../../workspace/devToolPins';
+import { applyContainerOrder, keepDefaultStoreTools, orderByPins } from '../../workspace/devToolPins';
 import { realmPrefsHub, typedPrefs, usePref } from '../workspace/prefsStore';
 import type { SidebarPrefsMap } from '../../workspace/devToolPins';
 import { appPartition } from '../../workspace/workspaceStore';
@@ -374,7 +374,10 @@ const SidebarWorkbench: React.FC<SidebarWorkbenchProps> = ({ variant, themeConfi
 		() => typedPrefs<SidebarPrefsMap>(realmPrefsHub(ConnectionManager.getInstance()).partition(appPartition(activeAppId))),
 		[activeAppId],
 	);
-	const pins = usePref(shellPrefs, 'devToolPins') ?? EMPTY_PINS;
+	const storedPins = usePref(shellPrefs, 'devToolPins');
+	const pins = storedPins ?? EMPTY_PINS;
+	/** A drop's new list: this chrome's order folded into the stored list; the FIRST one (no list yet) keeps the default store tools the chrome may not draw. */
+	const foldOrder = useCallback((ids: string[]): string[] => (storedPins ? applyContainerOrder(ids, storedPins) : keepDefaultStoreTools(applyContainerOrder(ids, EMPTY_PINS))), [storedPins]);
 	const views: SidebarViewContainer[] = useMemo(
 		() => orderByPins(declaredViews, pins),
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- declaredViews is rebuilt per render; its CONTENT only changes with sidebarViews
@@ -406,9 +409,9 @@ const SidebarWorkbench: React.FC<SidebarWorkbenchProps> = ({ variant, themeConfi
 			const at = ids.indexOf(targetId);
 			if (at < 0) return;
 			ids.splice(at + (position === 'after' ? 1 : 0), 0, dragId);
-			shellPrefs.set('devToolPins', applyContainerOrder(ids, pins));
+			shellPrefs.set('devToolPins', foldOrder(ids));
 		},
-		[views, pins, shellPrefs],
+		[views, foldOrder, shellPrefs],
 	);
 
 	// --- Rail drag-reorder ---------------------------------------------------------
@@ -428,8 +431,8 @@ const SidebarWorkbench: React.FC<SidebarWorkbenchProps> = ({ variant, themeConfi
 		ids.splice(at + (after ? 1 : 0), 0, dragged);
 		// Fold this chrome's new order back into the full list — entries it
 		// never declared (a store tool the server has not listed) keep theirs.
-		shellPrefs.set('devToolPins', applyContainerOrder(ids, pins));
-	}, [dragViewId, views, pins, shellPrefs]);
+		shellPrefs.set('devToolPins', foldOrder(ids));
+	}, [dragViewId, views, foldOrder, shellPrefs]);
 
 	// --- Rail overflow ----------------------------------------------------------------
 	// The view buttons stack in a measured box (railViews) that ends where the

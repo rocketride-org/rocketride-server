@@ -13,7 +13,7 @@
  * keyboard, screen-reader, and touch users are not locked out of drop-only input.
  */
 
-import React, { CSSProperties, DragEvent, KeyboardEvent, useRef, useState } from 'react';
+import React, { CSSProperties, DragEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
 
 // =============================================================================
 // TYPES
@@ -34,16 +34,31 @@ export interface IDropZoneProps {
 	compact?: boolean;
 	/** Draws the drag highlight from outside, e.g. while files are dragged over the window. */
 	highlighted?: boolean;
+	/**
+	 * When true, the target takes the focus once when it mounts, so Enter or
+	 * Space opens the file chooser without a click first.
+	 */
+	autoFocus?: boolean;
 }
 
 // =============================================================================
 // STYLES
 // =============================================================================
 
+/**
+ * The dashed border's colour: brand while a drag is over the target, the
+ * focus colour while it holds the keyboard focus, else the resting border.
+ *
+ * @param dragging - Whether a drag is over the target (or highlighted from outside).
+ * @param focused - Whether the target holds the focus.
+ * @returns The CSS colour.
+ */
+const borderColor = (dragging: boolean, focused: boolean): string => (dragging ? 'var(--rr-brand)' : focused ? 'var(--rr-border-focus)' : 'var(--rr-border-hover)');
+
 const styles = {
 	// Dashed panel; the border highlights to brand while dragging over.
-	zone: (dragging: boolean): CSSProperties => ({
-		border: `2px dashed ${dragging ? 'var(--rr-brand)' : 'var(--rr-border-hover)'}`,
+	zone: (dragging: boolean, focused: boolean): CSSProperties => ({
+		border: `2px dashed ${borderColor(dragging, focused)}`,
 		borderRadius: 10,
 		padding: '34px 24px',
 		textAlign: 'center',
@@ -75,12 +90,12 @@ const styles = {
 	} as CSSProperties,
 
 	// Compact variant: one dashed row, brand-tinted, the mark and the words centred.
-	compactZone: (dragging: boolean): CSSProperties => ({
+	compactZone: (dragging: boolean, focused: boolean): CSSProperties => ({
 		display: 'flex',
 		alignItems: 'center',
 		justifyContent: 'center',
 		gap: 10,
-		border: `2px dashed ${dragging ? 'var(--rr-brand)' : 'var(--rr-border-hover)'}`,
+		border: `2px dashed ${borderColor(dragging, focused)}`,
 		borderRadius: 12,
 		padding: '12px 16px',
 		backgroundColor: dragging ? 'var(--rr-bg-list-active)' : 'var(--rr-bg-paper)',
@@ -116,11 +131,24 @@ const styles = {
  * @param props - {@link IDropZoneProps}.
  * @returns The drop-zone element.
  */
-export function DropZone({ title, hint, onFiles, compact = false, highlighted = false }: IDropZoneProps): React.ReactElement {
+export function DropZone({ title, hint, onFiles, compact = false, highlighted = false, autoFocus = false }: IDropZoneProps): React.ReactElement {
 	// Tracks whether a drag is currently over the target (drives the highlight).
 	const [dragging, setDragging] = useState(false);
+	// Tracks the keyboard focus (draws the focus border).
+	const [focused, setFocused] = useState(false);
 	// Hidden input powering click / keyboard file selection.
 	const inputRef = useRef<HTMLInputElement>(null);
+	// The target itself, for autoFocus.
+	const zoneRef = useRef<HTMLDivElement>(null);
+	// Whether autoFocus has already placed the focus (it does so once per mount).
+	const autoFocusedRef = useRef(false);
+
+	// Take the focus once, when asked to.
+	useEffect(() => {
+		if (!autoFocus || autoFocusedRef.current) return;
+		autoFocusedRef.current = true;
+		zoneRef.current?.focus();
+	}, [autoFocus]);
 
 	// Open the native picker (click-to-browse fallback).
 	const openPicker = (): void => inputRef.current?.click();
@@ -156,7 +184,10 @@ export function DropZone({ title, hint, onFiles, compact = false, highlighted = 
 
 	return (
 		<div
-			style={compact ? styles.compactZone(dragging || highlighted) : styles.zone(dragging || highlighted)}
+			ref={zoneRef}
+			style={compact ? styles.compactZone(dragging || highlighted, focused) : styles.zone(dragging || highlighted, focused)}
+			onFocus={() => setFocused(true)}
+			onBlur={() => setFocused(false)}
 			onDragOver={handleDragOver}
 			onDragLeave={handleDragLeave}
 			onDrop={handleDrop}

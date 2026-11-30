@@ -13,6 +13,10 @@
  * bound to the running control's address and the node through the host op
  * `openTool(appId, address, nodeId)`; no URL is built for a node.
  *
+ * A stopped request source has no notes; its caller hands a start button
+ * instead (W1, openWhenReady.ts), drawn alone: it presses Play, and the
+ * caller opens the front end once the source is ready.
+ *
  * Used on canvas source nodes and the status page header.
  *
  * Plain React + inline styles using --rr-* theme tokens. No MUI.
@@ -24,7 +28,9 @@ import { Button } from 'shell';
 import EndpointInfoModal from './EndpointInfoModal';
 import type { EndpointKeyMinter } from './endpointKey';
 import { actionButtons, openToolNotes, sourceEndpointNote } from './openTool';
-import type { IOpenToolNote } from './openTool';
+import type { IActionButton, IOpenToolNote } from './openTool';
+import { startActionButton } from './openWhenReady';
+import type { IStartToolButton } from './openWhenReady';
 
 // =============================================================================
 // Styles
@@ -97,6 +103,10 @@ export interface IPipelineActionsProps {
 	onOpenLink?: (url: string, displayName?: string) => void;
 	/** Opens the node's front end for its `open-tool` note. Absent = the host cannot; the button is not shown. */
 	onOpenTool?: OpenToolHandler;
+	/** A stopped request source's button (W1). When present with {@link onStartTool}, the strip is this button alone. */
+	startTool?: IStartToolButton | null;
+	/** Presses Play for {@link startTool}; the caller opens the front end once the source is ready. */
+	onStartTool?: () => void;
 	/** Display name for the source node (the endpoint modal's title). */
 	displayName?: string;
 	/** Mints the owner's scoped key for the endpoint (the modal's Create API key; plan §2.4). Absent = the host cannot mint. */
@@ -120,13 +130,21 @@ function getEndpointInfo(notes?: (string | Record<string, unknown>)[], sourceId?
 // Component
 // =============================================================================
 
-export default function PipelineActions({ notes, tools: toolsProp, sourceId, disabled = false, host, onOpenLink, onOpenTool, displayName, onCreateEndpointKey }: IPipelineActionsProps): ReactElement | null {
+export default function PipelineActions({ notes, tools: toolsProp, sourceId, disabled = false, host, onOpenLink, onOpenTool, startTool, onStartTool, displayName, onCreateEndpointKey }: IPipelineActionsProps): ReactElement | null {
 	const endpointInfo = useMemo(() => getEndpointInfo(notes, sourceId), [notes, sourceId]);
 	// The node's own buttons: one per open-tool note the server filled. Shown
 	// only when the host can open a tool document.
 	const tools = useMemo(() => (onOpenTool ? (toolsProp ?? openToolNotes(notes)) : []), [notes, toolsProp, onOpenTool]);
-	const buttons = useMemo(() => actionButtons(tools, endpointInfo !== null, disabled), [tools, endpointInfo, disabled]);
+	// A start button stands alone: the node it belongs to is not live, so it has no notes.
+	const buttons = useMemo(() => (startTool && onStartTool ? [startActionButton(startTool, disabled)] : actionButtons(tools, endpointInfo !== null, disabled)), [startTool, onStartTool, tools, endpointInfo, disabled]);
 	const [isModalOpen, setIsModalOpen] = useState(false);
+
+	/** One button's press: start the run, open the node's front end, or show the endpoint. */
+	const handlePress = (button: IActionButton): void => {
+		if (button.kind === 'start') onStartTool?.();
+		else if (button.tool) onOpenTool?.(button.tool.appId, button.tool.address, button.tool.nodeId);
+		else setIsModalOpen(true);
+	};
 
 	if (buttons.length === 0) return null;
 
@@ -138,7 +156,7 @@ export default function PipelineActions({ notes, tools: toolsProp, sourceId, dis
 		<>
 			<div style={styles.container} onClick={(e: React.MouseEvent) => e.stopPropagation()}>
 				{buttons.map((button) => (
-					<Button key={button.key} mini variant={button.kind === 'tool' ? 'primary' : 'secondary'} disabled={button.disabled} onClick={() => (button.tool ? onOpenTool?.(button.tool.appId, button.tool.address, button.tool.nodeId) : setIsModalOpen(true))}>
+					<Button key={button.key} mini variant={button.kind === 'endpoint' ? 'secondary' : 'primary'} disabled={button.disabled} onClick={() => handlePress(button)}>
 						{button.label}
 					</Button>
 				))}

@@ -42,7 +42,7 @@ import React, { useCallback, useMemo, useRef, useState, CSSProperties, useEffect
 import { commonStyles } from 'shell';
 import { getClient, useShellConnection, useWorkspace, useSubscriptions, ConnectionManager, ConfirmDialog, SaveFileDialog, toolDocUri } from 'shell';
 import { getDocs } from '../../docs';
-import type { PipelineConfig } from 'shell';
+import type { Documents, PipelineConfig } from 'shell';
 // Project module is imported via subpath (not the 'shared' barrel) so the
 // canvas bundles into THIS app, not the shell's eager shared chunk.
 import { PipelineEditor } from 'shared/tools/pipelines/PipelineEditor';
@@ -91,6 +91,44 @@ const styles = {
  * two untitled editors share it.
  */
 const creatingFolders = new Set<string>();
+
+// =============================================================================
+// TOOL GROUPS
+// =============================================================================
+
+/**
+ * The editor group each canvas opened its tool documents in, keyed by the
+ * canvas document's URI (W1: the Playground opens beside the canvas, never
+ * in front of it). Module-level, like {@link creatingFolders}: it outlives a
+ * remount of this provider.
+ */
+const toolGroups = new Map<string, string>();
+
+/**
+ * The group a canvas's new tool document opens in: the group it opened one
+ * in before, while that group exists and does not hold the canvas; else a
+ * new group split to the right of the canvas's own (the active group when it
+ * holds the canvas, else the first that does).
+ *
+ * @param docs - The app's Documents instance.
+ * @param canvasUri - The canvas document's URI.
+ * @returns The group id, or undefined when no group holds the canvas (the
+ *   active group then takes the document, as before).
+ */
+function besideCanvasGroup(docs: Documents, canvasUri: string): string | undefined {
+	const state = docs.getState();
+	const holdsCanvas = (groupId: string): boolean => (state.groups[groupId]?.editorIds ?? []).some((editorId) => state.editors[editorId]?.documentUri === canvasUri);
+
+	const remembered = toolGroups.get(canvasUri);
+	if (remembered && state.groups[remembered] && !holdsCanvas(remembered)) return remembered;
+
+	const canvasGroup = holdsCanvas(state.activeGroupId) ? state.activeGroupId : Object.keys(state.groups).find(holdsCanvas);
+	if (!canvasGroup) return undefined;
+	const groupId = docs.splitGroup(canvasGroup, 'horizontal');
+	if (!docs.getState().groups[groupId]) return undefined;
+	toolGroups.set(canvasUri, groupId);
+	return groupId;
+}
 
 // =============================================================================
 // PROPS
@@ -165,7 +203,20 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	// Ref preserves the run intent across save-as for new files (state is
 	// cleared to dismiss the ConfirmDialog, but the ref survives)
 	const deferredRunRef = useRef<{ action: string; source?: string } | null>(null);
+	// The answer owed to a run that waits on a prompt (the save confirm, the
+	// save-as dialog): whether it started (runAction's promise)
+	const runSettleRef = useRef<((started: boolean) => void) | null>(null);
 	const [pipelineError, setPipelineError] = useState<string | null>(null);
+
+	/** Answers the run waiting on a prompt, once: true when it started, false when it did not. */
+	const settleRun = useCallback((started: boolean) => {
+		const settle = runSettleRef.current;
+		runSettleRef.current = null;
+		settle?.(started);
+	}, []);
+
+	// A run still waiting on a prompt when the editor closes never started
+	useEffect(() => () => settleRun(false), [settleRun]);
 
 	const projectId = pipeline?.project_id ?? '';
 	const filename = uri;
@@ -270,22 +321,31 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 
 	/**
 	 * Executes a pipeline action (run, stop, restart) via the RocketRide client.
+	 * Resolves whether the action went through: for a run, that it started
+	 * (the client's `use` answered); false when it was refused before or by
+	 * the server.
 	 */
 	const executePipelineAction = useCallback(
-		(action: string, source?: string, project?: PipelineConfig) => {
+		(action: string, source?: string, project?: PipelineConfig): Promise<boolean> => {
 			// `project` is the SAVED snapshot when a save-as ran first (its id is
 			// the new file's name); otherwise the document as it stands.
 			const target = project ?? pipeline;
-			if (!client || !isConnected || !target) return;
+			if (!client || !isConnected || !target) return Promise.resolve(false);
 			const pid = target.project_id;
-			if (!source || !pid) return;
+			if (!source || !pid) return Promise.resolve(false);
 
 			// Subscription gate (defense-in-depth; the primary gate is in
 			// runAction below).
 			if ((action === 'run' || action === 'restart') && !isSubscribed) {
 				promptSubscribe();
-				return;
+				return Promise.resolve(false);
 			}
+
+			/** A refused action: the error dialog says why, and it did not go through. */
+			const refused = (err: unknown): boolean => {
+				setPipelineError(err instanceof Error ? err.message : String(err));
+				return false;
+			};
 
 			if (action === 'run') {
 				// Trace level, TTL, task arguments, and debug output all come from
@@ -296,7 +356,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 				const taskArgs: string[] = [];
 				if (settingTaskArguments) taskArgs.push(settingTaskArguments);
 				if (settingDebugOutput && !settingTaskArguments.includes('--trace=')) taskArgs.push('--trace=debugOut');
-				client
+				return client
 					.use({
 						pipeline: target,
 						source,
@@ -305,20 +365,23 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 						...(taskArgs.length > 0 ? { args: taskArgs } : {}),
 						...(ttl !== undefined ? { ttl } : {}),
 					})
-					.catch((err: unknown) => setPipelineError(err instanceof Error ? err.message : String(err)));
+					.then(() => true, refused);
 			} else if (action === 'stop') {
-				client
+				return client
 					.getTaskToken({ projectId: pid, source })
 					.then((token: string | undefined) => (token ? client.terminate(token) : undefined))
-					.catch((err: unknown) => setPipelineError(err instanceof Error ? err.message : String(err)));
+					.then(() => true, refused);
 			} else if (action === 'restart') {
-				client
-					.getTaskToken({ projectId: pid, source })
-					// No token = no running task to restart; the server rejects a
-					// tokenless restart outright, so skip it exactly as stop does.
-					.then((token: string | undefined) => (token ? client.restart({ token, projectId: pid, source, pipeline: target as unknown as Record<string, unknown> }) : undefined))
-					.catch((err: unknown) => setPipelineError(err instanceof Error ? err.message : String(err)));
+				return (
+					client
+						.getTaskToken({ projectId: pid, source })
+						// No token = no running task to restart; the server rejects a
+						// tokenless restart outright, so skip it exactly as stop does.
+						.then((token: string | undefined) => (token ? client.restart({ token, projectId: pid, source, pipeline: target as unknown as Record<string, unknown> }) : undefined))
+						.then(() => true, refused)
+				);
 			}
+			return Promise.resolve(false);
 		},
 		[client, isConnected, pipeline, filename, isSubscribed, promptSubscribe, settingTraceLevel, settingTtl, settingTaskArguments, settingDebugOutput]
 	);
@@ -361,6 +424,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 				setPipelineError(`Save failed: ${err instanceof Error ? err.message : String(err)}`);
 				// Drop the run intent — a later unrelated save-as must not run it.
 				deferredRunRef.current = null;
+				settleRun(false);
 				return;
 			}
 			// The block this save stamped names a README: it exists from the start
@@ -384,39 +448,45 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			deferredRunRef.current = null;
 			if (deferredRun) {
 				// Run what was SAVED, not a later edit of the closed document.
-				executePipelineAction(deferredRun.action, deferredRun.source, saved);
+				void executePipelineAction(deferredRun.action, deferredRun.source, saved).then(settleRun);
 			}
 		},
-		[pipeline, client, isConnected, uri, projectId, executePipelineAction, projectVfs, stampStoreBlock, writeStarterReadme]
+		[pipeline, client, isConnected, uri, projectId, executePipelineAction, projectVfs, stampStoreBlock, writeStarterReadme, settleRun]
 	);
 
-	/** Pipeline action with the dirty-save prompt choreography. */
+	/**
+	 * Pipeline action with the dirty-save prompt choreography. Resolves
+	 * whether it went through; a run that waits on the save prompts answers
+	 * once they settle (runSettleRef).
+	 */
 	const runAction = useCallback(
-		(action: 'run' | 'stop' | 'restart', source?: string) => {
+		(action: 'run' | 'stop' | 'restart', source?: string): Promise<boolean> => {
 			// Not subscribed → prompt checkout instead of running. Gate here,
 			// before the dirty-save detour, so the lock always prompts checkout.
 			if ((action === 'run' || action === 'restart') && !isSubscribed) {
 				promptSubscribe();
-				return;
+				return Promise.resolve(false);
 			}
-			if (action !== 'run') {
-				executePipelineAction(action, source);
-				return;
-			}
+			if (action !== 'run') return executePipelineAction(action, source);
 			if (isDirty) {
-				// exactOptionalPropertyTypes: omit `source` entirely when absent.
-				setPendingRun(source !== undefined ? { action, source } : { action });
-				return;
+				// An earlier run still waiting on the prompt never started
+				settleRun(false);
+				return new Promise<boolean>((resolve) => {
+					runSettleRef.current = resolve;
+					// exactOptionalPropertyTypes: omit `source` entirely when absent.
+					setPendingRun(source !== undefined ? { action, source } : { action });
+				});
 			}
-			executePipelineAction(action, source);
+			return executePipelineAction(action, source);
 		},
-		[isDirty, executePipelineAction, isSubscribed, promptSubscribe]
+		[isDirty, executePipelineAction, isSubscribed, promptSubscribe, settleRun]
 	);
 
 	/** Saves the pipeline then runs the pending action. */
 	const handleSaveAndRun = useCallback(() => {
 		if (!pendingRun || !pipeline) {
 			setPendingRun(null);
+			settleRun(false);
 			return;
 		}
 		if (isNew) {
@@ -429,12 +499,15 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 		}
 		const run = pendingRun;
 		setPendingRun(null);
-		if (!client || !isConnected) return;
+		if (!client || !isConnected) {
+			settleRun(false);
+			return;
+		}
 		performSave(filename, pipeline, { rethrow: true })
 			.then(() => executePipelineAction(run.action, run.source))
 			// performSave already surfaced the error; abort the run.
-			.catch(() => undefined);
-	}, [pendingRun, isNew, filename, pipeline, client, isConnected, executePipelineAction, performSave]);
+			.then(settleRun, () => settleRun(false));
+	}, [pendingRun, isNew, filename, pipeline, client, isConnected, executePipelineAction, performSave, settleRun]);
 
 	// --- Publish (client.deploy.add of the saved snapshot) --------------------
 
@@ -473,10 +546,25 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 
 	/** The node's front end (plan 3.6): the app's tool document bound to the
 	 *  running control's address and the node, `tool:<appId>/<address>/<nodeId>`.
-	 *  Opening an already-open document focuses it. */
-	const handleOpenTool = useCallback((appId: string, address: string, nodeId: string) => {
-		getDocs()?.openStaticDocument(toolDocUri(appId, openToolDocKey(address, nodeId)), openToolTitle(address, nodeId));
-	}, []);
+	 *  It opens beside the canvas (W1): the first open splits the canvas's
+	 *  group to the right, later ones reuse that group while it exists. An
+	 *  already-open document is focused where it is. */
+	const handleOpenTool = useCallback(
+		(appId: string, address: string, nodeId: string) => {
+			const docs = getDocs();
+			if (!docs) return;
+			const toolUri = toolDocUri(appId, openToolDocKey(address, nodeId));
+			const title = openToolTitle(address, nodeId);
+			// Open anywhere already: Documents focuses it in its own group, no split
+			const state = docs.getState();
+			if (Object.values(state.editors).some((editor) => editor.documentUri === toolUri)) {
+				docs.openStaticDocument(toolUri, title);
+				return;
+			}
+			docs.openStaticDocument(toolUri, title, undefined, besideCanvasGroup(docs, uri));
+		},
+		[uri]
+	);
 
 	const documentTitle = useMemo(() => {
 		const docState = getDocs()?.getState();
@@ -658,8 +746,8 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			{/* Preselect the document's own folder/name (an untitled doc has no
 			    folder, so it opens at the workspace's default pipeline directory
 			    with its "Untitled-N" placeholder). */}
-			{saveDialogOpen && <SaveFileDialog title="Save Pipeline As" vfs={projectVfs} fileTypes={[{ label: 'RocketRide Pipeline', extension: '.pipe' }]} defaultDir={filename.includes('/') ? filename.slice(0, filename.lastIndexOf('/')) : settingDefaultDir} initialName={projectDisplayName(filename)} onConfirm={handleSaveDialogConfirm} onCancel={() => { deferredRunRef.current = null; setSaveDialogOpen(false); }} />}
-			{pendingRun && <ConfirmDialog title="Unsaved Changes" message="The pipeline has unsaved changes. Save before running?" confirmLabel="Save & Run" cancelLabel="Cancel" onConfirm={handleSaveAndRun} onCancel={() => setPendingRun(null)} />}
+			{saveDialogOpen && <SaveFileDialog title="Save Pipeline As" vfs={projectVfs} fileTypes={[{ label: 'RocketRide Pipeline', extension: '.pipe' }]} defaultDir={filename.includes('/') ? filename.slice(0, filename.lastIndexOf('/')) : settingDefaultDir} initialName={projectDisplayName(filename)} onConfirm={handleSaveDialogConfirm} onCancel={() => { deferredRunRef.current = null; setSaveDialogOpen(false); settleRun(false); }} />}
+			{pendingRun && <ConfirmDialog title="Unsaved Changes" message="The pipeline has unsaved changes. Save before running?" confirmLabel="Save & Run" cancelLabel="Cancel" onConfirm={handleSaveAndRun} onCancel={() => { setPendingRun(null); settleRun(false); }} />}
 			{pipelineError && <ConfirmDialog title="Pipeline Error" message={pipelineError} confirmLabel="OK" onConfirm={() => setPipelineError(null)} onCancel={() => setPipelineError(null)} />}
 		</div>
 	);

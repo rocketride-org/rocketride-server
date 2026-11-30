@@ -70,7 +70,7 @@ const styles = {
 
 /** Props for {@link ConversationPane}. */
 export interface IConversationPaneProps {
-	/** The connection's id: the address the agent was opened with. */
+	/** The connection's id: the address the agent was opened with (its source's, once the host re-keys it). */
 	connectionId: string;
 	/** The conversation to show, or null for a new one. */
 	sessionId: string | null;
@@ -84,7 +84,7 @@ export interface IConversationPaneProps {
 	onNewConversation: () => void;
 	/** Back to the picker. */
 	onChooseAnother: () => void;
-	/** Opens another of the agent's sources as its own connection. */
+	/** Opens another of the agent's sources as its own connection (its page's other ways in, the header's switcher). */
 	onUseSource: (address: string, name: string) => void;
 	/** The agent was read (its name, icon and whether it takes requests here). */
 	onAgentRead?: (agent: AgentInfo) => void;
@@ -160,7 +160,7 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ connectionI
 
 	const source = agent.source;
 	const takesRequests = source !== null && source.kind === 'request' && source.entry === 'data';
-	const header = <AgentHeader agent={agent} simple={simple} onToggleView={onToggleView} onNewConversation={takesRequests ? onNewConversation : undefined} canStartNew={conversation.messages.length > 0 || sessionId !== null} aboutOpen={aboutOpen} onAboutChange={setAboutOpen} />;
+	const header = <AgentHeader agent={agent} simple={simple} onToggleView={onToggleView} onNewConversation={takesRequests ? onNewConversation : undefined} canStartNew={conversation.messages.length > 0 || sessionId !== null} aboutOpen={aboutOpen} onAboutChange={setAboutOpen} onPickWay={(way: AgentSource) => onUseSource(way.address, agent.listing.name)} />;
 
 	// ── An agent that takes no requests here ──────────────────────────────
 	if (!takesRequests) {

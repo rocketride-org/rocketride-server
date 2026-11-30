@@ -4,8 +4,10 @@ One front end for every agent. Open an agent, then talk to it: ask it questions,
 
 One package, two ways in:
 
-- **In the browser**: a signed-in deep link, `?appid=rocketride.playground&pipe=<address>`, or an agent tile on the desktop or in the Catalog, opens the agent. With no `pipe=`, the app shows the agent picker.
-- **As a dev tool** in Rocket Builder and VS Code: the connections tree sits in the tool sidebar, and each agent opens as its own tab.
+- **In the browser**: a signed-in deep link, `?appid=rocketride.playground&pipe=<address>`, or an agent tile on the desktop or in the Catalog, opens the agent. With no `pipe=`, it opens the agent you used last, in a New conversation; the agent picker is the page only until you have opened one, and a tile's Open opens that agent.
+- **As a dev tool** in Rocket Builder and VS Code: the connections tree sits in the tool sidebar, and each agent opens as its own tab. A request source's **Open in Playground** on the canvas opens it beside the canvas, and starts the pipeline first when it is stopped.
+
+Either way, the search at the top of the sidebar ("Open an agent…") opens another agent: your running Play runs (Advanced), your agents and, as you type, the store. ↑ ↓ move, Enter opens, Esc gives the tree back. Every open puts the cursor in the bar.
 
 ---
 

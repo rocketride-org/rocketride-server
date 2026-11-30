@@ -496,9 +496,11 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			},
 			// The node's front end (plan 3.6): the app's dev-tool panel bound to
 			// the running control's address and the node — the same command the
-			// bus peer's summon and the sidebar use (DevToolPanelProvider.show).
+			// bus peer's summon and the sidebar use (DevToolPanelProvider.show),
+			// opened BESIDE the pipeline so the canvas stays in view (W2); an
+			// open panel is revealed where it is.
 			'host.pipeline.openTool': async (p) => {
-				await vscode.commands.executeCommand('rocketride.devtool.open', p.appId, openToolDocKey(p.address, p.nodeId), openToolTitle(p.address, p.nodeId));
+				await vscode.commands.executeCommand('rocketride.devtool.open', p.appId, openToolDocKey(p.address, p.nodeId), openToolTitle(p.address, p.nodeId), true);
 			},
 			// The endpoint modal's Create API key: the webview holds no client,
 			// so the extension mints on its behalf with the shared minter (one
@@ -632,23 +634,28 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	 * checkout:required to the panel), save-first (untitled documents drive
 	 * the OS Save dialog; cancelling cancels the run), and the save-for-run
 	 * suppression window pipelineFiles.isSaveForRun reads.
+	 *
+	 * @returns Whether a run was started: false when the connection, the
+	 *   subscription gate, the save (cancelled or failed) or the start stopped
+	 *   it. The canvas's Open in Playground stops waiting on a false.
 	 */
-	private async runFromRealm(editorState: EditorState, _action: 'run' | 'restart', source?: string): Promise<void> {
+	private async runFromRealm(editorState: EditorState, _action: 'run' | 'restart', source?: string): Promise<boolean> {
 		const { document, webviewPanel } = editorState;
 		const runClient = this.connectionManager.getClient();
 		if (!runClient) {
 			vscode.window.showErrorMessage('Not connected to server');
-			return;
+			return false;
 		}
 		const sub = isSubscribed(runClient, PIPE_BUILDER_APP_ID);
 		if (!sub) {
 			// A one-shot "open the Subscribe overlay" — a SIGNAL, not state:
 			// replaying it after a later subscribe would reopen the overlay.
 			this.busHost.retained.signal(`pipeline:doc:${document.uri.toString()}:checkout`, { required: true });
-			return;
+			return false;
 		}
 		const uriKey = document.uri.toString();
 		let savedKey: string | undefined;
+		let started = false;
 		this.savesForRun.add(uriKey);
 		try {
 			// Capture the text up front: the untitled save flow below closes
@@ -674,7 +681,7 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 				const savedText = document.isUntitled ? Buffer.from(await vscode.workspace.fs.readFile(runTarget)).toString('utf8') : text;
 				const parsed = JSON.parse(savedText);
 				const pipeName = path.basename(runTarget.fsPath, '.pipe');
-				await this.runPipeline({ pipeline: { ...parsed, source: source ?? parsed.source } }, pipeName);
+				started = await this.runPipeline({ pipeline: { ...parsed, source: source ?? parsed.source } }, pipeName);
 			}
 		} catch (error: unknown) {
 			const message = error instanceof Error ? error.message : String(error);
@@ -684,6 +691,7 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			this.savesForRun.delete(uriKey);
 			if (savedKey) this.savesForRun.delete(savedKey);
 		}, 2000);
+		return started;
 	}
 
 	/**
@@ -1057,7 +1065,12 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	// PIPELINE EXECUTION
 	// =========================================================================
 
-	private async runPipeline(document: { pipeline: PipelineConfig }, name?: string): Promise<void> {
+	/**
+	 * Starts the pipeline from its source with the workspace's run settings.
+	 *
+	 * @returns Whether the server started it; a refusal is shown here and answers false.
+	 */
+	private async runPipeline(document: { pipeline: PipelineConfig }, name?: string): Promise<boolean> {
 		try {
 			const client = this.connectionManager.getClient();
 			if (!client) throw new Error('Not connected to server');
@@ -1078,9 +1091,11 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 				// ttl comes straight from settings (0 = no timeout).
 				...(cfg.pipelineTtl !== undefined ? { ttl: cfg.pipelineTtl } : {}),
 			});
+			return true;
 		} catch (error: unknown) {
 			const message = error instanceof Error ? error.message : String(error);
 			vscode.window.showErrorMessage(`Failed to run pipeline: ${message}`);
+			return false;
 		}
 	}
 

@@ -16,7 +16,7 @@
  */
 
 import { CHAT_COLUMN_MAX_WIDTH } from '../types';
-import React, { useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import React, { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { commonStyles } from '../../../themes/styles';
 import { Button } from '../../button/Button';
 
@@ -76,6 +76,13 @@ export interface ChatInputFieldProps {
 	allowEmpty?: boolean;
 	/** Optional one-line hint under the row (e.g. what the agent takes). */
 	hint?: ReactNode;
+	/**
+	 * When true, the input takes the focus once, as soon as it is enabled
+	 * after mounting (a composer that mounts while connecting is disabled, and
+	 * a disabled textarea cannot hold the focus). Later re-enables leave the
+	 * focus where the user put it.
+	 */
+	autoFocus?: boolean;
 }
 
 /**
@@ -84,10 +91,19 @@ export interface ChatInputFieldProps {
  * @param props - {@link ChatInputFieldProps}.
  * @returns The composer element.
  */
-export const ChatInputField: React.FC<ChatInputFieldProps> = ({ onSend, disabled = false, placeholder = 'Ask anything…', leadingInputSlot, allowEmpty = false, hint }) => {
+export const ChatInputField: React.FC<ChatInputFieldProps> = ({ onSend, disabled = false, placeholder = 'Ask anything…', leadingInputSlot, allowEmpty = false, hint, autoFocus = false }) => {
 	const [value, setValue] = useState('');
 	const [focused, setFocused] = useState(false);
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
+	// Whether autoFocus has already placed the cursor (it does so once per mount).
+	const autoFocusedRef = useRef(false);
+
+	// Take the focus the first time the input is enabled, when asked to.
+	useEffect(() => {
+		if (!autoFocus || disabled || autoFocusedRef.current) return;
+		autoFocusedRef.current = true;
+		textareaRef.current?.focus();
+	}, [autoFocus, disabled]);
 	// Send needs text unless the host allows an empty send (attachments).
 	const canSend = !disabled && (allowEmpty || value.trim().length > 0);
 

@@ -163,8 +163,8 @@ export interface IFlowProjectContext {
 
 	// --- Pipeline execution callbacks --------------------------------------
 
-	/** Runs a pipeline: host saves to disk then executes. */
-	onRunPipeline?: (source: string, project: IProject) => void;
+	/** Runs a pipeline: host saves to disk then executes; resolves whether a run was started, when the host can tell (false: a prompt declined, a save cancelled or failed, a start refused). */
+	onRunPipeline?: (source: string, project: IProject) => void | Promise<boolean>;
 
 	/** Stops a running pipeline for the given source node. */
 	onStopPipeline?: (source: string) => void;
@@ -267,7 +267,7 @@ export interface IFlowProjectProviderProps {
 	googlePickerClientId?: string;
 
 	// --- Pipeline execution callbacks --------------------------------------
-	onRunPipeline?: (source: string, project: IProject) => void;
+	onRunPipeline?: (source: string, project: IProject) => void | Promise<boolean>;
 	onStopPipeline?: (source: string) => void;
 	onOpenStatus?: (source: string) => void;
 	serverHost?: string;

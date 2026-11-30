@@ -250,7 +250,8 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		}
 		// free, subscribed, trialing: onto the desktop. The flip is shown at once
 		// (the entry drives the badge, the panel's snapshot its action) and
-		// taken back when the server refuses.
+		// taken back when the server refuses. An agent also opens in the same
+		// click (below); an app is only added.
 		const client = cm.getClient();
 		if (!client) return;
 		onEvent?.({ type: 'add', appId: app.id });
@@ -264,6 +265,10 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 			setDetailApp((prev) => (prev && prev.id === app.id ? { ...prev, onDesktop: false } : prev));
 			setJustAddedId((id) => (id === app.id ? null : id));
 		});
+		// An agent is there to be used, whether or not its desktop row is
+		// written: it opens at once, as Open would, and a refused add takes
+		// back only the desktop tile (above)
+		if (isAgentEntry(app)) launchEntry(cm, shellApi, app);
 	}, [cm, patchApp, identity, onSignIn, onEvent]);
 
 	return (

@@ -119,8 +119,12 @@ export interface IPipelineEditorHost {
 	/** Publishes the SAVED document to the registry. */
 	publish(comment: string, deployTo?: string): Promise<void>;
 	/** Launches/stops a run — the host resolves settings (trace level, TTL,
-	 *  task args) and its own dirty-save choreography. */
-	runAction(action: 'run' | 'stop' | 'restart', source?: string): void;
+	 *  task args) and its own dirty-save choreography. A `run` resolves whether
+	 *  a run was started: false when a prompt was declined, a save was
+	 *  cancelled or failed, or the start was refused (a canvas button that
+	 *  pressed Play for its front end then stops waiting for it). A host that
+	 *  cannot tell returns nothing. */
+	runAction(action: 'run' | 'stop' | 'restart', source?: string): void | Promise<boolean>;
 	/** Whether running is paid for; gates run affordances. */
 	isSubscribed: boolean;
 	/** Opens the host's subscription/checkout flow (the lock icon's click). */

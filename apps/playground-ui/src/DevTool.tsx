@@ -6,16 +6,19 @@
 /**
  * The dev tool, in Rocket Builder and VS Code. Two mounts, which may live in
  * separate webviews and talk only over the tool channel:
- *   - the SIDEBAR (the controller) draws the connections tree and owns the
- *     history catalog: frames send it their saved conversations' rows;
- *   - each FRAME is one connection's tab (docKey = the agent's address), or
- *     the picker tab (docKey = PICK_KEY) on hosts with documents.
+ *   - the SIDEBAR (the controller) draws the search and the connections tree
+ *     and owns the history catalog: frames send it their saved
+ *     conversations' rows. It opens every connection: a pipe's address is
+ *     read first, so its tab is keyed by the source the Playground picks;
+ *   - each FRAME is one connection's tab (docKey = the source's address). A
+ *     frame with no address (a single-frame host before the first open)
+ *     shows the picker.
  *
  * Channel events (names and payloads):
  *   sidebar → frames  'open'   {connectionId, sessionId}   show a conversation (null = new)
  *   sidebar → frames  'pick'   {}                          show the picker (single-frame hosts)
  *   frame → sidebar   'saved'  AgentSessionMeta            commit a conversation's row
- *   frame → sidebar   'agent'  {connectionId, name, icon, onItsOwn}
+ *   frame → sidebar   'agent'  {connectionId, name, icon, onItsOwn, way}
  *   frame → sidebar   'chose'  {address, name}             open a connection
  *   frame → sidebar   'active' {connectionId, sessionId}   what the frame shows
  */
@@ -23,20 +26,21 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { DevToolProps } from 'shell';
 import { useShellConnection } from 'shell';
+import { looksLikeAddress } from 'shared/components/pipe-picker';
 import { AgentPicker } from './components/AgentPicker';
 import { ConnectionsTree } from './components/ConnectionsTree';
 import { ConversationPane } from './components/ConversationPane';
+import { loadAgent } from './core/agentInfo';
 import type { AgentSessionMeta } from './core/history';
 import type { AgentInfo } from './core/model';
 import { useSelection, useViewChoice } from './core/selection';
+import { connectionKey, wayName } from './core/sources';
 import { useConnections } from './core/useConnections';
+import type { ConnectionLabel } from './core/useConnections';
 
 // =============================================================================
 // PROTOCOL
 // =============================================================================
-
-/** The picker tab's document key. */
-export const PICK_KEY = 'playground:new-connection';
 
 /** 'open' payload. */
 interface OpenEvent {
@@ -50,6 +54,8 @@ interface AgentEvent {
 	name: string;
 	icon?: string;
 	onItsOwn: boolean;
+	/** The way in, when the agent has more than one. */
+	way?: string;
 }
 
 /** 'chose' payload. */
@@ -75,8 +81,9 @@ interface ActiveEvent {
  * @returns The sidebar.
  */
 export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, documents, activeDocKey }) => {
-	const { isConnected } = useShellConnection();
+	const { client, isConnected } = useShellConnection();
 	const connections = useConnections(isConnected);
+	const { simple } = useViewChoice('advanced');
 	const [active, setActive] = useState<ActiveEvent | null>(null);
 	// The conversation each connection's tab shows, so fronting a tab again marks its own.
 	const [shownSessions, setShownSessions] = useState<Readonly<Record<string, string | null>>>({});
@@ -92,6 +99,33 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 		setActive(event);
 		setShownSessions((cur) => ({ ...cur, [event.connectionId]: event.sessionId }));
 	}, []);
+
+	/**
+	 * Opens an address in a New conversation, in its own tab. A pipe's address
+	 * is read first, so the tab is keyed by the source the Playground picks
+	 * (the same key the canvas button opens); a failed read opens the address
+	 * as given, and its tab says why it cannot be used.
+	 */
+	const openAddress = useCallback(
+		async (address: string, name: string) => {
+			let key = address;
+			let label: ConnectionLabel = { name };
+			if (client && isConnected && address.split('.').length === 2) {
+				try {
+					const agent = await loadAgent(client, address);
+					key = connectionKey(agent.source, address);
+					label = { name: agent.listing.name, icon: agent.listing.icon, way: wayName(agent.sources, agent.source) };
+				} catch {
+					// step: the frame reads it again and shows the failure on its page
+				}
+			}
+			void openAgent(key, label);
+			documents?.open(key, label.name);
+			channel.sendEvent('open', { connectionId: key, sessionId: null } satisfies OpenEvent);
+			markActive({ connectionId: key, sessionId: null });
+		},
+		[channel, client, documents, isConnected, markActive, openAgent]
+	);
 
 	// ── Frames → controller ───────────────────────────────────────────────
 	useEffect(() => {
@@ -115,19 +149,15 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 					return next;
 				});
 				const node = treeRef.current.find((n) => n.group.id === p.connectionId);
-				if (!node || node.group.title !== p.name || node.group.icon !== p.icon) void openAgent(p.connectionId, { name: p.name, icon: p.icon });
+				if (!node || node.group.title !== p.name || node.group.icon !== p.icon || node.group.subtitle !== p.way) void openAgent(p.connectionId, { name: p.name, icon: p.icon, way: p.way });
 			}),
 			channel.onEvent('chose', (payload) => {
 				const p = payload as ChoseEvent;
-				if (!p?.address) return;
-				void openAgent(p.address, { name: p.name });
-				documents?.open(p.address, p.name);
-				channel.sendEvent('open', { connectionId: p.address, sessionId: null } satisfies OpenEvent);
-				markActive({ connectionId: p.address, sessionId: null });
+				if (p?.address) void openAddress(p.address, p.name);
 			}),
 		];
 		return () => offs.forEach((off) => off());
-	}, [channel, commit, documents, markActive, openAgent]);
+	}, [channel, commit, markActive, openAddress, openAgent]);
 
 	// ── The sidebar's moves (each in response to a click) ─────────────────
 	const openIn = useCallback(
@@ -141,7 +171,7 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 	);
 
 	// The fronted tab decides which connection is highlighted, when the host says.
-	const shownConnection = activeDocKey !== undefined ? (activeDocKey && activeDocKey !== PICK_KEY ? activeDocKey : null) : (active?.connectionId ?? null);
+	const shownConnection = activeDocKey !== undefined ? activeDocKey || null : (active?.connectionId ?? null);
 
 	return (
 		<ConnectionsTree
@@ -150,13 +180,10 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 			onItsOwn={onItsOwn}
 			expanded={expanded}
 			error={connections.error}
+			simple={simple}
+			listsWhenEmpty
 			onToggle={(id) => setExpanded((cur) => ({ ...cur, [id]: !cur[id] }))}
-			onNewConnection={() => {
-				documents?.open(PICK_KEY, 'New connection');
-				channel.sendEvent('pick', {});
-				// A single-frame host (no documents) now shows the picker in its one frame.
-				if (!documents) setActive(null);
-			}}
+			onOpenAddress={(address, name) => void openAddress(address, name)}
 			onOpenConnection={(id) => openIn(id, tree.find((n) => n.group.id === id)?.conversations[0]?.sessionId ?? null)}
 			onOpenConversation={(id, sessionId) => openIn(id, sessionId)}
 			onRemoveConnection={(id) => {
@@ -195,7 +222,8 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
  */
 export const PlaygroundDevTool: React.FC<DevToolProps> = ({ channel, documents, docKey }) => {
 	const { simple, toggle } = useViewChoice('advanced');
-	const bound = docKey && docKey !== PICK_KEY ? docKey : null;
+	// A docKey is a connection only when it is an address (a tab restored from an older layout may not be).
+	const bound = docKey && looksLikeAddress(docKey) ? docKey : null;
 	const { selection, open, startNew } = useSelection(bound);
 
 	// ── Controller → this frame ───────────────────────────────────────────
@@ -231,7 +259,7 @@ export const PlaygroundDevTool: React.FC<DevToolProps> = ({ channel, documents, 
 		(agent: AgentInfo) => {
 			if (!selection.connectionId) return;
 			const onItsOwnHere = !(agent.source?.kind === 'request' && agent.source.entry === 'data');
-			channel.sendEvent('agent', { connectionId: selection.connectionId, name: agent.listing.name, icon: agent.listing.icon, onItsOwn: onItsOwnHere } satisfies AgentEvent);
+			channel.sendEvent('agent', { connectionId: selection.connectionId, name: agent.listing.name, icon: agent.listing.icon, onItsOwn: onItsOwnHere, way: wayName(agent.sources, agent.source) } satisfies AgentEvent);
 		},
 		[channel, selection.connectionId]
 	);
@@ -258,7 +286,7 @@ export const PlaygroundDevTool: React.FC<DevToolProps> = ({ channel, documents, 
 				startNew(selection.connectionId!);
 				channel.sendEvent('active', { connectionId: selection.connectionId!, sessionId: null } satisfies ActiveEvent);
 			}}
-			onChooseAnother={() => (documents ? documents.open(PICK_KEY, 'New connection') : open(null, null))}
+			onChooseAnother={() => open(null, null)}
 			onUseSource={choose}
 			onAgentRead={handleAgentRead}
 		/>
