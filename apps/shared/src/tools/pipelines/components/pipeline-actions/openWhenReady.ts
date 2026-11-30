@@ -56,6 +56,25 @@ export function isRunEnded(status: IRunStatus | undefined): boolean {
 	return !!status && (status.completed || status.state === TASK_STATE.COMPLETED || status.state === TASK_STATE.CANCELLED);
 }
 
+/** The status field that tells a control waiting for its next request from a finished run. */
+export type IWaitingStatus = Pick<TaskStatus, 'awaitingRequestAfterRestart'>;
+
+/**
+ * Whether a source's control is stopped and waiting for its next request: a
+ * restart moved it to another engine, which starts on the control's next
+ * request. The server says so on that control's status
+ * (`awaitingRequestAfterRestart`), which otherwise reads like a stopped run;
+ * a status without the flag (any other status, or a server that predates
+ * it) is not waiting.
+ *
+ * @param status - The source's task status (undefined = never run).
+ * @returns True while the control waits for its next request.
+ */
+export function isAwaitingNextRequest(status: IWaitingStatus | undefined): boolean {
+	// The server's own signal decides: only a moved control's status carries it
+	return status?.awaitingRequestAfterRestart === true;
+}
+
 // =============================================================================
 // THE STOPPED NODE'S BUTTON
 // =============================================================================

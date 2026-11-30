@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import dataclasses
 import importlib
 import importlib.util
@@ -460,20 +461,21 @@ class _Session:
         if self.state not in ('TERMINATING', 'TERMINATED'):
             self.close()
 
+    def release(self):
+        """Free the local data plane; the session runs on."""
+        self.calls.append('release')
+
     def commands(self):
         """The argv of every tool command started, the node's no-op commands and kills left out."""
         return [process.argv for process in self.runs]
 
 
 class _Client:
-    def __init__(self, *sessions, create_error=None, leftover=(), list_error=None, create_gate=None):
-        self.sessions, self.created, self.list_calls, self.fetched = list(sessions), [], [], {}
-        self.create_error, self.leftover, self.list_error, self.create_gate = (
-            create_error,
-            leftover,
-            list_error,
-            create_gate,
-        )
+    """tenki.Client: creates the queued sessions in order; get answers a session it created, by id."""
+
+    def __init__(self, *sessions, create_error=None, create_gate=None, close_error=None):
+        self.sessions, self.created, self.fetched, self.known, self.got = list(sessions), [], {}, {}, []
+        self.create_error, self.create_gate, self.close_error = create_error, create_gate, close_error
         self.closed = False
 
     def create(self, **kwargs):
@@ -486,20 +488,53 @@ class _Client:
             raise self.create_error
         session = self.sessions.pop(0)
         session.client = self
+        self.known[session.id] = session
         return session
 
     def get(self, sid):
-        self.fetched[sid] = _Session(sid)
-        return self.fetched[sid]
-
-    def list(self, tags=None):
-        self.list_calls.append(tags)
-        if self.list_error is not None:
-            raise self.list_error
-        return list(self.leftover)
+        """The session by id: one this client knows, gone once Luxor discarded it; else a record of its own."""
+        self.got.append(sid)
+        session = self.known.get(sid)
+        if session is None:
+            session = self.fetched[sid] = _Session(sid)
+        if session.state == 'GONE':
+            raise mod.SessionNotFoundError('session not found')
+        return session
 
     def close(self):
         self.closed = True
+        if self.close_error is not None:
+            raise self.close_error
+
+
+class _FakeState:
+    """One caller's node state (``self.state``): JSON values with their ttl, and a lock per key."""
+
+    def __init__(self):
+        """Start empty."""
+        self.values, self.ttls, self._locks, self._guard = {}, {}, {}, threading.Lock()
+
+    def get(self, key, default=None):
+        """The stored value, a fresh copy, or ``default``."""
+        raw = self.values.get(key)
+        return default if raw is None else json.loads(raw)
+
+    def put(self, key, value, ttl=None):
+        """Store a value and the ttl it was written with."""
+        self.values[key] = json.dumps(value)
+        self.ttls[key] = ttl
+
+    def delete(self, key):
+        """Remove a value."""
+        return self.values.pop(key, None) is not None
+
+    @contextlib.contextmanager
+    def lock(self, key, timeout=10.0):
+        """Serialize a read-modify-write of one key."""
+        with self._guard:
+            held = self._locks.setdefault(key, threading.RLock())
+        with held:
+            yield
 
 
 @pytest.fixture
@@ -528,13 +563,20 @@ def _started(monkeypatch, cfg=None):
     return glb, built
 
 
-def _instance(monkeypatch, *sessions, cfg=None, **client_kwargs):
+def _request(glb, state=None):
+    """One request's instance on ``glb`` with the caller's ``state``, begun as the engine begins it."""
+    inst = type('_InstanceUnderTest', (inst_mod.IInstance,), {'state': None})()
+    inst.IGlobal = glb
+    inst.state = _FakeState() if state is None else state
+    inst.beginInstance()
+    return inst
+
+
+def _instance(monkeypatch, *sessions, cfg=None, state=None, **client_kwargs):
     client = _Client(*sessions, **client_kwargs)
     glb, _ = _global(monkeypatch, {'apikey': _KEY, **(cfg or {})}, client)
     glb.beginGlobal()
-    inst = inst_mod.IInstance()
-    inst.IGlobal = glb
-    return inst, client
+    return _request(glb, state), client
 
 
 def _used(monkeypatch, session, *more, cfg=None, **client_kwargs):
@@ -542,6 +584,16 @@ def _used(monkeypatch, session, *more, cfg=None, **client_kwargs):
     inst, client = _instance(monkeypatch, session, *more, cfg=cfg, **client_kwargs)
     inst.list_files({})
     return inst, client
+
+
+def _held(inst):
+    """The session the request holds, or None."""
+    return inst._caller_session.session if inst._caller_session is not None else None
+
+
+def _key(glb):
+    """The caller's state key for ``glb``'s session."""
+    return f'tool_tenki.session.{glb.area}'
 
 
 def _parallel(*calls):
@@ -903,7 +955,7 @@ def test_the_create_request_carries_exactly_the_options_the_node_means_to_send(m
     assert set(create) == expected | ({'image'} if image else set())
     assert (create['max_duration'], create['pause_retention']) == (5400, 24 * 3600)
     assert create['allow_inbound'] is False and create['allow_outbound'] is True
-    assert create['tags'] == ['rocketride', inst.IGlobal._run_tag] and create.get('image', '') == image
+    assert create['tags'] == ['rocketride'] and create.get('image', '') == image
 
 
 def test_sizing_is_sent_when_set(monkeypatch, logs):
@@ -913,8 +965,11 @@ def test_sizing_is_sent_when_set(monkeypatch, logs):
     assert sizing == {'cpu_cores': 4, 'memory_mb': 8192, 'disk_size_gb': 20}
 
 
-def test_two_runs_tag_their_sessions_differently(monkeypatch, logs):
-    assert _started(monkeypatch)[0]._run_tag != _started(monkeypatch)[0]._run_tag
+def test_different_session_settings_keep_different_sessions(monkeypatch, logs):
+    # A caller's pipelines share a session only when every creation argument and the account are the same
+    assert _started(monkeypatch)[0].area == _started(monkeypatch)[0].area
+    assert _started(monkeypatch)[0].area != _started(monkeypatch, {'max_duration_minutes': 90})[0].area
+    assert _started(monkeypatch)[0].area != _started(monkeypatch, {'image': 'acme/node-env'})[0].area
 
 
 # ---------------------------------------------------------------------------
@@ -1126,7 +1181,7 @@ def test_a_resume_refused_for_the_whole_budget_is_reported_and_the_session_kept(
     inst, client = _used(monkeypatch, session)
     session.state, session.resume_refusals = 'PAUSED', 10**6
     assert 'still being torn down' in inst.list_files({})['error']
-    assert inst.IGlobal.session is session and len(client.created) == 1
+    assert _held(inst) is session and len(client.created) == 1
     assert any('still being torn down' in line and 'not asked again' in line for line in logs)
 
 
@@ -1197,7 +1252,7 @@ def test_a_resumed_session_that_does_not_come_up_is_reported_and_kept(monkeypatc
     session = _Session()
     inst, client = _used(monkeypatch, session)
     session.state, session.ready_error = 'PAUSED', TimeoutError('timeout waiting for sandbox')
-    assert 'did not finish resuming' in inst.list_files({})['error'] and inst.IGlobal.session is session
+    assert 'did not finish resuming' in inst.list_files({})['error'] and _held(inst) is session
     session.ready_error = None
     assert inst.list_files({})['entries'] == [] and len(client.created) == 1
 
@@ -1224,15 +1279,15 @@ def test_a_resumed_session_dropped_before_the_retry_is_not_swapped_for_a_fresh_o
     session = _Session(files={'/home/tenki/a': '1'})
     inst, client = _used(monkeypatch, session, _Session('sb-2'))
     session.state = 'PAUSED'
-    glb = inst.IGlobal
-    recover = glb._recover
+    holder = inst._session()
+    recover = holder._recover
 
     def another_call_drops_it_right_after(*args):
         event = recover(*args)
-        session.state, glb.session = 'TERMINATED', None  # between this call's recovery and its retry
+        session.state, holder.session = 'TERMINATED', None  # between this call's recovery and its retry
         return event
 
-    glb._recover = another_call_drops_it_right_after
+    holder._recover = another_call_drops_it_right_after
     result = getattr(inst, tool)(args)
     assert 'error' in result and result['session'] == 'resumed' and len(client.created) == 1
 
@@ -1276,86 +1331,163 @@ def test_a_resume_past_its_deadline_that_lands_is_warmed_up_on_a_fresh_data_plan
     assert after.index('reset_data_plane') < after.index(('start', ('true',), 10))
 
 
-def test_shutdown_closes_the_session_and_the_client_and_nothing_is_used_after(monkeypatch, logs):
+def test_end_global_closes_the_client_and_no_callers_session(monkeypatch, logs):
+    # A caller's session outlives the configuration's global: Luxor's max_duration and pause retention end it
     session = _Session()
     inst, client = _used(monkeypatch, session)
     inst.IGlobal.endGlobal()
-    assert session.state == 'TERMINATED' and client.closed and inst.IGlobal.session is None
-    assert 'shutting down' in inst.list_files({})['error']
-
-
-def test_shutdown_does_not_wait_out_a_resume(monkeypatch, logs):
-    # Dylan's review of 67a0b2f6: teardown used to wait up to 180 s behind a resume while the VM billed.
-    monkeypatch.setattr(mod, '_END_LOCK_WAIT_SECS', 0.2)
-    session = _Session()
-    inst, _ = _used(monkeypatch, session)
-    session.state, session.ready_gate = 'PAUSED', threading.Event()
-    results = []
-    call = threading.Thread(target=lambda: results.append(inst.list_files({})))
-    call.start()
-    _wait_for(lambda: 'resume' in session.calls)
-    started = time.monotonic()
-    inst.IGlobal.endGlobal()
-    assert time.monotonic() - started < 2 and 'close' in session.calls
-    session.ready_gate.set()
-    call.join(timeout=5)
-    assert 'shutting down' in results[0]['error']
-
-
-def test_a_create_that_finishes_after_shutdown_gave_up_on_it_closes_its_own_session(monkeypatch, logs):
-    monkeypatch.setattr(mod, '_END_LOCK_WAIT_SECS', 0.2)
-    session = _Session()
-    inst, client = _instance(monkeypatch, session, create_gate=threading.Event())
-    results = []
-    call = threading.Thread(target=lambda: results.append(inst.list_files({})))
-    call.start()
-    _wait_for(lambda: client.created)
-    inst.IGlobal.endGlobal()
-    client.create_gate.set()
-    call.join(timeout=5)
-    assert session.state == 'TERMINATED' and 'shutting down' in results[0]['error']
-
-
-def test_a_failed_create_that_finishes_after_shutdown_gave_up_on_it_still_closes_what_it_left(monkeypatch, logs):
-    # Found in the second review: endGlobal dropped the client it had left open, so the failed create's VM billed on.
-    monkeypatch.setattr(mod, '_END_LOCK_WAIT_SECS', 0.2)
-    record = SimpleNamespace(id='sb-t', state='RUNNING')
-    error = mod.TemplateRuntimeFailedError('runtime failed', record)
-    inst, client = _instance(monkeypatch, create_error=error, create_gate=threading.Event())
-    call = threading.Thread(target=lambda: inst.list_files({}))
-    call.start()
-    _wait_for(lambda: client.created)
-    inst.IGlobal.endGlobal()
-    client.create_gate.set()
-    call.join(timeout=5)
-    assert client.fetched['sb-t'].state == 'TERMINATED'
-
-
-def test_shutdown_sweeps_this_runs_sessions_left_running_and_skips_ended_ones(monkeypatch, logs):
-    # Dylan's review of 67a0b2f6: USER_SHUTDOWN sessions were closed again, with a false "left running" warning.
-    left, gone = _Session('sb-left'), _Session('sb-gone', state='USER_SHUTDOWN')
-    inst, client = _used(monkeypatch, _Session(), leftover=[left, gone])
-    inst.IGlobal.endGlobal()
-    assert client.list_calls == [[inst.IGlobal._run_tag]] and left.calls == ['close'] and gone.calls == []
-    assert [line for line in logs if 'left running' in line] == [
-        'tool_tenki: closed session sb-left, which shutdown had left running'
-    ]
-
-
-def test_shutdown_of_a_run_that_never_created_a_session_stays_off_the_network(monkeypatch, logs):
-    inst, client = _instance(monkeypatch)
-    inst.IGlobal.endGlobal()
-    assert client.list_calls == [] and client.closed
+    assert client.closed and inst.IGlobal.client is None
+    assert session.state == 'RUNNING' and 'close' not in session.calls
     mod.IGlobal().endGlobal()  # endGlobal of a node that never started (config mode) is harmless
 
 
-def test_shutdown_logs_what_failed_and_still_closes_the_client(monkeypatch, logs):
-    session = _Session()
-    inst, client = _used(monkeypatch, session, list_error=ConnectionError('offline'))
-    session.close = lambda: _raise(mod.SandboxError('close refused'))
+def test_end_global_logs_a_failed_client_close(monkeypatch, logs):
+    inst, client = _instance(monkeypatch, close_error=mod.SandboxError('channel busy'))
     inst.IGlobal.endGlobal()
-    assert client.closed and any('could not close the session: close refused' in line for line in logs)
-    assert any("could not list this run's sessions to clean up: offline" in line for line in logs)
+    assert client.closed and inst.IGlobal.client is None
+    assert any('client close failed: channel busy' in line for line in logs)
+
+
+# ---------------------------------------------------------------------------
+# The caller's session on a shared IGlobal
+# ---------------------------------------------------------------------------
+
+
+def test_two_callers_on_one_global_get_two_sessions_and_never_each_others(monkeypatch, logs):
+    # Step 1: one IGlobal, two callers, each with the state the server keeps for them
+    client = _Client(_Session('sb-a'), _Session('sb-b'))
+    glb, _ = _global(monkeypatch, {'apikey': _KEY}, client)
+    glb.beginGlobal()
+    alice_state, bob_state = _FakeState(), _FakeState()
+    alice, bob = _request(glb, alice_state), _request(glb, bob_state)
+
+    # Step 2: each writes a file; each file lands in that caller's session only
+    assert alice.write_file({'path': 'who.txt', 'content': 'alice'})['session'] == 'created'
+    assert bob.write_file({'path': 'who.txt', 'content': 'bob'})['session'] == 'created'
+    assert client.known['sb-a'].files == {'/home/tenki/who.txt': 'alice'}
+    assert client.known['sb-b'].files == {'/home/tenki/who.txt': 'bob'}
+
+    # Step 3: each caller's state names its own session, and each reads back its own file
+    assert alice_state.get(_key(glb)) == 'sb-a' and bob_state.get(_key(glb)) == 'sb-b'
+    assert alice.read_file({'path': 'who.txt'})['content'] == 'alice'
+    assert bob.read_file({'path': 'who.txt'})['content'] == 'bob'
+
+
+def test_a_callers_next_request_reconnects_to_the_same_session_and_creates_nothing(monkeypatch, logs):
+    # Step 1: the first request creates the session and leaves a file; its end releases only the handle
+    session = _Session('sb-1')
+    inst, client = _instance(monkeypatch, session, _Session('sb-unused'))
+    state = inst.state
+    inst.write_file({'path': 'notes.txt', 'content': 'kept'})
+    inst.endInstance()
+    assert session.calls.count('release') == 1 and 'close' not in session.calls and session.state == 'RUNNING'
+
+    # Step 2: the next request reconnects by the saved id: the same VM, no new session, no session change reported
+    second = _request(inst.IGlobal, state)
+    assert second.read_file({'path': 'notes.txt'}) == {
+        'path': '/home/tenki/notes.txt',
+        'content': 'kept',
+        'truncated': False,
+    }
+    assert len(client.created) == 1 and client.got == ['sb-1'] and _held(second) is session
+
+
+def test_a_reconnected_session_luxor_paused_is_resumed_through_the_recovery(monkeypatch, logs):
+    # Luxor paused the caller's session at max_duration between two requests: the next request resumes it
+    session = _Session('sb-1', files={'/home/tenki/notes.txt': 'kept'})
+    inst, client = _used(monkeypatch, session)
+    inst.endInstance()
+    session.state = 'PAUSED'
+    second = _request(inst.IGlobal, inst.state)
+    result = second.read_file({'path': 'notes.txt'})
+    assert (result['content'], result['session']) == ('kept', 'resumed')
+    assert session.calls.count('resume') == 1 and len(client.created) == 1
+
+
+@pytest.mark.parametrize('state', ['TERMINATED', 'USER_SHUTDOWN', 'GONE'])
+def test_a_session_luxor_ended_or_discarded_is_recreated_and_the_new_id_saved(monkeypatch, logs, state):
+    # Step 1: the caller's saved session was terminated, or discarded after the pause retention
+    old, new = _Session('sb-old'), _Session('sb-new')
+    inst, client = _used(monkeypatch, old, new)
+    inst.endInstance()
+    old.state = state
+
+    # Step 2: the next request creates a new session and saves its id in place of the old one
+    second = _request(inst.IGlobal, inst.state)
+    assert second.list_files({})['session'] == 'created'
+    assert len(client.created) == 2 and inst.state.get(_key(inst.IGlobal)) == 'sb-new'
+
+
+def test_the_saved_id_is_kept_for_one_running_stretch_plus_the_pause_retention(monkeypatch, logs):
+    inst, _ = _used(monkeypatch, _Session(), cfg={'max_duration_minutes': 30, 'pause_retention_hours': 2})
+    assert inst.state.ttls[_key(inst.IGlobal)] == 30 * 60 + 2 * 3600
+    # A retention longer than node state keeps a value is cut to its seven days
+    inst, _ = _used(monkeypatch, _Session(), cfg={'pause_retention_hours': 24 * 30})
+    assert inst.state.ttls[_key(inst.IGlobal)] == 7 * 24 * 3600
+
+
+def test_two_first_requests_of_one_caller_keep_one_session(monkeypatch, logs):
+    # Step 1: while this request creates its session, a concurrent request of the same caller saves one first
+    state = _FakeState()
+    other = _Session('sb-other')
+    holder = {}
+
+    def created_while_another_request_saved_first():
+        holder['client'].known['sb-other'] = other
+        state.put(_key(holder['glb']), 'sb-other')
+
+    mine = _Session('sb-mine')
+    original_create = _Client.create
+
+    def create(self, **kwargs):
+        created_while_another_request_saved_first()
+        return original_create(self, **kwargs)
+
+    monkeypatch.setattr(_Client, 'create', create)
+    inst, client = _instance(monkeypatch, mine, state=state)
+    holder['client'], holder['glb'] = client, inst.IGlobal
+
+    # Step 2: this request uses the winner and closes its own
+    assert inst.write_file({'path': 'a.txt', 'content': 'x'})['success'] is True
+    assert other.files == {'/home/tenki/a.txt': 'x'} and mine.state == 'TERMINATED'
+    assert state.get(_key(inst.IGlobal)) == 'sb-other'
+
+
+def test_nothing_of_a_caller_is_left_on_the_global(monkeypatch, logs):
+    # After two callers' calls, the IGlobal holds only its configuration's client and settings
+    client = _Client(_Session('sb-a'), _Session('sb-b'))
+    glb, _ = _global(monkeypatch, {'apikey': _KEY}, client)
+    glb.beginGlobal()
+    before = dict(vars(glb))
+    for _ in range(2):
+        inst = _request(glb)
+        inst.write_file({'path': 'a.txt', 'content': 'x'})
+        inst.endInstance()
+    assert vars(glb) == before
+    assert not any(isinstance(value, _Session) for value in vars(glb).values())
+    assert not hasattr(glb, 'session') and not hasattr(glb, 'path_locks') and not hasattr(glb, '_resumes')
+
+
+def test_end_of_a_failed_request_releases_its_handle(monkeypatch, logs):
+    session = _Session(fail={'list': mod.InvalidStateError('directory not empty')})
+    inst, _ = _instance(monkeypatch, session)
+    assert inst.list_files({})['error'] == 'directory not empty'
+    inst.endInstance()
+    assert session.calls.count('release') == 1 and session.state == 'RUNNING' and inst._caller_session is None
+
+
+def test_a_request_that_never_used_the_session_looks_nothing_up(monkeypatch, logs):
+    inst, client = _instance(monkeypatch)
+    inst.endInstance()
+    assert client.got == [] and client.created == [] and inst.state.values == {}
+
+
+def test_the_node_passes_its_lints():
+    lint_script = _ROOT / 'scripts' / 'lint-node-code.py'
+    spec = importlib.util.spec_from_file_location('_lint_node_code_for_tenki', lint_script)
+    lint = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lint)
+    assert [str(finding) for finding in lint.lint_node(_NODES_SRC / 'nodes' / 'tool_tenki')] == []
 
 
 def test_a_create_that_left_a_sandbox_running_closes_it(monkeypatch, logs):

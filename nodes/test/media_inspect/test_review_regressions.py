@@ -65,7 +65,8 @@ def test_still_quality_is_bounded(media, monkeypatch, quality, expected):
     monkeypatch.setattr(module, 'cut_still', cut)
     instance = node({'mode': 'stills', 'quality': quality, 'stills': [{'id': 'one', 't_ms': 500}]})
     feed(instance, media)
-    instance.closing()
+    instance.flush()
+    instance.close()
     assert observed == [expected]
 
 
@@ -92,7 +93,8 @@ def test_null_request_values_use_absent_field_semantics(tmp_path):
     captured = {}
     instance._process = lambda *args: captured.update(instance._ctx)
     feed(instance, source)
-    instance.closing()
+    instance.flush()
+    instance.close()
     assert 'range' not in captured and 'sample_rate' not in captured
 
 
@@ -164,10 +166,12 @@ def test_input_budget_resets_for_next_object(tmp_path):
     source = tmp_path / 'input.mp4'
     source.write_bytes(b'123456')
     feed(instance, source)
-    instance.closing()
+    instance.flush()
+    instance.close()
     instance.open(SimpleNamespace(name='source.mp4'))
     feed(instance, source)
-    instance.closing()
+    instance.flush()
+    instance.close()
 
 
 @pytest.mark.parametrize('value', ['nan', 'inf', '-inf', 'invalid', '-32.5'])

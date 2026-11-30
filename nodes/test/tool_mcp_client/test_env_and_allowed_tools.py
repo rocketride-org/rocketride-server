@@ -159,9 +159,8 @@ def test_blank_entries_and_rows_still_allow_every_tool(raw):
 
 
 def _iglobal(client):
-    """An IGlobal as ``beginGlobal`` leaves it: connected client + the whole cached catalog."""
+    """An IGlobal as ``beginGlobal`` leaves it: the whole cached catalog (read through ``client``)."""
     g = IGlobal.__new__(IGlobal)
-    g._client = client
     g._cache_tools(client.list_tools())
     return g
 
@@ -169,16 +168,16 @@ def _iglobal(client):
 def test_only_allowed_tools_reach_the_agent():
     client = _ScriptedClient([_tool('search'), _tool('delete_repo')])
     g = _iglobal(client)
-    assert [t['name'] for t in g.list_namespaced_tools('srv', {'search'})] == ['srv.search']
+    assert [t['name'] for t in g.list_namespaced_tools(lambda: client, 'srv', {'search'})] == ['srv.search']
 
 
 def test_a_call_to_a_tool_outside_the_list_is_refused_and_not_sent():
     client = _ScriptedClient([_tool('search'), _tool('delete_repo')])
     g = _iglobal(client)
     with pytest.raises(ToolUnavailableError, match="known tools: \\['search'\\]"):
-        g.call_tool(server_name='srv', tool_name='delete_repo', arguments={}, allowed={'search'})
+        g.call_tool(lambda: client, server_name='srv', tool_name='delete_repo', arguments={}, allowed={'search'})
     assert client.calls == []
-    g.call_tool(server_name='srv', tool_name='search', arguments={'q': 'x'}, allowed={'search'})
+    g.call_tool(lambda: client, server_name='srv', tool_name='search', arguments={'q': 'x'}, allowed={'search'})
     assert client.calls == [('search', {'q': 'x'})]
 
 
@@ -189,11 +188,11 @@ def test_a_name_outside_the_list_is_refused_without_refreshing_the_catalog():
     g._catalog_fetched_at = None  # stale, so a lookup miss may refresh
     before = client.list_calls
     with pytest.raises(ToolUnavailableError):
-        g.call_tool(server_name='srv', tool_name='delete_repo', arguments={}, allowed=allowed)
+        g.call_tool(lambda: client, server_name='srv', tool_name='delete_repo', arguments={}, allowed=allowed)
     assert client.list_calls == before
     # An allowed name the server adds later is still found by refreshing.
     client._tools.append(_tool('fetch'))
-    g.call_tool(server_name='srv', tool_name='fetch', arguments={}, allowed=allowed)
+    g.call_tool(lambda: client, server_name='srv', tool_name='fetch', arguments={}, allowed=allowed)
     assert client.list_calls == before + 1
     assert client.calls == [('fetch', {})]
 
@@ -202,16 +201,18 @@ def test_a_refreshed_catalog_keeps_the_filter():
     client = _ScriptedClient([_tool('search')])
     g = _iglobal(client)
     client._tools = [_tool('search'), _tool('fetch'), _tool('delete_repo')]
-    assert g.refresh_tools(reason='test')
+    assert g.refresh_tools(lambda: client, reason='test')
     # The control caches the whole catalog; each call's list filters it
     assert sorted(g._tools_by_original) == ['delete_repo', 'fetch', 'search']
-    assert sorted(t['name'] for t in g.list_namespaced_tools('srv', {'search', 'fetch'})) == ['srv.fetch', 'srv.search']
+    names = sorted(t['name'] for t in g.list_namespaced_tools(lambda: client, 'srv', {'search', 'fetch'}))
+    assert names == ['srv.fetch', 'srv.search']
 
 
 def test_without_a_list_every_tool_is_exposed():
     client = _ScriptedClient([_tool('search'), _tool('delete_repo')])
     g = _iglobal(client)
-    assert sorted(t['name'] for t in g.list_namespaced_tools('srv', None)) == ['srv.delete_repo', 'srv.search']
+    names = sorted(t['name'] for t in g.list_namespaced_tools(lambda: client, 'srv', None))
+    assert names == ['srv.delete_repo', 'srv.search']
 
 
 # ---------------------------------------------------------------------------
@@ -219,19 +220,25 @@ def test_without_a_list_every_tool_is_exposed():
 # ---------------------------------------------------------------------------
 
 
-def _instance(g, **settings):
-    """One call's instance on control ``g``, with ``settings`` as the call's settings."""
+def _instance(g, client=None, **settings):
+    """One request's instance on control ``g``, with ``settings`` as the call's settings.
+
+    With ``client``, the request's session is already that client; without,
+    the request starts its own session when it first needs one.
+    """
     inst = type('IInstanceUnderTest', (IInstance,), {'settings': None})()
     inst.IGlobal = g
     inst.settings = types.SimpleNamespace(serverName='srv', **settings)
+    inst.beginInstance()
+    inst._client = client
     return inst
 
 
 def test_each_call_applies_its_own_allow_list_to_one_control():
     client = _ScriptedClient([_tool('search'), _tool('delete_repo')])
     g = _iglobal(client)
-    reader = _instance(g, allowedTools=[{'toolName': 'search'}])
-    admin = _instance(g, allowedTools=None)
+    reader = _instance(g, client, allowedTools=[{'toolName': 'search'}])
+    admin = _instance(g, client, allowedTools=None)
 
     assert [t['name'] for t in reader._tool_query_dynamic()] == ['srv.search']
     assert sorted(t['name'] for t in admin._tool_query_dynamic()) == ['srv.delete_repo', 'srv.search']
@@ -246,19 +253,20 @@ def test_each_call_applies_its_own_allow_list_to_one_control():
 def test_settings_without_an_allow_list_expose_every_tool():
     # The Butterbase preset declares no allowedTools, so its settings have no such key
     client = _ScriptedClient([_tool('search'), _tool('delete_repo')])
-    inst = _instance(_iglobal(client))
+    inst = _instance(_iglobal(client), client)
     assert sorted(t['name'] for t in inst._tool_query_dynamic()) == ['srv.delete_repo', 'srv.search']
 
 
 def test_a_malformed_allow_list_fails_the_call():
-    inst = _instance(_iglobal(_ScriptedClient([_tool('search')])), allowedTools=[{'tool': 'search'}])
+    client = _ScriptedClient([_tool('search')])
+    inst = _instance(_iglobal(client), client, allowedTools=[{'tool': 'search'}])
     with pytest.raises(ValueError, match='has no toolName'):
         inst._tool_query_dynamic()
 
 
 def test_an_allow_list_of_non_names_fails_the_call_and_exposes_no_tool():
     client = _ScriptedClient([_tool('search'), _tool('delete_repo')])
-    inst = _instance(_iglobal(client), allowedTools=[{'toolName': False}])
+    inst = _instance(_iglobal(client), client, allowedTools=[{'toolName': False}])
     with pytest.raises(ValueError, match='toolName'):
         inst._tool_query_dynamic()
     with pytest.raises(ValueError, match='toolName'):
@@ -320,13 +328,14 @@ def test_allowed_tools_filter_the_server_catalog_and_name_missing_tools(monkeypa
     monkeypatch.delenv('STUB_MCP_TOOLS_FILE', raising=False)
 
     g, warnings = _begin(monkeypatch, _stdio_cfg())
+    inst = _instance(g, allowedTools=[{'toolName': 'echo_tool'}, {'toolName': 'typo_tool'}])
     try:
         # The control caches every server tool; the call's list narrows what it sees
         assert sorted(g._tools_by_original) == ['echo_tool', 'empty_props_tool', 'no_schema_tool']
-        inst = _instance(g, allowedTools=[{'toolName': 'echo_tool'}, {'toolName': 'typo_tool'}])
         assert [t['name'] for t in inst._tool_query_dynamic()] == ['srv.echo_tool']
         assert any("allowed tools not on the server: ['typo_tool']" in w for w in warnings)
     finally:
+        inst.endInstance()
         g.endGlobal()
 
 

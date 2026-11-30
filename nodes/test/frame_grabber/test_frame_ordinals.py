@@ -170,6 +170,7 @@ def test_the_table_lane_numbers_frames_the_same_way():
     is the one output a person reads directly — the duplicate rows are visible and
     nothing in them says which video they came from.
     """
+    # Two videos of one object, each reporting positions 0 and 1
     inst = _instance(listeners=('table',))
 
     for frame_number in (0, 1):
@@ -179,8 +180,47 @@ def test_the_table_lane_numbers_frames_the_same_way():
 
     assert [row[0] for row in inst._start_times] == [0, 1, 2, 3]
 
+    # The object's flush tables them once
+    inst.flush()
+    assert len(inst.instance.tables) == 1, 'the table is emitted once, as the object is flushed'
+
+
+def _frames(table: str) -> list:
+    """The Frame column of a markdown table the node wrote."""
+    return [line.split('|')[1].strip() for line in table.splitlines()[2:]]
+
+
+def test_each_flush_tables_only_the_frames_since_the_previous_one():
+    """Two flushes in a row write one table; frames after them make a second, their numbers running on."""
+    inst = _instance(listeners=('table',))
+
+    # The first flush tables the first two frames; the second has nothing new
+    for frame_number in (0, 1):
+        inst._frame_callback(_png(), frame_number, 0.0)
+    inst.flush()
+    inst.flush()
+    assert len(inst.instance.tables) == 1
+
+    # A later frame is its own table, its number following the first table's
+    inst._frame_callback(_png(), 2, 0.0)
+    inst.flush()
+    assert [_frames(table) for table in inst.instance.tables] == [['0', '1'], ['2']]
+
+
+def test_close_writes_no_table():
+    """A close releases: after a flush nothing is left, and frames that came after the flush are reported, not tabled."""
+    # A flushed object: close has nothing left to write
+    inst = _instance(listeners=('table',))
+    inst._frame_callback(_png(), 0, 0.0)
+    inst.flush()
     inst.close()
-    assert len(inst.instance.tables) == 1, 'the table is emitted once, as the object closes'
+    assert len(inst.instance.tables) == 1
+
+    # A frame extracted after the flush pass (its stream's END delivered in close) is dropped from the table
+    inst.open(None)
+    inst._frame_callback(_png(), 0, 0.0)
+    inst.close()
+    assert len(inst.instance.tables) == 1 and inst._start_times == []
 
 
 def test_the_true_position_in_the_video_is_kept():

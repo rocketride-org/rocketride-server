@@ -41,6 +41,20 @@ test('an agent API is one row per node: the sources under their own addresses, t
 	});
 });
 
+test('a source carries the lanes the answer says its service declares; other nodes never do', () => {
+	const answer = {
+		...ANSWER,
+		sources: {
+			'acme.docBrain.chat_1': { nodeId: 'chat_1', kind: 'request', lanes: ['questions'] },
+			'acme.docBrain.drop_1': { nodeId: 'drop_1', kind: 'request', lanes: ['tags', 7, ''] },
+			'acme.docBrain': { lanes: ['json'] },
+		},
+	};
+	const api = agentApi(answer, 'acme.docBrain');
+	assert.deepEqual(api?.sources.map((row) => row.lanes), [['questions'], ['tags']]);
+	assert.deepEqual(api?.nodes.map((row) => row.lanes), [undefined, undefined, undefined]);
+});
+
 test('an answer that lists no node is no API', () => {
 	assert.equal(agentApi(null, 'acme.docBrain'), null);
 	assert.equal(agentApi(undefined, 'acme.docBrain'), null);

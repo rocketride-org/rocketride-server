@@ -324,6 +324,7 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 				onOpenTool={openTool}
 				onCreateEndpointKey={createEndpointKey}
 				params={exampleParams}
+				{...(endpointRow?.lanes ? { lanes: endpointRow.lanes } : {})}
 			/>
 
 			{/* Panel */}

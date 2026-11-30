@@ -15,6 +15,7 @@ Covers:
 
 import os
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -140,10 +141,13 @@ def test_list_namespaced_tools_emits_cached_schema_under_camel_case_key():
         'properties': {'query': {'type': 'string'}},
         'required': ['query'],
     }
+    tool = McpToolDef(name='search', description='Search documents', inputSchema=schema)
     iglobal = IGlobal.__new__(IGlobal)
-    iglobal._cache_tools([McpToolDef(name='search', description='Search documents', inputSchema=schema)])
+    iglobal._cache_tools([tool])
 
-    [descriptor] = iglobal.list_namespaced_tools('cached')
+    # The request's session answers a refresh with the same catalog, should one fall due
+    session = types.SimpleNamespace(list_tools=lambda: [tool])
+    [descriptor] = iglobal.list_namespaced_tools(lambda: session, 'cached')
 
     assert descriptor['name'] == 'cached.search'
     assert descriptor['description'] == 'Search documents'
@@ -162,13 +166,14 @@ class _RecordingClient:
 
 
 def _instance_with_cached_tool(tool):
+    """A request whose session is a recording client, on a control whose catalog holds ``tool``."""
     client = _RecordingClient()
     iglobal = IGlobal.__new__(IGlobal)
-    iglobal._client = client
     iglobal._cache_tools([tool])
     instance = IInstance.__new__(IInstance)
     instance.IGlobal = iglobal
     instance._settings = types.SimpleNamespace(serverName='cached')
+    instance._client, instance._rejoined, instance._session_lock = client, False, threading.Lock()
     return instance, client
 
 

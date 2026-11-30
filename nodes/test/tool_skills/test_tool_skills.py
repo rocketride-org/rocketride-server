@@ -387,9 +387,13 @@ def test_load_folder_reports_subfolders_it_cannot_use():
 
 
 def test_load_folder_warns_on_an_empty_or_missing_folder():
+    """An empty or missing skills folder loads nothing and says where it looked."""
+    # A folder nothing was written to: no skills, one warning naming where it was looked for
     skills, problems = catalog_mod.load_folder(FakeFileStore({}), 'skills')
     assert skills == []
-    assert problems == ["no skills found: folder 'skills' is empty or does not exist in your files"]
+    assert problems == [
+        "no skills found: folder 'skills' is empty or does not exist in your node storage (.node-storage)"
+    ]
 
 
 def test_load_folder_warns_when_a_folder_holds_only_loose_files():

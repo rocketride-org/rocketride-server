@@ -18,6 +18,7 @@ import os
 import runpy
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -114,6 +115,7 @@ with patch.dict(
         _conflict_path,
         _filter_diff_by_path,
     )
+    from tool_git.IGlobal import IGlobal  # noqa: E402
     from tool_git.IInstance import IInstance  # noqa: E402
 
 
@@ -123,7 +125,7 @@ with patch.dict(
 
 
 def _make_instance() -> IInstance:
-    """Create an IInstance with a spec-matched GitRepo mock, bypassing __init__.
+    """Create an IInstance whose request repository is a spec-matched GitRepo mock, bypassing __init__.
 
     Binds call settings with readOnlyMode off so dispatch tests for write
     tools exercise the call path. Read-only-mode behavior is covered separately
@@ -131,7 +133,8 @@ def _make_instance() -> IInstance:
     """
     inst = IInstance.__new__(IInstance)
     inst.IGlobal = MagicMock()
-    inst.IGlobal.repo = create_autospec(GitRepo, instance=True, spec_set=True)
+    inst._git = create_autospec(GitRepo, instance=True, spec_set=True)
+    inst._git_lock = threading.Lock()
     inst._settings = SimpleNamespace(safeMode=True, readOnlyMode=False)
     return inst
 
@@ -249,7 +252,7 @@ class TestIInstanceStatus(unittest.TestCase):
     def test_status_returns_ok(self) -> None:
         """git.status returns branch and clean flag from the mocked repo."""
         inst = _make_instance()
-        inst.IGlobal.repo.status.return_value = {
+        inst._git.status.return_value = {
             'branch': 'main',
             'staged': [],
             'unstaged': [],
@@ -261,11 +264,11 @@ class TestIInstanceStatus(unittest.TestCase):
         self.assertTrue(result['clean'])
 
     def test_status_no_repo_returns_error(self) -> None:
-        """git.status returns an error JSON when no repo is loaded."""
+        """git.status returns an error JSON when no repo is loaded (no repoPath, no clone or init yet)."""
         inst = _make_instance()
-        inst.IGlobal.repo = None
+        inst._git = GitRepo(repo_path='')
         msg = _err(_invoke(inst, 'git.status'))
-        self.assertIn('not initialised', msg)
+        self.assertIn('No repository loaded', msg)
 
 
 class TestIInstanceLog(unittest.TestCase):
@@ -274,9 +277,9 @@ class TestIInstanceLog(unittest.TestCase):
     def test_log_passes_defaults(self) -> None:
         """git.log uses max_count=20 and all-None filters when no args are given."""
         inst = _make_instance()
-        inst.IGlobal.repo.log.return_value = []
+        inst._git.log.return_value = []
         _invoke(inst, 'git.log')
-        inst.IGlobal.repo.log.assert_called_once_with(
+        inst._git.log.assert_called_once_with(
             max_count=20,
             branch=None,
             path=None,
@@ -288,9 +291,9 @@ class TestIInstanceLog(unittest.TestCase):
     def test_log_passes_custom_params(self) -> None:
         """git.log forwards max_count, branch, and author when supplied."""
         inst = _make_instance()
-        inst.IGlobal.repo.log.return_value = [{'sha': 'abc'}]
+        inst._git.log.return_value = [{'sha': 'abc'}]
         _ok(_invoke(inst, 'git.log', {'max_count': 5, 'branch': 'develop', 'author': 'Alice'}))
-        inst.IGlobal.repo.log.assert_called_once_with(
+        inst._git.log.assert_called_once_with(
             max_count=5,
             branch='develop',
             path=None,
@@ -312,14 +315,14 @@ class TestIInstanceShow(unittest.TestCase):
     def test_show_returns_commit(self) -> None:
         """git.show forwards the ref and returns the mocked commit dict."""
         inst = _make_instance()
-        inst.IGlobal.repo.show.return_value = {
+        inst._git.show.return_value = {
             'sha': 'deadbeef',
             'message': 'fix: something',
             'diff': '',
             'stats': {'files_changed': 1, 'insertions': 5, 'deletions': 2},
         }
         result = _ok(_invoke(inst, 'git.show', {'ref': 'HEAD'}))
-        inst.IGlobal.repo.show.assert_called_once_with(ref='HEAD')
+        inst._git.show.assert_called_once_with(ref='HEAD')
         self.assertEqual(result['sha'], 'deadbeef')
 
 
@@ -335,10 +338,10 @@ class TestIInstanceStage(unittest.TestCase):
     def test_stage_forwards_paths(self) -> None:
         """git.stage passes the paths list through to GitRepo.stage."""
         inst = _make_instance()
-        inst.IGlobal.repo.stage.return_value = {'staged': ['a.py'], 'count': 1}
+        inst._git.stage.return_value = {'staged': ['a.py'], 'count': 1}
         result = _ok(_invoke(inst, 'git.stage', {'paths': ['a.py']}))
         self.assertEqual(result['count'], 1)
-        inst.IGlobal.repo.stage.assert_called_once_with(paths=['a.py'])
+        inst._git.stage.assert_called_once_with(paths=['a.py'])
 
 
 class TestIInstanceCommit(unittest.TestCase):
@@ -347,7 +350,7 @@ class TestIInstanceCommit(unittest.TestCase):
     def test_commit_returns_sha(self) -> None:
         """git.commit returns the SHA from the mocked repo."""
         inst = _make_instance()
-        inst.IGlobal.repo.commit.return_value = {
+        inst._git.commit.return_value = {
             'sha': 'deadbeef',
             'short_sha': 'deadbeef',
             'message': 'test',
@@ -355,14 +358,14 @@ class TestIInstanceCommit(unittest.TestCase):
         }
         result = _ok(_invoke(inst, 'git.commit', {'message': 'test'}))
         self.assertEqual(result['sha'], 'deadbeef')
-        inst.IGlobal.repo.commit.assert_called_once_with(message='test', author_name='', author_email='')
+        inst._git.commit.assert_called_once_with(message='test', author_name='', author_email='')
 
     def test_commit_forwards_author(self) -> None:
         """git.commit passes author_name and author_email through to GitRepo.commit."""
         inst = _make_instance()
-        inst.IGlobal.repo.commit.return_value = {'sha': 'abc', 'short_sha': 'abc', 'message': 'x', 'author': 'Bob'}
+        inst._git.commit.return_value = {'sha': 'abc', 'short_sha': 'abc', 'message': 'x', 'author': 'Bob'}
         _invoke(inst, 'git.commit', {'message': 'feat: x', 'author_name': 'Bob', 'author_email': 'bob@x.com'})
-        inst.IGlobal.repo.commit.assert_called_once_with(message='feat: x', author_name='Bob', author_email='bob@x.com')
+        inst._git.commit.assert_called_once_with(message='feat: x', author_name='Bob', author_email='bob@x.com')
 
 
 class TestIInstanceStash(unittest.TestCase):
@@ -371,14 +374,14 @@ class TestIInstanceStash(unittest.TestCase):
     def test_stash_push(self) -> None:
         """git.stash push returns 'stashed' status."""
         inst = _make_instance()
-        inst.IGlobal.repo.stash.return_value = {'status': 'stashed', 'sha': 'abc', 'message': 'x'}
+        inst._git.stash.return_value = {'status': 'stashed', 'sha': 'abc', 'message': 'x'}
         result = _ok(_invoke(inst, 'git.stash', {'op': 'push'}))
         self.assertEqual(result['status'], 'stashed')
 
     def test_stash_list(self) -> None:
         """git.stash list returns stash count from the mocked repo."""
         inst = _make_instance()
-        inst.IGlobal.repo.stash.return_value = {'stashes': [], 'count': 0}
+        inst._git.stash.return_value = {'stashes': [], 'count': 0}
         result = _ok(_invoke(inst, 'git.stash', {'op': 'list'}))
         self.assertEqual(result['count'], 0)
 
@@ -389,34 +392,34 @@ class TestIInstanceBranch(unittest.TestCase):
     def test_branch_list(self) -> None:
         """git.branch_list returns local branches with remote=False by default."""
         inst = _make_instance()
-        inst.IGlobal.repo.branch_list.return_value = {
+        inst._git.branch_list.return_value = {
             'local': [{'name': 'main', 'current': True}],
         }
         result = _ok(_invoke(inst, 'git.branch_list'))
         self.assertEqual(result['local'][0]['name'], 'main')
-        inst.IGlobal.repo.branch_list.assert_called_once_with(remote=False, all_branches=False)
+        inst._git.branch_list.assert_called_once_with(remote=False, all_branches=False)
 
     def test_branch_list_remote_flag(self) -> None:
         """git.branch_list forwards remote=True when requested."""
         inst = _make_instance()
-        inst.IGlobal.repo.branch_list.return_value = {'local': [], 'remote': ['origin/main']}
+        inst._git.branch_list.return_value = {'local': [], 'remote': ['origin/main']}
         _invoke(inst, 'git.branch_list', {'remote': True})
-        inst.IGlobal.repo.branch_list.assert_called_once_with(remote=True, all_branches=False)
+        inst._git.branch_list.assert_called_once_with(remote=True, all_branches=False)
 
     def test_branch_create(self) -> None:
         """git.branch_create creates a branch from HEAD when from_ref is omitted."""
         inst = _make_instance()
-        inst.IGlobal.repo.branch_create.return_value = {'name': 'feat/x', 'sha': 'abc123'}
+        inst._git.branch_create.return_value = {'name': 'feat/x', 'sha': 'abc123'}
         result = _ok(_invoke(inst, 'git.branch_create', {'name': 'feat/x'}))
         self.assertEqual(result['name'], 'feat/x')
-        inst.IGlobal.repo.branch_create.assert_called_once_with(name='feat/x', from_ref=None)
+        inst._git.branch_create.assert_called_once_with(name='feat/x', from_ref=None)
 
     def test_branch_create_from_ref(self) -> None:
         """git.branch_create forwards the from_ref argument."""
         inst = _make_instance()
-        inst.IGlobal.repo.branch_create.return_value = {'name': 'feat/y', 'sha': 'def456'}
+        inst._git.branch_create.return_value = {'name': 'feat/y', 'sha': 'def456'}
         _invoke(inst, 'git.branch_create', {'name': 'feat/y', 'from_ref': 'develop'})
-        inst.IGlobal.repo.branch_create.assert_called_once_with(name='feat/y', from_ref='develop')
+        inst._git.branch_create.assert_called_once_with(name='feat/y', from_ref='develop')
 
     def test_branch_create_missing_name_raises(self) -> None:
         """git.branch_create returns a missing-parameter error when name is absent."""
@@ -427,22 +430,22 @@ class TestIInstanceBranch(unittest.TestCase):
     def test_checkout(self) -> None:
         """git.checkout returns the checked-out branch name."""
         inst = _make_instance()
-        inst.IGlobal.repo.checkout.return_value = {'branch': 'feat/x', 'sha': 'abc123'}
+        inst._git.checkout.return_value = {'branch': 'feat/x', 'sha': 'abc123'}
         result = _ok(_invoke(inst, 'git.checkout', {'branch': 'feat/x'}))
         self.assertEqual(result['branch'], 'feat/x')
 
     def test_branch_delete(self) -> None:
         """git.branch_delete forwards name and force flag to GitRepo.branch_delete."""
         inst = _make_instance()
-        inst.IGlobal.repo.branch_delete.return_value = {'deleted': 'old-branch'}
+        inst._git.branch_delete.return_value = {'deleted': 'old-branch'}
         result = _ok(_invoke(inst, 'git.branch_delete', {'name': 'old-branch', 'force': True}))
         self.assertEqual(result['deleted'], 'old-branch')
-        inst.IGlobal.repo.branch_delete.assert_called_once_with(name='old-branch', force=True, safe_mode=True)
+        inst._git.branch_delete.assert_called_once_with(name='old-branch', force=True, safe_mode=True)
 
     def test_merge(self) -> None:
         """git.merge returns the merge status from the mocked repo."""
         inst = _make_instance()
-        inst.IGlobal.repo.merge.return_value = {'status': 'fast_forwarded', 'branch': 'feat/x', 'sha': 'abc'}
+        inst._git.merge.return_value = {'status': 'fast_forwarded', 'branch': 'feat/x', 'sha': 'abc'}
         result = _ok(_invoke(inst, 'git.merge', {'branch': 'feat/x'}))
         self.assertEqual(result['status'], 'fast_forwarded')
 
@@ -453,51 +456,51 @@ class TestIInstanceRemote(unittest.TestCase):
     def test_fetch_defaults(self) -> None:
         """git.fetch uses origin and no branch filter by default."""
         inst = _make_instance()
-        inst.IGlobal.repo.fetch.return_value = {
+        inst._git.fetch.return_value = {
             'remote': 'origin',
             'received_objects': 0,
             'indexed_objects': 0,
             'total_deltas': 0,
         }
         _invoke(inst, 'git.fetch')
-        inst.IGlobal.repo.fetch.assert_called_once_with(remote='origin', branch=None)
+        inst._git.fetch.assert_called_once_with(remote='origin', branch=None)
 
     def test_fetch_custom_remote(self) -> None:
         """git.fetch forwards a custom remote and branch."""
         inst = _make_instance()
-        inst.IGlobal.repo.fetch.return_value = {
+        inst._git.fetch.return_value = {
             'remote': 'upstream',
             'received_objects': 3,
             'indexed_objects': 3,
             'total_deltas': 0,
         }
         _invoke(inst, 'git.fetch', {'remote': 'upstream', 'branch': 'main'})
-        inst.IGlobal.repo.fetch.assert_called_once_with(remote='upstream', branch='main')
+        inst._git.fetch.assert_called_once_with(remote='upstream', branch='main')
 
     def test_push_defaults(self) -> None:
         """git.push uses origin and force=False when no args are given."""
         inst = _make_instance()
-        inst.IGlobal.repo.push.return_value = {
+        inst._git.push.return_value = {
             'remote': 'origin',
             'branch': 'main',
             'status': 'pushed',
         }
         _invoke(inst, 'git.push')
-        inst.IGlobal.repo.push.assert_called_once_with(remote='origin', branch=None, force=False, safe_mode=True)
+        inst._git.push.assert_called_once_with(remote='origin', branch=None, force=False, safe_mode=True)
 
     def test_push_force_flag(self) -> None:
         """git.push forwards force=True to GitRepo.push."""
         inst = _make_instance()
-        inst.IGlobal.repo.push.return_value = {'remote': 'origin', 'branch': 'main', 'status': 'pushed'}
+        inst._git.push.return_value = {'remote': 'origin', 'branch': 'main', 'status': 'pushed'}
         _invoke(inst, 'git.push', {'force': True})
-        inst.IGlobal.repo.push.assert_called_once_with(remote='origin', branch=None, force=True, safe_mode=True)
+        inst._git.push.assert_called_once_with(remote='origin', branch=None, force=True, safe_mode=True)
 
     def test_pull_passes_remote(self) -> None:
         """git.pull forwards a custom remote to GitRepo.pull."""
         inst = _make_instance()
-        inst.IGlobal.repo.pull.return_value = {'merge': 'fast_forwarded'}
+        inst._git.pull.return_value = {'merge': 'fast_forwarded'}
         _invoke(inst, 'git.pull', {'remote': 'upstream'})
-        inst.IGlobal.repo.pull.assert_called_once_with(remote='upstream', branch=None)
+        inst._git.pull.assert_called_once_with(remote='upstream', branch=None)
 
 
 class TestIInstanceDiff(unittest.TestCase):
@@ -506,36 +509,36 @@ class TestIInstanceDiff(unittest.TestCase):
     def test_diff_staged_flag(self) -> None:
         """git.diff forwards staged=True to GitRepo.diff."""
         inst = _make_instance()
-        inst.IGlobal.repo.diff.return_value = {'patch': '', 'files_changed': 0, 'insertions': 0, 'deletions': 0}
+        inst._git.diff.return_value = {'patch': '', 'files_changed': 0, 'insertions': 0, 'deletions': 0}
         _invoke(inst, 'git.diff', {'staged': True})
-        inst.IGlobal.repo.diff.assert_called_once_with(ref_a=None, ref_b=None, path=None, staged=True)
+        inst._git.diff.assert_called_once_with(ref_a=None, ref_b=None, path=None, staged=True)
 
     def test_diff_two_refs(self) -> None:
         """git.diff forwards ref_a and ref_b when both are supplied."""
         inst = _make_instance()
-        inst.IGlobal.repo.diff.return_value = {
+        inst._git.diff.return_value = {
             'patch': '--- a\n+++ b\n',
             'files_changed': 1,
             'insertions': 1,
             'deletions': 0,
         }
         _invoke(inst, 'git.diff', {'ref_a': 'main', 'ref_b': 'feat/x'})
-        inst.IGlobal.repo.diff.assert_called_once_with(ref_a='main', ref_b='feat/x', path=None, staged=False)
+        inst._git.diff.assert_called_once_with(ref_a='main', ref_b='feat/x', path=None, staged=False)
 
     def test_blame_forwards_args(self) -> None:
         """git.blame forwards path and ref and returns per-line attribution."""
         inst = _make_instance()
-        inst.IGlobal.repo.blame.return_value = [
+        inst._git.blame.return_value = [
             {'line': 1, 'content': 'x = 1', 'sha': 'abc', 'author': 'Alice', 'date': '2026-01-01T00:00:00+00:00'}
         ]
         result = _ok(_invoke(inst, 'git.blame', {'path': 'foo.py', 'ref': 'HEAD'}))
         self.assertEqual(result[0]['author'], 'Alice')
-        inst.IGlobal.repo.blame.assert_called_once_with(path='foo.py', ref='HEAD')
+        inst._git.blame.assert_called_once_with(path='foo.py', ref='HEAD')
 
     def test_file_at_forwards_args(self) -> None:
         """git.file_at returns file content at the specified ref."""
         inst = _make_instance()
-        inst.IGlobal.repo.file_at.return_value = {
+        inst._git.file_at.return_value = {
             'path': 'README.md',
             'ref': 'HEAD',
             'sha': 'abc',
@@ -548,10 +551,10 @@ class TestIInstanceDiff(unittest.TestCase):
     def test_write_file_forwards_args(self) -> None:
         """git.write_file writes content and returns the written status."""
         inst = _make_instance()
-        inst.IGlobal.repo.write_file.return_value = {'path': 'README.md', 'size': 7, 'status': 'written'}
+        inst._git.write_file.return_value = {'path': 'README.md', 'size': 7, 'status': 'written'}
         result = _ok(_invoke(inst, 'git.write_file', {'path': 'README.md', 'content': '# Hello'}))
         self.assertEqual(result['status'], 'written')
-        inst.IGlobal.repo.write_file.assert_called_once_with(path='README.md', content='# Hello')
+        inst._git.write_file.assert_called_once_with(path='README.md', content='# Hello')
 
 
 class TestIInstanceSearch(unittest.TestCase):
@@ -560,31 +563,29 @@ class TestIInstanceSearch(unittest.TestCase):
     def test_grep_forwards_args(self) -> None:
         """git.grep forwards pattern and returns matching lines."""
         inst = _make_instance()
-        inst.IGlobal.repo.grep.return_value = [{'file': 'foo.py', 'line': 1, 'content': 'hello world'}]
+        inst._git.grep.return_value = [{'file': 'foo.py', 'line': 1, 'content': 'hello world'}]
         result = _ok(_invoke(inst, 'git.grep', {'pattern': 'hello'}))
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]['file'], 'foo.py')
-        inst.IGlobal.repo.grep.assert_called_once_with(
+        inst._git.grep.assert_called_once_with(
             pattern='hello', ref=None, path=None, ignore_case=False, max_results=1000
         )
 
     def test_grep_case_insensitive(self) -> None:
         """git.grep forwards ignore_case=True and path prefix."""
         inst = _make_instance()
-        inst.IGlobal.repo.grep.return_value = []
+        inst._git.grep.return_value = []
         _invoke(inst, 'git.grep', {'pattern': 'TODO', 'ignore_case': True, 'path': 'src/'})
-        inst.IGlobal.repo.grep.assert_called_once_with(
+        inst._git.grep.assert_called_once_with(
             pattern='TODO', ref=None, path='src/', ignore_case=True, max_results=1000
         )
 
     def test_grep_max_results_forwarded(self) -> None:
         """git.grep forwards a custom max_results value."""
         inst = _make_instance()
-        inst.IGlobal.repo.grep.return_value = []
+        inst._git.grep.return_value = []
         _invoke(inst, 'git.grep', {'pattern': 'x', 'max_results': 50})
-        inst.IGlobal.repo.grep.assert_called_once_with(
-            pattern='x', ref=None, path=None, ignore_case=False, max_results=50
-        )
+        inst._git.grep.assert_called_once_with(pattern='x', ref=None, path=None, ignore_case=False, max_results=50)
 
     def test_grep_max_results_out_of_range(self) -> None:
         """git.grep returns an error when max_results is outside [1, 10000]."""
@@ -595,17 +596,17 @@ class TestIInstanceSearch(unittest.TestCase):
     def test_ls_files_defaults(self) -> None:
         """git.ls_files lists tracked files with untracked=False by default."""
         inst = _make_instance()
-        inst.IGlobal.repo.ls_files.return_value = {'tracked': ['a.py'], 'count': 1}
+        inst._git.ls_files.return_value = {'tracked': ['a.py'], 'count': 1}
         result = _ok(_invoke(inst, 'git.ls_files'))
         self.assertEqual(result['count'], 1)
-        inst.IGlobal.repo.ls_files.assert_called_once_with(path=None, untracked=False)
+        inst._git.ls_files.assert_called_once_with(path=None, untracked=False)
 
     def test_ls_files_with_untracked(self) -> None:
         """git.ls_files forwards untracked=True to include untracked files."""
         inst = _make_instance()
-        inst.IGlobal.repo.ls_files.return_value = {'tracked': ['a.py'], 'count': 1, 'untracked': ['b.py']}
+        inst._git.ls_files.return_value = {'tracked': ['a.py'], 'count': 1, 'untracked': ['b.py']}
         _invoke(inst, 'git.ls_files', {'untracked': True})
-        inst.IGlobal.repo.ls_files.assert_called_once_with(path=None, untracked=True)
+        inst._git.ls_files.assert_called_once_with(path=None, untracked=True)
 
 
 class TestReadOnlyMode(unittest.TestCase):
@@ -616,7 +617,8 @@ class TestReadOnlyMode(unittest.TestCase):
         inst = IInstance.__new__(IInstance)
         inst.IGlobal = MagicMock()
         # Plain MagicMock (no spec_set): the read-only gate is the call's setting, not the repo's.
-        inst.IGlobal.repo = MagicMock()
+        inst._git = MagicMock()
+        inst._git_lock = threading.Lock()
         inst._settings = SimpleNamespace(safeMode=True, readOnlyMode=True)
         return inst
 
@@ -626,47 +628,47 @@ class TestReadOnlyMode(unittest.TestCase):
         msg = _err(_invoke(inst, 'git.commit', {'message': 'x'}))
         self.assertIn('read-only mode', msg)
         # GitRepo method must NOT have been called.
-        inst.IGlobal.repo.commit.assert_not_called()
+        inst._git.commit.assert_not_called()
 
     def test_write_file_blocked_when_readonly(self) -> None:
         """git.write_file is blocked at dispatch in read-only mode."""
         inst = self._make_readonly_instance()
         msg = _err(_invoke(inst, 'git.write_file', {'path': 'a.txt', 'content': 'x'}))
         self.assertIn('read-only mode', msg)
-        inst.IGlobal.repo.write_file.assert_not_called()
+        inst._git.write_file.assert_not_called()
 
     def test_push_blocked_when_readonly(self) -> None:
         """git.push (even non-force) is blocked at dispatch in read-only mode."""
         inst = self._make_readonly_instance()
         msg = _err(_invoke(inst, 'git.push'))
         self.assertIn('read-only mode', msg)
-        inst.IGlobal.repo.push.assert_not_called()
+        inst._git.push.assert_not_called()
 
     def test_branch_delete_blocked_when_readonly(self) -> None:
         """git.branch_delete is blocked at dispatch in read-only mode (force flag irrelevant)."""
         inst = self._make_readonly_instance()
         msg = _err(_invoke(inst, 'git.branch_delete', {'name': 'feat/x'}))
         self.assertIn('read-only mode', msg)
-        inst.IGlobal.repo.branch_delete.assert_not_called()
+        inst._git.branch_delete.assert_not_called()
 
     def test_checkout_blocked_when_readonly(self) -> None:
         """git.checkout is blocked at dispatch in read-only mode."""
         inst = self._make_readonly_instance()
         msg = _err(_invoke(inst, 'git.checkout', {'branch': 'main'}))
         self.assertIn('read-only mode', msg)
-        inst.IGlobal.repo.checkout.assert_not_called()
+        inst._git.checkout.assert_not_called()
 
     def test_clone_blocked_when_readonly(self) -> None:
         """git.clone called by the agent is blocked in read-only mode."""
         inst = self._make_readonly_instance()
         msg = _err(_invoke(inst, 'git.clone', {'url': 'https://x/y.git', 'path': '/tmp/y'}))
         self.assertIn('read-only mode', msg)
-        inst.IGlobal.repo.clone.assert_not_called()
+        inst._git.clone.assert_not_called()
 
     def test_status_allowed_when_readonly(self) -> None:
         """Read-only tools (status, log, diff, etc.) succeed in read-only mode."""
         inst = self._make_readonly_instance()
-        inst.IGlobal.repo.status.return_value = {
+        inst._git.status.return_value = {
             'branch': 'main',
             'staged': [],
             'unstaged': [],
@@ -679,37 +681,37 @@ class TestReadOnlyMode(unittest.TestCase):
     def test_grep_allowed_when_readonly(self) -> None:
         """git.grep (read-only) succeeds in read-only mode."""
         inst = self._make_readonly_instance()
-        inst.IGlobal.repo.grep.return_value = []
+        inst._git.grep.return_value = []
         _ok(_invoke(inst, 'git.grep', {'pattern': 'TODO'}))
-        inst.IGlobal.repo.grep.assert_called_once()
+        inst._git.grep.assert_called_once()
 
     def test_stash_list_allowed_when_readonly(self) -> None:
         """git.stash op='list' is read-only and allowed even in read-only mode."""
         inst = self._make_readonly_instance()
-        inst.IGlobal.repo.stash.return_value = {'stashes': [], 'count': 0}
+        inst._git.stash.return_value = {'stashes': [], 'count': 0}
         result = _ok(_invoke(inst, 'git.stash', {'op': 'list'}))
         self.assertEqual(result['count'], 0)
-        inst.IGlobal.repo.stash.assert_called_once()
+        inst._git.stash.assert_called_once()
 
     def test_stash_push_blocked_when_readonly(self) -> None:
         """git.stash op='push' mutates state and is blocked in read-only mode."""
         inst = self._make_readonly_instance()
         msg = _err(_invoke(inst, 'git.stash', {'op': 'push'}))
         self.assertIn('read-only mode', msg)
-        inst.IGlobal.repo.stash.assert_not_called()
+        inst._git.stash.assert_not_called()
 
     def test_stash_default_op_blocked_when_readonly(self) -> None:
         """git.stash with no op defaults to 'push' (mutating) and is blocked."""
         inst = self._make_readonly_instance()
         msg = _err(_invoke(inst, 'git.stash', {}))
         self.assertIn('read-only mode', msg)
-        inst.IGlobal.repo.stash.assert_not_called()
+        inst._git.stash.assert_not_called()
 
     def test_writes_allowed_when_readonly_disabled(self) -> None:
         """When the call's readOnlyMode is off, write tools dispatch normally."""
         inst = self._make_readonly_instance()
         inst._settings = SimpleNamespace(safeMode=True, readOnlyMode=False)
-        inst.IGlobal.repo.commit.return_value = {
+        inst._git.commit.return_value = {
             'sha': 'abc',
             'short_sha': 'abc',
             'message': 'x',
@@ -725,14 +727,14 @@ class TestIInstanceErrors(unittest.TestCase):
     def test_git_error_returns_error_json(self) -> None:
         """GitError raised by GitRepo is serialised to an error JSON response."""
         inst = _make_instance()
-        inst.IGlobal.repo.status.side_effect = GitError('repo locked')
+        inst._git.status.side_effect = GitError('repo locked')
         msg = _err(_invoke(inst, 'git.status'))
         self.assertIn('repo locked', msg)
 
     def test_pygit2_error_is_caught_and_scrubbed(self) -> None:
         """Raw pygit2.GitError leaking from GitRepo is caught and credentials scrubbed."""
         inst = _make_instance()
-        inst.IGlobal.repo.show.side_effect = _pygit2_stub.GitError(
+        inst._git.show.side_effect = _pygit2_stub.GitError(
             'failed to resolve ref at https://alice:secrettoken@github.com/foo/bar.git'
         )
         msg = _err(_invoke(inst, 'git.show', {'ref': 'HEAD'}))
@@ -773,19 +775,19 @@ class TestDispatchSchemaValidation(unittest.TestCase):
         self.assertIn('remote', msg)
         self.assertIn('all_branches', msg)
         # The repo method should NOT have been called when validation fails.
-        inst.IGlobal.repo.branch_list.assert_not_called()
+        inst._git.branch_list.assert_not_called()
 
     def test_unknown_param_on_no_arg_tool(self) -> None:
         """Tools whose schema declares no properties also reject unknown args."""
         inst = _make_instance()
         msg = _err(_invoke(inst, 'git.status', {'foo': 1}))
         self.assertIn('takes no parameters', msg)
-        inst.IGlobal.repo.status.assert_not_called()
+        inst._git.status.assert_not_called()
 
     def test_envelope_keys_are_stripped_silently(self) -> None:
         """`input`, `repo_path`, `security_context` pass through without error."""
         inst = _make_instance()
-        inst.IGlobal.repo.status.return_value = {
+        inst._git.status.return_value = {
             'branch': 'main',
             'staged': [],
             'unstaged': [],
@@ -800,28 +802,28 @@ class TestDispatchSchemaValidation(unittest.TestCase):
             )
         )
         self.assertEqual(result['branch'], 'main')
-        inst.IGlobal.repo.status.assert_called_once_with()
+        inst._git.status.assert_called_once_with()
 
     def test_nested_input_dict_is_merged(self) -> None:
         """`{"input": {"remote": true}}` is unwrapped so legitimate args reach the tool."""
         inst = _make_instance()
-        inst.IGlobal.repo.branch_list.return_value = {
+        inst._git.branch_list.return_value = {
             'local': [],
             'remote': ['origin/main'],
         }
         _ok(_invoke(inst, 'git.branch_list', {'input': {'remote': True}}))
-        inst.IGlobal.repo.branch_list.assert_called_once_with(remote=True, all_branches=False)
+        inst._git.branch_list.assert_called_once_with(remote=True, all_branches=False)
 
     def test_top_level_overrides_nested_on_conflict(self) -> None:
         """Top-level keys win over nested-input keys (predictable precedence)."""
         inst = _make_instance()
-        inst.IGlobal.repo.branch_list.return_value = {'local': [], 'remote': []}
+        inst._git.branch_list.return_value = {'local': [], 'remote': []}
         _invoke(
             inst,
             'git.branch_list',
             {'input': {'remote': False}, 'remote': True},
         )
-        inst.IGlobal.repo.branch_list.assert_called_once_with(remote=True, all_branches=False)
+        inst._git.branch_list.assert_called_once_with(remote=True, all_branches=False)
 
 
 # ---------------------------------------------------------------------------
@@ -1422,13 +1424,15 @@ class TestIntegrationRealRepo(unittest.TestCase):
 def test_one_control_serves_calls_with_their_own_gates() -> None:
     """The safeMode and readOnlyMode gates are each call's: one repository, three calls, three outcomes."""
     first = _make_instance()
-    repo = first.IGlobal.repo
+    repo = first._git
     repo.push.return_value = {'remote': 'origin', 'branch': 'main', 'status': 'pushed'}
     second = IInstance.__new__(IInstance)
     second.IGlobal = first.IGlobal
+    second._git, second._git_lock = repo, threading.Lock()
     second._settings = SimpleNamespace(safeMode=False, readOnlyMode=False)
     third = IInstance.__new__(IInstance)
     third.IGlobal = first.IGlobal
+    third._git, third._git_lock = repo, threading.Lock()
     third._settings = SimpleNamespace(safeMode=True, readOnlyMode=True)
 
     _invoke(first, 'git.push', {'force': True})
@@ -1437,3 +1441,185 @@ def test_one_control_serves_calls_with_their_own_gates() -> None:
 
     assert [call.kwargs['safe_mode'] for call in repo.push.call_args_list] == [True, False]
     assert 'read-only mode' in refused['error']
+
+
+# ---------------------------------------------------------------------------
+# The request's working tree on a shared IGlobal
+# ---------------------------------------------------------------------------
+
+
+class _Cfg(dict):
+    """A resolved config as the node reads it: item and attribute access."""
+
+    def __getattr__(self, name: str) -> Any:
+        """The value under ``name``."""
+        return self[name]
+
+
+def _git_global(repo_path: str = '') -> IGlobal:
+    """An IGlobal after beginGlobal, configured with ``repo_path`` and no authentication."""
+    glb = type('_Global', (IGlobal,), {'config': None})()
+    glb.config = _Cfg(repoPath=repo_path, authType='none')
+    glb.beginGlobal()
+    return glb
+
+
+def _request(glb: IGlobal) -> IInstance:
+    """One request's instance on ``glb``, begun as the engine begins it, with writes allowed."""
+    inst = IInstance.__new__(IInstance)
+    inst.IGlobal = glb
+    inst._settings = SimpleNamespace(safeMode=True, readOnlyMode=False)
+    inst.beginInstance()
+    return inst
+
+
+def _inside(path: str, folder: str) -> bool:
+    """Whether ``path`` is inside ``folder``."""
+    return os.path.commonpath([os.path.realpath(path), os.path.realpath(folder)]) == os.path.realpath(folder)
+
+
+def _cloned(clones: list):
+    """A stand-in for pygit2.clone_repository that makes the folder, as a clone does, and records it."""
+
+    def clone_repository(url: str, path: str, **_kwargs: Any) -> MagicMock:
+        """Make ``path`` and answer as a fresh clone checked out on main."""
+        os.makedirs(path)
+        clones.append((url, path))
+        repo = MagicMock()
+        repo.head.shorthand = 'main'
+        return repo
+
+    return clone_repository
+
+
+def test_two_callers_on_one_global_get_two_working_trees() -> None:
+    """Two callers' init on one IGlobal make two repositories, each in that request's own working area."""
+    # Step 1: one IGlobal with no repoPath, two callers' requests
+    glb = _git_global()
+    alice, bob = _request(glb), _request(glb)
+
+    # Step 2: each initialises "proj"; each lands in its own request's area
+    mine = _ok(_invoke(alice, 'git.init', {'path': 'proj'}))
+    theirs = _ok(_invoke(bob, 'git.init', {'path': 'proj'}))
+    assert mine['path'] != theirs['path']
+    assert _inside(mine['path'], alice._work_dir) and _inside(theirs['path'], bob._work_dir)
+    assert alice._git is not bob._git and alice._git._repo_path == mine['path']
+
+    # Step 3: each request's end removes only its own area
+    alice.endInstance()
+    assert not os.path.exists(mine['path']) and os.path.isdir(theirs['path'])
+    bob.endInstance()
+    assert not os.path.exists(theirs['path'])
+
+
+def test_the_configured_url_is_cloned_by_each_request_into_its_own_area() -> None:
+    """A clone is one request's: the next request, even the same caller's, clones again into a new area."""
+    clones: list = []
+    glb = _git_global('https://example.com/acme/tools.git')
+    with patch.object(_pygit2_stub, 'clone_repository', side_effect=_cloned(clones)):
+        # Step 1: the first request's first tool call clones into its area; nothing was cloned before it
+        first = _request(glb)
+        assert clones == [] and first._work_dir is None
+        first._repo()
+        first_area = first._work_dir
+        assert len(clones) == 1 and _inside(clones[0][1], first_area)
+
+        # Step 2: later calls of the request reuse it; its end deletes it
+        first._repo()
+        assert len(clones) == 1
+        first.endInstance()
+        assert not os.path.exists(first_area)
+
+        # Step 3: the next request clones afresh into an area of its own
+        second = _request(glb)
+        second._repo()
+        assert len(clones) == 2 and _inside(clones[1][1], second._work_dir) and second._work_dir != first_area
+        second.endInstance()
+
+
+def test_a_failed_request_still_removes_its_working_tree() -> None:
+    """The end of a request whose calls failed deletes its area all the same."""
+    # Step 1: a request makes a repository, then a call fails
+    inst = _request(_git_global())
+    made = _ok(_invoke(inst, 'git.init', {}))
+    assert 'must be a folder inside' in _err(_invoke(inst, 'git.clone', {'url': 'https://x/y.git', 'path': '../out'}))
+
+    # Step 2: its end removes the repository and the area
+    area = inst._work_dir
+    inst.endInstance()
+    assert not os.path.exists(made['path']) and not os.path.exists(area)
+    assert inst._git is None and inst._work_dir is None
+
+
+def test_a_failed_clone_of_the_configured_url_is_an_error_without_credentials() -> None:
+    """A configured clone that fails reports the URL without its credentials, and its area still goes."""
+    glb = _git_global('https://alice:secrettoken@example.com/acme/tools.git')
+    inst = _request(glb)
+    with patch.object(_pygit2_stub, 'clone_repository', side_effect=_pygit2_stub.GitError('auth failed')):
+        message = _err(_invoke(inst, 'git.ls_files', {}))
+    assert 'failed to clone' in message and 'secrettoken' not in message
+    area = inst._work_dir
+    inst.endInstance()
+    assert area is None or not os.path.exists(area)
+
+
+@pytest.mark.parametrize('path', ['../escape', '/tmp/escape', 'sub/../../escape', '.'])
+def test_clone_and_init_stay_inside_the_working_area(path: str) -> None:
+    """A path that is absolute or leads out of the working area is refused, so deleting the area deletes everything."""
+    inst = _request(_git_global())
+    assert 'must be a folder inside' in _err(_invoke(inst, 'git.init', {'path': path}))
+    assert 'must be a folder inside' in _err(_invoke(inst, 'git.clone', {'url': 'https://x/y.git', 'path': path}))
+    inst.endInstance()
+
+
+def test_clone_names_its_folder_after_the_repository() -> None:
+    """With no path, a clone lands in a folder named after the repository, inside the area."""
+    clones: list = []
+    inst = _request(_git_global())
+    with patch.object(_pygit2_stub, 'clone_repository', side_effect=_cloned(clones)):
+        result = _ok(_invoke(inst, 'git.clone', {'url': 'git@github.com:acme/tools.git'}))
+    assert os.path.basename(result['path']) == 'tools' and _inside(result['path'], inst._work_dir)
+    assert inst._git._repo_path == result['path']
+    inst.endInstance()
+
+
+def test_a_configured_local_path_is_opened_in_place_and_never_deleted(tmp_path: Path) -> None:
+    """A local repoPath is not a working area: each request opens it, and no request's end deletes it."""
+    (tmp_path / '.git').mkdir()
+    inst = _request(_git_global(str(tmp_path)))
+    inst._repo()
+    assert inst._git._repo_path == str(tmp_path) and inst._work_dir is None
+    inst.endInstance()
+    assert (tmp_path / '.git').is_dir()
+
+
+def test_nothing_of_a_caller_is_left_on_the_global() -> None:
+    """After two callers' calls, the IGlobal holds only its configuration's location and credentials."""
+    clones: list = []
+    glb = _git_global('https://example.com/acme/tools.git')
+    before = dict(vars(glb))
+    with patch.object(_pygit2_stub, 'clone_repository', side_effect=_cloned(clones)):
+        for _ in range(2):
+            inst = _request(glb)
+            inst._repo()
+            _ok(_invoke(inst, 'git.init', {'path': 'scratch'}))
+            inst.endInstance()
+    assert vars(glb) == before
+    assert set(vars(glb)) == {'config', 'repo_path', 'auth_type', 'username', 'token', 'ssh_key', 'ssh_passphrase'}
+
+
+def test_the_tools_tell_the_agent_to_push_what_it_keeps() -> None:
+    """The tools that make or change a working tree say it lasts one request and that pushing keeps the work."""
+    for name in ('clone', 'init', 'write_file', 'commit'):
+        assert 'push what you want to keep' in getattr(IInstance, name).__tool_meta__['description'], name
+    assert 'outlives the request' in IInstance.push.__tool_meta__['description']
+
+
+def test_the_node_passes_its_lints() -> None:
+    """The node lint finds nothing: nothing is released in flush or close, and no state key lacks the provider."""
+    script = Path(__file__).resolve().parents[3] / 'scripts' / 'lint-node-code.py'
+    spec = importlib.util.spec_from_file_location('_lint_node_code_for_git', script)
+    lint = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(lint)  # type: ignore[union-attr]
+    node = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_git'
+    assert [str(finding) for finding in lint.lint_node(node)] == []

@@ -458,7 +458,7 @@ def test_a_run_counts_as_ended_once_its_exit_or_error_is_in_before_the_sdk_ends_
 
 
 def test_a_commands_first_answer_spares_file_calls_the_sdks_unbounded_check_and_a_resume_brings_it_back():
-    # Why the node runs a no-op command after every create and resume (IGlobal._warm_up).
+    # Why the node runs a no-op command after every create and resume (CallerSession._warm_up).
     plane = _DataPlane()
     session = _session(plane, verified=False)
     session.fs.stat('/home/tenki')
@@ -483,7 +483,7 @@ class _DeadlineExceeded(Exception):
 
 
 def test_a_resume_resets_the_data_plane_and_one_past_its_deadline_raises_resume_wait_timeout():
-    # A resume moves the session's data plane, so the node warms the session up again (IGlobal._warm_up).
+    # A resume moves the session's data plane, so the node warms the session up again (CallerSession._warm_up).
     class _Control:
         def resume_session(self, request):
             return pb.ResumeSessionResponse(session=pb.SandboxSession(id=request.session_id))
@@ -492,7 +492,7 @@ def test_a_resume_resets_the_data_plane_and_one_past_its_deadline_raises_resume_
     session._data_plane_rpc, session._data_plane_verified = _DataPlane(), True
     session.resume()
     assert session._data_plane_rpc is None and session._data_plane_verified is False
-    # Past the deadline it is not a CommandTimeoutError, which IGlobal._call checks for, so the node names it too.
+    # Past the deadline it is not a CommandTimeoutError, which CallerSession._call checks for, so the node names it too.
     session = tenki.Sandbox(
         SimpleNamespace(_rpc=SimpleNamespace(resume_session=lambda r: _raise(_DeadlineExceeded()))),
         tenki.SandboxInfo(id='sb-contract'),

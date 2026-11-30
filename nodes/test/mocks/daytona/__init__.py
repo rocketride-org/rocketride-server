@@ -82,12 +82,14 @@ class _MockSandbox:
     def __init__(self, params=None):
         self.id = 'mock-sandbox-id'
         self.params = params
+        self.state = 'started'
         self.process = _MockProcess()
         self.fs = _MockFileSystem()
         self.deleted = False
 
     def delete(self):
         self.deleted = True
+        self.state = 'destroyed'
 
 
 Sandbox = _MockSandbox
@@ -96,9 +98,18 @@ Sandbox = _MockSandbox
 class Daytona:
     def __init__(self, config=None):
         self.config = config
+        self._sandboxes = {}
 
     def create(self, params=None, **kwargs):
-        return _MockSandbox(params)
+        sandbox = _MockSandbox(params)
+        self._sandboxes[sandbox.id] = sandbox
+        return sandbox
+
+    def get(self, sandbox_id_or_name):
+        sandbox = self._sandboxes.get(sandbox_id_or_name)
+        if sandbox is None or sandbox.deleted:
+            raise DaytonaNotFoundError(f'mock: sandbox not found: {sandbox_id_or_name}')
+        return sandbox
 
 
 __all__ = [

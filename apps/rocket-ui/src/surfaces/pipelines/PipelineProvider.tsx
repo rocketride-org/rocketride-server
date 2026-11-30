@@ -48,6 +48,9 @@ import type { Documents, PipelineConfig } from 'shell';
 import { PipelineEditor } from 'shared/tools/pipelines/PipelineEditor';
 import type { IPipelineEditorHost } from 'shared/tools/pipelines/PipelineEditor';
 import { mintEndpointKey } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
+import { NOTHING_TO_RESTART, restartOfferOf, restartSource } from 'shared/tools/pipelines/envChanged';
+import type { IRestartOffer } from 'shared/tools/pipelines/envChanged';
+import { RestartOfferMessage } from 'shared/tools/pipelines/components/RestartOfferMessage';
 import { openToolDocKey, openToolTitle } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import { assertExternalUrl } from 'shared/ops/hostOps';
 import { isShortId, pipeStemOf } from 'shared/tools/pipelines/sidebar/bundles';
@@ -207,6 +210,10 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	// save-as dialog): whether it started (runAction's promise)
 	const runSettleRef = useRef<((started: boolean) => void) | null>(null);
 	const [pipelineError, setPipelineError] = useState<string | null>(null);
+	// A Play the server refused because the live control runs with other
+	// environment values: the restart offer, with the source and the
+	// pipeline the restart would put on it
+	const [envOffer, setEnvOffer] = useState<{ offer: IRestartOffer; projectId: string; source: string; pipeline: PipelineConfig } | null>(null);
 
 	/** Answers the run waiting on a prompt, once: true when it started, false when it did not. */
 	const settleRun = useCallback((started: boolean) => {
@@ -347,6 +354,20 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 				return false;
 			};
 
+			/** A refused Play: the restart offer when the live control runs with
+			 *  other environment values, else the error dialog. The run did not
+			 *  start either way (a restart starts nothing). */
+			const refusedRun = (err: unknown): boolean => {
+				// Step 1: the environment refusal, told apart by its code, offers the restart that applies it
+				const offer = restartOfferOf(err, projectDisplayName(filename));
+				if (offer) {
+					setEnvOffer({ offer, projectId: pid, source, pipeline: target });
+					return false;
+				}
+				// Step 2: any other refusal is the error dialog
+				return refused(err);
+			};
+
 			if (action === 'run') {
 				// Trace level, TTL, task arguments, and debug output all come from
 				// the effective pipeline-builder settings. ttl:0 = no timeout;
@@ -365,26 +386,42 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 						...(taskArgs.length > 0 ? { args: taskArgs } : {}),
 						...(ttl !== undefined ? { ttl } : {}),
 					})
-					.then(() => true, refused);
+					.then(() => true, refusedRun);
 			} else if (action === 'stop') {
 				return client
 					.getTaskToken({ projectId: pid, source })
 					.then((token: string | undefined) => (token ? client.terminate(token) : undefined))
 					.then(() => true, refused);
 			} else if (action === 'restart') {
-				return (
-					client
-						.getTaskToken({ projectId: pid, source })
-						// No token = no running task to restart; the server rejects a
-						// tokenless restart outright, so skip it exactly as stop does.
-						.then((token: string | undefined) => (token ? client.restart({ token, projectId: pid, source, pipeline: target as unknown as Record<string, unknown> }) : undefined))
-						.then(() => true, refused)
-				);
+				// The one restart call every host makes: with no running control
+				// there is nothing to restart, and nothing is sent (as stop does)
+				return restartSource(client, pid, source, target as unknown as Record<string, unknown>).then(() => true, refused);
 			}
 			return Promise.resolve(false);
 		},
 		[client, isConnected, pipeline, filename, isSubscribed, promptSubscribe, settingTraceLevel, settingTtl, settingTaskArguments, settingDebugOutput]
 	);
+
+	/**
+	 * The restart offer's "Restart to apply": the pipeline the refused Play
+	 * ran goes on the live control in place, with the environment the client
+	 * sends now. Nothing starts: the control's next request starts its engine.
+	 */
+	const handleRestartToApply = useCallback(() => {
+		// Step 1: the offer closes whatever follows
+		const pending = envOffer;
+		setEnvOffer(null);
+		if (!pending || !client || !isConnected) return;
+
+		// Step 2: restart; a control that stopped meanwhile has nothing to
+		// restart (Play is the way on), and a refusal shows in the error dialog
+		void restartSource(client, pending.projectId, pending.source, pending.pipeline as unknown as Record<string, unknown>).then(
+			(restarted) => {
+				if (!restarted) setPipelineError(NOTHING_TO_RESTART);
+			},
+			(err: unknown) => setPipelineError(err instanceof Error ? err.message : String(err))
+		);
+	}, [envOffer, client, isConnected]);
 
 	/** Initiates save — the save dialog for new documents, else direct. */
 	const handleSave = useCallback(() => {
@@ -748,6 +785,19 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			    with its "Untitled-N" placeholder). */}
 			{saveDialogOpen && <SaveFileDialog title="Save Pipeline As" vfs={projectVfs} fileTypes={[{ label: 'RocketRide Pipeline', extension: '.pipe' }]} defaultDir={filename.includes('/') ? filename.slice(0, filename.lastIndexOf('/')) : settingDefaultDir} initialName={projectDisplayName(filename)} onConfirm={handleSaveDialogConfirm} onCancel={() => { deferredRunRef.current = null; setSaveDialogOpen(false); settleRun(false); }} />}
 			{pendingRun && <ConfirmDialog title="Unsaved Changes" message="The pipeline has unsaved changes. Save before running?" confirmLabel="Save & Run" cancelLabel="Cancel" onConfirm={handleSaveAndRun} onCancel={() => { setPendingRun(null); settleRun(false); }} />}
+			{/* A Play refused because the live control runs with other environment
+			    values: the offer to restart it with them, the changed variables
+			    listed beneath (an older server's own words instead). */}
+			{envOffer && (
+				<ConfirmDialog
+					title={envOffer.offer.title}
+					message={<RestartOfferMessage offer={envOffer.offer} />}
+					confirmLabel={envOffer.offer.confirmLabel}
+					cancelLabel={envOffer.offer.cancelLabel}
+					onConfirm={handleRestartToApply}
+					onCancel={() => setEnvOffer(null)}
+				/>
+			)}
 			{pipelineError && <ConfirmDialog title="Pipeline Error" message={pipelineError} confirmLabel="OK" onConfirm={() => setPipelineError(null)} onCancel={() => setPipelineError(null)} />}
 		</div>
 	);

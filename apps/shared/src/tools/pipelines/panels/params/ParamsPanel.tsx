@@ -53,6 +53,7 @@ import { AnchoredPopup, Button, commonStyles, InputField } from 'shell';
 import { deleteAtPath, getAtPath, publicNameProblem, PUBLIC_NAME_PATTERN, setAtPath } from '../../../../components/node-config';
 import { CallExamples } from './CallExamplesBlock';
 import { pipelineExampleParams } from './callExamples';
+import { pipeAddressLanes } from './callBody';
 import { parseDefault } from './paramDefault';
 
 // =============================================================================
@@ -266,11 +267,15 @@ interface IComponentDoc {
 	provider: string;
 	name?: string;
 	config?: Record<string, unknown>;
+	/** The lanes the component reads, and from which component (decides the HTTP example's body). */
+	input?: Array<{ lane: string; from: string }>;
 }
 
 /** The pipeline document fields this page reads and writes. */
 export interface IParamsProject {
 	project_id?: string;
+	/** The default source a two-segment address reaches. */
+	source?: string;
 	components?: IComponentDoc[];
 	/** The pipeline's `parameters` map: public name -> `nodeId.configKey`. */
 	parameters?: Record<string, string>;
@@ -758,6 +763,9 @@ export default function ParamsPanel({ project, servicesJson, getNodeSchema, onCo
 		[parameters, components, servicesJson, fetched]
 	);
 
+	// The HTTP example's body: what the source the pipe address reaches accepts
+	const exampleLanes = useMemo(() => pipeAddressLanes(project, servicesJson), [project, servicesJson]);
+
 	// --- Render ------------------------------------------------------------------
 	return (
 		<div style={styles.page}>
@@ -903,7 +911,7 @@ export default function ParamsPanel({ project, servicesJson, getNodeSchema, onCo
 
 			{/* The call examples: pinned at the bottom of the pane. */}
 			<div style={styles.examples}>
-				<CallExamples address={address} params={exampleParams} host={serverHost} />
+				<CallExamples address={address} params={exampleParams} host={serverHost} {...(exampleLanes ? { lanes: exampleLanes } : {})} />
 			</div>
 		</div>
 	);

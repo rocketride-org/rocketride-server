@@ -726,7 +726,7 @@ def test_run_agent_claims_budget_before_starting_the_session(monkeypatch):
     assert client.calls == [], 'no Guild call may fire once the budget is exhausted'
 
 
-def test_pipeline_closing_emits_answer_on_connected_lanes_only(monkeypatch):
+def test_pipeline_flush_emits_answer_on_connected_lanes_only(monkeypatch):
     client = _StubClient()
     inst = _make_instance(monkeypatch, client)
     inst.instance = _FakeInstance(listeners=('text', 'answers'))
@@ -734,28 +734,71 @@ def test_pipeline_closing_emits_answer_on_connected_lanes_only(monkeypatch):
     inst._documents = ['overdue invoices']
     # Parts joined with a newline, each byte-exact.
     assert inst._build_input() == 'find the \noverdue invoices'
-    inst.closing()
+    inst.flush()
     assert inst.instance.text == 'RR_MARKER ok'
     assert inst.instance.answers == 'RR_MARKER ok'
     assert inst.instance.documents is None  # not connected -> not written
     assert client.calls[0] == 'start_session'
 
 
-def test_pipeline_closing_without_input_starts_no_session(monkeypatch):
+def test_pipeline_flush_without_input_starts_no_session(monkeypatch):
     client = _StubClient()
     inst = _make_instance(monkeypatch, client)
     inst.instance = _FakeInstance(listeners=('text',))
-    inst.closing()  # no lane input accumulated
+    inst.flush()  # no lane input accumulated
     assert client.calls == [], 'empty input must not start a billed session'
 
 
-def test_pipeline_closing_requires_a_configured_agent(monkeypatch):
+def test_pipeline_flush_requires_a_configured_agent(monkeypatch):
     client = _StubClient()
     inst = _make_instance(monkeypatch, client, default_agent='')
     inst.instance = _FakeInstance(listeners=('text',))
     inst._text_parts = ['something']
     with pytest.raises(ValueError, match='no agent configured'):
-        inst.closing()
+        inst.flush()
+
+
+def test_pipeline_flush_twice_starts_one_billed_session(monkeypatch):
+    """Two flushes in a row start one session; input after them starts one more, over that input alone."""
+    client = _StubClient()
+    inst = _make_instance(monkeypatch, client)
+    inst.instance = _FakeInstance(listeners=('text',))
+    inst.preventDefault = lambda: None
+    sent = []
+    start = client.start_session
+
+    # Record the input each billed session is started with
+    def recording_start(*args, **kwargs):
+        sent.append(args[5])
+        return start(*args, **kwargs)
+
+    client.start_session = recording_start
+
+    # The first flush runs the agent; the second has nothing new and starts nothing
+    inst.writeText('find the overdue invoices')
+    inst.flush()
+    inst.flush()
+    assert sent == ['find the overdue invoices']
+
+    # Later input starts one more session, over that input only
+    inst.writeText('and the receipts')
+    inst.flush()
+    assert sent == ['find the overdue invoices', 'and the receipts']
+    assert client.calls.count('start_session') == 2
+
+
+def test_pipeline_a_refused_flush_is_not_refused_again_with_nothing_new(monkeypatch):
+    """A flush refused for a missing agent drops its input; a second flush with nothing new does not fail."""
+    client = _StubClient()
+    inst = _make_instance(monkeypatch, client, default_agent='')
+    inst.instance = _FakeInstance(listeners=('text',))
+    inst._text_parts = ['something']
+
+    # The first flush is refused; the second has nothing to send and returns quietly
+    with pytest.raises(ValueError, match='no agent configured'):
+        inst.flush()
+    inst.flush()
+    assert client.calls == []
 
 
 # ---------------------------------------------------------------------------

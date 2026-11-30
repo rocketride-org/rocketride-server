@@ -392,7 +392,8 @@ class TestRocketrideSqlE2E:
             assert glb.table == sql_table
             assert sql_table in glb.db_schema
             assert 'name' in glb.schema
-            ok, err = glb._validateQuery(f'SELECT * FROM {sql_table}')
+            with glb.engine.connect() as conn:
+                ok, err = glb._validateQuery(conn, f'SELECT * FROM {sql_table}')
             assert ok, err
         finally:
             glb.endGlobal()
@@ -403,6 +404,7 @@ class TestRocketrideSqlE2E:
             with pytest.raises(ValueError, match='execute tool is disabled'):
                 inst.execute({'sql': f'SELECT * FROM {sql_table}'})
         finally:
+            inst.endInstance()
             glb.endGlobal()
 
     def test_execute_runs_real_query(self, rr_env, monkeypatch, sql_table):
@@ -415,6 +417,8 @@ class TestRocketrideSqlE2E:
             back = inst.execute({'sql': f'SELECT count(*) AS n FROM {sql_table}'})
             assert back['rows'][0]['n'] == 3
         finally:
+            # The pipe's end closes its connection, as the engine's putPipe would
+            inst.endInstance()
             glb.endGlobal()
 
     def test_config_connection_fields_ignored(self, rr_env, monkeypatch, sql_table):

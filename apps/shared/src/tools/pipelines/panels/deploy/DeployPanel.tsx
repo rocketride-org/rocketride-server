@@ -18,7 +18,9 @@
  * and the store (closed until the version is approved). A pipe walks the
  * app's review ladder (plan 10.1); where the server has no reviewer the host
  * offers no review verb and versions are born 'ready'. Any publication can
- * run on a schedule: every rung row opens the schedule editor.
+ * run on a schedule, source by source as each source's kind allows
+ * (sourceKind.ts): a request source says why it has none, every other
+ * source's pill opens the schedule editor.
  *
  * CAPABILITY-FED like SourcePanel: the panel OWNS its data lifecycle. The
  * host supplies one composite `fetchLifecycle` closure (the fetchTimeline
@@ -49,6 +51,7 @@ import { pinStatusOf, versionBadgeOf } from '../../../appdev/servingStatus';
 import { audienceOfTarget, publishTargetsOf, rowOfTarget, servingOf, whereLiveRungsOf } from './whereLive';
 import type { IWhereLiveRung } from './whereLive';
 import { SchedulePanel, describeCron, describeTtl } from './SchedulePanel';
+import { scheduleControlsOf } from './sourceKind';
 import { VersionRecordPanel } from './VersionRecordPanel';
 import type { IVersionRecordPanelProps } from './VersionRecordPanel';
 import type { SchedulePreviewResult } from './DeploymentView';
@@ -304,6 +307,11 @@ const S = {
 	}),
 	liveLastRun: {
 		marginLeft: 'auto',
+		fontSize: 11.5,
+		color: 'var(--rr-text-secondary)',
+	} as CSSProperties,
+	// A request source's line in the pill's place: why it takes no schedule.
+	liveOnRequest: {
 		fontSize: 11.5,
 		color: 'var(--rr-text-secondary)',
 	} as CSSProperties,
@@ -584,24 +592,34 @@ export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deplo
 										)}
 									</div>
 									{/* Source rows — schedule pill + last run, drawer-pill grammar.
-									    Every rung's sources take a schedule (decided 2026-11-20):
-									    any publication of a pipe can run on a timer. */}
-									{dep.sources.map((src) => (
-										<div key={`${dep.teamId}.${src.sourceId}`} style={S.liveSourceRow(Boolean(onOpenDeployment))} {...buttonize(() => onOpenDeployment?.(dep.teamId, src.sourceId), Boolean(onOpenDeployment))}>
-											<span style={S.liveSourceName}>{src.sourceName}</span>
-											<span
-												style={S.livePill(Boolean(src.cron) && !src.paused, Boolean(onSetSchedule))}
-												title={onSetSchedule ? 'Edit schedule' : undefined}
-												{...buttonize((e) => {
-													e.stopPropagation();
-													setEditSchedule({ teamId: dep.teamId, teamName: label, source: src });
-												}, Boolean(onSetSchedule))}
-											>
-												{src.cron ? `${describeCron(src.cron)}${src.ttl ? ` · ${describeTtl(src.ttl)}` : ''}${src.paused ? ' · paused' : ''}` : 'on demand'}
-											</span>
-											{src.lastRunAt ? <span style={S.liveLastRun}>last run {formatDayTime(src.lastRunAt)}</span> : null}
-										</div>
-									))}
+									    Which sources take a schedule is their kind's rule
+									    (sourceKind.ts): a request source shows why it has no
+									    pill (its callers start it), a schedule stored on one
+									    keeps its pill, marked as not firing, so it can be
+									    cleared; every other source keeps the pill. */}
+									{dep.sources.map((src) => {
+										const controls = scheduleControlsOf(src.kind, src.cron);
+										return (
+											<div key={`${dep.teamId}.${src.sourceId}`} style={S.liveSourceRow(Boolean(onOpenDeployment))} {...buttonize(() => onOpenDeployment?.(dep.teamId, src.sourceId), Boolean(onOpenDeployment))}>
+												<span style={S.liveSourceName}>{src.sourceName}</span>
+												{controls.pill ? (
+													<span
+														style={S.livePill(Boolean(src.cron) && !src.paused && !controls.pillNote, Boolean(onSetSchedule))}
+														title={onSetSchedule ? 'Edit schedule' : undefined}
+														{...buttonize((e) => {
+															e.stopPropagation();
+															setEditSchedule({ teamId: dep.teamId, teamName: label, source: src });
+														}, Boolean(onSetSchedule))}
+													>
+														{src.cron ? `${describeCron(src.cron)}${src.ttl ? ` · ${describeTtl(src.ttl)}` : ''}${src.paused ? ' · paused' : ''}${controls.pillNote ? ` · ${controls.pillNote}` : ''}` : 'on demand'}
+													</span>
+												) : (
+													<span style={S.liveOnRequest}>{controls.text}</span>
+												)}
+												{src.lastRunAt ? <span style={S.liveLastRun}>last run {formatDayTime(src.lastRunAt)}</span> : null}
+											</div>
+										);
+									})}
 								</React.Fragment>
 							))}
 						</div>
@@ -631,6 +649,7 @@ export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deplo
 					open
 					sourceId={editSchedule.source.sourceId}
 					sourceName={editSchedule.source.sourceName}
+					{...(editSchedule.source.kind ? { sourceKind: editSchedule.source.kind } : {})}
 					teamName={editSchedule.teamName}
 					pipelineName={pipelineName}
 					initialCron={editSchedule.source.cron}

@@ -58,6 +58,11 @@ import type { IAssetsHost } from '../../components/assets';
 import type { IPipelineDeploy } from './panels/deploy';
 import type { IReviewHost } from '../appdev/views/builder/panels/review/ReviewView';
 import { TASK_STATE } from './types';
+import { sourceKindOf } from './panels/deploy/sourceKind';
+import type { SourceKind } from './panels/deploy/sourceKind';
+import { sourceInputLanes } from './panels/params/callBody';
+import { paramTargetProviders, pipelineExampleParams } from './panels/params/callExamples';
+import type { ServiceParamDescriptor } from 'rocketride';
 
 
 // =============================================================================
@@ -264,9 +269,14 @@ const styles = {
 // TYPES
 // =============================================================================
 
+/** One source of the pipeline, as the Development and Deploy pages show it. */
 interface SourceInfo {
 	id: string;
 	name: string;
+	/** How work reaches it, from its service's declared `sourceKind` (a scan when none): decides its schedule controls. */
+	kind: SourceKind;
+	/** The lanes it accepts (declared, narrowed by the wiring): decide the endpoint dialog's HTTP example body. */
+	lanes: string[];
 }
 
 // =============================================================================
@@ -326,16 +336,22 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 	// --- Extract source components from project ------------------------------
 
 	const components = useMemo(() => {
-		return (project?.components ?? []) as Array<{ provider: string; name?: string; id?: string; config?: Record<string, any> }>;
+		return (project?.components ?? []) as Array<{ provider: string; name?: string; id?: string; config?: Record<string, any>; input?: Array<{ lane: string; from: string }> }>;
 	}, [project]);
 
 	const sources: SourceInfo[] = useMemo(() => {
 		if (!components.length) return [];
 		return components
 			.filter((c) => c.config?.mode === 'Source')
-			.map((c) => ({ id: c.id || c.name || c.provider, name: c.name || c.id || c.provider }))
+			.map((c) => {
+				// The source's service, from the catalog held, says how work
+				// reaches it and which lanes it accepts
+				const id = c.id || c.name || c.provider;
+				const service = servicesJson?.[c.provider];
+				return { id, name: c.name || c.id || c.provider, kind: sourceKindOf(service), lanes: sourceInputLanes(service, id, components) };
+			})
 			.sort((a, b) => a.name.localeCompare(b.name));
-	}, [components]);
+	}, [components, servicesJson]);
 
 	// --- Where-live rows for the DEPLOY page ---------------------------------
 	// The host feeds raw deployment facts; THIS view resolves source names
@@ -439,6 +455,43 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 		if (!getNodeSchemaRef.current) return undefined;
 		return await getNodeSchemaRef.current(provider);
 	}, []);
+
+	// --- The Development page's endpoint dialog: the pipeline's parameters ----
+	// The summary catalog carries no parameter descriptors, so the providers
+	// the `parameters` map targets are read in full through getNodeSchema, once
+	// each (a failure is asked again when the catalog or the map changes). The
+	// values are the API Params page's own rule (pipelineExampleParams).
+
+	const [fetchedParams, setFetchedParams] = useState<Record<string, ServiceParamDescriptor[]>>({});
+	const askedParamsRef = useRef(new Set<string>());
+	// A definition that lands after the view is gone is dropped
+	const mountedRef = useRef(true);
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
+	const targetedProviders = useMemo(() => paramTargetProviders(project?.parameters, components), [project?.parameters, components]);
+	useEffect(() => {
+		// Step 1: the targeted providers the summary does not describe and nobody asked for yet
+		if (!getNodeSchema) return;
+		const missing = targetedProviders.filter((provider) => !servicesJson?.[provider]?.params && !askedParamsRef.current.has(provider));
+
+		// Step 2: each one's full definition; its descriptors are kept, a failure is forgotten so it is asked again
+		for (const provider of missing) {
+			askedParamsRef.current.add(provider);
+			handleGetNodeSchema(provider).then(
+				(definition) => {
+					if (mountedRef.current) setFetchedParams((prev) => ({ ...prev, [provider]: (definition?.params as ServiceParamDescriptor[] | undefined) ?? [] }));
+				},
+				() => {
+					askedParamsRef.current.delete(provider);
+				}
+			);
+		}
+	}, [targetedProviders, servicesJson, getNodeSchema, handleGetNodeSchema]);
+	const exampleParams = useMemo(() => pipelineExampleParams(project?.parameters, components, (provider) => servicesJson?.[provider]?.params ?? fetchedParams[provider]), [project?.parameters, components, servicesJson, fetchedParams]);
 
 	// --- Mode switch ---------------------------------------------------------
 
@@ -614,7 +667,7 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 	}, []);
 
 	/** Render the stacked SourcePanels for one continuum. */
-	const renderSections = (runKind: 'dev' | 'deploy'): ReactNode => (sources.length > 0 ? sources.map((src) => <SourcePanel key={`${projectId}.${src.id}.${runKind}`} source={src} runKind={runKind} projectId={projectId} liveEvents={runKind === 'dev' ? (liveBySource.get(src.id) ?? []) : []} openSession={openEventStream ? () => openEventStream({ source: src.id, runKind }) : () => liveStore(`${src.id}.${runKind}.${projectId}`).open()} fetchTimeline={fetchTimeline ? () => fetchTimeline({ source: src.id, runKind }) : null} liveTaskStatus={runKind === 'dev' ? statusMap[src.id] : undefined} componentNames={componentNames} isSubscribed={isSubscribed} isReadonly={isReadonly} serverHost={serverHost} onCreateEndpointKey={onCreateEndpointKey} onOpenTool={onOpenTool} onPipelineAction={isReadonly ? undefined : handlePipelineAction} onOpenLink={handleOpenLink} />) : <div style={commonStyles.empty}>No source components found</div>);
+	const renderSections = (runKind: 'dev' | 'deploy'): ReactNode => (sources.length > 0 ? sources.map((src) => <SourcePanel key={`${projectId}.${src.id}.${runKind}`} source={src} runKind={runKind} projectId={projectId} liveEvents={runKind === 'dev' ? (liveBySource.get(src.id) ?? []) : []} openSession={openEventStream ? () => openEventStream({ source: src.id, runKind }) : () => liveStore(`${src.id}.${runKind}.${projectId}`).open()} fetchTimeline={fetchTimeline ? () => fetchTimeline({ source: src.id, runKind }) : null} liveTaskStatus={runKind === 'dev' ? statusMap[src.id] : undefined} componentNames={componentNames} isSubscribed={isSubscribed} isReadonly={isReadonly} serverHost={serverHost} onCreateEndpointKey={onCreateEndpointKey} onOpenTool={onOpenTool} onPipelineAction={isReadonly ? undefined : handlePipelineAction} onOpenLink={handleOpenLink} params={exampleParams} lanes={src.lanes} />) : <div style={commonStyles.empty}>No source components found</div>);
 
 	const panels = {
 		design: {

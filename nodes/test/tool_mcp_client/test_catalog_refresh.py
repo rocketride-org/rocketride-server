@@ -110,11 +110,19 @@ class _FailingClient(_ScriptedClient):
 
 
 def _iglobal(client, *initial):
-    """An IGlobal as ``beginGlobal`` leaves it: connected client + cached catalog."""
+    """An IGlobal as ``beginGlobal`` leaves it: the cached catalog; ``client`` is the asking request's session."""
     g = IGlobal.__new__(IGlobal)
-    g._client = client
     g._cache_tools(list(initial))
     return g
+
+
+def _request(g, client):
+    """One request's instance on ``g`` whose session is already ``client``, on the call namespace 'srv'."""
+    instance = IInstance.__new__(IInstance)
+    instance.IGlobal = g
+    instance._settings = types.SimpleNamespace(serverName='srv')
+    instance._client, instance._rejoined, instance._session_lock = client, False, threading.Lock()
+    return instance
 
 
 @pytest.fixture
@@ -148,16 +156,16 @@ class TestLookupMiss:
         g = _iglobal(client, _tool('a'))
         clock[0] += REFRESH_MIN_INTERVAL_S
 
-        assert g.get_tool(server_name='srv', tool_name='late').name == 'late'
+        assert g.get_tool(lambda: client, server_name='srv', tool_name='late').name == 'late'
         assert client.list_calls == 1
-        assert {d['name'] for d in g.list_namespaced_tools('srv')} == {'srv.a', 'srv.late'}
+        assert {d['name'] for d in g.list_namespaced_tools(lambda: client, 'srv')} == {'srv.a', 'srv.late'}
 
     def test_call_tool_calls_a_tool_added_after_start(self, clock):
         client = _ScriptedClient([_tool('a'), _tool('late')])
         g = _iglobal(client, _tool('a'))
         clock[0] += REFRESH_MIN_INTERVAL_S
 
-        result = g.call_tool(server_name='srv', tool_name='late', arguments={'x': 1})
+        result = g.call_tool(lambda: client, server_name='srv', tool_name='late', arguments={'x': 1})
 
         assert result['content'][0]['text'] == 'called late'
         assert client.calls == [('late', {'x': 1})]
@@ -168,7 +176,7 @@ class TestLookupMiss:
         clock[0] += REFRESH_MIN_INTERVAL_S
 
         with pytest.raises(ToolUnavailableError) as exc:
-            g.call_tool(server_name='srv', tool_name='ghost', arguments={})
+            g.call_tool(lambda: client, server_name='srv', tool_name='ghost', arguments={})
 
         assert "'ghost'" in str(exc.value) and "'srv'" in str(exc.value) and "'a'" in str(exc.value)
         assert client.calls == []
@@ -177,9 +185,7 @@ class TestLookupMiss:
     def test_instance_invoke_of_unknown_tool_is_refused_loudly(self, clock):
         client = _ScriptedClient([_tool('a')])
         g = _iglobal(client, _tool('a'))
-        instance = IInstance.__new__(IInstance)
-        instance.IGlobal = g
-        instance._settings = types.SimpleNamespace(serverName='srv')
+        instance = _request(g, client)
         clock[0] += REFRESH_MIN_INTERVAL_S
 
         with pytest.raises(ToolUnavailableError):
@@ -191,7 +197,7 @@ class TestLookupMiss:
         client = _ScriptedClient([_tool('a')])
         g = _iglobal(client, _tool('a'))
 
-        g.call_tool(server_name='srv', tool_name='a', arguments={})
+        g.call_tool(lambda: client, server_name='srv', tool_name='a', arguments={})
 
         assert client.list_calls == 0
         assert client.calls == [('a', {})]
@@ -201,13 +207,13 @@ class TestLookupMiss:
         g = _iglobal(client, _tool('a'))
         clock[0] += REFRESH_MIN_INTERVAL_S
 
-        assert g.get_tool(server_name='srv', tool_name='ghost') is None
+        assert g.get_tool(lambda: client, server_name='srv', tool_name='ghost') is None
         clock[0] += REFRESH_MIN_INTERVAL_S / 2
-        assert g.get_tool(server_name='srv', tool_name='ghost') is None
+        assert g.get_tool(lambda: client, server_name='srv', tool_name='ghost') is None
         assert client.list_calls == 1
 
         clock[0] += REFRESH_MIN_INTERVAL_S
-        assert g.get_tool(server_name='srv', tool_name='ghost') is None
+        assert g.get_tool(lambda: client, server_name='srv', tool_name='ghost') is None
         assert client.list_calls == 2
 
     def test_miss_re_reads_the_cache_even_when_its_own_refresh_is_skipped(self):
@@ -217,31 +223,34 @@ class TestLookupMiss:
         client = _ScriptedClient([_tool('a')])
         g = _iglobal(client, _tool('a'))
 
-        def _refresh_by_someone_else(**_kwargs):
+        def _refresh_by_someone_else(*_args, **_kwargs):
             g._cache_tools([_tool('a'), _tool('late')])
             return False
 
         g.refresh_tools = _refresh_by_someone_else
 
-        assert g.get_tool(server_name='srv', tool_name='late').name == 'late'
+        assert g.get_tool(lambda: client, server_name='srv', tool_name='late').name == 'late'
 
     def test_other_server_name_is_not_this_node(self):
         client = _ScriptedClient([_tool('a')])
         g = _iglobal(client, _tool('a'))
 
         # The call's namespace is checked by the instance, before the control is asked
-        instance = IInstance.__new__(IInstance)
-        instance.IGlobal = g
-        instance._settings = types.SimpleNamespace(serverName='srv')
+        instance = _request(g, client)
         with pytest.raises(Exception, match="Unknown MCP serverName 'other'"):
             instance._tool_invoke_dynamic(tool_name='other.a', input_obj={})
         assert client.list_calls == 0
 
-    def test_no_client_means_no_refresh_and_no_crash(self):
+    def test_a_session_that_cannot_start_means_no_refresh_and_no_crash(self, warnings):
         g = IGlobal.__new__(IGlobal)
 
-        assert g.get_tool(server_name='srv', tool_name='a') is None
-        assert g.list_namespaced_tools('srv') == []
+        def no_session():
+            """A request whose session fails to start."""
+            raise RuntimeError('server did not start')
+
+        assert g.get_tool(no_session, server_name='srv', tool_name='a') is None
+        assert g.list_namespaced_tools(no_session, 'srv') == []
+        assert any('server did not start' in w for w in warnings)
 
 
 # ---------------------------------------------------------------------------
@@ -255,7 +264,7 @@ class TestCatalogQuery:
         g = _iglobal(client, _tool('a'))
         clock[0] += REFRESH_MIN_INTERVAL_S / 2
 
-        assert {d['name'] for d in g.list_namespaced_tools('srv')} == {'srv.a'}
+        assert {d['name'] for d in g.list_namespaced_tools(lambda: client, 'srv')} == {'srv.a'}
         assert client.list_calls == 0
 
     def test_query_after_the_interval_re_reads_the_server(self, clock):
@@ -263,17 +272,17 @@ class TestCatalogQuery:
         g = _iglobal(client, _tool('a'))
         clock[0] += REFRESH_MIN_INTERVAL_S
 
-        assert {d['name'] for d in g.list_namespaced_tools('srv')} == {'srv.a', 'srv.late'}
+        assert {d['name'] for d in g.list_namespaced_tools(lambda: client, 'srv')} == {'srv.a', 'srv.late'}
         assert client.list_calls == 1
         # The refresh restarts the interval: an immediate second query is served from cache.
-        assert {d['name'] for d in g.list_namespaced_tools('srv')} == {'srv.a', 'srv.late'}
+        assert {d['name'] for d in g.list_namespaced_tools(lambda: client, 'srv')} == {'srv.a', 'srv.late'}
         assert client.list_calls == 1
 
     def test_query_descriptor_shape_is_unchanged(self):
         client = _ScriptedClient([_tool('a')])
         g = _iglobal(client, _tool('a'))
 
-        [descriptor] = g.list_namespaced_tools('srv')
+        [descriptor] = g.list_namespaced_tools(lambda: client, 'srv')
 
         assert descriptor == {
             'name': 'srv.a',
@@ -293,9 +302,12 @@ class TestRefreshOutcomes:
         g = _iglobal(client, _tool('a'))
         clock[0] += REFRESH_MIN_INTERVAL_S
 
-        assert g.refresh_tools(reason='test') is False
-        assert {d['name'] for d in g.list_namespaced_tools('srv')} == {'srv.a'}
-        assert g.call_tool(server_name='srv', tool_name='a', arguments={})['content'][0]['text'] == 'called a'
+        assert g.refresh_tools(lambda: client, reason='test') is False
+        assert {d['name'] for d in g.list_namespaced_tools(lambda: client, 'srv')} == {'srv.a'}
+        assert (
+            g.call_tool(lambda: client, server_name='srv', tool_name='a', arguments={})['content'][0]['text']
+            == 'called a'
+        )
         assert any('refresh (test) failed' in w and 'server went away' in w for w in warnings)
 
     def test_failed_later_page_keeps_previous_catalog(self, clock, warnings, monkeypatch):
@@ -313,7 +325,7 @@ class TestRefreshOutcomes:
         g = _iglobal(client, _tool('a'))
         clock[0] += REFRESH_MIN_INTERVAL_S
 
-        assert g.refresh_tools(reason='test') is False
+        assert g.refresh_tools(lambda: client, reason='test') is False
         assert set(g._tools_by_original) == {'a'}  # page one's 'b' did not leak into the cache
         assert calls == [{}, {'cursor': 'c1'}]
         assert any('refresh (test) failed' in w and 'synthetic transport failure' in w for w in warnings)
@@ -331,7 +343,7 @@ class TestRefreshOutcomes:
         g = _iglobal(client, _tool('a'))
         clock[0] += REFRESH_MIN_INTERVAL_S
 
-        assert g.refresh_tools(reason='test') is False
+        assert g.refresh_tools(lambda: client, reason='test') is False
         assert set(g._tools_by_original) == {'a'}
         assert any('refresh (test) failed' in w and 'page 2' in w for w in warnings)
 
@@ -339,7 +351,7 @@ class TestRefreshOutcomes:
         client = _ScriptedClient([_tool('a'), _tool('c')])
         g = _iglobal(client, _tool('a'), _tool('b'))
 
-        assert g.refresh_tools(reason='test') is True
+        assert g.refresh_tools(lambda: client, reason='test') is True
 
         [msg] = warnings
         assert "added=['c']" in msg and "removed=['b']" in msg
@@ -348,7 +360,7 @@ class TestRefreshOutcomes:
         client = _ScriptedClient([_tool('a')])
         g = _iglobal(client, _tool('a'))
 
-        assert g.refresh_tools(reason='test') is True
+        assert g.refresh_tools(lambda: client, reason='test') is True
         assert warnings == []
 
     def test_cache_swap_is_atomic_for_a_concurrent_reader(self):
@@ -356,7 +368,7 @@ class TestRefreshOutcomes:
         g = _iglobal(client, _tool('a'))
         old_by_name = g._tools_by_original
 
-        g.refresh_tools(reason='test')
+        g.refresh_tools(lambda: client, reason='test')
 
         # A reader still holding the previous maps sees them unchanged; the
         # new catalog is a fresh object, not an in-place mutation.
@@ -405,19 +417,20 @@ def paged_stub_client(tmp_path, monkeypatch):
 
 class TestAgainstStubServer:
     def test_tool_on_a_later_page_is_discovered_and_callable_through_iglobal(self, paged_stub_client, clock):
+        client = paged_stub_client
         g = IGlobal.__new__(IGlobal)
-        g._client = paged_stub_client
-        g._cache_tools(paged_stub_client.list_tools())
+        g._cache_tools(client.list_tools())
 
-        assert {t['name'] for t in g.list_namespaced_tools('stub')} == {'stub.tool_0', 'stub.tool_1', 'stub.tool_2'}
-        result = g.call_tool(server_name='stub', tool_name='tool_2', arguments={'k': 'v'})
+        expected = {'stub.tool_0', 'stub.tool_1', 'stub.tool_2'}
+        assert {t['name'] for t in g.list_namespaced_tools(lambda: client, 'stub')} == expected
+        result = g.call_tool(lambda: client, server_name='stub', tool_name='tool_2', arguments={'k': 'v'})
         assert result['received_arguments'] == {'k': 'v'}
 
     def test_tool_added_after_start_becomes_callable_and_ghost_is_refused(self, stub_client, live_tools_file, clock):
+        client = stub_client
         g = IGlobal.__new__(IGlobal)
-        g._client = stub_client
-        g._cache_tools(stub_client.list_tools())
-        assert {t['name'] for t in g.list_namespaced_tools('stub')} == {'stub.echo_tool'}
+        g._cache_tools(client.list_tools())
+        assert {t['name'] for t in g.list_namespaced_tools(lambda: client, 'stub')} == {'stub.echo_tool'}
 
         # The server grows a tool while the engine keeps running.
         live_tools_file.write_text(
@@ -430,13 +443,13 @@ class TestAgainstStubServer:
         )
         clock[0] += REFRESH_MIN_INTERVAL_S
 
-        result = g.call_tool(server_name='stub', tool_name='late_tool', arguments={'k': 'v'})
+        result = g.call_tool(lambda: client, server_name='stub', tool_name='late_tool', arguments={'k': 'v'})
         assert result['content'][0]['text'] == 'called late_tool'
         assert result['received_arguments'] == {'k': 'v'}
 
         clock[0] += REFRESH_MIN_INTERVAL_S
         with pytest.raises(ToolUnavailableError):
-            g.call_tool(server_name='stub', tool_name='ghost_tool', arguments={})
+            g.call_tool(lambda: client, server_name='stub', tool_name='ghost_tool', arguments={})
 
     def test_stdio_requests_from_several_threads_do_not_starve_each_other(self, stub_client):
         errors = []

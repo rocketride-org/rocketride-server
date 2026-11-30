@@ -233,3 +233,83 @@ def test_the_validator_prefixes_a_message_once(monkeypatch) -> None:
         assert 'Landing.ai Extract: Landing.ai Extract:' not in message
     assert 'could not decode the uploaded schema' in warned[0]
     assert warned[1] == 'Landing.ai Extract: no API key configured'
+
+
+# ---------------------------------------------------------------------------
+# The instance's flush may run more than once per object
+# ---------------------------------------------------------------------------
+
+
+class _KeptAnswer:
+    """Stand-in for ai.common.schema.Answer that keeps the value set on it."""
+
+    def __init__(self, expectJson=False):
+        """Start without a value."""
+        self.value = None
+
+    def setAnswer(self, value):
+        """Keep the value."""
+        self.value = value
+
+
+def _flushing_instance(monkeypatch):
+    """An opened Extract instance over a recording extractor, answers lane only.
+
+    Returns:
+        (instance, the Markdown each extraction was given, the results emitted).
+    """
+    import types
+
+    instance_mod = importlib.import_module('landing_ai.extract.IInstance')
+    extracted: list = []
+    emitted: list = []
+
+    class _Extractor:
+        """Records each paid call instead of making it."""
+
+        def extract(self, markdown, strict):
+            """Record the Markdown and answer with the call's ordinal."""
+            extracted.append(markdown)
+            return {'call': len(extracted)}
+
+    # Wire the instance to the recorder, an answers listener and this call's settings
+    monkeypatch.setattr(instance_mod, 'Answer', _KeptAnswer)
+    extractor = _Extractor()
+    inst = instance_mod.IInstance.__new__(instance_mod.IInstance)
+    inst.IGlobal = types.SimpleNamespace(extractor=lambda: extractor)
+    inst._settings = types.SimpleNamespace(strict=False)
+    inst.instance = types.SimpleNamespace(
+        hasListener=lambda lane: lane == 'answers', writeAnswers=lambda answer: emitted.append(answer.value)
+    )
+    inst.beginInstance()
+    inst.open(None)
+    return inst, extracted, emitted
+
+
+def test_each_markdown_is_extracted_once_however_often_the_node_is_flushed(monkeypatch) -> None:
+    """Two flushes in a row make one paid call and emit once; a third extracts only what arrived after them."""
+    inst, extracted, emitted = _flushing_instance(monkeypatch)
+
+    # The first flush extracts; the second has nothing new: no call, no second result
+    inst.writeText('# Invoice 1')
+    inst.flush()
+    inst.flush()
+    assert extracted == ['# Invoice 1']
+    assert emitted == [{'call': 1}]
+
+    # Later Markdown is extracted alone by the next flush
+    inst.writeText('# Invoice 2')
+    inst.flush()
+    assert extracted == ['# Invoice 1', '# Invoice 2']
+    assert emitted == [{'call': 1}, {'call': 2}]
+
+
+def test_an_object_with_no_markdown_gets_its_empty_result_once(monkeypatch) -> None:
+    """The object's first flush still emits the documented empty extraction; a second emits nothing."""
+    inst, extracted, emitted = _flushing_instance(monkeypatch)
+
+    # No Markdown: no paid call, one empty result, and nothing from a repeated flush
+    inst.flush()
+    inst.flush()
+    assert extracted == []
+    assert emitted == [{}]

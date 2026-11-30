@@ -103,6 +103,31 @@ export function appendCatalogPage<T extends { id: string }>(held: readonly T[], 
 	return [...held, ...page.filter((entry) => !ids.has(entry.id))];
 }
 
+/** The read's state flags a retry sets (the hook's own state carries more). */
+export interface ICatalogReadState {
+	/** True until the first page of the read lands (the placeholder shows). */
+	loading: boolean;
+	/** True while pages after the first are being read (the held entries stay). */
+	loadingMore: boolean;
+	/** True once the first read waited too long. */
+	timedOut: boolean;
+	/** True once a request failed. */
+	failed: boolean;
+}
+
+/**
+ * The state a Retry starts its read in. The read starts again from the
+ * first page either way, and its first page replaces what is held; while it
+ * runs, the entries already held stay on screen as "loading the rest" (a
+ * partial load), and an empty picker shows its placeholder (a total failure).
+ *
+ * @param held - How many entries are held now.
+ * @returns The flags to set before the read starts.
+ */
+export function retryReadState(held: number): ICatalogReadState {
+	return held > 0 ? { loading: false, loadingMore: true, timedOut: false, failed: false } : { loading: true, loadingMore: false, timedOut: false, failed: false };
+}
+
 /**
  * Read the whole catalog, page by page, handing each page to the holder.
  *

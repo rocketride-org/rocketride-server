@@ -47,6 +47,7 @@ import { PIPELINE_PARTITION } from './types';
 import type { TaskEventMessage, TaskEventSession, TaskTimeline } from './panels/development/hooks/useTaskEvents';
 import { DeploymentRecordPanel, TeamDeploymentRecordPanel } from './panels/deploy';
 import type { DeploySnapshot } from './panels/deploy';
+import { sourceKindIn } from './panels/deploy/sourceKind';
 import { fetchDeployLifecycle as fetchLifecycleOp, fetchDeployment as fetchDeploymentOp, deploymentActions } from './deploy/deployOps';
 import { createLatestGate } from '../../utils/latestGate';
 import { createBusAppBuilderHost } from '../appdev/busHost';
@@ -856,6 +857,11 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 
 	const isReadonly = host.isReadonly === true;
 
+	// The focused deployment source's kind, from the artifact it runs: a
+	// request source takes no run-now (its record says why)
+	const recordSourceId = deploymentData?.sourceId ?? openDeployment?.sourceId;
+	const recordSourceKind = deploymentData && recordSourceId ? sourceKindIn(deploymentData.pipeline, recordSourceId, deploymentData.servicesJson) : undefined;
+
 	if (showNewForm) {
 		if (!newIdentity) {
 			return <div style={{ padding: 24, fontSize: 12, color: 'var(--rr-text-secondary)' }}>{newIdentityError ? `Could not load your identity: ${newIdentityError}` : 'Loading…'}</div>;
@@ -1067,6 +1073,7 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 										await deploymentActions.runSource(projectIdRef.current, openDeployment.teamId, sourceId);
 										loadDeployment(openDeployment.teamId, openDeployment.sourceId);
 									},
+									...(recordSourceKind ? { sourceKind: recordSourceKind } : {}),
 									onStopSource: async (sourceId) => {
 										await deploymentActions.stopSource(projectIdRef.current, openDeployment.teamId, sourceId);
 										loadDeployment(openDeployment.teamId, openDeployment.sourceId);

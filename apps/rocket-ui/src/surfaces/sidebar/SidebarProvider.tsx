@@ -47,7 +47,11 @@ import { registerBuiltinTools } from 'shared/tools/builtins';
 import { appdevFrames } from '../preview/session/appdevFrames';
 import { BxExport, useSidebarCollapsed, useSidebarActiveView } from 'shell';
 import type { ProjectEntry } from 'shared/tools/pipelines/sidebar/types';
+import { NOTHING_TO_RESTART, restartOfferOf, restartSource } from 'shared/tools/pipelines/envChanged';
+import type { IRestartOffer } from 'shared/tools/pipelines/envChanged';
+import { RestartOfferMessage } from 'shared/tools/pipelines/components/RestartOfferMessage';
 import { defaultStoreBlock } from 'rocketride';
+import type { PipelineConfig } from 'rocketride';
 import type { SidebarMode, ToolTabsSidebar } from 'shared/tools/core/chrome/types';
 import type { AppListItem } from 'shared/tools/appdev/sidebarTypes';
 import { useDevToolPins } from '../devtools/devToolPins';
@@ -124,12 +128,13 @@ const SidebarProvider: React.FC = () => {
 	const confirmResolveRef = useRef<((v: boolean) => void) | null>(null);
 	const [confirmState, setConfirmState] = useState<{
 		title: string;
-		message: string;
+		message: ReactNode;
 		confirmLabel: string;
 	} | null>(null);
 
-	/** Show a confirm dialog and return a promise that resolves to true/false. */
-	const showConfirm = useCallback((title: string, message: string, confirmLabel = 'Delete'): Promise<boolean> => {
+	/** Show a confirm dialog (its message text or markup) and return a promise that resolves to true/false. */
+	const showConfirm = useCallback((title: string, message: ReactNode, confirmLabel = 'Delete'): Promise<boolean> => {
+		// The dialog renders from state; its resolver waits in a ref until a choice settles it
 		return new Promise((resolve) => {
 			confirmResolveRef.current = resolve;
 			setConfirmState({ title, message, confirmLabel });
@@ -391,25 +396,63 @@ const SidebarProvider: React.FC = () => {
 	const { settings: workspaceSettings } = useWorkspace();
 
 	/**
+	 * Shows the restart offer of a Play the server refused because the live
+	 * control runs with other environment values, and restarts the source
+	 * with the saved pipeline when the user chooses it.
+	 *
+	 * @param offer - The offer (restartOfferOf).
+	 * @param projectId - The pipeline's project id.
+	 * @param sourceId - The source the Play was for.
+	 * @param pipeline - The pipeline as saved.
+	 */
+	const offerRestart = useCallback(
+		async (offer: IRestartOffer, projectId: string, sourceId: string, pipeline: Record<string, unknown>): Promise<void> => {
+			// Step 1: the shell's confirm, the changed variables listed beneath the
+			// message (an older server's own words instead), as the editor's offer shows them
+			const confirmed = await showConfirm(offer.title, <RestartOfferMessage offer={offer} />, offer.confirmLabel);
+			if (!confirmed || !client) return;
+
+			// Step 2: restart; a control that stopped meanwhile has nothing to
+			// restart (Play is the way on), and a refusal is the error dialog
+			try {
+				if (!(await restartSource(client, projectId, sourceId, pipeline))) setActionError(NOTHING_TO_RESTART);
+			} catch (err) {
+				setActionError(err instanceof Error ? err.message : String(err));
+			}
+		},
+		[client, showConfirm]
+	);
+
+	/**
 	 * Handles run/stop actions on source components.
 	 */
 	const handleSourceAction = useCallback(
 		async (action: 'run' | 'stop', filePath: string, sourceId: string, projectId?: string) => {
 			if (!client || !isConnected) return;
 			if (action === 'run' && filePath) {
+				// The pipeline and its name, kept for the restart offer a refused Play makes
+				const name =
+					filePath
+						.split('/')
+						.pop()
+						?.replace(/\.pipe$/, '') ?? filePath;
+				let pipeline: Record<string, unknown> | undefined;
 				try {
 					// D1: a run executes what is SAVED to the workspace (staged
 					// included) — the view, not necessarily the server copy.
-					const pipeline = JSON.parse(String(await projectVfs.read(filePath)));
-					const name =
-						filePath
-							.split('/')
-							.pop()
-							?.replace(/\.pipe$/, '') ?? filePath;
+					pipeline = JSON.parse(String(await projectVfs.read(filePath))) as Record<string, unknown>;
 					const rawTrace = workspaceSettings['rocketride.pipeBuilder.pipelineTraceLevel'];
 					const traceLevel = rawTrace === 'none' || rawTrace === 'metadata' || rawTrace === 'summary' || rawTrace === 'full' ? rawTrace : 'full';
-					await client.use({ pipeline, source: sourceId, name, pipelineTraceLevel: traceLevel });
+					await client.use({ pipeline: pipeline as unknown as PipelineConfig, source: sourceId, name, pipelineTraceLevel: traceLevel });
 				} catch (err) {
+					// A Play refused because the live control runs with other
+					// environment values offers the restart that applies them
+					const offer = restartOfferOf(err, name);
+					if (offer && pipeline) {
+						await offerRestart(offer, typeof pipeline.project_id === 'string' ? pipeline.project_id : '', sourceId, pipeline);
+						return;
+					}
+					// Any other failure is the error dialog
 					setActionError(err instanceof Error ? err.message : String(err));
 				}
 			} else if (action === 'stop' && projectId) {
@@ -421,7 +464,7 @@ const SidebarProvider: React.FC = () => {
 				}
 			}
 		},
-		[client, isConnected, projectVfs, workspaceSettings]
+		[client, isConnected, projectVfs, workspaceSettings, offerRestart]
 	);
 
 	/**

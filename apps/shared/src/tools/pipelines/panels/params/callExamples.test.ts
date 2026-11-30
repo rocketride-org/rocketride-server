@@ -25,7 +25,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { buildCallExamples, exampleValue, pipelineExampleParams } from './callExamples';
+import { buildCallExamples, exampleValue, paramTargetProviders, pipelineExampleParams } from './callExamples';
+import { callBodyOf } from './callBody';
 
 const PARAMS = [
 	{ name: 'maxEdge', value: 2048 },
@@ -58,6 +59,15 @@ describe('buildCallExamples', () => {
 		assert.match(out.http, /^POST https:\/\/api\.example\.com\/webhook\/acme\.myDropper\.chat\?maxEdge=2048&outputFormat=webp&detail=true$/m);
 		assert.match(out.http, /^Authorization: Bearer rr_/m);
 		assert.doesNotMatch(out.http, /auth=/);
+	});
+
+	it('sends the body the source accepts: its Content-Type and body text, raw bytes when none is given', () => {
+		const json = buildCallExamples({ address: 'acme.p.webhook_1', params: [], body: callBodyOf(['json']) });
+		assert.match(json.http, /^Content-Type: application\/json$/m);
+		assert.match(json.http, /^\{"message": "Hello from RocketRide"\}$/m);
+		const raw = buildCallExamples({ address: 'acme.p', params: [] });
+		assert.match(raw.http, /^Content-Type: application\/octet-stream$/m);
+		assert.match(raw.http, /^<binary request body>$/m);
 	});
 
 	it('shows an empty params map and a host placeholder when nothing is exposed and no host is known', () => {
@@ -147,5 +157,18 @@ describe('pipelineExampleParams', () => {
 
 	it('answers nothing for a pipeline without a parameters map', () => {
 		assert.deepEqual(pipelineExampleParams(undefined, COMPONENTS, (provider) => DESCRIPTORS[provider]), []);
+	});
+});
+
+describe('paramTargetProviders', () => {
+	const COMPONENTS = [{ id: 'thumb_1', provider: 'thumbnail' }, { id: 'thumb_2', provider: 'thumbnail' }, { id: 'llm_1', provider: 'llm_openai' }, null];
+
+	it('lists the providers the map targets, each once, in map order', () => {
+		assert.deepEqual(paramTargetProviders({ a: 'llm_1.temperature', b: 'thumb_1.maxEdge', c: 'thumb_2.output.format' }, COMPONENTS), ['llm_openai', 'thumbnail']);
+	});
+
+	it('skips a target that names no component, and answers nothing without a map', () => {
+		assert.deepEqual(paramTargetProviders({ gone: 'nope_1.x' }, COMPONENTS), []);
+		assert.deepEqual(paramTargetProviders(undefined, COMPONENTS), []);
 	});
 });

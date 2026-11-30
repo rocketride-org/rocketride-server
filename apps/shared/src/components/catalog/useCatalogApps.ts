@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AppManifestEntry } from 'shell';
 import { getShellApi } from 'shell';
 import { signedOutEntries } from './agentEntry';
-import { appendCatalogPage, readCatalog } from './catalogPaging';
+import { appendCatalogPage, readCatalog, retryReadState } from './catalogPaging';
 
 // Shell runtime access flows through the single curated contract accessor.
 const { ConnectionManager } = getShellApi();
@@ -43,6 +43,8 @@ interface CatalogResult {
 	failed: boolean;
 	/** Optimistically merge fields into a single catalog entry (e.g. onDesktop after install). */
 	patchApp: (appId: string, patch: Partial<AppManifestEntry>) => void;
+	/** Reads the catalog again from the first page (the failure notices' Retry). */
+	retry: () => void;
 }
 
 /** Max time to wait for the first catalog response before surfacing an error state. */
@@ -65,7 +67,13 @@ const CATALOG_TIMEOUT_MS = 5000;
  * @returns The catalog result: the entries read so far and the read's state.
  */
 export function useCatalogApps(query?: CatalogQuery): CatalogResult {
-	const [result, setResult] = useState<Omit<CatalogResult, 'patchApp'>>({ apps: [], loading: true, loadingMore: false, timedOut: false, failed: false });
+	const [result, setResult] = useState<Omit<CatalogResult, 'patchApp' | 'retry'>>({ apps: [], loading: true, loadingMore: false, timedOut: false, failed: false });
+
+	// Retries asked for: each one runs the read below again, from the first
+	// page. The ref remembers the count the last read ran under, so a read can
+	// tell a Retry from a new query or a sign-in.
+	const [retries, setRetries] = useState(0);
+	const readRetriesRef = useRef(0);
 
 	// Stable query key so useEffect doesn't re-fire on every render
 	const queryKey = JSON.stringify(query ?? {});
@@ -92,16 +100,23 @@ export function useCatalogApps(query?: CatalogQuery): CatalogResult {
 
 		// Stops the poll. Safe to call before `timer` is assigned (timeout may fire first).
 		const stopPolling = () => { stopped = true; if (timer) clearInterval(timer); timer = undefined; };
+		// Set once the read itself has begun (the connection was attached).
+		let started = false;
 
 		// Re-enter the loading state whenever the query changes or the viewer signs in.
-		setResult((r) => ({ ...r, loading: true, loadingMore: false, timedOut: false, failed: false }));
+		// A Retry keeps the entries a partial load holds on screen while it reads again.
+		const isRetry = retries !== readRetriesRef.current;
+		readRetriesRef.current = retries;
+		setResult((r) => (isRetry ? { ...r, ...retryReadState(r.apps.length) } : { ...r, loading: true, loadingMore: false, timedOut: false, failed: false }));
 
 		// Surface an error state if nothing ever loads (e.g. the connection never attaches),
 		// and stop retrying — there's no point continuing on the same cadence after timing out.
+		// A Retry over held entries that never got to read fails the same way, so its notice
+		// and its Retry come back instead of "loading the rest" forever.
 		const timeoutId = setTimeout(() => {
 			if (cancelled) return;
 			stopPolling();
-			setResult((r) => (r.loading ? { ...r, loading: false, timedOut: true } : r));
+			setResult((r) => (r.loading ? { ...r, loading: false, timedOut: true } : !started && r.loadingMore ? { ...r, loadingMore: false, failed: true } : r));
 		}, CATALOG_TIMEOUT_MS);
 
 		/**
@@ -113,6 +128,7 @@ export function useCatalogApps(query?: CatalogQuery): CatalogResult {
 			// Not attached yet: the caller polls until it is
 			const client = ConnectionManager.getInstance().getClient();
 			if (!client || !client.isAttached()) return false;
+			started = true;
 
 			try {
 				// Every page, one after another: the category filter and its pills
@@ -164,7 +180,10 @@ export function useCatalogApps(query?: CatalogQuery): CatalogResult {
 		});
 
 		return () => { cancelled = true; stopPolling(); clearTimeout(timeoutId); };
-	}, [queryKey, signIns]);
+	}, [queryKey, signIns, retries]);
+
+	// The failure notices' Retry: the read above runs again, from the first page
+	const retry = useCallback(() => setRetries((count) => count + 1), []);
 
 	// Listen for account updates (desktop_add/remove, subscription changes)
 	// and merge the fresh onDesktop / appStatus from the ConnectResult apps
@@ -212,5 +231,5 @@ export function useCatalogApps(query?: CatalogQuery): CatalogResult {
 		});
 	}, []);
 
-	return { ...result, patchApp };
+	return { ...result, patchApp, retry };
 }
