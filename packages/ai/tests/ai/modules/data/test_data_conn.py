@@ -1116,19 +1116,169 @@ async def test_cancel_reaches_a_text_request_while_its_close_runs(monkeypatch):
         await conn._cancel({}, {'pipeId': 1})
 
 
-@pytest.mark.asyncio
-async def test_a_cancel_before_the_close_drops_the_held_text(monkeypatch):
-    """A request cancelled while its body was still held never reaches the pipeline; the close releases the slot as usual."""
-    conn, conn_pipe = _make_text_conn(monkeypatch)
-    conn._cleanup_pipe = MagicMock()
+def _count_outcomes(monkeypatch):
+    """Record what the engine's monitor is told about each pipe that ends.
 
-    await conn._write({}, {'pipeId': 1, 'data': b'never mind'})
+    Args:
+        monkeypatch: pytest fixture, used to replace the monitoring hooks.
+
+    Returns:
+        The sizes reported completed and the sizes reported failed, as two lists.
+    """
+    # The two counters a pipe's end reaches, each recording the size it was given
+    completed, failed = [], []
+    monkeypatch.setattr(data_conn, 'monitorCompleted', completed.append)
+    monkeypatch.setattr(data_conn, 'monitorFailed', failed.append)
+    return completed, failed
+
+
+def _cancelled_code():
+    """The error the binder raises for a lane call on a cancelled pipe: a plain exception with Ec.Cancelled's int code."""
+    from rocketlib import Ec
+
+    refused = Exception('Cancelled: Pipeline request cancelled')
+    refused.code = int(Ec.Cancelled)
+    return refused
+
+
+def _hold_a_slot(conn, conn_pipe):
+    """Give the pipe a semaphore slot taken at its open, so a test can see the close give it back."""
+    conn._pipe_sem = asyncio.Semaphore(0)
+    conn_pipe.semaphore_acquired = True
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_before_the_close_drops_the_held_text_and_answers_cancelled(monkeypatch):
+    """A body cancelled while held never reaches a lane: the close only releases the pipe, answers TASK_CANCELLED and counts it failed."""
+    from ai.constants import CONST_TASK_CANCELLED_CODE
+    from ai.modules.data.data_conn import RequestCancelled
+
+    # Part of a body, held by the text lane, then the caller's cancel
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    completed, failed = _count_outcomes(monkeypatch)
+    _hold_a_slot(conn, conn_pipe)
+    await conn._write({}, {'pipeId': 1, 'data': b'half of the '})
     await conn._cancel({}, {'pipeId': 1})
+
+    # The close answers with the request's own code, not with an object's result
+    with pytest.raises(RequestCancelled) as err:
+        await conn._close({}, {'pipeId': 1})
+    assert err.value.code == CONST_TASK_CANCELLED_CODE
+
+    # Nothing reached a lane, the held text is gone, and the pipe went back failed
+    conn_pipe.pipe.writeText.assert_not_called()
+    assert conn_pipe.text_parts is None and conn_pipe.text_decoder is None
+    conn_pipe.pipe.close.assert_called_once_with()
+    conn._target.putPipe.assert_called_once_with(conn_pipe.pipe)
+    assert failed == [len(b'half of the ')] and completed == []
+    assert 1 not in conn._pipe_map and 1 not in conn._closing
+    assert not conn._pipe_sem.locked(), 'the slot the open took is given back'
+
+
+@pytest.mark.asyncio
+async def test_a_close_without_a_cancel_runs_the_body_and_counts_it_completed(monkeypatch):
+    """The other side of the cancel: an uncancelled text body is written once, answered with its result and counted completed."""
+    # A whole body, held by the text lane, and no cancel
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    completed, failed = _count_outcomes(monkeypatch)
+    _hold_a_slot(conn, conn_pipe)
+    await conn._write({}, {'pipeId': 1, 'data': b'the whole body'})
+
     body = await conn._close({}, {'pipeId': 1})
 
-    conn_pipe.pipe.writeText.assert_not_called()
+    # The body ran, the object answered, and the monitor heard it completed
+    conn_pipe.pipe.writeText.assert_called_once_with('the whole body')
     conn_pipe.pipe.close.assert_called_once_with()
-    assert body['objectId'] == 'obj-1'
+    assert body['objectId'] == 'obj-1' and 'error' not in body
+    assert completed == [len(b'the whole body')] and failed == []
+    assert not conn._pipe_sem.locked()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_raw_pipe_closes_without_its_end_framing(monkeypatch):
+    """A cancelled stream is not ended as if it were whole: no END framing, the object failed before it closes, TASK_CANCELLED."""
+    from rocketlib import Ec
+
+    from ai.modules.data.data_conn import RequestCancelled
+
+    # A raw stream, part of it sent, then the caller's cancel; the binder
+    # refuses every lane once the pipe is flagged. The order the object is
+    # failed and closed in is recorded
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    completed, failed = _count_outcomes(monkeypatch)
+    conn_pipe.lane = 'raw'
+    conn_pipe.pipe.writeTagEndStream.side_effect = _cancelled_code()
+    conn_pipe.pipe.writeTagEndObject.side_effect = _cancelled_code()
+    order = []
+    conn_pipe.entry.completionCode.side_effect = lambda *args: order.append(('failed', args[0]))
+    conn_pipe.pipe.close.side_effect = lambda: order.append(('close',))
+    await conn._write({}, {'pipeId': 1, 'data': b'%PDF-1.7 half'})
+    await conn._cancel({}, {'pipeId': 1})
+
+    with pytest.raises(RequestCancelled):
+        await conn._close({}, {'pipeId': 1})
+
+    # No END framing, and the object is failed before the nodes close it: a
+    # node that commits what it holds at close stands down for a failed object
+    conn_pipe.pipe.writeTagEndStream.assert_not_called()
+    conn_pipe.pipe.writeTagEndObject.assert_not_called()
+    assert order == [('failed', Ec.Cancelled), ('close',)]
+    assert failed == [len(b'%PDF-1.7 half')] and completed == []
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_pipe_keeps_the_error_the_pipeline_already_recorded(monkeypatch):
+    """A write the binder refused already failed the object with its own code; the close does not overwrite it."""
+    from ai.modules.data.data_conn import RequestCancelled
+
+    # The object already carries the binder's error from the refused write;
+    # held here, since the pipe lets go of its object once it is released
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    entry = conn_pipe.entry
+    entry.objectFailed = True
+    await conn._cancel({}, {'pipeId': 1})
+
+    with pytest.raises(RequestCancelled):
+        await conn._close({}, {'pipeId': 1})
+
+    # The first error stands; the pipe is still released
+    entry.completionCode.assert_not_called()
+    conn_pipe.pipe.close.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_that_lands_while_the_nodes_close_answers_cancelled(monkeypatch):
+    """The nodes' closing hooks are never refused by the binder; a cancel accepted while they run still ends the close as cancelled."""
+    import threading
+
+    from ai.modules.data.data_conn import RequestCancelled
+
+    # A json pipe (nothing held), whose close runs a node's closing work that
+    # the cancel gate does not stop: it runs until the test has cancelled
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    completed, failed = _count_outcomes(monkeypatch)
+    conn_pipe.lane = 'json'
+    working, flagged = threading.Event(), threading.Event()
+
+    def closing_work():
+        """A node finishing its object inside the close: it sees the cancel only once it is done."""
+        working.set()
+        assert flagged.wait(10), 'cancel never reached the closing binding'
+
+    conn_pipe.pipe.close.side_effect = closing_work
+    conn_pipe.pipe.cancel.side_effect = flagged.set
+    await conn._write({}, {'pipeId': 1, 'data': b'{"k": 1}'})
+
+    # The cancel is accepted while the close runs
+    closing = asyncio.ensure_future(conn._close({}, {'pipeId': 1}))
+    assert await asyncio.to_thread(working.wait, 10)
+    assert await conn._cancel({}, {'pipeId': 1}) == {'pipeId': 1, 'cancelled': True}
+
+    # The close answers as the cancel said it would, and the pipe counts failed
+    with pytest.raises(RequestCancelled):
+        await closing
+    assert failed == [len(b'{"k": 1}')] and completed == []
+    assert 1 not in conn._closing
 
 
 @pytest.mark.asyncio
@@ -1147,7 +1297,9 @@ async def test_a_write_after_a_cancel_is_refused_on_the_text_lane_too(monkeypatc
     assert err.value.code == CONST_TASK_CANCELLED_CODE
     assert not conn_pipe.has_failed, 'refused before dispatch: the refusal does not fail the pipe'
 
-    await conn._close({}, {'pipeId': 1})
+    # The close that follows releases the pipe and answers as the request did
+    with pytest.raises(RequestCancelled):
+        await conn._close({}, {'pipeId': 1})
     conn_pipe.pipe.writeText.assert_not_called()
 
 

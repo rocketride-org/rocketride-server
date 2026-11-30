@@ -22,6 +22,7 @@ test never touches a real ``RocketRideClient``.
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -165,6 +166,126 @@ class _Request:
             await asyncio.Event().wait()
         await self._leaves()
         return {'type': 'http.disconnect'}
+
+
+class _GatedEnginePipe:
+    """The engine's pipe as the binder runs it: every lane is refused once the request is cancelled, close never is.
+
+    What reached a lane is recorded, so a test sees exactly what the pipeline
+    was given. ``lane_work`` and ``closing_work`` stand for a node's work on a
+    text lane call and in its closing hook (which the binder never refuses);
+    each runs on the data connection's worker thread.
+    """
+
+    def __init__(self, *, lane_work=None, closing_work=None):
+        """
+        Start with nothing sent and the request not cancelled.
+
+        Args:
+            lane_work: Run when text reaches the lane, before the binder's
+                check at the next node boundary.
+            closing_work: Run by ``close``, as a node's closing hook is.
+        """
+        # What the pipeline received, and the cancel flag the binder reads
+        self.lanes = []
+        self.cancelled = threading.Event()
+        self._lane_work = lane_work
+        self._closing_work = closing_work
+
+    def cancel(self):
+        """Flag the request, as the engine's cancel does."""
+        self.cancelled.set()
+
+    def _refuse_if_cancelled(self):
+        """Refuse a lane call on a cancelled request with Ec.Cancelled, as the binder's gate does."""
+        from rocketlib import Ec
+
+        if self.cancelled.is_set():
+            refused = Exception('Cancelled: Pipeline request cancelled')
+            refused.code = int(Ec.Cancelled)
+            raise refused
+
+    def writeText(self, text):
+        """The text lane: refused when cancelled, else received by the pipeline."""
+        # The gate before the first node, then the node's work, then the gate at the next node
+        self._refuse_if_cancelled()
+        self.lanes.append(('text', text))
+        if self._lane_work is not None:
+            self._lane_work()
+        self._refuse_if_cancelled()
+
+    def close(self):
+        """Close the object: the nodes' closing hooks run whether or not the request was cancelled."""
+        if self._closing_work is not None:
+            self._closing_work()
+
+
+class _EnginePipe:
+    """An SDK pipe whose frames reach a real data connection (``DataConn``), as the SDK's frames reach the engine."""
+
+    def __init__(self, conn, pipe_id):
+        """
+        Hold the connection and the slot the frames name.
+
+        Args:
+            conn: The data connection holding the open pipe.
+            pipe_id: The open pipe's slot.
+        """
+        self.pipe_id = pipe_id
+        self.calls = []
+        self._conn = conn
+
+    async def write(self, chunk):
+        """Send a write frame."""
+        self.calls.append('write')
+        await self._conn._write({}, {'pipeId': self.pipe_id, 'data': chunk})
+
+    async def cancel(self):
+        """Send a cancel frame."""
+        self.calls.append('cancel')
+        await self._conn._cancel({}, {'pipeId': self.pipe_id})
+
+    async def close(self):
+        """Send a close frame; its error is the one the SDK raises."""
+        self.calls.append('close')
+        return await self._conn._close({}, {'pipeId': self.pipe_id})
+
+
+def _engine_pipe(monkeypatch, engine):
+    """
+    Open one text-lane pipe on a real data connection over ``engine``, and record what the monitor is told.
+
+    Args:
+        monkeypatch: pytest fixture, used to replace the monitoring hooks.
+        engine: The engine pipe stand-in.
+
+    Returns:
+        The SDK-shaped pipe, the sizes reported completed, and the sizes reported failed.
+    """
+    from ai.modules.data import data_conn as data_conn_mod
+    from ai.modules.data.data_conn import DataConn, DataConnPipe
+
+    # The engine's two counters for a pipe that ends
+    completed, failed = [], []
+    monkeypatch.setattr(data_conn_mod, 'monitorCompleted', completed.append)
+    monkeypatch.setattr(data_conn_mod, 'monitorFailed', failed.append)
+
+    # The connection as __init__ leaves it, without its socket and monitor task
+    conn = DataConn.__new__(DataConn)
+    conn._server = SimpleNamespace(_target=MagicMock())
+    conn.debug_message = lambda message: None
+    conn._open_by_correlation = {}
+    conn._closing = {}
+    conn.build_response = lambda request, body=None: body
+
+    # One open text-lane pipe, its object answering with an empty result; a
+    # completion code fails the object, as the engine's Entry does
+    entry = SimpleNamespace(objectId='obj-1', objectFailed=False, response=SimpleNamespace(toDict=dict))
+    entry.completionCode = lambda *args: setattr(entry, 'objectFailed', True)
+    conn._pipe_map = {
+        1: DataConnPipe(pipe_id=1, pipe=engine, mime_type='text/plain', lane='text', is_open=True, entry=entry)
+    }
+    return _EnginePipe(conn, 1), completed, failed
 
 
 def _stub_objects(monkeypatch):
@@ -637,41 +758,64 @@ async def test_a_scoped_key_is_held_to_the_dotted_address_under_any_root(monkeyp
 
 @pytest.mark.asyncio
 async def test_a_caller_who_disconnects_mid_body_aborts_the_object_instead_of_completing_it(monkeypatch):
-    """What arrived before the disconnect is not the object: its pipe is cancelled before the close releases it."""
-    # A pipe that closes on the way out like the SDK's: without the abort,
-    # that close would hand the partial body to the pipeline as complete
+    """What arrived before the disconnect is not the object: no lane receives it, and it ends as a cancelled request."""
+    # A pipe that closes on the way out like the SDK's, its frames reaching a
+    # real data connection: without the abort, that close would hand the
+    # partial body to the pipeline as complete
     _stub_objects(monkeypatch)
-    pipe = _FakePipe()
+    engine = _GatedEnginePipe()
+    pipe, completed, failed = _engine_pipe(monkeypatch, engine)
     client = _make_client()
     client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
     proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
 
     results = await proc._processSingle(_Request([b'half of the '], disconnect_mid_body=True))
 
-    # Cancelled first, so the close only releases the pipe; nothing is reported done
+    # Cancelled first, so the close only released the pipe: the pipeline never saw the partial body
     assert pipe.calls == ['write', 'cancel', 'close']
+    assert engine.lanes == []
+
+    # A cancelled request everywhere: the engine's counters, the close's answer and the door's result
+    assert failed == [len(b'half of the ')] and completed == []
     assert results.objectsCompleted == 0
     assert results.objects['body']['status'] == 'Error'
+    assert results.objects['body']['error']['code'] == 'TASK_CANCELLED'
 
 
 @pytest.mark.asyncio
-async def test_a_caller_who_disconnects_while_the_pipeline_works_aborts_it(monkeypatch):
-    """The body arrived whole and the caller left during the close, where a text body's work runs: the work is cancelled."""
-    # The close runs until the request is cancelled, and the caller leaves once it is running
+@pytest.mark.parametrize('where', ['lane', 'closing'], ids=['in-the-text-lane', 'in-a-closing-hook'])
+async def test_a_caller_who_disconnects_while_the_pipeline_works_aborts_it(monkeypatch, where):
+    """The body arrived whole and the caller left during the close, where its work runs: the close ends as a cancelled request."""
+    # The pipeline works on the body inside the close until the request is
+    # cancelled: on the text lane, or in a node's closing hook, which the
+    # binder never refuses. The caller leaves once the work is running
     _stub_objects(monkeypatch)
-    pipe = _WorkingPipe()
+    working = threading.Event()
+
+    def work():
+        """A node's work on the object: it runs until the cancel lands, then returns."""
+        working.set()
+        assert engine.cancelled.wait(10), 'the abort never cancelled the request'
+
+    engine = _GatedEnginePipe(**{f'{where}_work': work})
+    pipe, completed, failed = _engine_pipe(monkeypatch, engine)
     client = _make_client()
     client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
     proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
 
     # Without the abort the close would run on for nobody: bounded, so the
     # test fails instead of hanging
-    results = await asyncio.wait_for(proc._processSingle(_Request([b'summarise this'], leaves=pipe.working.wait)), 5)
+    request = _Request([b'summarise this'], leaves=lambda: asyncio.to_thread(working.wait, 10))
+    results = await asyncio.wait_for(proc._processSingle(request), 15)
 
-    # The work in flight was cancelled and the object is not counted as done
+    # The whole body reached the lane once, and the work in flight was cancelled
     assert pipe.calls == ['write', 'close', 'cancel']
+    assert engine.lanes == [('text', 'summarise this')]
+
+    # Nothing counts the cancelled request done: not the engine, not the door
+    assert failed == [len(b'summarise this')] and completed == []
     assert results.objectsCompleted == 0
-    assert results.objects['body']['status'] == 'Error'
+    assert results.objects['body']['error']['code'] == 'TASK_CANCELLED'
 
 
 @pytest.mark.asyncio

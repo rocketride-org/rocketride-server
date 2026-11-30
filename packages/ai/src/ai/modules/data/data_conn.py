@@ -839,6 +839,47 @@ class DataConn(DAPConn):
         if text:
             conn_pipe.pipe.writeText(text)
 
+    def _close_cancelled(self, conn_pipe: DataConnPipe) -> None:
+        """
+        Close the object of a cancelled request without finishing it (runs in a worker thread).
+
+        The caller withdrew the request, so nothing it left behind is the
+        object. The text the lane still holds is dropped, never written, and
+        the END framing that tells the pipeline a stream is whole is not sent.
+        The object is marked failed with ``Ec.Cancelled`` before it closes:
+        a node that commits what it holds when its object closes (a media lane
+        settling a stream its producer never ended, a store writing a
+        buffered object) stands down for a failed object, and the binder
+        refuses whatever a node's close-time hook sends down a lane. The
+        engine pipe's close still runs, as putPipe would run it otherwise: it
+        ends the object on every node.
+
+        Args:
+            conn_pipe: The binding being closed, its request cancelled.
+        """
+        # Step 1: drop the held text body unread, so no lane ever receives it
+        conn_pipe.text_decoder = None
+        conn_pipe.text_parts = None
+
+        # Step 2: the object did not complete. Marked before the close, so a
+        # node finishing its object there sees it failed; an error the
+        # pipeline already recorded (the binder refusing a write) is kept
+        entry = conn_pipe.entry
+        if entry is not None and not entry.objectFailed:
+            entry.completionCode(Ec.Cancelled, 'Pipeline request cancelled')
+
+        # Step 3: end the object on every node, for its release only. A hook
+        # that fails here fails a request that is already over, so the error
+        # is logged and the close still answers as cancelled
+        try:
+            conn_pipe.pipe.close()
+        except Exception as e:
+            self.debug_message(f'Error closing the cancelled pipe {conn_pipe.pipe_id}: {e}')
+
+        # Step 4: the binding is closed, and it ends counted failed (_cleanup_pipe)
+        conn_pipe.has_failed = True
+        conn_pipe.is_open = False
+
     def _cleanup_pipe(self, conn_pipe: DataConnPipe) -> None:
         """
         Execute synchronous pipe cleanup (runs in thread, no async semaphore operations).
@@ -1312,11 +1353,12 @@ class DataConn(DAPConn):
         One atomic store on the engine pipe, from the event loop while the
         write runs on its worker thread: no lock, no wait, and the binding is
         NOT removed. The write in flight fails with ``TASK_CANCELLED`` when the
-        binder next crosses a node, and the client's close then runs as
-        usual and releases the slot. A pipe with no write in flight is
-        flagged all the same: its next write fails at once, on every lane
-        (``_write`` refuses it before dispatch, so a text write is not
-        held for the close). Cancel is activity for the zombie timer.
+        binder next crosses a node, and the client's close then releases the
+        slot without finishing the object: it answers ``TASK_CANCELLED`` too
+        (see ``_close``). A pipe with no write in flight is flagged all the
+        same: its next write fails at once, on every lane (``_write`` refuses
+        it before dispatch, so a text write is not held for the close).
+        Cancel is activity for the zombie timer.
 
         Args:
             request: The DAP request.
@@ -1329,6 +1371,7 @@ class DataConn(DAPConn):
             ValueError: No ``pipe_id``, the slot is not open, or it is open
                 for another request.
         """
+        # The slot the frame names; a frame without one names nothing to cancel
         pipe_id = args.get('pipeId', None)
         if pipe_id is None:
             raise ValueError('No pipe_id specified')
@@ -1358,7 +1401,19 @@ class DataConn(DAPConn):
         4. Cleans up resources and releases semaphore
 
         The semaphore acquired in _open() is released here.
+
+        A request its caller cancelled (``_cancel``) is not finished: the pipe
+        is only released (``_close_cancelled``) and the close answers
+        ``TASK_CANCELLED``, so the binding counts as failed here and on the
+        server, and the SDK's close raises that code: never a completed
+        object. A cancel this close accepted while it ran ends it the same way.
+
+        Raises:
+            ValueError: No ``pipe_id``, or the slot is not open for this request.
+            UnicodeDecodeError: A text body ends inside a UTF-8 character.
+            RequestCancelled: The request was cancelled before or during this close.
         """
+        # The slot the frame names; a frame without one names nothing to close
         pipe_id = args.get('pipeId', None)
         if pipe_id is None:
             raise ValueError('No pipe_id specified')
@@ -1373,6 +1428,14 @@ class DataConn(DAPConn):
         try:
             # Reset activity timer since close is considered activity
             self._reset_pipe_activity(conn_pipe)
+
+            # A request cancelled before this close is released, not finished:
+            # what the pipe holds never reaches a lane, and the close answers
+            # with the request's own code. It runs bound to the request tree,
+            # as the nodes' close-time hooks book what they do there
+            if conn_pipe.cancelled:
+                await asyncio.to_thread(self._in_trace, conn_pipe.trace_id, lambda: self._close_cancelled(conn_pipe))
+                raise RequestCancelled(f'Pipe {pipe_id}: the request was cancelled')
 
             # Write the text lane's body as one text now, outside close_sync's
             # catch-all, so a body that ends inside a UTF-8 character reaches
@@ -1438,6 +1501,14 @@ class DataConn(DAPConn):
             # Execute close operations in thread
             results = await asyncio.to_thread(self._in_trace, conn_pipe.trace_id, close_sync)
 
+            # A cancel accepted while the close ran (a node's close-time hook,
+            # which the binder never refuses, finishes its step first) told
+            # the caller the request is cancelled: the close answers the same.
+            # A cancel arriving once close_sync marked the pipe closed was
+            # refused, so this outcome agrees with what the cancel answered
+            if conn_pipe.cancelled:
+                raise RequestCancelled(f'Pipe {pipe_id}: the request was cancelled')
+
             # Return the complete processing results to the client
             # The close body names the request tree it closed, so EaaS can
             # route late events and retire the binding's record (plan 7.5)
@@ -1446,6 +1517,8 @@ class DataConn(DAPConn):
             return self.build_response(request, body=results)
 
         except Exception as e:
+            # A close that answers with an error, a cancelled request's
+            # included, ends a binding that did not complete: it counts failed
             conn_pipe.has_failed = True
             self.debug_message(f'Error handling close request: {e}')
             raise

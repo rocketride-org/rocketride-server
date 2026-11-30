@@ -66,9 +66,11 @@ class RequestProcessing:
         The caller's HTTP connection is the only place the results could go, so
         the work stops instead of finishing for nobody. Each pipe is cancelled
         the way an SDK caller stops a request (``DataPipe.cancel``): the engine
-        refuses the request's next node and drops a text body it still holds,
-        and the close that follows only releases the pipe. A pipe that
-        finishes opening after this is cancelled as it opens (see ``_pipe``).
+        refuses the request's next node, and the close that follows only
+        releases the pipe (``DataConn._close``): the text body it still holds
+        is dropped, no END framing marks a partial stream whole, the object is
+        failed, and the close answers ``TASK_CANCELLED``. A pipe that finishes
+        opening after this is cancelled as it opens (see ``_pipe``).
         """
         # Step 1: remember that the caller has gone, so a pipe whose open is
         # still in flight is cancelled the moment it opens
