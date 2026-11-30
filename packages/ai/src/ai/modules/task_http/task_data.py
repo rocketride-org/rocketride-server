@@ -91,7 +91,11 @@ class RequestProcessing:
         Open a pipe for one object of this request, held where an abort can reach it.
 
         The SDK pipe's own context manager still opens and closes it; this
-        only keeps the open pipe in ``self._pipes`` for as long as the block runs.
+        only keeps the open pipe in ``self._pipes`` from its open until that
+        context manager's exit has finished. The exit closes a pipe the block
+        left open (the block failed before its own close), and a text body's
+        pipeline work runs inside that close, so an abort must still reach it
+        there.
 
         Args:
             metadata: The object's metadata for the open.
@@ -104,20 +108,26 @@ class RequestProcessing:
             ClientDisconnect: The caller went away while the pipe was opening;
                 the pipe has been cancelled and is closed on the way out.
         """
-        async with await self._client.pipe(self._token, metadata, mime_type) as pipe:
-            # Step 1: hold the pipe for the request, so an abort reaches it
-            self._pipes.add(pipe)
-            try:
+        # The pipe once open, so the way out can let go of it; None while the
+        # open is in flight or if it failed
+        held = None
+        try:
+            async with await self._client.pipe(self._token, metadata, mime_type) as pipe:
+                # Step 1: hold the pipe for the request, so an abort reaches it
+                held = pipe
+                self._pipes.add(pipe)
+
                 # Step 2: a caller who went away while this pipe was opening
                 # missed it in the abort: cancel it now and send nothing
                 if self._abandoned:
                     await pipe.cancel()
                     raise ClientDisconnect()
                 yield pipe
-            finally:
-                # Step 3: done or failed, the pipe is no longer this request's
-                # to cancel; the SDK context manager closes it next
-                self._pipes.discard(pipe)
+        finally:
+            # Step 3: done or failed, and the SDK context manager's close has
+            # finished: the pipe is no longer this request's to cancel
+            if held is not None:
+                self._pipes.discard(held)
 
     async def _abort_when_disconnected(self, request: Request) -> None:
         """

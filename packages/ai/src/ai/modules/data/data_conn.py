@@ -881,6 +881,33 @@ class DataConn(DAPConn):
         conn_pipe.has_failed = True
         conn_pipe.is_open = False
 
+    @staticmethod
+    def _fail_unfinished(conn_pipe: DataConnPipe, error: BaseException) -> None:
+        """
+        Fail the object of a close that ended before handing it to the pipeline's close.
+
+        Such a close answers with an error and never reaches the object's
+        result, yet putPipe still closes the object it finds open, and the
+        nodes' close hooks run there. Failed first, the object is not
+        committed by them (a store's upload, a file written, a media stream
+        settled) while the caller is told the request failed, so a retry does
+        not leave a second object. An error the pipeline already recorded
+        (a node's own failure, the binder's refusal) is kept.
+
+        Args:
+            conn_pipe: The binding whose close failed before the hand-off.
+            error: What the close raised, for the object's message.
+        """
+        # Step 1: nothing to fail when the binding holds no object, or the
+        # pipeline's own error already failed it: that first error stands
+        entry = conn_pipe.entry
+        if entry is None or entry.objectFailed:
+            return
+
+        # Step 2: mark it before putPipe closes it, the engine's signal to
+        # the nodes not to finish a failed object
+        entry.completionCode(Ec.Failed, f'The object was not closed: {error}')
+
     def _cleanup_pipe(self, conn_pipe: DataConnPipe) -> None:
         """
         Execute synchronous pipe cleanup (runs in thread, no async semaphore operations).
@@ -1429,6 +1456,10 @@ class DataConn(DAPConn):
         runs. A cancel after that moment is refused as too late (a hook may
         already have committed the object), and the close answers with the
         object's result. So the answer always says what became of the object.
+        A close that fails before that moment with no cancel accepted (a text
+        body ending inside a character) answers with its error and fails the
+        object before putPipe closes it (``_fail_unfinished``): no node's
+        close hook commits an object whose close the caller was told failed.
 
         Raises:
             ValueError: No ``pipe_id``, or the slot is not open for this request.
@@ -1459,23 +1490,34 @@ class DataConn(DAPConn):
             # request tree like a write frame, so what it books lands in the
             # tree's bucket (plan 8.1), and a cancel that arrives while it runs
             # ends the close with the request's own code. A request cancelled
-            # before this close writes nothing here (_flush_text drops the text)
+            # before this close writes nothing here (_flush_text drops the text).
+            # What the flush raised is held for the cancel check below: a
+            # cancel accepted while the body was worked on decides the object
+            # whatever the flush raised
+            flush_error = None
             if conn_pipe.lane == 'text':
                 try:
                     await asyncio.to_thread(self._in_trace, conn_pipe.trace_id, lambda: self._flush_text(conn_pipe))
                 except Exception as exc:
-                    _raise_if_cancelled(exc, pipe_id)
-                    raise
+                    flush_error = exc
 
             # The last moment a cancel can decide the object's fate: no node's
             # close hook has run yet. A request cancelled before this close,
-            # or while its text was worked on, is released, not finished: the
-            # object is failed before the nodes close it and the close answers
-            # with the request's own code (bound to the request tree, as the
-            # nodes' hooks book what they do there)
+            # or while its text was worked on (its flush failing or not), is
+            # released, not finished: the object is failed before the nodes
+            # close it and the close answers with the request's own code
+            # (bound to the request tree, as the nodes' hooks book what they
+            # do there)
             if conn_pipe.cancelled:
                 await asyncio.to_thread(self._in_trace, conn_pipe.trace_id, lambda: self._close_cancelled(conn_pipe))
-                raise RequestCancelled(f'Pipe {pipe_id}: the request was cancelled')
+                raise RequestCancelled(f'Pipe {pipe_id}: the request was cancelled') from flush_error
+
+            # A flush that failed with no cancel accepted answers with its own
+            # error (the binder's Cancelled re-coded), and the handler below
+            # fails the object, which never reaches the pipeline's close
+            if flush_error is not None:
+                _raise_if_cancelled(flush_error, pipe_id)
+                raise flush_error
 
             # From here the object goes to the engine's close, whose hooks may
             # commit it, and no cancel can undo that: _cancel refuses one from
@@ -1545,6 +1587,14 @@ class DataConn(DAPConn):
             # A close that answers with an error, a cancelled request's
             # included, ends a binding that did not complete: it counts failed
             conn_pipe.has_failed = True
+
+            # An object neither handed to the pipeline's close nor released
+            # as cancelled is still open, and putPipe (below) closes it with
+            # the nodes' hooks: failed first, so none commits an object the
+            # caller is told failed. Nothing is awaited from the cancel check
+            # to here, so no cancel lands in between
+            if not conn_pipe.finishing and conn_pipe.is_open:
+                self._fail_unfinished(conn_pipe, e)
             self.debug_message(f'Error handling close request: {e}')
             raise
 

@@ -1333,6 +1333,104 @@ async def test_a_cancel_while_the_last_node_takes_the_text_fails_the_object_befo
 
 
 @pytest.mark.asyncio
+async def test_a_cancel_accepted_while_the_text_flush_fails_still_fails_the_object_before_it_closes(monkeypatch):
+    """A cancel lands after the flush checked for one, and the flush then raises an error the pipeline never recorded: the object is still failed first, and the close answers cancelled."""
+    import threading
+
+    from rocketlib import Ec
+
+    from ai.constants import CONST_TASK_CANCELLED_CODE
+    from ai.modules.data.data_conn import RequestCancelled
+
+    # A body cut inside its last character, whose final decode waits until
+    # the cancel is accepted: the cancel lands after _flush_text looked for
+    # one, and the decode error is nothing the pipeline recorded
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    completed, failed = _count_outcomes(monkeypatch)
+    body = 'ok П'.encode('utf-8')[:-1]
+    await conn._write({}, {'pipeId': 1, 'data': body})
+    real_decoder = conn_pipe.text_decoder
+    working, flagged = threading.Event(), threading.Event()
+
+    class _DecoderThatWaitsForTheCancel:
+        """The lane's decoder, its final decode held until the cancel is accepted."""
+
+        def decode(self, data, final=False):
+            """Wait for the cancel, then decode as the real decoder does (here: raise)."""
+            working.set()
+            assert flagged.wait(10), 'cancel never reached the closing binding'
+            return real_decoder.decode(data, final=final)
+
+    conn_pipe.text_decoder = _DecoderThatWaitsForTheCancel()
+    conn_pipe.pipe.cancel.side_effect = flagged.set
+
+    # The order the object is failed and closed in
+    order = []
+    conn_pipe.entry.completionCode.side_effect = lambda *args: order.append(('failed', args[0]))
+    conn_pipe.pipe.close.side_effect = lambda: order.append(('close',))
+
+    # The cancel is accepted while the flush works
+    closing = asyncio.ensure_future(conn._close({}, {'pipeId': 1}))
+    assert await asyncio.to_thread(working.wait, 10)
+    assert await conn._cancel({}, {'pipeId': 1}) == {'pipeId': 1, 'cancelled': True}
+
+    # The close answers as the accepted cancel did, the decode error kept as its cause
+    with pytest.raises(RequestCancelled) as err:
+        await closing
+    assert err.value.code == CONST_TASK_CANCELLED_CODE
+    assert isinstance(err.value.__cause__, UnicodeDecodeError)
+
+    # Failed before the nodes close it, nothing reached a lane, counted failed
+    assert order == [('failed', Ec.Cancelled), ('close',)]
+    conn_pipe.pipe.writeText.assert_not_called()
+    assert failed == [len(body)] and completed == []
+    assert 1 not in conn._closing
+
+
+@pytest.mark.asyncio
+async def test_a_text_body_that_cannot_be_decoded_fails_the_object_before_the_pipe_goes_back(monkeypatch):
+    """No cancel: the close answers the decode error, and the object putPipe closes is failed first, so no close hook commits it."""
+    from rocketlib import Ec
+
+    # A body cut inside its last character; the order the object is failed
+    # and the pipe goes back (where its close hooks run) is recorded
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    completed, failed = _count_outcomes(monkeypatch)
+    order = []
+    conn_pipe.entry.completionCode.side_effect = lambda *args: order.append(('failed', args[0]))
+    conn._target.putPipe.side_effect = lambda pipe: order.append(('putPipe',))
+    await conn._write({}, {'pipeId': 1, 'data': 'ok П'.encode('utf-8')[:-1]})
+
+    # The caller gets the decode error itself
+    with pytest.raises(UnicodeDecodeError):
+        await conn._close({}, {'pipeId': 1})
+
+    # The object was failed before putPipe closed it, and counted failed
+    assert order == [('failed', Ec.Failed), ('putPipe',)]
+    conn_pipe.pipe.writeText.assert_not_called()
+    assert failed and completed == []
+
+
+@pytest.mark.asyncio
+async def test_a_text_close_that_fails_keeps_the_error_the_pipeline_recorded(monkeypatch):
+    """A node's error on the text already failed the object: the close passes that error on and does not mark the object again."""
+    # The binder recorded the node's error on the object before raising it;
+    # held here, since the pipe lets go of its object once it is released
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    conn_pipe.pipe.writeText.side_effect = RuntimeError('node blew up')
+    entry = conn_pipe.entry
+    entry.objectFailed = True
+    await conn._write({}, {'pipeId': 1, 'data': b'x'})
+
+    with pytest.raises(RuntimeError, match='node blew up'):
+        await conn._close({}, {'pipeId': 1})
+
+    # The first error stands, and the pipe still goes back
+    entry.completionCode.assert_not_called()
+    conn._target.putPipe.assert_called_once_with(conn_pipe.pipe)
+
+
+@pytest.mark.asyncio
 async def test_a_write_after_a_cancel_is_refused_on_the_text_lane_too(monkeypatch):
     """A cancelled request takes no more data. A text write never reaches the binder, so the frame refuses it itself."""
     from ai.constants import CONST_TASK_CANCELLED_CODE
