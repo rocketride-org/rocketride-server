@@ -114,9 +114,11 @@ open a pipe, send `begin`, `execute` as often as needed, then `commit` or
 `rollback`, and close the pipe; any number of such cycles may run on one pipe.
 A pipe that ends with a transaction open has it rolled back: closing the
 connection ends it, and InnoDB rolls back the transaction of a session that
-goes away. DDL is the exception MySQL makes: it commits the transaction open
-before it implicitly, so a transaction that ran DDL cannot be rolled back past
-it, though `rollback` still answers `{ok: true}`. A commit the node refuses
+goes away. A rollback, however it comes, undoes only what MySQL itself can
+roll back, though `rollback` still answers `{ok: true}`: not work a statement
+commits by itself (DDL, which also commits the transaction's work before it),
+and not writes to a table whose engine has no transactions, such as MyISAM.
+Check such writes in the database before repeating them. A commit the node refuses
 (the transaction lost with its connection, for example) carries the
 `TRANSACTION_NOT_COMMITTED` code only when nothing was written or committed
 since the pipe's last `begin` (a savepoint statement aside); otherwise it
@@ -127,8 +129,7 @@ one committed unit on a connection of its own; `begin`, `commit` and
 because the transaction would end with the call. While a transaction is open
 on a pipe, the insert lanes run inside it on that pipe and see its uncommitted
 writes: an insert batch runs in a savepoint released when the whole batch
-succeeds, so a failure undoes only that batch, and the rows it inserted commit
-or roll back with the transaction. A generated query is refused while a
+succeeds and rolled back to when it fails. A generated query is refused while a
 transaction is open: `get_data`, `get_sql` and the `questions` lane answer that
 a generated query cannot run inside a transaction, before the LLM is asked and
 before anything reaches the database. MySQL cannot make a transaction that has
@@ -257,7 +258,8 @@ not-null violation -- omitting the column is the one shape that works for a
 default, a trigger and a generated key alike. Where nothing fills the key in,
 MySQL refuses the row itself (`Field '<name>' doesn't have a default value`, or
 a not-null error) in strict mode -- `STRICT_TRANS_TABLES`, the default since
-MySQL 5.7 -- and every row of the batch is rolled back. Under a non-strict
+MySQL 5.7 -- and the batch is rolled back, as far as MySQL can roll it back
+(above). Under a non-strict
 `sql_mode` MySQL stores the implicit default instead, so an omitted `CHAR` key
 lands as an empty string and the next such row collides with a duplicate-key
 error. SQLAlchemy emits a Python `SAWarning` (once per column per process under

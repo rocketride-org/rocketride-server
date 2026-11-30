@@ -44,12 +44,13 @@ runs as one committed unit and cannot ``begin``.
 
 Nothing waits for an open transaction to end. The insert lanes run on the
 pipe's connection inside it and see its uncommitted writes, each batch in a
-savepoint released when the whole batch succeeds, so a failure undoes only
-that batch. A generated query, SQL the connected LLM writes for ``get_data``,
-``get_sql`` or the questions lane, is refused while a transaction is open, on
-every database, before the LLM is asked and before any statement is sent: a
-transaction's statements have a known purpose and arrive already written, so
-they go through ``execute``.
+savepoint released when the whole batch succeeds and rolled back to when it
+fails, which undoes that batch's writes, and only those, as far as the
+database can roll them back. A generated query, SQL the connected LLM writes
+for ``get_data``, ``get_sql`` or the questions lane, is refused while a
+transaction is open, on every database, before the LLM is asked and before
+any statement is sent: a transaction's statements have a known purpose and
+arrive already written, so they go through ``execute``.
 """
 
 from __future__ import annotations
@@ -205,6 +206,10 @@ class MissingLlmError(ValueError):
 
 class _QuestionFailed(RuntimeError):
     """A question failed with a message this module wrote for the caller, safe to put on the lanes."""
+
+
+class _TableNotCreated(Exception):
+    """The insert lane's CREATE TABLE created nothing; raised to undo the work it ran in."""
 
 
 # What the caller gets for a failure whose text the node did not write; the cause goes to the log only
@@ -1476,6 +1481,9 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
           commits and goes if it is rolled back, so it is never published. Where DDL would commit the caller's
           transaction (MySQL, MariaDB) the table is created on a connection of the node's own, committed by
           itself, and its map is published.
+        - A CREATE TABLE that fails because the table exists by then (another pipe of this configuration created it
+          after this batch looked) is no failure: the batch inserts into that table with the columns read from it,
+          and publishes nothing, since it created nothing.
 
         Whether a transaction is open is read inside the work, under the pipe connection's lock: a ``begin`` from
         another thread lands either before the work (which then joins it) or after it, never between the read and
@@ -1486,43 +1494,55 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             items: The batch, whose rows decide the columns and their types.
 
         Returns:
-            The new table's column map when it was created inside the caller's transaction; None when the table
-            already existed or its map was published.
+            The column map for this batch alone: of the new table when it was created inside the caller's
+            transaction, or of the table another pipe created after this batch looked. None when the table already
+            existed or its map was published.
 
         Raises:
             RuntimeError: The table does not exist and could not be created.
         """
         table = self.IGlobal.table
-        with db.work() as conn:
-            # Step 1: whether this work joined a transaction, read where the work runs; then a table that exists,
-            # as this pipe's work sees it, needs nothing
-            joined = db.joins_transaction
-            if self.IGlobal._tableExists(conn, table):
-                return None
-            debug(f'Table "{table}" does not exist. Creating it from data structure...')
+        try:
+            with db.work() as conn:
+                # Step 1: whether this work joined a transaction, read where the work runs; then a table that
+                # exists, as this pipe's work sees it, needs nothing
+                joined = db.joins_transaction
+                if self.IGlobal._tableExists(conn, table):
+                    return None
+                debug(f'Table "{table}" does not exist. Creating it from data structure...')
 
-            # Step 2: the map published before the DDL, which alone the new map may replace (step 5); then the DDL
-            # runs where it leaves the caller's transaction as it was: on a connection of the node's own where it
-            # would commit that transaction, otherwise in the work opened above
-            published = self.IGlobal.schema
-            in_transaction = joined and not self.IGlobal._ddl_ends_transaction(conn)
-            if joined and not in_transaction:
-                with self.IGlobal.engine.connect() as own:
-                    created = self.IGlobal._createTableFromData(own, table, items)
-                    if created is not None:
-                        own.commit()
-            else:
-                created = self.IGlobal._createTableFromData(conn, table, items)
+                # Step 2: the map published before the DDL, which alone the new map may replace (step 6); then the
+                # DDL runs where it leaves the caller's transaction as it was: on a connection of the node's own
+                # where it would commit that transaction, otherwise in the work opened above
+                published = self.IGlobal.schema
+                in_transaction = joined and not self.IGlobal._ddl_ends_transaction(conn)
+                if joined and not in_transaction:
+                    with self.IGlobal.engine.connect() as own:
+                        created = self.IGlobal._createTableFromData(own, table, items)
+                        if created is not None:
+                            own.commit()
+                else:
+                    created = self.IGlobal._createTableFromData(conn, table, items)
 
-            # Step 3: a table that could not be created fails the batch, and the work begun above is undone
-            if created is None:
+                # Step 3: a CREATE that created nothing undoes the work begun above (on PostgreSQL its failure
+                # aborted that work)
+                if created is None:
+                    raise _TableNotCreated()
+        except _TableNotCreated:
+            # Step 4: the table may exist all the same, created by another pipe after this one looked: its columns
+            # are read here, after the failed work was undone and inside the caller's transaction when one is open,
+            # and bound by this batch alone; a table that still does not exist fails the batch
+            with db.discarded() as conn:
+                columns = self.IGlobal._getTableSchema(conn, table, publish=False)
+            if not columns:
                 error(f'Failed to create table "{table}". Please create it manually before running the pipeline.')
-                raise RuntimeError(f'Table "{table}" does not exist and could not be created automatically.')
+                raise RuntimeError(f'Table "{table}" does not exist and could not be created automatically.') from None
+            return {name: (col_type, '') for name, col_type in columns}
 
-        # Step 4: a table the caller's transaction holds keeps its map to this batch
+        # Step 5: a table the caller's transaction holds keeps its map to this batch
         if in_transaction:
             return created
-        # Step 5: a committed one is published in one assignment, under the lock refresh_schema publishes under,
+        # Step 6: a committed one is published in one assignment, under the lock refresh_schema publishes under,
         # unless a map was published since the DDL. Such a map may come from a walk that read the table after the
         # DDL, or from one that read it before (the table dropped and created again meanwhile) and published after,
         # and the two cannot be told apart; the map is emptied instead, so this batch's rebuild in _insertBatch
@@ -1537,7 +1557,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
 
         Outside a transaction the batch is a unit of its own, committed when every row of it is in. Inside the
         pipe's open transaction it joins it: the rows are part of the transaction (gone if the caller rolls it
-        back), and the batch runs in a savepoint, so a row the database refuses undoes the batch alone. A
+        back), and the batch runs in a savepoint, so a row the database refuses undoes the batch alone, as far as
+        the database can roll it back (a table that does not roll back, such as MySQL's MyISAM, keeps a write). A
         missing table is then created inside the transaction too, where DDL is transactional (PostgreSQL,
         SQLite); where DDL would commit the caller's transaction (MySQL, MariaDB) it is created on a connection
         of the node's own, committed by itself. The shared column map is published from committed state only:
@@ -1624,8 +1645,9 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         # The lock is released before the Table reflection and before the
         # INSERT. Neither reads `IGlobal.schema` and both are slow.
         #
-        # A table the caller's open transaction created brought its own map
-        # (`batch_schema`), never published; nothing is read for it here.
+        # A table the caller's open transaction created, or one another pipe
+        # created after this batch looked, brought its own map (`batch_schema`),
+        # never published; nothing is read for it here.
         #
         # Inside the caller's transaction the batch binds the columns the
         # transaction sees, read through this pipe's connection, whatever the
@@ -1733,8 +1755,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         # names with case-insensitive matching. Nothing here refuses a row: the
         # node decides only what it must not BIND, and the database decides
         # what it will accept. Every run of the batch shares one unit of work
-        # below, so a row the database refuses rolls the whole batch back and
-        # leaves no row of it behind.
+        # below, so a row the database refuses rolls the whole batch back, as
+        # far as the database can (a table that does not roll back keeps a write).
         insert_values = []
         for item in items:
             if not isinstance(item, dict):
@@ -1817,7 +1839,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             # the batch would hand the caller ids in an order their rows never
             # had. Every run shares one piece of work on this pipe's connection
             # (a unit of its own, or a savepoint of the open transaction), so
-            # the batch stays all-or-nothing exactly as a single executemany was.
+            # the batch rolls back as one, as a single executemany did.
             runs: List[List[Dict[str, Any]]] = []
             previous_keys = None
             for values in insert_values:
@@ -1844,9 +1866,11 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
                             conn.execute(insert(table))
                 debug(f"Inserted {len(insert_values)} records into '{self.IGlobal.table}' in {len(runs)} run(s).")
             except Exception as e:
-                # The work has already rolled back every run of the batch
-                # (and, inside a transaction, only the batch: the caller's
-                # earlier writes stay); nothing of it is written. The full exception --
+                # The work has already rolled back every run of the batch, as
+                # far as the database can roll it back (a table that does not
+                # roll back, such as MySQL's MyISAM, keeps what was written),
+                # and inside a transaction only the batch: the caller's earlier
+                # writes stay. The full exception --
                 # statement echo and bound values included -- goes to the server
                 # log, and the caller gets the driver's own sentence through the
                 # same formatter the `execute` tool uses. That matters more now

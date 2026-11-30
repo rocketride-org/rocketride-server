@@ -309,7 +309,7 @@ Besides `rrext_monitor`, sent the same way over the socket:
 
 | Command                 | Uses                                  | Returns       | Purpose                                          |
 | ----------------------- | ------------------------------------- | ------------- | ------------------------------------------------ |
-| `rrext_get_task_status` | `token` (the control id)              | `TASK_STATUS` (carries `controlId`) | Fetch current status synchronously |
+| `rrext_get_task_status` | `token` (the control id)              | `TASK_STATUS` (carries `controlId` and `address`) | Fetch current status synchronously |
 | `rrext_get_token`       | `projectId` + `source` (+ `teamId`)   | `{ token }`   | Resolve a running task's control id — `teamId` addresses the team's deployed run, omitted = your dev run; finds a control another session started |
 | `execute`               | `{ pipeline, pipelineTraceLevel?, … }`| `{ token, address }` | Start a pipeline; `token` is the control id (transient, never persist it), `address` the stable identity; `pipeline.project_id` is required (`invalid_argument`). Sets the trace level that gates `FLOW` |
 | `restart`               | `{ token, projectId, source, pipeline, teamId?, env? }` | `{ token, address, ... }` | Put the pipeline on the same control in place: the same control id comes back in `token`, and `token`-keyed monitors stay; nothing is started, the next request starts the engine the new pipeline needs, or joins it when it already runs (until then the control's status carries `awaitingRequestAfterRestart: true`, and `TASK` listeners get an `end` with `reason: "restart"`). `token`, the control id, is required: a restart without it is refused (`permission_denied`); with only the project and source, read it with `rrext_get_token` first |
@@ -330,8 +330,10 @@ Besides `rrext_monitor`, sent the same way over the socket:
   `eventTime` but no `logSeq` (and that `begin` no `beginSeq`): they are not
   part of any run's stream.
 - **No dead-letter queue.** If your consumer is offline it misses that window; the
-  next `running` snapshot is the only crash-recovery handle, and a task it lists
-  may have ended and begun again in that window.
+  next `running` snapshot is the live crash-recovery handle. It lists tasks by
+  address: `rrext_get_task_status`, sent an open run's `controlId` as `token`,
+  returns that control's `address` to look for in it. A task it lists may have
+  ended and begun again in that window.
 - **Tenant scoped.** You only receive events for tasks started with your own API
   token.
 

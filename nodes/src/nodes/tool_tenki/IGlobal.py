@@ -518,8 +518,8 @@ class IGlobal(IGlobalBase):
         """Seconds a caller's saved session id is kept: one running stretch plus the pause retention, at most a week.
 
         A session runs until max_duration after its creation or resume, then Luxor pauses it and keeps it for the
-        pause retention; every request that uses it saves the id again, so this outlasts the session's own end
-        by at most one running stretch.
+        pause retention; every request that uses it, and every resume, saves the id again, so this outlasts the
+        session's own end by at most one running stretch.
         """
         return min(self.max_duration_minutes * 60 + self.pause_retention_hours * 3600, _STATE_MAX_TTL_SECS)
 
@@ -761,8 +761,9 @@ class CallerSession:
         The check and the write are one read-modify-write under the key's
         lock, the one the claim takes, so a renewal that ran late never
         writes back an id a concurrent request of the caller replaced with
-        its new session's. Called by the claim, which holds that lock
-        already: it is not taken twice.
+        its new session's. Called on a reconnect and after a resume; the
+        claim, which reconnects holding that lock already, does not take it
+        twice.
         """
         # Step 1: inside the claim's own read-modify-write, the id was just read: the write alone
         ttl = self._glb.session_ttl()
@@ -930,7 +931,7 @@ class CallerSession:
             time.sleep(_RESUME_RETRY_PAUSE_SECS)
 
     def _wait_resumed(self, session: Sandbox, replace: bool) -> str:
-        """Wait until a resumed session runs, and return 'resumed'."""
+        """Wait until a resumed session runs, keep its saved id for a lifetime from now, and return 'resumed'."""
         # Step 1: count the resume first, so calls that failed in this pause see it; an end while waiting drops it
         self._resumes += 1
         try:
@@ -943,6 +944,15 @@ class CallerSession:
                 return self._drop(session, session.state, replace)
             raise SessionUnavailableError(f'session {session.id} did not finish resuming: {e}') from e
         debug(f'tool_tenki: resumed paused session {session.id}')
+
+        # Step 2: a resume starts a new running stretch, which would outlive an id last saved when the request began,
+        # so the id is saved again now, only while it still names this session. Every resume passes here: this
+        # request's own, another request's it waited for, and one given up on that landed after all. A failed save
+        # leaves the earlier expiry and the session in use, so it is logged rather than failing the call
+        try:
+            self._renew(session.id, False)
+        except Exception as e:
+            warning(f'tool_tenki: could not keep the id of resumed session {session.id} for its new lifetime: {e}')
         return 'resumed'
 
     @staticmethod

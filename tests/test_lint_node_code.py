@@ -468,32 +468,6 @@ def test_identity_taint_breaks_skip_the_loop_else_and_finally_sees_handler_state
     ]
 
 
-def test_identity_taint_follows_a_case_capture(tmp_path):
-    """A case pattern binds its captures from the subject: a captured identity is followed, a recapture of a clean subject is clean."""
-    node = write_node(
-        tmp_path,
-        {
-            'IInstance.py': """
-                class IInstance:
-                    def captured(self):
-                        match self.caller.userId:
-                            case owner if owner:
-                                self.store.put(owner, 1)
-
-                    def recaptured(self):
-                        owner = self.caller.userId
-                        match self.mode:
-                            case owner:
-                                self.store.put(owner, 2)
-            """
-        },
-    )
-    lines = (node / 'IInstance.py').read_text(encoding='utf-8').splitlines()
-    found = [(f.rule, lines[f.line - 1].strip()) for f in LINT.lint_node(node)]
-    # The first capture holds the identity; the second rebinds owner to the mode before its body runs
-    assert found == [('identity-persist', 'self.store.put(owner, 1)')]
-
-
 def test_logging_and_the_doors_are_not_identity_sinks(tmp_path):
     node = write_node(
         tmp_path,
@@ -1004,50 +978,18 @@ def test_an_annotated_alias_is_an_alias_and_a_bare_annotation_is_not(tmp_path):
     ) == [('param-in-global', "self.edge = cfg.get('maxEdge')")]
 
 
-def test_a_case_guard_and_a_handler_type_are_read_with_the_alias_in_effect(tmp_path):
-    """A case guard and an except clause's type run where they stand: a param read through an alias in either is refused."""
+def test_a_handler_type_is_read_with_the_alias_in_effect(tmp_path):
+    """An except clause's type runs where it stands: a param read through an alias in it is refused."""
     assert _param_reads(
         tmp_path,
         [
             'cfg = self.config',
-            'match self.mode:',
-            "    case 'fast' if cfg.get('maxEdge'):",
-            '        pass',
             'try:',
             '    self.prepare()',
             "except cfg.get('maxEdge', OSError):",
             '    pass',
         ],
-    ) == [
-        ('param-in-global', "case 'fast' if cfg.get('maxEdge'):"),
-        ('param-in-global', "except cfg.get('maxEdge', OSError):"),
-    ]
-
-
-def test_a_case_pattern_binds_its_captures_before_its_guard_and_body(tmp_path):
-    """A value pattern reads through the alias; a capture rebinds its name from the subject, off the alias or onto it."""
-    # A value pattern reads cfg as its case is tried; the capture of self.options hides cfg in that case's
-    # guard and body only (no case need be taken, so cfg still aliases after the match); a capture of
-    # self.config is an alias
-    assert _param_reads(
-        tmp_path,
-        [
-            'cfg = self.config',
-            'match self.options:',
-            '    case cfg.maxEdge:',
-            '        pass',
-            "    case cfg if cfg.get('maxEdge'):",
-            "        self.edge = cfg.get('maxEdge')",
-            'match self.config:',
-            "    case {'mode': 'fast'} as conf:",
-            "        self.mode = conf.get('maxEdge')",
-            "self.after = cfg.get('maxEdge')",
-        ],
-    ) == [
-        ('param-in-global', 'case cfg.maxEdge:'),
-        ('param-in-global', "self.mode = conf.get('maxEdge')"),
-        ('param-in-global', "self.after = cfg.get('maxEdge')"),
-    ]
+    ) == [('param-in-global', "except cfg.get('maxEdge', OSError):")]
 
 
 @pytest.mark.parametrize('argv', [['--all'], ['no-such-node-dir'], ['--all', 'no-such-root']])
@@ -1091,8 +1033,11 @@ def test_a_closing_hook_on_an_instance_class_is_refused(tmp_path):
             """
         },
     )
-    # Both instance classes (one only by its base) are refused; a class of another kind is not a node hook
-    assert _flagged(node) == [('closing-hook', 'def closing(self):'), ('closing-hook', 'def closing(self):')]
+    # Both instance classes (one only by its base) are refused, each by name; a class of another kind is not a node hook
+    assert [(f.rule, f.message.split(':')[0]) for f in LINT.lint_node(node)] == [
+        ('closing-hook', 'Shared.closing'),
+        ('closing-hook', 'IInstance.closing'),
+    ]
 
 
 def test_a_release_inside_flush_is_refused(tmp_path):
@@ -1258,8 +1203,10 @@ def test_an_unguarded_release_in_close_is_refused(tmp_path):
     ]
 
 
-def test_a_release_in_a_local_function_close_calls_is_refused(tmp_path):
-    """A local function close calls by name is followed, guarded only where the call is; one never called is not."""
+def test_a_definition_in_close_is_refused_and_not_followed(tmp_path):
+    """A function, lambda or class defined in close, or in a method close calls, is refused; close-unguarded does not look inside it."""
+    # unused's default releases as close defines it, drop and the lambda release when called: each is
+    # refused where it is defined and none of their releases is followed. flush may define a local function
     node = write_node(
         tmp_path,
         {
@@ -1269,57 +1216,32 @@ def test_a_release_in_a_local_function_close_calls_is_refused(tmp_path):
                         def drop():
                             self.handle.close()
 
-                        def guarded():
-                            self.cache.close()
+                        def unused(result=self.cache.close()):
+                            pass
 
-                        def unused():
-                            self.other.close()
-
+                        later = lambda: self.other.close()
                         drop()
-                        try:
-                            guarded()
-                        except OSError as e:
-                            warning(str(e))
+                        later()
+                        self._sweep()
+
+                    def _sweep(self):
+                        class Sweeper:
+                            pass
+
+                    def flush(self):
+                        def emit():
+                            self.instance.writeText('x')
+
+                        emit()
             """
         },
     )
-    assert _flagged(node) == [('close-unguarded', 'self.handle.close()')]
-
-
-def test_a_local_call_resolves_its_names_as_python_does(tmp_path):
-    """A callee's parameter hides an enclosing function of its name, and a callee sees the functions around its definition."""
-    # run's drop is its parameter, so the releasing drop never runs; helper is defined in close, so the
-    # sweep it calls is close's (which releases) even when outer, whose own sweep does not, calls it
-    node = write_node(
-        tmp_path,
-        {
-            'IInstance.py': """
-                class IInstance:
-                    def close(self):
-                        def drop():
-                            self.handle.close()
-
-                        def run(drop):
-                            drop()
-
-                        def sweep():
-                            self.cache.close()
-
-                        def helper():
-                            sweep()
-
-                        def outer():
-                            def sweep():
-                                pass
-
-                            helper()
-
-                        run(lambda: None)
-                        outer()
-            """
-        },
-    )
-    assert _flagged(node) == [('close-unguarded', 'self.cache.close()')]
+    assert _flagged(node) == [
+        ('unsupported-construct', 'def drop():'),
+        ('unsupported-construct', 'def unused(result=self.cache.close()):'),
+        ('unsupported-construct', 'later = lambda: self.other.close()'),
+        ('unsupported-construct', 'class Sweeper:'),
+    ]
 
 
 def test_a_try_whose_handlers_let_a_release_fail_guards_nothing(tmp_path):
@@ -1382,10 +1304,76 @@ def test_a_raising_handler_ahead_of_a_containing_one_leaves_its_try_body_unguard
     assert _flagged(node) == [('close-unguarded', 'self.handle.close()')]
 
 
+def test_a_qualified_exception_spelled_like_a_builtin_guards_nothing(tmp_path):
+    """A library's own ValueError cannot be told from the built-in, so a try whose handlers reach one guards nothing."""
+    # Refused: a qualified handler reached first, re-raising or not. Guarded: a handler ahead of it
+    # decides, so it is never reached
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except client_errors.ValueError:
+                            raise
+                        except Exception:
+                            pass
+                        try:
+                            self.proc.kill()
+                        except client_errors.KeyError:
+                            pass
+                        try:
+                            self.tmp.unlink()
+                        except Exception:
+                            pass
+                        except client_errors.ValueError:
+                            raise
+            """
+        },
+    )
+    assert _flagged(node) == [('close-unguarded', 'self.handle.close()'), ('close-unguarded', 'self.proc.kill()')]
+
+
+def test_a_match_statement_is_refused_and_not_followed(tmp_path):
+    """A match anywhere in node code is one finding of its own, and the rules that follow statements do not look inside it."""
+    # The param read through cfg in beginGlobal's case and the release in close's case are not followed
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IGlobal:
+                    def beginGlobal(self):
+                        cfg = self.config
+                        match self.mode:
+                            case 'fast':
+                                self.edge = cfg.get('maxEdge')
+
+                class IInstance:
+                    def close(self):
+                        match self.mode:
+                            case _:
+                                self.handle.close()
+
+                    def describe(self):
+                        match self.mode:
+                            case _:
+                                return 'mode'
+            """
+        },
+        _MAX_EDGE_PARAM,
+    )
+    lines = (node / 'IInstance.py').read_text(encoding='utf-8').splitlines()
+    matches = [number for number, line in enumerate(lines, start=1) if line.strip() == 'match self.mode:']
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.line) for f in findings] == [('unsupported-construct', number) for number in matches]
+    assert all('use if/elif' in f.message for f in findings)
+
+
 @pytest.mark.skipif(sys.version_info < (3, 11), reason='except* needs Python 3.11')
-def test_a_try_with_except_star_guards_nothing(tmp_path):
-    """A handler of a try with except* takes only its own part of an exception group, so the try guards no release."""
-    # Both refused: a handler naming a release's failure, and one naming every exception
+def test_a_try_with_except_star_is_refused_and_not_followed(tmp_path):
+    """A try with except* is one finding of its own; close-unguarded does not look inside it."""
     node = write_node(
         tmp_path,
         {
@@ -1396,48 +1384,12 @@ def test_a_try_with_except_star_guards_nothing(tmp_path):
                             self.handle.close()
                         except* OSError:
                             pass
-                        try:
-                            self.proc.kill()
-                        except* Exception as group:
-                            warning(str(group))
             """
         },
     )
-    assert _flagged(node) == [('close-unguarded', 'self.handle.close()'), ('close-unguarded', 'self.proc.kill()')]
-
-
-def test_a_release_in_a_case_guard_is_refused(tmp_path):
-    """A case guard runs where its match stands: a release in it, or in a method it calls, is refused."""
-    # A lambda in a guard is built, never called, so the release inside it runs nothing; the
-    # last case's release is inside a guarding try
-    node = write_node(
-        tmp_path,
-        {
-            'IInstance.py': """
-                class IInstance:
-                    def close(self):
-                        match self.mode:
-                            case 'fast' if self.handle.close():
-                                pass
-                            case 'slow' if self._stop():
-                                pass
-                            case 'lazy' if (lambda: self.other.close()):
-                                pass
-                            case _:
-                                try:
-                                    self.tmp.unlink()
-                                except OSError as e:
-                                    warning(str(e))
-
-                    def _stop(self):
-                        self.proc.kill()
-            """
-        },
-    )
-    assert _flagged(node) == [
-        ('close-unguarded', "case 'fast' if self.handle.close():"),
-        ('close-unguarded', 'self.proc.kill()'),
-    ]
+    findings = LINT.lint_node(node)
+    assert _flagged(node) == [('unsupported-construct', 'try:')]
+    assert 'use except' in findings[0].message
 
 
 def test_a_release_in_a_handler_type_is_refused(tmp_path):
@@ -1550,9 +1502,37 @@ def test_a_local_name_is_not_the_module_constant_it_shadows(tmp_path):
             """
         },
     )
+    # The one finding is the read inside module_constant, on the line after its def
+    lines = (node / 'IInstance.py').read_text(encoding='utf-8').splitlines()
+    module_read = lines.index('    def module_constant(self):') + 2
     findings = LINT.lint_node(node)
-    assert [f.rule for f in findings] == ['state-key']
+    assert [(f.rule, f.line) for f in findings] == [('state-key', module_read)]
     assert 'legacy' in str(findings[0])
+
+
+def test_a_comprehension_target_does_not_rebind_the_module_constant(tmp_path):
+    """A comprehension's target binds only inside it: the module constant of that name is still checked outside it."""
+    # A module-level and a function-level comprehension both name their target KEY; the read after
+    # them is the module's 'legacy' (the one finding)
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                KEY = 'legacy'
+                LABELS = [KEY for KEY in ('label',)]
+
+                class IInstance(IInstanceBase):
+                    def run(self):
+                        names = [KEY.upper() for KEY in LABELS]
+                        self.state.get(KEY)
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert _flagged(node) == [('state-key', 'self.state.get(KEY)')]
+    assert '"legacy"' in findings[0].message
 
 
 def test_a_module_constant_rebound_at_run_time_is_not_checked_at_its_old_literal(tmp_path):

@@ -4466,10 +4466,10 @@ class TaskServer(DAPBase):
         engine announce nothing.
 
         The submit chose the control because it runs the submitted spec. A
-        restart that put another spec on it, or a terminate, while the submit
-        waited, leaves a control that is not the one chosen: the submit is
-        refused, as a request is whose control was restarted while its engine
-        started, and never puts the submitted spec back over the restart.
+        restart that put another pipeline on it, a terminate or an operator's
+        stop while the submit waited refuses it, as a request is refused whose
+        control was restarted while its engine started: it never puts the
+        submitted spec back over the restart.
 
         Args:
             control: The live control the submit reuses.
@@ -4479,22 +4479,31 @@ class TaskServer(DAPBase):
                 submit chose ``control`` by).
 
         Raises:
-            TaskError: TASK_ENGINE_UNAVAILABLE when the control was removed,
-                or no longer runs the submitted spec, once the barrier lifted.
+            TaskError: TASK_ENGINE_UNAVAILABLE when, once the barrier lifted,
+                the control is removed, restarted or its engine stopped by an operator.
         """
-        # Step 1: whatever holds the barrier goes first; no await separates the
-        # wait from setting this submit's own, so these run one at a time
+        # Step 1: the pipeline the control was chosen on is kept; whatever holds the barrier goes first, and no await
+        # separates the wait from setting this submit's own, so these run one at a time
+        chosen = control.pipeline
         while control.restarting is not None:
             await control.restarting.wait()
 
-        # Step 1a: the control as it is now: still registered, still running the spec it was chosen for
-        if self._task_control.get(control.key) is not control or not matches(control):
+        # Step 1a: the control as it is now: registered, running the spec it was chosen for, on the pipeline it had
+        # then or on this one (a restart keeping both keys still changes the parameters map)
+        if (
+            self._task_control.get(control.key) is not control
+            or not matches(control)
+            or control.pipeline not in (chosen, spec.pipeline)
+        ):
             raise TaskError(
                 TaskError.ENGINE_UNAVAILABLE,
                 f'Task "{control.id}" was restarted while this call waited to update it; send the request again',
                 address=control.address,
                 engineKey=control.spec_engine_key,
             )
+
+        # Step 1b: an operator who stopped its engine meanwhile marked it: refused once, as a restart is
+        self._check_engine_available(control)
 
         # Step 2: the values go on the control under the barrier, and a move is
         # told before the barrier lifts
@@ -5211,8 +5220,8 @@ class TaskServer(DAPBase):
             if not built and control.restarting is None:
                 control.restarting = joining
 
-        # Step 3: through the start gate; while the request waits there the
-        # control reads 'starting'
+        # Step 3: through the start gate; while any request waits there the
+        # control reads 'starting' (counted: no await before the try below)
         if moved is not None:
             self.debug_message(f'Task "{control.id}" request after a restart, starting or joining "{shape.key}"')
         else:
@@ -5220,7 +5229,7 @@ class TaskServer(DAPBase):
                 f'Task "{control.id}" request on a stopped engine ({current.dormant_reason}), '
                 f'starting "{current.engine_key}" again'
             )
-        control.engine_starting = True
+        control.engine_starting += 1
         try:
             try:
                 engine = await self._acquire_engine(shape.key, _build, _hold, credential=credential)
@@ -5252,8 +5261,8 @@ class TaskServer(DAPBase):
                 raise
 
             finally:
-                # Step 5: the gate is behind this request either way
-                control.engine_starting = False
+                # Step 5: this request left the gate either way; another still there keeps it 'starting'
+                control.engine_starting -= 1
 
             # Step 6: an engine this request started told the control's listeners
             # its run began; one it joined, already running for another holder,
@@ -5290,7 +5299,7 @@ class TaskServer(DAPBase):
         (``TaskControl.restarting``: an earlier restart or a submit's values
         still being applied or their move told, or a request still telling
         the run began on an engine it joined), and open requests finish on
-        what they opened on. The ttl, the trace level
+        what they opened on. The ttl, the trace level (each kept when omitted)
         and a ``launch`` control's launching connection follow the request.
 
         Args:
@@ -5361,10 +5370,10 @@ class TaskServer(DAPBase):
             # Step 3: everything a start resolves for it, the new engine key
             # and global key included. The declared roots resolve through the
             # owner's session, as at the control's start: the restarting one
-            # (verified above) for a run with a caller, none for an unattended run
-            ttl = args.get('ttl', control.ttl)
-            candidate.ttl = CONST_DEFAULT_TTL if ttl is None else int(ttl)
-            candidate.trace_level = args.get('pipelineTraceLevel', control.trace_level)
+            # (verified above) for a run with a caller, none for an unattended
+            # run. A ttl sent is checked now; what is omitted is read at step 6
+            if 'ttl' in args:
+                candidate.ttl = CONST_DEFAULT_TTL if args['ttl'] is None else int(args['ttl'])
             shape = await self._build_spec(
                 candidate,
                 args,
@@ -5416,8 +5425,13 @@ class TaskServer(DAPBase):
             try:
                 moved = await self._apply_spec(control, candidate, shape)
 
-                # Step 6: what belongs to the control and to neither key
-                self._set_caller_settings(control, ttl=candidate.ttl, trace_level=candidate.trace_level, conn=conn)
+                # Step 6: what belongs to the control and to neither key, refused as above when a terminate landed
+                # while the apply settled its drains; an omitted setting keeps the control's value as it is now
+                if self._task_control.get(control.key) is not control:
+                    raise PermissionError('Access denied: not your control, or it no longer exists')
+                ttl = candidate.ttl if 'ttl' in args else control.ttl
+                trace_level = args.get('pipelineTraceLevel', control.trace_level)
+                self._set_caller_settings(control, ttl=ttl, trace_level=trace_level, conn=conn)
 
                 # Step 7: a control moved off its engine reads stopped until its
                 # next request: its monitors and the task-channel listeners are

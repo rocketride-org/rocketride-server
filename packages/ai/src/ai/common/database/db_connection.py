@@ -55,13 +55,14 @@ _PLACEHOLDER_RE = re.compile(r'\$(\d+)')
 _DOLLAR_TAG_RE = re.compile(r'\$([A-Za-z_][\w]*)?\$')
 
 _SAVEPOINT_STMT = re.compile(
-    # Postgres accepts RELEASE and ROLLBACK TO without the SAVEPOINT keyword,
-    # and ROLLBACK WORK TO / ROLLBACK TRANSACTION TO; every form must route
-    # through begin_nested() rather than falling through to raw execution,
-    # which would desync the savepoint stack from reality. The name is bare or
-    # double-quoted ("" inside it is one quote), and both spellings of one name
-    # key one savepoint (_savepoint). A backtick-quoted name (MySQL) is not
-    # recognised and is sent as written.
+    # The savepoint statements the pipe manages itself (PipeConnection._savepoint), recognised only as one bare
+    # statement, with an optional trailing semicolon, in these forms: SAVEPOINT x, RELEASE [SAVEPOINT] x, and
+    # ROLLBACK [WORK | TRANSACTION] TO [SAVEPOINT] x, where x is a bare name or a double-quoted one ("" inside it
+    # is one quote); both spellings of one name key one savepoint. Nothing more is read: any other text (a comment
+    # inside the statement, a backtick-quoted name, a second statement) is sent as written, and the database
+    # applies it inside the transaction like any SQL. The only loss is that the managed savepoints do not know of
+    # it: a savepoint it takes is unknown to the forms above, and one of the pipe's it discards fails once when
+    # the pipe next ends it (_savepoint).
     r'^\s*(?:(?P<sp>savepoint)|(?P<rel>release)(?:\s+savepoint)?'
     r'|(?P<rb>rollback)(?:\s+(?:work|transaction))?\s+to(?:\s+savepoint)?)'
     r'\s+(?:"(?P<quoted>(?:[^"]|"")+)"|(?P<name>[A-Za-z_][\w$]*))\s*;?\s*$',
@@ -456,8 +457,9 @@ class PipeConnection:
 
         - No transaction: a unit of its own (``unit``), committed when the block ends, rolled back when it raises.
         - A transaction open: the block runs inside it, in a savepoint released when the block ends (its work is
-          part of the transaction from then on) and rolled back when it raises, so a failure undoes only this work:
-          the caller's earlier writes stay, and on PostgreSQL the transaction is usable again.
+          part of the transaction from then on) and rolled back when it raises, so a failure undoes only this work,
+          as far as the database can roll it back: the caller's earlier writes stay, and on PostgreSQL the
+          transaction is usable again.
         - ``begin`` on a database without transactions: the connection as it is; every statement is applied when
           it is sent, as it would be outside.
 
@@ -594,7 +596,8 @@ class PipeConnection:
                 with self.unit() as conn:
                     return _run_statement(conn, sql, params, row_mode, max_rows)
             with self.connection() as conn:
-                # Step 2: inside the transaction, a savepoint statement maps onto a nested transaction
+                # Step 2: inside the transaction, a savepoint statement in a form the pipe recognises maps onto its
+                # managed savepoints; anything else is sent as written below
                 match = _SAVEPOINT_STMT.match(sql)
                 if match:
                     self._savepoint(conn, match)
@@ -710,21 +713,28 @@ class PipeConnection:
             self._drop()
 
     def _savepoint(self, conn: Connection, match: re.Match) -> None:
-        """Map savepoint statements onto SQLAlchemy nested transactions.
+        """Map a savepoint statement the pipe recognises onto the savepoints it manages (SQLAlchemy nested transactions).
 
         Raw SAVEPOINT SQL cannot recover a connection after a DBAPI error
         (SQLAlchemy raises PendingRollbackError); ``begin_nested()`` is the
         supported path. Matches Postgres semantics: RELEASE destroys the target
         and every later savepoint; ROLLBACK TO destroys later savepoints but
         KEEPS the target re-rollbackable (the rolled-back SQLAlchemy object is
-        inactive, so the target is re-minted via a fresh ``begin_nested()``).
+        inactive, so the savepoint the rollback left in place is released and the
+        target taken again: repeated rollbacks to one name hold one savepoint).
+
+        SQL sent as written can discard a savepoint the pipe still holds (a ROLLBACK TO a savepoint the pipe did not
+        take, a COMMIT sent as SQL, DDL on MySQL). Ending that one fails in the database's words, as the same
+        statement would on the database itself, and the pipe forgets it: a repeat is refused as unknown, and the
+        failed end leaves nothing behind that refuses the pipe's next statement.
 
         Args:
             conn: The connection the transaction is open on.
             match: The ``_SAVEPOINT_STMT`` match of the statement.
 
         Raises:
-            ValueError: RELEASE or ROLLBACK TO names a savepoint this transaction never took.
+            ValueError: RELEASE or ROLLBACK TO names a savepoint the pipe does not hold.
+            TransactionAbortedError: RELEASE in a transaction PostgreSQL aborted; nothing is sent.
         """
         # Step 1: the savepoint's key, as the database names it: a quoted name as written (its doubled quotes made
         # one), a bare name folded to lower case, so SAVEPOINT x and ROLLBACK TO SAVEPOINT "x" are one savepoint
@@ -734,20 +744,32 @@ class PipeConnection:
         if match.group('sp'):
             self._savepoints.append((name, conn.begin_nested()))
             return
-        # Step 3: RELEASE / ROLLBACK TO resolve the target and every later savepoint, newest first
+        # Step 3: PostgreSQL refuses a RELEASE in an aborted transaction and keeps the savepoint for the ROLLBACK TO
+        # that recovers it; the pipe refuses it before anything is sent, so it keeps the savepoint as well
+        is_release = bool(match.group('rel'))
+        if is_release and _transaction_aborted(conn):
+            raise TransactionAbortedError(
+                'An earlier statement aborted the transaction: roll back to a savepoint first.'
+            )
+        # Step 4: RELEASE / ROLLBACK TO end the target and every later savepoint, newest first. Each leaves the
+        # stack before it is ended, so one whose end fails is forgotten, and the older ones stay for finish
         for i in range(len(self._savepoints) - 1, -1, -1):
             if self._savepoints[i][0] == name:
-                is_release = bool(match.group('rel'))
-                # Resolve BEFORE deleting: if a commit/rollback raises mid-unwind,
-                # unresolved entries stay on the stack, and the transaction's
-                # COMMIT or ROLLBACK (finish) ends them with it.
-                for j in range(len(self._savepoints) - 1, i - 1, -1):
-                    savepoint = self._savepoints[j][1]
-                    if savepoint.is_active:
+                while len(self._savepoints) > i:
+                    savepoint = self._savepoints.pop()[1]
+                    try:
                         savepoint.commit() if is_release else savepoint.rollback()
-                    del self._savepoints[j]
-                # ROLLBACK TO keeps the target, so it is taken again
+                    except BaseException:
+                        # A failed RELEASE leaves SQLAlchemy holding the savepoint as the connection's current one,
+                        # which refuses every later statement; a rollback of the now inactive handle sends nothing
+                        # and lets go of it (a failed ROLLBACK TO lets go by itself)
+                        if is_release:
+                            savepoint.rollback()
+                        raise
+                # Step 5: ROLLBACK TO keeps its target: the savepoint the rollback left in place is released, and the
+                # target taken again in its place
                 if not is_release:
+                    conn.dialect.do_release_savepoint(conn, savepoint._savepoint)
                     self._savepoints.append((name, conn.begin_nested()))
                 return
         raise ValueError(f'unknown savepoint: {name}')

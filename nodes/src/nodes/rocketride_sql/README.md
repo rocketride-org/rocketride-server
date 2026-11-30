@@ -103,8 +103,7 @@ transaction open has it rolled back. A tool call that names no pipe runs as
 one committed unit on a connection of its own. While a transaction is open on
 a pipe, the insert lanes run inside it on that pipe and see its uncommitted
 writes: an insert batch runs in a savepoint released when the whole batch
-succeeds, so a failure undoes only that batch, and the rows it inserted commit
-or roll back with the transaction. A generated query is refused while a
+succeeds and rolled back to when it fails. A generated query is refused while a
 transaction is open: get_data, get_sql and the questions lane answer that a
 generated query cannot run inside a transaction, before the LLM is asked and
 before anything reaches the database. Run the SQL directly with execute, or
