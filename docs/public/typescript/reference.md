@@ -120,9 +120,11 @@ belongs to one pipe: `transaction()` opens a pipe, sends `begin` on it, runs its
 statements there and ends with `commit` or `rollback` and the pipe's close. The
 server reaps a pipe that receives no call for 60 seconds and rolls its
 transaction back; the SDK sends no keepalive, so keep a transaction's statements
-together. The node's generated-query tools, its questions lane and its insert
-lanes on that pipe join the open transaction and see its uncommitted writes,
-each in a savepoint, so a failure undoes only that work.
+together. The node's insert lanes on that pipe join the open transaction and
+see its uncommitted writes, each batch in a savepoint, so a failed batch undoes
+only itself. Its generated-query tools and its questions lane are refused while
+the transaction is open: send the transaction's SQL with `tx.query()`, or
+commit or roll back first.
 
 | Method | Signature | Description |
 | --- | --- | --- |

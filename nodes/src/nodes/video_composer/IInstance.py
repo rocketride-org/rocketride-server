@@ -115,15 +115,18 @@ class IInstance(IInstanceBase):
     def close(self):
         """Release the object's frame buffers; output went in flush().
 
-        A frame still buffered here came from an image stream the producer
-        never ended: the base delivers that END in close, after the flush
-        pass, so the frame is reported and dropped. close writes nothing.
+        The base ends an image stream the producer never ended before each
+        flush once it holds every byte it declared, so its frame is in that
+        flush's video. A frame still buffered here came from a stream that
+        became complete only after the last flush: the base ended it as the
+        object closed, after the video was encoded, so it is reported and
+        dropped. close writes nothing.
         """
         # Report the frames no flush took, then let every buffer go
         if self._frames:
             warning(
-                f'video_composer: {len(self._frames)} frame(s) completed after the flush (their image stream '
-                'ended only as the object closed) and are not in the video'
+                f'video_composer: {len(self._frames)} frame(s) completed after the last flush (their image stream '
+                'became complete only after it and was ended as the object closed) and are not in the video'
             )
         self._cleanup()
 
