@@ -88,13 +88,13 @@ async def test_no_key_with_no_host_configured_starts(monkeypatch):
 @pytest.mark.parametrize('host', ['0.0.0.0', '::', '10.0.0.5'])
 async def test_no_key_on_a_network_address_refuses_to_start(monkeypatch, host):
     monkeypatch.delenv('ROCKETRIDE_APIKEY', raising=False)
-    with pytest.raises(RuntimeError, match='ROCKETRIDE_APIKEY'):
+    with pytest.raises(SystemExit, match='ROCKETRIDE_APIKEY'):
         await _account(monkeypatch).init_account(SimpleNamespace(config={'host': host}))
 
 
 async def test_empty_key_counts_as_no_key(monkeypatch):
     monkeypatch.setenv('ROCKETRIDE_APIKEY', '')
-    with pytest.raises(RuntimeError, match='ROCKETRIDE_APIKEY'):
+    with pytest.raises(SystemExit, match='ROCKETRIDE_APIKEY'):
         await _account(monkeypatch).init_account(SimpleNamespace(config={'host': '0.0.0.0'}))
 
 
