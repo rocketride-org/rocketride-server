@@ -167,21 +167,37 @@ class IInstance(IInstanceBase):
         self._start_times = []
         self._frame_ordinal = 0
 
-    def close(self):
-        """Close the video stream and generate table output if applicable.
+    def flush(self):
+        """Write a markdown table of the frames extracted since the previous flush, for a table listener.
 
-        Generates a markdown table of frame timestamps if the instance has a table listener.
+        May run more than once per object: each run takes the rows gathered
+        since the previous one and starts gathering again, so a flush with no
+        new frame writes nothing. The frame numbers keep counting across the
+        flushes of one object.
         """
-        # If we are listening on tables
-        if self.instance.hasListener('table') and len(self._start_times) > 0:
-            # Generate the table
-            table = Table.generate_markdown_table(
-                headers=['Frame', 'Seconds', 'Time Stamp'],
-                data=self._start_times,
-            )
+        # Step 1: the rows since the previous flush, taken whether or not a table goes out
+        rows, self._start_times = self._start_times, []
 
-            # Send it off
+        # Step 2: one table of them, for a table listener; nothing when no frame arrived
+        if rows and self.instance.hasListener('table'):
+            table = Table.generate_markdown_table(headers=['Frame', 'Seconds', 'Time Stamp'], data=rows)
             self.instance.writeTable(table)
+
+    def close(self):
+        """Release the object's table rows; output went in flush().
+
+        A row still here came from a video stream the producer never ended:
+        the base delivers that END in close, after the flush pass, so its
+        frames went out on the other lanes but the table has gone already.
+        They are reported, not written: close writes nothing.
+        """
+        # Report the rows no flush took, then let them go
+        if self._start_times:
+            warning(
+                f'frame_grabber: {len(self._start_times)} frame(s) were extracted after the flush (their video '
+                'stream ended only as the object closed); the table leaves them out'
+            )
+        self._start_times = []
 
     def writeVideo(self, action: AVI_ACTION, mimeType: str, buffer: bytes):  # pylint: disable=C0103
         """Write video data to the frame extractor.

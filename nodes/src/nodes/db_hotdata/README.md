@@ -1,10 +1,10 @@
 # db_hotdata
 
-A database and tool node backed by [Hotdata](https://www.hotdata.dev/) — use a fresh ephemeral database per pipeline run or attach separate runs to one shared database.
+A database and tool node backed by [Hotdata](https://www.hotdata.dev/) — give each caller a scratch database of their own, or attach every run to one shared database.
 
 ## What it does
 
-By default, the first time the node is used it provisions a Hotdata database with a TTL, and `endGlobal` deletes it. That makes it the right choice for scratch work — pull a dataset in, join and aggregate it, emit the answer, leave nothing behind. It can also attach to an existing database when data needs to be shared across pipeline runs.
+By default, the first time a caller uses the node it provisions a Hotdata database for that caller with a TTL (the **Database lifetime** setting). The database is the caller's working area: their later requests reuse it, no other caller ever sees it, and Hotdata deletes it when the TTL ends. That makes it the right choice for scratch work — pull a dataset in, join and aggregate it, emit the answer, and let it expire. It can also attach to an existing database when data needs to be shared across callers and pipeline runs.
 
 As a pipeline node it takes natural-language questions on the `questions` lane and emits results on `table` / `text` / `answers`, and it loads structured rows arriving on the `answers` lane. As a tool node an agent drives it directly.
 
@@ -49,13 +49,18 @@ Set an API key and workspace ID on the node (the key can come from the `ROCKETRI
 
 For natural-language querying, wire an LLM to the node's `llm` control connection (see `examples/db_hotdata.pipe`). Raw SQL through the `execute` tool works without one.
 
+### Database lifetime
+
+How long a caller's scratch database lives, counted from its creation: 1 hour, 24 hours (the default) or 7 days. The node keeps the database's id in the caller's node state (key `db_hotdata.database.<digest of the account and lifetime>`) for that long less ten minutes, so the caller's later requests, in any pipeline with the same Hotdata account and lifetime, reuse it and never start on a database about to expire. Once the saved id has expired, the caller's next request creates a new, empty database; Hotdata deletes the old one at its TTL. Nothing else deletes a scratch database: nothing tells the node that a caller has left. The setting does not apply to an attached database (**Existing database ID**).
+
 ## Limitations
 
 - **The SQL surface is read-only.** `INSERT`, `UPDATE`, `DELETE` and all DDL are rejected by the server. `load_data` is the only way to get data in, and it uploads rather than issuing SQL.
 - `allow_execute` is an application-level gate on raw SQL. It is **not** write protection — the SQL surface rejects writes regardless. It exists to keep untrusted callers from running expensive scans, which are billed per TB scanned.
 - **`load_data` is a write path, and the SQL read-only guarantee does not cover it.** `replace`, `update` and `delete` modes overwrite or remove existing rows, so they are disabled unless `allow_destructive_load` is on. Without that gate an agent asked to "delete the bad rows" will route around the SQL guard by calling `load_data` with `mode=replace`. Default is append/upsert only.
 - One statement per call; `SHOW TABLES` and `SHOW COLUMNS` error, so use `information_schema` or `DESCRIBE`.
-- **Ephemeral data is destroyed when the run ends.** The configured TTL is only a fallback for a crashed engine. An attached database is left in place instead, and the `ttl` field does not apply to it — its expiry is whatever the creator set, so a database created with no TTL is never cleaned up automatically.
+- **Scratch data is destroyed when the database's lifetime ends**, whatever the caller is doing: a request that starts within ten minutes of the end gets a new, empty database instead, and a request still running when it ends loses it. An attached database is left in place instead, and the `ttl` field does not apply to it — its expiry is whatever the creator set, so a database created with no TTL is never cleaned up automatically.
+- Two first requests of one caller that start together may each create a database; the one saved first is kept and the other is deleted at once.
 - With a Database API Token, both `GET /v1/databases/{id}` and `DELETE /v1/databases/{id}` return 403, so attached databases rely on their TTL for cleanup.
 - **Writes to one table are serialized server-side.** A second concurrent writer is refused
   with `409 RESOURCE_LOCKED` ("retry shortly"). The node replays those — the request is
@@ -88,11 +93,11 @@ tolerated. Anything with no JSON in it raises rather than leaving an empty table
 
 Create the database **outside any pipeline** — over the REST API, by whoever owns the demo — then pass its ID to every run through `database_id`. Those runs attach to it instead of creating their own, so their agents can share tables and query results.
 
-Do not let a pipeline run create the database and then hand its ID to later runs. A database this node created is owned by that run and is deleted at its teardown, so the ID goes stale the moment the creating run ends — and a consumer still attached to it loses the database underneath itself. Sharing only works reliably when the database outlives every run that uses it, which means nothing that deletes it can be one of them.
+Do not let a pipeline run create the database and then hand its ID to later runs. A scratch database this node created is one caller's and is deleted when its lifetime ends, so the ID goes stale then — and a consumer still attached to it loses the database underneath itself. Sharing only works reliably when the database outlives every run that uses it, which means nothing that deletes it can be one of them.
 
 An attached database is never deleted by this node; managing its lifetime, including its TTL, is the caller's responsibility.
 
-**Indexes on a shared database have to be built outside the node.** `build_index` needs the database's `default_connection_id`, and a Database API Token gets 403 from `GET /v1/databases/{id}`, so an attached run cannot read it back — the node raises a clear error rather than guessing. There is no pipeline run that can do it either: a database created outside a pipeline has no owning run, and a database a run created is deleted when that run ends. So whoever creates the shared database keeps the `default_connection_id` from the create response and builds indexes itself:
+**Indexes on a shared database have to be built outside the node.** `build_index` needs the database's `default_connection_id`, and a Database API Token gets 403 from `GET /v1/databases/{id}`, so an attached run cannot read it back — the node raises a clear error rather than guessing. There is no pipeline run that can do it either: a database created outside a pipeline has no owning run, and a scratch database a run created is deleted when its lifetime ends. So whoever creates the shared database keeps the `default_connection_id` from the create response and builds indexes itself:
 
 ```http
 POST /v1/connections/{default_connection_id}/tables/{schema}/{table}/indexes
@@ -132,7 +137,7 @@ Hotdata runs **Apache DataFusion 54 behind the PostgreSQL parser dialect**. Trea
 | `still shedding load after ...s (HTTP 429)`       | Sustained back-pressure; retry later or reduce concurrency                                              |
 | `still locked by another writer after ...s`       | Too many agents appending to one table for the job timeout; raise `job_timeout_secs` or split the table |
 | `did not finish within ...s and may still be running` | A load or index build outlasted `job_timeout_secs` and may still finish. A load may still land its rows, so an identical append then reports `in_progress` instead of sending them again: query the table to see what landed, and raise `job_timeout_secs` for jobs this large |
-| Empty results from a fresh run                    | The database starts empty every run — `load_data` first                                                 |
+| Empty results from a fresh run                    | A caller's first request, or the first after the lifetime ended, starts on an empty database — `load_data` first |
 
 ## Upstream docs
 
@@ -151,13 +156,13 @@ Hotdata runs **Apache DataFusion 54 behind the PostgreSQL parser dialect**. Trea
 | `hotdata.api_url` | `string` | **API URL**<br/>Hotdata API base URL. Leave empty for https://api.hotdata.dev. | `""` |
 | `hotdata.apikey` | `string` | **API Key**<br/>Hotdata API key. | `""` |
 | `hotdata.async_after_ms` | `integer` | **Run asynchronously after (milliseconds)**<br/>Wait this long before a query continues as an asynchronous job. | `5000` |
-| `hotdata.database_id` | `string` | **Existing database ID**<br/>Leave empty to create a fresh ephemeral database per run (the default). Set an existing database ID so agents in separate pipeline runs share one database. An attached database is never deleted by this node, and indexes cannot be built on one. | `""` |
+| `hotdata.database_id` | `string` | **Existing database ID**<br/>Leave empty to give each caller a scratch database of their own (the default). Set an existing database ID so every caller and run shares one database. An attached database is never deleted by this node, and indexes cannot be built on one. | `""` |
 | `hotdata.db_description` | `string` | **Database description**<br/>Schema and domain hints for natural-language SQL generation. | `""` |
 | `hotdata.job_timeout_secs` | `integer` | **Job timeout (seconds)**<br/>Maximum time to wait for an asynchronous query. | `300` |
 | `hotdata.max_attempts` | `integer` | **Maximum attempts**<br/>Maximum SQL-generation attempts. | `3` |
 | `hotdata.max_execute_rows` | `integer` | **Maximum execute rows**<br/>Maximum rows returned by raw SQL execution. | `25000` |
 | `hotdata.table` | `string` | **Table**<br/>Table that rows arriving on the answers lane are loaded into. Created on first use. | `"pipeline_data"` |
-| `hotdata.ttl` | `string` | **Database lifetime**<br/>Crash-safety expiry for a database this node creates. Ignored when an existing database ID is set, since that database's lifetime belongs to whoever created it. | `"24h"` |
+| `hotdata.ttl` | `string` | **Database lifetime**<br/>How long a caller's scratch database lives, counted from its creation. Until then the caller's later requests reuse it; then Hotdata deletes it with its data and the caller's next request gets a new one. Ignored when an existing database ID is set, since that database's lifetime belongs to whoever created it. | `"24h"` |
 | `hotdata.workspace_id` | `string` | **Workspace ID**<br/>Hotdata workspace ID. | `""` |
 
 ## Source

@@ -481,8 +481,8 @@ def test_logging_and_the_doors_are_not_identity_sinks(tmp_path):
                         debug(f'call from {who}')
                         self.debug(str(who))
                         if who == 'admin':
-                            self.state.put('last', value)
-                        with self.state.lock('series'):
+                            self.state.put('fixture.last', value)
+                        with self.state.lock('fixture.series'):
                             self.files.write('out.txt', who.encode())
                         level = self.caller.traceLevel
                         return level
@@ -986,6 +986,263 @@ def test_the_cli_refuses_what_it_cannot_lint(monkeypatch, argv):
 
 
 # =============================================================================
+# The flush hook: named flush, releasing nothing; close releases without raising
+# =============================================================================
+
+
+def _flagged(node: Path, name: str = 'IInstance.py') -> list:
+    """Return ``(rule, source line)`` for each finding in one file of a fixture node."""
+    lines = (node / name).read_text(encoding='utf-8').splitlines()
+    return [(f.rule, lines[f.line - 1].strip()) for f in LINT.lint_node(node)]
+
+
+def test_a_closing_hook_on_an_instance_class_is_refused(tmp_path):
+    """The flush hook under its older name is refused on a node's instance class, by name or by base."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                class Shared(IInstanceBase):
+                    def closing(self):
+                        pass
+
+                class IInstance(Shared):
+                    def closing(self):
+                        pass
+
+                class Helper:
+                    def closing(self):
+                        pass
+            """
+        },
+    )
+    # Both instance classes (one only by its base) are refused; a class of another kind is not a node hook
+    assert _flagged(node) == [('closing-hook', 'def closing(self):'), ('closing-hook', 'def closing(self):')]
+
+
+def test_a_release_inside_flush_is_refused(tmp_path):
+    """Every kind of release the rule names is refused inside flush, one finding each."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                import os
+                import shutil
+                from shutil import rmtree
+
+                class IInstance:
+                    def flush(self):
+                        self.handle.close()
+                        self.client.disconnect()
+                        self.worker.stop()
+                        self.proc.kill()
+                        self.lock.release()
+                        self.path.unlink()
+                        self.scratch.cleanup()
+                        os.remove(self.tmp)
+                        shutil.rmtree(self.folder)
+                        rmtree(self.folder)
+                        del self.client
+            """
+        },
+    )
+    assert [rule for rule, _ in _flagged(node)] == ['flush-release'] * 11
+
+
+def test_a_release_in_a_method_flush_calls_is_refused(tmp_path):
+    """A release in a method flush reaches through self.<m>() is refused; one flush never calls is not."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def flush(self):
+                        self._emit()
+                        self._discard()
+
+                    def _emit(self):
+                        self.instance.writeText(self.text)
+
+                    def _discard(self):
+                        self.tmp_file.close()
+
+                    def _unreached(self):
+                        self.other.close()
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.message.split(':')[0]) for f in findings] == [
+        ('flush-release', '.close() in _discard, which flush calls')
+    ]
+
+
+def test_a_release_in_flush_with_a_reason_on_its_line_is_allowed(tmp_path):
+    """The flush-release-ok marker exempts its own line only."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def flush(self):
+                        probe = open(self.path, 'rb')
+                        self.instance.writeText(probe.read())
+                        probe.close()  # flush-release-ok: a file this flush opened and read, never held
+                        self.handle.close()
+            """
+        },
+    )
+    assert _flagged(node) == [('flush-release', 'self.handle.close()')]
+
+
+def test_releases_in_close_and_container_writes_in_flush_are_clean(tmp_path):
+    """Guarded releases in close pass, and a list's remove or a set's discard in flush is no release."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                import os
+
+                class IInstance:
+                    def flush(self):
+                        pending, self.pending = self.pending, []
+                        pending.remove(None)
+                        self.seen.discard('x')
+                        self.instance.writeAnswers(pending)
+
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except OSError as e:
+                            warning(f'could not close: {e}')
+                        try:
+                            os.remove(self.tmp)
+                        except OSError as e:
+                            warning(f'could not delete: {e}')
+                        del self.handle
+            """
+        },
+    )
+    assert LINT.lint_node(node) == []
+
+
+def test_an_unguarded_release_in_close_is_refused(tmp_path):
+    """A release close runs outside try/except is refused, in close or in a method it calls."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def close(self):
+                        self.handle.close()
+                        if self.proc:
+                            self._stop()
+                        try:
+                            self._drop()
+                        except OSError as e:
+                            warning(str(e))
+                            self.tmp.unlink()
+                        finally:
+                            self.lock.release()
+
+                    def _stop(self):
+                        self.proc.kill()
+
+                    def _drop(self):
+                        self.folder.cleanup()
+            """
+        },
+    )
+    # The guarded try body (and _drop, which only it calls) is fine; its handler and finally are not guarded
+    assert _flagged(node) == [
+        ('close-unguarded', 'self.handle.close()'),
+        ('close-unguarded', 'self.tmp.unlink()'),
+        ('close-unguarded', 'self.lock.release()'),
+        ('close-unguarded', 'self.proc.kill()'),
+    ]
+
+
+# =============================================================================
+# state-key
+# =============================================================================
+
+
+def test_a_state_key_without_the_nodes_provider_is_refused(tmp_path):
+    # The fixture's provider is "fixture" (its protocol, fixture://)
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                _KEY = 'sessions'
+
+                class IInstance(IInstanceBase):
+                    def writeText(self, text):
+                        self.state.put('window', [text])
+                        self.state.get(_KEY)
+                        with self.state.lock(f'series:{text}'):
+                            pass
+                        self.state.at('@team').incr('count')
+                        self.state.delete(key='fixturex.y')
+                        self.state.get('other' + text)
+            """
+        },
+    )
+    assert rules(node) == ['state-key'] * 6
+
+
+def test_a_key_named_by_the_provider_passes_and_a_run_time_key_is_not_checked(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                _KEY = 'fixture.sessions'
+
+                class IInstance(IInstanceBase):
+                    def writeText(self, text):
+                        key = text.upper()
+                        self.state.put('fixture.window', [text])
+                        self.state.get(_KEY)
+                        with self.state.at('@org').lock(f'fixture.series:{text}'):
+                            pass
+                        self.state.incr(f'{text}.count')
+                        self.state.get(key)
+                        self.state.get('fix' + text)
+                        self.store.state.get('window')
+                        self.files.read('window')
+            """
+        },
+    )
+    assert LINT.lint_node(node) == []
+
+
+def test_each_provider_a_package_declares_may_name_its_keys(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def writeText(self, text):
+                        self.state.put('fixture.a', 1)
+                        self.state.put('second.b', 2)
+                        self.state.put('third.c', 3)
+            """
+        },
+    )
+    (node / 'services.second.json').write_text(
+        json.dumps({'title': 'Second', 'protocol': 'second://', 'properties': []}), encoding='utf-8'
+    )
+    findings = LINT.lint_node(node)
+    assert [f.rule for f in findings] == ['state-key']
+    assert '"third.c"' in findings[0].message and 'fixture. or second.' in findings[0].message
+
+
+# =============================================================================
 # What the lint accepts
 # =============================================================================
 
@@ -1044,9 +1301,7 @@ def test_a_conforming_node_is_clean(tmp_path):
 #: one finding its move to self.state removes (plan 12; the stateful-node PRs
 #: after C.26). A node leaves this table in the PR that moves it: the test
 #: below fails as soon as the finding is gone and the entry is not.
-IDENTITY_PERSISTERS = {
-    'tool_laserdata_memory': ['tool_laserdata_memory/IInstance.py: identity-persist'],
-}
+IDENTITY_PERSISTERS: dict = {}
 
 #: Test-only nodes that break a rule ON PURPOSE, each with the findings it
 #: exists to make: the doors probe writes into its own caller, and forges the
@@ -1057,9 +1312,20 @@ BOUNDARY_PROBES = {
     'test_doors': ['test_doors/IInstance.py: caller-write', 'test_doors/IInstance.py: caller-write'],
 }
 
+#: Nodes whose state keys do not yet start with their provider, each with the
+#: findings renaming its keys removes (one pool of keys per scope: a key is
+#: named <provider>.<key>). A node leaves this table in the change that
+#: renames its keys: the test below fails as soon as a finding is gone and its
+#: entry is not.
+STATE_KEY_UNPREFIXED: dict = {}
+
 
 @pytest.mark.parametrize('node', LINT.node_dirs(NODES_ROOT), ids=lambda p: p.name)
 def test_every_catalog_node_is_clean(node):
     findings = LINT.lint_node(node)
-    expected = IDENTITY_PERSISTERS.get(node.name, []) + BOUNDARY_PROBES.get(node.name, [])
+    expected = (
+        IDENTITY_PERSISTERS.get(node.name, [])
+        + BOUNDARY_PROBES.get(node.name, [])
+        + STATE_KEY_UNPREFIXED.get(node.name, [])
+    )
     assert [f'{f.path}: {f.rule}' for f in findings] == expected, '\n'.join(str(f) for f in findings)

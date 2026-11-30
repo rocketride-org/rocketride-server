@@ -138,6 +138,25 @@ class McpStreamableHttpClient:
         self._notify('notifications/initialized', None)
         self._started = True
 
+    @property
+    def session_id(self) -> str | None:
+        """The ``Mcp-Session-Id`` the server gave at initialize, or None for a server that keeps no session."""
+        return self._session_id
+
+    def attach(self, session_id: str) -> None:
+        """Rejoin a session an earlier client started, by its ``Mcp-Session-Id``, without initializing again.
+
+        The server answers 404 to a request on a session it no longer has;
+        the caller then starts a new session with a new client.
+        """
+        # Step 1: one session per client: attaching is instead of starting
+        if self._started:
+            raise RuntimeError('MCP streamable-http client already started')
+
+        # Step 2: every request from now on names the session
+        self._session_id = session_id
+        self._started = True
+
     def stop(self) -> None:
         # Optional: explicitly terminate session if supported.
         sid = self._session_id

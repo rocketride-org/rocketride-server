@@ -112,10 +112,21 @@ bounding boxes, or a table HTML cell grid. Parsing errors, absent input, and
 import errors return empty text and structured data rather than an exception.
 
 For files over 50 MiB the isolated call raises the parser timeout settings to
-at least 600 seconds. The worker waits up to 300 seconds for smaller files,
-600 seconds above 100 MiB, and 900 seconds above 500 MiB; a timed-out worker
-returns an empty result with error metadata while its daemon thread is left to
-finish.
+at least 600 seconds, and a parse that returns no documents is retried once
+without the client's page limit. Both apply to that request only: they are set
+on a copy of the client, so the next document parses with the configured
+values. The worker waits up to 300 seconds for smaller files, 600 seconds above
+100 MiB, and 900 seconds above 500 MiB; a timed-out worker returns an empty
+result with error metadata while its daemon thread is left to finish.
+
+### Clients shared between callers
+
+The node keeps a LlamaParse client for each of up to four parse
+configurations, built on first use. Callers of a pipeline whose node
+configuration is identical, API key included, share those clients, and a
+client is reused only by a call whose parse settings match the ones it was
+built from. Parsing is serialized on one lock per configuration, so those
+callers' documents parse one at a time.
 
 ## Upstream docs
 

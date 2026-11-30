@@ -83,7 +83,7 @@ omitting it addresses your own dev run (there is no run-kind argument).
 
 | Scope                      | Set with                                    | Receives                                       |
 | -------------------------- | ------------------------------------------- | ---------------------------------------------- |
-| One running control        | `token` (the control id; a restart mints a new one, so resubscribe) | Events for that control only |
+| One running control        | `token` (the control id; a restart keeps it) | Events for that control only |
 | Your dev run (any restart) | `projectId` + `source`                      | Your own dev run of that pipeline              |
 | A team's deployed run      | `teamId` + `projectId` + `source`           | That team's deploy run of the pipeline         |
 | One pipe within a pipeline | `projectId` + `source` + `pipeId`           | That one pipe                                  |
@@ -149,7 +149,18 @@ map.
 ```json
 { "action": "running", "tasks": [{ "id": "…", "name": "…", "projectId": "…", "source": "…", "runKind": "…", "teamId": "…" }] }
 { "action": "begin", "name": "…", "projectId": "…", "source": "…", "beginSeq": 42 }
+{ "action": "end", "name": "…", "projectId": "…", "source": "…", "reason": "restart", "controlId": "=control/…", "runKind": "dev", "eventTime": 1764500000.5 }
 ```
+
+`reason` on an `end` is the stop's reason (`user`, `ttl`, …), or `restart` in
+two cases: a restart released an engine's last hold, or a restart moved a
+control off its engine. The second is the server speaking for the control,
+not an engine: the body carries the control's identity (`controlId`,
+`runKind`, `eventTime`, and `teamId` / `userId` / `audience` where the control
+has them) and no `engineKey` or `logSeq`, so no run log records it. The
+control runs nothing until its next request, which sends `begin` as any
+engine start does. A list of running pipelines drops the entry on every
+`end`, whatever its reason.
 
 ### `apaevt_status_update`: full status
 
@@ -173,6 +184,15 @@ map.
   `peak_*` and `avg_*` variants of each.
 - **Billing tokens:** `tokens.{cpu_utilization, cpu_memory, gpu_memory, total}`
   (100 tokens = $1).
+- **Awaiting its next request:** `awaitingRequestAfterRestart: true`, present
+  only on a control a restart moved off its engine. Such a control reads
+  stopped (`state` 6, `completed: true`, `status: "Stopped"`,
+  `engine.availability: "stopped"`) because nothing of it has run yet; its next
+  request starts or joins the engine of its new pipeline. The server sends this
+  status to the control's `SUMMARY` monitors when the restart moves it, beside
+  the `end` with `reason: "restart"` on `TASK`, and `rrext_get_task_status`
+  answers the same body until the next request. Every other status leaves the
+  field out.
 
 ### `apaevt_flow`: execution trace
 
@@ -268,9 +288,9 @@ Besides `rrext_monitor`, sent the same way over the socket:
 | Command                 | Uses                                  | Returns       | Purpose                                          |
 | ----------------------- | ------------------------------------- | ------------- | ------------------------------------------------ |
 | `rrext_get_task_status` | `token` (the control id)              | `TASK_STATUS` (carries `controlId`) | Fetch current status synchronously |
-| `rrext_get_token`       | `projectId` + `source` (+ `teamId`)   | `{ token }`   | Resolve a running task's control id — `teamId` addresses the team's deployed run, omitted = your dev run; look it up again after a restart |
+| `rrext_get_token`       | `projectId` + `source` (+ `teamId`)   | `{ token }`   | Resolve a running task's control id — `teamId` addresses the team's deployed run, omitted = your dev run; finds a control another session started |
 | `execute`               | `{ pipeline, pipelineTraceLevel?, … }`| `{ token, address }` | Start a pipeline; `token` is the control id (transient, never persist it), `address` the stable identity; `pipeline.project_id` is required (`invalid_argument`). Sets the trace level that gates `FLOW` |
-| `restart`               | `{ projectId, source, pipeline, token?, teamId? }` | - | Terminate the control and create a new one under a NEW control id; resubscribe `token`-keyed monitors |
+| `restart`               | `{ projectId, source, pipeline, token?, teamId?, env? }` | - | Put the pipeline on the same control in place: its id and `token`-keyed monitors stay; nothing is started, the next request starts a new engine when one is needed (until then the control's status carries `awaitingRequestAfterRestart: true`, and `TASK` listeners get an `end` with `reason: "restart"`) |
 | `rrext_engine_stop`     | `{ engineKey, reason? }`              | -             | Stop an engine outright, whoever holds it: `sys.admin`, or the OWNER of an engine whose key carries their owner id (every rung today). Each holder's next request fails with `engine_unavailable` |
 | `rrext_log`             | `subcommand: "streams"` + `projectId` + `source` | `{ streams }` | Every run-log continuum of that source you may read, each tagged with `teamId`, `teamName`, `runKind`, `ownerKind` and carrying its `chapters` body — the one subcommand that spans the scopes above |
 
@@ -281,7 +301,9 @@ Besides `rrext_monitor`, sent the same way over the socket:
   across runs and engine restarts — and the `apaevt_task` `begin` body carries
   `beginSeq` as the run's chapter key. Correlate a run by
   `(project_id, source, startTime)` or `beginSeq`, and order within a task by
-  `body.logSeq` (the DAP envelope `seq` is only per-connection monotonic).
+  `body.logSeq` (the DAP envelope `seq` is only per-connection monotonic). The
+  status and the `end` the server sends for a control a restart moved carry
+  `eventTime` but no `logSeq`: they are not part of any run's stream.
 - **No dead-letter queue.** If your consumer is offline it misses that window; the
   next `running` snapshot is the only crash-recovery handle.
 - **Tenant scoped.** You only receive events for tasks started with your own API

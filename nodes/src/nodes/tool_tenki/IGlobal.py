@@ -23,10 +23,18 @@
 # SOFTWARE.
 # =============================================================================
 
-"""Luxor Sandbox tool node: config, and the one session every call of the pipeline shares, with its recovery."""
+"""Luxor Sandbox tool node: config, and one request's hold on the caller's session, with its recovery.
+
+The session is the caller's working area: its id is kept in the caller's node
+state, and each request reconnects to it (resuming it when Luxor paused it),
+creates it when it is gone, and holds it for that request only (``CallerSession``).
+Luxor's max_duration and pause retention end a session its caller stopped using.
+"""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import socket
@@ -74,12 +82,11 @@ _RESUME_RETRY_SECS = 120
 _RESUME_RETRY_PAUSE_SECS = 5
 _WARM_UP_TIMEOUT_SECS = 10
 _WARM_UP_WAIT_SECS = 40
-# How long endGlobal waits for a call holding the session lock before it closes the session anyway.
-_END_LOCK_WAIT_SECS = 10
 # USER_SHUTDOWN is not in Luxor's documented lifecycle, but it is in the protocol.
 _GONE_STATES = frozenset({'TERMINATING', 'TERMINATED', 'USER_SHUTDOWN'})
-_SHUTTING_DOWN = 'tool_tenki: the pipeline is shutting down, so no sandbox session is used'
 TOOL_GROUPS = frozenset({'execution', 'filesystem', 'git'})
+# The longest node state keeps a value: the saved session id lives no longer, whatever the session's own lifetime.
+_STATE_MAX_TTL_SECS = 7 * 24 * 3600
 
 
 class SessionUnavailableError(SandboxError):
@@ -376,30 +383,17 @@ def _size(value: int, key: str, lo: int, hi: int) -> int:
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_tenki."""
+    """Global state for tool_tenki: the client and the session shape this configuration determines.
+
+    It holds no session: a session is the caller's working area, held by the
+    request through a ``CallerSession``.
+    """
 
     client: Client | None = None
-    session: Sandbox | None = None
-    # Guards creating, warming up, recovering and dropping the session: agents send tool calls in parallel.
-    _session_lock: threading.Lock | None = None
-    # How many resumes the node has done, so a call that failed in the same pause as another sees that the other
-    # already resumed the session. Changed under the lock.
-    _resumes: int = 0
-    # The (session id, resume count) of the pause whose resume budget was spent, so calls queued behind it ask once
-    # instead of each waiting out a budget of their own under the lock.
-    _given_up: tuple | None = None
-    # The session the no-op command has run on since its create or last resume (see _warm_up).
-    _warm_id: str | None = None
-    # Set as endGlobal starts: no session is created, resumed or used after that.
-    _ending: bool = False
-    # Unique to this pipeline run and put on each of its sessions, so endGlobal can close any left running.
-    _run_tag: str = ''
-    _create_attempted: bool = False
-    _secrets_refusal_logged: bool = False
-    _quota_refusal_logged: bool = False
-    # One lock per file path (see path_lock).
-    # shortcut: kept for the pipeline's life, about 150 bytes a path; drop unheld ones if pipelines change millions.
-    path_locks: dict | None = None
+    # Names this configuration's session in a caller's node state: a digest of
+    # the account and every creation argument, so a caller's pipelines with the
+    # same settings share one session and different settings never do
+    area: str = ''
 
     rpc_timeout_secs: int = 120
     image: str = ''
@@ -419,13 +413,8 @@ class IGlobal(IGlobalBase):
     tool_groups: frozenset = TOOL_GROUPS
 
     def beginGlobal(self) -> None:
-        self._session_lock = threading.Lock()
-        self.path_locks = {}
-        self._ending = self._create_attempted = False
-        self._warm_id = None
-        self._run_tag = f'run-{uuid.uuid4().hex[:12]}'
-
-        # The resolved config: every integer typed and ranged by the schema, the key a required secret
+        """Read and check the resolved config and build the client; no session is created here."""
+        # Step 1: the resolved config: every integer typed and ranged by the schema, the key a required secret
         # (a ${ROCKETRIDE_TENKI_KEY} reference resolved per call). What the schema cannot express (the
         # allowlist grammar, the secret wiring, the label, the sizing floors) is checked below.
         cfg = self.config
@@ -436,6 +425,8 @@ class IGlobal(IGlobalBase):
             raise Exception('tool_tenki: apikey is required')
         if not apikey.startswith(('lx_', 'tk_')):
             warning('tool_tenki: apikey must be a Luxor workspace API key, which starts with lx_')
+
+        # Step 2: the tools, the session's shape and its lifetime settings
         self.tool_groups = _tool_groups(cfg.toolGroups)
         self.image = str(cfg.image or '').strip()
         self.label = _label(cfg)
@@ -454,9 +445,10 @@ class IGlobal(IGlobalBase):
         if outlives:
             warning(outlives)
         self.rpc_timeout_secs = max(self.exec_timeout_secs, _MIN_RPC_TIMEOUT_SECS)
-        # The schema's minLength counts whitespace, so a blank value passes it; given an empty endpoint the SDK
-        # reads LUXORAI_API_ENDPOINT, TENKI_API_ENDPOINT and the like, letting the engine host's environment pick the
-        # endpoint.
+
+        # Step 3: the endpoint. The schema's minLength counts whitespace, so a blank value passes it; given an
+        # empty endpoint the SDK reads LUXORAI_API_ENDPOINT, TENKI_API_ENDPOINT and the like, letting the engine
+        # host's environment pick the endpoint.
         base_url = cfg.base_url.strip()
         if not base_url:
             raise Exception('tool_tenki: base_url is required')
@@ -464,14 +456,126 @@ class IGlobal(IGlobalBase):
             warning(f'tool_tenki: {retired}')
         # Swapped, not only warned about: a deployed pipeline shows nobody the warning, and would break on 2027-01-01.
         base_url = _effective_base_url(base_url)
+
+        # Step 4: the client, and the name a caller's session of this configuration is kept under, hashed so
+        # no key appears in the caller's state
         self.client = Client(auth_token=apikey, base_url=base_url, timeout=self.rpc_timeout_secs)
+        shape = [apikey, base_url, self.create_kwargs()]
+        self.area = hashlib.sha256(json.dumps(shape, sort_keys=True).encode('utf-8')).hexdigest()[:16]
+
+    def create_kwargs(self) -> dict:
+        """The arguments a caller's new session is created with, all of them this configuration's."""
+        # Step 1: the sizing, sent only when set: with an image Luxor keeps the image's disk unless one is sent
+        # (luxor-ai 1.5.2)
+        sizing = {'cpu_cores': self.cpu_cores, 'memory_mb': self.memory_mb, 'disk_size_gb': self.disk_size_gb}
+        create_kwargs = {
+            **{key: value for key, value in sizing.items() if value},
+            # Luxor has no idle timeout, so this is what stops a session nothing uses any more: Luxor pauses it
+            # then. sticky stays False: a sticky session discards max_duration.
+            'max_duration': self.max_duration_minutes * 60,
+            'pause_retention': self.pause_retention_hours * 3600,
+            'allow_inbound': False,
+            # Explicit: with outbound off Luxor ignores allow_domains, so a changed SDK default would change both.
+            'allow_outbound': True,
+            'tags': ['rocketride'],
+            'metadata': {
+                'created_by': 'rocketride',
+                'node': 'tool_tenki',
+                **({'label': self.label} if self.label else {}),
+            },
+        }
+
+        # Step 2: the image, and policy names only: never secret_files or secret_overrides, which would put the
+        # value inside the VM
+        if self.image:
+            create_kwargs['image'] = self.image
+        if self.secret_policies:
+            create_kwargs['secret_policies'] = list(self.secret_policies)
+        if self.allow_domains:
+            create_kwargs['allow_domains'] = list(self.allow_domains)
+        return create_kwargs
+
+    def session_ttl(self) -> int:
+        """Seconds a caller's saved session id is kept: one running stretch plus the pause retention, at most a week.
+
+        A session runs until max_duration after its creation or resume, then Luxor pauses it and keeps it for the
+        pause retention; every request that uses it saves the id again, so this outlasts the session's own end
+        by at most one running stretch.
+        """
+        return min(self.max_duration_minutes * 60 + self.pause_retention_hours * 3600, _STATE_MAX_TTL_SECS)
+
+    def endGlobal(self) -> None:
+        """Close the client; callers' sessions stay on Luxor for their next request, ended by Luxor's limits."""
+        # Step 1: no request uses the client once its configuration's global ends; a failed close is only logged
+        if self.client is not None:
+            try:
+                self.client.close()
+            except Exception as e:
+                warning(f'tool_tenki: client close failed: {e}')
+            finally:
+                self.client = None
+
+
+class CallerSession:
+    """One request's hold on the caller's Luxor session: found again by its id, resumed, recovered or created.
+
+    The session is the caller's working area and outlives the request: its id
+    is kept in the caller's node state, and each request reconnects to it.
+    Everything here (the handle, the resume bookkeeping, the per-path locks)
+    lives for one request, so nothing a caller does stays on the shared IGlobal.
+    """
+
+    def __init__(self, glb: IGlobal, state, key: str) -> None:
+        """Hold nothing yet: the first call that needs the session finds or creates it.
+
+        Args:
+            glb: The configuration's IGlobal: its client and the session shape.
+            state: The request's node state door (the caller's).
+            key: The state key the caller's session id is kept under.
+        """
+        # Step 1: what the configuration gives, and where the caller's session id is kept
+        self._glb = glb
+        self._state = state
+        self._key = key
+
+        # Step 2: this request's handle, and the lock that serializes creating, warming up, recovering and
+        # dropping it: agents send tool calls in parallel
+        self.session: Sandbox | None = None
+        self._session_lock = threading.Lock()
+
+        # Step 3: how many resumes the node has done, so a call that failed in the same pause as another sees
+        # that the other already resumed the session; the (session id, resume count) of the pause whose resume
+        # budget was spent, so calls queued behind it ask once instead of each waiting out a budget of their
+        # own; and the session the no-op command has run on since its create or last resume (see _warm_up)
+        self._resumes = 0
+        self._given_up: tuple | None = None
+        self._warm_id: str | None = None
+
+        # Step 4: the refusals this request already logged, and one lock per file path (see path_lock)
+        self._secrets_refusal_logged = False
+        self._quota_refusal_logged = False
+        self.path_locks: dict = {}
 
     def path_lock(self, path: str) -> threading.Lock:
         """The lock for one normalized path (dict.setdefault is atomic, so concurrent callers get the same one)."""
         return self.path_locks.setdefault(path, threading.Lock())
 
+    def release(self) -> None:
+        """Let go of this request's handle: free its local data plane; the session keeps running on Luxor."""
+        # Step 1: take the handle; a request that never needed the session holds none
+        session, self.session = self.session, None
+        if session is None:
+            return
+
+        # Step 2: release it, not close it: closing would end the caller's session for their next request
+        try:
+            session.release()
+        except Exception as e:
+            warning(f'tool_tenki: could not release the handle on session {session.id}: {e}')
+
     def call_with_session(self, fn, events: list, *, replace: bool = True, once=None):
         """``fn(session)``, retried once after a recovery; ``events`` gets created, resumed, replaced or ended."""
+        # Step 1: the call; a SandboxError reaches the tool as it is, a plain SDK failure as a SandboxError
         try:
             return self._call(fn, events, replace, once)
         except SandboxError:
@@ -483,12 +587,14 @@ class IGlobal(IGlobalBase):
 
     def _call(self, fn, events: list, replace: bool, once):
         """Each event is what this call saw; once ``once.done``, its stop_on recoveries or a failed one end the call."""
+        # Step 1: the call on the caller's session, warmed up once per create or resume
         session = self._get_session(events)
         resumes = self._resumes
         try:
             resumes = self._warm(session)
             return fn(session)
         except Exception as error:
+            # Step 2: a failure that may be a pause or an end is recovered by the session's real state
             if not _may_be_paused(error):
                 raise
             try:
@@ -505,6 +611,7 @@ class IGlobal(IGlobalBase):
                         f'the call failed, and recovering the sandbox ran past the deadline: {failure}'
                     ) from failure
                 raise
+            # Step 3: a call already sent is not sent again; one the recovery did not explain fails as it did
             if once is not None and once.done and (event is None or event in once.stop_on):
                 if event is not None:
                     # A dropped session is not replaced for a call that stops here.
@@ -513,32 +620,91 @@ class IGlobal(IGlobalBase):
             if event is None:
                 raise error
             events.append(event)
+
+        # Step 4: the one retry, on the resumed session or a fresh one
         if event == 'replaced':
             session = self._get_session([])
         self._warm(session)
         return fn(session)
 
     def _get_session(self, events: list) -> Sandbox:
-        """The shared session, created on first use."""
+        """The caller's session: the one their state names when Luxor still has it, else a new one, saved."""
         with self._session_lock:
-            if self._ending:
-                raise SessionUnavailableError(_SHUTTING_DOWN)
-            if self.session is None:
-                session = self._create_session()
-                if self._ending:
-                    # endGlobal stopped waiting for this create, so nothing else would close the session.
-                    self._close(session, 'the session created during shutdown')
-                    raise SessionUnavailableError(_SHUTTING_DOWN)
-                self.session = session
-                debug(f'tool_tenki: created session {session.id}')
+            # Step 1: a request that already holds its session keeps it
+            if self.session is not None:
+                return self.session
+
+            # Step 2: reconnect by the id the caller's state keeps; the id is remembered even when its session
+            # is gone, so the claim below knows which saved id it may replace
+            seen = self._state.get(self._key)
+            session = self._reconnect(seen) if seen else None
+
+            # Step 3: none to reconnect to, so create one and save its id
+            if session is None:
+                session = self._claim(self._create_session(), seen, events)
+            self.session = session
+
+        # Step 4: a session Luxor paused at max_duration is resumed now, through the recovery every failed call
+        # takes, rather than after a warm-up command that cannot start on it
+        if session.state == 'PAUSED':
+            event = self._recover(session, self._resumes, True)
+            if event is not None:
+                events.append(event)
+            if event == 'replaced':
+                return self._get_session(events)
+        return session
+
+    def _reconnect(self, session_id: str) -> Sandbox | None:
+        """The session ``session_id`` names when Luxor still has it, with its file calls bounded; else None."""
+        # Step 1: look it up by id; a session Luxor discarded, or one ending, is no working area
+        try:
+            session = self._glb.client.get(session_id)
+        except SessionNotFoundError:
+            return None
+        if session.state in _GONE_STATES:
+            return None
+
+        # Step 2: every file call gets the deadline, as on a session this node created
+        try:
+            bound_file_calls(session, self._glb.rpc_timeout_secs)
+        except AttributeError as e:
+            raise SessionUnavailableError(
+                'tool_tenki cannot put a deadline on file calls with this version of the Luxor SDK, '
+                f"so the caller's sandbox session is not used ({e})"
+            ) from e
+
+        # Step 3: the caller uses it again, so its saved id is kept for another lifetime
+        self._state.put(self._key, session.id, ttl=self._glb.session_ttl())
+        debug(f'tool_tenki: reconnected to session {session.id} ({session.state})')
+        return session
+
+    def _claim(self, created: Sandbox, seen: str | None, events: list) -> Sandbox:
+        """Save ``created`` as the caller's session, unless a concurrent request of the caller saved one first.
+
+        The create runs outside the state lock (it waits for the VM to be ready, longer than the lock's lease),
+        so two first requests of one caller can each create a session. The one saved first wins; the other
+        request uses it and closes its own, so the caller has one session billing.
+        """
+        with self._state.lock(self._key):
+            # Step 1: an id saved since this request looked, and not by it, is a concurrent request's
+            saved = self._state.get(self._key)
+            other = self._reconnect(saved) if saved and saved not in (seen, created.id) else None
+
+            # Step 2: no live winner: this request's session becomes the caller's
+            if other is None:
+                self._state.put(self._key, created.id, ttl=self._glb.session_ttl())
+                debug(f'tool_tenki: created session {created.id}')
                 events.append('created')
-            return self.session
+                return created
+
+        # Step 3: the other request won: use its session and close this one, so it never bills
+        self._close(created, f'session {created.id}, created alongside {other.id}')
+        return other
 
     def _warm(self, session: Sandbox) -> int:
         """Run the no-op command on ``session`` once per create or resume; return the resume count."""
+        # Step 1: under the lock, so parallel first calls warm it up once
         with self._session_lock:
-            if self._ending:
-                raise SessionUnavailableError(_SHUTTING_DOWN)
             if self.session is session and self._warm_id != session.id:
                 self._warm_up(session)
                 self._warm_id = session.id
@@ -573,11 +739,14 @@ class IGlobal(IGlobalBase):
     def _recover(self, session: Sandbox, resumes: int, replace: bool) -> str | None:
         """Resume or drop a failed call's session by its real state: 'resumed', 'replaced', or None (another cause)."""
         with self._session_lock:
+            # Step 1: another call of this request may have recovered it already
             if self.session is not session:
                 return self._replaced(replace)  # another call dropped it
             if self._resumes != resumes:
                 return 'resumed'  # another call resumed it while this one failed
-            state = self._state(session)
+
+            # Step 2: the state decides: a paused session is resumed, an ended one dropped
+            state = self._state_of(session)
             if state in ('RUNNING', 'RESUMING') and self._given_up == (session.id, resumes):
                 return self._wait_resumed(session, replace)  # the ask given up on was carried out after all
             if state == 'PAUSED':
@@ -592,11 +761,10 @@ class IGlobal(IGlobalBase):
 
     def _resume(self, session: Sandbox, budget: float) -> str | None:
         """Ask Luxor to resume ``session`` until it takes; return 'RUNNING', or the gone state (None: unknown)."""
+        # Step 1: ask until it takes or the budget is spent; each refusal is judged by the session's state
         self._warm_id = None  # a resume replaces the SDK's data-plane connection
         deadline = time.monotonic() + budget
         while True:
-            if self._ending:
-                raise SessionUnavailableError(_SHUTTING_DOWN)
             try:
                 session.resume()
                 return 'RUNNING'
@@ -606,7 +774,7 @@ class IGlobal(IGlobalBase):
                     reset_data_plane(session)  # the resume may still land, and the SDK skipped its own reset
             # A refusal does not say whether it is temporary, so the state decides.
             try:
-                state = self._state(session)
+                state = self._state_of(session)
             except SandboxError:
                 raise refusal
             if state == 'RUNNING' or state is None or state in _GONE_STATES:
@@ -623,6 +791,7 @@ class IGlobal(IGlobalBase):
 
     def _wait_resumed(self, session: Sandbox, replace: bool) -> str:
         """Wait until a resumed session runs, and return 'resumed'."""
+        # Step 1: count the resume first, so calls that failed in this pause see it; an end while waiting drops it
         self._resumes += 1
         try:
             session.wait_ready(timeout=_READY_WAIT_SECS)
@@ -633,13 +802,11 @@ class IGlobal(IGlobalBase):
             if session.state in _GONE_STATES:
                 return self._drop(session, session.state, replace)
             raise SessionUnavailableError(f'session {session.id} did not finish resuming: {e}') from e
-        if self._ending:
-            raise SessionUnavailableError(_SHUTTING_DOWN)
         debug(f'tool_tenki: resumed paused session {session.id}')
         return 'resumed'
 
     @staticmethod
-    def _state(session: Sandbox) -> str | None:
+    def _state_of(session: Sandbox) -> str | None:
         """The session's state now, or None if Luxor no longer knows it."""
         try:
             return session.refresh().state
@@ -647,62 +814,45 @@ class IGlobal(IGlobalBase):
             return None
 
     def _drop(self, session: Sandbox, state: str | None, replace: bool) -> str:
-        """Forget an ended session so the next call creates a fresh one."""
-        # Closed even when reported not found: that report can be wrong, and a running VM would bill on.
+        """Forget an ended session so the next call creates a fresh one (and saves its id in place of this one's)."""
+        # Step 1: closed even when reported not found: that report can be wrong, and a running VM would bill on.
         try:
             session.close_if_open()
         except Exception as e:
             debug(f'tool_tenki: could not close dropped session {session.id}: {e}')
+
+        # Step 2: this request lets go of it; the next call reconnects, finds it gone and creates another
         self.session = None
         warning(f'tool_tenki: session {session.id} is {state or "gone"}; the next call starts a new, empty session')
         return self._replaced(replace)
 
     @staticmethod
     def _replaced(replace: bool) -> str:
+        """'replaced' for a call a fresh session can serve; raise SessionEndedError for one it cannot."""
         if not replace:
             raise SessionEndedError()
         return 'replaced'
 
     @staticmethod
     def _close(session: Sandbox, what: str) -> None:
+        """Close (terminate) ``session``; a failure is logged, since nothing more can be done about it here."""
         try:
             session.close()
         except Exception as e:
             warning(f'tool_tenki: could not close {what}: {e}')
 
     def _create_session(self) -> Sandbox:
-        sizing = {'cpu_cores': self.cpu_cores, 'memory_mb': self.memory_mb, 'disk_size_gb': self.disk_size_gb}
-        create_kwargs = {
-            # Only what was set: with an image Luxor keeps the image's disk unless one is sent (luxor-ai 1.5.2).
-            **{key: value for key, value in sizing.items() if value},
-            # Luxor has no idle timeout, so this is what stops a session nothing closes (an engine crash): Luxor
-            # pauses it then. sticky stays False: a sticky session discards max_duration.
-            'max_duration': self.max_duration_minutes * 60,
-            'pause_retention': self.pause_retention_hours * 3600,
-            'allow_inbound': False,
-            # Explicit: with outbound off Luxor ignores allow_domains, so a changed SDK default would change both.
-            'allow_outbound': True,
-            'name': f'rocketride-tool-tenki-{self.label + "-" if self.label else ""}{uuid.uuid4().hex[:8]}',
-            'tags': ['rocketride', self._run_tag],
-            'metadata': {
-                'created_by': 'rocketride',
-                'node': 'tool_tenki',
-                **({'label': self.label} if self.label else {}),
-            },
-        }
-        if self.image:
-            create_kwargs['image'] = self.image
-        # Policy names only: never secret_files or secret_overrides, which would put the value inside the VM.
-        if self.secret_policies:
-            create_kwargs['secret_policies'] = list(self.secret_policies)
-        if self.allow_domains:
-            create_kwargs['allow_domains'] = list(self.allow_domains)
-        self._create_attempted = True
+        """Create a session of the configuration's shape for the caller, its file calls bounded."""
+        # Step 1: the create, with a fresh name; the refusals an operator has to act on are explained to the agent
+        # and logged once per request
+        glb = self._glb
+        create_kwargs = glb.create_kwargs()
+        create_kwargs['name'] = f'rocketride-tool-tenki-{glb.label + "-" if glb.label else ""}{uuid.uuid4().hex[:8]}'
         try:
-            session = self.client.create(**create_kwargs)
+            session = glb.client.create(**create_kwargs)
         except PermissionDeniedError as e:
             # Measured (tenki 1.4.0): "API key requires Secrets access; ..." for a key created without it.
-            if not self.secret_policies or 'Secrets access' not in str(e):
+            if not glb.secret_policies or 'Secrets access' not in str(e):
                 raise
             if not self._secrets_refusal_logged:
                 self._secrets_refusal_logged = True
@@ -736,10 +886,12 @@ class IGlobal(IGlobalBase):
         except (RuntimeError, TimeoutError) as e:
             # The readiness wait's plain error for a new sandbox that went straight to a terminal state.
             raise SessionUnavailableError(f'the new sandbox session did not start: {e}') from e
+
+        # Step 2: every file call gets a deadline; a session whose SDK changed shape could hang for good, so it is
+        # closed unused
         try:
-            bound_file_calls(session, self.rpc_timeout_secs)
+            bound_file_calls(session, glb.rpc_timeout_secs)
         except AttributeError as e:
-            # An SDK whose file API changed shape: its file calls could hang for good, so the session is not used.
             message = (
                 'tool_tenki cannot put a deadline on file calls with this version of the Luxor SDK, '
                 'so the new sandbox session was closed without being used'
@@ -751,57 +903,17 @@ class IGlobal(IGlobalBase):
 
     def _close_left_running(self, error: Exception) -> None:
         """Close the sandbox a failed create left running, so it stops billing."""
-        # WaitReadyFailedError carries the live handle; TemplateRuntimeFailedError only the info record, or nothing.
+        # Step 1: WaitReadyFailedError carries the live handle; TemplateRuntimeFailedError only the info record,
+        # or nothing
         carried = getattr(error, 'sandbox', None)
         if carried is None:
             return
+
+        # Step 2: close the handle, or one fetched by the record's id; a failure is only logged
         try:
             if callable(getattr(carried, 'close', None)):
                 carried.close()
             elif getattr(carried, 'id', '') and getattr(carried, 'state', '') not in _GONE_STATES:
-                self.client.get(carried.id).close()
+                self._glb.client.get(carried.id).close()
         except Exception as e:
             warning(f'tool_tenki: could not close the sandbox a failed create left running: {e}')
-
-    def _close_tagged_sessions(self) -> None:
-        """Close any session of this run's tag still running: a failed drop or create the node holds no handle for."""
-        if not self._run_tag or not self._create_attempted:
-            return  # nothing can carry the tag, and an unused node shuts down without the network
-        try:
-            leftover = self.client.list(tags=[self._run_tag])
-        except Exception as e:
-            warning(f"tool_tenki: could not list this run's sessions to clean up: {e}")
-            return
-        for sandbox in leftover:
-            if getattr(sandbox, 'state', '') in _GONE_STATES:
-                continue  # almost always the session closed just before, still listed while it terminates
-            try:
-                sandbox.close_if_open()
-                warning(f'tool_tenki: closed session {getattr(sandbox, "id", "?")}, which shutdown had left running')
-            except Exception as e:
-                warning(f'tool_tenki: could not close leftover session {getattr(sandbox, "id", "?")}: {e}')
-
-    def endGlobal(self) -> None:
-        # First, so that no call creates, resumes or uses a session after the close below.
-        self._ending = True
-        # An unclosed session bills until max_duration. A call holding the lock (a create, say) gets a short while to
-        # finish; a resume is not waited out. The client stays open then: closing its channel would cancel a create in
-        # flight, and a create that finishes later closes its own session through it.
-        lock = self._session_lock
-        locked = lock is not None and lock.acquire(timeout=_END_LOCK_WAIT_SECS)
-        try:
-            session, self.session = self.session, None
-            if session is not None:
-                self._close(session, 'the session')
-        finally:
-            if locked:
-                lock.release()
-        if self.client is not None:
-            self._close_tagged_sessions()
-            if locked or lock is None:
-                try:
-                    self.client.close()
-                except Exception as e:
-                    warning(f'tool_tenki: client close failed: {e}')
-                finally:
-                    self.client = None

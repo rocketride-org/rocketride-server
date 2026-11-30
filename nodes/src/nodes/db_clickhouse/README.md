@@ -47,9 +47,9 @@ configurable server-name prefix.
 | `refresh_schema` | Re-read the schema, replace the cache, and return it. |
 | `get_sql` | Generate a safe `SELECT` without executing it. |
 | `execute` | Run raw SQL, bypassing LLM translation and the safety check. |
-| `begin` | Reserve a connection and return its session ID; no transaction is opened. |
-| `commit` | Close a session; its statements were already executed. |
-| `rollback` | Close a session; this undoes nothing. |
+| `begin` | Opens no transaction (ClickHouse has none); needs an open pipe, as on other databases. |
+| `commit` | Ends what `begin` started on the pipe; its statements were already executed. |
+| `rollback` | Ends what `begin` started on the pipe; this undoes nothing. |
 | `dialect` | Return `{ "dialect": "clickhouse" }`. |
 
 `get_data` and `get_sql` require a non-empty `question`; `get_data` accepts an
@@ -69,11 +69,11 @@ leaves the cached schema exactly as it was. `get_data` returns
 `{valid: false, answer}`, and a query execution failure returns
 `{valid: false, error, sql, rows: []}`.
 
-`execute` requires non-empty `sql` and optionally accepts a `session_id`
-from `begin` plus positional values for `$1`, `$2`, and so on. It returns
+`execute` requires non-empty `sql` and optionally accepts positional values
+for `$1`, `$2`, and so on. It returns
 `{rows, affected_rows}`. A failed statement raises `SQL execution failed:`
 followed by `Error <code>:` and ClickHouse's own primary message,
-identically with and without a `session_id`. The `clickhouse+native://`
+identically after `begin` and without it. The `clickhouse+native://`
 driver does not raise a DBAPI error, so the node unwraps it to the driver
 error it carries; the code and message come from the server's
 own `ServerException`. The driver interpolates bound values into the
@@ -95,21 +95,31 @@ message. If the cut leaves only the exception class, the result says the
 server's message only repeated the statement. That is deliberate:
 reaching this tool at all requires **Allow direct query execution**, and a
 caller who has it can read the same data with a `SELECT`. The full text is
-written to the server log. `begin` takes no arguments and returns `{session_id}`;
-`commit` and `rollback` require that ID and return `{ok: true}`. These four
-write-capable operations fail when **Allow direct query execution** is off;
-unknown or expired session IDs also fail. Invalid tool input raises an error.
+written to the server log. `begin`, `commit` and `rollback` take no arguments
+and return `{ok: true}`. These four write-capable operations fail when
+**Allow direct query execution** is off. Invalid tool input raises an error,
+and so does the `session_id` argument of earlier versions: it is refused
+rather than ignored.
 
-A session opens no ClickHouse transaction. `begin` reserves a connection for
-the `session_id`, but every statement sent on it is executed when it is sent,
-and other connections see its effect without waiting for a `commit`;
-`commit` and `rollback` only close the session, so `rollback` discards
-nothing. Savepoints do not exist either: `SAVEPOINT` is a syntax error, and
+The node keeps no connection pool. Each pipe has its own connection, opened by
+its first call that needs the database and closed when the pipe ends — closed
+by the client, cancelled, failed, or reaped after 60 seconds idle. The native
+driver's own close does nothing, so the node disconnects the driver's socket
+whenever a connection closes; a pipe that has ended leaves no socket open. A
+tool call that names no pipe runs on a connection of its own, closed after
+the call; `begin`, `commit` and `rollback` without an open pipe are refused,
+as on the transactional databases.
+
+ClickHouse has no transactions. `begin` opens none: every statement is
+executed when it is sent, and other connections see its effect without
+waiting for a `commit`; `commit` and `rollback` only end what `begin` started,
+so `rollback` discards nothing, and neither does closing the pipe. Savepoints
+do not exist either: `SAVEPOINT` is a syntax error, and
 `rollback to savepoint <name>` fails with `unknown savepoint`. To undo a
-write, run a statement that reverses it. A failed statement leaves the
-session open. Its error text is byte-identical with and without a
-`session_id` and carries no advice, so this policy is stated in the `execute`
-tool description instead. The idle reaper closes a session that is abandoned.
+write, run a statement that reverses it. A failed statement leaves the pipe
+open for the next one. Its error text is byte-identical after `begin` and
+without it and carries no advice, so this policy is stated in the `execute`
+tool description instead.
 
 ## Configuration
 

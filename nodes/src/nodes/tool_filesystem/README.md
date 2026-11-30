@@ -1,19 +1,28 @@
 # tool_filesystem
 
-One node directory providing three RocketRide services — an agent file tool, a pipeline sink, and a pipeline source — all backed by the account-scoped RocketRide file store.
+One node directory providing three RocketRide services — an agent file tool, a pipeline sink, and a pipeline source — all working in the node storage folder (`.node-storage`) of the RocketRide file store.
 
 ## What it does
 
-All three services operate on RocketRide file storage — the account-scoped store used
-by the platform and its client SDK `fs_*` methods. All paths are plain and relative to
-the **storage anchor** of the control the call runs under: the owning user's file
-tree (`users/<userId>/files/`) for a user-owned run, or a task-specific subtree of
-the owning team's storage (`teams/<teamId>/files/tasks/<projectId>/`) for a team-owned
-deployment. Files written here are visible in the file browser and vice versa, and node
-behavior is identical in both modes. Every operation goes through the node's
-`self.files`: the server decides whose files they are from its own record of the
-call's control, never from anything the engine or the node says, so no account
-configuration is needed on any of the three services.
+All three services operate on RocketRide file storage — the store used by the
+platform and its client SDK `fs_*` methods — inside one reserved folder of it,
+`.node-storage`. All paths are plain and relative to that folder, and nothing outside
+it is reachable: not your projects, not your agents, not the rest of your files. Whose
+`.node-storage` it is the server decides for every request, from its own records,
+never from anything the engine or the node says, so no account configuration is
+needed on any of the three services:
+
+- a call with a caller (an agent's tool call, a webhook, a chat) works in the
+  `.node-storage` folder of the **caller's own files**, whichever rung answered it: two
+  people calling one team deployment each have their own;
+- a run with no caller (the File Store Source's scan) works in the `.node-storage`
+  folder of the **rung it was started from**: your own for your run, the team's for a
+  team deployment, the organization's for an org deployment.
+
+The folder is shared by every node of every pipeline that reaches it, like one database
+shared by many tables: the memory nodes keep a file there, `tool_gcs` its downloads, and
+a node names what it writes after itself. Files written here are visible in the file
+browser under `.node-storage` and vice versa.
 
 Three services share this node's code:
 
@@ -24,7 +33,7 @@ Three services share this node's code:
 | **File Store Source** | `filestore_source://` | pipeline source — stream stored files into a pipeline |
 
 Choose **File System** when an agent must read or produce files that should remain
-available in the account file store. Choose **File Store** when a pipeline needs to
+available in the node storage folder. Choose **File Store** when a pipeline needs to
 persist lane data there, and **File Store Source** when stored files should feed a
 pipeline — it is a finite source: the task completes once the configured path has been
 fully scanned, not a long-running server.
@@ -50,11 +59,13 @@ File Store Source (`filestore_source://`), the pipeline source:
 
 ## As a tool
 
-The File System service exposes the account file store to an agent as a set of
+The File System service exposes the node storage folder to an agent as a set of
 callable tools, namespaced by the node id (an agent sees `tool_filesystem_1.read_file`).
-A call the server cannot tie to a control (no owner, or an owner with no storage
-tree) is refused when the tool runs: the agent gets the server's reason as the tool's
-error, and the tool list itself is unchanged.
+The agent's paths are relative to the folder, so it also sees what other nodes keep
+there (a `tool_gcs` download at `tool_gcs/...`); a **Path Whitelist** narrows what it
+may touch. A call the server cannot tie to a control, or whose scope it refuses, is
+refused when the tool runs: the agent gets the server's reason as the tool's error,
+and the tool list itself is unchanged.
 
 Every operation is gated by a per-operation allow toggle. Read, write, list, mkdir, and
 stat are **on by default**; **delete is off by default**. Tools whose toggle is disabled
@@ -64,7 +75,7 @@ invocation, and the allow-flag is re-checked at invocation as defence-in-depth.
 | Tool | Description |
 |---|---|
 | `read_file` | Read a file and return its contents as a decoded string. Required: `path`. Optional: `encoding` (default `utf-8`), `maxBytes` (default 256 KB, max 4 MB). Returns `{path, content, size}`; files larger than `maxBytes` are rejected. |
-| `list_directory` | List the immediate children of a directory. Optional: `path` (defaults to the account root). Returns `{entries: [{name, type, size?, modified?}], count}`. |
+| `list_directory` | List the immediate children of a directory. Optional: `path` (defaults to the folder root). Returns `{entries: [{name, type, size?, modified?}], count}`. |
 | `stat_file` | Get metadata for a file or directory. Required: `path`. Returns `{exists, type?, size?, modified?}`. |
 | `write_file` | Create or overwrite a file with text content. Required: `path`, `content`. Optional: `encoding` (default `utf-8`). Returns `{path, bytesWritten}`. |
 | `create_directory` | Create a directory; intermediate segments are created as needed. Required: `path`. Returns `{path, created: true}`. |
@@ -76,15 +87,17 @@ invocation, and the allow-flag is re-checked at invocation as defence-in-depth.
 
 Leave the allow toggles at their defaults unless the pipeline calls for less: disable
 write access for read-only analysis agents, and enable `allowDelete` only when the
-agent is trusted to delete account files.
+agent is trusted to delete files in the node storage folder, which every node of the
+caller shares.
 
 **Path Whitelist** (`pathWhitelist`): if non-empty, the relative path of **every**
 operation must match at least one pattern. Patterns use `re.search` semantics — a
 partial match anywhere in the path is enough, so a pattern like `secret` also matches
 `notsecret/file.txt`. Anchor with `^` and `$` for a full-path match (e.g. `^docs/.*$`).
 Invalid regexes are skipped with a logged warning. An empty `path` on `list_directory`
-means the account root and bypasses the whitelist check (an empty string can't match a
-non-trivial regex).
+means the folder root and bypasses the whitelist check (an empty string can't match a
+non-trivial regex). To keep an agent away from the files other nodes keep in the
+folder, give it a folder of its own, such as `^work/`.
 
 **Read size cap**: `read_file` accepts `maxBytes` (default **256 KB**, hard ceiling
 **4 MB**). Files larger than the cap are **rejected with an error**, not truncated —
@@ -135,11 +148,19 @@ first non-empty chunk arrives — an empty stream writes nothing.
 
 ### File Store Source (`filestore_source://`)
 
-**Path** (`path`, required): file or folder to process, relative to the account file
-store root. If it resolves to a file, only that file is streamed; a folder streams
-every file directly inside it, and with **Recursive** (`recursive`, default off)
-subfolders are descended too (breadth-first). A `path` that doesn't exist in the store
-fails the task.
+**Path** (`path`, required): file or folder to process, relative to the
+`.node-storage` folder. If it resolves to a file, only that file is streamed; a folder
+streams every file directly inside it, and with **Recursive** (`recursive`, default
+off) subfolders are descended too (breadth-first). A `path` that doesn't exist there
+fails the task. Put the files to process in the folder first: with the file browser
+or the SDK's `fs_*` methods at `.node-storage/<path>` in your files (the team's or the
+organization's files for a team or org deployment), or with the File Store sink.
+
+The scan is work with no caller, so it reads the `.node-storage` folder of the rung the
+run was started from, and the server answers it only on an engine that exactly one
+control holds; a scan on an engine several controls share is refused with the server's
+reason. Each file the scan reports is then read by the rendering call, in the same
+folder.
 
 The scan reports each file to the engine (name + size), which queues it and calls back
 into the node to render it: the file is read in full and sent downstream as a raw
@@ -156,17 +177,35 @@ in the task's failed-object count.
 ### Storage location
 
 Files land under the configured storage backend (defaults to `~/.rocketlib/store/`).
-For the default filesystem backend the absolute path is the storage anchor of the
-control the call runs under, plus the relative path:
+For the default filesystem backend the absolute path is the `.node-storage` folder of
+the scope the server resolved, plus the relative path:
 
 ```text
-<store>/users/<userId>/files/<path>                       # a user-owned run
-<store>/teams/<teamId>/files/tasks/<projectId>/<path>     # a team-owned deployment
+<store>/users/<userId>/files/.node-storage/<path>   # a caller's own (every call with a caller)
+<store>/teams/<teamId>/files/.node-storage/<path>   # a team deployment's run with no caller
+<store>/orgs/<orgId>/files/.node-storage/<path>     # an org deployment's run with no caller
 ```
 
-The server picks the anchor for every request from its own record of the call's
-control; nothing the engine or the node sends names it, and no configuration is
-needed.
+The server picks the folder for every request from its own records of the call's
+control and caller; nothing the engine or the node sends names it, and no
+configuration is needed. A path may begin with a scope word to reach another scope's
+folder that the caller has: `@team/<path>` the caller's default team, `@org/<path>` the
+caller's organization, `@<team name>/<path>` a team the caller is a member of. Every
+other root, `..` and every escape is refused.
+
+### Folder layout
+
+The folder is shared by every node of the caller, so each keeps to its own names:
+
+```text
+.node-storage/
+  output/                  File Store sink: its default target directory
+  <agent paths>            File System tool: what the agent writes (narrow it with the whitelist)
+  tool_gcs/                Google Cloud Storage tool: its downloads
+  memory_persistent/       Persistent Memory: its Redis namespace
+  tool_laserdata_memory/   LaserData Memory: its namespace prefix
+  skills/                  Skills tool: a skills folder, by convention
+```
 
 ### Running the tests
 
@@ -186,7 +225,7 @@ pytest nodes/test/tool_filesystem/ -v
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `Pipe.source.parameters` |  |  |  |
-| `filesystem.path` | `string` | **Path**<br/>File or folder to process, relative to the account file store root. A folder processes every file directly inside it. | `""` |
+| `filesystem.path` | `string` | **Path**<br/>File or folder to process, relative to the .node-storage folder. A folder processes every file directly inside it. | `""` |
 | `filesystem.recursive` | `boolean` | **Recursive**<br/>When the path is a folder, also process all files in its subfolders. | `false` |
 
 ### File Store (`services.store.json`)
@@ -195,8 +234,8 @@ pytest nodes/test/tool_filesystem/ -v
 |---|---|---|---|
 | `filesystem.emitUrl` | `boolean` | **Emit download URL**<br/>Also include a time-limited signed download URL in the emitted JSON reference. | `false` |
 | `filesystem.onConflict` | `string` | **When the file already exists**<br/>What the sink does when the target path is already taken. 'Replace' is destructive in a way that is easy to miss: names come from the source object's BASENAME, so two inputs from different folders that share a filename resolve to the same target and the second silently replaces the first. Leave it on 'Write under a new name' unless you are deliberately re-running into the same directory. | `"unique"` |
-| `filesystem.pathWhitelist` | `array` | **Path Whitelist**<br/>Regex patterns applied to the relative path of every write using re.search semantics: a partial match anywhere in the path is enough, so a pattern like 'secret' will also match 'notsecret/file.txt'. Anchor with ^ and $ if you need a full-path match (e.g. '^docs/.*$'). If non-empty, a path must match at least one pattern. If empty, all paths under the task's storage anchor are allowed. |  |
-| `filesystem.targetDir` | `string` | **Target directory**<br/>Base directory (relative to the account file store root) that lane-written files are placed under. | `"output/"` |
+| `filesystem.pathWhitelist` | `array` | **Path Whitelist**<br/>Regex patterns applied to the relative path of every write using re.search semantics: a partial match anywhere in the path is enough, so a pattern like 'secret' will also match 'notsecret/file.txt'. Anchor with ^ and $ if you need a full-path match (e.g. '^docs/.*$'). If non-empty, a path must match at least one pattern. If empty, all paths inside the .node-storage folder are allowed. |  |
+| `filesystem.targetDir` | `string` | **Target directory**<br/>Base directory (relative to the .node-storage folder) that lane-written files are placed under. | `"output/"` |
 | `filesystem.urlExpiresIn` | `integer` | **URL expiry (seconds)**<br/>TTL for the signed URL when 'Emit download URL' is on. Max 3600. | `3600` |
 | `filesystem.whitelistPattern` | `string` | **Path Pattern (regex)** | `""` |
 
@@ -204,13 +243,13 @@ pytest nodes/test/tool_filesystem/ -v
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `filesystem.allowDelete` | `boolean` | **Delete files**<br/>Destructive: enable only when the agent is trusted to delete account files. | `false` |
+| `filesystem.allowDelete` | `boolean` | **Delete files**<br/>Destructive: enable only when the agent is trusted to delete files in the .node-storage folder, which every node of the caller shares. | `false` |
 | `filesystem.allowList` | `boolean` | **List directories** | `true` |
 | `filesystem.allowMkdir` | `boolean` | **Create directories** | `true` |
 | `filesystem.allowRead` | `boolean` | **Read files** | `true` |
 | `filesystem.allowStat` | `boolean` | **Stat (metadata)** | `true` |
 | `filesystem.allowWrite` | `boolean` | **Write files** | `true` |
-| `filesystem.pathWhitelist` | `array` | **Path Whitelist**<br/>Regex patterns applied to the relative path of every operation using re.search semantics: a partial match anywhere in the path is enough, so a pattern like 'secret' will also match 'notsecret/file.txt'. Anchor with ^ and $ if you need a full-path match (e.g. '^docs/.*$'). If non-empty, a path must match at least one pattern. If empty, all paths under the task's storage anchor (the owning user's file tree for development runs, the task's team subtree for deployed runs) are allowed. |  |
+| `filesystem.pathWhitelist` | `array` | **Path Whitelist**<br/>Regex patterns applied to the relative path of every operation using re.search semantics: a partial match anywhere in the path is enough, so a pattern like 'secret' will also match 'notsecret/file.txt'. Anchor with ^ and $ if you need a full-path match (e.g. '^docs/.*$'). If non-empty, a path must match at least one pattern. If empty, all paths inside the .node-storage folder (the caller's own, or for a run with no caller the rung's) are allowed. |  |
 | `filesystem.whitelistPattern` | `string` | **Path Pattern (regex)** | `""` |
 
 ## Source

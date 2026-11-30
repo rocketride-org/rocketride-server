@@ -4,7 +4,7 @@ Inspect streamed audio/video, measure silence and RMS levels, or extract request
 
 ## What it does
 
-Receives media as BEGIN/WRITE/END streams and processes it when the input object closes. Temporary files are private to that object and are released after processing, failure or cancellation cleanup. The node never calls account storage, fetches URLs, or keeps a persistent source cache. Connect downstream nodes to persist results.
+Receives media as BEGIN/WRITE/END streams and processes it when the input object closes. Temporary files are private to that object and are released when the object closes, whether it completed, failed or was cancelled. The node never calls account storage, fetches URLs, or keeps a persistent source cache. Connect downstream nodes to persist results.
 
 ## Lanes
 

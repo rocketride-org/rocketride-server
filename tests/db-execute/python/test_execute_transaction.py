@@ -21,28 +21,27 @@
 # SOFTWARE.
 
 """
-End-to-end integration tests for database transaction sessions.
+End-to-end integration tests for database transactions on a pipe.
 
-Verifies ``client.database.begin_transaction()``, ``query(..., session_id=)``,
-``commit()``, and ``rollback()`` against a live db_postgres node that has
-``allow_execute=true``.
+A transaction lives on the pipe it began on: open a pipe, send ``begin``, the statements (``execute``) and
+``commit`` or ``rollback`` as tool calls on that pipe, then close it. A pipe closed without a commit has its
+transaction rolled back. Runs against a live db_postgres node that has ``allow_execute=true``.
 
-Two scenarios are covered:
+Three scenarios are covered:
 
-1. **Commit** — INSERT inside a transaction is invisible to a separate stateless
-   query before commit, then visible after.
-2. **Rollback** — INSERT inside a transaction leaves the table empty after rollback.
+1. **Commit** — an INSERT inside the transaction is invisible to a standalone query (its own connection) before
+   the commit, then visible after.
+2. **Rollback** — an INSERT inside the transaction leaves the table empty after rollback.
+3. **Close without commit** — closing the pipe rolls the transaction back.
 
-The tests skip automatically when the engine is unreachable or the required
-pipe file is absent, so CI only runs them where Postgres infrastructure exists.
+The tests skip automatically when the engine is unreachable or the required pipe file is absent, so CI only runs
+them where Postgres infrastructure exists.
 
 Run with::
 
-    ./builder test --pytest='tests/db-execute/python/test_execute_session.py -v'
+    ./builder test --pytest='tests/db-execute/python/test_execute_transaction.py -v'
     # or directly:
-    pytest tests/db-execute/python/test_execute_session.py -v -m integration
-
-Setup: see tests/db-execute/README.md (same engine + pipe as test_execute.py).
+    pytest tests/db-execute/python/test_execute_transaction.py -v -m integration
 """
 
 from __future__ import annotations
@@ -61,7 +60,7 @@ PG_PIPE = PIPES_DIR / 'postgres-execute.pipe'
 
 # Isolation table – separate from the widgets fixture used by test_execute.py
 # so the two suites can run concurrently without interfering.
-_TX_TABLE = 'tx_session_test'
+_TX_TABLE = 'tx_pipe_test'
 
 
 # ---------------------------------------------------------------------------
@@ -78,7 +77,7 @@ async def pg_client_and_token():
     - the engine is not reachable (no live server in this environment).
     """
     if not PG_PIPE.exists():
-        pytest.skip(f'Postgres pipe not found at {PG_PIPE} – run tests/db-execute/README.md setup first')
+        pytest.skip(f'Postgres pipe not found at {PG_PIPE}')
 
     client = RocketRideClient()
     try:
@@ -93,7 +92,8 @@ async def pg_client_and_token():
         # (covers a leaked run from a prior test and between-test reuse).
         pipe = await client.use(filepath=str(PG_PIPE), use_existing=True)
         token = pipe['token']
-        # Ensure the isolation table exists and is empty before each test.
+        # Ensure the isolation table exists and is empty before each test:
+        # standalone calls, each one committed unit of its own
         await client.database.query(
             token=token,
             sql=f'CREATE TABLE IF NOT EXISTS {_TX_TABLE} (id SERIAL PRIMARY KEY, label TEXT)',
@@ -120,17 +120,26 @@ async def pg_client_and_token():
 def _row_count(result: dict[str, Any]) -> int:
     """Return the integer value of ``count(*)`` from a COUNT query result.
 
-    ``client.database.query()`` delegates to ``client.tool()`` which returns
-    ``result.get('result')`` directly (packages/client-python/src/rocketride/client.py:356),
-    so the payload is already unwrapped to ``{'rows': [...], 'affected_rows': N}``
-    at the top level.  No ``answers`` envelope extraction is needed here.
-    The older ``test_execute.py`` harness uses a ``parse_payload`` helper because
-    it was written against the pre-``ac74740c`` ``client.chat()`` path.
+    ``client.database.query()`` and the pipe's ``tool()`` both return the tool's
+    result, already unwrapped to ``{'rows': [...], 'affected_rows': N}``.
     """
     rows = result.get('rows') or []
     if not rows:
         return 0
     return int(rows[0].get('n', 0))
+
+
+async def _count(client: RocketRideClient, token: str) -> int:
+    """Count the committed rows with a standalone query, on a connection of its own.
+
+    Args:
+        client: The connected client.
+        token: The pipeline's token.
+
+    Returns:
+        The number of committed rows.
+    """
+    return _row_count(await client.database.query(token=token, sql=f'SELECT count(*) AS n FROM {_TX_TABLE}'))
 
 
 # ---------------------------------------------------------------------------
@@ -143,36 +152,22 @@ async def test_commit_makes_row_visible(pg_client_and_token):
     """INSERT inside a transaction is invisible before commit, visible after."""
     client, token = pg_client_and_token
 
-    # Begin a new transaction – server returns a session_id.
-    begin_res = await client.database.begin_transaction(token=token)
-    sid = begin_res.get('session_id', '') if isinstance(begin_res, dict) else ''
-    assert sid, f'begin_transaction returned no session_id: {begin_res!r}'
+    async with await client.pipe(token, mime_type='text/plain') as pipe:
+        # Begin, then the INSERT, as tool calls on the open pipe
+        begin_res = await pipe.tool(tool='begin')
+        assert begin_res == {'ok': True}, f'begin did not return ok=True: {begin_res!r}'
+        await pipe.tool(tool='execute', input={'sql': f"INSERT INTO {_TX_TABLE} (label) VALUES ('committed')"})
 
-    # INSERT inside the open transaction.
-    await client.database.query(
-        token=token,
-        sql=f"INSERT INTO {_TX_TABLE} (label) VALUES ('committed')",
-        session_id=sid,
-    )
+        # A standalone query runs on its own connection and must NOT see the uncommitted row
+        count_before = await _count(client, token)
+        assert count_before == 0, f'Standalone read saw {count_before} row(s) before commit – isolation broken'
 
-    # A *separate*, stateless query must NOT see the uncommitted row.
-    pre_commit = await client.database.query(
-        token=token,
-        sql=f'SELECT count(*) AS n FROM {_TX_TABLE}',
-    )
-    count_before = _row_count(pre_commit)
-    assert count_before == 0, f'Stateless read saw {count_before} row(s) before commit – transaction isolation broken'
+        # Commit on the same pipe
+        commit_res = await pipe.tool(tool='commit')
+        assert commit_res == {'ok': True}, f'commit did not return ok=True: {commit_res!r}'
 
-    # Commit the transaction.
-    commit_res = await client.database.commit(token=token, session_id=sid)
-    assert commit_res.get('ok') is True, f'commit did not return ok=True: {commit_res!r}'
-
-    # Stateless query MUST now see the committed row.
-    post_commit = await client.database.query(
-        token=token,
-        sql=f'SELECT count(*) AS n FROM {_TX_TABLE}',
-    )
-    count_after = _row_count(post_commit)
+    # The standalone query MUST now see the committed row
+    count_after = await _count(client, token)
     assert count_after == 1, f'Expected 1 row after commit, got {count_after} – commit may not have persisted'
 
 
@@ -181,28 +176,26 @@ async def test_rollback_discards_row(pg_client_and_token):
     """INSERT inside a transaction leaves the table empty after rollback."""
     client, token = pg_client_and_token
 
-    # Begin a new transaction.
-    begin_res = await client.database.begin_transaction(token=token)
-    sid = begin_res.get('session_id', '') if isinstance(begin_res, dict) else ''
-    assert sid, f'begin_transaction returned no session_id: {begin_res!r}'
+    async with await client.pipe(token, mime_type='text/plain') as pipe:
+        await pipe.tool(tool='begin')
+        await pipe.tool(tool='execute', input={'sql': f"INSERT INTO {_TX_TABLE} (label) VALUES ('rolled-back')"})
 
-    # INSERT inside the open transaction.
-    await client.database.query(
-        token=token,
-        sql=f"INSERT INTO {_TX_TABLE} (label) VALUES ('rolled-back')",
-        session_id=sid,
-    )
+        # Roll back on the same pipe – the INSERT must be discarded
+        rb_res = await pipe.tool(tool='rollback')
+        assert rb_res == {'ok': True}, f'rollback did not return ok=True: {rb_res!r}'
 
-    # Roll back – the INSERT must be discarded.
-    rb_res = await client.database.rollback(token=token, session_id=sid)
-    assert rb_res.get('ok') is True, f'rollback did not return ok=True: {rb_res!r}'
+    count = await _count(client, token)
+    assert count == 0, f'Expected 0 rows after rollback, got {count} – the rolled-back INSERT leaked'
 
-    # Table must still be empty.
-    post_rollback = await client.database.query(
-        token=token,
-        sql=f'SELECT count(*) AS n FROM {_TX_TABLE}',
-    )
-    count = _row_count(post_rollback)
-    assert count == 0, (
-        f'Expected 0 rows after rollback, got {count} – rolled-back INSERT leaked into the committed state'
-    )
+
+@pytest.mark.integration
+async def test_closing_the_pipe_without_commit_rolls_back(pg_client_and_token):
+    """A pipe closed with its transaction still open leaves nothing behind."""
+    client, token = pg_client_and_token
+
+    async with await client.pipe(token, mime_type='text/plain') as pipe:
+        await pipe.tool(tool='begin')
+        await pipe.tool(tool='execute', input={'sql': f"INSERT INTO {_TX_TABLE} (label) VALUES ('never committed')"})
+
+    count = await _count(client, token)
+    assert count == 0, f'Expected 0 rows after the pipe closed without commit, got {count}'

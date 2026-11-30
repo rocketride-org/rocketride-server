@@ -55,6 +55,26 @@ directory and never imports it. One check per rule of the contract:
                    package: a node never reaches past its own objects.
   glb-pipetype     any ``.glb`` or ``.pipeType`` read: the node's identity is
                    ``self.config.node`` (plan 5.6.4).
+  state-key        a state key the node names statically (a string literal, a
+                   module constant bound to one, or the literal start of an
+                   f-string or a ``+``) in ``self.state.<op>(...)`` or
+                   ``self.state.at(...).<op>(...)`` that does not start with
+                   one of the node's own providers and a dot: every node of
+                   a scope shares one pool of keys, so a key is named
+                   ``<provider>.<key>``. A key built at run time is not checked.
+  closing-hook     a node instance class defining ``closing``: the hook is
+                   named ``flush`` (the engine reaches ``closing`` only as the
+                   older name of the same hook).
+  flush-release    a release inside a node's ``flush``, or in a method it calls
+                   through ``self.<m>()``: closing a file, connection or client,
+                   stopping a process or thread, deleting a temporary file or
+                   folder, ``del self.<attr>``. ``flush`` may run more than once
+                   per object; releases belong in ``close``, which always runs.
+                   A line carrying ``# flush-release-ok: <why>`` is exempt.
+  close-unguarded  a release call in a node's ``close`` (or a method it calls
+                   through ``self.<m>()``) that no ``try``/``except`` guards: a
+                   ``close`` that raises stops the close pass of every node
+                   after it, so each release is guarded and its failure logged.
 
 The checks are best-effort static analysis: they refuse the patterns, they do
 not prove their absence. The runtime half is the two-replica test (plan 4.3).
@@ -142,6 +162,9 @@ IDENTITY_SAFE_CALLS = {
 #: The doors whose identity the server stamps (plan 5.7).
 DOOR_NAMES = {'state', 'files'}
 
+#: The ``self.state`` methods whose first argument is a state key.
+STATE_KEY_METHODS = {'get', 'put', 'delete', 'incr', 'lock'}
+
 #: Name words of a beginGlobal call that opens something (a connection, a client, a worker).
 OPENER_WORDS = {
     'connect',
@@ -176,6 +199,35 @@ VALUE_TYPES = {
 
 #: Class names whose body the class-mutable rule inspects.
 NODE_CLASSES = ('IGlobal', 'IInstance')
+
+#: Name endings of a node's instance class, or of the class it is built on, for
+#: the flush and close rules (``IInstance``, a shared ``MediaInstance``, ``IInstanceBase``).
+INSTANCE_CLASS_ENDINGS = ('Instance', 'InstanceBase')
+
+#: Methods whose call releases what a node holds, on any receiver: a file, a
+#: connection or a client, a process or a thread, a lock, a temporary file or folder.
+RELEASE_METHODS = {
+    'close',
+    'disconnect',
+    'shutdown',
+    'terminate',
+    'kill',
+    'stop',
+    'release',
+    'unlink',
+    'rmdir',
+    'cleanup',
+}
+
+#: Functions that delete files or folders, read only on the module that owns
+#: them (``os.remove``, never a list's ``remove``).
+RELEASE_FUNCTIONS = {'os': {'remove', 'removedirs', 'rmdir', 'unlink'}, 'shutil': {'rmtree'}}
+
+#: The same functions called by a bare imported name.
+RELEASE_NAMES = {'rmtree'}
+
+#: The comment that exempts one line from flush-release; the reason follows it.
+FLUSH_RELEASE_OK = '# flush-release-ok:'
 
 
 # =============================================================================
@@ -290,6 +342,28 @@ def param_names(node_dir: Path) -> Set[str]:
         except (OSError, ValueError):
             continue
     return names
+
+
+def provider_names(node_dir: Path) -> Set[str]:
+    """
+    Return the providers the node's services*.json declare: each ``protocol`` up to its ``:``.
+
+    The provider is how the engine names the node (``config.node.provider``),
+    and a node package may declare several.
+    """
+    providers: Set[str] = set()
+    for f in sorted(node_dir.rglob('services*.json')):
+        # Step 1: one definition; an unreadable file declares nothing
+        try:
+            service = json.loads(strip_jsonc(f.read_text(encoding='utf-8')))
+        except (OSError, ValueError):
+            continue
+
+        # Step 2: its protocol, as the node store reads it ('anomaly_detector://' -> 'anomaly_detector')
+        protocol = service.get('protocol') if isinstance(service, dict) else None
+        if isinstance(protocol, str) and protocol.split(':', 1)[0]:
+            providers.add(protocol.split(':', 1)[0])
+    return providers
 
 
 # =============================================================================
@@ -864,20 +938,201 @@ def opens(value: ast.AST, tainted: Set[str]) -> bool:
     return bool(words & OPENER_WORDS)
 
 
+def is_instance_class(cls: ast.ClassDef) -> bool:
+    """True for a node's instance class: named like one (``IInstance``) or built on one (``IInstanceBase``)."""
+    # Step 1: the class's own name and the plain names of its bases
+    names = [cls.name]
+    for base in cls.bases:
+        if isinstance(base, ast.Name):
+            names.append(base.id)
+        elif isinstance(base, ast.Attribute):
+            names.append(base.attr)
+
+    # Step 2: any of them ending like an instance class makes this one
+    return any(name.endswith(INSTANCE_CLASS_ENDINGS) for name in names)
+
+
+def released(node: ast.AST, deletes: bool = True) -> Optional[str]:
+    """
+    Name the release ``node`` performs, or None.
+
+    A call of a release method on any receiver (``f.close()``, ``proc.kill()``),
+    of a deleting function on its module (``os.remove()``, ``shutil.rmtree()``)
+    or by its bare imported name (``rmtree()``); with ``deletes``, also
+    ``del self.<attr>``.
+    """
+    # Step 1: dropping one of the node's own attributes
+    if isinstance(node, ast.Delete):
+        if not deletes:
+            return None
+        for target in node.targets:
+            if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == 'self':
+                return f'del self.{target.attr}'
+        return None
+
+    # Step 2: a call, judged by what it calls; a module function only on its own module
+    if not isinstance(node, ast.Call):
+        return None
+    func = node.func
+    if isinstance(func, ast.Attribute):
+        owner = func.value.id if isinstance(func.value, ast.Name) else None
+        if func.attr in RELEASE_FUNCTIONS.get(owner, ()):
+            return f'{owner}.{func.attr}()'
+        if func.attr in RELEASE_METHODS:
+            return f'.{func.attr}()'
+    elif isinstance(func, ast.Name) and func.id in RELEASE_NAMES:
+        return f'{func.id}()'
+    return None
+
+
+def self_method_called(node: ast.AST, methods: Dict[str, ast.AST]) -> Optional[str]:
+    """Return the same-class method ``node`` calls through ``self.<m>()``, else None."""
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == 'self'
+        and node.func.attr in methods
+    ):
+        return node.func.attr
+    return None
+
+
+def unguarded_releases(method: ast.AST, methods: Dict[str, ast.AST]) -> Iterator[tuple]:
+    """
+    Yield ``(node, release, method name)`` for each release call ``method`` runs outside a guard.
+
+    A guard is the body of a ``try`` that has an ``except``: nothing it runs,
+    the methods it calls included, raises past it. That try's handlers,
+    ``else`` and ``finally`` are not guarded. A ``self.<m>()`` call outside a
+    guard is followed into that method of the class, each method once.
+    Removing an attribute (``del self.x``) is not a release that fails.
+    """
+    seen: Set[str] = {method.name}
+
+    def scan(expr: ast.AST, owner: str) -> Iterator[tuple]:
+        # An expression runs whole: report its releases, follow its self-calls
+        for sub in _own_walk(expr):
+            what = released(sub, deletes=False)
+            if what is not None:
+                yield sub, what, owner
+            name = self_method_called(sub, methods)
+            if name is not None and name not in seen:
+                seen.add(name)
+                yield from block(methods[name].body, name)
+
+    def block(statements: List[ast.stmt], owner: str) -> Iterator[tuple]:
+        for stmt in statements:
+            # Step 1: a nested definition runs nothing where it stands
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+
+            # Step 2: a try with a handler guards its body; the rest of the try is not guarded
+            if isinstance(stmt, ast.Try) or type(stmt).__name__ == 'TryStar':
+                if not stmt.handlers:
+                    yield from block(stmt.body, owner)
+                for handler in stmt.handlers:
+                    yield from block(handler.body, owner)
+                yield from block(stmt.orelse, owner)
+                yield from block(stmt.finalbody, owner)
+                continue
+
+            # Step 3: a compound statement runs its header, then its bodies
+            bodies = [
+                getattr(stmt, field) for field in ('body', 'orelse') if isinstance(getattr(stmt, field, None), list)
+            ]
+            if isinstance(stmt, ast.Match):
+                bodies += [case.body for case in stmt.cases]
+            if bodies:
+                for child in ast.iter_child_nodes(stmt):
+                    if not isinstance(child, (ast.stmt, ast.match_case)):
+                        yield from scan(child, owner)
+                for body in bodies:
+                    yield from block(body, owner)
+                continue
+
+            # Step 4: a simple statement runs whole
+            yield from scan(stmt, owner)
+
+    yield from block(method.body, method.name)
+
+
 # =============================================================================
 # The rules
 # =============================================================================
 
 
+def is_state_door(expr: ast.AST) -> bool:
+    """True for ``self.state`` and for a scoped door of it, ``self.state.at(...)``."""
+    # Step 1: a scoped door is a call of ``at`` on the door
+    if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) and expr.func.attr == 'at':
+        expr = expr.func.value
+
+    # Step 2: the door itself
+    return (
+        isinstance(expr, ast.Attribute)
+        and expr.attr == 'state'
+        and isinstance(expr.value, ast.Name)
+        and expr.value.id == 'self'
+    )
+
+
+def module_strings(tree: ast.Module) -> Dict[str, str]:
+    """The module-level names bound to a string literal (``_LOADS_KEY = 'loads'``), the last binding winning."""
+    bound: Dict[str, str] = {}
+    for stmt in tree.body:
+        # Step 1: a plain or annotated assignment to one name
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            name, value = stmt.targets[0].id, stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+            name, value = stmt.target.id, stmt.value
+        else:
+            continue
+
+        # Step 2: kept when the value is a string literal
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            bound[name] = value.value
+    return bound
+
+
+def static_text(expr: Optional[ast.AST], constants: Dict[str, str]) -> 'tuple[str, bool]':
+    """
+    The text a key expression is known to start with, and whether that text is the whole key.
+
+    ``('', False)`` for a key built at run time (a local, a call, an
+    f-string that opens with a formatted value).
+    """
+    # Step 1: a literal, or a module constant bound to one
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return expr.value, True
+    if isinstance(expr, ast.Name) and expr.id in constants:
+        return constants[expr.id], True
+
+    # Step 2: an f-string: its literal parts up to the first formatted value
+    if isinstance(expr, ast.JoinedStr):
+        text = ''
+        for part in expr.values:
+            if not (isinstance(part, ast.Constant) and isinstance(part.value, str)):
+                return text, False
+            text += part.value
+        return text, True
+
+    # Step 3: a concatenation starts with what its left side starts with
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+        return static_text(expr.left, constants)[0], False
+    return '', False
+
+
 class FileLint:
     """Run every rule over one parsed source file."""
 
-    def __init__(self, path: Path, rel: str, tree: ast.Module, params: Set[str]):
-        """Hold the file's tree, its display path and the node's param names."""
+    def __init__(self, path: Path, rel: str, tree: ast.Module, params: Set[str], providers: Set[str]):
+        """Hold the file's tree, its display path, the node's param names and its providers."""
         self.path = path
         self.rel = rel
         self.tree = tree
         self.params = params
+        self.providers = providers
         self.findings: List[Finding] = []
 
     def add(self, rule: str, node: ast.AST, message: str) -> None:
@@ -896,6 +1151,10 @@ class FileLint:
         self.identity_persist()
         self.introspection()
         self.glb_pipetype()
+        self.state_key()
+        self.closing_hook()
+        self.flush_release()
+        self.close_unguarded()
         return sorted(self.findings, key=lambda f: (f.line, f.rule))
 
     # -------------------------------------------------------------------------
@@ -1296,6 +1555,121 @@ class FileLint:
                     f'.{sub.attr} read: the node identity is self.config.node (id, name, provider, physicalType)',
                 )
 
+    # -------------------------------------------------------------------------
+    # state-key
+    # -------------------------------------------------------------------------
+
+    def state_key(self) -> None:
+        """A state key named statically that does not start with one of the node's providers and a dot."""
+        # Step 1: nothing to check against for a node that declares no provider
+        if not self.providers:
+            return
+        prefixes = sorted(f'{provider}.' for provider in self.providers)
+        constants = module_strings(self.tree)
+
+        # Step 2: every call of a key method on the state door, scoped or not, and the key it names
+        for call in ast.walk(self.tree):
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)):
+                continue
+            if call.func.attr not in STATE_KEY_METHODS or not is_state_door(call.func.value):
+                continue
+            key = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == 'key'), None)
+            text, whole = static_text(key, constants)
+
+            # Step 3: a known start that opens with a provider and a dot passes; so does
+            # an unknown key, and a literal start too short to decide
+            if not text or any(text.startswith(prefix) for prefix in prefixes):
+                continue
+            if not whole and any(prefix.startswith(text) for prefix in prefixes):
+                continue
+            shown = text if whole else f'{text}...'
+            self.add(
+                'state-key',
+                call,
+                f'state key "{shown}" does not start with this node\'s provider ({" or ".join(prefixes)}): '
+                'every node of a scope shares one pool of keys, so a key is named <provider>.<key>',
+            )
+
+    # -------------------------------------------------------------------------
+    # closing-hook
+    # -------------------------------------------------------------------------
+
+    def closing_hook(self) -> None:
+        """A node instance class that defines ``closing``: the flush hook is named ``flush``."""
+        for cls in ast.walk(self.tree):
+            # Step 1: only a node's instance class carries the hook
+            if not isinstance(cls, ast.ClassDef) or not is_instance_class(cls):
+                continue
+
+            # Step 2: a method named closing in its own body is the hook under its older name
+            for method in cls.body:
+                if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and method.name == 'closing':
+                    self.add(
+                        'closing-hook',
+                        method,
+                        f'{cls.name}.closing: name the hook flush; it may run more than once per object '
+                        'and releases nothing, which close does',
+                    )
+
+    # -------------------------------------------------------------------------
+    # flush-release
+    # -------------------------------------------------------------------------
+
+    def flush_release(self) -> None:
+        """A release in a node's ``flush``, or in a method it calls through ``self.<m>()``, unless its line says why."""
+        lines: Optional[List[str]] = None
+        for cls in ast.walk(self.tree):
+            # Step 1: a node instance class that defines flush
+            if not isinstance(cls, ast.ClassDef) or not is_instance_class(cls):
+                continue
+            methods = {m.name: m for m in cls.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))}
+            if 'flush' not in methods:
+                continue
+
+            # Step 2: every release flush runs, in its own body or in a method it reaches
+            for method in method_closure(methods, 'flush'):
+                for sub in reached_nodes(method):
+                    what = released(sub)
+                    if what is None:
+                        continue
+
+                    # Step 3: a release whose line carries the marker and a reason is exempt
+                    if lines is None:
+                        lines = self.path.read_text(encoding='utf-8').splitlines()
+                    if FLUSH_RELEASE_OK in lines[sub.lineno - 1]:
+                        continue
+                    where = 'flush' if method.name == 'flush' else f'{method.name}, which flush calls'
+                    self.add(
+                        'flush-release',
+                        sub,
+                        f'{what} in {where}: flush may run more than once per object and releases nothing; '
+                        'release in close, which always runs',
+                    )
+
+    # -------------------------------------------------------------------------
+    # close-unguarded
+    # -------------------------------------------------------------------------
+
+    def close_unguarded(self) -> None:
+        """A release call in a node's ``close`` that no ``try``/``except`` guards."""
+        for cls in ast.walk(self.tree):
+            # Step 1: a node instance class that defines close
+            if not isinstance(cls, ast.ClassDef) or not is_instance_class(cls):
+                continue
+            methods = {m.name: m for m in cls.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))}
+            if 'close' not in methods:
+                continue
+
+            # Step 2: each release close runs outside a guard, in its body or in a method it reaches
+            for sub, what, owner in unguarded_releases(methods['close'], methods):
+                where = 'close' if owner == 'close' else f'{owner}, which close calls'
+                self.add(
+                    'close-unguarded',
+                    sub,
+                    f'{what} in {where} is outside try/except: a close that raises stops the close pass '
+                    'of every node after it; guard each release and log its failure',
+                )
+
 
 # =============================================================================
 # Entry points
@@ -1311,8 +1685,12 @@ def node_sources(node_dir: Path) -> Iterable[Path]:
 
 def lint_node(node_dir: Path) -> List[Finding]:
     """Lint every Python source of one node package."""
+    # Step 1: what the node's definitions declare: its param leaves and its providers
     node_dir = Path(node_dir)
     params = param_names(node_dir)
+    providers = provider_names(node_dir)
+
+    # Step 2: every source, parsed and linted; one that does not parse is a finding of its own
     findings: List[Finding] = []
     for path in node_sources(node_dir):
         rel = path.relative_to(node_dir.parent).as_posix()
@@ -1321,7 +1699,7 @@ def lint_node(node_dir: Path) -> List[Finding]:
         except SyntaxError as e:
             findings.append(Finding('syntax', rel, e.lineno or 0, f'cannot parse: {e.msg}'))
             continue
-        findings.extend(FileLint(path, rel, tree, params).run())
+        findings.extend(FileLint(path, rel, tree, params, providers).run())
     return findings
 
 

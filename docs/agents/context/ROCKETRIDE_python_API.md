@@ -330,11 +330,13 @@ Start a RocketRide pipeline for processing data.
 - `name` (str, optional): Display name for the task. If omitted and `filepath` is given, the file's base name (minus `.pipe`) is used.
 - `env` (Dict[str, str], optional): Extra `ROCKETRIDE_*` values for placeholder substitution, merged over the client's `.env` values for this run.
 
-A spec call addresses your own `@spec` rung: the server reuses your live control with the same `project_id` and the same resolved configuration (the same `token` comes back) or creates one. A spec whose configuration differs under the same `project_id` is a NEW control on the same engine; the earlier one lives until it is stopped or its idle ttl ends. There is no change policy to pass: Play in the IDEs is this same spec call, so a changed configuration starts a new control beside the earlier one; replacing a control is the IDEs' Restart action, `restart()`.
+A spec call addresses your own `@spec` rung: the server reuses your live control with the same `project_id` and the same resolved configuration (the same `token` comes back) or creates one. A spec whose configuration differs under the same `project_id` is a NEW control on the same engine; the earlier one lives until it is stopped or its idle ttl ends. There is no change policy to pass: Play in the IDEs is this same spec call, so a changed configuration starts a new control beside the earlier one; putting a new configuration on a running control is the IDEs' Restart action, `restart()`. The same spec resolving other `ROCKETRIDE_*` values than your live control runs with (a different `env`, or a changed saved setting) is never served with the old ones in silence: `use()` is refused with `TASK_ENV_CHANGED`, naming the variables that differ (never their values) in its message and, as a list, in the exception's `names` (`('ROCKETRIDE_TONE',)`); `restart()` the task to apply them, or pass `use_existing=True` to attach as it runs (the result's `ignored` then lists `env`, and `pipeline` when the running spec differs). `submit()` applies them in place on the same control.
 
-**Returns:** Dictionary containing `token` (the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send`/`pipe`/`terminate`/`get_task_status` and the monitor verbs take; never persist it, it dies with the control and a restart mints a new one), `address` (the task address `developerId.pipelineId[.source]`, the stable identity beside the id) and other startup metadata.
+**Returns:** Dictionary containing `token` (the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send`/`pipe`/`terminate`/`get_task_status` and the monitor verbs take; never persist it, it dies with the control; a restart keeps the control and its id), `address` (the task address `developerId.pipelineId[.source]`, the stable identity beside the id) and other startup metadata.
 
 **Raises:** `ValueError` (no pipeline/filepath given), `FileNotFoundError` (bad filepath), `RuntimeError` (server refused to start, refused a spec without `project_id`, or returned no control id).
+
+`use()` answers once the run has started. A source that runs by itself (its service declares `sourceKind` `scan` or `listener`, or none, which is a scan) counts as started when its run already completed cleanly before it was seen running, as a scan of a small folder does: `use()` returns as for any start. A request source whose run completed before it could take data raises with code `TASK_COMPLETED`, and a run that failed raises its own failure.
 
 ```python
 # A document pipeline: webhook source -> parse -> text response
@@ -382,7 +384,7 @@ result = await client.use(pipeline=pipeline, args=['--trace=debugOut'])
 One request through a named or inline pipeline: `use()` plus one `send()`, sharing one resolver. Pass exactly one of `name`, `pipeline` or `filepath`.
 
 - **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) parses and is permission-checked but is refused as not yet supported, and `@org/...` is refused the same way until the org rung serves. The per-call `team` option is gone: write the root instead. A published rung starts from its artifact when nothing is live. `threads`/`args`/`env`/`ttl` are ignored on a name call and listed in `ignored`.
-- **`pipeline` / `filepath`** address your own `@spec` rung. `project_id` is REQUIRED (`invalid_argument`, `field: 'project_id'`). The control with the same `project_id` and the same resolved configuration is reused (`converged: 'none'`); otherwise one is created (`converged: 'started'`). A different configuration under the same `project_id` is a new control on the same engine; nothing is stopped for anyone.
+- **`pipeline` / `filepath`** address your own `@spec` rung. `project_id` is REQUIRED (`invalid_argument`, `field: 'project_id'`). The control with the same `project_id` and the same resolved configuration is reused (`converged: 'none'`); otherwise one is created (`converged: 'started'`). A different configuration under the same `project_id` is a new control on the same engine; nothing is stopped for anyone. When the reused control runs with other `ROCKETRIDE_*` values than this call resolves (its `env`, or a changed saved setting), they are put on it in place, as a restart would, and the request runs with them under the same `token`.
 - Data up to `SUBMIT_INLINE_MAX` (1 MiB) travels inline in the one request; larger data, and every call with `on_sse`, streams through a pipe on the control the server answered with. Same result either way.
 - No timeout of its own, on either side: the request runs until the pipeline answers or fails (a request timeout configured on the client still applies, as your own bound). To stop a request, stream it through your own `pipe()` and call `cancel()` on it. The pipeline stays up afterwards and expires on its idle ttl.
 - **Paid pipes (SaaS).** On the hosted deployment, a published pipe whose store listing is `subscription` or `paywall` serves another org only while that org holds an active (or trialing) subscription to it; an OSS server has no store billing and serves every publication to every org. Without one, `submit` and a pipe's `open()` (from `send` or `pipe`) raise with a `PipeException` whose `code` is `SUBSCRIPTION_REQUIRED`, and a standalone `tool` call raise with an error whose message names the subscription, before anything runs; the HTTP door (`/webhook`, `/task/data`) answers per object instead, with the code at `data.objects.<name>.error.code`; the message names the plan and the catalog URL to subscribe at. The publisher's own org and your own `@spec`/`@me` rungs are never asked; a `free` pipe never is. A key scoped to endpoints is refused on every pipe that is not free (`permission_denied`, the message names the account key it needs): call a paid pipe with your own account key.
@@ -401,23 +403,27 @@ result = await client.submit(filepath='docBrain.pipe', data=b'...')
 
 Terminate a running pipeline. `token` is the control id; the control is removed at once and its id is dead afterwards. Termination is graceful (in-flight items finish) and final — start a new pipeline for further processing.
 
-### `async restart(*, project_id: str, source: str, pipeline: PipelineConfig, token: Optional[str] = None, team_id: str = '') -> None`
+### `async restart(*, project_id: str, source: str, pipeline: PipelineConfig, token: Optional[str] = None, team_id: str = '', env: Dict[str, str] = None) -> None`
 
-Restart a running pipeline with a new configuration: terminates the control `token` names and creates its successor in one server round-trip. **A restart mints a new control id**: the id you held is dead afterwards; read the replacement with `get_task_token()` (or the next `use()`) before sending again, and resubscribe monitors keyed on the old id. Read it right after the restart: the lookup answers the most recently touched of your controls under that project/source, which the successor is at that moment (several live controls can share one `project_id`, one per configuration). The IDEs' Restart action is this call (Play is `use()`). All arguments are keyword-only. `token` (the existing control id) is optional in the signature, as it was in SDK 1.x, and required to run: a call without one raises `ValueError` before anything is sent, so resolve it with `get_task_token()` first when you hold only project/source. Pass `team_id` to address the team's DEPLOYED run (omit for your own dev run). Raises `RuntimeError` on failure (a foreign `token` is `permission_denied`).
+Restart a running pipeline with a new configuration: the server puts it on the control `token` names IN PLACE, in one round-trip. **A restart keeps the control and its id**: keep sending to the id you hold and keep your monitors. Nothing is started by the restart: when the new configuration needs another engine, the control's next request starts it (until then the control reads stopped), and requests already open finish on what they opened on. A control the restart moves off its engine says so twice: its status reads stopped with `awaitingRequestAfterRestart: True` (see `get_task_status()`), and listeners of the `task` event class get an `apaevt_task` `end` with `reason: 'restart'`; its next request sends `begin` as any engine start does. A restart that is refused leaves the control as it was. The IDEs' Restart action is this call (Play is `use()`). All arguments are keyword-only. `token` (the existing control id) is optional in the signature, as it was in SDK 1.x, and required to run: a call without one raises `ValueError` before anything is sent, so resolve it with `get_task_token()` first when you hold only project/source. Pass `team_id` to address the team's DEPLOYED run (omit for your own dev run). Raises `RuntimeError` on failure (a foreign `token` is `permission_denied`).
+
+Your own dev run restarts with the environment `use()` sends: the client's `ROCKETRIDE_*` values with `env` laid over them, the top layer of its environment chain. A team's deployed run takes no caller environment: the client's values are not sent for it, and an `env` passed is forwarded as given and not applied. Returns `None`: the control keeps its id.
 
 ```python
-token = await client.get_task_token(project_id='my-project', source='webhook_1')
+token = await client.get_task_token(project_id='my-project', source='webhook_1')  # a control another session started
 await client.restart(project_id='my-project', source='webhook_1', pipeline=updated_pipeline, token=token)
-token = await client.get_task_token(project_id='my-project', source='webhook_1')  # the successor; the old id is dead
+await client.send(token, 'next request')  # the same id; this request starts the new engine if one is needed
 ```
 
 ### `async get_task_status(token: str) -> TASK_STATUS`
 
 Get the current status of a running pipeline. `token` is the control id. Returns a dict with `state` (`'starting'`, `'running'`, `'waiting'`, `'completed'`, `'failed'`, `'terminated'`) and `controlId`, plus progress, error, timing, and performance fields when available.
 
+A control a `restart()` moved off its engine reads stopped until its next request: `state` CANCELLED, `completed` true, `status` `'Stopped'`, `engine.availability` `'stopped'`, and `awaitingRequestAfterRestart: True`, which tells it apart from a run that ended. The field is absent from every other status, so read it with `status.get('awaitingRequestAfterRestart')`; the `TASK_STATUS` model defaults it to `None` and leaves it out of `model_dump()` while it is `None`. The same body reaches `summary` monitors as an `apaevt_status_update` when the restart moves the control.
+
 ### `async get_task_token(project_id: str, source: str, *, team_id: str = '') -> str | None`
 
-Resolve a running task's control id from its project ID and source component. The control id is what `terminate()`, `restart()`, `send()` and the status verbs take; look it up again after a restart, which mints a new one. Returns `None` if no task is currently running for the given project/source.
+Resolve a running task's control id from its project ID and source component. The control id is what `terminate()`, `restart()`, `send()` and the status verbs take. Use it to find a control another session started (the id `use()` or `submit()` gave you stays valid across a restart). Returns `None` if no task is currently running for the given project/source.
 
 The scope IS the kind: pass `team_id` to resolve the team's DEPLOYED run; omit it to resolve your own dev run.
 
@@ -533,8 +539,8 @@ Created via `client.pipe()`. Properties: `is_opened` (bool), `pipe_id` (the serv
 
 - `async open() -> DataPipe` — open the pipe for data transmission; must be called before any `write()`. Raises `RuntimeError` if already opened, `PipeException` if the server rejects the open (common causes: the pipeline is not running, the source is not `chat`/`webhook`/`dropper`, or the MIME type does not match a source lane).
 - `async write(buffer: bytes) -> None` — write a chunk. `buffer` must be `bytes` (`ValueError` otherwise); raises `RuntimeError` if the pipe is not open, `PipeException` on server-side write failure.
-- `async close() -> Optional[Dict[str, Any]]` — close the pipe and get the processing results. Raises `PipeException` on a server-side failure while finalizing. Closing a never-opened or already-closed pipe returns `{}`.
-- `async cancel() -> None` — cancel the request in flight. The pending `write()` (or `tool()`) fails at the next node boundary with a `PipeException` whose `code` is `TASK_CANCELLED`; the pipe stays open, so call `close()` afterwards as usual. Raises `RuntimeError` if the pipe is not open. Cancellation is cooperative: a node in the middle of its step finishes it first, and a cancel that arrives while the last node runs lets that write complete. Neither the SDK nor the server adds a deadline of its own: this is how a caller stops a request.
+- `async close() -> Optional[Dict[str, Any]]` — close the pipe and get the processing results. Raises `PipeException` on a server-side failure while finalizing. After an accepted `cancel()`, `close()` raises `PipeException` code `TASK_CANCELLED` instead of returning a result (the object counts as failed); it still releases the pipe. Closing a never-opened or already-closed pipe returns `{}`.
+- `async cancel() -> None` — cancel the request in flight. The pending `write()` (or `tool()`) fails at the next node boundary with a `PipeException` whose `code` is `TASK_CANCELLED`. The pipe stays open: call `close()` afterwards to release it. After an accepted cancel, `close()` finishes nothing (what the pipe still held is dropped, and no node's close-time work completes the object) and raises a `PipeException` whose `code` is `TASK_CANCELLED`. A cancel is accepted until `close()` hands the object to the pipeline's close, including while `close()` is still working on a text body. A cancel sent after that is refused with a `PipeException` saying it is too late, because a node may already have committed the object, and `close()` then returns the object's result as usual. Work a node finished before the cancel landed is not undone. Raises `RuntimeError` if the pipe is not open. Cancellation is cooperative: a node in the middle of its step finishes it first, and a cancel that arrives while the last node runs lets that write complete. Neither the SDK nor the server adds a deadline of its own: this is how a caller stops a request.
 - `async tool(*, tool: str, node_id: str = '', input: dict = None) -> Any` — invoke a `@tool_function` on a pipeline node using this pipe's already-borrowed pipeline instance (cheaper than `client.tool()` when you hold an open pipe). Raises `RuntimeError` if the pipe is not open.
 
 **Using the context manager (recommended)** — `async with` opens the pipe on entry and closes it on exit; call `close()` explicitly when you need the results:
@@ -788,7 +794,9 @@ session.close_event_stream()
 
 ### Receiving Events
 
-Provide an `on_event` async callback at construction. Every server event arrives as a dict: `{'event': <type>, 'body': <event data>, 'seq': <int>, 'type': 'event'}`. Common event types include `apaevt_status_upload` (file upload progress), `apaevt_status_update` (task status), `output` (console output), `apaevt_flow` (trace/flow begin-end), and `apaevt_sse` (per-pipe SSE, dispatched automatically to `on_sse` callbacks). Errors raised inside your handler are logged and do not break the connection.
+Provide an `on_event` async callback at construction. Every server event arrives as a dict: `{'event': <type>, 'body': <event data>, 'seq': <int>, 'type': 'event'}`. Common event types include `apaevt_status_upload` (file upload progress), `apaevt_status_update` (task status), `apaevt_task` (task lifecycle), `output` (console output), `apaevt_flow` (trace/flow begin-end), and `apaevt_sse` (per-pipe SSE, dispatched automatically to `on_sse` callbacks). Errors raised inside your handler are logged and do not break the connection.
+
+`apaevt_task` (the `task` event class; `TASK_EVENT` in `rocketride.types`) carries a `running` snapshot when you subscribe, then `begin`, `end` and `restart`, each with `name`, `projectId` and `source`. An `end` carries `reason` when the run ended for one: `'restart'` when a restart moved the control off its engine (no run of it is live until its next request, which sends `begin`) or let an engine go, otherwise the stop's reason, such as `'user'` or `'ttl'`. A list of running pipelines drops an entry on every `end`, whatever its reason.
 
 ```python
 async def handle_events(event) -> None:
@@ -900,7 +908,7 @@ Point an audience at a published version. Promotion (Staging to Production) and 
 
 #### State & Runs
 
-- `async deploy.run(project_id: str, source_id: str, team_id: str) -> dict` — start one deployed source NOW (manual trigger). The run executes as the team and carries no human identity; billing attributes to the org and team, and who fired it is recorded in the audit history. The deployment must be enabled. Returns `{'token', 'version'}`. A manual run has no run window: it executes until the pipeline finishes or the returned token is terminated (the schedule's `ttl` applies to scheduled fires only), so a long-lived pipeline can keep running and billing until it finishes or is terminated; disabling the deployment refuses new runs but does not stop one already going.
+- `async deploy.run(project_id: str, source_id: str, team_id: str) -> dict` — start one deployed source NOW (manual trigger). The run executes as the team and carries no human identity; billing attributes to the org and team, and who fired it is recorded in the audit history. The deployment must be enabled, and the source must not be a request source (a webhook, chat, dropper or tools source is refused: its callers start it). Returns `{'token', 'version'}`; a scan that finishes cleanly before it is seen running (a small folder) has started and returns the same way, and a run that fails raises its failure. A manual run has no run window: it executes until the pipeline finishes or the returned token is terminated (the schedule's `ttl` applies to scheduled fires only), so a long-lived pipeline can keep running and billing until it finishes or is terminated; disabling the deployment refuses new runs but does not stop one already going.
 - `async deploy.disable(project_id: str, team_id: str) -> Deployment` — the kill switch: nothing new runs (schedules stop firing, manual runs are refused) until enabled again. A run already in progress is not stopped; terminate it by token.
 - `async deploy.enable(project_id: str, team_id: str) -> Deployment` — enable a disabled deployment.
 - `async deploy.remove(project_id: str, team_id: str) -> Deployment` — soft-remove one team's deployment. Listings hide it; the audit history and every registry artifact survive. Re-deploying any version revives it.
@@ -908,7 +916,7 @@ Point an audience at a published version. Promotion (Staging to Production) and 
 
 #### Schedules
 
-- `async deploy.set_schedule(project_id: str, source_id: str, schedule: str | None, team_id: str, *, ttl: int | None = None) -> Deployment` — set (or clear) one source's schedule on any publication of the pipe: a team, `'@me'` or `'@public'`; a scheduled run is billed to the team stamped on the pointer when it was published. `schedule` is a 5-field cron expression; `None` or `'manual'` clears it. `ttl` is **the run-window bound** in seconds — how long each scheduled run may execute before the server ends it; `None` = run each task until the pipeline finishes on its own. Editing cron/ttl preserves the paused flag (a new schedule starts unpaused).
+- `async deploy.set_schedule(project_id: str, source_id: str, schedule: str | None, team_id: str, *, ttl: int | None = None) -> Deployment` — set (or clear) one source's schedule on any publication of the pipe: a team, `'@me'` or `'@public'`; a scheduled run is billed to the team stamped on the pointer when it was published. `schedule` is a 5-field cron expression; `None` or `'manual'` clears it. `ttl` is **the run-window bound** in seconds — how long each scheduled run may execute before the server ends it; `None` = run each task until the pipeline finishes on its own. Editing cron/ttl preserves the paused flag (a new schedule starts unpaused). A request source is refused (its callers start it), and a listener's schedule needs a `ttl`.
 - `async deploy.pause_schedule(project_id: str, source_id: str, team_id: str) -> Deployment` — pause ONE source's schedule; cron/ttl stay configured, it just stops firing until resumed.
 - `async deploy.resume_schedule(project_id: str, source_id: str, team_id: str) -> Deployment` — resume a paused source schedule.
 - `async deploy.set_source_config(project_id: str, source_id: str, team_id: str, *, trace_level: str | None = None, debug_out: bool = False) -> Deployment` — set one source's execution settings for deploy runs (scheduled and manual alike). `trace_level`: `'none'`|`'metadata'`|`'summary'`|`'full'` (`None` = the deploy default, full); `debug_out`: full task debug output. Editing the schedule never touches these.
@@ -950,7 +958,7 @@ preview = await client.deploy.preview('0 8 * * 1,3,5', count=3)
 # 4. Schedule: fire 08:00 Mon(1)/Wed(3)/Fri(5); bound each run to 7h (ends by 15:00)
 await client.deploy.set_schedule(
     'my-project-guid',
-    'webhook_1',  # the source the schedule fires
+    'files_1',  # the source the schedule fires: a scan source, not a webhook
     '0 8 * * 1,3,5',
     '@Production',
     ttl=25200,  # 7 hours * 3600 s = the 08:00-15:00 run window
@@ -958,6 +966,8 @@ await client.deploy.set_schedule(
 ```
 
 If you omit `ttl`, each scheduled run executes until the pipeline finishes on its own — correct for batch jobs that end naturally, wrong for always-on sources that must only occupy a window.
+
+Only a source that drives itself takes a schedule or a run-now. A request source (`webhook`, `chat`, `dropper`, `tools`) is started by its callers, so `set_schedule`, `resume_schedule` and `deploy.run` refuse it with `"<name>" is a request source: its callers start it, so it takes no schedule or run-now` (clearing or pausing a stored schedule is still allowed). A listener (`telegram`, `discord`) never ends by itself, so its schedule needs a `ttl` (without one it is refused with `"<name>" is a listener source: it runs until its run window closes, so its schedule needs a run window`); its run-now runs until terminated. A scan source (`filesys`, object stores, …) and a provider that declares no kind take both. A scheduled fire or run-now of a scan that completes cleanly before it is seen running counts as a run that started, not a failure.
 
 ## 10. Apps
 
@@ -999,6 +1009,8 @@ with open('my-app-source.zip', 'rb') as f:
 ```
 
 The zip contains the app's SOURCE (the server owns the build and never trusts client-produced binaries): either `package.json` + `src` at the zip root, or workspace-relative with `metadata={'appRoot': '<app folder>'}`. A new app deployment is born state `'private'` — an `@me`/`@team` binding may serve it immediately; reaching the public store requires review. Audience targets are `'@me'`, `'@<team>'` (a team by name), `'@public'`, or a pin's `audience` (`'=team/<tid>'`) passed back unchanged; the retired `'@team/...'` and `'@user'` are refused naming their replacement.
+
+**Manifest check at deploy and publish.** The `appManifest` fields every caller's app entry carries (`name`, `description`, `icon`, `readme`, `categories`, `shells`, `mode`, `requiredPermissions`, `authenticated`, `public`, and `configuration`, read from `contributes.configuration` when the manifest has a `contributes` block) are held to their declared types, strictly: a list of strings is a JSON list of strings, a flag is `true` or `false`, and `mode` is `free`, `paywall` or `subscription`. A field set to `null` counts as left out. `deploy.add_app` / `deploy.add(kind='app')` is refused with `package.json appManifest cannot be deployed: appManifest.<field>: <why>; ...`, and `publish_app` of a version deployed before the check with `Version <n> of <appId> cannot be published: ...`, each naming every field that does not fit. A malformed entry already stored is left out of the sign-in of the users it reaches, with a server warning naming the app, instead of failing their sign-in: publish a corrected version.
 
 - `async list_deployments(app_id: str) -> List[Dict[str, Any]]` — the app's deployed versions, newest first (the rail). Answered by role: the developer org sees its FULL rail (published or not); other callers see only versions serving on rows visible to them. Each entry carries its deployment `state`, its `buildStatus` (`'ok'` = servable bytes exist), the `buildPhase` the build reached and `buildEndedAt` (always present: epoch seconds, or `None` until the build ends), and a `rungs` list naming the audiences currently serving that version.
 - `async build_log(app_id: str, registry_version: int) -> Dict[str, Any]` — one version's durable server build log: the full phase-by-phase output of the build worker (error detail never rides the rail rows). Long logs serve their tail; an empty `log` means no log exists for the version. Developer-org gated. Returns `{'appId', 'version', 'log'}`.
@@ -1128,23 +1140,36 @@ print(f'{page["total"]} tasks, showing {len(page["rows"])}')
 
 ## 13. Database
 
-`client.database` issues raw SQL or Cypher directly against a database pipeline node (via the node's tool functions), **bypassing the LLM translation layer** the default `chat()` flow uses — and its safety checks: you are responsible for the statements you pass. On every method, `node_id=''` broadcasts to all tool-lane nodes and the first database node handles it. Empty token/sql/session_id raise `ValueError`; server failures raise `RuntimeError`.
+`client.database` issues raw SQL or Cypher directly against a database pipeline node (via the node's tool functions), **bypassing the LLM translation layer** the default `chat()` flow uses — and its safety checks: you are responsible for the statements you pass. On every method, `node_id=''` broadcasts to all tool-lane nodes and the first database node handles it. Empty token/sql raise `ValueError`; server failures raise `RuntimeError` (`PipeException` inside a transaction).
 
-- `async database.query(*, token: str, sql: str, node_id: str = '', session_id: str = '', params: list | dict | None = None) -> Dict[str, Any]` — execute a raw SQL/Cypher statement. `params` binds positional placeholders for SQL nodes (e.g. `[1, 'foo']` for `$1`, `$2`), or named placeholders as a dict for the graph nodes `rocketride_graph`, `graph_neo4j` and `graph_falkordb` (e.g. `{'rows': [...]}` for `UNWIND $rows`; bound values need no escaping and do not count toward `rocketride_graph`'s query-length limit); pass a `session_id` from `begin_transaction` to run inside that transaction. Returns `{'rows': [...], 'affected_rows': int}`; `graph_falkordb` adds `'truncated': True` when it saved a write but cut its rows, at `max_execute_rows` or at the server's `RESULTSET_SIZE`.
-- `async database.begin_transaction(*, token: str, node_id: str = '') -> Dict[str, Any]` — begin a transaction; returns a dict containing the `session_id` to thread through subsequent `query`/`commit`/`rollback` calls.
-- `async database.commit(*, token: str, session_id: str, node_id: str = '') -> Dict[str, Any]` — commit an open transaction. Returns `{'ok': True}` on success.
-- `async database.rollback(*, token: str, session_id: str, node_id: str = '') -> Dict[str, Any]` — roll back an open transaction, discarding its changes.
+A `query` is a standalone tool call: one statement, committed when it succeeds. A transaction belongs to one pipe: `transaction()` opens a pipe on the control, sends `begin` on it, runs each statement as a tool call on that pipe, and ends with `commit` or `rollback` and the pipe's close. There is no session id: the server refuses `session_id`, and so does the SDK, client-side.
+
+- `async database.query(*, token: str, sql: str, node_id: str = '', session_id: str = '', params: list | dict | None = None) -> Dict[str, Any]` — execute a raw SQL/Cypher statement. `params` binds positional placeholders for SQL nodes (e.g. `[1, 'foo']` for `$1`, `$2`), or named placeholders as a dict for the graph nodes `rocketride_graph`, `graph_neo4j` and `graph_falkordb` (e.g. `{'rows': [...]}` for `UNWIND $rows`; bound values need no escaping and do not count toward `rocketride_graph`'s query-length limit). A non-empty `session_id` raises `ValueError` naming `transaction()`. Returns `{'rows': [...], 'affected_rows': int}`; `graph_falkordb` adds `'truncated': True` when it saved a write but cut its rows, at `max_execute_rows` or at the server's `RESULTSET_SIZE`.
+- `async database.transaction(*, token: str, node_id: str = '') -> DatabaseTransaction` — begin a transaction on a pipe of its own (`from rocketride.database import DatabaseTransaction`). A refused `begin` (e.g. `allow_execute` off) closes the pipe and raises `PipeException`. Pin `node_id` when the pipeline has more than one database node. The handle:
+  - `async tx.query(*, sql: str, params=None) -> Dict[str, Any]` — run a statement inside the transaction. A failed statement leaves the transaction open, as the node does: roll back, or `ROLLBACK TO SAVEPOINT <name>` after a `SAVEPOINT <name>`, before sending more (PostgreSQL refuses the commit until then)
+  - `async tx.commit() -> Dict[str, Any]` — commit and close the pipe, whatever the commit answers; raises `RuntimeError` once the transaction has ended
+  - `async tx.rollback() -> Dict[str, Any]` — roll back and close the pipe. Once the transaction has ended it never raises (so a rollback in an `except` never replaces the error it handles): `{'ok': True}` when it ended without a commit, `{'ok': False}` when it committed
+  - `async tx.close() -> None` — close the pipe; an uncommitted transaction is rolled back by the server. Never raises; idempotent
+  - `tx.is_open` — whether it still takes statements
+  - `async with await client.database.transaction(...) as tx:` commits when the block ends and rolls back when it raises (a failing rollback never replaces the block's error); the pipe is closed either way
+  - **Idle reap:** the server reaps a pipe that receives no call for 60 seconds and rolls its transaction back. The SDK sends no keepalive: keep a transaction's statements together and never hold one open across a wait for a person. After a reap the next call fails with the server's error and nothing of the transaction is committed
+  - **Other work on the pipe joins it.** Nothing on the pipe waits for the transaction to end: the node's generated-query tools (`get_data`, `get_sql`), its questions lane and its insert lanes run inside the open transaction and see its uncommitted writes. A generated query and its validation run in a savepoint that is always rolled back, and an insert batch in a savepoint released when the whole batch succeeds, so a failure undoes only that work and the transaction stays usable. After a failed statement has aborted the transaction, nothing more runs in it until you roll back
+- `async database.begin_transaction(...)`, `async database.commit(*, token, session_id, ...)`, `async database.rollback(*, token, session_id, ...)` — **removed**: kept so old calls get a clear answer; each raises `ValueError` naming `transaction()`, `tx.commit()` and `tx.rollback()`, and sends nothing.
 - `async database.dialect(*, token: str, node_id: str = '') -> DatabaseDialect` — discover the underlying engine: `POSTGRES` (`'postgres'`), `MYSQL` (`'mysql'`), or `NEO4J` (`'neo4j'`). Raises `ValueError` when the node reports no dialect (i.e. it is not a database node).
 
 ```python
-tx = await client.database.begin_transaction(token=token)
-session = tx['session_id']
+async with await client.database.transaction(token=token, node_id='db_postgres_1') as tx:
+    await tx.query(sql='INSERT INTO t (a) VALUES ($1)', params=[42])
+    await tx.query(sql='UPDATE totals SET n = n + 1')
+# committed here; rolled back if the block raised; the pipe is closed either way
+
+# Or by hand: close() in a finally releases the pipe on every path
+tx = await client.database.transaction(token=token, node_id='db_postgres_1')
 try:
-    await client.database.query(token=token, sql='INSERT INTO t (a) VALUES ($1)', params=[42], session_id=session)
-    await client.database.commit(token=token, session_id=session)
-except Exception:
-    await client.database.rollback(token=token, session_id=session)
-    raise
+    await tx.query(sql='INSERT INTO t (a) VALUES ($1)', params=[43])
+    await tx.commit()
+finally:
+    await tx.close()
 ```
 
 **Graph bulk upsert** (`rocketride_graph`, see Pattern 14 in ROCKETRIDE_PIPELINES.md) — named
@@ -1218,7 +1243,7 @@ pipeline = {
 
 ### Task Status
 
-`{'state': str, 'progress': dict, 'error': str, ...}` — `state` is `'starting'`, `'running'`, `'waiting'`, `'completed'`, `'failed'`, or `'terminated'`; plus timing/performance fields.
+`{'state': str, 'progress': dict, 'error': str, ...}` — `state` is `'starting'`, `'running'`, `'waiting'`, `'completed'`, `'failed'`, or `'terminated'`; plus timing/performance fields. `awaitingRequestAfterRestart` (`True`) appears only on a control a restart moved off its engine, which reads stopped until its next request starts or joins the engine of its new pipeline.
 
 ### List Envelope
 
@@ -1301,6 +1326,22 @@ DAPException                      (base; wraps DAP error responses)
     ├── PipeException             (data-transfer failures; also a RuntimeError)
     ├── ExecutionException        (pipeline execution failures)
     └── ValidationException       (invalid input / pipeline configuration)
+```
+
+Every `DAPException` also exposes the packet's structured fields, so a caller classifies a failure without matching the message (written for people, and reworded at will):
+
+- `code`: the server's machine-readable code (`TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_ENV_CHANGED`, `NODE_NOT_ENTITLED`, ...), or `None`.
+- `hint`: troubleshooting text the SDK attached for a developer, or `None`.
+- `names`: a tuple of strings the error names, empty when the packet carries none. `TASK_ENV_CHANGED` carries the `ROCKETRIDE_*` variables whose values differ (never a value), so a UI can list them.
+
+```python
+from rocketride.core.exceptions import CommandException
+
+try:
+    await client.use(pipeline=pipeline)
+except CommandException as e:
+    if e.code == 'TASK_ENV_CHANGED':
+        print('Changed:', ', '.join(e.names) or str(e))  # an older server sends no names
 ```
 
 ### What Actually Raises What

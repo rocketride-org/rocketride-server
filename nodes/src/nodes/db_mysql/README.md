@@ -47,9 +47,9 @@ configurable server-name prefix.
 | `refresh_schema` | Re-read the schema, replace the cache, and return it. |
 | `get_sql` | Generate a safe `SELECT` without executing it. |
 | `execute` | Run raw SQL, bypassing LLM translation and the safety check. |
-| `begin` | Open a transaction and return its session ID. |
-| `commit` | Commit and close a transaction session. |
-| `rollback` | Roll back and close a transaction session. |
+| `begin` | Open a transaction on the pipe's connection; needs an open pipe. |
+| `commit` | Commit the pipe's transaction. |
+| `rollback` | Roll back the pipe's transaction. |
 | `dialect` | Return `{ "dialect": "mysql" }`. |
 
 `get_data` and `get_sql` require a non-empty `question`; `get_data` accepts an
@@ -74,13 +74,13 @@ they were. `get_data` returns
 `{valid: false, answer}`, and a query execution failure returns
 `{valid: false, error, sql, rows: []}`.
 
-`execute` requires non-empty `sql` and optionally accepts a transaction
-`session_id`, positional values for `$1`, `$2`, and so on, and a `row_mode`:
+`execute` requires non-empty `sql` and optionally accepts positional values
+for `$1`, `$2`, and so on, and a `row_mode`:
 `object` (default) keys rows by column name, while `array` returns positional
 arrays that preserve column order and keep duplicate column names — the shape
 ORM drivers such as Drizzle require. It returns `{rows, affected_rows}`. A
 failed statement raises `SQL execution failed:` followed by the database's own
-primary message, identically with and without a `session_id`. What is removed
+primary message, identically inside a transaction and outside one. What is removed
 is the tail: SQLAlchemy's `[SQL: ...]` / `[parameters: ...]` echo. The primary
 sentence itself is passed through as MySQL wrote it: a `SIGNAL`'s text comes
 back whole, a constraint error names the value that collided, and a syntax
@@ -92,20 +92,37 @@ query execution**, and a caller who has it can read the same data with a
 `SELECT`. The full text is written to the server log. For ClickHouse, use the
 `db_clickhouse` node: pointed at ClickHouse's MySQL interface, this node
 returns ClickHouse's error text as is, which can repeat the statement and its
-bound values. `begin` takes no arguments and returns `{session_id}`; `commit`
-and `rollback` require that ID and return
+bound values. `begin`, `commit` and `rollback` take no arguments and return
 `{ok: true}`. These four write-capable operations fail when **Allow direct
-query execution** is off; unknown or expired session IDs also fail. Invalid
-tool input raises an error.
+query execution** is off. Invalid tool input raises an error, and so does the
+`session_id` argument of earlier versions: it is refused rather than ignored,
+because ignoring it would commit a statement its caller believed was inside a
+transaction.
 
-A failed statement does **not** roll the session back. The session stays open
-and MySQL leaves its transaction usable, so a later `commit` persists the work
-that preceded the error — recovery is the client's responsibility. Issue
-`rollback` to discard the session, or `rollback to savepoint <name>` to undo
-only the failed portion and continue; the idle reaper is the backstop for
-sessions that are abandoned instead. (Postgres differs: it aborts the whole
-transaction on any failure, so the node refuses the later commit rather than
-letting it degrade to a silent rollback.)
+The node keeps no connection pool. Each pipe has its own connection: opened by
+the pipe's first call that needs the database, closed when the pipe ends —
+closed by the client, cancelled, failed, or reaped after 60 seconds idle when
+its client has gone away. A transaction is plain tool calls on one open pipe:
+open a pipe, send `begin`, `execute` as often as needed, then `commit` or
+`rollback`, and close the pipe; any number of such cycles may run on one pipe.
+A pipe that ends with a transaction open has it rolled back: closing the
+connection ends it, and InnoDB rolls back the transaction of a session that
+goes away. DDL is the exception MySQL makes: it commits the transaction open
+before it implicitly, so a transaction that ran DDL cannot be rolled back past
+it. A tool call that names no pipe runs as one committed unit on a connection
+of its own; `begin`, `commit` and `rollback` without an open pipe are refused,
+because the transaction would end with the call. While a transaction is open
+on a pipe, `get_data`, `get_sql`, the `questions` lane and the insert lanes are
+refused on that pipe until it ends.
+
+A failed statement does **not** roll the transaction back. It stays open and
+MySQL leaves it usable, so a later `commit` persists the work that preceded
+the error — recovery is the client's responsibility. Issue `rollback` to
+discard it, or `rollback to savepoint <name>` to undo only the failed portion
+and continue; the pipe's end is the backstop for a transaction that is
+abandoned instead. (Postgres differs: it aborts the whole transaction on any
+failure, so the node refuses the later commit rather than letting it degrade
+to a silent rollback.)
 
 ## Configuration
 
@@ -145,9 +162,9 @@ guarantee that a subsequent execution will succeed.
 
 Leave this off by default. When on, the `execute`, `begin`, `commit`, and
 `rollback` tools can bypass LLM translation and the generated-query safety
-check. A raw call without a session uses a transaction that commits on success;
-use `begin` followed by `execute` with its session ID when several statements
-must share a transaction. Enable it only for trusted callers that need writes
+check. A raw call outside a transaction is a unit of its own that commits on
+success; send `begin`, the `execute` calls and `commit` on one open pipe when
+several statements must share a transaction. Enable it only for trusted callers that need writes
 or dialect-specific SQL; use `get_data` for ordinary read-only retrieval.
 
 ## Limitations
@@ -174,7 +191,7 @@ The `EXPLAIN` and the query run in a read-only session
 (`SET SESSION TRANSACTION READ ONLY`), which refuses writes and DDL, with
 `max_execution_time` (`max_statement_time` on MariaDB) set to 60 seconds; both
 get back the values the session had before, not the server defaults, before the
-connection is reused. The shape check is a first pass, not
+pipe's next statement runs on the connection. The shape check is a first pass, not
 the guarantee, and a read-only session does not stop `LOAD_FILE()` or
 `SELECT ... INTO OUTFILE`, because a file is not a table: connect as a user that
 has `SELECT` on the tables it should answer from and no `FILE` privilege.
@@ -226,10 +243,11 @@ explained.
 ### Connection checks and transactions
 
 Saving configuration probes the server with `SELECT 1` using a five-second
-connect timeout and reports the driver error when it cannot connect. The
-runtime connection pool allows 30 concurrent connections. It retains at most
-20 transaction sessions by default, rolls idle ones back after five minutes,
-and rolls all open sessions back when the pipeline closes.
+connect timeout and reports the driver error when it cannot connect. At run
+time there is no connection pool: each pipe opens one connection when it
+first needs the database and closes it when it ends, which rolls back a
+transaction still open on it. The schema is reflected at start-up on a
+connection opened for that alone and closed after it.
 
 ## Upstream docs
 

@@ -23,11 +23,12 @@ class IInstance(DatabaseInstanceBase):
         """Return the machine-readable dialect identifier surfaced by the `dialect` tool function."""
         return 'clickhouse'
 
-    def _sessionsAreTransactions(self) -> bool:
-        """Return False: a ClickHouse session reserves a connection but holds no transaction.
+    def _hasTransactions(self) -> bool:
+        """Return False: ClickHouse has no transactions, so `begin` opens none.
 
         clickhouse-sqlalchemy's native connector makes `commit` and `rollback`
         no-ops, and ClickHouse has no savepoints, so every statement sent on a
-        session is executed when it is sent and nothing can undo it.
+        pipe is executed when it is sent and nothing can undo it, also after
+        `begin` and also when the pipe ends without a commit.
         """
         return False

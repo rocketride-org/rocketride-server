@@ -41,10 +41,10 @@ unless a function explicitly permits an empty object.
 | get_schema | Returns reflected tables, columns, primary keys, and foreign keys; table is optional. |
 | refresh_schema | Re-reads the schema from the database and returns it with a refreshed_at timestamp. |
 | get_sql | Converts a required question into SQL without executing it. |
-| execute | Runs required raw SQL, with optional positional params and a transaction session_id. |
-| begin | Opens a raw-SQL transaction and returns its session_id. |
-| commit | Commits the required session_id. |
-| rollback | Rolls back the required session_id. |
+| execute | Runs required raw SQL, with optional positional params; inside the pipe's transaction when one is open. |
+| begin | Opens a raw-SQL transaction on the pipe's connection; needs an open pipe. |
+| commit | Commits the pipe's transaction. |
+| rollback | Rolls back the pipe's transaction. |
 | dialect | Returns {"dialect": "postgres"}. |
 
 get_data returns {valid, rows, sql, row_limit} for a successful query. A
@@ -69,11 +69,13 @@ that table) and leaves both cached schemas exactly as they were.
 
 get_sql returns {sql, valid: true} only for safe generated SQL; unsafe SQL
 returns {error, sql, valid: false}. execute, begin, commit, and rollback raise
-for invalid input, an unknown or expired transaction, or when direct execution
-is disabled. A successful raw execution returns {rows, affected_rows}; begin
-returns {session_id} and transaction completion returns {ok: true}. A failed
+for invalid input (the session_id argument of earlier versions included: it is
+refused rather than ignored), for begin, commit or rollback without an open
+pipe or a commit with no transaction open, or when direct execution is
+disabled. A successful raw execution returns {rows, affected_rows}; begin,
+commit and rollback return {ok: true}. A failed
 execute raises "SQL execution failed:" followed by the database's own primary
-message, identically with and without a session_id. What is removed is the
+message, identically inside a transaction and outside one. What is removed is the
 tail: SQLAlchemy's [SQL: ...] / [parameters: ...] echo, PostgreSQL's LINE n:
 quotation of the statement, and its DETAIL, HINT and CONTEXT blocks. The
 primary sentence itself is passed through as PostgreSQL wrote it, so it can
@@ -83,15 +85,27 @@ reaching this tool at all requires direct execution to be enabled, and a
 caller who has it can read the same data with a SELECT. The full text stays
 in the server log.
 
-A failed statement rolls nothing back and leaves the session open; the error
-text is the same on both paths and carries no recovery advice, so the policy
-is stated in the execute tool description instead. Recovery is the client's:
-issue rollback to discard the transaction, or rollback to savepoint <name> to
-undo only the failed portion and continue. PostgreSQL aborts the whole
-transaction on any failure, so every later statement on that session fails
-until one of those runs, and a commit is refused rather than allowed to
-degrade into a silent rollback. The idle reaper is the backstop for a session
-abandoned instead.
+The node keeps no connection pool of its own (PgBouncer pools in front of the
+tenant database). Each pipe has its own connection: opened by the pipe's first
+call that needs the database, closed when the pipe ends — closed by the
+client, cancelled, failed, or reaped after 60 seconds idle when its client has
+gone away. A transaction is plain tool calls on one open pipe: open a pipe,
+send begin, execute as often as needed, then commit or rollback, and close the
+pipe; any number of such cycles may run on one pipe. A pipe that ends with a
+transaction open has it rolled back. A tool call that names no pipe runs as
+one committed unit on a connection of its own. While a transaction is open on
+a pipe, get_data, get_sql, the questions lane and the insert lanes are refused
+on that pipe until it ends.
+
+A failed statement rolls nothing back and leaves the transaction open; the
+error text is the same inside a transaction and outside one and carries no
+recovery advice, so the policy is stated in the execute tool description
+instead. Recovery is the client's: issue rollback to discard the transaction,
+or rollback to savepoint <name> to undo only the failed portion and continue.
+PostgreSQL aborts the whole transaction on any failure, so every later
+statement in it fails until one of those runs, and a commit is refused rather
+than allowed to degrade into a silent rollback. The pipe's end is the
+backstop for a transaction abandoned instead.
 
 ## Configuration
 

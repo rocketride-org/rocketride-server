@@ -313,7 +313,7 @@
 			"optional": true,
 			"type": "string",
 			"title": "Conversation",
-			"description": "Live: an existing conversation slug (c-..). Blank creates one per pipeline run; its share and live URLs go out on the text lane.",
+			"description": "Live: an existing conversation slug (c-..). Blank gives each caller a conversation of their own, created on their first record and kept for their later requests (seven days after its last use); its share and live URLs go out on the text lane.",
 			"default": ""
 		},
 		"tool_masky.turnMode": {

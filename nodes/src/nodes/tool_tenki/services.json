@@ -9,7 +9,7 @@
 	"prefix": "tenki",
 	"icon": "luxor.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_tenki",
-	"description": ["Gives agents a disposable Luxor Sandbox Linux VM for running code and shell commands, editing files and working with git repositories.", "One session, created on first use, is shared by every caller of a running pipeline: its files and installed packages are visible to all of them, so use one pipeline per user or trust boundary."],
+	"description": ["Gives agents a disposable Luxor Sandbox Linux VM for running code and shell commands, editing files and working with git repositories.", "Each caller gets a session of their own, created on their first tool call and kept for their later requests until Luxor pauses it at the maximum duration and discards it after the pause retention; no other caller sees its files."],
 	"tile": [],
 	"lanes": {},
 	"propertyDefinitions": {
@@ -55,7 +55,7 @@
 		"tenki.max_duration_minutes": {
 			"type": "integer",
 			"title": "Max Duration (minutes)",
-			"description": "How long a session may run before Luxor pauses it, set when the session is created, and the only thing that stops an unused session from billing compute: Luxor has no idle timeout. Size it as the cost backstop for a session the pipeline never shuts down, for example after an engine crash. A paused session keeps its files and memory, and the next tool call resumes it for another period of the same length, so this limits one stretch of running, not total spend. A pause cuts off any command still running, so keep it longer than the Execution Timeout.",
+			"description": "How long a caller's session may run before Luxor pauses it, set when the session is created, and the only thing that stops a session its caller stopped using from billing compute: Luxor has no idle timeout and nothing tells the node a caller has left. A paused session keeps its files and memory, and the caller's next tool call resumes it for another period of the same length, so this limits one stretch of running, not total spend. A pause cuts off any command still running, so keep it longer than the Execution Timeout.",
 			"default": 60,
 			"minimum": 1,
 			"maximum": 1440
@@ -63,7 +63,7 @@
 		"tenki.pause_retention_hours": {
 			"type": "integer",
 			"title": "Pause Retention (hours)",
-			"description": "How long Luxor keeps a paused session's memory and files before discarding them. Luxor's own default is seven days; a session the pipeline left behind should not hold its code that long. A resume within this time continues where the session left off.",
+			"description": "How long Luxor keeps a caller's paused session, memory and files, before discarding them. The caller's request within this time resumes it where it left off; after it, their next request starts a new, empty session. The node keeps the session's id for the caller for one running stretch plus this, at most seven days. Luxor's own default is seven days; a session its caller left behind should not hold its code that long.",
 			"default": 24,
 			"minimum": 1,
 			"maximum": 8760

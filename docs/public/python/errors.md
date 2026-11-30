@@ -61,12 +61,18 @@ DAPException                    # Base DAP protocol error (has dap_result dict)
 ```
 
 All exceptions in the hierarchy expose a `dap_result` dict with detailed server
-error context, plus `code` and `hint`:
+error context, plus `code`, `hint` and `names`:
 
 - `code` is the server's machine-readable classification, or `None`. Task
   failures carry one: `TASK_NOT_REGISTERED` (the token names no live task —
   never started, terminated, replaced, or the engine restarted),
-  `TASK_AMBIGUOUS`, `TASK_COMPLETED`, `TASK_STOPPED`; a refused pipe raises
+  `TASK_AMBIGUOUS`, `TASK_COMPLETED` (the run finished before the request
+  could be served; a start of a scan or listener source whose run finished
+  cleanly counts as started and raises nothing), `TASK_STOPPED`,
+  `TASK_ENV_CHANGED` (a `use()` of a pipeline already running with other
+  `ROCKETRIDE_*` values: the message names the variables and `names` lists
+  them; restart the task or pass `use_existing=True`);
+  a refused pipe raises
   `PipeException` with `OUT_OF_CREDITS` (the org is out of credit; clears when
   it tops up), and a published pipe your org has not subscribed to raises
   `PipeException` with `SUBSCRIPTION_REQUIRED` (from `submit()` too) (the message names the plan and the catalog URL;
@@ -75,6 +81,10 @@ error context, plus `code` and `hint`:
 - `hint` is troubleshooting text the SDK attached for a developer, or `None`.
   It is kept out of `str(e)` so an application can show the message to an end
   user without the developer checklist.
+- `names` is a tuple of the names the error carries, empty when the server sent
+  none. A `TASK_ENV_CHANGED` refusal carries the `ROCKETRIDE_*` variables whose
+  values differ (never a value), so you can list them instead of parsing the
+  message; a server that predates the field sends only the message.
 
 ```python
 except PipeException as e:
@@ -84,6 +94,18 @@ except PipeException as e:
         print(e)                      # safe to show
         if e.hint:
             log.debug(e.hint)         # developer detail
+```
+
+```python
+from rocketride.core.exceptions import CommandException
+
+try:
+    await client.use(pipeline=pipeline)
+except CommandException as e:
+    if e.code != 'TASK_ENV_CHANGED':
+        raise
+    changed = ', '.join(e.names) or str(e)  # str(e) when the server sent no names
+    print(f'Running with other values of: {changed}')
 ```
 
 `PipeException` also subclasses `RuntimeError`, so a broad

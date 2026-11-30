@@ -24,7 +24,7 @@ const { token, address } = await client.use({ filepath: './pipeline.pipe', ttl: 
 
 The control id is an opaque, transient handle: the server mints it when it creates
 the control, it is valid for the life of that control, and it dies with it — a
-`terminate()` ends it and a `restart()` mints a new one. Never persist it (not in
+`terminate()` ends it, and a `restart()` keeps it. Never persist it (not in
 storage, not in a URL); hold it in memory and recover it with `getTaskToken()`
 after a reload. The address is `developerId.pipelineId[.source]`: your
 organization's developer id, the pipe's `project_id`, and the source component,
@@ -43,6 +43,13 @@ segment of the address (the pipeline's `project_id`). Pass the pipeline config
 server, which resolves `${ROCKETRIDE_*}` variables. The config's `project_id` is
 **required**: a spec without one is refused with `invalid_argument` naming the
 field.
+
+`use()` resolves once the run has started. A source that runs by itself (a
+scan, such as a folder or object-store reader, or a listener) counts as started
+when its run already finished cleanly before it was seen running, as a scan of a
+small folder does. A request source (webhook, chat, dropper, tools) whose run
+finished before it could take data rejects with code `TASK_COMPLETED`, and a run
+that failed rejects with its own failure.
 
 **One control per spec.** The server keys your control by `project_id` and the
 resolved configuration. A second `use()` of the same spec while the first is live
@@ -74,9 +81,19 @@ resolving the one you submitted, and the result's `reused` flag is `true` when t
 happened. A reused control keeps the configuration it was created with — the
 pipeline in this call is ignored, edits included — along with whatever state it has
 accumulated. Benchmarks and A/B comparisons are where an unnoticed reuse costs the
-most. Call `restart()` to apply new configuration to a running task; it terminates
-the control and creates a new one, so read the new control id with
-`getTaskToken()` before sending again.
+most. Call `restart()` to apply new configuration to a running task: it puts the
+pipeline on the same control, so the control id you hold stays valid. Nothing is
+started by the restart: when the new configuration needs another engine, the
+control's next request starts it, and requests already open finish on what they
+opened on. Until then the control reads stopped and says why: its status carries
+`awaitingRequestAfterRestart: true`, and `task` listeners get an `apaevt_task`
+`end` with `reason: 'restart'` (see [Watch progress](#watch-progress)). It runs
+with the environment `use()` sends: your client's
+`ROCKETRIDE_*` values, with the call's `env` laid over them. A `use()` whose
+values differ from the ones your live control runs with rejects with
+`TASK_ENV_CHANGED`, naming the variables in its message and listing them in the
+exception's `names`: restart the task to apply them, or
+pass `useExisting: true` to use it as it runs (`ignored` then lists `env`).
 
 **Why a control id:** the server runs each control on an engine shared by every
 pipeline of the same shape. The control id targets `send()`, `sendFiles()`,
@@ -143,6 +160,11 @@ while (true) {
 }
 ```
 
+A control a `restart()` moved to another engine also reads `completed`, with
+`state` CANCELLED and `status` `'Stopped'`, but nothing of it has run yet:
+`status.awaitingRequestAfterRestart` is `true` until its next request starts or
+joins the new engine. The field is absent from every other status.
+
 ### Events
 
 For push-style progress instead of polling, add a monitor subscription; events
@@ -160,6 +182,14 @@ reaches zero. The `MonitorKey` is `{ token }` for a running task, or
 `{ projectId, source, pipeId?, teamId? }` (a team ID addresses that team's deployed
 run). The older `setEvents(token, eventTypes, pipeId?)` still works but is
 deprecated in favor of the monitor pair.
+
+To keep a list of running pipelines, subscribe the `task` class on every task
+(`addMonitor({ token: '*' }, ['task'])`): `apaevt_task` sends a `running`
+snapshot, then `begin`, `end` and `restart` with `name`, `projectId` and
+`source` (the `TaskEvent` union). An `end` carries `reason` when the run ended
+for one, such as `'user'` or `'ttl'`, and `'restart'` when a restart moved the
+control off its engine; drop the entry on every `end`, and its next request
+sends `begin`.
 
 ## Validate before you run
 

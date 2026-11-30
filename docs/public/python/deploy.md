@@ -21,7 +21,7 @@ registry add and pointer change lands in an immutable audit history
 ```python
 result = await client.deploy.add(my_pipeline, comment='v2 prompt fix')
 await client.deploy.deploy('proj-1', result['artifact']['version'], '@Staging')
-await client.deploy.set_schedule('proj-1', 'webhook_1', '*/15 * * * *', '@Staging')
+await client.deploy.set_schedule('proj-1', 'files_1', '*/15 * * * *', '@Staging')
 
 # Promote the same version to Production later — the identical gesture.
 await client.deploy.deploy('proj-1', result['artifact']['version'], '@Production')
@@ -45,6 +45,16 @@ clears with `None`/`'manual'`) one source's 5-field cron schedule.
 `pause_schedule`/`resume_schedule` stop and restart a single source's firing without
 touching its cron. `deploy.preview(schedule, count=None)` is **the** single cron
 evaluator — validity plus next occurrences; never parse cron client-side.
+
+What a source takes depends on its kind. A **request** source (webhook, chat,
+dropper, tools) takes no schedule and no run-now: its callers start it, so
+`set_schedule`, `resume_schedule` and `run` refuse it by name (clearing or pausing
+a stored schedule is always allowed). A **listener** (Telegram, Discord) never
+ends by itself, so its schedule needs a run window (`ttl`); its run-now runs
+until stopped. A **scan** source (file system, object store, …) takes both, and
+so does a provider that declares no kind. A scan that finishes cleanly before
+it is seen running (a small folder) counts as a run that started, scheduled or
+run-now, not as a failure; a run that fails is reported as one.
 
 Scheduled runs execute **as the team** (no stored user credential); their logs land
 in the team's [run-log continuum](/clients/python/logs), readable by teammates via
@@ -116,6 +126,20 @@ an audience with `publish_app`. `where_app` shows which audiences serve which
 version. `disable_app_publish` pauses a binding (its row stays visible, marked
 disabled) and `remove_app_publish` drops it; both are soft, and publishing to the
 audience again restores it.
+
+The server holds the `appManifest` fields every caller's app entry carries
+(`name`, `description`, `icon`, `readme`, `categories`, `shells`, `mode`,
+`requiredPermissions`, `authenticated`, `public`, and `configuration`, read from
+`contributes.configuration` when the manifest has a `contributes` block) to their
+declared types, strictly: a list of strings is a JSON list of strings, a flag is
+`true` or `false`, and `mode` is `free`, `paywall` or `subscription`; a field set
+to `null` counts as left out. `deploy.add_app` is refused with
+`package.json appManifest cannot be deployed: appManifest.<field>: <why>`, and
+`publish_app` of a version deployed before the check with
+`Version <n> of <appId> cannot be published: ...`, each naming every field that
+does not fit. An entry already stored that the type cannot carry is left out of
+the sign-in of the users it reaches, with a server warning, rather than failing
+their sign-in: publish a corrected version.
 
 The four `deploy.`-prefixed verbs live on `client.deploy`; every other verb is a
 method on the client itself (`client.list_deployments(...)`,

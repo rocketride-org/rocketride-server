@@ -1101,7 +1101,7 @@ your app bundle or `.pipe` file.
 `use()` starts (or attaches to) a pipeline task and returns its `token` —
 the CONTROL ID, the handle for everything that follows. It is opaque and
 transient: valid for the life of the control, dead once the control stops,
-and re-minted by a restart. Never persist it (not in storage, not in a URL);
+and kept by a restart. Never persist it (not in storage, not in a URL);
 recover it from `getTaskToken()` after a reload. The task address
 `developerId.pipelineId[.source]` rides beside it as `address` and is the
 stable identity. The spec's `project_id` is required.
@@ -1115,11 +1115,10 @@ const { token } = await client.use({ pipeline, useExisting: true, ttl: 900 });
 // Recover the control id after a reload (project_id + source identify the task):
 const existing = await client.getTaskToken({ projectId, source: 'input' });
 
-// Pre-flight check, restart with a new config (a NEW control id), stop:
+// Pre-flight check, restart with a new config (the SAME control id), stop:
 await client.validate({ pipeline });
 await client.restart({ token, projectId, source: 'input', pipeline });
-const fresh = await client.getTaskToken({ projectId, source: 'input' });
-await client.terminate(fresh!);
+await client.terminate(token);
 ```
 
 `use()` is expensive — start the pipeline once per session and keep the
@@ -1280,8 +1279,8 @@ useShellEvent('shell:event', ({ event }) => {
 
 **The error UI.** Use the stock components rather than inventing one, and
 keep the project identity around so recovery is one click —
-`client.restart({ token, projectId, source, pipeline })` terminates the dead task
-and starts a fresh one in a single round trip:
+`client.restart({ token, projectId, source, pipeline })` puts the pipeline back on
+the same control in a single round trip, and its next request starts a fresh engine:
 
 ```tsx
 if (error) {

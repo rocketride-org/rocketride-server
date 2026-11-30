@@ -162,14 +162,30 @@ also carries a machine-readable `code`:
 `message` is written for a person and may be reworded or translated; `code` is
 the contract. Classify a failure on `code` and never on the message text.
 Absent `code`, the failure has no named class — treat it as unclassified rather
-than inferring one from the prose.
+than inferring one from the prose. A code may carry structured fields of its
+own beside `message`, so a client never reads them out of the prose:
+
+```json
+{
+	"type": "response",
+	"seq": 4,
+	"request_seq": 3,
+	"command": "execute",
+	"success": false,
+	"message": "Task \"acme.docBrain.webhook_1\" is already running with other values of ROCKETRIDE_TONE: restart the task to apply the new ones, or pass useExisting to use it as it runs",
+	"code": "TASK_ENV_CHANGED",
+	"names": ["ROCKETRIDE_TONE"],
+	"trace": { "file": "task_server.py", "lineno": 3893 }
+}
+```
 
 | `code` | Meaning |
 | --- | --- |
-| `TASK_NOT_REGISTERED` | A project/source (or address) lookup names no live control of yours: never started, terminated, restarted, or the server restarted (the control registry is in-memory and rebuilt at boot). A request that names a CONTROL ID never gets this code: an id that is not yours, or that no longer exists (terminated, replaced by a restart, or issued before a server restart), is `permission_denied` either way, so the registry is no existence oracle. Recover by resolving the id again (`rrext_get_token`) or starting the pipeline. |
+| `TASK_NOT_REGISTERED` | A project/source (or address) lookup names no live control of yours: never started, terminated, restarted, or the server restarted (the control registry is in-memory and rebuilt at boot). A request that names a CONTROL ID never gets this code: an id that is not yours, or that no longer exists (terminated, or issued before a server restart; a restart keeps it), is `permission_denied` either way, so the registry is no existence oracle. Recover by resolving the id again (`rrext_get_token`) or starting the pipeline. |
 | `TASK_AMBIGUOUS` | An unscoped lookup matched several running tasks; retry with a scope. |
-| `TASK_COMPLETED` | The task finished before the request could be served. |
+| `TASK_COMPLETED` | The task finished before the request could be served. A start (`execute`, a run-now, a scheduled fire) of a source that runs by itself (a scan or a listener) whose run finished cleanly before it was seen running is not refused: it counts as started. A request source that finished before it could take data still gets this code. |
 | `TASK_STOPPED` | The task was stopped or cancelled before the request. |
+| `TASK_ENV_CHANGED` | An `execute` (`use()`) of a pipeline your live control already runs with other `ROCKETRIDE_*` values; the frame carries `names` beside `code` and `message`, the variables that differ as a list of strings, never their values. Restart the task to apply them, or pass `useExisting` to use it as it runs. |
 | `OUT_OF_CREDITS` | The org is out of credit, so the task refuses a new pipe; clears when it tops up. |
 
 These codes ride command replies. A task key rejected while the connection is
@@ -223,7 +239,11 @@ On the wire a `traceId` is a string (`nodeId.engineId.n`), opaque and never
 reused, while a `pipeId` is a slot the next request reuses once a binding
 closes: correlate by `traceId`. Every event body a control receives also
 carries `controlId`, the receiving control, and `engineKey`, the engine that
-emitted it.
+emitted it. The exception is what the server says about a control itself
+rather than relays from an engine: when a restart moves a control off its
+engine, its `apaevt_status_update` and its `apaevt_task` `end` (with
+`reason: "restart"`) carry `controlId` and no `engineKey` (see
+[Observability](/connect/websocket/observability)).
 
 **Pipe-tagged and engine-level events.** An event with a `traceId` belongs to
 the request that produced it: the server delivers it to that request's
