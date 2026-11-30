@@ -4,18 +4,19 @@
 // =============================================================================
 
 /**
- * ConnectionsTree — the sidebar: "+ New connection", then every agent the
- * caller has opened with its conversations under it, newest first. The rows
- * follow the Agent and Pipelines sidebar panels' anatomy (panelStyles: the
- * row, the 14px chevron slot, the child indent, the hover-revealed action);
- * the shell has no tree control.
+ * ConnectionsTree — the sidebar: the search field that opens an agent
+ * (OpenSearch), then every agent the caller has opened with its
+ * conversations under it, newest first. While the search is active its
+ * lists show in the tree's place. The rows follow the Agent and Pipelines
+ * sidebar panels' anatomy (panelStyles: the row, the 14px chevron slot, the
+ * child indent, the hover-revealed action); the shell has no tree control.
  */
 
 import React, { useState, type CSSProperties } from 'react';
-import { BxChevronDown, BxChevronRight, BxPlus, BxTrash, BxX, ConfirmDialog, SidebarMenu, commonStyles } from 'shell';
-import type { ViewMenu } from 'shell';
+import { BxChevronDown, BxChevronRight, BxTrash, BxX, ConfirmDialog, commonStyles } from 'shell';
 import { PANEL_HOVER_BG, panelStyles } from 'shared/tools/core/chrome/panelStyles';
 import { AgentTile } from './AgentTile';
+import { OpenSearch } from './OpenSearch';
 import { relativeDate } from '../core/friendly';
 import type { ConnectionNode } from '../core/history';
 
@@ -111,8 +112,12 @@ export interface IConnectionsTreeProps {
 	expanded: Readonly<Record<string, boolean>>;
 	/** Flips a connection's expanded state. */
 	onToggle: (connectionId: string) => void;
-	/** Opens the picker. */
-	onNewConnection: () => void;
+	/** Simple view (the search says "agent" and lists no Play runs). */
+	simple: boolean;
+	/** Show the search's lists while the field is idle when there are no connections (the dev tool, where no picker fills the page). */
+	listsWhenEmpty: boolean;
+	/** Opens what the search found: an address and its name. */
+	onOpenAddress: (address: string, name: string) => void;
 	/** Opens a connection (its newest conversation, or a new one). */
 	onOpenConnection: (connectionId: string) => void;
 	/** Opens one conversation. */
@@ -135,11 +140,9 @@ export interface IConnectionsTreeProps {
  * @param props - {@link IConnectionsTreeProps}.
  * @returns The sidebar body.
  */
-export const ConnectionsTree: React.FC<IConnectionsTreeProps> = ({ tree, selected, onItsOwn, expanded, onToggle, onNewConnection, onOpenConnection, onOpenConversation, onRemoveConnection, onDeleteConversation, error }) => {
+export const ConnectionsTree: React.FC<IConnectionsTreeProps> = ({ tree, selected, onItsOwn, expanded, onToggle, simple, listsWhenEmpty, onOpenAddress, onOpenConnection, onOpenConversation, onRemoveConnection, onDeleteConversation, error }) => {
 	const [hovered, setHovered] = useState<string | null>(null);
 	const [confirming, setConfirming] = useState<ConnectionNode | null>(null);
-
-	const navMenu: ViewMenu = { entries: [{ id: 'newConnection', label: 'New connection', icon: <BxPlus size={16} /> }] };
 
 	// A selected connection with no conversation open has a New conversation row.
 	const openIsNew = selected.connectionId !== null && selected.sessionId === null;
@@ -147,114 +150,116 @@ export const ConnectionsTree: React.FC<IConnectionsTreeProps> = ({ tree, selecte
 
 	return (
 		<div style={panelStyles.panelColumn}>
-			<div style={panelStyles.navSection}>
-				<SidebarMenu menu={navMenu} activeId={selected.connectionId === null ? 'newConnection' : ''} onSelect={() => onNewConnection()} />
-			</div>
-			<div style={panelStyles.sectionLabel}>Connections</div>
-			<div style={panelStyles.sectionList}>
-				{error && <div style={panelStyles.emptyLine}>{error}</div>}
-				{tree.length === 0 && !selectedIsListed && <div style={panelStyles.emptyLine}>No connections yet — open an agent with New connection.</div>}
-				{tree.map((node) => {
-					const id = node.group.id;
-					const isOpen = id === selected.connectionId;
-					const itsOwn = onItsOwn.has(id);
-					const showNew = isOpen && openIsNew && !itsOwn;
-					const hasChildren = node.conversations.length > 0 || showNew;
-					const isExpanded = isOpen || !!expanded[id];
-					const rowKey = `c:${id}`;
-					return (
-						<React.Fragment key={id}>
-							<div
-								role="button"
-								tabIndex={0}
-								title={id}
-								style={{ ...styles.connection, ...(isOpen && (itsOwn || !hasChildren) ? styles.selected : hovered === rowKey ? styles.hovered : {}) }}
-								onMouseEnter={() => setHovered(rowKey)}
-								onMouseLeave={() => setHovered(null)}
-								onClick={() => (isOpen ? onToggle(id) : onOpenConnection(id))}
-								onKeyDown={(e) => {
-									if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
-									e.preventDefault();
-									onOpenConnection(id);
-								}}
-							>
-								<span
-									style={styles.chevron}
-									onClick={(e) => {
-										e.stopPropagation();
-										if (hasChildren) onToggle(id);
-									}}
-								>
-									{hasChildren ? isExpanded ? <BxChevronDown size={14} /> : <BxChevronRight size={14} /> : null}
-								</span>
-								<AgentTile name={node.group.title} icon={node.group.icon} size="s" />
-								<div style={styles.connectionText}>
-									<div style={styles.connectionName}>{node.group.title}</div>
-									{itsOwn && <div style={styles.connectionNote}>Runs on its own</div>}
-								</div>
-								{/* The hover action is a bare icon in the sibling panels' anatomy (panelStyles.actionBtn); the shell has no icon-button control. */}
-								<button
-									style={panelStyles.actionBtn('var(--rr-text-secondary)')}
-									title="Remove connection"
-									onClick={(e) => {
-										e.stopPropagation();
-										setConfirming(node);
-									}}
-								>
-									<BxX size={14} />
-								</button>
-							</div>
-							{isExpanded && showNew && (
-								<div style={{ ...styles.conversation, ...styles.selected }}>
-									<div style={styles.conversationText}>
-										<div style={styles.conversationTitleNew}>New conversation</div>
-									</div>
-								</div>
-							)}
-							{isExpanded &&
-								node.conversations.map((meta) => {
-									const convKey = `s:${meta.sessionId}`;
-									const active = isOpen && selected.sessionId === meta.sessionId;
-									return (
-										<div
-											key={meta.sessionId}
-											role="button"
-											tabIndex={0}
-											title={meta.title}
-											style={{ ...styles.conversation, ...(active ? styles.selected : hovered === convKey ? styles.hovered : {}) }}
-											onMouseEnter={() => setHovered(convKey)}
-											onMouseLeave={() => setHovered(null)}
-											onFocus={() => setHovered(convKey)}
-											onClick={() => onOpenConversation(id, meta.sessionId)}
-											onKeyDown={(e) => {
-												if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
-												e.preventDefault();
-												onOpenConversation(id, meta.sessionId);
+			<OpenSearch simple={simple} alwaysOpen={listsWhenEmpty && tree.length === 0 && !error} onOpen={onOpenAddress}>
+				<>
+					<div style={panelStyles.sectionLabel}>Connections</div>
+					<div style={panelStyles.sectionList}>
+						{error && <div style={panelStyles.emptyLine}>{error}</div>}
+						{tree.length === 0 && !selectedIsListed && <div style={panelStyles.emptyLine}>None yet.</div>}
+						{tree.map((node) => {
+							const id = node.group.id;
+							const isOpen = id === selected.connectionId;
+							const itsOwn = onItsOwn.has(id);
+							const showNew = isOpen && openIsNew && !itsOwn;
+							const hasChildren = node.conversations.length > 0 || showNew;
+							const isExpanded = isOpen || !!expanded[id];
+							const rowKey = `c:${id}`;
+							return (
+								<React.Fragment key={id}>
+									<div
+										role="button"
+										tabIndex={0}
+										title={id}
+										style={{ ...styles.connection, ...(isOpen && (itsOwn || !hasChildren) ? styles.selected : hovered === rowKey ? styles.hovered : {}) }}
+										onMouseEnter={() => setHovered(rowKey)}
+										onMouseLeave={() => setHovered(null)}
+										onClick={() => (isOpen ? onToggle(id) : onOpenConnection(id))}
+										onKeyDown={(e) => {
+											if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+											e.preventDefault();
+											onOpenConnection(id);
+										}}
+									>
+										<span
+											style={styles.chevron}
+											onClick={(e) => {
+												e.stopPropagation();
+												if (hasChildren) onToggle(id);
 											}}
 										>
+											{hasChildren ? isExpanded ? <BxChevronDown size={14} /> : <BxChevronRight size={14} /> : null}
+										</span>
+										<AgentTile name={node.group.title} icon={node.group.icon} size="s" />
+										<div style={styles.connectionText}>
+											<div style={styles.connectionName}>{node.group.title}</div>
+											{/* The way in, when the agent has more than one (W6); else whether it runs on its own. */}
+											{node.group.subtitle ? <div style={styles.connectionNote}>{node.group.subtitle}</div> : itsOwn && <div style={styles.connectionNote}>Runs on its own</div>}
+										</div>
+										{/* The hover action is a bare icon in the sibling panels' anatomy (panelStyles.actionBtn); the shell has no icon-button control. */}
+										<button
+											style={panelStyles.actionBtn('var(--rr-text-secondary)')}
+											title="Remove connection"
+											onClick={(e) => {
+												e.stopPropagation();
+												setConfirming(node);
+											}}
+										>
+											<BxX size={14} />
+										</button>
+									</div>
+									{isExpanded && showNew && (
+										<div style={{ ...styles.conversation, ...styles.selected }}>
 											<div style={styles.conversationText}>
-												<div style={styles.conversationTitle}>{meta.title}</div>
-												<div style={styles.conversationDate}>{relativeDate(meta.date)}</div>
+												<div style={styles.conversationTitleNew}>New conversation</div>
 											</div>
-											{hovered === convKey && (
-												<button
-													style={panelStyles.actionBtn('var(--rr-text-secondary)')}
-													title="Delete conversation"
-													onClick={(e) => {
-														e.stopPropagation();
-														onDeleteConversation(meta.sessionId);
+										</div>
+									)}
+									{isExpanded &&
+										node.conversations.map((meta) => {
+											const convKey = `s:${meta.sessionId}`;
+											const active = isOpen && selected.sessionId === meta.sessionId;
+											return (
+												<div
+													key={meta.sessionId}
+													role="button"
+													tabIndex={0}
+													title={meta.title}
+													style={{ ...styles.conversation, ...(active ? styles.selected : hovered === convKey ? styles.hovered : {}) }}
+													onMouseEnter={() => setHovered(convKey)}
+													onMouseLeave={() => setHovered(null)}
+													onFocus={() => setHovered(convKey)}
+													onClick={() => onOpenConversation(id, meta.sessionId)}
+													onKeyDown={(e) => {
+														if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+														e.preventDefault();
+														onOpenConversation(id, meta.sessionId);
 													}}
 												>
-													<BxTrash size={14} />
-												</button>
-											)}
-										</div>
-									);
-								})}
-						</React.Fragment>
-					);
-				})}
-			</div>
+													<div style={styles.conversationText}>
+														<div style={styles.conversationTitle}>{meta.title}</div>
+														<div style={styles.conversationDate}>{relativeDate(meta.date)}</div>
+													</div>
+													{hovered === convKey && (
+														<button
+															style={panelStyles.actionBtn('var(--rr-text-secondary)')}
+															title="Delete conversation"
+															onClick={(e) => {
+																e.stopPropagation();
+																onDeleteConversation(meta.sessionId);
+															}}
+														>
+															<BxTrash size={14} />
+														</button>
+													)}
+												</div>
+											);
+										})}
+								</React.Fragment>
+							);
+						})}
+					</div>
+				</>
+			</OpenSearch>
 			{confirming && (
 				<ConfirmDialog
 					title={`Remove ${confirming.group.title}?`}

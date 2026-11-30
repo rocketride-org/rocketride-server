@@ -73,6 +73,8 @@ export interface AgentSessionGroup {
 	title: string;
 	/** Optional icon URL. */
 	icon?: string;
+	/** Optional second line under the title (the Playground names an agent's way in). */
+	subtitle?: string;
 	/** Epoch-ms stamp of the last time the host touched the group. */
 	date: number;
 }

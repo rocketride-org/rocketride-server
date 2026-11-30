@@ -11,7 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeSources, otherWaysIn, pickSource, takesFile, takesHint } from '../src/core/sources';
+import { connectionKey, describeSources, otherWaysIn, pickSource, takesFile, takesHint, wayHint, wayName, waysIn } from '../src/core/sources';
 import type { SourceLike, SourceMap } from '../src/core/sources';
 
 // What the server says about each node, from nodes/src/nodes/*/services*.json.
@@ -77,6 +77,31 @@ test('pickSource: the named address, then the default source, then the first dat
 test('otherWaysIn: listeners, scans and tool sources are never offered', () => {
 	const sources = describeSources(sourcesOf({ 'a.p.ask': 'chat', 'a.p.tg': 'telegram', 'a.p.fs': 'filesys', 'a.p.t': 'tools' }));
 	assert.deepEqual(otherWaysIn(sources, sources[1]).map((s) => s.address), ['a.p.ask']);
+});
+
+test('waysIn and wayName: the data request sources; a way is named only when there are two or more', () => {
+	const two = describeSources({ 'a.p.ask': { nodeId: 'ask', name: 'Ask', title: 'Chat', kind: 'request', entry: 'data', lanes: ['questions'] }, 'a.p.drop': { nodeId: 'drop', name: 'Drop files', title: 'Dropper', kind: 'request', entry: 'data', lanes: ['tags'] }, 'a.p.fs': { nodeId: 'fs', name: '', title: 'Local File System', kind: 'scan', entry: 'data', lanes: ['tags'] } });
+	assert.deepEqual(
+		waysIn(two).map((s) => s.address),
+		['a.p.ask', 'a.p.drop']
+	);
+	assert.equal(wayName(two, two[1]), 'Drop files');
+	const one = describeSources(sourcesOf({ 'a.p.ask': 'chat', 'a.p.fs': 'filesys' }));
+	assert.equal(wayName(one, one[0]), undefined);
+	assert.equal(wayName(two, null), undefined);
+});
+
+test('wayHint: the bar hint, or "Takes questions." for typed input only', () => {
+	const [chat, dropper, tools] = describeSources(sourcesOf({ 'a.p.c': 'chat', 'a.p.d': 'dropper', 'a.p.t': 'tools' }));
+	assert.equal(wayHint(chat), 'Takes questions.');
+	assert.equal(wayHint(dropper), 'Takes any file. You can drop several at once.');
+	assert.equal(wayHint(tools), '');
+});
+
+test('connectionKey: the source the pipe address resolved to, else the address as opened', () => {
+	const sources = describeSources(sourcesOf({ 'a.p.ask': 'chat' }));
+	assert.equal(connectionKey(pickSource(sources, 'a.p'), 'a.p'), 'a.p.ask');
+	assert.equal(connectionKey(null, 'a.p'), 'a.p');
 });
 
 test('takesFile and takesHint: tags takes any file; a media lane only its own type', () => {

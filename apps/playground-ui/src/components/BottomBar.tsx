@@ -12,7 +12,8 @@
  *                         leadingInputSlot; a file dropped on the bar is
  *                         attached the same way.
  * Dragging files anywhere over the window lights the bar; nothing covers
- * the conversation.
+ * the conversation. The bar takes the focus when it opens, so the cursor is
+ * in it (or Enter opens the file chooser) without a click first.
  */
 
 import React, { useEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react';
@@ -137,7 +138,7 @@ export const BottomBar: React.FC<IBottomBarProps> = ({ source, agentName, connec
 		return (
 			<div style={styles.dropFoot}>
 				<div style={styles.dropInner}>
-					<DropZone compact highlighted={dragging} title={`Drop files for ${agentName}`} hint="or click to choose" onFiles={(list) => onFiles(Array.from(list))} />
+					<DropZone compact autoFocus highlighted={dragging} title={`Drop files for ${agentName}`} hint="or click to choose" onFiles={(list) => onFiles(Array.from(list))} />
 					{hint && <div style={styles.hint}>{hint}</div>}
 				</div>
 			</div>
@@ -147,7 +148,7 @@ export const BottomBar: React.FC<IBottomBarProps> = ({ source, agentName, connec
 	// ── Typed input only: the chat input ─────────────────────────────────
 	if (!files) {
 		if (!source.typed) return null;
-		return <ChatInputField disabled={!connected} placeholder={`Ask ${agentName} a question…`} onSend={onText} />;
+		return <ChatInputField autoFocus disabled={!connected} placeholder={`Ask ${agentName} a question…`} onSend={onText} />;
 	}
 
 	// ── Both: the chat input with an attach button; a drop on the bar attaches ──
@@ -190,7 +191,7 @@ export const BottomBar: React.FC<IBottomBarProps> = ({ source, agentName, connec
 				attach(e.dataTransfer?.files ?? null);
 			}}
 		>
-			<ChatInputField disabled={!connected} placeholder={`Ask ${agentName} a question…`} leadingInputSlot={slot} allowEmpty={attached.length > 0} hint={hint} onSend={send} />
+			<ChatInputField autoFocus disabled={!connected} placeholder={`Ask ${agentName} a question…`} leadingInputSlot={slot} allowEmpty={attached.length > 0} hint={hint} onSend={send} />
 		</div>
 	);
 };

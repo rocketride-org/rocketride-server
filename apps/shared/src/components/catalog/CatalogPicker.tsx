@@ -27,19 +27,23 @@ import { AppDetailPanel } from './AppDetailPanel';
 import { AppListRowSkeleton } from './AppListRowSkeleton';
 import { CatalogBody } from './CatalogBody';
 import { CategoryFilter } from './CategoryFilter';
-import { isAgentEntry, isAnonymousEntry, launchEntry, type LaunchSurface } from './agentEntry';
+import { canLaunchEntry, isAgentEntry, isAnonymousEntry, launchEntry, type LaunchSurface } from './agentEntry';
 import { SHELL_PALETTE, type CatalogView, type ICatalogPalette } from './palette';
 import { useCatalogApps } from './useCatalogApps';
 
 // Shell runtime access flows through the single curated contract accessor.
 // The launch rule (switchAppRequestOf) postdates the shell contract a host
-// may run: an optional capability, read by agentEntry.launchEntry.
+// may run: an optional capability, read by agentEntry (without it, no agent
+// can be opened on that host).
 const shellApi = getShellApi() as ReturnType<typeof getShellApi> & LaunchSurface;
 const { ConnectionManager } = shellApi;
 
 // =============================================================================
 // CONSTANTS
 // =============================================================================
+
+/** What an agent's panel says on a host whose shell cannot open agents (canLaunchEntry). */
+const AGENT_HOST_NOTICE = "This host can't open agents: its shell predates them. Open this agent from an up-to-date RocketRide host.";
 
 /** The entrance of the catalog body, defined here so the picker needs no host stylesheet. */
 const KEYFRAMES =
@@ -230,6 +234,19 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		return isAgentEntry(app) ? 'Get Agent' : 'Get App';
 	}, [identity]);
 
+	/**
+	 * Opens an entry. An agent this host cannot open is not sent: its detail
+	 * panel shows instead (a list row's button opened none), and says why.
+	 *
+	 * @param app - The entry to open.
+	 */
+	const openEntry = useCallback((app: AppManifestEntry) => {
+		// step: an app, or an agent on a host that binds it, opens in its app
+		if (launchEntry(cm, shellApi, app)) return;
+		// step: otherwise the agent's panel says it cannot open here; one already showing it stays as it is
+		if (!panelOpen || detailSnapshot?.id !== app.id) handleAppClick(app);
+	}, [cm, detailSnapshot, handleAppClick, panelOpen]);
+
 	const handleCta = useCallback((app: AppManifestEntry) => {
 		// Signed out: the click asks for a sign-in, whatever flags the entry carries
 		const status = identity ? (app.appStatus ?? 'free') : 'auth';
@@ -242,7 +259,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		if (status === 'past_due' || status === 'canceled') return;
 		if (identity && app.onDesktop) {
 			// An app opens by its id; an agent opens its host app bound to its address
-			launchEntry(cm, shellApi, app);
+			openEntry(app);
 			return;
 		}
 		if (status === 'unsubscribed') {
@@ -252,7 +269,8 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		}
 		// free, subscribed, trialing: onto the desktop. The flip is shown at once
 		// (the entry drives the badge, the panel's snapshot its action) and
-		// taken back when the server refuses.
+		// taken back when the server refuses. An agent also opens in the same
+		// click (below); an app is only added.
 		const client = cm.getClient();
 		if (!client) return;
 		onEvent?.({ type: 'add', appId: app.id });
@@ -266,7 +284,11 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 			setDetailApp((prev) => (prev && prev.id === app.id ? { ...prev, onDesktop: false } : prev));
 			setJustAddedId((id) => (id === app.id ? null : id));
 		});
-	}, [cm, patchApp, identity, onSignIn, onEvent]);
+		// An agent is there to be used, whether or not its desktop row is
+		// written: it opens at once, as Open would, and a refused add takes
+		// back only the desktop tile (above)
+		if (isAgentEntry(app)) openEntry(app);
+	}, [cm, patchApp, identity, onSignIn, onEvent, openEntry]);
 
 	return (
 		<div style={{ fontFamily: t.font, color: t.textPri }}>
@@ -319,6 +341,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 				ctaLabel={detailApp ? getCtaLabel(detailApp) : ''}
 				justAdded={detailApp ? justAddedId === detailApp.id : false}
 				onCta={handleCta}
+				notice={detailApp && !canLaunchEntry(shellApi, detailApp) ? AGENT_HOST_NOTICE : undefined}
 				isMobile={isMobile}
 			/>
 		</div>

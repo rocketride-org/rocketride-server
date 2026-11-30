@@ -115,6 +115,44 @@ export function otherWaysIn(sources: AgentSource[], current: AgentSource | null)
 	return sources.filter((s) => s !== current && s.kind === 'request' && s.entry === 'data');
 }
 
+/**
+ * Every way in a caller can send to: the request sources entered by data,
+ * in the contract read's order (the header's switcher, W6).
+ *
+ * @param sources - The agent's sources.
+ * @returns The ways in.
+ */
+export function waysIn(sources: AgentSource[]): AgentSource[] {
+	return sources.filter((s) => s.kind === 'request' && s.entry === 'data');
+}
+
+/**
+ * The name of the way in a connection uses, when the agent has more than
+ * one (the tree names it under the agent's name, W6); undefined otherwise.
+ *
+ * @param sources - The agent's sources.
+ * @param current - The connection's source.
+ * @returns The source's name, or undefined.
+ */
+export function wayName(sources: AgentSource[], current: AgentSource | null): string | undefined {
+	if (!current || waysIn(sources).length < 2) return undefined;
+	return current.name;
+}
+
+/**
+ * The key a connection is kept under: its source's full address, so a pipe
+ * opened from the picker, a source's canvas button and a link all land on
+ * one connection. An agent with no source keeps the address it was opened
+ * with.
+ *
+ * @param current - The connection's source.
+ * @param openedWith - The address the connection was opened with.
+ * @returns The connection's key.
+ */
+export function connectionKey(current: AgentSource | null, openedWith: string): string {
+	return current?.address ?? openedWith;
+}
+
 // =============================================================================
 // WHAT A SOURCE TAKES
 // =============================================================================
@@ -170,6 +208,17 @@ export function takesHint(source: AgentSource): string {
 	if (source.typed && files) return `Takes questions and ${fileWords}.`;
 	if (files) return media ? `Takes ${media}. You can drop several at once.` : 'Takes any file. You can drop several at once.';
 	return '';
+}
+
+/**
+ * What a way in takes, in words, for the header's switcher (W6): the bar's
+ * hint, or "Takes questions." for a source that takes typed input only.
+ *
+ * @param source - The source.
+ * @returns The words, or '' when it takes neither.
+ */
+export function wayHint(source: AgentSource): string {
+	return takesHint(source) || (source.typed ? 'Takes questions.' : '');
 }
 
 /**

@@ -9,5 +9,5 @@
 
 export { PipePicker, default } from './PipePicker';
 export type { IPipePickerProps, IPipePickerClient } from './PipePicker';
-export { looksLikeAddress, pipeLinkFromLocation, writePipeLinkToLocation } from './pipePickerLogic';
-export type { IPipeChoice, IPipeLink, IPipeEntry, IInterfaceNode } from './pipePickerLogic';
+export { fetchOwnPipes, looksLikeAddress, matchesTerm, pipeLinkFromLocation, rungLabel, searchStorePipes, writePipeLinkToLocation } from './pipePickerLogic';
+export type { IPipeChoice, IPipeLink, IPipeEntry, IInterfaceNode, PipeCatalogCall } from './pipePickerLogic';

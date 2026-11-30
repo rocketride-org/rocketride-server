@@ -141,8 +141,8 @@ export interface IProjectViewProps {
 	 * it, when the examples show a placeholder.
 	 */
 	developerId?: string;
-	/** Called for pipeline run/stop/restart actions. Trace level and idle-timeout (TTL) are resolved host-side from the pipeline-builder settings. */
-	onPipelineAction?: (action: 'run' | 'stop' | 'restart', source?: string) => void;
+	/** Called for pipeline run/stop/restart actions. Trace level and idle-timeout (TTL) are resolved host-side from the pipeline-builder settings. A run may resolve whether it started (see `IPipelineEditorHost.runAction`). */
+	onPipelineAction?: (action: 'run' | 'stop' | 'restart', source?: string) => void | Promise<boolean>;
 	/** Called when view state changes (mode, flowViewMode, viewport). */
 	onViewStateChange?: (viewState: ViewState) => void;
 	/** Called when the user clicks an external link in the canvas. */
@@ -459,17 +459,18 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 	);
 
 	const handleRunPipeline = useCallback(
-		(source: string, pipelineProject: any) => {
+		(source: string, pipelineProject: any): void | Promise<boolean> => {
 			// Check for missing ROCKETRIDE_* env vars before running
 			if (onMissingEnvVars && envKeys) {
 				const referenced = extractPipelineEnvVars(pipelineProject);
 				const missing = referenced.filter((v) => !envKeys.includes(v));
 				if (missing.length > 0) {
 					onMissingEnvVars(missing);
-					return;
+					// No run: the prompt asks for the variables first
+					return Promise.resolve(false);
 				}
 			}
-			onPipelineAction?.('run', source);
+			return onPipelineAction?.('run', source);
 		},
 		[onPipelineAction, onMissingEnvVars, envKeys]
 	);

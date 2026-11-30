@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-11-29T14:51:09.500Z
-// Source commit: 03526b06d06e56208aecd8b2c1fc28150ee9bc90
+// Generated:     2026-11-30T05:39:14.670Z
+// Source commit: b078e707cdd8660e037727c99bb0e53d94023ea4
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -14114,6 +14114,11 @@ export interface IDropZoneProps {
     compact?: boolean;
     /** Draws the drag highlight from outside, e.g. while files are dragged over the window. */
     highlighted?: boolean;
+    /**
+     * When true, the target takes the focus once when it mounts, so Enter or
+     * Space opens the file chooser without a click first.
+     */
+    autoFocus?: boolean;
 }
 /**
  * Renders a dashed file-drop target.
@@ -14121,7 +14126,7 @@ export interface IDropZoneProps {
  * @param props - {@link IDropZoneProps}.
  * @returns The drop-zone element.
  */
-export declare function DropZone({ title, hint, onFiles, compact, highlighted }: IDropZoneProps): React$1.ReactElement;
+export declare function DropZone({ title, hint, onFiles, compact, highlighted, autoFocus }: IDropZoneProps): React$1.ReactElement;
 /** Props for the {@link Card} component. */
 export interface ICardProps {
     /** Header content — a plain string title or a custom node. */
@@ -15484,6 +15489,13 @@ export interface ChatInputFieldProps {
     allowEmpty?: boolean;
     /** Optional one-line hint under the row (e.g. what the agent takes). */
     hint?: React$1.ReactNode;
+    /**
+     * When true, the input takes the focus once, as soon as it is enabled
+     * after mounting (a composer that mounts while connecting is disabled, and
+     * a disabled textarea cannot hold the focus). Later re-enables leave the
+     * focus where the user put it.
+     */
+    autoFocus?: boolean;
 }
 /**
  * Renders the composer row.

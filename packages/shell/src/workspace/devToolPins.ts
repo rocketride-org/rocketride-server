@@ -52,6 +52,15 @@
 // listed yet (or a container another app owns) must survive a reorder here
 // and reappear where it was.
 //
+// A workspace with NO list (the key absent, not an empty list) has never had
+// a tool installed, removed or moved, and reads as today's default with the
+// default store tools (the Playground) added where a first install would put
+// them: after the host's builtins (readDevToolPinsOrDefault). The first write
+// stores that list, and from then on the stored list is the whole truth, so a
+// removed Playground stays out even when the list left is empty. A default
+// store tool the server does not list this session shows nothing, as any
+// unlisted pin; its id waits in the list.
+//
 // LEAF MODULE — no imports. The VS Code EXTENSION HOST program compiles this
 // too (DevToolStore), and that program has neither the DOM lib nor React, so
 // nothing here may reach the shell's barrel. The realm-facing hook lives in
@@ -84,6 +93,14 @@ export const DEV_TOOL_PINS_KEY = 'devToolPins';
 
 /** Marks an entry the host bundle carries (builtin tool or chrome container). */
 export const BUILTIN_PIN_PREFIX = 'builtin.';
+
+/**
+ * The store tools a workspace's toolbar holds before anyone has arranged it,
+ * by app id as the manifest and the catalog list them (`<developerId>.<slug>`,
+ * the platform's developer id being `rocketride`): the Playground, so every
+ * new workspace opens an agent from the rail.
+ */
+export const DEFAULT_STORE_TOOL_PINS: readonly string[] = ['rocketride.playground'];
 
 /**
  * The pin id for a chrome container id.
@@ -131,6 +148,56 @@ export function readDevToolPins(prefs: Record<string, unknown> | undefined): str
 }
 
 /**
+ * Whether a prefs bag holds a toolbar list at all.
+ *
+ * ABSENT is not EMPTY: a stored list, even `[]`, is the person's own. A value
+ * that is not a list (which no writer produces) reads as no list, as
+ * {@link readDevToolPins} reads it as empty.
+ *
+ * @param prefs - A HYDRATED prefs snapshot: a bag whose partition has not
+ *                loaded yet holds no list whatever the file says.
+ * @returns True when the bag carries the list.
+ */
+export function hasDevToolPins(prefs: Record<string, unknown> | undefined): boolean {
+	return Array.isArray(prefs?.[DEV_TOOL_PINS_KEY]);
+}
+
+/**
+ * Reads the list a host shows: the stored one, or, while the workspace has
+ * none, today's default with the default store tools added where a first
+ * install puts them (the host's builtins first, as that install materialises
+ * them, then {@link DEFAULT_STORE_TOOL_PINS}).
+ *
+ * @param prefs - A HYDRATED prefs snapshot (see {@link hasDevToolPins}).
+ * @param builtinPins - This host's builtin pin ids in registration order;
+ *                      empty for a host that cannot know them.
+ * @returns The pins.
+ */
+export function readDevToolPinsOrDefault(prefs: Record<string, unknown> | undefined, builtinPins: readonly string[]): string[] {
+	return hasDevToolPins(prefs) ? readDevToolPins(prefs) : [...builtinPins, ...DEFAULT_STORE_TOOL_PINS];
+}
+
+/** The Dev Tools catalog's pin id: the container both chromes declare as `toolStore`, after which nothing installed sits. */
+const TOOL_STORE_PIN = `${BUILTIN_PIN_PREFIX}toolStore`;
+
+/**
+ * The first list a chrome writes for a workspace that had none, with the
+ * default store tools it read kept in it. A write that folds what the chrome
+ * DRAWS (a rail drag) cannot see a default store tool the server does not
+ * list this session, so without this it would drop it; a kept one goes
+ * before the Dev Tools container, where installed tools sit, else last.
+ *
+ * @param list - The list the write produced.
+ * @returns The list with every default store tool in it.
+ */
+export function keepDefaultStoreTools(list: readonly string[]): string[] {
+	const missing = DEFAULT_STORE_TOOL_PINS.filter((id) => !list.includes(id));
+	if (missing.length === 0) return [...list];
+	const at = list.indexOf(TOOL_STORE_PIN);
+	return at < 0 ? [...list, ...missing] : [...list.slice(0, at), ...missing, ...list.slice(at)];
+}
+
+/**
  * The store-tool app ids in the list, in order — what a host must load.
  *
  * @param pins - The pin list.
@@ -143,9 +210,13 @@ export function storeToolIds(pins: readonly string[]): string[] {
 /**
  * Orders declared containers by the pin list.
  *
- * Containers the list names come first, in its order; anything it does not
- * name keeps its declared position after them — a chrome that grows a new
- * container shows it without the person having to re-drag anything.
+ * The containers the list names take, in its order, the slots the named
+ * containers hold in the declared order; a container it does not name keeps
+ * its own declared slot. So a list that names only some containers (the
+ * builtins and tools a first install writes) leaves the others where they
+ * were (Explorer stays first), a list that names them all (a drag writes
+ * every container) is the order exactly, and a chrome that grows a new
+ * container shows it in its declared place without a re-drag.
  *
  * @param items - The declared containers, in their default order.
  * @param pins - The pin list.
@@ -154,15 +225,10 @@ export function storeToolIds(pins: readonly string[]): string[] {
 export function orderByPins<T extends { id: string }>(items: readonly T[], pins: readonly string[]): T[] {
 	if (pins.length === 0) return [...items];
 	const rank = new Map(pins.map((pinId, i) => [containerIdOf(pinId), i]));
-	return items
-		.map((item, declared) => ({ item, declared, rank: rank.get(item.id) }))
-		.sort((a, b) => {
-			if (a.rank !== undefined && b.rank !== undefined) return a.rank - b.rank;
-			if (a.rank !== undefined) return -1;
-			if (b.rank !== undefined) return 1;
-			return a.declared - b.declared;
-		})
-		.map(({ item }) => item);
+	// The named containers in the list's order, dealt into the named slots
+	const named = items.filter((item) => rank.has(item.id)).sort((a, b) => rank.get(a.id)! - rank.get(b.id)!);
+	let next = 0;
+	return items.map((item) => (rank.has(item.id) ? named[next++]! : item));
 }
 
 /**

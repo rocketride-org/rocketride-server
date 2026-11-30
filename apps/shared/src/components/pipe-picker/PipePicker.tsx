@@ -58,6 +58,14 @@ export interface IPipePickerProps {
 	interfaceLabel: string;
 	/** Called with the chosen node, after the URL was written. */
 	onChoose: (choice: IPipeChoice) => void;
+	/**
+	 * When given, a pipe is the choice: a pipe tile's action (and By address's
+	 * Find) hands over the pipe's address and name, after the URL was written,
+	 * and there is no node step. The tile's action reads `chooseLabel`. A
+	 * front end that picks the node itself (the Playground's way in) sets it;
+	 * one that binds a node the person picks (sql) leaves it unset.
+	 */
+	onChoosePipe?: (pipe: { address: string; name: string }) => void;
 	/** Write `pipe=` into the URL on choose (default true). */
 	writeLink?: boolean;
 	/** Also write `node=` (front ends that bind a node, sql). */
@@ -320,7 +328,7 @@ const Tile: React.FC<ITileProps> = ({ name, line, description, action, actionTit
  *
  * @param props - {@link IPipePickerProps}.
  */
-export const PipePicker: React.FC<IPipePickerProps> = ({ interfaceType, interfaceLabel, onChoose, writeLink = true, linkNode = false, chooseLabel = 'Open', title = 'Choose a pipeline', subtitle, selected, client: clientOverride, style }) => {
+export const PipePicker: React.FC<IPipePickerProps> = ({ interfaceType, interfaceLabel, onChoose, onChoosePipe, writeLink = true, linkNode = false, chooseLabel = 'Open', title = 'Choose a pipeline', subtitle, selected, client: clientOverride, style }) => {
 	const shell = useShellConnection();
 	const client: IPipePickerClient | null = clientOverride !== undefined ? clientOverride : shell.isConnected ? shell.client : null;
 
@@ -424,6 +432,20 @@ export const PipePicker: React.FC<IPipePickerProps> = ({ interfaceType, interfac
 	}, [picked, client, interfaceType, nodesSeq]);
 
 	// -- Actions ---------------------------------------------------------------
+	// A pipe tile (or a typed address): the choice itself under onChoosePipe,
+	// else step 2 for its nodes.
+	const pickPipe = useCallback(
+		(pipe: string, name: string) => {
+			if (!onChoosePipe) {
+				setPicked({ pipe, name });
+				return;
+			}
+			if (writeLink) writePipeLinkToLocation(pipe);
+			onChoosePipe({ address: pipe, name });
+		},
+		[onChoosePipe, writeLink]
+	);
+
 	const pickAddress = useCallback(() => {
 		const address = addressDraft.trim();
 		if (!looksLikeAddress(address)) {
@@ -431,8 +453,11 @@ export const PipePicker: React.FC<IPipePickerProps> = ({ interfaceType, interfac
 			return;
 		}
 		setAddressError('');
-		setPicked({ pipe: address, name: address });
-	}, [addressDraft]);
+		pickPipe(address, address);
+	}, [addressDraft, pickPipe]);
+
+	// The pipe tiles' action: the choice's word under onChoosePipe, else Select.
+	const pipeAction = onChoosePipe ? chooseLabel : 'Select';
 
 	const choose = useCallback(
 		(node: IInterfaceNode) => {
@@ -500,7 +525,7 @@ export const PipePicker: React.FC<IPipePickerProps> = ({ interfaceType, interfac
 				) : (
 					<div style={S.grid}>
 						{ownVisible.map((entry) => (
-							<Tile key={entry.pipe} name={entry.name} line={rungLabel(entry)} description={entry.description} action="Select" actionTitle={`Select ${entry.name}`} onAction={() => setPicked({ pipe: entry.pipe, name: entry.name })} />
+							<Tile key={entry.pipe} name={entry.name} line={rungLabel(entry)} description={entry.description} action={pipeAction} actionTitle={`${pipeAction} ${entry.name}`} onAction={() => pickPipe(entry.pipe, entry.name)} />
 						))}
 					</div>
 				)}
@@ -519,7 +544,7 @@ export const PipePicker: React.FC<IPipePickerProps> = ({ interfaceType, interfac
 						<>
 							<div style={S.grid}>
 								{store.value.map((entry) => (
-									<Tile key={entry.pipe} name={entry.name} line={rungLabel(entry)} description={entry.description} action="Select" actionTitle={`Select ${entry.name}`} onAction={() => setPicked({ pipe: entry.pipe, name: entry.name })} />
+									<Tile key={entry.pipe} name={entry.name} line={rungLabel(entry)} description={entry.description} action={pipeAction} actionTitle={`${pipeAction} ${entry.name}`} onAction={() => pickPipe(entry.pipe, entry.name)} />
 								))}
 							</div>
 							{store.value.length < store.total && (

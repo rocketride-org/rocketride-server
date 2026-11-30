@@ -11,7 +11,7 @@
  * The browser app and the dev tool frame both mount it.
  */
 
-import React, { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import React, { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Button, EmptyState, MessageList, useShellConnection } from 'shell';
 import { AgentHeader } from './AgentHeader';
 import { AgentTile } from './AgentTile';
@@ -70,7 +70,7 @@ const styles = {
 
 /** Props for {@link ConversationPane}. */
 export interface IConversationPaneProps {
-	/** The connection's id: the address the agent was opened with. */
+	/** The connection's id: the address the agent was opened with (its source's, once the host re-keys it). */
 	connectionId: string;
 	/** The conversation to show, or null for a new one. */
 	sessionId: string | null;
@@ -84,10 +84,15 @@ export interface IConversationPaneProps {
 	onNewConversation: () => void;
 	/** Back to the picker. */
 	onChooseAnother: () => void;
-	/** Opens another of the agent's sources as its own connection. */
+	/** Opens another of the agent's sources as its own connection (its page's other ways in, the header's switcher). */
 	onUseSource: (address: string, name: string) => void;
-	/** The agent was read (its name, icon and whether it takes requests here). */
-	onAgentRead?: (agent: AgentInfo) => void;
+	/**
+	 * The agent was read (its name, icon and whether it takes requests here).
+	 * `first` is true for the pane's first successful read, the one its open
+	 * makes, before anything can be sent; a later read is a re-read after the
+	 * connection came back.
+	 */
+	onAgentRead?: (agent: AgentInfo, first: boolean) => void;
 }
 
 // =============================================================================
@@ -105,6 +110,8 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ connectionI
 	const [agent, setAgent] = useState<AgentInfo | null>(null);
 	const [agentError, setAgentError] = useState<string | null>(null);
 	const [aboutOpen, setAboutOpen] = useState(false);
+	// Whether this pane has read its agent: only its first read is the open.
+	const readBefore = useRef(false);
 
 	// step: read the agent once per connection, when connected
 	useEffect(() => {
@@ -116,7 +123,11 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ connectionI
 			.then((info) => {
 				if (cancelled) return;
 				setAgent(info);
-				onAgentRead?.(info);
+				// step: the first read that succeeds is the open (a failed one showed no bar, so
+				// nothing was sent); every later one re-reads after the connection came back
+				const first = !readBefore.current;
+				readBefore.current = true;
+				onAgentRead?.(info, first);
 			})
 			.catch((err: unknown) => {
 				if (!cancelled) setAgentError(failureOf(err).message);
@@ -160,7 +171,7 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ connectionI
 
 	const source = agent.source;
 	const takesRequests = source !== null && source.kind === 'request' && source.entry === 'data';
-	const header = <AgentHeader agent={agent} simple={simple} onToggleView={onToggleView} onNewConversation={takesRequests ? onNewConversation : undefined} canStartNew={conversation.messages.length > 0 || sessionId !== null} aboutOpen={aboutOpen} onAboutChange={setAboutOpen} />;
+	const header = <AgentHeader agent={agent} simple={simple} onToggleView={onToggleView} onNewConversation={takesRequests ? onNewConversation : undefined} canStartNew={conversation.messages.length > 0 || sessionId !== null} aboutOpen={aboutOpen} onAboutChange={setAboutOpen} onPickWay={(way: AgentSource) => onUseSource(way.address, agent.listing.name)} />;
 
 	// ── An agent that takes no requests here ──────────────────────────────
 	if (!takesRequests) {

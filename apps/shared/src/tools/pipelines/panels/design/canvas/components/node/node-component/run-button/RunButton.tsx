@@ -25,9 +25,8 @@ import React, { ReactElement, useMemo, useState, useEffect, useRef, useCallback 
 import { BxPlay, BxStop, BxRefresh } from 'shell';
 import PadlockIcon from 'shared/assets/icons/PadlockIcon';
 import { useFlowProject } from '../../../../context/FlowProjectContext';
-import { useFlowGraph } from '../../../../context/FlowGraphContext';
-import { ITaskState, IProject, INode, PIPELINE_SCHEMA_VERSION } from '../../../../types';
-import { getProjectComponents } from '../../../../util/graph';
+import { ITaskState } from '../../../../types';
+import { useRunSource } from './useRunSource';
 
 // =============================================================================
 // Types
@@ -62,8 +61,8 @@ const styles = {
 export default function RunButton({ nodeId }: IRunButtonProps): ReactElement {
 	const [isStopping, setIsStopping] = useState(false);
 
-	const { currentProject, taskStatuses, onRunPipeline, onStopPipeline, isConnected, isSubscribed } = useFlowProject();
-	const { nodes, edges } = useFlowGraph();
+	const { currentProject, taskStatuses, onStopPipeline, isConnected, isSubscribed } = useFlowProject();
+	const runSource = useRunSource(nodeId);
 
 	// ── Running state ──────────────────────────────────────────────────────
 	const isRunning = useMemo(() => {
@@ -78,18 +77,10 @@ export default function RunButton({ nodeId }: IRunButtonProps): ReactElement {
 	const handleRun = useCallback(
 		(e?: React.MouseEvent) => {
 			e?.stopPropagation();
-			if (isRunning || !onRunPipeline) return;
-
-			const components = getProjectComponents(nodes as INode[], edges);
-			const project: IProject = {
-				...currentProject,
-				components,
-				version: PIPELINE_SCHEMA_VERSION,
-			};
-
-			onRunPipeline(nodeId, project);
+			if (isRunning || !runSource) return;
+			runSource();
 		},
-		[isRunning, onRunPipeline, nodeId, nodes, edges, currentProject, isSubscribed]
+		[isRunning, runSource]
 	);
 
 	const handleStop = useCallback(

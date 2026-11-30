@@ -59,6 +59,8 @@ import pipelinesIconUrl from './pipelines/icon.svg?url';
 // settings surfaces import that, never this asset-bearing module).
 import { APPS_TOOL_SETTINGS, PIPELINES_TOOL_SETTINGS, TOOL_SETTINGS_OWNER } from './toolSettings';
 import { AGENT_ENABLED } from './agent/enabled';
+// The ids live in a PURE leaf: the ext host names the builtins from it.
+import { BUILTIN_TOOL_IDS } from './builtinIds';
 
 const PUBLISHER = 'Aparavi Software AG';
 
@@ -82,7 +84,7 @@ export function registerBuiltinTools(): void {
 				shells: ['saas', 'oss'],
 			},
 			descriptor: {
-				id: 'agent',
+				id: BUILTIN_TOOL_IDS.agent,
 				name: 'Agent',
 				icon: <AgentIcon size={16} />,
 				devToolSidebar: AgentTool,
@@ -104,7 +106,7 @@ export function registerBuiltinTools(): void {
 			configuration: APPS_TOOL_SETTINGS,
 		},
 		descriptor: {
-			id: 'apps',
+			id: BUILTIN_TOOL_IDS.apps,
 			name: 'Apps',
 			icon: <AppsIcon size={16} />,
 			devToolSidebar: AppDevTool,
@@ -124,7 +126,7 @@ export function registerBuiltinTools(): void {
 			categories: ['devTool'],
 		},
 		descriptor: {
-			id: 'nodes',
+			id: BUILTIN_TOOL_IDS.nodes,
 			name: 'Nodes',
 			icon: <CodiconCircuitBoard size={16} />,
 			devToolSidebar: NodesTool,
@@ -144,7 +146,7 @@ export function registerBuiltinTools(): void {
 			configuration: PIPELINES_TOOL_SETTINGS,
 		},
 		descriptor: {
-			id: 'pipelines',
+			id: BUILTIN_TOOL_IDS.pipelines,
 			name: 'Pipelines',
 			icon: <CodiconTypeHierarchy size={16} />,
 			devToolSidebar: PipelinesTool,

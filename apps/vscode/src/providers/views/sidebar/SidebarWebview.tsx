@@ -28,12 +28,12 @@ import '../../../themes/rocketride-vscode.css';
 import './sidebar.css';
 
 import { SidebarChrome, ToolPanel } from 'shared/tools/core/chrome/SidebarChrome';
-import { ToolHostProvider, useArmedToolPeers } from 'shared/tools/core';
+import { ToolHostProvider, builtinServesHost, getBuiltinTools, useArmedToolPeers } from 'shared/tools/core';
 import { useToolStrip } from 'shared/tools/core/chrome/useToolStrip';
 import type { BuiltinToolServices } from 'shared/tools/core';
 import { ConnectionManager, SidebarFooter, SidebarFooterExtras, realmPrefsHub, createSidebarBusPeer, createWorkspaceFs } from 'shell';
 import { appPartition } from 'shell/src/workspace/workspaceStore';
-import { applyContainerOrder, containerIdOf, readDevToolPins, DEV_TOOL_PINS_KEY } from 'shell/src/workspace/devToolPins';
+import { applyContainerOrder, containerIdOf, readDevToolPinsOrDefault, DEV_TOOL_PINS_KEY } from 'shell/src/workspace/devToolPins';
 import { registerBuiltinTools } from 'shared/tools/builtins';
 import { pushSourceDiagnostics } from 'shared/tools/pipelines/diagnostics';
 import type { ConnectionInfo, SidebarMode, ToolTab } from 'shared/tools/core/chrome/types';
@@ -50,6 +50,20 @@ import { attachBusRealm } from '../hooks/busRealm';
 // A TOOL IS AN APP: the builtin tools register once per realm; this host's
 // sidebar renders them by iterating the registry.
 registerBuiltinTools();
+
+/**
+ * This host's toolbar list: the stored one, or, while the workspace has none,
+ * this host's builtins (as pin ids, in registration order) with the
+ * Playground after them (workspace/devToolPins). Every write starts from it,
+ * so a builtin toggle or a move made before anything was arranged stores the
+ * Playground the strip showed.
+ *
+ * @param snap - The Pipe Builder partition's prefs snapshot.
+ * @returns The pins.
+ */
+function toolbarPins(snap: Record<string, unknown>): string[] {
+	return readDevToolPinsOrDefault(snap, getBuiltinTools().filter((t) => builtinServesHost(t, 'vscode')).map((t) => t.manifest.id));
+}
 
 // SHELL BUS SPOKE: attach this realm to the extension host's router once
 // per realm lifetime — request('client.*') reaches the broker, the mirror
@@ -168,8 +182,9 @@ const SidebarViewWebview: React.FC = () => {
 				setSidebarMode(mode as SidebarMode);
 			}
 			// ONE list for the toolbar: order AND tool set (workspace/devToolPins).
-			setTabOrder(readDevToolPins(snap).map(containerIdOf));
-			setPins(readDevToolPins(snap));
+			const list = toolbarPins(snap);
+			setTabOrder(list.map(containerIdOf));
+			setPins(list);
 		};
 		apply();
 		return shellPrefs.subscribe(apply);
@@ -383,7 +398,7 @@ const SidebarViewWebview: React.FC = () => {
 	 *  Entries this chrome never declared keep their slot. */
 	const onReorderTabs = useCallback((orderedIds: string[]) => {
 		setTabOrder(orderedIds);
-		const current = readDevToolPins(shellPrefs.snapshot());
+		const current = toolbarPins(shellPrefs.snapshot());
 		shellPrefs.set(DEV_TOOL_PINS_KEY, applyContainerOrder(orderedIds, current));
 	}, []);
 

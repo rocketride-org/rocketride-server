@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AGENT_LABEL, entryLabel, isAgentEntry, isAnonymousEntry, launchEntry, signedOutEntries, type CatalogEntry, type SwitchAppRequest } from './agentEntry';
+import { AGENT_LABEL, canLaunchEntry, entryLabel, isAgentEntry, isAnonymousEntry, launchEntry, signedOutEntries, type CatalogEntry, type SwitchAppRequest } from './agentEntry';
 
 /** A ConnectionManager stand-in that records each shell:switchApp payload. */
 function recorder() {
@@ -49,18 +49,25 @@ test('an agent row reads "Agent" whatever its categories say; an app row its fir
 
 test('opening goes through the shell rule: an agent opens its host bound to its address, an app its id', () => {
 	const cm = recorder();
-	launchEntry(cm, shell, AGENT);
-	launchEntry(cm, shell, { id: 'rocketride.sql' });
+	assert.equal(launchEntry(cm, shell, AGENT), true);
+	assert.equal(launchEntry(cm, shell, { id: 'rocketride.sql' }), true);
 	assert.deepEqual(cm.calls, [
 		{ appId: 'rocketride.playground', params: { pipe: 'acme.supportBot' } },
 		{ appId: 'rocketride.sql' },
 	]);
+	assert.equal(canLaunchEntry(shell, AGENT), true);
 });
 
-test('a host shell without the rule opens every entry by its id', () => {
+test('a host shell without the rule opens an app by its id and never sends an agent, bound or not', () => {
 	const cm = recorder();
-	launchEntry(cm, {}, AGENT);
-	assert.deepEqual(cm.calls, [{ appId: 'acme.supportBot' }]);
+	// Its shell:switchApp reads no params: the agent's address as an app id names no app, and its host would open unbound
+	assert.equal(canLaunchEntry({}, AGENT), false);
+	assert.equal(launchEntry(cm, {}, AGENT), false);
+	assert.deepEqual(cm.calls, []);
+	// An app opens there as it always did
+	assert.equal(canLaunchEntry({}, { id: 'rocketride.sql' }), true);
+	assert.equal(launchEntry(cm, {}, { id: 'rocketride.sql' }), true);
+	assert.deepEqual(cm.calls, [{ appId: 'rocketride.sql' }]);
 });
 
 test('a signed-out viewer keeps the public apps without their enrichment and no agent', () => {
