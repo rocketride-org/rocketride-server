@@ -67,9 +67,12 @@ A session is one caller's conversation. A call with a caller (a chat, a
 webhook) keeps its sessions in that caller's own scope, whichever rung
 answered it: two people calling one team deployment with the same
 `session_id` have two separate sessions. A run with no caller (a listener or
-a scan) keeps them in the scope of the rung it was started from. Every memory
-node of every pipeline of one caller shares the caller's sessions: the same
-`session_id` sent to two pipelines continues one conversation.
+a scan) keeps them in the scope of the rung it was started from. The memory
+nodes of one caller's pipelines share the caller's sessions when they use the
+same backend: the same `session_id` sent to two pipelines continues one
+conversation when both nodes use `memory`, or both use `redis` and reach the
+same Redis server. A `memory` node and a `redis` node keep separate stores,
+so the same `session_id` names two conversations there.
 
 ### Redis connection
 
@@ -135,7 +138,13 @@ caller's first call and keeps in the caller's node storage, at
 `.node-storage/memory_persistent/redis-namespace.json` in the caller's files,
 so two callers whose calls reach the same Redis and name the same session ID
 keep separate sessions. Deleting that file starts a new namespace, and the
-sessions stored under the old one are no longer reachable. The state backend
+sessions stored under the old one are no longer reachable. Versions before
+the namespace kept Redis sessions under `rr:memory:<session id>`, one space
+for every caller of the Redis server; after the upgrade each caller starts in
+a namespace of their own, so those sessions are not continued. They stay in
+Redis until their own TTL ends, and the node never reads them back: they were
+every caller's, and reading them would hand one caller's conversation to
+another. The state backend
 stores JSON in the node's state, which the server keys by caller. The Redis
 connection is opened once per control and closed when the control ends.
 

@@ -796,9 +796,9 @@ class IInstance(IInstanceBase):
 
         def write(session, once):
             """Write the file on ``session``, making its parents when they are missing."""
-            # Step 1: under the path's lock for this request, so an edit of the same file waits; once sent it is
-            # never sent again
-            with self._session().path_lock(path):
+            # Step 1: under the path's lock, shared by every request of the caller on this session, so an edit of
+            # the same file waits; once sent it is never sent again
+            with self._session().path_lock(session, path):
                 once.done = True
                 try:
                     session.fs.write_text(path, content)
@@ -847,9 +847,10 @@ class IInstance(IInstanceBase):
 
         def edit(session, once):
             """Replace the one occurrence on ``session``; return why it was refused, or None once written."""
-            # Step 1: the read-modify-write is not atomic: another change of this path through this request waits
-            # for it. A directory or a file too large to read back is refused
-            with self._session().path_lock(path):
+            # Step 1: the read-modify-write is not atomic: another change of this path, through this request or
+            # any other request of the caller on this session, waits for it. A directory or a file too large to
+            # read back is refused
+            with self._session().path_lock(session, path):
                 info = session.fs.stat(path)
                 if info.is_dir:
                     return f'{path} is a directory; edit_file changes one text file'
@@ -1034,8 +1035,9 @@ class IInstance(IInstanceBase):
 
         def remove(session, once):
             """Delete the path on ``session``, once."""
-            # Step 1: under the path's lock: an edit of this file in flight would otherwise write it back
-            with self._session().path_lock(path):
+            # Step 1: under the path's lock, shared by every request of the caller on this session: an edit of this
+            # file in flight would otherwise write it back
+            with self._session().path_lock(session, path):
                 once.done = True
                 session.fs.remove(path)
 

@@ -37,6 +37,7 @@
  */
 
 import type { DataPipe, RocketRideClient } from './client.js';
+import { PipeException } from './exceptions/index.js';
 import { createSequelize } from './database/sequelize/create-sequelize.js';
 import type { SequelizeConstructor } from './database/sequelize/create-sequelize.js';
 
@@ -90,12 +91,20 @@ export interface DatabaseTransaction {
 	query(options: { sql: string; params?: unknown[]; rowMode: 'array' }): Promise<{ rows: unknown[][]; affected_rows: number; truncated?: boolean }>;
 	query(options: { sql: string; params?: unknown[] | Record<string, unknown>; rowMode?: 'object' }): Promise<{ rows: Record<string, unknown>[]; affected_rows: number; truncated?: boolean }>;
 	query(options: { sql: string; params?: unknown[]; rowMode?: 'object' | 'array' }): Promise<{ rows: unknown[][] | Record<string, unknown>[]; affected_rows: number; truncated?: boolean }>;
-	/** Commit and close the pipe, whatever the commit answers. Rejects once the transaction has ended. */
+	/**
+	 * Commit and close the pipe, whatever the commit answers. Rejects once the
+	 * transaction has ended. A commit the server refuses (a PipeException)
+	 * committed nothing; one whose answer never came (the connection lost, a
+	 * request timeout) may have been applied: its outcome is unknown.
+	 */
 	commit(): Promise<{ ok: boolean }>;
 	/**
 	 * Roll back and close the pipe. Once the transaction has ended it never
 	 * rejects, so a rollback in a `catch` never replaces the error it handles:
-	 * `ok: true` when it ended without a commit, `ok: false` when it committed.
+	 * `ok: true` only when it certainly ended without a commit (rolled back,
+	 * closed, or a commit the server refused), `ok: false` when it committed or
+	 * when a commit's outcome is unknown (its answer never came, or has not come
+	 * yet): the server may have applied it, so do not repeat its work then.
 	 */
 	rollback(): Promise<{ ok: boolean }>;
 	/** Close the pipe; a transaction not committed is rolled back by the server. Never rejects. */
@@ -124,8 +133,13 @@ class PipeTransaction implements DatabaseTransaction {
 	/** The transaction's pipe; undefined once it is closed. */
 	private _pipe: DataPipe | undefined;
 
-	/** 'open' until commit, rollback or close; 'committed' only after a commit the server confirmed. */
-	private _state: 'open' | 'committed' | 'ended' = 'open';
+	/**
+	 * 'open' until commit, rollback or close; 'committed' only after a commit the
+	 * server confirmed; 'ended' once it ended without a commit (rolled back,
+	 * closed, or a commit the server refused); 'unknown' while a commit is
+	 * unanswered, and after one whose answer never came.
+	 */
+	private _state: 'open' | 'committed' | 'ended' | 'unknown' = 'open';
 
 	/**
 	 * Hold an open pipe on which `begin` has been sent.
@@ -177,20 +191,26 @@ class PipeTransaction implements DatabaseTransaction {
 	 * Commit the transaction and close its pipe, whatever the commit answers.
 	 *
 	 * @returns `{ ok: true }` on success.
-	 * @throws Error if the transaction has ended; PipeException if the server refuses or fails the commit.
+	 * @throws Error if the transaction has ended; PipeException if the server refuses or fails the commit (nothing was committed); any other error (the connection lost, a timeout) leaves the outcome unknown.
 	 */
 	async commit(): Promise<{ ok: boolean }> {
 		// Step 1: only an open transaction commits
 		const pipe = this.requireOpen();
 
-		// Step 2: the transaction is over whatever the commit answers, so it reads ended unless the commit succeeds
-		this._state = 'ended';
+		// Step 2: from the moment the commit is sent its outcome is unknown, until the server answers it
+		this._state = 'unknown';
 		try {
 			const result = await pipe.tool<{ ok: boolean }>('commit', this.nodeId, {});
 			this._state = 'committed';
 			return result;
+		} catch (err) {
+			// Step 3: the server answered and refused it: the transaction ended without a commit
+			if (err instanceof PipeException) {
+				this._state = 'ended';
+			}
+			throw err;
 		} finally {
-			// Step 3: one pipe per transaction: it closes with the transaction
+			// Step 4: one pipe per transaction: it closes with the transaction
 			await this.release();
 		}
 	}
@@ -198,13 +218,14 @@ class PipeTransaction implements DatabaseTransaction {
 	/**
 	 * Roll the transaction back and close its pipe; never rejects once the transaction has ended.
 	 *
-	 * @returns `{ ok }`: on an ended transaction, true when it ended without a commit, false when it committed.
+	 * @returns `{ ok }`: on an ended transaction, true only when it certainly ended without a commit, false when it committed or a commit's outcome is unknown.
 	 * @throws PipeException if the server refuses or fails the rollback of an open transaction (the pipe is closed, which rolls it back).
 	 */
 	async rollback(): Promise<{ ok: boolean }> {
-		// Step 1: an ended transaction has nothing to roll back: say how it ended instead of rejecting
+		// Step 1: an ended transaction has nothing to roll back: say how it ended instead of rejecting; only an end
+		// known to be without a commit is ok
 		if (this._state !== 'open') {
-			return { ok: this._state !== 'committed' };
+			return { ok: this._state === 'ended' };
 		}
 
 		// Step 2: roll back, and close the pipe whatever the rollback answers; the close rolls back in any case
@@ -410,9 +431,13 @@ export class DatabaseApi {
 	 * closes the pipe either way.
 	 *
 	 * @param options.token - Pipeline token (control id or address) for the pipe.
-	 * @param options.nodeId - Target database node ID. When empty each call
-	 *   broadcasts to the pipe's tool-lane nodes; the first database node
-	 *   handles it. Pin it when the pipeline has more than one database node.
+	 * @param options.nodeId - Target database node ID. When empty, `begin`
+	 *   broadcasts to the pipe's tool-lane nodes and the first database node
+	 *   takes it; the transaction's later calls go to the node that answered
+	 *   (`begin` names it), so no other node with an `execute` tool runs a
+	 *   statement outside the transaction. A server whose `begin` names no node
+	 *   leaves them broadcast: pin it then when the pipeline has more than one
+	 *   node with an `execute` tool.
 	 * @param fn - Optional callback that runs inside the transaction.
 	 * @returns The transaction, or the callback's result.
 	 * @throws Error if `token` is empty; PipeException if the pipe cannot be opened or `begin` is refused.
@@ -431,18 +456,23 @@ export class DatabaseApi {
 		await pipe.open();
 
 		// Step 3: begin on that pipe; a refused begin must not leave the pipe held until the server reaps it
+		let began: { ok?: boolean; nodeId?: unknown } | undefined;
 		try {
-			await pipe.tool('begin', nodeId, {});
+			began = await pipe.tool<{ ok?: boolean; nodeId?: unknown }>('begin', nodeId, {});
 		} catch (err) {
 			await closeQuietly(pipe);
 			throw err;
 		}
-		const tx = new PipeTransaction(pipe, nodeId);
+
+		// Step 4: every later call of the transaction goes to the node that holds it: the one asked, else the one
+		// begin names, so a broadcast never lands a statement on another node outside the transaction
+		const heldBy = typeof began?.nodeId === 'string' ? began.nodeId : '';
+		const tx = new PipeTransaction(pipe, nodeId || heldBy);
 		if (!fn) {
 			return tx;
 		}
 
-		// Step 4: the callback's form: roll back when it rejects, never replacing its error with the rollback's;
+		// Step 5: the callback's form: roll back when it rejects, never replacing its error with the rollback's;
 		// the rollback closes the pipe, and so does the close when the rollback itself fails
 		let result: T;
 		try {
@@ -456,7 +486,7 @@ export class DatabaseApi {
 			throw err;
 		}
 
-		// Step 5: commit when it resolved, unless the callback already ended the transaction; the commit closes the pipe
+		// Step 6: commit when it resolved, unless the callback already ended the transaction; the commit closes the pipe
 		if (tx.isOpen) {
 			await tx.commit();
 		}

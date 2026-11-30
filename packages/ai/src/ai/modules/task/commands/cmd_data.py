@@ -205,7 +205,7 @@ class DataCommands(DAPConn):
                 frame = await self._new_binding(control, arguments)
                 self._server.admit_binding(control, frame.engine, frame.correlation_id, self._account_info)
             else:
-                frame = self._attached_binding(control, pipe_id)
+                frame = self._attached_binding(control, pipe_id, arguments.get('traceId'))
 
             # Step 3: forward with the caller stamped, as activity of this
             # control; a close retires its record whatever the engine answered
@@ -342,7 +342,7 @@ class DataCommands(DAPConn):
         return _Frame(engine=engine, correlation_id=uuid.uuid4().hex, params=params)
 
     @staticmethod
-    def _attached_binding(control: 'TaskControl', pipe_id: Any) -> '_Frame':
+    def _attached_binding(control: 'TaskControl', pipe_id: Any, trace_id: Any = None) -> '_Frame':
         """
         The binding a write/close/cancel/tool frame names, from the control's open-pipe record.
 
@@ -353,19 +353,36 @@ class DataCommands(DAPConn):
         whatever the control holds now: a pipe opened before a restart moved
         the control to another engine finishes on the engine it opened on.
 
+        A slot is reused: the engine frees it when it reaps a pipe idle, and
+        the control's next open may get it. A frame that names the request
+        tree its open answered with (``traceId``, which is never reused) must
+        name the record's: a handle whose pipe was reaped is refused, never
+        run inside the binding that took its slot (nor allowed to close it).
+        A frame that names no tree (an older SDK) is checked by slot alone.
+
         Args:
             control: The caller's control.
             pipe_id: The slot the frame names.
+            trace_id: The ``traceId`` the frame names, or None.
 
         Returns:
             The frame on the recorded engine, under the open's request id.
 
         Raises:
-            PermissionError: The slot is not open on this control.
+            PermissionError: The slot is not open on this control, or is open
+                for another binding than the one the frame was opened as.
         """
+        # Step 1: the slot, open on the caller's control
         record = control.open_pipes.get(pipe_id)
         if record is None:
             raise PermissionError(f'Pipe {pipe_id} is not open on your control for {control.address!r}')
+
+        # Step 2: the binding the frame was opened as, when it says which: a reaped pipe's slot serves another now
+        if trace_id is not None and record.trace_id and str(trace_id) != record.trace_id:
+            raise PermissionError(
+                f'Pipe {pipe_id} is not open on your control for {control.address!r}: the pipe this handle '
+                'opened has ended (closed, or reaped idle), and its slot now serves another request'
+            )
         return _Frame(engine=record.engine, correlation_id=record.correlation_id, record=record)
 
     async def _forward(

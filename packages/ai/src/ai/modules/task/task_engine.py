@@ -1171,6 +1171,11 @@ class TaskEngine(DAPBase):
         # here, so a change of its owner's values is a change of the engine
         self.self_driven = self_driven
 
+        # The values of the control that started a self-driven engine (the
+        # server sets them when it builds one): its own work runs on them, so
+        # a control restarted with others never joins it. None otherwise
+        self.started_env: Optional[Dict[str, str]] = None
+
         # Holds: the key of every control that holds this engine, with
         # whether that hold lets the engine age. A hold ENTITLES its control
         # to the engine but does not keep it running (plan 7.2): the engine
@@ -2972,11 +2977,13 @@ class TaskEngine(DAPBase):
             key: The receiving control's registry key.
             body: The control's copy of the ``apaevt_flow`` body, updated in place.
         """
+        # Step 1: the receiving control; one gone meanwhile gets nothing translated
         try:
             control = self._server.control_by_key(key)
         except Exception:
             return
-        control.author_flow(body)
+        # Step 2: named as the pipeline this engine's request opened under, which a restart may since have replaced
+        control.author_flow(body, self)
 
     @property
     def index_map(self) -> IndexMap:

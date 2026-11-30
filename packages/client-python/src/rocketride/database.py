@@ -46,6 +46,8 @@ from __future__ import annotations
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Dict, NoReturn, Optional
 
+from .core.exceptions import PipeException
+
 if TYPE_CHECKING:
     from .client import RocketRideClient
 
@@ -137,7 +139,9 @@ class DatabaseTransaction:
         """
         self._pipe: Optional[Any] = pipe
         self._node_id = node_id
-        # 'open' until commit, rollback or close; 'committed' only after a commit the server confirmed
+        # 'open' until commit, rollback or close; 'committed' only after a commit the server confirmed; 'ended'
+        # once it ended without a commit (rolled back, closed, or a commit the server refused); 'unknown' while a
+        # commit is unanswered, and after one whose answer never came: the server may have committed it
         self._state = 'open'
 
     @property
@@ -182,26 +186,33 @@ class DatabaseTransaction:
 
         The pipe is closed whatever the commit answers: a commit the server
         refuses (PostgreSQL after a failed statement) has rolled the
-        transaction back.
+        transaction back. A commit whose answer never comes (the connection
+        lost, a request timeout) may have been applied: its outcome is
+        unknown, and a later ``rollback()`` says so (``ok: False``).
 
         Returns:
             Dict with ``ok: True`` on success.
 
         Raises:
             RuntimeError: If the transaction has ended.
-            PipeException: If the server refuses or fails the commit.
+            PipeException: If the server refuses or fails the commit: nothing was committed.
+            Exception: Any other failure (``ConnectionError``, a timeout): the outcome is unknown.
         """
         # Step 1: only an open transaction commits
         self._require_open()
 
-        # Step 2: the transaction is over whatever the commit answers, so it reads ended unless the commit succeeds
-        self._state = 'ended'
+        # Step 2: from the moment the commit is sent its outcome is unknown, until the server answers it
+        self._state = 'unknown'
         try:
             result = await self._pipe.tool(tool='commit', node_id=self._node_id, input={})
             self._state = 'committed'
             return result
+        except PipeException:
+            # Step 3: the server answered and refused it: the transaction ended without a commit
+            self._state = 'ended'
+            raise
         finally:
-            # Step 3: one pipe per transaction: it closes with the transaction
+            # Step 4: one pipe per transaction: it closes with the transaction
             await self._release()
 
     async def rollback(self) -> Dict[str, Any]:
@@ -210,8 +221,11 @@ class DatabaseTransaction:
 
         Once the transaction has ended it raises nothing, so a rollback in an
         error handler never replaces the error it handles: it answers
-        ``ok: True`` when the transaction ended without a commit (nothing is
-        left to roll back), ``ok: False`` when it committed.
+        ``ok: True`` only when the transaction certainly ended without a
+        commit (rolled back, closed, or a commit the server refused), and
+        ``ok: False`` when it committed or when a commit's outcome is unknown
+        (its answer never came, or has not come yet): the server may have
+        applied it, so do not repeat its work on ``ok: False``.
 
         Returns:
             Dict with ``ok``.
@@ -220,9 +234,10 @@ class DatabaseTransaction:
             PipeException: If the server refuses or fails the rollback of an
                 open transaction; the pipe is closed, which rolls it back.
         """
-        # Step 1: an ended transaction has nothing to roll back: say how it ended instead of raising
+        # Step 1: an ended transaction has nothing to roll back: say how it ended instead of raising; only an end
+        # known to be without a commit is ok
         if self._state != 'open':
-            return {'ok': self._state != 'committed'}
+            return {'ok': self._state == 'ended'}
 
         # Step 2: roll back, and close the pipe whatever the rollback answers; the close rolls back in any case
         self._state = 'ended'
@@ -381,9 +396,13 @@ class DatabaseApi:
 
         Args:
             token: Pipeline token (control id or address) for the pipe.
-            node_id: Target database node ID.  When empty each call broadcasts
-                to the pipe's tool-lane nodes; the first database node handles
-                it. Pin it when the pipeline has more than one database node.
+            node_id: Target database node ID.  When empty, ``begin`` broadcasts
+                to the pipe's tool-lane nodes and the first database node takes
+                it; the transaction's later calls go to the node that answered
+                (``begin`` names it), so no other node with an ``execute`` tool
+                runs a statement outside the transaction. A server whose
+                ``begin`` names no node leaves them broadcast: pin it then when
+                the pipeline has more than one node with an ``execute`` tool.
 
         Returns:
             The begun transaction; an async context manager that commits when
@@ -404,11 +423,15 @@ class DatabaseApi:
 
         # Step 3: begin on that pipe; a refused begin must not leave the pipe held until the server reaps it
         try:
-            await pipe.tool(tool='begin', node_id=node_id, input={})
+            began = await pipe.tool(tool='begin', node_id=node_id, input={})
         except BaseException:
             await _close_quietly(pipe)
             raise
-        return DatabaseTransaction(pipe, node_id)
+
+        # Step 4: every later call of the transaction goes to the node that holds it: the one asked, else the one
+        # begin names, so a broadcast never lands a statement on another node outside the transaction
+        held_by = began.get('nodeId') if isinstance(began, dict) else None
+        return DatabaseTransaction(pipe, node_id or (held_by if isinstance(held_by, str) else ''))
 
     async def begin_transaction(self, *, token: str, node_id: str = '') -> NoReturn:
         """

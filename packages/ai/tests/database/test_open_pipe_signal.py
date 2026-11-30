@@ -119,14 +119,19 @@ def test_a_borrowed_pipe_holds_no_object_and_an_opened_one_does_until_its_close(
 
 def test_the_next_binding_of_the_slot_starts_without_an_object(endpoint):
     """A slot that served an opened pipe hands its next binding out with nothing open."""
+    # The first binding opens and closes an object; the slot goes back however the open or the close ends
     first = endpoint.getPipe('none')
-    first.open(getObject(filename='first.txt'))
-    first.close()
-    endpoint.putPipe(first)
+    slot = first.pipeId
+    try:
+        first.open(getObject(filename='first.txt'))
+        first.close()
+    finally:
+        endpoint.putPipe(first)
 
-    # The same slot again, borrowed
+    # The same slot again (the endpoint hands out its first free slot, and it has only this one), borrowed
     again = endpoint.getPipe('none')
     try:
+        assert again.pipeId == slot
         assert _database_instance_on(_node(again, 'response_1'))._onOpenPipe() is False
     finally:
         endpoint.putPipe(again)

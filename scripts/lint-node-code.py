@@ -1567,28 +1567,35 @@ class FileLint:
         prefixes = sorted(f'{provider}.' for provider in self.providers)
         constants = module_strings(self.tree)
 
-        # Step 2: every call of a key method on the state door, scoped or not, and the key it names
-        for call in ast.walk(self.tree):
-            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)):
-                continue
-            if call.func.attr not in STATE_KEY_METHODS or not is_state_door(call.func.value):
-                continue
-            key = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == 'key'), None)
-            text, whole = static_text(key, constants)
+        # Step 2: each scope with the module constants its names still reach: a name the
+        # function (or an enclosing one) binds, a parameter among them, is its own value,
+        # known only at run time, so it is never read as the module's constant
+        scopes = [(self.tree, frozenset())] + list(function_scopes(self.tree))
+        for scope, bound in scopes:
+            visible = {name: text for name, text in constants.items() if name not in bound}
 
-            # Step 3: a known start that opens with a provider and a dot passes; so does
-            # an unknown key, and a literal start too short to decide
-            if not text or any(text.startswith(prefix) for prefix in prefixes):
-                continue
-            if not whole and any(prefix.startswith(text) for prefix in prefixes):
-                continue
-            shown = text if whole else f'{text}...'
-            self.add(
-                'state-key',
-                call,
-                f'state key "{shown}" does not start with this node\'s provider ({" or ".join(prefixes)}): '
-                'every node of a scope shares one pool of keys, so a key is named <provider>.<key>',
-            )
+            # Step 3: every call of a key method on the state door, scoped or not, and the key it names
+            for call in own_nodes(scope):
+                if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)):
+                    continue
+                if call.func.attr not in STATE_KEY_METHODS or not is_state_door(call.func.value):
+                    continue
+                key = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == 'key'), None)
+                text, whole = static_text(key, visible)
+
+                # Step 4: a known start that opens with a provider and a dot passes; so does
+                # an unknown key, and a literal start too short to decide
+                if not text or any(text.startswith(prefix) for prefix in prefixes):
+                    continue
+                if not whole and any(prefix.startswith(text) for prefix in prefixes):
+                    continue
+                shown = text if whole else f'{text}...'
+                self.add(
+                    'state-key',
+                    call,
+                    f'state key "{shown}" does not start with this node\'s provider ({" or ".join(prefixes)}): '
+                    'every node of a scope shares one pool of keys, so a key is named <provider>.<key>',
+                )
 
     # -------------------------------------------------------------------------
     # closing-hook

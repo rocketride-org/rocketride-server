@@ -293,10 +293,30 @@ describe('pg-shim transactions', () => {
 		await client.query('SAVEPOINT "0f8e-41aa-sp-1";');
 		await client.query('ROLLBACK TO SAVEPOINT "0f8e-41aa-sp-1";');
 		// The same quoted name maps to the same identifier in both statements
-		expect(c.txs[0].statements.map((s) => s.sql)).toEqual(['SAVEPOINT sp_0f8e_41aa_sp_1', 'ROLLBACK TO SAVEPOINT sp_0f8e_41aa_sp_1']);
+		const name = 'sp_0f8e_00002d41aa_00002dsp_00002d1';
+		expect(c.txs[0].statements.map((s) => s.sql)).toEqual([`SAVEPOINT ${name}`, `ROLLBACK TO SAVEPOINT ${name}`]);
 		// A rollback to a savepoint is a statement: the transaction stays open
 		expect(c.txs[0].events).toEqual([]);
 		expect((client as any)._tx).toBe(c.txs[0].tx);
+	});
+
+	it('distinct quoted savepoint names never map to one identifier, whatever their case or punctuation', async () => {
+		const c = ctx();
+		const { Client } = makePgShim(c);
+		const client = new Client({});
+		await client.query('BEGIN');
+		// The node matches names ignoring case and resolves the newest of a name: each must stay its own
+		const quoted = ['a-b', 'a_b', 'A-b', 'a b', 'a""b'];
+		for (const name of quoted) {
+			await client.query(`SAVEPOINT "${name}"`);
+			await client.query(`RELEASE SAVEPOINT "${name}"`);
+		}
+		const sent = c.txs[0].statements.map((s) => s.sql);
+		const created = sent.filter((sql) => sql.startsWith('SAVEPOINT ')).map((sql) => sql.slice('SAVEPOINT '.length));
+		expect(new Set(created.map((name) => name.toLowerCase())).size).toBe(quoted.length);
+		expect(created.every((name) => /^[a-z_][a-z0-9_]*$/.test(name))).toBe(true);
+		// RELEASE names the identifier its SAVEPOINT took
+		expect(sent.filter((sql) => sql.startsWith('RELEASE SAVEPOINT ')).map((sql) => sql.slice('RELEASE SAVEPOINT '.length))).toEqual(created);
 	});
 
 	it('SET TRANSACTION runs on the pipe as a statement', async () => {

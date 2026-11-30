@@ -26,7 +26,7 @@ from typing import Any, Dict, List
 
 from rocketlib import IGlobalBase, warning
 
-from .masky_client import MaskyClient
+from .masky_client import MaskyClient, normalize_base_url
 from .masky_core import LIMITS
 from .masky_driver import MaskyDriver
 
@@ -190,8 +190,10 @@ class IGlobal(IGlobalBase):
             warning(str(e))
             raise
 
-        # Step 2: the account's name for a caller's state, hashed so the key never appears there
-        self.account = hashlib.sha256(json.dumps([base_url, api_key]).encode('utf-8')).hexdigest()[:16]
+        # Step 2: the account's name for a caller's state, hashed so the key never appears there; the
+        # base URL normalized as the client normalizes it, so two spellings of one endpoint are one account
+        endpoint = normalize_base_url(base_url)
+        self.account = hashlib.sha256(json.dumps([endpoint, api_key]).encode('utf-8')).hexdigest()[:16]
 
         # Step 3: the client and the driver every caller of this configuration works through
         client = MaskyClient(api_key, base_url=base_url)

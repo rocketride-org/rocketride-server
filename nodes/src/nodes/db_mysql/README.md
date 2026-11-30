@@ -112,15 +112,23 @@ before it implicitly, so a transaction that ran DDL cannot be rolled back past
 it. A tool call that names no pipe runs as one committed unit on a connection
 of its own; `begin`, `commit` and `rollback` without an open pipe are refused,
 because the transaction would end with the call. While a transaction is open
-on a pipe, `get_data`, `get_sql`, the `questions` lane and the insert lanes are
-refused on that pipe until it ends.
+on a pipe, `get_data`, `get_sql`, the `questions` lane and the insert lanes
+run inside it on that pipe and see its uncommitted writes: a generated query
+and its validation run in a savepoint that is always rolled back, and an
+insert batch runs in a savepoint released when the whole batch succeeds, so a
+failure undoes only that batch, and the rows it inserted commit or roll back
+with the transaction.
 
 A failed statement does **not** roll the transaction back. It stays open and
 MySQL leaves it usable, so a later `commit` persists the work that preceded
 the error — recovery is the client's responsibility. Issue `rollback` to
 discard it, or `rollback to savepoint <name>` to undo only the failed portion
 and continue; the pipe's end is the backstop for a transaction that is
-abandoned instead. (Postgres differs: it aborts the whole transaction on any
+abandoned instead. That holds for an error of the statement alone. A deadlock
+is the exception: InnoDB rolls back the whole transaction of the session it
+chooses as the victim, the writes before the failed statement included, so a
+later `commit` has nothing of them to persist. After a deadlock error, send
+`rollback` and run the transaction again from `begin`. (Postgres differs: it aborts the whole transaction on any
 failure, so the node refuses the later commit rather than letting it degrade
 to a silent rollback.)
 

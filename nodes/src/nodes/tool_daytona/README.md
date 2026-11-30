@@ -36,11 +36,11 @@ The registered prefix is `daytona`, so the agent sees five functions.
 
 ### `daytona.download_file`
 
-`path` is required and non-empty. Successful output has `content` and `truncated`; missing files and SDK failures return empty content, `truncated: false`, and `error`. Unlike the other stateful calls, this function does not create a replacement sandbox after an expiration because an empty replacement cannot recover the file.
+`path` is required and non-empty. Successful output has `content` and `truncated`; missing files and SDK failures return empty content, `truncated: false`, and `error`. When the saved sandbox has already gone before the call, finding the request's sandbox creates and saves a new, empty one first (billed like any other), and the read then reports the file missing. When the sandbox expires during the read, the read is not retried on a replacement, unlike the other stateful calls, because an empty replacement cannot recover the file.
 
 ### `daytona.end_sandbox`
 
-Takes no arguments. Deletes the caller's sandbox, with its files and installed packages, instead of waiting for the auto-stop interval, and returns `ended` with the `sandbox_id`; `ended: false` means the caller had none. The next call that needs a sandbox starts a fresh, empty one.
+Takes no arguments. Deletes the caller's sandbox, with its files and installed packages, instead of waiting for the auto-stop interval, and returns `ended` with the `sandbox_id`. `ended: false` means no sandbox was ended: either no running sandbox was found (none saved, or the saved one is no longer running, as a stopped sandbox is while Daytona deletes it; its id is forgotten), or the delete failed, reported with `sandbox_id` and `error`; after a failed delete the id is kept, so calling `end_sandbox` again retries it. The next call that needs a sandbox starts a fresh, empty one.
 
 ## Configuration
 
@@ -70,7 +70,7 @@ Provide a Daytona API key in **API Key**. The node fails pipeline startup when t
 
 ### The caller's sandbox
 
-The sandbox is the caller's working area, never shared with another caller of the same pipeline. The node keeps its id in the caller's node state (key `tool_daytona.sandbox.<digest of the account and sandbox settings>`), so a caller's pipelines with the same Daytona settings share one sandbox. Each request reconnects to it by that id, creates a new one when it has gone, and holds the handle only for that request; ending the request lets go of the handle and leaves the sandbox running. The saved id expires with the sandbox: after the auto-stop interval, restarted by every call.
+The sandbox is the caller's working area, never shared with another caller of the same pipeline. The node keeps its id in the caller's node state (key `tool_daytona.sandbox.<digest of the account and sandbox settings>`), so a caller's pipelines with the same Daytona settings share one sandbox. Each request reconnects to it by that id, creates a new one when it has gone, and holds the handle only for that request; ending the request lets go of the handle and leaves the sandbox running. The saved id is kept for the auto-stop interval, restarted by every call as the sandbox's own idle timer is, so it normally expires with the sandbox. A restart is only a refresh of the node state, though: one that fails is logged and the call's result stands, and a refresh is skipped while the saved id names another sandbox or none. In those cases the id can expire while the sandbox and its files still exist, and the caller's next request then creates a new sandbox instead of reconnecting; the old one ends at its auto-stop.
 
 What ends a sandbox is Daytona's auto-stop, or `end_sandbox`: nothing tells the node that a caller has left. A lock prevents simultaneous tool calls of one request from creating two sandboxes, and two first requests of one caller that each create one keep the first saved and delete the other. `run_code`, `run_command`, and `upload_file` retry once on a fresh sandbox when the prior one has expired; any state from the old sandbox is gone and must be restored.
 

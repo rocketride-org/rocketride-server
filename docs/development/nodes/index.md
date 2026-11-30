@@ -309,7 +309,11 @@ standalone catalog nodes.
      `get`, `put(key, value, ttl=)`, `delete`, `incr`, and
      `with self.state.lock(key):` around a read-modify-write (a write to the
      locked key after the lock's lease lapsed is refused, never laid over the
-     next holder's). Rules that bound it:
+     next holder's, when it goes through the same door as the lock: the same
+     `at()` scope word, or the default door for both. A write through another
+     word is not fenced, even when both words name one scope, such as `@team`
+     and that team's own name, or the default door and `@me`; lock and write
+     through one door). Rules that bound it:
      - **Keys are named `<provider>.<key>`.** The server stores a key under
        the scope it resolves (below) and the key AS THE NODE GIVES IT: no
        pipeline address and no node id. So one key names one value for every

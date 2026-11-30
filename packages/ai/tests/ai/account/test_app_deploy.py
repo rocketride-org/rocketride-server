@@ -55,6 +55,7 @@ from ai.account.app_deploy import (
     entitled_version_dirs,
     handle_app_add,
     handle_deploy_app,
+    manifest_snapshot,
     namespace_of,
     open_version_dirs,
     publish_block_of,
@@ -636,6 +637,23 @@ async def test_add_takes_every_entry_field_the_type_declares(registry, content_s
 
     assert result['success'] is True, result
     assert registry.publish_calls[0]['metadata']['manifest']['shells'] == ['oss', 'saas']
+
+
+@pytest.mark.parametrize(
+    'flags, expected',
+    [
+        ({}, (True, True)),
+        ({'authenticated': None, 'public': None}, (True, True)),
+        ({'authenticated': False, 'public': False}, (False, False)),
+        ({'authenticated': True, 'public': True}, (True, True)),
+    ],
+)
+def test_the_snapshot_reads_a_null_flag_as_left_out(flags, expected):
+    """A flag the deploy door accepted as null (read as left out) takes the default an omitted flag takes."""
+    # A stored manifest carrying the flags as given, snapshotted as the publish row reads it
+    entry = {'metadata': {'manifest': {'name': 'Brandy', **flags}}}
+    snapshot = manifest_snapshot(entry, {'appId': 'acme.brandy'})
+    assert (snapshot['authenticated'], snapshot['public']) == expected
 
 
 @pytest.mark.asyncio

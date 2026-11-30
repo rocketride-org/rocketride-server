@@ -138,17 +138,23 @@ modules -- `packages/client-typescript/src/client/types/task.ts` and
 
 ### `apaevt_task`: lifecycle
 
-`body.action` is one of `running`, `begin`, `end`, or `restart`. The `running`
-snapshot lists active tasks with their `id`; `begin` / `end` / `restart` carry
-`name`, `projectId`, and `source` (`begin` also carries `beginSeq`, the run's
-chapter key in the run-log continuum; `end` carries a `reason` when a stop
-reason exists) but **no per-event id**: correlate them by
-`projectId` + `source`, using the `running` snapshot for the id ↔ project+source
-map.
+`body.action` is one of `running`, `begin`, `end`, or `restart`. `begin` /
+`end` / `restart` carry `name`, `projectId`, `source` and `controlId`, the
+control the event is about: the server sends one copy per receiving control,
+stamped with that control (`begin` also carries `beginSeq`, the run's chapter
+key in the run-log continuum; `end` carries a `reason` when a stop reason
+exists). One `projectId` + `source` can have several live controls at once
+(each person's development run, a team's deployed run, a control per
+configuration), so `projectId` + `source` names a pipeline, not a run:
+correlate the events of a run by `controlId`. The `running` snapshot, sent
+once when `TASK` is subscribed, lists each active task by `id` (the control's
+address) with `projectId` and `source`, and carries no `controlId`; to bring
+a list seeded from it up to date, remove the `TASK` subscription and add it
+again, which sends a new snapshot.
 
 ```json
 { "action": "running", "tasks": [{ "id": "…", "name": "…", "projectId": "…", "source": "…", "runKind": "…", "teamId": "…" }] }
-{ "action": "begin", "name": "…", "projectId": "…", "source": "…", "beginSeq": 42 }
+{ "action": "begin", "name": "…", "projectId": "…", "source": "…", "beginSeq": 42, "controlId": "=control/…" }
 { "action": "end", "name": "…", "projectId": "…", "source": "…", "reason": "restart", "controlId": "=control/…", "runKind": "dev", "eventTime": 1764500000.5 }
 ```
 
@@ -159,8 +165,9 @@ not an engine: the body carries the control's identity (`controlId`,
 `runKind`, `eventTime`, and `teamId` / `userId` / `audience` where the control
 has them) and no `engineKey` or `logSeq`, so no run log records it. The
 control runs nothing until its next request, which sends `begin` as any
-engine start does. A list of running pipelines drops the entry on every
-`end`, whatever its reason.
+engine start does. A list of running controls drops the entry whose
+`controlId` an `end` names, whatever its reason; another control of the same
+`projectId` + `source` keeps running until its own `end`.
 
 ### `apaevt_status_update`: full status
 
@@ -290,7 +297,7 @@ Besides `rrext_monitor`, sent the same way over the socket:
 | `rrext_get_task_status` | `token` (the control id)              | `TASK_STATUS` (carries `controlId`) | Fetch current status synchronously |
 | `rrext_get_token`       | `projectId` + `source` (+ `teamId`)   | `{ token }`   | Resolve a running task's control id — `teamId` addresses the team's deployed run, omitted = your dev run; finds a control another session started |
 | `execute`               | `{ pipeline, pipelineTraceLevel?, … }`| `{ token, address }` | Start a pipeline; `token` is the control id (transient, never persist it), `address` the stable identity; `pipeline.project_id` is required (`invalid_argument`). Sets the trace level that gates `FLOW` |
-| `restart`               | `{ projectId, source, pipeline, token?, teamId?, env? }` | - | Put the pipeline on the same control in place: its id and `token`-keyed monitors stay; nothing is started, the next request starts a new engine when one is needed (until then the control's status carries `awaitingRequestAfterRestart: true`, and `TASK` listeners get an `end` with `reason: "restart"`) |
+| `restart`               | `{ token, projectId, source, pipeline, teamId?, env? }` | - | Put the pipeline on the same control in place: its id and `token`-keyed monitors stay; nothing is started, the next request starts a new engine when one is needed (until then the control's status carries `awaitingRequestAfterRestart: true`, and `TASK` listeners get an `end` with `reason: "restart"`). `token`, the control id, is required: a restart without it is refused (`permission_denied`); with only the project and source, read it with `rrext_get_token` first |
 | `rrext_engine_stop`     | `{ engineKey, reason? }`              | -             | Stop an engine outright, whoever holds it: `sys.admin`, or the OWNER of an engine whose key carries their owner id (every rung today). Each holder's next request fails with `engine_unavailable` |
 | `rrext_log`             | `subcommand: "streams"` + `projectId` + `source` | `{ streams }` | Every run-log continuum of that source you may read, each tagged with `teamId`, `teamName`, `runKind`, `ownerKind` and carrying its `chapters` body — the one subcommand that spans the scopes above |
 

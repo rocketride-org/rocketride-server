@@ -617,12 +617,21 @@ class IInstance(IInstanceBase):
             if self._database_record is not None:
                 return self._database_record
 
-            # Step 3: the caller's saved database while its TTL lasts, else a new one, saved
+            # Step 3: the caller's saved database while its TTL lasts
             seen = self.state.get(self._database_key())
             if isinstance(seen, dict) and seen.get('id'):
                 self._database_record = seen
-            else:
-                self._database_record = self._claim(glb.create_database(), seen)
+                return self._database_record
+
+            # Step 4: else a new one, saved; one whose save failed is deleted
+            # unless the save landed after all, so a retry never leaves a
+            # billed database nobody can find
+            created = glb.create_database()
+            try:
+                self._database_record = self._claim(created, seen)
+            except Exception:
+                self._drop_unclaimed(created)
+                raise
             return self._database_record
 
     def _claim(self, created: Dict[str, Any], seen: Any) -> Dict[str, Any]:  # noqa: ANN401
@@ -650,6 +659,35 @@ class IInstance(IInstanceBase):
         except Exception as e:
             warning(f'db_hotdata: could not delete database {created.get("id")}, created alongside another: {e}')
         return saved
+
+    def _drop_unclaimed(self, created: Dict[str, Any]) -> None:
+        """Delete a database this request created and could not save as the caller's, unless the save landed.
+
+        A save that raised may still have stored the record (the write went
+        through and its answer was lost), and then another request of the
+        caller may already use the database: it is kept. Only a database no
+        saved record names is deleted. When the record cannot be read
+        either, nothing can tell, so the database is left to its own TTL.
+        """
+        # Step 1: what the caller's state names now; unreadable, the database ends by its TTL
+        try:
+            saved = self.state.get(self._database_key())
+        except Exception as e:
+            warning(
+                f'db_hotdata: database {created.get("id")} was created but could not be saved for the caller, '
+                f'and whether it was cannot be read ({e}); it is deleted when its lifetime ends'
+            )
+            return
+
+        # Step 2: the save landed: the database is the caller's, and stays
+        if isinstance(saved, dict) and saved.get('id') == created.get('id'):
+            return
+
+        # Step 3: nothing names it: delete it now, so it never bills unused
+        try:
+            self._client().delete_database(created['id'])
+        except Exception as e:
+            warning(f'db_hotdata: could not delete database {created.get("id")}, which was never saved: {e}')
 
     def _seen_load(self, fingerprint: str) -> Optional[str]:
         """Reserve an append payload; return the prior outcome if there was one.

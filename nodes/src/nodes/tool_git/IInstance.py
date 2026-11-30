@@ -70,7 +70,8 @@ from .IGlobal import IGlobal, _rmtree
 #: What every tool that creates or changes the working tree tells the agent about its lifetime
 _ONE_REQUEST = (
     ' A repository cloned or initialised in this request (by clone, by init, or from the configured URL) exists '
-    'only for this request: it is deleted when the request ends, so push what you want to keep.'
+    'only for this request: it is deleted when the request ends, so push what you want to keep from a cloned '
+    'one; a repository init made has no remote to push to.'
 )
 
 
@@ -203,10 +204,12 @@ class IInstance(IInstanceBase):
 
     # This request's repository wrapper and working area: the temporary folder
     # its clones and new repositories live in, deleted when the request ends.
-    # The lock binds the wrapper once: agents issue parallel tool calls
+    # The locks bind the wrapper once and make the working area once: agents
+    # issue parallel tool calls
     _git: GitRepo | None = None
     _work_dir: str | None = None
     _git_lock: threading.Lock | None = None
+    _area_lock: threading.Lock | None = None
 
     def beginInstance(self) -> None:
         """Start the request with no repository and no working area; the first call that needs one makes it."""
@@ -214,6 +217,7 @@ class IInstance(IInstanceBase):
         self._git = None
         self._work_dir = None
         self._git_lock = threading.Lock()
+        self._area_lock = threading.Lock()
 
     def endInstance(self) -> None:
         """Delete this request's working area, whatever the request's outcome; a local repoPath is never touched."""
@@ -248,10 +252,14 @@ class IInstance(IInstanceBase):
         Raises:
             ValueError: ``path`` is absolute or leads out of the working area.
         """
-        # Step 1: the request's working area, created when something first goes into it
-        if self._work_dir is None:
-            self._work_dir = tempfile.mkdtemp(prefix='rocketride_git_')
-        area = os.path.realpath(self._work_dir)
+        # Step 1: the request's working area, created when something first goes into it. Its own
+        # lock makes it once when parallel first calls race (two would leave one folder behind
+        # that endInstance never deletes); not the repository's lock, which _repo already holds
+        # when its binding reaches this method
+        with self._area_lock:
+            if self._work_dir is None:
+                self._work_dir = tempfile.mkdtemp(prefix='rocketride_git_')
+            area = os.path.realpath(self._work_dir)
 
         # Step 2: the folder, which must stay inside the area so deleting the area deletes it
         name = (path or '').strip() or default
@@ -686,7 +694,8 @@ class IInstance(IInstanceBase):
         },
         description=(
             'Push the current (or specified) branch to a remote. Force-push is blocked unless safeMode=false. '
-            'Pushing is how work done in a working tree this request cloned or initialised outlives the request.'
+            'Pushing is how work done in a working tree this request cloned outlives the request. A repository '
+            'init made has no remote, so push cannot preserve its work.'
         ),
         is_write=True,
     )

@@ -447,20 +447,31 @@ def test_two_nodes_of_one_binding_send_the_same_request_for_one_key(channel):
     }
 
 
-def test_a_state_door_read_in_the_constructor_is_the_one_kept(channel):
-    """The engine assigns IGlobal after the constructor; the door needs none of it, so the first one built stays."""
+def test_a_door_read_in_the_constructor_is_the_one_kept_and_names_the_binding_bound_after_it(channel):
+    """The engine binds the caller after the constructor ran: a door built there is kept and still names the binding."""
     recorder = channel()
 
     class _Early(IInstanceBase):
         def __init__(self):
-            self.instance = SimpleNamespace(traceId=5, caller=None)
-            self._caller = {'correlationId': 'cid-a', 'userId': 'alice'}
+            # The constructor runs before the engine binds anything: no caller yet
             self.early = self.state
+            self.early_files = self.files
+            self.early_team = self.state.at('@team')
 
+    # The engine's order: construct, then wire the instance and bind the caller
     instance = _Early()
+    instance.instance = SimpleNamespace(traceId=5, caller=None)
+    instance._caller = {'correlationId': 'cid-a', 'userId': 'alice'}
+
     instance.early.put('k', 1)
-    assert instance.state is instance.early
-    assert [(r[0], r[1]['correlationId']) for r in recorder.requests] == [('state.put', 'cid-a')]
+    instance.early_team.put('k', 2)
+    instance.early_files.put_json('x.json', 1)
+    assert instance.state is instance.early and instance.files is instance.early_files
+    assert [(r[0], r[1]['correlationId']) for r in recorder.requests] == [
+        ('state.put', 'cid-a'),
+        ('state.put', 'cid-a'),
+        ('fs_put_json', 'cid-a'),
+    ]
 
 
 def test_the_doors_name_the_binding_frozen_at_bind(channel):

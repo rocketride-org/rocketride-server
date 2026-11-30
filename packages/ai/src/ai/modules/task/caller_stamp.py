@@ -94,7 +94,8 @@ def carries_config(subcommand: Optional[str], pipe_id: Any) -> bool:
     The OPEN does; a standalone ``tool`` call (no ``pipeId``) is its own
     binding and is the control's first frame on the engine as often as not,
     so it does too; write/close/cancel and a ``tool`` call on an open pipe
-    carry the control id alone.
+    carry the rest of the stamp (the control id and the global key among
+    it) without the config.
 
     Args:
         subcommand: The frame kind.
@@ -225,8 +226,9 @@ def mint(
         component config by stack index as the spec stores it, expanded for
         this control; the engine resolves it) on the frames that start a
         binding (``carries_config``): the open and a standalone tool call;
-        write/close/cancel and an attached tool call carry the control id
-        alone.
+        write/close/cancel and an attached tool call carry every other field
+        (``controlId`` and ``globalKey`` included), only ``config`` is left
+        out.
     """
     organization = getattr(account_info, 'organization', None) or {}
     stamp: Dict[str, Any] = {
