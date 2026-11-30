@@ -453,6 +453,11 @@ class DataCommands(DAPConn):
             response = await frame.engine._send_data(forwarded)
         finally:
             control.end_request()
+            # The engine the frame went to dates its idle time from it, at the
+            # instant the control's own clock just took: a pipe finishing on an
+            # engine a restart moved the control off keeps that engine from
+            # aging while its frames still go there
+            frame.engine.note_activity(control.last_activity)
         return response.get('body')
 
     def _record_open(self, control: 'TaskControl', frame: '_Frame', body: Any) -> bool:

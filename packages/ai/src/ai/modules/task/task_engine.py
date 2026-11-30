@@ -3653,7 +3653,9 @@ class TaskEngine(DAPBase):
         receives no client requests to restart the timer while its listener
         or its scan works inside the engine: an engine either holds does not
         age. The run window of a deploy-rail run is its control's ttl, which
-        releases the hold (``TaskServer._ttl_cycle``).
+        releases the hold (``TaskServer._ttl_cycle``). A hold that only
+        finishes requests opened before its control's spec moved ages
+        whatever that control is (``age_hold``).
         """
         return all(self._holds.values())
 
@@ -3673,6 +3675,27 @@ class TaskEngine(DAPBase):
 
         # Step 2: a new hold is activity: it restarts the engine's inactivity timer
         self.note_activity(time.monotonic())
+
+    def age_hold(self, control_key: str) -> None:
+        """
+        Let a control's hold age, whatever its ttl: the control holds this engine only to finish requests here.
+
+        A restart that moved the control's spec to another engine keeps its
+        hold here while requests opened through it are still open
+        (``TaskControl.draining``). Nothing of the control's own runs here
+        any more (a ttl-0 control's listener runs on the engine its spec
+        moved to), so the hold never keeps this engine from aging. That is
+        what ends a request the engine itself ended without the server
+        hearing of it (a pipe reaped idle): with nothing left open, the
+        engine stops on its inactivity timer.
+
+        Args:
+            control_key: The draining control's registry key; a control that
+                holds nothing here is left without a hold.
+        """
+        # Step 1: only a hold the control has here changes; none is taken
+        if control_key in self._holds:
+            self._holds[control_key] = True
 
     def release(self, control_key: str) -> int:
         """

@@ -504,6 +504,182 @@ def test_a_subclass_defining_closing_under_a_media_node_with_no_hook_is_flushed_
     assert _sequence(node) == [AVI_ACTION.BEGIN, AVI_ACTION.WRITE, AVI_ACTION.END, 'closing']
 
 
+class _SubClosingNode(_ClosingNode):
+    """A subclass of a media node on the older name, defining nothing of its own."""
+
+
+class _LegacyClosing(IInstanceBase):
+    """A node class on the older name of the flush hook that consumes no media lane, so it is given no default."""
+
+    def closing(self):
+        """Record the flush under its older name."""
+        self.calls.append(('hook', 'closing', '', b''))
+
+
+class _MediaWithClosing(_Node, _LegacyClosing):
+    """A media node given the default hooks, combined with a base whose closing is real."""
+
+
+class _SubMediaWithClosing(_MediaWithClosing):
+    """A subclass of that combination, defining nothing of its own."""
+
+
+class _BothNode(_Node):
+    """A media node defining both names of the flush hook: the engine calls flush alone."""
+
+    def flush(self):
+        """Record the flush."""
+        self.calls.append(('hook', 'flush', '', b''))
+
+    def closing(self):
+        """Record the flush under its older name."""
+        self.calls.append(('hook', 'closing', '', b''))
+
+
+class _MediaWithText(_Node, _TextOnly):
+    """A media node combined with a base that defines no per-object hook."""
+
+
+@pytest.mark.parametrize(
+    ('cls', 'found', 'hook'),
+    [
+        (_ClosingNode, 'closing', 'closing'),
+        (_SubClosingNode, 'closing', 'closing'),
+        (_MediaWithClosing, 'closing', 'closing'),
+        (_SubMediaWithClosing, 'closing', 'closing'),
+        (_BothNode, 'flush', 'flush'),
+        (_Node, 'flush', None),
+        (_MediaWithText, 'flush', None),
+    ],
+    ids=[
+        'defines-closing',
+        'subclass-of-closing',
+        'closing-from-another-base',
+        'subclass-of-closing-from-another-base',
+        'defines-both',
+        'defines-neither',
+        'neither-through-another-base',
+    ],
+)
+def test_the_engine_finds_the_nodes_real_flush_hook_never_a_default_in_front_of_it(warnings, cls, found, hook):
+    """The flush hook the engine finds is the node's real one, wherever it is defined; the default only where none is.
+
+    A default one base was given never hides a ``closing`` another base defines (multiple inheritance), nor one the
+    node or its parent defines; a node defining both is flushed through ``flush``; a node defining neither, directly
+    or through any base, keeps the default. Whichever hook is found, the whole stream is ended before it runs.
+    """
+    # The engine's probe finds the node's real hook, or the default flush where the node has none
+    assert _engine_hooks(cls) == (True, found, True)
+
+    # The engine's flush pass ends the whole stream, then runs that hook once
+    node = cls()
+    _stream(node, 4, data=b'ABCD')
+    getattr(node, found)()
+    expected = [AVI_ACTION.BEGIN, AVI_ACTION.WRITE, AVI_ACTION.END]
+    if hook:
+        expected.append(hook)
+    assert _sequence(node) == expected
+    assert warnings == []
+
+
+@pytest.mark.parametrize('call', ['flush', 'closing'])
+def test_a_closing_from_another_base_is_reached_by_either_name(warnings, call):
+    """Code calling either name reaches the ``closing`` another base defines, after the whole stream ends, once."""
+    # One call under either name: the END, then that closing, once
+    node = _MediaWithClosing()
+    _stream(node, 4, data=b'ABCD')
+    getattr(node, call)()
+    assert _sequence(node) == [AVI_ACTION.BEGIN, AVI_ACTION.WRITE, AVI_ACTION.END, 'closing']
+
+
+class _OwnHooks(IInstanceBase):
+    """A node class defining its own open, flush and close that consumes no media lane, so it is given no default."""
+
+    def open(self, obj):
+        """Record the open."""
+        self.calls.append(('hook', 'open', '', b''))
+
+    def flush(self):
+        """Record the flush."""
+        self.calls.append(('hook', 'flush', '', b''))
+
+    def close(self):
+        """Record the close."""
+        self.calls.append(('hook', 'close', '', b''))
+
+
+class _MediaWithOwnHooks(_Node, _OwnHooks):
+    """A media node given the default hooks, combined with a base defining its own open, flush and close."""
+
+
+class _PlainClose:
+    """A mixin outside the node hierarchy defining close: its own class never wrapped it."""
+
+    def close(self):
+        """Record the close."""
+        self.calls.append(('hook', 'close', '', b''))
+
+
+class _PlainCloseNode(_PlainClose, IInstanceBase):
+    """A node class taking its close from that mixin, consuming no media lane."""
+
+
+class _MediaWithPlainClose(_Node, _PlainCloseNode):
+    """A media node given the default hooks, combined with a base whose close comes from outside the hierarchy."""
+
+
+def _feed_whole_image_and_short_audio(node):
+    """Send one byte-complete image stream with no END, and one audio stream short of its declared size."""
+    # The image the flush must end, then the audio only the close may settle, and must report
+    _stream(node, 4, data=b'ABCD')
+    node.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', _descriptor(8, kind='AudioStream'))
+    node.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'ZZ')
+
+
+def test_a_hook_another_base_defines_is_not_hidden_by_a_default_under_the_same_name(warnings):
+    """The defaults one base was given never stand in front of the open, flush and close another base defines.
+
+    Each of that base's hooks runs, still wrapped: the open clears what the last object left, the flush ends the
+    whole stream before the hook, and the close reports the stream still short.
+    """
+    # The engine finds all three, and each reaches the other base's own hook
+    assert _engine_hooks(_MediaWithOwnHooks) == (True, 'flush', True)
+    node = _MediaWithOwnHooks()
+    node.open(None)
+    _feed_whole_image_and_short_audio(node)
+    node.flush()
+    node.close()
+
+    # The image ended before the flush hook, the audio reported by the close and never ended
+    assert _sequence(node) == [
+        'open',
+        AVI_ACTION.BEGIN,
+        AVI_ACTION.WRITE,
+        AVI_ACTION.BEGIN,
+        AVI_ACTION.WRITE,
+        AVI_ACTION.END,
+        'flush',
+        'close',
+    ]
+    assert node.actions('audio') == [AVI_ACTION.BEGIN, AVI_ACTION.WRITE]
+    assert len(warnings) == 1 and 'declared=8' in warnings[0]
+
+
+def test_a_hook_from_outside_the_node_hierarchy_found_behind_a_default_keeps_the_settle(warnings):
+    """A close from a mixin outside the hierarchy, found behind another base's default, runs wrapped in the settle."""
+    # The engine finds the mixin's close in place of the default
+    assert _engine_hooks(_MediaWithPlainClose) == (True, 'flush', True)
+    node = _MediaWithPlainClose()
+    _feed_whole_image_and_short_audio(node)
+    node.close()
+
+    # The settle the default carried still runs in front of it: the whole image ended, the short audio reported
+    assert node.actions('image') == [AVI_ACTION.BEGIN, AVI_ACTION.WRITE, AVI_ACTION.END]
+    assert node.actions('audio') == [AVI_ACTION.BEGIN, AVI_ACTION.WRITE]
+    assert _sequence(node)[-1] == 'close'
+    assert len(warnings) == 1 and 'declared=8' in warnings[0]
+
+
 def test_flush_leaves_an_incomplete_stream_alone_and_close_reports_it(warnings):
     """Short of its declared size at flush: not ended, not reported, still open; the close reports it as lost."""
     # A stream still arriving when the node flushes

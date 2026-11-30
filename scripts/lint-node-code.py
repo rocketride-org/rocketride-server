@@ -879,18 +879,23 @@ def alias_flow(
     ``finally``, after each of its own statements: one raised by its first
     statement before that statement binds is not modelled).
     """
+    # Step 1: a copy, so the caller's set is never changed under it
     aliases = set(aliases)
 
     def walk(stmts: List[ast.stmt], state: Set[str]) -> Set[str]:
+        """Walk a nested block from ``state`` with this walk's source test, scan and trace."""
         return alias_flow(stmts, state, is_source, scan, trace)
 
+    # Step 2: each statement in execution order; a nested definition runs nothing where it stands
     for stmt in body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
         if isinstance(stmt, ast.If):
+            # A branch: its test runs first, and a name aliases after the join if either arm leaves it so
             scan(stmt.test, aliases)
             aliases = walk(stmt.body, aliases) | walk(stmt.orelse, aliases)
         elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+            # A loop: its header runs once before the first pass, the body zero or more times, then the else
             is_for = isinstance(stmt, (ast.For, ast.AsyncFor))
             scan(stmt.iter if is_for else stmt.test, aliases)
             entry = set(aliases)
@@ -904,6 +909,7 @@ def alias_flow(
                 scan(stmt.test, entry)
             aliases = walk(stmt.orelse, entry)
         elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            # A with: each context expression runs, and its target, bound to what entering returned, aliases nothing
             for item in stmt.items:
                 scan(item.context_expr, aliases)
                 if item.optional_vars is not None:
@@ -914,6 +920,11 @@ def alias_flow(
             points: List[Set[str]] = [set(aliases)]
             after = alias_flow(stmt.body, aliases, is_source, scan, points)
             anywhere = set().union(after, *points)
+
+            # A handler's type is evaluated as an exception reaches it: with any state the body passed through
+            for handler in stmt.handlers:
+                if handler.type is not None:
+                    scan(handler.type, anywhere)
 
             # The else arm and the handlers can raise too: their points are exceptional states as well
             raised: List[Set[str]] = list(points)
@@ -933,7 +944,12 @@ def alias_flow(
                 trace.extend(leaving + [ended])
             aliases = walk(stmt.finalbody, normal)
         elif isinstance(stmt, ast.Match):
+            # A match: its subject runs first, then each case's guard as its case is tried, before any
+            # case body has bound a name; the state after it is any case's, or the entry when none matched
             scan(stmt.subject, aliases)
+            for case in stmt.cases:
+                if case.guard is not None:
+                    scan(case.guard, aliases)
             outs = [aliases] + [walk(case.body, aliases) for case in stmt.cases]
             aliases = set().union(*outs)
         else:
@@ -947,8 +963,11 @@ def alias_flow(
                         aliases.add(t.id)
                     else:
                         aliases.discard(t.id)
+        # The state after this statement, for a caller that traces every point
         if trace is not None:
             trace.append(set(aliases))
+
+    # Step 3: what may alias a source once the block has run
     return aliases
 
 
@@ -1055,23 +1074,30 @@ def handler_types(handler: ast.ExceptHandler) -> Optional[List[str]]:
     return names
 
 
-def guards_releases(handler: ast.ExceptHandler) -> bool:
+def guards_releases(handlers: List[ast.ExceptHandler]) -> bool:
     """
-    Whether ``handler`` contains a release's failure: it catches one, and raises nothing.
+    Whether a ``try`` with ``handlers`` contains a release's failure raised in its body.
 
     A release's failure is of a type no static check can name (an ``OSError``,
-    a driver's or an SDK's own error), so a handler catches one unless every
-    type it names is a built-in exception no release raises
-    (``NOT_RELEASE_FAILURES``). A handler with a ``raise`` in it, a re-raise
-    included, lets the failure out of ``close`` again.
+    a driver's or an SDK's own error), so a handler may receive one unless
+    every type it names is a built-in exception no release raises
+    (``NOT_RELEASE_FAILURES``). Python hands an exception to the first
+    handler that matches it, so the first handler that may receive the
+    failure decides: it contains it when it raises nothing, and one with a
+    ``raise`` in it, a re-raise included, lets the failure out of ``close``
+    again whatever a later handler would have done.
     """
-    # Step 1: a handler that raises, on any path, does not contain the failure
-    if any(isinstance(sub, ast.Raise) for statement in handler.body for sub in _own_walk(statement)):
-        return False
+    for handler in handlers:
+        # Step 1: a handler naming only exceptions no release raises never receives one; the next is tried
+        names = handler_types(handler)
+        if names is not None and all(name in NOT_RELEASE_FAILURES for name in names):
+            continue
 
-    # Step 2: it catches a release's failure unless it names only exceptions no release raises
-    names = handler_types(handler)
-    return names is None or any(name not in NOT_RELEASE_FAILURES for name in names)
+        # Step 2: the first handler that may receive the failure decides: it contains it unless it raises
+        return not any(isinstance(sub, ast.Raise) for statement in handler.body for sub in _own_walk(statement))
+
+    # Step 3: no handler may receive a release's failure, so it leaves the try
+    return False
 
 
 def local_functions(func: ast.AST) -> Dict[str, ast.AST]:
@@ -1084,16 +1110,17 @@ def unguarded_releases(method: ast.AST, methods: Dict[str, ast.AST]) -> Iterator
     """
     Yield ``(node, release, function name)`` for each release call ``method`` runs outside a guard.
 
-    A guard is the body of a ``try`` with a handler that contains a
-    release's failure (``guards_releases``): nothing it runs, the functions
-    it calls included, raises past it. That try's handlers, ``else`` and
-    ``finally`` are not guarded, and neither is the body of a try whose
-    handlers all let the failure through. A ``self.<m>()`` call outside a
-    guard is followed into that method of the class, and a call of a local
-    function by its name (``drop()``, defined in ``close`` or in a function
-    it reached) into that function, each once; a local function nothing
-    calls runs nothing. Removing an attribute (``del self.x``) is not a
-    release that fails.
+    A guard is the body of a ``try`` whose first handler that may receive a
+    release's failure contains it (``guards_releases``): nothing it runs, the
+    functions it calls included, raises past it. That try's handlers (their
+    types as well as their bodies), ``else`` and ``finally`` are not guarded,
+    and neither is the body of a try whose handlers let the failure through.
+    A ``match`` runs its subject and each case's guard where it stands. A
+    ``self.<m>()`` call outside a guard is followed into that method of the
+    class, and a call of a local function by its name (``drop()``, defined
+    in ``close`` or in a function it reached) into that function, each once;
+    a local function nothing calls runs nothing. Removing an attribute
+    (``del self.x``) is not a release that fails.
     """
     seen: Set[str] = {method.name}
     followed: Set[int] = set()
@@ -1121,17 +1148,22 @@ def unguarded_releases(method: ast.AST, methods: Dict[str, ast.AST]) -> Iterator
         yield from block(func.body, owner, {**enclosing, **local_functions(func)})
 
     def block(statements: List[ast.stmt], owner: str, local: Dict[str, ast.AST]) -> Iterator[tuple]:
+        """Yield the releases ``statements`` run outside a guard, following the calls they make."""
         for stmt in statements:
             # Step 1: a nested definition runs nothing where it stands; a call of it is followed
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
 
-            # Step 2: a try whose handler contains a release's failure guards its body; the rest
-            # of the try, and the body of a try whose handlers let the failure through, are not guarded
+            # Step 2: a try whose first handler that may receive a release's failure contains it guards
+            # its body; the rest of the try, and the body of a try whose handlers let the failure
+            # through, are not guarded
             if isinstance(stmt, ast.Try) or type(stmt).__name__ == 'TryStar':
-                if not any(guards_releases(handler) for handler in stmt.handlers):
+                if not guards_releases(stmt.handlers):
                     yield from block(stmt.body, owner, local)
                 for handler in stmt.handlers:
+                    # A handler's type is evaluated as an exception reaches it, outside this try's guard
+                    if handler.type is not None:
+                        yield from scan(handler.type, owner, local)
                     yield from block(handler.body, owner, local)
                 yield from block(stmt.orelse, owner, local)
                 yield from block(stmt.finalbody, owner, local)
@@ -1145,7 +1177,11 @@ def unguarded_releases(method: ast.AST, methods: Dict[str, ast.AST]) -> Iterator
                 bodies += [case.body for case in stmt.cases]
             if bodies:
                 for child in ast.iter_child_nodes(stmt):
-                    if not isinstance(child, (ast.stmt, ast.match_case)):
+                    # A case's guard runs as its case is tried (its pattern calls nothing); its body is a block
+                    if isinstance(child, ast.match_case):
+                        if child.guard is not None:
+                            yield from scan(child.guard, owner, local)
+                    elif not isinstance(child, ast.stmt):
                         yield from scan(child, owner, local)
                 for body in bodies:
                     yield from block(body, owner, local)

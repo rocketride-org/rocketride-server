@@ -613,6 +613,50 @@ def _wait_for(condition):
         time.sleep(0.01)
 
 
+class _MeetAtTheFileLock:
+    """Two changes of one file meeting at its lock, whatever order their threads run in.
+
+    The first read a change makes is made under the file's lock and answers
+    only once a second change has asked for that same lock, so the second
+    change is seen waiting for the first rather than merely running after it.
+    Without one lock across the two the ask never comes: the read answers
+    after five seconds and ``met`` stays False.
+    """
+
+    def __init__(self, state, read_bytes):
+        """Count the asks for each file lock of the caller's ``state``; read through the session's ``read_bytes``."""
+        # Step 1: the state's own lock, behind a count of the asks for each file's lock
+        self._lock, self._read_bytes = state.lock, read_bytes
+        self._asks, self._guard = {}, threading.Lock()
+        state.lock = self._counted_lock
+
+        # Step 2: set once the first change has read, and once a second ask for one file's lock has come in
+        self.reading, self._asked_again = threading.Event(), threading.Event()
+        self._reads = itertools.count()
+        self.met = False
+
+    def _counted_lock(self, key, *args, **kwargs):
+        """The state's lock, taken after counting an ask for a file's lock: a second ask for one is a change waiting."""
+        # Step 1: only file locks are counted; the session id's own lock is taken as it is
+        if key.startswith('tool_tenki.file.'):
+            with self._guard:
+                self._asks[key] = self._asks.get(key, 0) + 1
+                if self._asks[key] == 2:
+                    self._asked_again.set()
+        return self._lock(key, *args, **kwargs)
+
+    def read(self, path):
+        """Read; the first read then answers only once another change has asked for the same file's lock."""
+        # Step 1: the read itself, as the session makes it
+        text = self._read_bytes(path)
+
+        # Step 2: the first read, made under the lock, waits for the other change's ask, and records whether it came
+        if next(self._reads) == 0:
+            self.reading.set()
+            self.met = self._asked_again.wait(timeout=5)
+        return text
+
+
 def _pause_on_first_run(session, **process):
     """A session Tenki pauses while (or just after starting) its first tool command, as measured on real VMs."""
 
@@ -1404,6 +1448,73 @@ def test_a_reconnected_session_luxor_paused_is_resumed_through_the_recovery(monk
     assert session.calls.count('resume') == 1 and len(client.created) == 1
 
 
+def _ready_once_resumed(session):
+    """Make ``session``'s wait for readiness end when a resume another request of the caller asked for lands."""
+
+    def wait_ready(timeout=None):
+        """Record the wait, which ends with the session running."""
+        session.calls.append(('wait_ready', timeout))
+        session.state = 'RUNNING'
+
+    session.wait_ready = wait_ready
+
+
+def test_a_reconnected_session_another_request_is_resuming_is_waited_for_before_its_first_command(monkeypatch, logs):
+    """A request that reconnects while another request of the caller resumes the session waits for it to run."""
+    # Step 1: the caller's session, which another request of the caller is resuming as this one reconnects
+    session = _Session('sb-1', files={'/home/tenki/notes.txt': 'kept'})
+    inst, client = _used(monkeypatch, session)
+    inst.endInstance()
+    session.state = 'RESUMING'
+    _ready_once_resumed(session)
+
+    # Step 2: while the session still resumes there is no data plane to start a command on
+    start = session.start
+
+    def start_once_running(*argv, **kwargs):
+        """Start a command, refused as the SDK refuses it while the session still resumes."""
+        if session.state == 'RESUMING':
+            raise RuntimeError('sandbox data-plane endpoint unavailable')
+        return start(*argv, **kwargs)
+
+    session.start = start_once_running
+
+    # Step 3: the call waits for the resume, then warms the session up and reads; it asks for no resume of its own
+    second = _request(inst.IGlobal, inst.state)
+    result = second.read_file({'path': 'notes.txt'})
+    assert (result['content'], result['session']) == ('kept', 'resumed')
+    waited = session.calls.index(('wait_ready', mod._READY_WAIT_SECS))
+    assert ('start', ('true',), 10) in session.calls[waited:]
+    assert 'resume' not in session.calls and len(client.created) == 1
+
+
+def test_a_call_that_failed_while_another_request_resumes_the_session_waits_for_that_resume(monkeypatch, logs):
+    """A call that failed in a pause another request of the caller is resuming waits for that resume and runs again."""
+    # Step 1: this request's warm session, paused; by the time the failed call looks, another request of the caller
+    # has asked for the resume
+    session = _Session(files={'/home/tenki/a': '1'})
+    inst, _ = _used(monkeypatch, session)
+    session.state = 'PAUSED'
+    refresh = session.refresh
+
+    def resumed_by_another_request():
+        """The session's state, which the other request's resume has moved on from paused."""
+        if session.state == 'PAUSED':
+            session.state = 'RESUMING'
+        return refresh()
+
+    session.refresh = resumed_by_another_request
+    _ready_once_resumed(session)
+
+    # Step 2: the call runs again once the resume landed, on a fresh data plane and after a new warm-up; this request
+    # asks for no resume of its own
+    result = inst.read_file({'path': 'a'})
+    assert (result['content'], result['session']) == ('1', 'resumed')
+    waited = session.calls.index(('wait_ready', mod._READY_WAIT_SECS))
+    assert 'reset_data_plane' in session.calls[:waited] and ('start', ('true',), 10) in session.calls[waited:]
+    assert 'resume' not in session.calls
+
+
 @pytest.mark.parametrize('state', ['TERMINATED', 'USER_SHUTDOWN', 'GONE'])
 def test_a_session_luxor_ended_or_discarded_is_recreated_and_the_new_id_saved(monkeypatch, logs, state):
     # Step 1: the caller's saved session was terminated, or discarded after the pause retention
@@ -1511,8 +1622,9 @@ def test_a_session_whose_claim_cannot_be_read_back_keeps_running_without_the_req
     session = _Session('sb-new')
     inst, _ = _instance(monkeypatch, session, state=_UnreadableState())
 
-    # Step 2: the call fails with the save's error; the session runs on, and this request let go of its handle
-    assert 'did not answer' in inst.list_files({}).get('error', '')
+    # Step 2: the call fails with the save's own error, not the failed read-back's; the session runs on, and this
+    # request let go of its handle
+    assert inst.list_files({}).get('error') == 'state.put: the server did not answer'
     assert session.state == 'RUNNING' and session.calls.count('release') == 1 and _held(inst) is None
 
 
@@ -1549,26 +1661,17 @@ def test_edits_of_one_file_from_two_requests_of_the_caller_keep_both_changes(mon
     second.list_files({})
     assert _held(second) is session
 
-    # Step 2: without one lock across the requests, both edits read before either writes
-    read_bytes = session.fs.read_bytes
-    both_read = threading.Barrier(2, timeout=0.5)
-
-    def read_slowly(path):
-        """Read, then wait a moment for the other edit to read too."""
-        text = read_bytes(path)
-        try:
-            both_read.wait()
-        except threading.BrokenBarrierError:
-            pass
-        return text
-
-    session.fs.read_bytes = read_slowly
+    # Step 2: the first edit to read holds its read until the other edit asks for the same file's lock, so the two
+    # meet at the lock however the threads are scheduled
+    meeting = _MeetAtTheFileLock(first.state, session.fs.read_bytes)
+    session.fs.read_bytes = meeting.read
     results = _parallel(
         lambda: first.edit_file({'path': 'a', 'old_text': 'x = 1', 'new_text': 'x = 10'}),
         lambda: second.edit_file({'path': 'a', 'old_text': 'y = 1', 'new_text': 'y = 10'}),
     )
 
-    # Step 3: both succeeded and the file holds both changes
+    # Step 3: the second edit waited for the first's lock, both succeeded, and the file holds both changes
+    assert meeting.met
     assert all(result['success'] for result in results), results
     assert session.files['/home/tenki/a'] == 'x = 10\ny = 10\n'
 
@@ -2039,27 +2142,22 @@ def test_edit_file_refuses_bad_input_without_touching_the_sandbox(monkeypatch, l
 
 
 def test_a_write_sent_with_an_edit_of_the_same_file_is_not_lost(monkeypatch, logs):
-    # Dylan's review of 67a0b2f6: a write landing between an edit's read and its write was overwritten by the old
-    # content plus the edit, and both calls reported success.
+    """A write sent while an edit of the same file has read it waits for the edit's lock, so the edit never overwrites it."""
+    # Step 1: the edit holds its read until the write asks for the file's lock, so the two meet at the lock however
+    # the threads are scheduled
     session = _Session(files={'/home/tenki/app.py': 'a = 1\n'})
     inst, _ = _instance(monkeypatch, session)
-    reading, written = threading.Event(), threading.Event()
-    read_bytes = session.fs.read_bytes
-
-    def slow_read(path):
-        text = read_bytes(path)
-        reading.set()
-        written.wait(timeout=0.5)  # a write that is not held back lands here
-        return text
+    meeting = _MeetAtTheFileLock(inst.state, session.fs.read_bytes)
+    session.fs.read_bytes = meeting.read
 
     def write():
-        reading.wait(timeout=5)
-        result = inst.write_file({'path': 'app.py', 'content': 'rewritten\n'})
-        written.set()
-        return result
+        """Write the file once the edit has read it."""
+        meeting.reading.wait(timeout=5)
+        return inst.write_file({'path': 'app.py', 'content': 'rewritten\n'})
 
-    session.fs.read_bytes = slow_read
+    # Step 2: the write waited for the edit's lock, both succeeded, and the write, sent last, is what the file holds
     edit, write = _parallel(lambda: inst.edit_file({'path': 'app.py', 'old_text': 'a = 1', 'new_text': 'a = 2'}), write)
+    assert meeting.met
     assert edit['success'] and write['success'] and session.files['/home/tenki/app.py'] == 'rewritten\n'
 
 
@@ -2093,12 +2191,15 @@ def test_an_edit_that_held_its_lock_for_most_of_the_lease_does_not_send_its_writ
 
 
 def test_edits_of_different_files_run_together_and_edits_of_one_file_keep_both_changes(monkeypatch, logs):
+    """Edits of two files read at once; two edits of one file take turns at its lock and keep both changes."""
+    # Step 1: edits of different files both read before either goes on, so neither waits for the other's lock
     session = _Session(files={'/home/tenki/a': 'x = 1\ny = 1\n', '/home/tenki/b': 'z = 1\n'})
     inst, _ = _instance(monkeypatch, session)
     read_bytes = session.fs.read_bytes
     together = threading.Barrier(2, timeout=5)  # broken, failing both edits, if one waits for the other's lock
 
     def read_together(path):
+        """Read once the other edit has reached its read as well."""
         together.wait()
         return read_bytes(path)
 
@@ -2108,19 +2209,13 @@ def test_edits_of_different_files_run_together_and_edits_of_one_file_keep_both_c
         lambda: inst.edit_file({'path': 'b', 'old_text': 'z = 1', 'new_text': 'z = 2'}),
     )
     assert all(result['success'] for result in results), results
-    both_read = threading.Barrier(2, timeout=0.5)  # without a lock, both edits of one file read before either writes
 
-    def read_slowly(path):
-        text = read_bytes(path)
-        try:
-            both_read.wait()
-        except threading.BrokenBarrierError:
-            pass
-        return text
-
-    session.fs.read_bytes = read_slowly
+    # Step 2: two edits of one file meet at its lock however the threads are scheduled, and both changes are kept
+    meeting = _MeetAtTheFileLock(inst.state, read_bytes)
+    session.fs.read_bytes = meeting.read
     edits = [{'path': 'a', 'old_text': old, 'new_text': old + '0'} for old in ('x = 2', 'y = 1')]
     _parallel(*[lambda args=args: inst.edit_file(args) for args in edits])
+    assert meeting.met
     assert session.files == {'/home/tenki/a': 'x = 20\ny = 10\n', '/home/tenki/b': 'z = 2\n'}
 
 

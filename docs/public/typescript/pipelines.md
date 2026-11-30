@@ -190,11 +190,22 @@ deprecated in favor of the monitor pair.
 
 To keep a list of running pipelines, subscribe the `task` class on every task
 (`addMonitor({ token: '*' }, ['task'])`): `apaevt_task` sends a `running`
-snapshot, then `begin`, `end` and `restart` with `name`, `projectId` and
-`source` (the `TaskEvent` union). An `end` carries `reason` when the run ended
-for one, such as `'user'` or `'ttl'`, and `'restart'` when a restart moved the
-control off its engine; drop the entry on every `end`, and its next request
-sends `begin`.
+snapshot, then a `begin` when a control's run begins and an `end` when it
+ends (the `TaskEvent` union). Each `begin` and `end` carries `name`,
+`projectId`, `source` and `controlId`, the control it is about (the
+`TaskEvent` union does not declare `controlId`; read it from the body). Key
+the list by `controlId`: several controls of one `projectId` + `source` can
+run at once (each person's development run, a team's deployed run), so those
+two name a pipeline, not a control. Add the entry on `begin` and drop the one
+whose `controlId` an `end` names, whatever its `reason`, if it has one (such
+as `'user'`, `'ttl'`, or `'restart'` when a restart moved the control off its
+engine: a restart keeps the control id, and the control's next request sends
+a `begin` for it). The
+`running` snapshot lists each active task by `id` (the control's address)
+with `projectId` and `source` and no `controlId`, so its rows cannot be
+matched to later events: to bring a list seeded from it up to date, remove
+the `task` monitor and add it again, which sends a new snapshot
+(`removeMonitor` unsubscribes a type only when its count reaches zero).
 
 ## Validate before you run
 

@@ -64,10 +64,12 @@ const TRANSACTION_ENDED = 'This transaction has ended (committed, rolled back or
 const TRANSACTION_PIPE_MIME = 'text/plain';
 
 /**
- * The code the server's commit refusal carries when nothing of the
- * transaction was committed, for certain: refused before COMMIT reached the
- * database (the transaction already aborted, or gone). Any other commit
- * failure carries none, and its outcome is unknown.
+ * The code a commit refusal carries only when nothing of the transaction can
+ * have been committed: no transaction open, one lost with its connection, or
+ * one the database had already aborted. A refusal carries none once a
+ * statement sent since begin may have committed part of the transaction, or
+ * work ran after begin on a database without transactions, and neither does
+ * a failure of the COMMIT itself: the outcome of each is unknown.
  */
 const TRANSACTION_NOT_COMMITTED = 'TRANSACTION_NOT_COMMITTED';
 
@@ -86,11 +88,20 @@ const TRANSACTION_NOT_COMMITTED = 'TRANSACTION_NOT_COMMITTED';
  * `SAVEPOINT <name>`, before sending more (on PostgreSQL the transaction stays
  * aborted until then and commit is refused).
  *
+ * Work a statement commits by itself stays committed. A statement sent with
+ * `query` may commit part of the transaction on its own (a commit sent as
+ * SQL, or one the database commits implicitly, such as DDL on MySQL and
+ * MariaDB), and on a database without transactions (ClickHouse) every
+ * statement is applied as it is sent. No rollback, close or reap undoes that
+ * work, and a rollback still answers `ok: true`. From then on a commit refusal
+ * carries no `TRANSACTION_NOT_COMMITTED`: its outcome is unknown.
+ *
  * The server reaps a pipe that receives no call for 60 seconds and rolls its
  * transaction back. The SDK sends no keepalive: keep a transaction's
  * statements together, and do not hold one open across a wait for a person.
- * After a reap the next call on the transaction fails with the server's error
- * and nothing of it is committed.
+ * After a reap the next call on the transaction fails with the server's
+ * error, and nothing of it is committed but what a statement committed by
+ * itself.
  */
 export interface DatabaseTransaction {
 	/** Whether the transaction still takes statements (no commit, rollback or close yet). */
@@ -101,14 +112,18 @@ export interface DatabaseTransaction {
 	query(options: { sql: string; params?: unknown[]; rowMode?: 'object' | 'array' }): Promise<{ rows: unknown[][] | Record<string, unknown>[]; affected_rows: number; truncated?: boolean }>;
 	/**
 	 * Commit and close the pipe, whatever the commit answers. Rejects once the
-	 * transaction has ended. A commit the server refused before the database
-	 * applied anything (PostgreSQL after a failed statement, a transaction
-	 * already lost) rejects with a PipeException whose `code` is
-	 * `TRANSACTION_NOT_COMMITTED`: nothing was committed. Every other failure
-	 * leaves the outcome unknown, whether the server reports it (the database
-	 * failed the COMMIT itself: a refusal, or a connection lost while it was
-	 * answered) or its answer never came (the connection lost, a request
-	 * timeout): the commit may have been applied.
+	 * transaction has ended. A refusal rejects with a PipeException whose
+	 * `code` is `TRANSACTION_NOT_COMMITTED` only when nothing of the
+	 * transaction can have been committed (no transaction open, one lost with
+	 * its connection, or one the database had already aborted, as PostgreSQL
+	 * does after a failed statement). A refusal carries no code once a
+	 * statement sent since the transaction began may have committed part of it,
+	 * or any work ran on a database without transactions (see
+	 * {@link DatabaseTransaction}). Every failure without that code leaves the
+	 * outcome unknown, whether the server reports it (such a refusal, or the
+	 * database failing the COMMIT itself: a refusal, or a connection lost while
+	 * it was answered) or its answer never came (the connection lost, a request
+	 * timeout): some or all of the transaction may have been committed.
 	 */
 	commit(): Promise<{ ok: boolean }>;
 	/**
@@ -118,7 +133,10 @@ export interface DatabaseTransaction {
 	 * closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`), `ok: false`
 	 * when it committed or when a commit's outcome is unknown (any other commit
 	 * failure, or an answer that never came or has not come yet): the server
-	 * may have applied it, so do not repeat its work then.
+	 * may have applied it, so do not repeat its work then. `ok` speaks of the
+	 * transaction's own end only: a rollback cannot undo work a statement
+	 * committed by itself before it (see {@link DatabaseTransaction}), and
+	 * still answers `ok: true`.
 	 */
 	rollback(): Promise<{ ok: boolean }>;
 	/** Close the pipe; a transaction not committed is rolled back by the server. Never rejects. */
@@ -150,9 +168,10 @@ class PipeTransaction implements DatabaseTransaction {
 	/**
 	 * 'open' until commit, rollback or close; 'committed' only after a commit the
 	 * server confirmed; 'ended' once it ended without a commit (rolled back,
-	 * closed, or a commit the server refused before the database applied
-	 * anything); 'unknown' while a commit is unanswered, and after any other
-	 * commit failure.
+	 * closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`: nothing of
+	 * it can have been committed); 'unknown' while a commit is unanswered, and
+	 * after any other commit failure: the server may have committed some or all
+	 * of it.
 	 */
 	private _state: 'open' | 'committed' | 'ended' | 'unknown' = 'open';
 
@@ -206,7 +225,7 @@ class PipeTransaction implements DatabaseTransaction {
 	 * Commit the transaction and close its pipe, whatever the commit answers.
 	 *
 	 * @returns `{ ok: true }` on success.
-	 * @throws Error if the transaction has ended; PipeException if the server refuses or fails the commit (nothing was committed only when its `code` is `TRANSACTION_NOT_COMMITTED`, otherwise the outcome is unknown); any other error (the connection lost, a timeout) leaves the outcome unknown.
+	 * @throws Error if the transaction has ended; PipeException if the server refuses or fails the commit (nothing was committed only when its `code` is `TRANSACTION_NOT_COMMITTED`, which a refusal carries only when nothing of the transaction can have been committed; otherwise the outcome is unknown); any other error (the connection lost, a timeout) leaves the outcome unknown.
 	 */
 	async commit(): Promise<{ ok: boolean }> {
 		// Step 1: only an open transaction commits
@@ -219,8 +238,8 @@ class PipeTransaction implements DatabaseTransaction {
 			this._state = 'committed';
 			return result;
 		} catch (err) {
-			// Step 3: only a refusal the server says came before the database applied anything ended the
-			// transaction without a commit; any other failure keeps the outcome unknown
+			// Step 3: only a refusal the server marks as committing nothing of the transaction ended it without a
+			// commit; any other failure keeps the outcome unknown
 			if (err instanceof PipeException && err.code === TRANSACTION_NOT_COMMITTED) {
 				this._state = 'ended';
 			}

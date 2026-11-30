@@ -376,6 +376,23 @@ def test_a_deploy_rail_hold_keeps_the_engine_from_aging_whatever_its_ttl():
     assert TaskEngine.ages.fget(t) is True
 
 
+def test_a_hold_kept_only_to_finish_requests_ages_whatever_its_ttl():
+    """A ttl-0 control's hold left on an engine its spec moved off no longer pins it; a control holding nothing gets no hold."""
+    # A ttl-0 hold pins the engine
+    t = _task()
+    t._holds = {}
+    TaskEngine.acquire(t, '=control/' + 'b' * 32, 0, True)
+    assert TaskEngine.ages.fget(t) is False
+
+    # Kept only to finish its requests there, it ages
+    TaskEngine.age_hold(t, '=control/' + 'b' * 32)
+    assert t._holds == {'=control/' + 'b' * 32: True} and TaskEngine.ages.fget(t) is True
+
+    # A control that holds nothing here is not given a hold
+    TaskEngine.age_hold(t, '=control/' + 'c' * 32)
+    assert set(t._holds) == {'=control/' + 'b' * 32}
+
+
 def test_an_unheld_engine_ages_from_its_last_activity_or_pipeline_event():
     """The engine is idle since the later of its last activity and last dev pipeline event."""
     t = _task()

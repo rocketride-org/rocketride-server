@@ -19,7 +19,6 @@ import runpy
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -1511,6 +1510,46 @@ def _inside(path: str, folder: str) -> bool:
     return os.path.commonpath([os.path.realpath(path), os.path.realpath(folder)]) == os.path.realpath(folder)
 
 
+@pytest.fixture
+def areas_in_tmp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Make this test's working areas inside its own pytest folder, so a failed assertion leaves none behind."""
+    # tempfile.mkdtemp, which makes each request's area, puts it under tempfile.tempdir when that is set. pytest
+    # owns tmp_path and deletes it with the runs it no longer keeps, whatever the test's outcome, while the
+    # test's own endInstance calls still check that each request deletes its area
+    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
+    return tmp_path
+
+
+class _CountingLock:
+    """A lock that counts the threads that have tried to take it, so a test can hold it until the rest wait on it."""
+
+    def __init__(self) -> None:
+        """An unheld lock that no thread has tried to take."""
+        # The lock itself, and the count of attempts with the condition that wakes whoever waits on the count
+        self._lock = threading.Lock()
+        self._counted = threading.Condition()
+        self.attempts = 0
+
+    def __enter__(self) -> None:
+        """Count this attempt, wake whoever waits on the count, then take the lock."""
+        # Step 1: the attempt is counted before the thread blocks, so the holder can see it is waiting
+        with self._counted:
+            self.attempts += 1
+            self._counted.notify_all()
+
+        # Step 2: then the thread waits for the lock like any other
+        self._lock.acquire()
+
+    def __exit__(self, *exc: Any) -> None:
+        """Release the lock."""
+        self._lock.release()
+
+    def wait_for_attempts(self, count: int, timeout: float = 10) -> bool:
+        """Wait until ``count`` threads have tried to take the lock; False when the timeout comes first."""
+        with self._counted:
+            return self._counted.wait_for(lambda: self.attempts >= count, timeout=timeout)
+
+
 def _cloned(clones: list):
     """A stand-in for pygit2.clone_repository that makes the folder, as a clone does, and records it."""
 
@@ -1526,6 +1565,7 @@ def _cloned(clones: list):
     return clone_repository
 
 
+@pytest.mark.usefixtures('areas_in_tmp_path')
 def test_two_callers_on_one_global_get_two_working_trees() -> None:
     """Two callers' init on one IGlobal make two repositories, each in that request's own working area."""
     # Step 1: one IGlobal with no repoPath, two callers' requests
@@ -1546,6 +1586,7 @@ def test_two_callers_on_one_global_get_two_working_trees() -> None:
     assert not os.path.exists(theirs['path'])
 
 
+@pytest.mark.usefixtures('areas_in_tmp_path')
 def test_the_configured_url_is_cloned_by_each_request_into_its_own_area() -> None:
     """A clone is one request's: the next request, even the same caller's, clones again into a new area."""
     clones: list = []
@@ -1571,6 +1612,7 @@ def test_the_configured_url_is_cloned_by_each_request_into_its_own_area() -> Non
         second.endInstance()
 
 
+@pytest.mark.usefixtures('areas_in_tmp_path')
 def test_a_failed_request_still_removes_its_working_tree() -> None:
     """The end of a request whose calls failed deletes its area all the same."""
     # Step 1: a request makes a repository, then a call fails
@@ -1587,13 +1629,20 @@ def test_a_failed_request_still_removes_its_working_tree() -> None:
 
 def test_parallel_first_calls_make_one_working_area(tmp_path) -> None:
     """Tool calls of one request racing for the working area make one folder, and the request's end deletes it."""
-    # Step 1: a working area that takes a moment to make, so parallel first calls overlap
+    # Step 1: the request, its area's lock counting the calls that reach it
+    inst = _request(_git_global())
+    lock = _CountingLock()
+    inst._area_lock = lock
     made = []
     guard = threading.Lock()
 
-    def slow_mkdtemp(prefix: str = '') -> str:
-        """Make a folder after a pause, recording each one made."""
-        time.sleep(0.02)
+    def held_mkdtemp(prefix: str = '') -> str:
+        """Make a folder once all eight calls have reached the area's lock, recording each one made."""
+        # Step 1: the call making the area holds the lock until the other seven wait on it, so every one of
+        # them reaches the lock before the area exists: the race is certain, not left to timing
+        lock.wait_for_attempts(8)
+
+        # Step 2: the folder, named by its count, so a second one made would be seen
         with guard:
             path = tmp_path / f'{prefix}{len(made)}'
             path.mkdir()
@@ -1601,9 +1650,8 @@ def test_parallel_first_calls_make_one_working_area(tmp_path) -> None:
         return str(path)
 
     # Step 2: eight first calls of one request ask for a folder in the area at once
-    inst = _request(_git_global())
     paths = []
-    with patch.object(tempfile, 'mkdtemp', side_effect=slow_mkdtemp):
+    with patch.object(tempfile, 'mkdtemp', side_effect=held_mkdtemp):
         threads = [
             threading.Thread(target=lambda index=index: paths.append(inst._area_path(None, f'repo{index}')))
             for index in range(8)
@@ -1613,24 +1661,35 @@ def test_parallel_first_calls_make_one_working_area(tmp_path) -> None:
         for thread in threads:
             thread.join(timeout=10)
 
-    # Step 3: one area holds every folder, and the end of the request deletes it
+    # Step 3: all eight raced at the lock, one area holds every folder, and the end of the request deletes it
+    assert lock.attempts == 8
     assert len(made) == 1 and len(paths) == 8 and all(_inside(path, made[0]) for path in paths)
     inst.endInstance()
     assert not os.path.exists(made[0])
 
 
+@pytest.mark.usefixtures('areas_in_tmp_path')
 def test_a_failed_clone_of_the_configured_url_is_an_error_without_credentials() -> None:
     """A configured clone that fails reports the URL without its credentials, and its area still goes."""
+    # Step 1: the library's error echoes the configured URL, credentials and all, as libgit2's errors can
     glb = _git_global('https://alice:secrettoken@example.com/acme/tools.git')
     inst = _request(glb)
-    with patch.object(_pygit2_stub, 'clone_repository', side_effect=_pygit2_stub.GitError('auth failed')):
+    echoed = 'unable to access https://alice:secrettoken@example.com/acme/tools.git/'
+    with patch.object(_pygit2_stub, 'clone_repository', side_effect=_pygit2_stub.GitError(echoed)):
         message = _err(_invoke(inst, 'git.ls_files', {}))
-    assert 'failed to clone' in message and 'secrettoken' not in message
+
+    # Step 2: the node names the repository and passes the library's reason on, neither with the credentials
+    assert 'failed to clone' in message and "'https://example.com/acme/tools.git'" in message
+    assert '<redacted>@example.com' in message
+    assert 'secrettoken' not in message and 'alice' not in message
+
+    # Step 3: the end of the request deletes the area the clone was given
     area = inst._work_dir
     inst.endInstance()
-    assert area is None or not os.path.exists(area)
+    assert area is not None and not os.path.exists(area)
 
 
+@pytest.mark.usefixtures('areas_in_tmp_path')
 @pytest.mark.parametrize('path', ['../escape', '/tmp/escape', 'sub/../../escape', '.'])
 def test_clone_and_init_stay_inside_the_working_area(path: str) -> None:
     """A path that is absolute or leads out of the working area is refused, so deleting the area deletes everything."""
@@ -1640,6 +1699,7 @@ def test_clone_and_init_stay_inside_the_working_area(path: str) -> None:
     inst.endInstance()
 
 
+@pytest.mark.usefixtures('areas_in_tmp_path')
 def test_clone_names_its_folder_after_the_repository() -> None:
     """With no path, a clone lands in a folder named after the repository, inside the area."""
     clones: list = []
@@ -1661,6 +1721,7 @@ def test_a_configured_local_path_is_opened_in_place_and_never_deleted(tmp_path: 
     assert (tmp_path / '.git').is_dir()
 
 
+@pytest.mark.usefixtures('areas_in_tmp_path')
 def test_nothing_of_a_caller_is_left_on_the_global() -> None:
     """After two callers' calls, the IGlobal holds only its configuration's location and credentials."""
     clones: list = []
@@ -1687,6 +1748,7 @@ def test_the_tools_tell_the_agent_to_push_what_it_keeps() -> None:
         assert 'no remote' in getattr(IInstance, name).__tool_meta__['description'], name
 
 
+@pytest.mark.usefixtures('areas_in_tmp_path')
 def test_the_end_of_a_request_releases_every_repository_it_opened_before_deleting_the_area() -> None:
     """Each repository the request opened, one a later init replaced included, is released before its folder goes."""
     # Step 1: two repositories made in turn, the second replacing the first as the request's
@@ -1720,6 +1782,7 @@ def test_the_end_of_a_request_releases_every_repository_it_opened_before_deletin
     assert released == [[1, 1]] and not os.path.exists(area) and inst._made == []
 
 
+@pytest.mark.usefixtures('areas_in_tmp_path')
 def test_init_never_reopens_the_configured_clone() -> None:
     """An init in a folder holding a repository (the configured clone's, by default) is refused, nothing replaced."""
     # Step 1: the request clones the configured URL into "repo"

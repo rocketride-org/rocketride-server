@@ -312,6 +312,37 @@ class _Recorder:
         return outcome
 
 
+class _ArrivalLock:
+    """A lock that counts the threads that have come to take it, so a test can hold one until the rest wait on it."""
+
+    def __init__(self):
+        """An unlocked lock no thread has come to yet."""
+        self._lock = threading.Lock()
+        self._arrived = 0
+        self._changed = threading.Condition()
+
+    def __enter__(self):
+        """Count this thread as arrived, then take the lock."""
+        # Step 1: count the arrival before blocking, so a holder waiting for it sees this thread at the lock
+        with self._changed:
+            self._arrived += 1
+            self._changed.notify_all()
+
+        # Step 2: take the lock, blocking while another thread holds it
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, *exc_info):
+        """Release the lock; an exception raised in the block propagates."""
+        self._lock.release()
+        return False
+
+    def wait_for_arrivals(self, count, timeout):
+        """True once ``count`` threads have come to take the lock; False if ``timeout`` seconds pass first."""
+        with self._changed:
+            return self._changed.wait_for(lambda: self._arrived >= count, timeout=timeout)
+
+
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     _reset_logs()
@@ -581,36 +612,47 @@ def test_create_database_refuses_empty_ttl():
 
 
 def test_concurrent_first_calls_of_one_request_create_exactly_one():
-    """The tool_daytona failure: unguarded check-then-act billed two databases."""
-    created = []
+    """The tool_daytona failure: unguarded check-then-act billed two databases.
 
-    def _slow_create(name, expires_at, schemas=None):
-        time.sleep(0.02)  # widen the race window
+    The first create is held until every call has come to find or create the
+    database, so the calls race for it while the first is still creating.
+    """
+    # Step 1: eight calls of one request, the request's database lock counting the calls that reach it
+    created = []
+    workers = 8
+    g = _global()
+    inst = _instance(g)
+    inst._database_lock = gate = _ArrivalLock()
+
+    def _held_create(name, expires_at, schemas=None):
+        """Create a database; the first create waits until every other call has come to the database lock."""
+        # Step 1: record the create, then hold the first one; one that never sees the others raises, failing its call
         created.append(name)
+        if len(created) == 1 and not gate.wait_for_arrivals(workers, timeout=5):
+            raise AssertionError('the other calls never reached the database lock during the first create')
         return {'id': f'db-{len(created)}'}
 
-    g = _global()
-    g.client = SimpleNamespace(create_database=_slow_create)
-    inst = _instance(g)
-
-    # Each worker keeps what its call returned, or what it raised
+    # Step 2: the race is forced: the other seven calls reach the lock while the first is still creating
+    g.client = SimpleNamespace(create_database=_held_create)
     results, errors = [], []
 
     def call():
-        """One tool call's lookup of the request's database."""
+        """One tool call's lookup of the request's database, keeping what it returned or what it raised."""
         try:
             results.append(inst._database())
         except Exception as e:  # noqa: BLE001 - every failure is asserted below
             errors.append(e)
 
-    threads = [threading.Thread(target=call) for _ in range(8)]
+    # Step 3: the eight calls at once
+    threads = [threading.Thread(target=call) for _ in range(workers)]
     for t in threads:
         t.start()
     for t in threads:
-        t.join()
+        t.join(timeout=10)
 
-    # Every call returned, all with the one database
-    assert errors == [] and len(results) == len(threads)
+    # Step 4: every call finished and returned, all with the one database
+    assert not any(t.is_alive() for t in threads)
+    assert errors == [] and len(results) == workers
     assert len(created) == 1, f'expected exactly one database, got {len(created)}'
     assert all(r is results[0] for r in results)
 

@@ -910,12 +910,15 @@ class TaskControl:
             through the control starts or joins that engine.
         draining: The engines this control's spec moved off while requests
             through it were open there, each held until its last one ends.
-        restarting: Set while a restart puts its spec on the control and
-            tells its listeners that the run moved; a request that would start
-            or join the engine the restart moved it to waits for it, so the
-            moved run's ``end`` reaches every listener before the new engine's
-            ``begin`` can. Only the restart that set it clears it: a later
-            restart of the control waits for it before setting its own.
+        restarting: Set while a restart (or a submit's other values) puts its
+            spec on the control and tells its listeners that the run moved; a
+            request that would start or join the engine the restart moved it
+            to waits for it, so the moved run's ``end`` reaches every listener
+            before the new engine's ``begin`` can. Set too while a request
+            that joined a running engine tells the control's ``begin``, so a
+            later move's ``end`` never overtakes it. Only whoever set it
+            clears it: a later restart of the control waits for it before
+            setting its own.
     """
 
     # Display id: the address
@@ -1056,9 +1059,10 @@ class TaskControl:
     # each keeps this control's hold until its last request ends
     draining: List[Drain] = field(default_factory=list, repr=False, compare=False)
 
-    # Set while a restart applies its spec and announces the move: the next
-    # engine's start waits for it, so the moved run's end is told first, and
-    # a later restart waits for it before setting its own
+    # Set while a restart applies its spec and announces the move, or while a
+    # join tells the run began: the next engine's start waits for a move, so
+    # the moved run's end is told first, and a later restart waits for either
+    # before setting its own
     restarting: Optional[asyncio.Event] = field(default=None, repr=False, compare=False)
 
     @property

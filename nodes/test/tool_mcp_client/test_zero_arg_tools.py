@@ -173,7 +173,7 @@ def _instance_with_cached_tool(tool):
     instance = IInstance.__new__(IInstance)
     instance.IGlobal = iglobal
     instance._settings = types.SimpleNamespace(serverName='cached')
-    instance._client, instance._rejoined, instance._session_lock = client, False, threading.Lock()
+    instance._client, instance._session_lock = client, threading.Lock()
     return instance, client
 
 

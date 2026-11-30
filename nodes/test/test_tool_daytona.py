@@ -229,7 +229,10 @@ class _FakeToolbox:
 
 
 class _FakeState:
-    """One caller's node state (``self.state``): JSON values with their ttl, and a lock per key."""
+    """One caller's node state (``self.state``): JSON values, the ttl each was written with, and a lock per key.
+
+    The ttl is recorded, not enforced: nothing here expires, so a test checks the ttl the node writes.
+    """
 
     def __init__(self):
         self.values = {}
@@ -258,6 +261,37 @@ class _FakeState:
             held = self._locks.setdefault(key, threading.RLock())
         with held:
             yield
+
+
+class _ArrivalLock:
+    """A lock that counts the threads that have come to take it, so a test can hold one until the rest wait on it."""
+
+    def __init__(self):
+        """An unlocked lock no thread has come to yet."""
+        self._lock = threading.Lock()
+        self._arrived = 0
+        self._changed = threading.Condition()
+
+    def __enter__(self):
+        """Count this thread as arrived, then take the lock."""
+        # Step 1: count the arrival before blocking, so a holder waiting for it sees this thread at the lock
+        with self._changed:
+            self._arrived += 1
+            self._changed.notify_all()
+
+        # Step 2: take the lock, blocking while another thread holds it
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, *exc_info):
+        """Release the lock; an exception raised in the block propagates."""
+        self._lock.release()
+        return False
+
+    def wait_for_arrivals(self, count, timeout):
+        """True once ``count`` threads have come to take the lock; False if ``timeout`` seconds pass first."""
+        with self._changed:
+            return self._changed.wait_for(lambda: self._arrived >= count, timeout=timeout)
 
 
 _CFG = {'apikey': 'dtn-key', 'api_url': '', 'target': '', 'snapshot': '', 'language': 'python', 'auto_stop_minutes': 5}
@@ -508,12 +542,20 @@ def test_a_missing_or_stopped_sandbox_is_recreated_and_the_new_id_saved(monkeypa
     assert [sandbox.id for sandbox in client.created] == ['sb-new'] and state.get(_key(glb)) == 'sb-new'
 
 
-def test_the_saved_id_expires_with_the_sandbox_and_each_use_restarts_it(monkeypatch):
-    """The id is kept for the auto-stop interval, written again by every call, as Daytona's idle timer restarts."""
+def test_each_use_rewrites_the_saved_id_with_the_auto_stop_ttl(monkeypatch):
+    """The saved id is written with the auto-stop interval as its TTL, and written again by each later call.
+
+    This checks the TTL the node hands the state server; the expiry itself is
+    the server's, and the fake state records the TTL without enforcing it.
+    """
+    # Step 1: the first call creates the sandbox and saves its id with the auto-stop interval as its TTL
     client, state = _FakeClient(_FakeSandbox()), _FakeState()
     glb = _begin(monkeypatch, client, auto_stop_minutes=7)
     inst = _instance(glb, state)
     inst.run_command({'command': 'ls'})
+    assert state.ttls == {_key(glb): 7 * 60}
+
+    # Step 2: with the recorded TTLs cleared, a later call on the same sandbox writes the id again with that TTL
     state.ttls.clear()
     inst.run_command({'command': 'ls'})
     assert state.ttls == {_key(glb): 7 * 60}
@@ -595,28 +637,40 @@ def test_two_first_requests_of_one_caller_keep_one_sandbox(monkeypatch):
 
 
 def test_parallel_first_calls_of_one_request_create_one_sandbox(monkeypatch):
-    """Tool calls of one request racing for the sandbox create one."""
-    # Step 1: six tool calls of one request, each worker keeping its result or what it raised
+    """Tool calls of one request racing for the sandbox create one, while all of them wait to find or create it."""
+    # Step 1: six tool calls of one request, the request's sandbox lock counting the calls that reach it
     client = _FakeClient(_FakeSandbox('sb-1'), _FakeSandbox('sb-2'))
     inst = _instance(_begin(monkeypatch, client), _FakeState())
+    inst._sandbox_lock = gate = _ArrivalLock()
+    workers = 6
     results, errors = [], []
 
+    def hold_the_first_create(sandbox):
+        """Keep the first create running until every other call has come to find or create the sandbox."""
+        # Step 1: only the first create waits; one that never sees the others raises, failing its call
+        if sandbox.id == 'sb-1' and not gate.wait_for_arrivals(workers, timeout=5):
+            raise AssertionError('the other calls never reached the sandbox lock during the first create')
+
+    # Step 2: the race is forced: the other five calls reach the lock while the first is still creating
+    client.on_create = hold_the_first_create
+
     def call():
-        """One tool call of the request."""
+        """One tool call of the request, keeping its result or what it raised."""
         try:
             results.append(inst.run_command({'command': 'ls'}))
         except Exception as e:  # noqa: BLE001 - every failure is asserted below
             errors.append(e)
 
-    threads = [threading.Thread(target=call) for _ in range(6)]
+    # Step 3: the six calls at once
+    threads = [threading.Thread(target=call) for _ in range(workers)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join(timeout=10)
 
-    # Step 2: every worker finished, every command succeeded, and one sandbox served them all
+    # Step 4: every worker finished, every command succeeded, and one sandbox served them all
     assert not any(thread.is_alive() for thread in threads)
-    assert errors == [] and len(results) == 6 and all(result['exit_code'] == 0 for result in results)
+    assert errors == [] and len(results) == workers and all(result['exit_code'] == 0 for result in results)
     assert [sandbox.id for sandbox in client.created] == ['sb-1']
 
 

@@ -121,7 +121,7 @@ def _request(g, client):
     instance = IInstance.__new__(IInstance)
     instance.IGlobal = g
     instance._settings = types.SimpleNamespace(serverName='srv')
-    instance._client, instance._rejoined, instance._session_lock = client, False, threading.Lock()
+    instance._client, instance._session_lock = client, threading.Lock()
     return instance
 
 

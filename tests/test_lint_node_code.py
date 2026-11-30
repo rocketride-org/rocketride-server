@@ -977,6 +977,26 @@ def test_an_annotated_alias_is_an_alias_and_a_bare_annotation_is_not(tmp_path):
     ) == [('param-in-global', "self.edge = cfg.get('maxEdge')")]
 
 
+def test_a_case_guard_and_a_handler_type_are_read_with_the_alias_in_effect(tmp_path):
+    """A case guard and an except clause's type run where they stand: a param read through an alias in either is refused."""
+    assert _param_reads(
+        tmp_path,
+        [
+            'cfg = self.config',
+            'match self.mode:',
+            "    case 'fast' if cfg.get('maxEdge'):",
+            '        pass',
+            'try:',
+            '    self.prepare()',
+            "except cfg.get('maxEdge', OSError):",
+            '    pass',
+        ],
+    ) == [
+        ('param-in-global', "case 'fast' if cfg.get('maxEdge'):"),
+        ('param-in-global', "except cfg.get('maxEdge', OSError):"),
+    ]
+
+
 @pytest.mark.parametrize('argv', [['--all'], ['no-such-node-dir'], ['--all', 'no-such-root']])
 def test_the_cli_refuses_what_it_cannot_lint(monkeypatch, argv):
     monkeypatch.setattr(LINT.sys, 'argv', ['lint-node-code.py', *argv])
@@ -1222,6 +1242,91 @@ def test_a_try_whose_handlers_let_a_release_fail_guards_nothing(tmp_path):
         },
     )
     assert _flagged(node) == [('close-unguarded', 'self.handle.close()'), ('close-unguarded', 'self.proc.kill()')]
+
+
+def test_a_raising_handler_ahead_of_a_containing_one_leaves_its_try_body_unguarded(tmp_path):
+    """The first handler a release's failure may enter decides; a handler it never enters does not."""
+    # Refused: an OSError enters the re-raising handler before the one that would contain it.
+    # Guarded: a ValueError handler never receives a release's failure, so the next handler decides
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except OSError:
+                            raise
+                        except Exception:
+                            pass
+                        try:
+                            self.proc.kill()
+                        except ValueError:
+                            raise
+                        except Exception as e:
+                            warning(str(e))
+            """
+        },
+    )
+    assert _flagged(node) == [('close-unguarded', 'self.handle.close()')]
+
+
+def test_a_release_in_a_case_guard_is_refused(tmp_path):
+    """A case guard runs where its match stands: a release in it, or in a method it calls, is refused."""
+    # A lambda in a guard is built, never called, so the release inside it runs nothing; the
+    # last case's release is inside a guarding try
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def close(self):
+                        match self.mode:
+                            case 'fast' if self.handle.close():
+                                pass
+                            case 'slow' if self._stop():
+                                pass
+                            case 'lazy' if (lambda: self.other.close()):
+                                pass
+                            case _:
+                                try:
+                                    self.tmp.unlink()
+                                except OSError as e:
+                                    warning(str(e))
+
+                    def _stop(self):
+                        self.proc.kill()
+            """
+        },
+    )
+    assert _flagged(node) == [
+        ('close-unguarded', "case 'fast' if self.handle.close():"),
+        ('close-unguarded', 'self.proc.kill()'),
+    ]
+
+
+def test_a_release_in_a_handler_type_is_refused(tmp_path):
+    """A handler's type is evaluated outside its try's guard: a release in a method it calls is refused."""
+    # The try body stays guarded: a type computed at run time may catch anything, and the handler raises nothing
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.tmp.unlink()
+                        except self._failures() as e:
+                            warning(str(e))
+
+                    def _failures(self):
+                        self.lock.release()
+                        return OSError
+            """
+        },
+    )
+    assert _flagged(node) == [('close-unguarded', 'self.lock.release()')]
 
 
 # =============================================================================

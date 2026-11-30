@@ -126,6 +126,24 @@ class _FailingState(_FakeState):
         raise RuntimeError('state.put: the server did not answer')
 
 
+class _SavedAfterRead(_FakeState):
+    """A caller's state in which another request of the caller saves its session just after the first read."""
+
+    def __init__(self, *, then):
+        """Empty; ``then`` is the session id the other request saves once the first read has answered."""
+        super().__init__()
+        self._then = then
+
+    def get(self, key, default=None):
+        """Answer the read; the first one is followed at once by the other request's save."""
+        # The value as read, then (once) the other request's save, as if it ran between this read and the next
+        value = super().get(key, default)
+        then, self._then = self._then, None
+        if then is not None:
+            self.put(key, then, ttl=60)
+        return value
+
+
 class _CountingLock:
     """A lock that counts the threads that asked for it, so a test can wait until they all queue on it."""
 
@@ -354,7 +372,8 @@ def test_two_callers_on_one_global_get_two_remote_sessions(monkeypatch):
 
 def test_a_callers_next_request_rejoins_the_same_session_and_starts_none(monkeypatch):
     """The caller's second request rejoins their session by the id in state; the session is not deleted between."""
-    # Step 1: the first request starts the session; its end leaves it on the server
+    # Step 1: the first request starts the session; its end leaves it on the server. The saved id is then left
+    # with a shortened keep time, so only the second request's renewal can bring back the full one
     server = _FakeServer()
     g = _remote(monkeypatch, server, sessionKeepMinutes=45)
     state = _FakeState()
@@ -362,8 +381,9 @@ def test_a_callers_next_request_rejoins_the_same_session_and_starts_none(monkeyp
     first._tool_invoke_dynamic(tool_name='srv.note', input_obj={'n': 1})
     first.endInstance()
     assert 's-2' in server.sessions and server.deleted == ['s-1']
+    state.ttls[_key(g)] = 1
 
-    # Step 2: the second request rejoins it, starting nothing, and the keep time restarts
+    # Step 2: the second request rejoins it, starting nothing, and the keep time restarts in full
     second = _request(g, state)
     assert second._tool_invoke_dynamic(tool_name='srv.note', input_obj={'n': 2}) == {'session': 's-2'}
     assert server.started == 2 and server.attached == ['s-2']
@@ -382,6 +402,64 @@ def test_a_session_the_server_ended_is_replaced_and_the_new_id_saved(monkeypatch
     again = _request(g, state)
     assert again._tool_invoke_dynamic(tool_name='srv.note', input_obj={}) == {'session': 's-3'}
     assert state.get(_key(g)) == 's-3'
+
+
+def test_a_rejoin_takes_the_session_another_request_saved_after_the_read(monkeypatch):
+    """A request that read one saved id rejoins the session another request of the caller saved before the renewal."""
+    # Step 1: two live sessions; the caller's state names the old one when the request reads it, and the one
+    # another request of the caller saved (the old id having expired in between) by the time it renews it
+    server = _FakeServer()
+    g = _remote(monkeypatch, server, sessionKeepMinutes=30)
+    server.sessions.update({'s-old': [], 's-new': []})
+    state = _SavedAfterRead(then='s-new')
+    state.put(_key(g), 's-old', ttl=60)
+
+    # Step 2: the call runs on the session the state names now, never on the one first read, and starts nothing
+    inst = _request(g, state)
+    assert inst._tool_invoke_dynamic(tool_name='srv.note', input_obj={}) == {'session': 's-new'}
+    assert server.attached == ['s-new'] and server.sessions['s-old'] == [] and server.started == 1
+
+    # Step 3: the other request's id stays saved, and this request's end keeps it for the full time
+    inst.endInstance()
+    assert state.get(_key(g)) == 's-new' and state.ttls[_key(g)] == 30 * 60
+
+
+def test_a_session_this_request_started_is_replaced_when_the_server_ends_it(monkeypatch):
+    """A session the request started and the server ended between two of its calls is replaced, as a rejoined one is."""
+    # Step 1: the request's first call starts its session; the server then ends it
+    server = _FakeServer()
+    g = _remote(monkeypatch, server)
+    state = _FakeState()
+    inst = _request(g, state)
+    assert inst._tool_invoke_dynamic(tool_name='srv.note', input_obj={'n': 1}) == {'session': 's-2'}
+    server.end('s-2')
+
+    # Step 2: the next call gets a 404, starts a new session, saves it in place of the ended one and runs on it;
+    # the call after it runs on the new session too
+    assert inst._tool_invoke_dynamic(tool_name='srv.note', input_obj={'n': 2}) == {'session': 's-3'}
+    assert inst._tool_invoke_dynamic(tool_name='srv.note', input_obj={'n': 3}) == {'session': 's-3'}
+    assert state.get(_key(g)) == 's-3' and server.started == 3
+
+
+def test_a_404_to_a_request_that_named_no_session_is_the_calls_error(monkeypatch):
+    """A server that gives no session id has no session to replace: its 404 is the call's error; nothing restarts."""
+    # Step 1: after the startup catalog read, the server's initialize gives no session id, and every request
+    # without one is answered 404
+    server = _FakeServer()
+    g = _remote(monkeypatch, server)
+
+    def start_without_id(client):
+        """Initialize as a server that keeps no session: counted, and no id given."""
+        server.started += 1
+
+    monkeypatch.setattr(_FakeHttpClient, 'start', start_without_id)
+    state = _FakeState()
+    inst = _request(g, state)
+
+    # Step 2: the call fails with the 404, after one start and no second, and nothing is saved for the caller
+    with pytest.raises(McpHttpStatusError):
+        inst._tool_invoke_dynamic(tool_name='srv.note', input_obj={})
+    assert server.started == 2 and state.values == {}
 
 
 def test_keep_zero_ends_the_remote_session_with_each_request(monkeypatch):
@@ -440,22 +518,29 @@ def test_parallel_first_calls_of_one_request_start_one_session(monkeypatch):
     start = _FakeHttpClient.start
 
     def held_start(client):
-        """Hold the start until released: the other calls arrive while it runs."""
-        # Say the start is under way, wait for the test's word, then start as the fake does
+        """Hold the start until released: the other calls arrive while it runs; a release that never comes fails."""
+        # Say the start is under way, then start only on the test's word: a wait that runs out fails the start,
+        # and with it the call, so the test sees a start that did not wait for all six calls
         starting.set()
-        release.wait(timeout=10)
+        if not release.wait(timeout=10):
+            raise AssertionError('the start was never released')
         start(client)
 
     monkeypatch.setattr(_FakeHttpClient, 'start', held_start)
 
     # Step 2: six calls enter together; once one is starting the session and all six have asked for the lock,
-    # the start is let go
+    # the start is let go. Each call's result or failure is kept, so a call that failed after it reached the
+    # server is seen
     entry = threading.Barrier(6)
+    results, errors = [], []
 
     def call():
-        """One tool call of the request, entering with the others."""
-        entry.wait(timeout=10)
-        inst._tool_invoke_dynamic(tool_name='srv.note', input_obj={})
+        """One tool call of the request, entering with the others; its result or its failure is recorded."""
+        try:
+            entry.wait(timeout=10)
+            results.append(inst._tool_invoke_dynamic(tool_name='srv.note', input_obj={}))
+        except Exception as e:  # noqa: BLE001 - every failure is asserted below
+            errors.append(e)
 
     threads = [threading.Thread(target=call) for _ in range(6)]
     for thread in threads:
@@ -465,8 +550,9 @@ def test_parallel_first_calls_of_one_request_start_one_session(monkeypatch):
     for thread in threads:
         thread.join(timeout=10)
 
-    # Step 3: one session was started for the request, and it took all six calls
+    # Step 3: one session was started for the request, and all six calls succeeded on it
     assert not any(thread.is_alive() for thread in threads)
+    assert errors == [] and results == [{'session': 's-2'}] * 6
     assert server.started == 2 and len(server.sessions['s-2']) == 6
 
 
@@ -610,25 +696,33 @@ def test_a_kept_session_is_kept_for_its_full_time_from_the_end_of_its_request(mo
 
 
 def test_request_ids_never_repeat_in_a_session_its_clients_share():
-    """Each client that attaches to one session sends ids of its own: never the 1 its initialize used."""
-    # Step 1: the streamable client, its requests recorded instead of sent
+    """Each client of one session sends ids of its own: none repeats the initialize's or another client's."""
+    # Step 1: the streamable client, its requests recorded instead of sent, the server naming session s-1
     sent = []
 
     def recorded(client):
-        """Record every request id ``client`` sends, answering each with an empty result."""
-        client._post_request_and_wait = lambda *, req_id, payload: (sent.append((req_id, payload['id'])), ({}, {}))[1]
+        """Record every request id ``client`` sends, answering each with an empty result; notifications are dropped."""
+        client._post_request_and_wait = lambda *, req_id, payload: (
+            sent.append((req_id, payload['id'])),
+            ({}, {'Mcp-Session-Id': 's-1'}),
+        )[1]
+        client._post_notification = lambda payload: None
         return client
 
-    # Step 2: two clients on one session, as two requests of the caller rejoin it, each sending twice
+    # Step 2: one client initializes the session; two more attach to it, as two later requests of the caller
+    # rejoin it, each sending twice
+    starter = recorded(McpStreamableHttpClient(endpoint='https://mcp.example.com/mcp'))
+    starter.start()
+    assert starter.session_id == 's-1'
     for _ in range(2):
         client = recorded(McpStreamableHttpClient(endpoint='https://mcp.example.com/mcp'))
-        client.attach('s-1')
+        client.attach(starter.session_id)
         client._request('tools/list', None)
         client._request('tools/list', None)
 
-    # Step 3: four requests, four distinct ids, each answered under the id it was sent with
+    # Step 3: five requests, the initialize among them, five distinct ids, each answered under the id it was sent with
     ids = [req_id for req_id, _ in sent]
-    assert len(set(ids)) == 4 and all(req_id == sent_id for req_id, sent_id in sent)
+    assert len(ids) == 5 and len(set(ids)) == 5 and all(req_id == sent_id for req_id, sent_id in sent)
 
 
 def test_the_node_passes_its_lints():
