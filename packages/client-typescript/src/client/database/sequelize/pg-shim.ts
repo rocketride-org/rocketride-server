@@ -37,9 +37,10 @@
  * Nested transactions: Sequelize takes a savepoint (`SAVEPOINT "<uuid>-sp-<n>"`)
  * and rolls back to it (`ROLLBACK TO SAVEPOINT "..."`), always quoting the
  * name. The database node maps savepoint statements onto nested transactions
- * only for an unquoted identifier, so the shim rewrites the quoted name to
- * one (see {@link nodeSavepoint}). `SET TRANSACTION` runs as an ordinary
- * statement inside the transaction.
+ * only for an unquoted identifier, so the shim rewrites every savepoint name,
+ * quoted or not, to one identifier per distinct name (see
+ * {@link nodeSavepoint}). `SET TRANSACTION` runs as an ordinary statement
+ * inside the transaction.
  */
 
 import type { DatabaseLike, DatabaseTransaction } from '../../database.js';
@@ -157,37 +158,46 @@ const NO_TRANSACTION =
 /** What a second `BEGIN` on one connection answers: Sequelize nests with a savepoint, never a second begin. */
 const ALREADY_IN_TRANSACTION = 'A transaction is already open on this connection: nest with a savepoint.';
 
-/** A savepoint statement whose name is quoted, as Sequelize writes every one. */
-const QUOTED_SAVEPOINT = /^\s*(SAVEPOINT|RELEASE\s+SAVEPOINT|ROLLBACK\s+TO\s+SAVEPOINT)\s+"((?:[^"]|"")+)"\s*;?\s*$/i;
+/**
+ * A savepoint statement in every form the database node maps: `SAVEPOINT x`, `RELEASE [SAVEPOINT] x` and
+ * `ROLLBACK TO [SAVEPOINT] x`, its name quoted (group 2, as Sequelize writes every one) or not (group 3).
+ */
+const SAVEPOINT_STATEMENT =
+	/^\s*(SAVEPOINT|RELEASE(?:\s+SAVEPOINT)?|ROLLBACK\s+TO(?:\s+SAVEPOINT)?)\s+(?:"((?:[^"]|"")+)"|([A-Za-z_\u0080-￿][A-Za-z0-9_$\u0080-￿]*))\s*;?\s*$/i;
 
 /**
- * Rewrite a quoted savepoint statement to the unquoted form the database node maps.
+ * Rewrite a savepoint statement to the identifier the database node maps, one per distinct savepoint name.
  *
- * The node runs `SAVEPOINT x`, `RELEASE SAVEPOINT x` and `ROLLBACK TO SAVEPOINT
- * x` as nested transactions, the only form that recovers after a failed
- * statement; a quoted name falls through as raw SQL. The node matches names
- * ignoring case, and two distinct quoted names must never become one (the
- * node resolves the newest of a name, so `"a-b"` and `"a_b"` merged would roll
- * back to the wrong savepoint). So the mapping is one-to-one: lowercase
- * letters and digits stay as they are, and every other character (an
- * uppercase letter, `_`, `-`, anything) becomes `_` and its code point as six
- * hex digits. The `sp_` prefix makes the identifier start with a letter.
+ * The node runs `SAVEPOINT x`, `RELEASE [SAVEPOINT] x` and `ROLLBACK TO
+ * [SAVEPOINT] x` as nested transactions, the only form that recovers after a
+ * failed statement; a quoted name falls through as raw SQL. The node matches
+ * names ignoring case and resolves the newest of a name, so two distinct
+ * names must never become one (`"a-b"` and `"a_b"` merged, or `"a"` and an
+ * unquoted `sp_a`, would roll back to the wrong savepoint). So every name is
+ * rewritten, quoted or not, one-to-one: an unquoted name is first folded to
+ * lower case as PostgreSQL folds it (so `A`, `a` and `"a"` stay one
+ * savepoint), then lowercase letters and digits stay as they are and every
+ * other character (an uppercase letter, `_`, `-`, anything) becomes `_` and
+ * its code point as six hex digits. The `sp_` prefix makes the identifier
+ * start with a letter.
  *
  * @param sql - A statement inside a transaction.
- * @returns The statement with its savepoint name unquoted, or the statement unchanged.
+ * @returns The statement with its savepoint name rewritten, or the statement unchanged.
  */
 function nodeSavepoint(sql: string): string {
-	// Step 1: only a savepoint statement with a quoted name is rewritten
-	const match = QUOTED_SAVEPOINT.exec(sql);
+	// Step 1: only a savepoint statement is rewritten
+	const match = SAVEPOINT_STATEMENT.exec(sql);
 	if (!match) {
 		return sql;
 	}
 
-	// Step 2: the same quoted name always maps to the same identifier, so SAVEPOINT, RELEASE and ROLLBACK TO
-	// agree, and two names map to one only when they are the same name
-	const quoted = match[2].replace(/""/g, '"');
+	// Step 2: the name as the database reads it: a quoted name as written, an unquoted one folded to lower case
+	const written = match[2] !== undefined ? match[2].replace(/""/g, '"') : match[3].replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+
+	// Step 3: the same name always maps to the same identifier, so SAVEPOINT, RELEASE and ROLLBACK TO agree, and
+	// two names map to one only when they are the same name
 	let name = 'sp_';
-	for (const char of quoted) {
+	for (const char of written) {
 		name += /^[a-z0-9]$/.test(char) ? char : '_' + (char.codePointAt(0) ?? 0).toString(16).padStart(6, '0');
 	}
 	return `${match[1].toUpperCase().replace(/\s+/g, ' ')} ${name}`;
@@ -343,8 +353,8 @@ export function makePgShim(ctx: ShimContext): PgShim {
 		 *   own, begun) and pins the transaction on `this._tx`.
 		 * - `COMMIT` → commits the open transaction (closing its pipe) then clears `_tx`.
 		 * - `ROLLBACK` → rolls the open transaction back (closing its pipe) then clears `_tx`.
-		 * - `SAVEPOINT`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT` → run on the
-		 *   transaction's pipe, a quoted name rewritten for the node ({@link nodeSavepoint}).
+		 * - `SAVEPOINT`, `RELEASE [SAVEPOINT]`, `ROLLBACK TO [SAVEPOINT]` → run on the
+		 *   transaction's pipe, the name (quoted or not) rewritten for the node ({@link nodeSavepoint}).
 		 * - `SET TRANSACTION` and every other statement → run on the
 		 *   transaction's pipe while one is open, standalone otherwise.
 		 *
@@ -428,7 +438,7 @@ export function makePgShim(ctx: ShimContext): PgShim {
 				return intercept();
 			}
 
-			// Any other statement: on the transaction's pipe while one is open (a quoted
+			// Any other statement: on the transaction's pipe while one is open (a
 			// savepoint name rewritten for the node), a standalone statement otherwise
 			const params = values !== undefined && values.length > 0 ? { params: values } : {};
 			const tx = this._tx;

@@ -1504,8 +1504,9 @@ export class RocketRideClient extends DAPClient {
 	/**
 	 * The environment a spec call sends: the client's `ROCKETRIDE_*` values
 	 * with the per-call values laid over them. `use()`, a spec `submit()`
-	 * and `restart()` all send it, so a restarted pipeline keeps what it
-	 * started with.
+	 * and `restart()` all send it. A restart keeps the client's own values
+	 * only: a one-off value passed to an earlier `use()` or `submit()` is
+	 * not kept, so pass it to `restart({ env })` again.
 	 *
 	 * @param env - Unfiltered per-call values merged over the filtered client environment.
 	 * @returns The environment map to send (empty when there is nothing to send).
@@ -1976,7 +1977,9 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * Your own dev run restarts with the environment `use()` sends: the
 	 * client's `ROCKETRIDE_*` values with `options.env` laid over them, the
-	 * top layer of its environment chain. A team's DEPLOYED run (`teamId`)
+	 * top layer of its environment chain. A one-off value passed to an
+	 * earlier `use()` or `submit()` is not kept: pass it in `options.env`
+	 * again, where it keeps its precedence. A team's DEPLOYED run (`teamId`)
 	 * takes no caller environment: the client's values are not sent for it,
 	 * and an `env` passed is forwarded as given and not applied.
 	 *
@@ -1996,10 +1999,11 @@ export class RocketRideClient extends DAPClient {
 			throw new Error('restart() needs the control id in options.token: read it with getTaskToken({ projectId, source }) first');
 		}
 
-		// Step 2: the environment use() sends, so your own dev run keeps the
-		// values it started with. A team's deployed run is not a spec control:
-		// the server keeps no caller environment for it, so only an explicit
-		// env goes, as submit() sends for a name
+		// Step 2: the environment use() sends: the client's own values, with
+		// this call's env over them (a one-off value an earlier use() carried
+		// is not kept unless passed again here). A team's deployed run is not
+		// a spec control: the server keeps no caller environment for it, so
+		// only an explicit env goes, as submit() sends for a name
 		const rocketEnv = options.teamId ? { ...(options.env ?? {}) } : this._rocketEnv(options.env);
 
 		// Step 3: one round-trip; the server puts the pipeline on the same

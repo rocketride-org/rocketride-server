@@ -87,6 +87,9 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t.engine_key = 'enginehash:user-1'
     t.engine_id = 1
     t.shared = False
+    # A request source's engine: it runs no work of its own, so it keeps no started values
+    t.self_driven = False
+    t.started_env = None
     # One hold, which lets the engine age: the control that started it
     t._holds = {'dev.user-1.acme.proj-test.src-id': True}
     t.dormant_reason = None
@@ -2713,6 +2716,22 @@ async def test_start_task_passes_only_the_token_hash_ahead_of_pipeline_args(monk
     assert [arg for arg in argv if arg.startswith('--data_token_sha256')][0] == expected
     assert not any(t._data_token in arg for arg in argv)
     assert not any(t._data_token in value for value in env.values())
+
+
+@pytest.mark.parametrize('self_driven', [True, False])
+async def test_a_self_driven_engines_started_values_are_the_ones_its_start_loaded(monkeypatch, self_driven):
+    """The building control's snapshot is replaced by what the start loads: a stored value changed since is the one run."""
+    # An engine built with the building control's values, whose owner's stored value changed before the start
+    t, _ = _startable_task(monkeypatch)
+    t.self_driven = self_driven
+    t.started_env = {'ROCKETRIDE_TONE': 'dry'} if self_driven else None
+    t._default_env = AsyncMock(return_value={'ROCKETRIDE_TONE': 'warm'})
+
+    with pytest.raises(_LaunchStop):
+        await TaskEngine.start_task(t)
+
+    # A self-driven engine is compared by the values it runs on; any other keeps none
+    assert t.started_env == ({'ROCKETRIDE_TONE': 'warm'} if self_driven else None)
 
 
 async def test_data_connection_presents_the_token(monkeypatch):

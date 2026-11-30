@@ -116,12 +116,28 @@ class ExecutionMixin(DAPClient):
             ) from err
 
     def _rocket_env(self, env: Optional[Dict[str, str]]) -> Dict[str, str]:
-        """The client's ``ROCKETRIDE_*`` values with per-call overrides on top."""
+        """
+        The environment a spec call sends: the client's ``ROCKETRIDE_*`` values with per-call overrides on top.
+
+        ``use()``, a spec ``submit()`` and ``restart()`` all send it. A restart
+        keeps the client's own values only: a one-off value passed to an
+        earlier ``use()`` or ``submit()`` is not kept, so pass it to
+        ``restart(env=...)`` again.
+
+        Args:
+            env: The call's own values, laid over the client's.
+
+        Returns:
+            The environment map to send (empty when there is nothing to send).
+        """
+        # Step 1: only the ROCKETRIDE_* entries of the client's environment go: the rest is not the server's
         rocket_env: Dict[str, str] = {}
         if hasattr(self, '_env'):
             for k, v in self._env.items():
                 if k.startswith('ROCKETRIDE_'):
                     rocket_env[k] = v
+
+        # Step 2: the call's own values win over the client's
         if env:
             rocket_env.update(env)
         return rocket_env
@@ -558,7 +574,9 @@ class ExecutionMixin(DAPClient):
 
         Your own dev run restarts with the environment ``use()`` sends: the
         client's ``ROCKETRIDE_*`` values with ``env`` laid over them, the
-        top layer of its environment chain.
+        top layer of its environment chain. A one-off value passed to an
+        earlier ``use()`` or ``submit()`` is not kept: pass it in ``env``
+        again, where it keeps its precedence.
 
         The scope IS the kind: pass ``team_id`` to address the team's
         DEPLOYED run; omit it to address your own dev run. A deployed run
@@ -602,10 +620,11 @@ class ExecutionMixin(DAPClient):
         if team_id:
             arguments['teamId'] = team_id
 
-        # Step 3: the environment use() sends, so your own dev run keeps the
-        # values it started with. A team's deployed run is not a spec
-        # control: the server keeps no caller environment for it, so only an
-        # explicit env goes, as submit() sends for a name
+        # Step 3: the environment use() sends: the client's own values, with
+        # this call's env over them (a one-off value an earlier use() carried
+        # is not kept unless passed again here). A team's deployed run is not
+        # a spec control: the server keeps no caller environment for it, so
+        # only an explicit env goes, as submit() sends for a name
         rocket_env = self._rocket_env(env) if not team_id else (env or {})
         if rocket_env:
             arguments['env'] = rocket_env

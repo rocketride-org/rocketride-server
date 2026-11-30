@@ -276,13 +276,44 @@ describe('pg-shim transactions', () => {
 	// Savepoints and SET TRANSACTION run on the transaction's pipe
 	// -------------------------------------------------------------------------
 
-	it('an unquoted SAVEPOINT runs on the pipe unchanged', async () => {
+	it('an unquoted savepoint name is folded to lower case and rewritten as a quoted one is', async () => {
 		const c = ctx();
 		const { Client } = makePgShim(c);
 		const client = new Client({});
 		await client.query('BEGIN');
-		await client.query('SAVEPOINT sp1');
-		expect(c.txs[0].statements).toEqual([{ sql: 'SAVEPOINT sp1' }]);
+		// PostgreSQL folds an unquoted name, so SP1, sp1 and "sp1" are one savepoint, and one identifier
+		await client.query('SAVEPOINT SP1');
+		await client.query('ROLLBACK TO SAVEPOINT sp1');
+		await client.query('RELEASE SAVEPOINT "sp1"');
+		expect(c.txs[0].statements.map((s) => s.sql)).toEqual(['SAVEPOINT sp_sp1', 'ROLLBACK TO SAVEPOINT sp_sp1', 'RELEASE SAVEPOINT sp_sp1']);
+	});
+
+	it('a quoted name and an unquoted name that would read alike stay two savepoints', async () => {
+		const c = ctx();
+		const { Client } = makePgShim(c);
+		const client = new Client({});
+		await client.query('BEGIN');
+		// "a" and sp_a are distinct savepoints: rolling back to "a" must reach the older one, never sp_a
+		await client.query('SAVEPOINT "a"');
+		await client.query('INSERT INTO t (v) VALUES (1)');
+		await client.query('SAVEPOINT sp_a');
+		await client.query('ROLLBACK TO SAVEPOINT "a"');
+		const sent = c.txs[0].statements.map((s) => s.sql);
+		const [quoted, unquoted, rolledBackTo] = [sent[0], sent[2], sent[3]].map((sql) => sql.split(' ').pop());
+		expect(quoted).not.toBe(unquoted);
+		expect(rolledBackTo).toBe(quoted);
+	});
+
+	it('the forms without the SAVEPOINT keyword are rewritten too, as the node maps them', async () => {
+		const c = ctx();
+		const { Client } = makePgShim(c);
+		const client = new Client({});
+		await client.query('BEGIN');
+		await client.query('SAVEPOINT "x-1"');
+		await client.query('ROLLBACK TO "x-1"');
+		await client.query('RELEASE "x-1";');
+		const name = 'sp_x_00002d1';
+		expect(c.txs[0].statements.map((s) => s.sql)).toEqual([`SAVEPOINT ${name}`, `ROLLBACK TO ${name}`, `RELEASE ${name}`]);
 	});
 
 	it("Sequelize's quoted savepoint names are rewritten to the identifier the node maps", async () => {

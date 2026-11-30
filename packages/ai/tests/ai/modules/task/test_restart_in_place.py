@@ -266,6 +266,58 @@ async def test_another_shape_keeps_the_old_hold_only_while_a_request_is_open_the
 
 
 @pytest.mark.asyncio
+async def test_a_slot_open_on_both_engines_of_a_moved_control_keeps_a_record_for_each(catalog, engines, monkeypatch):
+    """Slots are numbered per engine: the pipe finishing on the engine left and one opened on the new engine share one.
+
+    Both records are kept while their pipes are open. A frame naming its tree reaches its own pipe on its own
+    engine; a frame naming the slot alone (an older SDK) cannot say which and is refused, never sent to either.
+    """
+    # Every engine answers slot 1 to every open, on a tree of its own
+    sent, trees = [], {}
+
+    async def send(self, request):
+        """The engine's data path: slot 1, under the tree of this engine's launch."""
+        arguments = request['arguments']
+        sent.append((self, arguments.get('subcommand')))
+        if arguments.get('subcommand') == 'open':
+            return {'body': {'pipeId': 1, 'traceId': f'1.{trees.setdefault(self, len(trees) + 1)}.7'}}
+        return {'body': {'ok': True}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+
+    # A pipe open on the first engine, a restart onto another shape, then an open there: slot 1 both times
+    old = control.task
+    first = await _frame(conn, subcommand='open', object={'name': 'x'}, mimeType='text/plain')
+    await _restart(ts, control, _rewired())
+    second = await _frame(conn, subcommand='open', object={'name': 'y'}, mimeType='text/plain')
+    new = control.task
+    assert first['pipeId'] == second['pipeId'] == 1 and new is not old and first['traceId'] != second['traceId']
+    assert [record.engine for record in control.open_pipes[1]] == [old, new]
+
+    # Each tree reaches its own engine
+    sent.clear()
+    await _frame(conn, subcommand='write', pipeId=1, traceId=first['traceId'], data=b'x')
+    await _frame(conn, subcommand='write', pipeId=1, traceId=second['traceId'], data=b'x')
+    assert sent == [(old, 'write'), (new, 'write')]
+
+    # The slot alone names neither pipe: refused, nothing sent
+    sent.clear()
+    with pytest.raises(PermissionError, match='traceId'):
+        await _frame(conn, subcommand='write', pipeId=1, data=b'x')
+    assert sent == []
+
+    # The first pipe closes on its engine and retires its record alone; the slot then names the other pipe
+    await _frame(conn, subcommand='close', pipeId=1, traceId=first['traceId'])
+    assert [record.engine for record in control.open_pipes[1]] == [new]
+    await _frame(conn, subcommand='write', pipeId=1, data=b'x')
+    assert sent == [(old, 'close'), (new, 'write')]
+
+
+@pytest.mark.asyncio
 async def test_another_shape_with_nothing_open_lets_go_at_once_and_starts_nothing(catalog, engines, serving):
     """No request open: the hold goes at once by the hold rule; the next request starts the new engine."""
     ts = _server()
@@ -1049,9 +1101,16 @@ async def _racing_toned(ts, monkeypatch, tones, **arguments):
 
     Returns:
         Each call's result or exception, in the order of ``tones``, after the holder's.
+
+    Raises:
+        AssertionError: A call ended before every call reached the gate (it failed early), or not every call
+            reached it within the deadline; the calls are released and joined first either way.
     """
-    # Step 1: the engine start waits for the release; every arrival at the gate is counted
+    # Step 1: the engine start waits for the release; every arrival at the gate is counted, and the last one
+    # expected says so
     release = asyncio.Event()
+    expected = 1 + len(tones)
+    all_arrived = asyncio.Event()
 
     async def held_start(self, *, credential=None):
         """An engine that comes up once released."""
@@ -1064,8 +1123,10 @@ async def _racing_toned(ts, monkeypatch, tones, **arguments):
     try_start_lock = ts._engines.try_start_lock
 
     async def counting(key):
-        """The gate's lock, counting who reached it."""
+        """The gate's lock, counting who reached it and signalling when everyone has."""
         arrivals.append(key)
+        if len(arrivals) == expected:
+            all_arrived.set()
         return await try_start_lock(key)
 
     monkeypatch.setattr(ts._engines, 'try_start_lock', counting)
@@ -1087,10 +1148,22 @@ async def _racing_toned(ts, monkeypatch, tones, **arguments):
 
     holder = asyncio.ensure_future(start(sharing._copy(instructions=['${' + TONE + '}']), tones[0]))
     calls = [asyncio.ensure_future(start(_toned(), tone)) for tone in tones]
-    while len(arrivals) < 1 + len(tones):
-        await asyncio.sleep(0)
-    release.set()
-    return await asyncio.gather(holder, *calls, return_exceptions=True)
+    tasks = [holder, *calls]
+
+    # Step 3: wait, with a deadline, for every call at the gate or for a call ending first: nothing can end
+    # before the gate opens, so one that did failed before it reached the gate
+    arrived = asyncio.ensure_future(all_arrived.wait())
+    try:
+        done, _ = await asyncio.wait([arrived, *tasks], timeout=5, return_when=asyncio.FIRST_COMPLETED)
+        early = [task for task in tasks if task in done]
+        assert not early, f'a call ended before every call reached the gate: {early[0].exception()!r}'
+        assert arrived in done, f'only {len(arrivals)} of {expected} calls reached the gate'
+    finally:
+        # Step 4: whatever happened, the gate opens and every call is joined, so none outlives the test
+        arrived.cancel()
+        release.set()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+    return results
 
 
 @pytest.mark.asyncio
@@ -1214,6 +1287,158 @@ async def test_the_moved_runs_end_reaches_listeners_before_the_new_engine_starts
     # The end was told first; the racing request then started the engine of the new key
     assert order == ['end told', 'engine started'] and not control.moved
     assert listener.send_event.await_args_list[0].args[0] == 'apaevt_task'
+
+
+def _task_events(listener) -> list:
+    """The ``(action, controlId, engineKey)`` of every task-channel event ``listener`` received, in order."""
+    # Each event the listener was sent, read off its body
+    bodies = [call.kwargs['body'] for call in listener.send_event.await_args_list if call.args[0] == 'apaevt_task']
+    return [(body['action'], body['controlId'], body.get('engineKey')) for body in bodies]
+
+
+@pytest.mark.asyncio
+async def test_a_moved_control_joining_a_running_engine_is_told_begun_once(catalog, engines):
+    """The engine of its new key already runs for another control: the join starts nothing, so the server tells the begin.
+
+    Two requests race to wake the control; only the one whose hold moved it onto the engine tells it, once.
+    """
+    # The moved control's new shape already runs, for another project of the same owner
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    other = await _start(ts, dict(_rewired(), project_id='docBrainCopy'))
+    await _restart(ts, control, _rewired())
+    assert control.moved and control.spec_engine_key == other.task.engine_key
+    listener = _task_listener(ts)
+
+    first, second = await asyncio.gather(ts.ensure_engine(control), ts.ensure_engine(control))
+
+    # Both answer the running engine; the listener heard the control's run begin, once, on that engine
+    assert first is second is other.task and control.task is other.task and not control.moved
+    assert _task_events(listener) == [('begin', control.key, other.task.engine_key)]
+
+
+@pytest.mark.asyncio
+async def test_a_dormant_control_joining_the_engine_another_holder_started_again_is_told_begun(catalog, engines, clock):
+    """Its engine stopped on its timer and another holder's request started it again: the join tells the begin."""
+    # Two controls of one engine, both dormant once it stops on its inactivity timer
+    ts = _server()
+    control = await _start(ts, _pipeline(), ttl=3600)
+    keeper = await _start(ts, sharing._copy(), ttl=3600)
+    await sharing._idle_out(ts, clock)
+    assert control.dormant and keeper.dormant
+
+    # The keeper's request starts the engine again (that start tells its own holders); the control's joins it
+    started = await ts.ensure_engine(keeper)
+    listener = _task_listener(ts)
+    joined = await ts.ensure_engine(control)
+
+    # The join told the control's begin, once, naming the engine
+    assert joined is started and control.task is started
+    assert _task_events(listener) == [('begin', control.key, started.engine_key)]
+
+
+@pytest.mark.asyncio
+async def test_a_request_whose_spec_a_restart_replaced_in_the_gate_builds_nothing(catalog, engines, monkeypatch):
+    """A restart under the same key while the request waited in the start gate: its captured pair is refused, not built.
+
+    The key alone cannot tell: the restart put a new spec and a new pending shape on the control under the same
+    engine key, and the request would build the new spec with the old shape's default values.
+    """
+    # A moved control, and the start gate of its new key held as another starter of that key would hold it
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    await _restart(ts, control, _rewired())
+    key = control.spec_engine_key
+    take = ts._engines.try_start_lock
+    await take(key)
+    arrived = asyncio.Event()
+
+    async def arriving(gate_key):
+        """The gate's lock, saying when the request reached it."""
+        arrived.set()
+        return await take(gate_key)
+
+    monkeypatch.setattr(ts._engines, 'try_start_lock', arriving)
+    request = asyncio.ensure_future(ts.ensure_engine(control))
+    try:
+        # The request waits in the gate; a restart of the same spec lands: the same key, a new spec and shape
+        await asyncio.wait_for(arrived.wait(), 5)
+        await _restart(ts, control, _rewired())
+        assert control.spec_engine_key == key
+    finally:
+        ts._engines.release_lock(key)
+
+    # The request is refused as a restart during its start, and nothing was built for the pair it held
+    with pytest.raises(TaskError) as err:
+        await asyncio.wait_for(request, 5)
+    assert err.value.code == TaskError.ENGINE_UNAVAILABLE and 'restarted' in str(err.value)
+    assert key not in dict(ts._engines) and control.moved
+
+    # The next request starts the engine of the spec on the control now
+    engine = await ts.ensure_engine(control)
+    assert engine.engine_key == key and control.task is engine and not control.moved
+
+
+@pytest.mark.asyncio
+async def test_a_later_restart_waits_for_an_earlier_one_still_telling_its_move(catalog, engines, monkeypatch):
+    """The earlier restart's barrier stays until its end is told: a later restart neither replaces nor clears it.
+
+    A request arriving meanwhile waits on that barrier too, so no engine starts before the moved run's end is told.
+    """
+    # A running control whose first restart is held inside the announcement of its move
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    reached, release = asyncio.Event(), asyncio.Event()
+    order = []
+    announce = ts._announce_moved
+    started = TaskEngine.start_task
+
+    async def held_announcement(moved):
+        """The move's announcement, held until the test lets it go, recorded when told."""
+        reached.set()
+        await release.wait()
+        await announce(moved)
+        order.append('end told')
+
+    async def recorded_start(self, *, credential=None):
+        """The engine start, recorded in the order of what happened."""
+        order.append('engine started')
+        await started(self, credential=credential)
+
+    ts._announce_moved = held_announcement
+    monkeypatch.setattr(TaskEngine, 'start_task', recorded_start)
+    first = asyncio.ensure_future(_restart(ts, control, _rewired()))
+    await asyncio.wait_for(reached.wait(), 5)
+    barrier = control.restarting
+
+    # Every wait on the first restart's barrier is counted, so the test knows when both latecomers are waiting
+    waiting = asyncio.Event()
+    waiters = []
+    wait = barrier.wait
+
+    async def counted_wait():
+        """The barrier's wait, counting who waits on it."""
+        waiters.append(True)
+        if len(waiters) == 2:
+            waiting.set()
+        return await wait()
+
+    barrier.wait = counted_wait
+
+    # A second restart and a request arrive while the first is still telling its move: both wait on its barrier
+    second = asyncio.ensure_future(_restart(ts, control, _rewired('table')))
+    request = asyncio.ensure_future(ts.ensure_engine(control))
+    try:
+        await asyncio.wait_for(waiting.wait(), 5)
+        assert control.restarting is barrier and not second.done() and not request.done()
+    finally:
+        release.set()
+
+    # Both restarts finish, the barrier is cleared by its own restart, and the engine started only after the end
+    await asyncio.wait_for(asyncio.gather(first, second), 5)
+    await asyncio.wait_for(request, 5)
+    assert control.restarting is None
+    assert order.index('end told') < order.index('engine started')
 
 
 @pytest.mark.asyncio
