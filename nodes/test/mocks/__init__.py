@@ -54,12 +54,12 @@ Mock Coverage (all external calls go through mocks when RR_MOCK is set):
   chromadb, pymilvus, astrapy, elasticsearch, opensearchpy (index_search)
 
 LLM credential placeholders (pipeline injects when RR_MOCK): anthropic, xai,
-openai, perplexity, deepseek, mistral, vision_mistral, gemini, ibm_watson, bedrock.
+openai, perplexity, deepseek, mistral, vision_mistral, gemini, bedrock.
 
-Not mocked (native SDK; would need mocks for full test): Mistral SDK, Google genai,
-IBM Watson. Bedrock uses langchain mocks + credential placeholders.
+Not mocked (native SDK; would need mocks for full test): Mistral SDK, Google genai.
+Bedrock uses langchain mocks + credential placeholders.
 Not mocked (tests use requires= or skip): OCR (img2table/opencv), embedding
-transformer (sentence-transformers), NER (transformers), ibm_watsonx_ai.
+transformer (sentence-transformers), NER (transformers).
 
 Directory Structure:
 --------------------

@@ -30,7 +30,6 @@ services:
     ports:
       - '${ENGINE_PORT:-5565}:5565'
     environment:
-      - ROCKETRIDE_LOG_LEVEL=${ROCKETRIDE_LOG_LEVEL:-info}
       - POSTGRES_URL=postgresql://${POSTGRES_USER:-rocketride}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-rocketride}
       - MILVUS_HOST=milvus
       - MILVUS_PORT=19530

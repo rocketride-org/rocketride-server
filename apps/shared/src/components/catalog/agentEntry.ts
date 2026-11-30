@@ -15,7 +15,7 @@
 // node:test.
 // =============================================================================
 
-import { formatCategory } from './formatCategory';
+import { formatCategory } from 'shell';
 
 /** What the UI calls a published pipeline: an agent row's sublabel. */
 export const AGENT_LABEL = 'Agent';

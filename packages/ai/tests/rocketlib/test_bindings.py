@@ -430,14 +430,18 @@ def test_10000_bindings_on_one_slot_leave_no_instance_behind(endpoint):
 
 
 def test_binding_construction_stays_cheap(endpoint):
-    """Constructing a node's instance for a binding costs under 50 us on the C++ path."""
+    """Constructing a node's instance for a binding costs under 50 us on the C++ path, however busy the machine is."""
     import time
 
+    # The node whose instance a touched binding constructs
     pipe = endpoint.getPipe('none')
     node = _node(pipe, 'response_1')
     endpoint.putPipe(pipe)
 
-    def cycle(touch, n=2000):
+    def cycle(touch, n=20):
+        """Seconds per binding over n bindings, each constructing the node's instance when ``touch`` is set."""
+        # Take and give back n bindings; a touch constructs the instance and
+        # the put ends it, so a touched round pays for both and a bare one for neither
         started = time.perf_counter()
         for _ in range(n):
             pipe = endpoint.getPipe('none')
@@ -446,12 +450,21 @@ def test_binding_construction_stays_cheap(endpoint):
             endpoint.putPipe(pipe)
         return (time.perf_counter() - started) / n
 
-    # Warm up, then measure the difference the construction makes
+    # Warm up, then time many short rounds with the construction and without
+    # it, alternating, so both kinds run under the same conditions. A busy
+    # machine only ever adds time to a round (the thread preempted, its cache
+    # evicted, a garbage collection landing in it), never takes any away, so
+    # the fastest round of each kind is its cost with nothing else in the way,
+    # and the difference between the two is the construction alone. One long
+    # timed loop per kind instead averaged every interruption into the result
     cycle(True, 200)
-    without = cycle(False)
-    with_instance = cycle(True)
+    touched, bare = [], []
+    for _ in range(200):
+        touched.append(cycle(True))
+        bare.append(cycle(False))
+    cost = min(touched) - min(bare)
 
-    assert with_instance - without < 50e-6, f'{(with_instance - without) * 1e6:.1f} us per instance'
+    assert cost < 50e-6, f'{cost * 1e6:.1f} us per instance'
 
 
 def test_a_failing_end_instance_is_the_puts_error_and_the_slot_is_still_free(monkeypatch):

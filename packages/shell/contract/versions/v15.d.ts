@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-11-29T22:13:43.492Z
-// Source commit: 18251946a2a0d5ee090a597848720c9fe9a6ce76
+// Generated:     2026-11-30T05:39:14.670Z
+// Source commit: b078e707cdd8660e037727c99bb0e53d94023ea4
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -16165,6 +16165,14 @@ export declare function isAgent(entry: Pick<LaunchableEntry, "kind">): boolean;
  */
 export declare function switchAppRequestOf(entry: LaunchableEntry): ShellConnectionEventMap["shell:switchApp"];
 /**
+ * The label a person reads for a stored catalog category. Only the label
+ * changes: callers keep the stored value as their key.
+ *
+ * @param cat - The category as stored in the manifest (e.g. "tools", "pipeline").
+ * @returns The display label (e.g. "Tools", "Agents").
+ */
+export declare function formatCategory(cat: string): string;
+/**
  * Formatting utilities for the Server Monitor module.
  */
 /** Format seconds into a human-readable duration string (e.g. "4d 7h 23m"). */
@@ -16968,6 +16976,7 @@ export declare const shellApi: {
     readonly versionedEntryUrl: typeof versionedEntryUrl;
     readonly isAgent: typeof isAgent;
     readonly switchAppRequestOf: typeof switchAppRequestOf;
+    readonly formatCategory: typeof formatCategory;
     readonly BxPlusSquare: IconComponent;
     readonly BxPlusSquareSolid: IconComponent;
     readonly BxLock: IconComponent;

@@ -25,6 +25,7 @@
 import React, { ReactElement, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Button } from 'shell';
+import type { ICallExampleParam } from '../../panels/params/callExamples';
 import EndpointInfoModal from './EndpointInfoModal';
 import type { EndpointKeyMinter } from './endpointKey';
 import { actionButtons, openToolNotes, sourceEndpointNote } from './openTool';
@@ -111,6 +112,8 @@ export interface IPipelineActionsProps {
 	displayName?: string;
 	/** Mints the owner's scoped key for the endpoint (the modal's Create API key; plan §2.4). Absent = the host cannot mint. */
 	onCreateEndpointKey?: EndpointKeyMinter;
+	/** The pipeline's public parameters, each with the value the modal's call examples pass (see `pipelineExampleParams`); absent = none shown. */
+	params?: ICallExampleParam[];
 }
 
 // =============================================================================
@@ -130,28 +133,42 @@ function getEndpointInfo(notes?: (string | Record<string, unknown>)[], sourceId?
 // Component
 // =============================================================================
 
-export default function PipelineActions({ notes, tools: toolsProp, sourceId, disabled = false, host, onOpenLink, onOpenTool, startTool, onStartTool, displayName, onCreateEndpointKey }: IPipelineActionsProps): ReactElement | null {
+/**
+ * The action strip of one source or node: a running one's front-end buttons
+ * and Endpoint Info, with the endpoint modal that button opens; for a request
+ * source that is not live, its start button, drawn alone.
+ *
+ * @param props - {@link IPipelineActionsProps}.
+ * @returns The strip, or null when there is nothing to act on.
+ */
+export default function PipelineActions({ notes, tools: toolsProp, sourceId, disabled = false, host, onOpenLink, onOpenTool, startTool, onStartTool, displayName, onCreateEndpointKey, params }: IPipelineActionsProps): ReactElement | null {
+	// The source's own endpoint note, which the Endpoint Info button and its modal show
 	const endpointInfo = useMemo(() => getEndpointInfo(notes, sourceId), [notes, sourceId]);
 	// The node's own buttons: one per open-tool note the server filled. Shown
 	// only when the host can open a tool document.
 	const tools = useMemo(() => (onOpenTool ? (toolsProp ?? openToolNotes(notes)) : []), [notes, toolsProp, onOpenTool]);
-	// A start button stands alone: the node it belongs to is not live, so it has no notes.
+	// The strip: a start button stands alone (the node it belongs to is not
+	// live, so it has no notes); otherwise the front-end buttons, then Endpoint
+	// Info when there is an endpoint
 	const buttons = useMemo(() => (startTool && onStartTool ? [startActionButton(startTool, disabled)] : actionButtons(tools, endpointInfo !== null, disabled)), [startTool, onStartTool, tools, endpointInfo, disabled]);
 	const [isModalOpen, setIsModalOpen] = useState(false);
 
 	/** One button's press: start the run, open the node's front end, or show the endpoint. */
 	const handlePress = (button: IActionButton): void => {
+		// Start presses Play; a front-end button opens its tool; Endpoint Info opens the modal
 		if (button.kind === 'start') onStartTool?.();
 		else if (button.tool) onOpenTool?.(button.tool.appId, button.tool.address, button.tool.nodeId);
 		else setIsModalOpen(true);
 	};
 
+	// Nothing to act on: no strip at all
 	if (buttons.length === 0) return null;
 
 	// Stock Buttons only, at the mini (canvas-node) size — the 26px small tier
 	// overflows the node card. Clicks stop at the container so a press never
 	// bubbles into canvas node selection/drag. A disabled strip (replay) is
-	// inert to the keyboard too, not only dimmed.
+	// inert to the keyboard too, not only dimmed. The modal's call examples
+	// pass the pipeline's parameters, as the Catalog's dialog does.
 	return (
 		<>
 			<div style={styles.container} onClick={(e: React.MouseEvent) => e.stopPropagation()}>
@@ -161,7 +178,7 @@ export default function PipelineActions({ notes, tools: toolsProp, sourceId, dis
 					</Button>
 				))}
 			</div>
-			{endpointInfo && <EndpointInfoModal endpointInfo={endpointInfo} isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} onOpenLink={onOpenLink} tool={tools.find((t) => t.appId === endpointInfo['open-tool'])} onOpenTool={onOpenTool} displayName={displayName} host={host} onCreateEndpointKey={onCreateEndpointKey} />}
+			{endpointInfo && <EndpointInfoModal endpointInfo={endpointInfo} isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} onOpenLink={onOpenLink} tool={tools.find((t) => t.appId === endpointInfo['open-tool'])} onOpenTool={onOpenTool} displayName={displayName} host={host} onCreateEndpointKey={onCreateEndpointKey} params={params} />}
 		</>
 	);
 }

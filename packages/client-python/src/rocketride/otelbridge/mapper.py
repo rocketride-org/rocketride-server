@@ -199,7 +199,6 @@ _GENAI_PROVIDERS: Dict[str, str] = {
     'llm_deepseek': 'deepseek',
     'llm_perplexity': 'perplexity',
     'llm_xai': 'x_ai',
-    'llm_ibm_watson': 'ibm.watsonx.ai',
     'embedding_openai': 'openai',
 }
 

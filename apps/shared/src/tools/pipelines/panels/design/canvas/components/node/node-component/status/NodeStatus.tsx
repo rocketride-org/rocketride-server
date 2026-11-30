@@ -27,6 +27,7 @@ import type { EndpointKeyMinter } from 'shared/tools/pipelines/components/pipeli
 import type { OpenToolHandler } from 'shared/tools/pipelines/components/pipeline-actions/PipelineActions';
 import type { IOpenToolNote } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import type { IStartToolButton } from 'shared/tools/pipelines/components/pipeline-actions/openWhenReady';
+import type { ICallExampleParam } from 'shared/tools/pipelines/panels/params/callExamples';
 
 import { ITaskStatus, ITaskState } from '../../../../types';
 import { PipelineActions } from 'shared/tools/pipelines/components/pipeline-actions';
@@ -88,6 +89,8 @@ interface INodeStatusProps {
 	onCreateEndpointKey?: EndpointKeyMinter;
 	/** Display name for the source node (the endpoint modal's title). */
 	displayName?: string;
+	/** The pipeline's public parameters with their example values, for the source's endpoint modal. */
+	params?: ICallExampleParam[];
 	/** A request source's button while its run is not live (W1); null or absent = none. */
 	startTool?: IStartToolButton | null;
 	/** Presses Play for {@link startTool} and records that its front end is wanted. */
@@ -96,7 +99,15 @@ interface INodeStatusProps {
 	waitText?: string | null;
 }
 
-export default function NodeStatus({ componentProvider, isSourceNode, taskStatus, componentPipeCounts, totalPipes, onOpenStatus, onOpenLink, onOpenTool, openTools, serverHost, onCreateEndpointKey, displayName, startTool, onStartTool, waitText }: INodeStatusProps): ReactElement | null {
+/**
+ * The status footer of one canvas node: a source's run dashboard and action
+ * strip (a request source that is not live shows its start button instead),
+ * or another node's pipe progress and front-end button.
+ *
+ * @param props - {@link INodeStatusProps}.
+ * @returns The footer, or null when there is nothing to show.
+ */
+export default function NodeStatus({ componentProvider, isSourceNode, taskStatus, componentPipeCounts, totalPipes, onOpenStatus, onOpenLink, onOpenTool, openTools, serverHost, onCreateEndpointKey, displayName, params, startTool, onStartTool, waitText }: INodeStatusProps): ReactElement | null {
 	// A request source that is not live: its start button, drawn alone
 	const startActions = startTool && onStartTool ? <PipelineActions startTool={startTool} onStartTool={onStartTool} displayName={displayName} /> : null;
 
@@ -114,14 +125,17 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 		// The status line: the wanted open's wait message while it waits, else the run's own
 		const statusText = waitText ?? taskStatus.status;
 
+		// Where the run is: starting or running, or over (completed or cancelled)
 		const runningStates = [ITaskState.STARTING, ITaskState.INITIALIZING, ITaskState.RUNNING];
 		const isRunning = runningStates.includes(taskStatus.state) && !taskStatus.completed;
 		const isCompleted = taskStatus.completed || taskStatus.state === ITaskState.COMPLETED || taskStatus.state === ITaskState.CANCELLED;
 
+		// The counts the footer reads, and whether anything failed
 		const completedCount = taskStatus.completedCount || 0;
 		const failedCount = taskStatus.failedCount || 0;
 		const hasErrors = failedCount > 0 || (taskStatus.errors && taskStatus.errors.length > 0);
 
+		// The time since the run started, in whole seconds
 		const currentTimeSeconds = Math.floor(Date.now() / 1000);
 		const elapsed = taskStatus.startTime > 0 ? Math.max(0, currentTimeSeconds - taskStatus.startTime) : 0;
 
@@ -137,7 +151,8 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 			</a>
 		) : null;
 
-		const pipelineActions = <PipelineActions notes={taskStatus.notes} tools={openTools} sourceId={componentProvider} host={serverHost} onOpenLink={onOpenLink} onOpenTool={onOpenTool} onCreateEndpointKey={onCreateEndpointKey} displayName={displayName} />;
+		// The source's action strip; its endpoint modal shows the pipeline's parameters
+		const pipelineActions = <PipelineActions notes={taskStatus.notes} tools={openTools} sourceId={componentProvider} host={serverHost} onOpenLink={onOpenLink} onOpenTool={onOpenTool} onCreateEndpointKey={onCreateEndpointKey} displayName={displayName} params={params} />;
 
 		// ── Starting / Initializing ──────────────────────────────────────
 		if (isRunning && (taskStatus.state === ITaskState.STARTING || taskStatus.state === ITaskState.INITIALIZING)) {

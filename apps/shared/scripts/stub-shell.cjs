@@ -17,8 +17,11 @@
  * name, title and disabled state; ConfirmDialog as nothing, since a closed
  * dialog draws nothing; StatusBadge as a span carrying its variant; Modal
  * inline as its title, body and footer, since an open dialog draws them),
- * and leaves every other export undefined, matching what the tests already
- * tolerate. Loaded via `--require` before tsx starts resolving test files.
+ * serves the shell's own category formatter (a pure module, loaded from its
+ * source on first use, so the catalog's tests read the labels the shell
+ * serves and no copy can drift), and leaves every other export undefined,
+ * matching what the tests already tolerate. Loaded via `--require` before
+ * tsx starts resolving test files.
  *
  * 'rocketride' is NOT stubbed: it is a workspace dependency (the SDK's own
  * build), and pure modules under test (the Assets model's path and README
@@ -26,8 +29,15 @@
  */
 
 const Module = require('module');
+const path = require('path');
 
 const React = require('react');
+
+/** The shell's category formatter source: pure, so the stub serves the real one. */
+const FORMAT_CATEGORY_SOURCE = path.join(
+	__dirname,
+	'../../../packages/shell/src/modules/desktop/formatCategory.ts',
+);
 
 const stub = {
 	// Any style-fragment lookup yields an empty, spreadable object.
@@ -46,6 +56,15 @@ const stub = {
 	// registerBuiltinTool contributes settings for builtins that declare a
 	// configuration; the test runner has no settings registry to receive them.
 	registerSettings: () => () => {},
+	/**
+	 * The shell's own category formatter, read from its source on first use.
+	 *
+	 * @returns The real formatCategory.
+	 */
+	get formatCategory() {
+		// Loaded lazily: this preload runs before tsx registers, and tsx is what compiles the .ts source
+		return require(FORMAT_CATEGORY_SOURCE).formatCategory;
+	},
 };
 
 // step: intercept CJS loads of the shell specifier before tsx resolves it

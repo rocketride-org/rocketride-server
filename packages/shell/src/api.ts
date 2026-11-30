@@ -426,6 +426,10 @@ export type { AppVersionOverride } from './util/versionOverride';
 // their own tiles (home-ui).
 import { isAgent, switchAppRequestOf } from './modules/desktop/launch';
 export type { LaunchableEntry } from './modules/desktop/launch';
+// The label a person reads for a stored catalog category: the one formatter
+// the desktop's tiles and the catalog picker both read (the stored value
+// stays the key; only the label changes).
+import { formatCategory } from './modules/desktop/formatCategory';
 
 export {
 	Button, StatusBadge, StatusDot, EmptyState, Banner, InputField,
@@ -756,6 +760,8 @@ export const shellApi = {
 	// (an agent opens its host app bound to its pipe)
 	get isAgent() { return isAgent; },
 	get switchAppRequestOf() { return switchAppRequestOf; },
+	// The label a person reads for a stored catalog category
+	get formatCategory() { return formatCategory; },
 } as const;
 
 // =============================================================================
@@ -804,6 +810,8 @@ export {
 	getConsentState, subscribeConsent, consentExpiresAt, getConsentedCapture, resumeSignedOutCapture,
 	// Launching an entry: the agent test and the shell:switchApp request
 	isAgent, switchAppRequestOf,
+	// The label a person reads for a stored catalog category
+	formatCategory,
 };
 
 /**
