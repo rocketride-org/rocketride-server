@@ -31,6 +31,25 @@ The server sends MCP `instructions`, and `list_components`, `describe_component`
 `validate_pipeline` and `run_pipeline` ask Claude Code to load them upfront under
 tool search; the other tools load on demand.
 
+Run `/mcp` in Claude Code to sign in.
+
+To share the server with your team, commit a `.mcp.json` at the project root
+instead:
+
+```json
+{
+	"mcpServers": {
+		"rocketride": {
+			"type": "http",
+			"url": "https://api.rocketride.ai/mcp"
+		}
+	}
+}
+```
+
+Claude Code lists it as a project server. Each teammate approves it once and
+signs in with `/mcp`, so sign-ins stay per person.
+
 ### Cursor
 
 Add to `.cursor/mcp.json` in your workspace:
