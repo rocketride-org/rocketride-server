@@ -349,13 +349,18 @@ class DataMixin(DAPClient):
             Close the pipe and get the processing results.
 
             Must be called after finishing data transmission to signal
-            completion and retrieve the pipeline's output.
+            completion and retrieve the pipeline's output. After an accepted
+            ``cancel()``, ``close()`` raises ``PipeException`` code
+            ``TASK_CANCELLED`` instead of returning a result; it still releases
+            the pipe.
 
             Returns:
                 Dict: Results from processing the data you sent
 
             Raises:
-                PipeException: If the server reports a failure while finalizing the pipe.
+                PipeException: If the server reports a failure while finalizing
+                    the pipe; ``code`` is ``TASK_CANCELLED`` after an accepted
+                    cancel (the object counts as failed).
 
             Example:
                 pipe = await client.pipe(token, mimetype="text/csv")
@@ -406,9 +411,18 @@ class DataMixin(DAPClient):
             ``tool()``) in flight fails at the next node boundary with a
             ``PipeException`` whose ``code`` is ``TASK_CANCELLED``; a node in
             the middle of its own work finishes that step first. The pipe
-            stays open: call ``close()`` afterwards as usual, and it releases
-            the server-side slot. Cancelling a pipe with nothing in flight
-            makes its next write fail at once. This is how a caller stops a
+            stays open: call ``close()`` afterwards to release it. After an
+            accepted cancel, ``close()`` finishes nothing (what the pipe still
+            held is dropped, and no node's close-time work completes the
+            object) and raises a ``PipeException`` whose ``code`` is
+            ``TASK_CANCELLED``. A cancel is accepted until ``close()`` hands
+            the object to the pipeline's close, including while ``close()`` is
+            still working on a text body. A cancel sent after that is refused
+            with a ``PipeException`` saying it is too late, because a node may
+            already have committed the object, and ``close()`` then returns
+            the object's result as usual. Work a node finished before the
+            cancel landed is not undone. Cancelling a pipe with nothing in
+            flight makes its next write fail at once. This is how a caller stops a
             request: neither the SDK nor the server adds a deadline of its own
             (a ``request_timeout`` configured on the client still applies, as
             the caller's own bound). Cancellation is cooperative: a node in the
@@ -417,7 +431,9 @@ class DataMixin(DAPClient):
 
             Raises:
                 RuntimeError: If the pipe is not open.
-                PipeException: If the server refuses the cancel.
+                PipeException: If the server refuses the cancel, among others
+                    because it is too late: ``close()`` has already handed the
+                    object to the pipeline's close.
 
             Example:
                 async def bounded(pipe, data, seconds):

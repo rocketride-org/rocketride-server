@@ -63,7 +63,7 @@ import secrets
 import shlex
 import signal
 from collections import deque
-from typing import TYPE_CHECKING, Awaitable, Callable, Deque, Dict, Any, List, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Awaitable, Callable, Deque, Dict, Any, List, Mapping, NamedTuple, Optional, Tuple
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_fixed
 
 from rocketlib import debug, warning, args as startup_args
@@ -109,6 +109,7 @@ from rocketride import (
 from .dbg_stdio import DbgStdio
 from .launcher import Launch, Launcher, LaunchSpec
 from .engine_key import IndexMap, index_map_of, pipeline_stack, shape_spec, stack_order
+from .interfaces import source_kind
 from .pipeline import references_env, resolve_pipeline_env, substituted_env
 from .types import LAUNCH_TYPE, EngineState, TaskError
 from .task_conn import TaskConn
@@ -173,8 +174,24 @@ def cap_trace_payload(trace: Any) -> Any:
 
 
 if TYPE_CHECKING:
+    from ai.account.models import AccountInfo
+
     from .task_control import TaskControl
     from .task_server import TaskServer
+
+
+class AdmittedBinding(NamedTuple):
+    """
+    One binding EaaS sent an engine and has not ended (``TaskEngine.admit_binding``).
+
+    Attributes:
+        control_key: The registry key of the control the binding runs under.
+        caller: The account of the request that opened it; None for a binding
+            the server opens with no caller.
+    """
+
+    control_key: str
+    caller: Optional['AccountInfo']
 
 
 # Environment the task subprocess inherits from the engine. The engine process
@@ -580,18 +597,20 @@ register_channel_command('spend.check', _check_spend)
 # ==== Engine identity: the catalog facts behind the content key =============
 
 
-def component_facts(provider: str, stored: Dict[str, Any]) -> Tuple[Dict[str, Any], Tuple[str, ...]]:
+def component_facts(provider: str, stored: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
     """
     What the node catalog says about one component, for the pure engine key.
 
     The config is RESOLVED (defaults applied, the active branch only), so a
     spec that spells out a default and one that leaves it out are one
     control. ``${ROCKETRIDE_*}`` placeholders stay unexpanded: the identity
-    never depends on whose environment would fill them. The ``classType``
-    words say what kind of node it is; the key reads them for the entry
-    source only (a door shares by shape, a self-driven source does not;
-    ``EngineContent.self_driven``). The key itself is computed by
-    ``engine_key.engine_content``; this is its one impure input (plan 7.2,
+    never depends on whose environment would fill them. The kind is the
+    service's declared ``sourceKind`` as ``interfaces.source_kind`` reads it,
+    the one rule for what a source is (the schedule rule reads the same);
+    the key reads it for the entry source only (a ``request`` source shares
+    by shape, a ``listener`` or ``scan`` does not; ``EngineContent.self_driven``),
+    and a service that declares none is a ``scan``. The key itself is computed
+    by ``engine_key.engine_content``; this is its one impure input (plan 7.2,
     ALB seam 1).
 
     Args:
@@ -599,7 +618,7 @@ def component_facts(provider: str, stored: Dict[str, Any]) -> Tuple[Dict[str, An
         stored: The component's stored config.
 
     Returns:
-        The resolved config and the service's ``classType`` words.
+        The resolved config and the service's declared source kind.
 
     Raises:
         Exception: The service is unknown or the config does not fit its
@@ -609,12 +628,14 @@ def component_facts(provider: str, stored: Dict[str, Any]) -> Tuple[Dict[str, An
     """
     from rocketlib import getServiceDefinition
 
+    # Step 1: the config as the node's schema resolves it (refuses an unknown
+    # node or a config outside its schema before anything else is read)
     config = resolve_node_config(provider, stored).to_dict()
+
+    # Step 2: the kind the service declares, read by the same rule the
+    # schedule refusal reads, so the two never disagree on a source
     service = getServiceDefinition(provider) or node_store.served(provider) or {}
-    class_types = service.get('classType') or ()
-    if isinstance(class_types, str):
-        class_types = (class_types,)
-    return config, tuple(str(word) for word in class_types)
+    return config, source_kind(service)
 
 
 # ==== RocketRide cloud databases: who may open which =========================
@@ -941,9 +962,25 @@ class TaskEngine(DAPBase):
             JSON events — then routes to the parent Task for broadcasting to
             connected clients and (L2) appending to the run log.
 
+            A frame that arrives after the Task let go of this reader (its
+            teardown sets ``_debug_stdio`` to None, a new start replaces it)
+            belongs to no run and is dropped. One always arrives when a task
+            ends by itself: it writes ``>EXIT*``, whose handler runs the whole
+            teardown (``on_disconnected``), and the reader then reaches EOF
+            and synthesizes ``>SVC*0``. Delivered, that service-down would
+            send a status after the final one and, the teardown having closed
+            every run-log continuum, open a new one: a run-begin and a chapter
+            for a run that is not starting, which nothing ever ends.
+
             Args:
                 event: DAP event message from subprocess
             """
+            # The Task's teardown let go of this reader (or a new start
+            # replaced it): the run's final status, terminal events and
+            # run-log close have gone out, so nothing more is delivered
+            if self._parent_task._debug_stdio is not self:
+                return
+
             # Stamp the TIME at true ingress so eventTime reflects emission,
             # not forwarding time. The logSeq is deliberately NOT assigned
             # here: some ingress events are consumed without ever being
@@ -1050,6 +1087,7 @@ class TaskEngine(DAPBase):
         owner_kind: str = '',
         trigger: str = 'manual',
         env_source: Optional[Callable[[], Awaitable[Dict[str, str]]]] = None,
+        self_driven: bool = False,
         **kwargs,
     ) -> None:
         """
@@ -1094,6 +1132,9 @@ class TaskEngine(DAPBase):
                 '' is the interactive-dev spelling (only the trusted
                 dispatch stamps manual/schedule); stamped on the
                 run-begin marker
+            self_driven: The entry source drives itself (its declared
+                ``sourceKind`` is ``listener`` or ``scan``): the engine runs
+                work no caller sent (``EngineShape.self_driven``)
             **kwargs: Additional DAP configuration (forwarded to DAPBase)
         """
         # A shared engine is nobody's (plan 7.2 "Shared-engine identity"): it
@@ -1126,18 +1167,26 @@ class TaskEngine(DAPBase):
         self.org_id = org_id
         self.shared = shared
 
-        # Holds: the key of every control that holds this engine, with that
-        # control's idle ttl. A hold ENTITLES its control to the engine but
-        # does not keep it running (plan 7.2): the engine stops on its own
-        # inactivity timer, or at once when the last hold drops. A ttl-0
-        # holder (a listener source) keeps the engine from aging at all.
-        self._holds: Dict[str, int] = {}
+        # Whether its entry source drives itself: work no caller sent runs
+        # here, so a change of its owner's values is a change of the engine
+        self.self_driven = self_driven
+
+        # Holds: the key of every control that holds this engine, with
+        # whether that hold lets the engine age. A hold ENTITLES its control
+        # to the engine but does not keep it running (plan 7.2): the engine
+        # stops on its own inactivity timer, or at once when the last hold
+        # drops. A hold that does not age (a ttl-0 holder such as a listener
+        # source, or a run of the deploy rail: a schedule, a run-now) keeps
+        # the engine from aging at all; its own ttl, the run window, still
+        # ends it
+        self._holds: Dict[str, bool] = {}
 
         # Bindings: the server-minted correlationId of every binding EaaS has
-        # sent this engine and not yet ended, with its control's key. It is
-        # recorded BEFORE the first frame goes out, so a node's self.state and
-        # self.files reach their owner from the open on (plan 5.7)
-        self._bindings: Dict[str, str] = {}
+        # sent this engine and not yet ended, with its control's key and the
+        # account of the request that opened it (its caller). It is recorded
+        # BEFORE the first frame goes out, so a node's self.state and
+        # self.files resolve their scope from the open on (plan 5.7)
+        self._bindings: Dict[str, AdmittedBinding] = {}
 
         # Why the engine is unavailable to its holders (an ops stop), or None
         self.unavailable_reason: Optional[str] = None
@@ -1291,8 +1340,8 @@ class TaskEngine(DAPBase):
         if trigger not in ('', 'manual', 'schedule', 'submit'):
             raise ValueError(f'invalid trigger: {trigger!r}')
         # owner_kind is a closed vocabulary ('Team', 'teams', ... are refused):
-        # the storage anchor and the run-log tree are chosen per CONTROL
-        # (storage_root_for, run_log.scope_paths), so here it reaches only the
+        # the run-log tree is chosen per CONTROL (run_log.scope_paths) and a
+        # node's storage per binding (door_scope), so here it reaches only the
         # cloud-database identity, where the account layer decides; an
         # org-owned run (the org rung, plan 8.3) is one of the kinds
         if owner_kind not in ('', 'user', 'team', 'org'):
@@ -2032,6 +2081,42 @@ class TaskEngine(DAPBase):
             body['traceId'] = self.trace_ref(body['traceId'])
         return response
 
+    async def release_globals(self, global_key: str) -> bool:
+        """
+        Tell this engine to end the IGlobals of one global key, on every node.
+
+        Sent by the server itself on the engine's data channel, never through
+        the client data path: the frame names the key and nothing else, so
+        no store gate, credit check or engine start applies, and a client
+        cannot send it (``cmd_data`` refuses the subcommand). The engine
+        ends an IGlobal no binding holds at once and a held one at its last
+        binding's release. Best effort: an engine that is not running gets
+        nothing (a stopping or stopped engine ends every IGlobal itself),
+        and a frame that fails is logged and costs only the engine's idle
+        sweep.
+
+        Args:
+            global_key: The key whose IGlobals end (``TaskControl.global_key``).
+
+        Returns:
+            True when the engine answered the release; False when it was not
+            sent or failed.
+        """
+        # Step 1: only a running engine holds IGlobals worth releasing; the
+        # default slot (no key) is never released
+        if not global_key or self.state is not EngineState.RUNNING:
+            return False
+
+        # Step 2: the server's own frame on the data channel; any failure is
+        # logged, never raised, so no stop waits on or fails with it
+        frame = {'command': 'rrext_process', 'arguments': {'subcommand': 'release', 'globalKey': global_key}}
+        try:
+            await self._send_data(frame)
+        except Exception as e:  # noqa: BLE001 - best effort: the engine's idle sweep is the backstop
+            self.debug_message(f'Could not release the IGlobals {global_key} on engine "{self.engine_key}": {e}')
+            return False
+        return True
+
     def trace_ref(self, trace_id: int) -> str:
         """
         The wire form of one of this launch's trace ids: ``{nodeId}.{engineId}.{traceId}``.
@@ -2050,7 +2135,7 @@ class TaskEngine(DAPBase):
         """
         return f'{self._server.node_id}.{self.engine_id}.{trace_id}'
 
-    def admit_binding(self, correlation_id: str, control_key: str) -> None:
+    def admit_binding(self, correlation_id: str, control_key: str, caller: Optional['AccountInfo']) -> None:
         """
         Record a binding EaaS is about to send this engine, before its first frame goes out.
 
@@ -2058,8 +2143,12 @@ class TaskEngine(DAPBase):
             correlation_id: The binding's server-minted request id (it rides
                 the binding's ``_caller``).
             control_key: The registry key of the control the binding runs under.
+            caller: The account of the request that opens the binding (the
+                one its ``_caller`` is minted from): whose scope a node's
+                unscoped doors reach (``door_scope``). None for a binding the
+                server opens with no caller.
         """
-        self._bindings[correlation_id] = control_key
+        self._bindings[correlation_id] = AdmittedBinding(control_key, caller)
 
     def end_binding(self, correlation_id: str) -> None:
         """
@@ -2069,6 +2158,24 @@ class TaskEngine(DAPBase):
             correlation_id: The binding's request id.
         """
         self._bindings.pop(correlation_id, None)
+
+    def bindings_of(self, control_key: str) -> int:
+        """
+        How many bindings the control ``control_key`` has open on this engine right now.
+
+        Every request EaaS sends (a streamed pipe, a submit's round trip, a
+        standalone tool call) is admitted before its first frame and ended
+        after its last, so this is the count of the control's requests still
+        open here: what a restart that moves the control off this engine
+        waits for before it lets go of its hold (``TaskServer.settle_drains``).
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            The number of its open bindings.
+        """
+        return sum(1 for binding in self._bindings.values() if binding.control_key == control_key)
 
     def binding_control(self, correlation_id: Any) -> Optional['TaskControl']:
         """
@@ -2092,11 +2199,11 @@ class TaskEngine(DAPBase):
         # Step 1: a binding EaaS sent is its control's while it is open; an id
         # the server never minted, or one whose binding ended, is nobody's
         if correlation_id:
-            control_key = self._bindings.get(correlation_id) if isinstance(correlation_id, str) else None
-            if control_key is None:
+            binding = self._bindings.get(correlation_id) if isinstance(correlation_id, str) else None
+            if binding is None:
                 return None
             try:
-                return self._server.control_by_key(control_key)
+                return self._server.control_by_key(binding.control_key)
             except TaskError:
                 return None
 
@@ -2108,6 +2215,31 @@ class TaskEngine(DAPBase):
             return self._server.control_by_key(next(iter(self._holds)))
         except TaskError:
             return None
+
+    def binding_caller(self, correlation_id: Any) -> Optional['AccountInfo']:
+        """
+        The caller of a binding of THIS engine: the account of the request that opened it (plan 5.7).
+
+        Read beside ``binding_control`` (with no await between the two), from
+        the same record. A request has a caller; engine-level work (a source's
+        scan, a listener: no ``correlationId``) has none, and its doors resolve
+        through the rung its control was started from (``door_scope``).
+
+        Args:
+            correlation_id: The binding's request id from its frozen caller;
+                empty or absent for engine-level work.
+
+        Returns:
+            The caller's account, or None for engine-level work, an unknown
+            or ended binding, and a binding admitted with no caller.
+        """
+        # Step 1: engine-level work names no binding, so no caller
+        if not correlation_id or not isinstance(correlation_id, str):
+            return None
+
+        # Step 2: the account recorded when the binding was admitted
+        binding = self._bindings.get(correlation_id)
+        return binding.caller if binding is not None else None
 
     async def _process_exit_code(self) -> Optional[int]:
         """The task's exit code, or None if it could not be reaped (see below).
@@ -2860,6 +2992,23 @@ class TaskEngine(DAPBase):
             self._index_cache = index_map_of(pipeline, pipeline.get('source') or self.source)
         return self._index_cache
 
+    def _finishing_only(self, key: str) -> bool:
+        """
+        Whether the holder ``key`` holds this engine only to finish requests opened before its spec moved.
+
+        Args:
+            key: A holder's registry key.
+
+        Returns:
+            True for a control draining this engine; False for any other
+            holder, and for a key the server no longer knows.
+        """
+        try:
+            return self._server.control_by_key(key).finishing_on(self) is True
+        except Exception:
+            # A key the server no longer knows is a plain holder until it goes
+            return False
+
     def _route(self, type: EVENT_TYPE, event_name: str, body: Dict[str, Any]) -> List[tuple]:
         """
         The controls an event is delivered to, as ``(control_key, opener_conn_id, late)``.
@@ -2872,7 +3021,11 @@ class TaskEngine(DAPBase):
         Returns:
             Empty when the event belongs to the ops stream.
         """
-        holders = [(key, None, False) for key in self._holds]
+        # A control whose spec moved to another engine holds this one only
+        # while its own requests finish here: their pipe events still reach
+        # it below, but the engine's own (its status, its lifecycle, its
+        # output) describe an engine that is no longer the control's
+        holders = [(key, None, False) for key in self._holds if not self._finishing_only(key)]
         trace_id = body.get('traceId')
         if isinstance(trace_id, str) and trace_id:
             # Step 1: a pipe-tagged event goes to the tree's owner, the opener first
@@ -3363,16 +3516,34 @@ class TaskEngine(DAPBase):
         """True while a control may take a hold: built, starting or running; never once a stop began."""
         return self.state in (EngineState.NEW, EngineState.STARTING, EngineState.RUNNING)
 
-    async def wait_for_running(self) -> None:
+    async def wait_for_running(self, *, start: bool = False) -> None:
         """
         Wait until task reaches RUNNING state with sliding timeout.
 
         Uses polling with 250ms intervals and sliding timeout that resets on subprocess events.
         More reliable than event-based waiting as it handles missed events gracefully.
 
+        Two waits use it, and they differ in one case: a run that COMPLETED
+        cleanly before a poll ever saw it running. A wait on a START (a use, a
+        run-now, a scheduled fire, a name call's start: ``start=True``) takes
+        that as started when the entry source runs by itself (its declared
+        ``sourceKind`` is ``listener`` or ``scan``, ``self_driven``): a scan of
+        a small folder finishes before the first poll, and it succeeded. A
+        request source that completes before it could take data never served
+        anything, and a request waiting to be served (``start=False``) needs a
+        live engine either way: both raise ``TASK_COMPLETED`` as before. A run
+        that failed never reads COMPLETED (a non-zero exit or a crash reads
+        CANCELLED) and raises its own failure below.
+
+        Args:
+            start: True when the caller waits on a start rather than on an
+                engine ready to serve a request.
+
         Raises:
             TimeoutError: If no subprocess events for 30 seconds
-            RuntimeError: If task enters a terminal state before RUNNING
+            TaskError: ``TASK_COMPLETED`` for a completion that is no start
+                (see above); ``TASK_STOPPED`` with the exit message for a run
+                stopped or failed before it confirmed running
         """
         while True:
             # Check current state
@@ -3382,8 +3553,13 @@ class TaskEngine(DAPBase):
             if current_state == TASK_STATE.RUNNING.value:
                 return
 
-            # We completed it, so raise an error -- this is about being read to accept data
+            # Completed before a poll saw it running: a clean end of a source
+            # that runs by itself is a start that succeeded; for a request
+            # source, or a request waiting to be served, the engine can no
+            # longer accept data
             if current_state == TASK_STATE.COMPLETED.value:
+                if start and self.self_driven and self._status.exitCode == 0:
+                    return
                 raise TaskError(TaskError.COMPLETED, 'Task has already completed')
 
             # If we were cancelled, throw an error
@@ -3462,24 +3638,32 @@ class TaskEngine(DAPBase):
     @property
     def ages(self) -> bool:
         """
-        Whether the engine's inactivity timer runs.
+        Whether the engine's inactivity timer runs: only while every hold ages.
 
         A holder with ttl 0 (a listener source: discord, telegram, msservices)
-        runs forever, so an engine it holds does not age.
+        runs forever, and a run of the deploy rail (a schedule, a run-now)
+        receives no client requests to restart the timer while its listener
+        or its scan works inside the engine: an engine either holds does not
+        age. The run window of a deploy-rail run is its control's ttl, which
+        releases the hold (``TaskServer._ttl_cycle``).
         """
-        return all(ttl for ttl in self._holds.values())
+        return all(self._holds.values())
 
-    def acquire(self, control_key: str, ttl: int) -> None:
+    def acquire(self, control_key: str, ttl: int, ages: bool) -> None:
         """
-        Record a control's hold on this engine.
+        Record a control's hold on this engine, and whether the hold lets the engine age.
 
         Args:
             control_key: The holding control's registry key.
             ttl: The control's idle ttl in seconds (0 = no idle limit).
+            ages: The control lets its engine age (``TaskControl.ages_engine``:
+                False on the deploy rail). A hold ages only when this is True
+                and its ttl is not 0.
         """
-        self._holds[control_key] = int(ttl or 0)
+        # Step 1: the hold, with whether it lets the engine age
+        self._holds[control_key] = bool(ttl) and bool(ages)
 
-        # A new hold is activity: it restarts the engine's inactivity timer
+        # Step 2: a new hold is activity: it restarts the engine's inactivity timer
         self.note_activity(time.monotonic())
 
     def release(self, control_key: str) -> int:

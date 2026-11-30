@@ -12,12 +12,13 @@ import re
 import pytest
 
 from rocketride import RocketRideClient
-from test_deploy import SERVER_URI, TEAM, fresh_project, make_pipeline
+from test_deploy import SCAN_SOURCE, SERVER_URI, TEAM, fresh_project, make_scan_pipeline
 
 # The team TEAM publishes to: a log stream reports the raw team id, not the target
 TEAM_ID = 'local'
 
-SOURCE = 'webhook_1'
+# The team run is a run-now, which a request source refuses: the source is a scan
+SOURCE = SCAN_SOURCE
 
 
 async def _streams_of(client, project, *, want):
@@ -47,7 +48,7 @@ class TestLogStreams:
     @pytest.mark.asyncio
     async def test_a_dev_run_and_a_team_run_are_listed_by_one_call(self):
         project = fresh_project()
-        pipeline = make_pipeline(project)
+        pipeline = make_scan_pipeline(project)
         try:
             # Both doors return the control id (=control/<32 hex>) in the token slot;
             # terminate takes that id, never an address.

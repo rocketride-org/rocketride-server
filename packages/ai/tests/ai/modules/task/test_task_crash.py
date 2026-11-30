@@ -148,10 +148,8 @@ async def _run(server, text: Optional[str], restart: bool = False):
                 await client.restart(
                     project_id=pipeline['project_id'], source=pipeline['source'], pipeline=pipeline, token=token
                 )
-                # A restart mints a new control id: the one held before is dead, and so are its monitors
-                token = await client.get_task_token(pipeline['project_id'], pipeline['source'])
-                assert token, 'the restart left no running control'
-                await client.add_monitor({'token': token}, ['output'])
+                # A restart keeps the control and its id: the lookup finds the same one, and its monitors stay
+                assert await client.get_task_token(pipeline['project_id'], pipeline['source']) == token
                 await _until_running(client, token)
             # A terminated control is removed at once and its id is dead, so the run's last status
             # cannot be asked for afterwards: it is read from the summary events the run sends as it stops
@@ -261,7 +259,8 @@ async def test_a_stop_by_the_server_is_no_error(server, restart):
     On Linux and macOS the engine reports its cancel, which the server does not read for such a stop; on
     Windows it is ended and reports nothing. What the engine reports is checked by the cancel from outside.
 
-    A restart before the stop starts the run again from exit code 0, as a new task does.
+    A restart before the stop (the same pipeline, so the same control on the same engine) leaves the
+    stop's exit code 0, as a new task's is.
     """
     token, status, lines = await _run(server, None, restart)
     log = server['log'].read_text(errors='replace')

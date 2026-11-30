@@ -319,6 +319,31 @@ class TaskConn(
         # single WebSocket cannot submit an unbounded stream of credentials.
         self._auth_attempts: int = 0
 
+    def build_exception(self, request: Dict[str, Any], e: Exception) -> Dict[str, Any]:
+        """
+        Build the DAP error packet for a failed request, with a task error's structured fields beside its code.
+
+        The base packet carries ``message`` and, for an exception that has
+        one, ``code``. A ``TaskError`` adds the fields its code declares for
+        the wire (``TaskError.wire_fields``): ``TASK_ENV_CHANGED`` carries
+        ``names``, the variables whose values differ, so a client names them
+        without reading the prose.
+
+        Args:
+            request: The request that failed.
+            e: What it raised.
+
+        Returns:
+            The error packet.
+        """
+        # Step 1: the packet every failure gets: message, code, trace
+        response = super().build_exception(request, e)
+
+        # Step 2: a task error's structured fields, beside its code
+        if isinstance(e, TaskError):
+            response.update(e.wire_fields())
+        return response
+
     async def send(self, message: Dict[str, Any]) -> None:
         """
         Send a DAP message over the transport layer, updating outbound message metrics.

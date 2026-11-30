@@ -119,7 +119,7 @@ class TaskCommands(DAPConn):
         """
         pass
 
-    async def on_execute(self, request: Dict[str, Any]) -> Dict[str, Any]:
+    async def on_execute(self, request: Dict[str, Any], *, apply_env: bool = False) -> Dict[str, Any]:
         """
         Handle DAP 'execute' command to start a task without debugging.
 
@@ -130,6 +130,10 @@ class TaskCommands(DAPConn):
         Args:
             request (Dict[str, Any]): Execute request containing:
                 - arguments: Task configuration including apikey for authentication
+            apply_env: Set by ``submit`` only, never by the DAP dispatch: a
+                live ``@spec`` control of the same spec with other
+                environment values takes the call's values in place
+                (``TaskServer.start_task``)
 
         Returns:
             Dict[str, Any]: Execute response with the task address and initialization event
@@ -230,6 +234,7 @@ class TaskCommands(DAPConn):
                 caller_env=caller_env,
                 env_team=home_team(self._account_info) or team_id,
                 owner_account=self._account_info,
+                apply_env=apply_env,
             )
 
             # Confirm successful task execution startup
@@ -357,20 +362,23 @@ class TaskCommands(DAPConn):
 
     async def on_restart(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Handle DAP 'restart' command to restart a task.
+        Handle DAP 'restart' command: put a new pipeline on a running control in place.
 
-        Leaves the underlying task execution intact while reinitializing the
-        engine pipeline.
+        The control keeps its id: the reply's ``token`` is the id the request
+        named. Nothing is started and nothing is waited for: when the new
+        spec needs another engine, the control's next request starts or
+        joins it (``TaskServer.restart_task``).
 
         Args:
-            request (Dict[str, Any]): Execute request containing:
-                - arguments: Task configuration including apikey for authentication
+            request (Dict[str, Any]): Restart request whose arguments carry
+                the control id in ``token``, the ``pipeline`` and optionally
+                ``env``, ``ttl`` and ``pipelineTraceLevel``
 
         Returns:
-            Dict[str, Any]: Execute response with the task address and initialization event
+            Dict[str, Any]: The control's identity stamps
 
         Raises:
-            Exception: If task creation or execution startup fails
+            Exception: If the restart is refused
         """
         try:
             # Authorize against the TASK'S team, not the dev team: get_control
@@ -385,14 +393,10 @@ class TaskCommands(DAPConn):
             # asking whether they are still on the team.
             self.verify_team_permission(control.teamId, 'task.control')
 
-            # Start the task without debugger attachment
-            response = await self._server.restart_task(
-                request,
-                self,
-                wait_for_running=True,
-            )
+            # The new spec goes on the control in place; nothing is started
+            response = await self._server.restart_task(request, self)
 
-            # Confirm successful task execution startup
+            # The control's identity, its id unchanged
             return self.build_response(request, body=response)
 
         except Exception as e:
@@ -437,8 +441,10 @@ class TaskCommands(DAPConn):
 
             # The engine's status projected to THIS control (plan 7.5): the
             # engine's availability always, and on a shared engine the
-            # control's own counts in place of the engine-wide ones
-            response = control.project_status(control.task.get_status().model_dump(), control.task.shared)
+            # control's own counts in place of the engine-wide ones; a control
+            # a restart moved to another engine reads stopped until its next
+            # request
+            response = control.status_view()
 
             # The engine behind the control: 'running', 'starting' (in the
             # start gate or not yet confirmed running) or 'stopped' (a dormant

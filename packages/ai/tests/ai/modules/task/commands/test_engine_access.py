@@ -20,20 +20,25 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""Unit tests for ai.modules.task.commands.engine_access.engine_for.
+"""Unit tests for ai.modules.task.commands.engine_access and the waits on an engine.
 
 A request through a DORMANT control restarts its engine with the team's
 current secrets, so the caller's team access is re-checked first; a live
-control is served without the extra check.
+control is served without the extra check. A wait on a start accepts a clean
+completion of a source that runs by itself; a request waiting to be served
+needs a live engine.
 """
 
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from rocketride.types.task import TASK_STATE, TASK_STATUS
 
 from ai.modules.task.commands.engine_access import engine_for, wait_running
-from ai.modules.task.types import TaskError
+from ai.modules.task.task_engine import TaskEngine
+from ai.modules.task.types import EngineState, TaskError
 
 
 def _conn(*, denied=False):
@@ -99,3 +104,81 @@ async def test_a_running_engine_passes_wait_running():
     await wait_running(engine)
 
     engine.wait_for_running.assert_awaited_once_with()
+
+
+# =============================================================================
+# A START IS RUNNING OR A CLEAN COMPLETION OF A SOURCE THAT RUNS BY ITSELF
+# =============================================================================
+
+
+def _engine_that(state: int, *, self_driven: bool, exit_code: int = 0, exit_message: str = '') -> TaskEngine:
+    """
+    An engine whose status already reads ``state``: what a poll sees when the run got there before it.
+
+    Args:
+        state: The ``TASK_STATE`` value the status reads.
+        self_driven: Whether its entry source runs by itself (a listener, a scan).
+        exit_code: The run's exit code.
+        exit_message: The run's exit message.
+
+    Returns:
+        The engine, with only what the wait reads set.
+    """
+    # Only the status, the source's kind and the liveness clock are read by the wait
+    engine = TaskEngine.__new__(TaskEngine)
+    engine._status = TASK_STATUS(state=state, exitCode=exit_code, exitMessage=exit_message)
+    engine.self_driven = self_driven
+    engine._last_event_time = time.time()
+    engine.engine_key = 'hash-1:user-a'
+    engine.state = EngineState.STOPPED
+    return engine
+
+
+@pytest.mark.asyncio
+async def test_a_start_of_a_scan_that_finished_before_the_first_poll_succeeded():
+    """A scan of a small folder completes cleanly before the wait ever sees it running: it started."""
+    engine = _engine_that(TASK_STATE.COMPLETED.value, self_driven=True)
+
+    await engine.wait_for_running(start=True)
+
+
+@pytest.mark.asyncio
+async def test_a_request_source_that_completed_before_it_could_take_data_did_not_start():
+    """A request source finishing before it served anything is the fault it always was."""
+    engine = _engine_that(TASK_STATE.COMPLETED.value, self_driven=False)
+
+    with pytest.raises(TaskError) as err:
+        await engine.wait_for_running(start=True)
+    assert err.value.code == TaskError.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_a_request_waiting_to_be_served_still_needs_a_live_engine():
+    """The data path's wait is no start: a scan that already ended cannot take the request."""
+    engine = _engine_that(TASK_STATE.COMPLETED.value, self_driven=True)
+
+    with pytest.raises(TaskError) as err:
+        await wait_running(engine)
+    assert err.value.code == TaskError.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_a_failed_run_reports_its_failure_on_a_start():
+    """A scan that failed reads CANCELLED, never COMPLETED: its start fails with its own message."""
+    engine = _engine_that(
+        TASK_STATE.CANCELLED.value, self_driven=True, exit_code=1, exit_message='the folder could not be read'
+    )
+
+    with pytest.raises(TaskError) as err:
+        await engine.wait_for_running(start=True)
+    assert (err.value.code, str(err.value)) == (TaskError.STOPPED, 'the folder could not be read')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('self_driven', [True, False])
+@pytest.mark.parametrize('start', [True, False])
+async def test_a_running_engine_passes_either_wait(self_driven, start):
+    """Running is a start and a live engine for every source."""
+    engine = _engine_that(TASK_STATE.RUNNING.value, self_driven=self_driven)
+
+    await engine.wait_for_running(start=start)

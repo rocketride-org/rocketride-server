@@ -614,21 +614,13 @@ async def test_on_restart_authorizes_against_the_tasks_team():
 
 @pytest.mark.asyncio
 async def test_on_rrext_get_task_status_returns_task_status_dict():
-    """Resolves the caller's control and returns its status model_dump()."""
-    status = MagicMock()
-    status.model_dump = MagicMock(return_value={'name': 'task-1', 'state': 3})
-
-    task = MagicMock()
-    task.get_status.return_value = status
-
+    """Resolves the caller's control and returns its own view of the status."""
     conn = _make_conn(account_info=_account_info())
-    task.shared = False
-    # A private engine's status passes through the projection unchanged
+    # The control's view (``status_view``: its engine's status projected to it)
     conn.get_control = MagicMock(
         return_value=SimpleNamespace(
-            task=task,
             engine_state='running',
-            project_status=lambda body, shared: body,
+            status_view=lambda: {'name': 'task-1', 'state': 3},
             control_id=CONTROL_ID,
             address='acme.pipe.x',
         )

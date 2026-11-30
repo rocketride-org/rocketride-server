@@ -673,7 +673,19 @@ void IServiceFilterInstance::cb_writeTagEndObject() noexcept(false) {
     }
 };
 
-void IServiceFilterInstance::cb_cancel() noexcept(false) {
+//-------------------------------------------------------------------------
+/// @details
+///		Cancel the request this pipe serves, from whichever thread asks.
+///		Accepted until the pipe's close pass begins: the write in flight
+///		fails at its next node boundary with Ec::Cancelled, the flush pass
+///		stops at the next node, and the object fails before any node's
+///		close hook. Refused once the close pass has begun: the command is
+///		complete and its real result is returned
+///	@returns
+///		true when the request is cancelled, false when the cancel is too
+///		late
+//-------------------------------------------------------------------------
+bool IServiceFilterInstance::cb_cancel() noexcept(false) {
     // Check to make sure target mode
     if (endpoint->config.endpointMode != ENDPOINT_MODE::TARGET)
         throw APERR(Ec::InvalidParam,
@@ -683,10 +695,10 @@ void IServiceFilterInstance::cb_cancel() noexcept(false) {
     if (!pipe)
         throw APERR(Ec::NotOpen, "The pipe is not bound; nothing to cancel");
 
-    // One atomic store, from whichever thread asks: the write that is in
-    // flight on this pipe sees it at its next node boundary and fails with
-    // Ec::Cancelled (Binder::callMethods); close still runs afterwards
-    pipe->cancelled.store(true, std::memory_order_relaxed);
+    // One atomic exchange on the pipe's state word, ordered against the
+    // start of the close pass, so the answer is the truth: accepted means
+    // the object will not complete, refused means it closes as it would
+    return pipe->requestCancel();
 }
 
 void IServiceFilterInstance::cb_close() noexcept(false) {

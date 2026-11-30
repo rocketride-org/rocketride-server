@@ -25,52 +25,60 @@ The server side of a node's ``self.state`` and ``self.files`` (plan 5.7).
 
 The engine subprocess asks over its data channel (``state.*`` and ``fs_*``
 channel commands) carrying ONLY the binding (the server-minted
-``correlationId`` its frozen caller carries) and the node's own key or path. Identity is decided HERE: the engine the request came
-from is the connection's, never the request's, and ``TaskEngine.binding_control``
-names the control that owns the binding from the server's own records. That
-control's org, owner and address prefix every state key; its owner tree roots
-every file path. A node that lies about its caller can mislabel its own logs
-and nothing else.
-
-A state request also names its node (``nodeId``, the component id), which
-joins the key after the address so two nodes of one pipeline that choose the
-same key name keep separate values. It is the one part of the key's prefix
-the engine side names. That is acceptable because org, owner and address are
-already fixed by the control: a false ``nodeId`` reaches only the state of
-another node of the same owner's same pipeline, never another owner's.
+``correlationId`` its frozen caller carries), the scope word its door is
+bound to (``scope``, absent for the unscoped door) and the node's own key or
+path. Identity is decided HERE: the engine the request came from is the
+connection's, never the request's; ``TaskEngine.binding_control`` and
+``TaskEngine.binding_caller`` name the control and the caller of the binding
+from the server's own records, and ``door_scope.resolve_door_scope`` turns
+them and the word into the scope (a user, a team or an org, always in the
+caller's own org). A node that lies about its caller can mislabel its own
+logs and nothing else.
 
 - ``state.get`` / ``state.put`` / ``state.delete`` / ``state.incr``: JSON values
-  in the server's ``StateStore``. Every value expires: a ``ttl`` the node
-  does not name follows the control's idle policy, and no value outlives
-  ``CONST_STATE_MAX_TTL_SECONDS`` without being written again. One node
-  holds at most ``CONST_STATE_MAX_KEYS_PER_NODE`` live keys; a write that
-  would add one more is refused.
-- ``state.lock`` / ``state.unlock``: a lease per key that never blocks here
-  (the node's client retries), so a waiting node never holds a channel slot
-  the holder needs.
+  in the server's ``StateStore``, under ``state_key(org, scope, key)``: the
+  node's key AS GIVEN, with no pipeline address and no node id, so every
+  node of every pipeline resolving to one scope shares one pool (nodes keep
+  apart by naming ``<provider>.<key>``). Every value expires: a ``ttl`` the
+  node does not name follows the control's idle policy, and no value
+  outlives ``CONST_STATE_MAX_TTL_SECONDS`` without being written again. A
+  scope holds at most ``CONST_STATE_MAX_KEYS_PER_SCOPE`` live keys; a write
+  that would add one more is refused, naming the prefixes that hold the most.
+- ``state.lock`` / ``state.unlock``: a lease per physical key that never
+  blocks here (the node's client retries), so a waiting node never holds a
+  channel slot the holder needs.
 - ``fs_open`` / ``fs_read`` / ``fs_write`` / ``fs_close`` and the whole-path
-  operations, with the same arguments ``rrext_store`` takes from a client.
-  Handles belong to (engine, owner root) and close with the engine.
+  operations, with the same arguments ``rrext_store`` takes from a client,
+  inside the ``.node-storage`` folder of the resolved scope's file space and
+  nowhere else. A path may begin with a scope word (``@team/x``) on the
+  unscoped door; every other root, ``..`` and every escape is refused here
+  and again by the file store. Handles belong to (engine, control) and close
+  with the engine.
+- ``fs_create_json``: a JSON document created only when no file is at the
+  path, by the backend's atomic create-if-absent (``{created}``), so racing
+  first uses of one file settle on one value.
 """
 
 import json
 import secrets
-from typing import TYPE_CHECKING, Any, Dict, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
-from ai.account.file_store import SYSTEM_TREES, normalize_path, storage_root_for
+from ai.account.file_store import NODE_STORAGE, normalize_path
 from ai.account.state_store import StateError, encode_value, state_key, state_scope, state_store
 from ai.account.store import StorageError, Store
 from ai.constants import (
     CONST_CHANNEL_CHUNK,
-    CONST_STATE_MAX_KEYS_PER_NODE,
+    CONST_STATE_MAX_KEYS_PER_SCOPE,
     CONST_STATE_MAX_LEASE_SECONDS,
     CONST_STATE_MAX_TTL_SECONDS,
 )
 
+from .door_scope import DoorScope, ScopeRefused, resolve_door_scope, split_scope_word
 from .task_channel import ChannelRefused, ChannelReply, register_channel_command
 
 if TYPE_CHECKING:
     from ai.account.file_store import FileStore
+    from ai.account.models import AccountInfo
 
     from .task_control import TaskControl
     from .task_engine import TaskEngine
@@ -88,12 +96,17 @@ _NODE_ERRORS = (StorageError, StateError, PermissionError, FileNotFoundError, Va
 _engine_conns: Dict[int, Set[str]] = {}
 
 
-# ==== The binding ================================================================
+# ==== The binding and its scope ==================================================
 
 
-def _control(task: 'TaskEngine', arguments: Dict[str, Any], command: str) -> 'TaskControl':
+def _binding(
+    task: 'TaskEngine', arguments: Dict[str, Any], command: str
+) -> Tuple['TaskControl', Optional['AccountInfo']]:
     """
-    The control that owns the request's binding.
+    The control that owns the request's binding, and the binding's caller.
+
+    Both are read from the server's record with no await between them, so
+    they describe one binding.
 
     Args:
         task: The engine the request came from (the connection's).
@@ -101,18 +114,45 @@ def _control(task: 'TaskEngine', arguments: Dict[str, Any], command: str) -> 'Ta
         command: The command, named in a refusal.
 
     Returns:
-        The owning control.
+        ``(control, caller)``; the caller is None for engine-level work (a
+        listener, a scan), which resolves through its control's rung.
 
     Raises:
         ChannelRefused: The binding has no owner the server can name.
     """
-    control = task.binding_control(arguments.get('correlationId'))
+    # Step 1: the control, from the server's record of the binding
+    correlation_id = arguments.get('correlationId')
+    control = task.binding_control(correlation_id)
     if control is None:
         raise ChannelRefused(
             f'{command}: this binding belongs to no control the server can name; '
             'self.state and self.files work inside a call through a control'
         )
-    return control
+
+    # Step 2: its caller, from the same record
+    return control, task.binding_caller(correlation_id)
+
+
+def _resolve(control: 'TaskControl', caller: Optional['AccountInfo'], word: Any, command: str) -> DoorScope:
+    """
+    The scope a request reaches (``door_scope.resolve_door_scope``), its refusal worded for the node.
+
+    Args:
+        control: The control that owns the binding.
+        caller: The binding's caller, or None.
+        word: The scope word (None or ``''`` for the unscoped door).
+        command: The command, named in a refusal.
+
+    Returns:
+        The resolved scope.
+
+    Raises:
+        ChannelRefused: The word, or a scope this binding does not have.
+    """
+    try:
+        return resolve_door_scope(control, caller, word)
+    except ScopeRefused as e:
+        raise ChannelRefused(f'{command}: {e}') from None
 
 
 def _ttl(control: 'TaskControl', arguments: Dict[str, Any], command: str) -> float:
@@ -144,38 +184,38 @@ def _ttl(control: 'TaskControl', arguments: Dict[str, Any], command: str) -> flo
     return float(ttl)
 
 
-def _key(control: 'TaskControl', arguments: Dict[str, Any], command: str) -> Tuple[str, str]:
+def _key(task: 'TaskEngine', arguments: Dict[str, Any], command: str) -> Tuple['TaskControl', str, str]:
     """
-    The scope and physical key of the node's key.
+    The control, the scope and the physical key of the node's key.
 
-    Org, owner and address come from the control; the request names only the
-    node (``nodeId``) and its key. The owner is the control's kind-qualified
-    owner (``=user/<uid>``, ``=team/<tid>``, ``=org/<oid>``), never its bare
-    id: a user, a team and an org of the same id (all ``local`` on a
-    standalone server) answer the same address from three different rungs,
-    and each keeps its own values.
+    The scope is resolved from the binding and the door's scope word; the
+    node's key joins it as given, so no pipeline address and no node id
+    take part: one key names one value for every node of the scope.
 
     Args:
-        control: The control that owns the binding.
-        arguments: The request; ``nodeId`` and ``key`` are read.
+        task: The engine the request came from.
+        arguments: The request; ``correlationId``, ``scope`` and ``key`` are read.
         command: The command, named in a refusal.
 
     Returns:
-        ``(scope, key)``: the node's scope and the physical key inside it.
+        ``(control, scope, key)``: the owning control (its idle policy sets
+        a write's default ttl), the scope's prefix and the physical key.
 
     Raises:
-        ChannelRefused: ``nodeId`` or ``key`` is missing, not a string, empty
-            or too long, or the control has no owner.
+        ChannelRefused: No owner, a scope the binding does not have, or a key
+            that is missing, not a string, empty or too long.
     """
-    # Step 1: the node, the one part of the prefix the engine side names
-    node_id = arguments.get('nodeId')
-    if not isinstance(node_id, str) or not node_id:
-        raise ChannelRefused(f'{command}: "nodeId" is a non-empty string')
+    # Step 1: the binding and the scope its door names
+    control, caller = _binding(task, arguments, command)
+    scope = _resolve(control, caller, arguments.get('scope'), command)
 
-    # Step 2: org, owner (with its kind) and address from the server's record
+    # Step 2: the scope's pool and the node's key in it
     try:
-        scope = state_scope(control.orgId, control.owner, control.address, node_id)
-        return scope, state_key(control.orgId, control.owner, control.address, node_id, arguments.get('key'))
+        return (
+            control,
+            state_scope(scope.org_id, scope.owner),
+            state_key(scope.org_id, scope.owner, arguments.get('key')),
+        )
     except StateError as e:
         raise ChannelRefused(f'{command}: {e}') from None
 
@@ -185,8 +225,10 @@ def _key(control: 'TaskControl', arguments: Dict[str, Any], command: str) -> Tup
 
 async def _state_get(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Return the value under the node's key: ``{found, value}``."""
-    control = _control(task, arguments, 'state.get')
-    _, key = _key(control, arguments, 'state.get')
+    # Step 1: the physical key of the scope the binding resolves to
+    _, _, key = _key(task, arguments, 'state.get')
+
+    # Step 2: the stored text, decoded; absence is an answer, not an error
     text = await state_store().get(key)
     if text is None:
         return ChannelReply(body={'found': False})
@@ -202,17 +244,19 @@ def _token(arguments: Dict[str, Any], command: str) -> Optional[str]:
 
 
 async def _state_put(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
-    """Store a JSON value under the node's key."""
-    control = _control(task, arguments, 'state.put')
-    scope, key = _key(control, arguments, 'state.put')
+    """Store a JSON value under the node's key, within its scope's limit."""
+    # Step 1: the scope, the key and the write's expiry
+    control, scope, key = _key(task, arguments, 'state.put')
     ttl = _ttl(control, arguments, 'state.put')
+
+    # Step 2: the write, counted against the scope's one pool
     try:
         await state_store().put(
             scope,
             key,
             encode_value(arguments.get('value')),
             ttl,
-            CONST_STATE_MAX_KEYS_PER_NODE,
+            CONST_STATE_MAX_KEYS_PER_SCOPE,
             _token(arguments, 'state.put'),
         )
     except StateError as e:
@@ -222,8 +266,10 @@ async def _state_put(task: 'TaskEngine', arguments: Dict[str, Any], data: Option
 
 async def _state_delete(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Remove the node's key: ``{deleted}``."""
-    control = _control(task, arguments, 'state.delete')
-    scope, key = _key(control, arguments, 'state.delete')
+    # Step 1: the scope and the key
+    _, scope, key = _key(task, arguments, 'state.delete')
+
+    # Step 2: the delete, fenced by the token a lock block names
     try:
         deleted = await state_store().delete(scope, key, _token(arguments, 'state.delete'))
     except StateError as e:
@@ -233,15 +279,17 @@ async def _state_delete(task: 'TaskEngine', arguments: Dict[str, Any], data: Opt
 
 async def _state_incr(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Add to the integer under the node's key: ``{value}``."""
-    control = _control(task, arguments, 'state.incr')
-    scope, key = _key(control, arguments, 'state.incr')
+    # Step 1: the scope, the key, the expiry and the amount
+    control, scope, key = _key(task, arguments, 'state.incr')
     ttl = _ttl(control, arguments, 'state.incr')
     amount = arguments.get('amount', 1)
     if isinstance(amount, bool) or not isinstance(amount, int):
         raise ChannelRefused('state.incr: amount is an integer')
+
+    # Step 2: the increment, counted against the scope's one pool like a put
     try:
         value = await state_store().incr(
-            scope, key, amount, ttl, CONST_STATE_MAX_KEYS_PER_NODE, _token(arguments, 'state.incr')
+            scope, key, amount, ttl, CONST_STATE_MAX_KEYS_PER_SCOPE, _token(arguments, 'state.incr')
         )
     except StateError as e:
         # The store's own message names state.incr only for a non-integer value
@@ -252,11 +300,13 @@ async def _state_incr(task: 'TaskEngine', arguments: Dict[str, Any], data: Optio
 
 async def _state_lock(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Try to take the lease on the node's key, never waiting: ``{acquired, token}``."""
-    control = _control(task, arguments, 'state.lock')
-    _, key = _key(control, arguments, 'state.lock')
+    # Step 1: the physical key (a lease is per key of one scope) and the lease asked for
+    _, _, key = _key(task, arguments, 'state.lock')
     lease = arguments.get('lease', CONST_DEFAULT_LEASE_SECONDS)
     if isinstance(lease, bool) or not isinstance(lease, (int, float)) or lease <= 0:
         raise ChannelRefused('state.lock: lease is a positive number of seconds')
+
+    # Step 2: one try under a fresh token, the lease capped
     token = secrets.token_hex(16)
     try:
         acquired = await state_store().try_lock(key, token, min(float(lease), CONST_STATE_MAX_LEASE_SECONDS))
@@ -267,8 +317,10 @@ async def _state_lock(task: 'TaskEngine', arguments: Dict[str, Any], data: Optio
 
 async def _state_unlock(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Release the lease the token holds: ``{released}``."""
-    control = _control(task, arguments, 'state.unlock')
-    _, key = _key(control, arguments, 'state.unlock')
+    # Step 1: the physical key, resolved as the lock's was
+    _, _, key = _key(task, arguments, 'state.unlock')
+
+    # Step 2: released only by the token that holds it
     released = await state_store().unlock(key, str(arguments.get('token') or ''))
     return ChannelReply(body={'released': released})
 
@@ -276,59 +328,110 @@ async def _state_unlock(task: 'TaskEngine', arguments: Dict[str, Any], data: Opt
 # ==== fs_* =======================================================================
 
 
-def _files(task: 'TaskEngine', arguments: Dict[str, Any], command: str) -> 'FileStore':
+def _path(arguments: Dict[str, Any], name: str, command: str, required: bool) -> Tuple[str, str]:
     """
-    The file store of the binding's owner, its handles owned by (engine, control).
+    A path argument, normalized, split into the scope word it begins with and the rest.
+
+    Args:
+        arguments: The request.
+        name: The argument (``path``, ``old_path``, ``new_path``).
+        command: The command, named in a refusal.
+        required: True when the operation needs a file or folder below the
+            folder's root (every one but a listing and a stat).
+
+    Returns:
+        ``(word, rest)``: the scope word (``''`` for none) and the path inside
+        ``.node-storage``.
+
+    Raises:
+        ChannelRefused: Not a string, a ``..`` or an invalid character, or no
+            path inside the folder where one is required.
+    """
+    # Step 1: a string; an absent optional path is the folder itself
+    value = arguments.get(name)
+    if value is None and not required:
+        value = ''
+    if not isinstance(value, str):
+        raise ChannelRefused(f'{command}: "{name}" is a path string')
+
+    # Step 2: THE normalization, so no spelling can decide differently here
+    # and in the file store ('..' and invalid characters are refused)
+    try:
+        normalized = normalize_path(value)
+    except ValueError as e:
+        raise ChannelRefused(f'{command}: {value!r} is not a path inside {NODE_STORAGE}: {e}') from None
+
+    # Step 3: the scope word it begins with, and a path below the folder where one is needed
+    word, rest = split_scope_word(normalized)
+    if required and not rest:
+        raise ChannelRefused(f'{command}: "{name}" names a file or folder inside {NODE_STORAGE}')
+    return word, rest
+
+
+def _files(
+    task: 'TaskEngine', arguments: Dict[str, Any], command: str, *paths: Tuple[str, bool]
+) -> Tuple['FileStore', List[str]]:
+    """
+    The file store of the request's scope, and its paths inside that scope's ``.node-storage``.
+
+    The scope is the door's word (``scope``) or the word a path begins with,
+    never both: one request names its scope once. Every path of one request
+    resolves to one scope (a rename stays inside one folder).
 
     Args:
         task: The engine the request came from.
         arguments: The request.
         command: The command, named in a refusal.
+        paths: ``(argument name, required)`` of each path the command takes.
 
     Returns:
-        A FileStore rooted at the owning control's owner tree.
+        ``(store, rests)``: an engine-context FileStore rooted at the scope's
+        ``.node-storage``, its handles owned by (engine, control), and each
+        path with its scope word removed, in order.
 
     Raises:
-        ChannelRefused: No owner, or an owner with no tree to anchor in.
+        ChannelRefused: No owner, a path or word the door refuses, two
+            scopes in one request, or a scope this binding does not have.
     """
-    control = _control(task, arguments, command)
+    # Step 1: the binding, and the scope word the door is bound to
+    control, caller = _binding(task, arguments, command)
+    bound = arguments.get('scope') or ''
+
+    # Step 2: each path's own word; a word on a path of a bound door is a second scope
+    words, rests = [], []
+    for name, required in paths:
+        word, rest = _path(arguments, name, command, required)
+        if word and bound:
+            raise ChannelRefused(
+                f'{command}: this door is bound to {bound} and "{name}" names {word}; name a scope once'
+            )
+        words.append(word or bound)
+        rests.append(rest)
+
+    # Step 3: one scope for the request (a handle-only command has the door's word alone)
+    scopes = {_resolve(control, caller, word, command) for word in (words or [bound])}
+    if len(scopes) != 1:
+        raise ChannelRefused(f'{command}: both paths stay inside one scope')
+    scope = scopes.pop()
+
+    # Step 4: the store over that scope's folder. Handles belong to (engine,
+    # control): FileStore authorizes a handle by its connection id, so a
+    # handle opened under one control is never usable from another
+    conn_id = f'engine:{task.engine_id}:{control.key}'
     try:
-        # Handles belong to (engine, control): FileStore authorizes a handle by
-        # its connection id, and a control is the unit whose declared roots
-        # admit a path, so a handle opened under one control is never usable
-        # from another, even for one owner and project on one engine. The
-        # storage root is resolved first only to refuse an owner with no tree
-        storage_root_for(control.owner_type, control.userId, control.teamId, control.project_id or '', control.orgId)
-        conn_id = f'engine:{task.engine_id}:{control.key}'
-        # The roots the pipeline declared, resolved through its owner when
-        # the control started (plan 2.5): the only rooted paths admitted
-        store = Store.file_store_for_caller(
-            owner_kind=control.owner_type,
-            user_id=control.userId,
-            team_id=control.teamId,
-            project_id=control.project_id or '',
-            conn_id=conn_id,
-            org_id=control.orgId,
-            declared=control.roots,
-        )
+        store = Store.node_file_store(scope.owner, conn_id)
     except ValueError as e:
         raise ChannelRefused(f'{command}: {e}') from None
     _engine_conns.setdefault(task.engine_id, set()).add(conn_id)
-    return store
-
-
-def _text(arguments: Dict[str, Any], name: str, command: str) -> str:
-    """A required non-empty string argument."""
-    value = arguments.get(name)
-    if not isinstance(value, str) or not value:
-        raise ChannelRefused(f'{command}: "{name}" is a non-empty string')
-    return value
+    return store, rests
 
 
 async def _fs_open(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Open a file for reading (``{handle, size}``) or writing (``{handle}``)."""
-    store = _files(task, arguments, 'fs_open')
-    path = _text(arguments, 'path', 'fs_open')
+    # Step 1: the scope's store and the path inside its folder
+    store, (path,) = _files(task, arguments, 'fs_open', ('path', True))
+
+    # Step 2: a write handle, or a read handle with the file's size
     try:
         if arguments.get('mode', 'r') == 'w':
             return ChannelReply(body={'handle': await store.open_write(path)})
@@ -339,12 +442,17 @@ async def _fs_open(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional
 
 async def _fs_read(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Read at most one channel chunk from a read handle; the bytes ride the reply's data."""
-    store = _files(task, arguments, 'fs_read')
+    # Step 1: the store the handle is looked up in (its path was fixed at open)
+    store, _ = _files(task, arguments, 'fs_read')
+
+    # Step 2: the window asked for, bounded by one channel chunk
     offset, length = arguments.get('offset', 0), arguments.get('length', CONST_CHANNEL_CHUNK)
     if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
         offset = 0
     if isinstance(length, bool) or not isinstance(length, int) or length <= 0:
         length = CONST_CHANNEL_CHUNK
+
+    # Step 3: the bytes
     try:
         chunk = await store.read_chunk(str(arguments.get('handle') or ''), offset, min(length, CONST_CHANNEL_CHUNK))
     except _NODE_ERRORS as e:
@@ -354,7 +462,10 @@ async def _fs_read(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional
 
 async def _fs_write(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Append the request's data to a write handle: ``{bytesWritten}``."""
-    store = _files(task, arguments, 'fs_write')
+    # Step 1: the store the handle is looked up in
+    store, _ = _files(task, arguments, 'fs_write')
+
+    # Step 2: the append
     try:
         written = await store.write_chunk(str(arguments.get('handle') or ''), bytes(data or b''))
     except _NODE_ERRORS as e:
@@ -364,8 +475,11 @@ async def _fs_write(task: 'TaskEngine', arguments: Dict[str, Any], data: Optiona
 
 async def _fs_close(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Close a handle; a write handle commits."""
-    store = _files(task, arguments, 'fs_close')
+    # Step 1: the store the handle is looked up in
+    store, _ = _files(task, arguments, 'fs_close')
     handle = str(arguments.get('handle') or '')
+
+    # Step 2: commit a write handle, release a read handle
     try:
         if arguments.get('mode', 'r') == 'w':
             await store.close_write(handle)
@@ -378,42 +492,37 @@ async def _fs_close(task: 'TaskEngine', arguments: Dict[str, Any], data: Optiona
 
 async def _fs_delete(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Delete a file."""
-    store = _files(task, arguments, 'fs_delete')
+    # Step 1: the scope's store and the path
+    store, (path,) = _files(task, arguments, 'fs_delete', ('path', True))
+
+    # Step 2: the delete
     try:
-        await store.delete(_text(arguments, 'path', 'fs_delete'))
+        await store.delete(path)
     except _NODE_ERRORS as e:
         raise ChannelRefused(f'fs_delete: {e}') from None
     return ChannelReply(body={})
 
 
 async def _fs_list_dir(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
-    """
-    List a folder: ``{entries, count}``.
+    """List a folder (the scope's ``.node-storage`` itself for an empty path): ``{entries, count}``."""
+    # Step 1: the scope's store and the folder ('' is .node-storage itself)
+    store, (path,) = _files(task, arguments, 'fs_list_dir', ('path', False))
 
-    As ``rrext_store`` does for a client, the system trees and the reserved
-    (``@``/``=``) names are hidden at the root of the tree.
-    """
-    store = _files(task, arguments, 'fs_list_dir')
+    # Step 2: the listing; a folder nothing was written to yet lists empty
     try:
-        path = normalize_path(arguments.get('path') or '')
-        result = await store.list_dir(path)
+        return ChannelReply(body=await store.list_dir(path))
     except _NODE_ERRORS as e:
         raise ChannelRefused(f'fs_list_dir: {e}') from None
-    if not path:
-        entries = [
-            e
-            for e in result.get('entries', [])
-            if e['name'] not in SYSTEM_TREES and not e['name'].startswith(('@', '='))
-        ]
-        result = {'entries': entries, 'count': len(entries)}
-    return ChannelReply(body=result)
 
 
 async def _fs_mkdir(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Create a folder."""
-    store = _files(task, arguments, 'fs_mkdir')
+    # Step 1: the scope's store and the path
+    store, (path,) = _files(task, arguments, 'fs_mkdir', ('path', True))
+
+    # Step 2: the folder
     try:
-        await store.mkdir(_text(arguments, 'path', 'fs_mkdir'))
+        await store.mkdir(path)
     except _NODE_ERRORS as e:
         raise ChannelRefused(f'fs_mkdir: {e}') from None
     return ChannelReply(body={})
@@ -421,17 +530,22 @@ async def _fs_mkdir(task: 'TaskEngine', arguments: Dict[str, Any], data: Optiona
 
 async def _fs_stat(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Describe a path: ``{exists, type, size, ...}``."""
-    store = _files(task, arguments, 'fs_stat')
+    # Step 1: the scope's store and the path ('' is .node-storage itself)
+    store, (path,) = _files(task, arguments, 'fs_stat', ('path', False))
+
+    # Step 2: what is there
     try:
-        return ChannelReply(body=await store.stat(str(arguments.get('path') or '')))
+        return ChannelReply(body=await store.stat(path))
     except _NODE_ERRORS as e:
         raise ChannelRefused(f'fs_stat: {e}') from None
 
 
 async def _fs_rename(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
-    """Move a file or folder; ``overwrite`` replaces an existing target."""
-    store = _files(task, arguments, 'fs_rename')
-    old_path, new_path = _text(arguments, 'old_path', 'fs_rename'), _text(arguments, 'new_path', 'fs_rename')
+    """Move a file or folder inside one scope's folder; ``overwrite`` replaces an existing target."""
+    # Step 1: the scope's store and both paths, which resolve to one scope
+    store, (old_path, new_path) = _files(task, arguments, 'fs_rename', ('old_path', True), ('new_path', True))
+
+    # Step 2: the move
     try:
         await store.rename(old_path, new_path, overwrite=arguments.get('overwrite') is True)
     except _NODE_ERRORS as e:
@@ -441,15 +555,16 @@ async def _fs_rename(task: 'TaskEngine', arguments: Dict[str, Any], data: Option
 
 async def _fs_geturl(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """A link that fetches the file without a session: ``{url}``."""
-    store = _files(task, arguments, 'fs_geturl')
+    # Step 1: the scope's store, the path and the link's life
+    store, (path,) = _files(task, arguments, 'fs_geturl', ('path', True))
     expires_in = arguments.get('expires_in')
     if isinstance(expires_in, bool) or not isinstance(expires_in, int):
         raise ChannelRefused('fs_geturl: expires_in is a whole number of seconds')
     name = arguments.get('download_name')
+
+    # Step 2: the signed link
     try:
-        url = await store.get_url(
-            _text(arguments, 'path', 'fs_geturl'), expires_in, name if isinstance(name, str) and name else None
-        )
+        url = await store.get_url(path, expires_in, name if isinstance(name, str) and name else None)
     except _NODE_ERRORS as e:
         raise ChannelRefused(f'fs_geturl: {e}') from None
     return ChannelReply(body={'url': url})
@@ -457,21 +572,42 @@ async def _fs_geturl(task: 'TaskEngine', arguments: Dict[str, Any], data: Option
 
 async def _fs_put_json(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Write a JSON document in one operation: ``{bytesWritten}``."""
-    store = _files(task, arguments, 'fs_put_json')
+    # Step 1: the scope's store, the path and the document
+    store, (path,) = _files(task, arguments, 'fs_put_json', ('path', True))
     if 'value' not in arguments:
         raise ChannelRefused('fs_put_json: requires a "value"')
+
+    # Step 2: one backend write
     try:
-        written = await store.put_json(_text(arguments, 'path', 'fs_put_json'), arguments['value'])
+        written = await store.put_json(path, arguments['value'])
     except _NODE_ERRORS as e:
         raise ChannelRefused(f'fs_put_json: {e}') from None
     return ChannelReply(body={'bytesWritten': written})
 
 
+async def _fs_create_json(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
+    """Create a JSON document only when no file is at the path, atomically: ``{created}``."""
+    # Step 1: the scope's store and the document, refused as fs_put_json refuses them
+    store, (path,) = _files(task, arguments, 'fs_create_json', ('path', True))
+    if 'value' not in arguments:
+        raise ChannelRefused('fs_create_json: requires a "value"')
+
+    # Step 2: the backend's create-if-absent decides: exactly one of racing calls creates the document
+    try:
+        created = await store.create_json(path, arguments['value'])
+    except _NODE_ERRORS as e:
+        raise ChannelRefused(f'fs_create_json: {e}') from None
+    return ChannelReply(body={'created': created})
+
+
 async def _fs_get_json(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Read a JSON document in one operation: ``{value}``."""
-    store = _files(task, arguments, 'fs_get_json')
+    # Step 1: the scope's store and the path
+    store, (path,) = _files(task, arguments, 'fs_get_json', ('path', True))
+
+    # Step 2: the document
     try:
-        value = await store.get_json(_text(arguments, 'path', 'fs_get_json'))
+        value = await store.get_json(path)
     except _NODE_ERRORS as e:
         raise ChannelRefused(f'fs_get_json: {e}') from None
     return ChannelReply(body={'value': value})
@@ -515,6 +651,7 @@ for _name, _handler in (
     ('fs_rename', _fs_rename),
     ('fs_geturl', _fs_geturl),
     ('fs_put_json', _fs_put_json),
+    ('fs_create_json', _fs_create_json),
     ('fs_get_json', _fs_get_json),
 ):
     register_channel_command(_name, _handler)

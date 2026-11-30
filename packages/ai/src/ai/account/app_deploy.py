@@ -82,7 +82,9 @@ from ai.account.app_rows import (
     precedence_sorted,
     serving_block_of,
 )
-from ai.account.models import resolve_org_permissions, team_id_of_name
+from pydantic import ValidationError
+
+from ai.account.models import APP_ENTRY_ADAPTER, resolve_org_permissions, team_id_of_name
 from ai.account.pipe_deploy import pipe_serving_block_of
 from ai.account.roots import KIND_ORG, format_root
 
@@ -93,6 +95,80 @@ REVIEWED_KINDS = ('app', 'pipe')
 #: The artifact kinds whose publish rows the ``where`` verb and the version
 #: chips read: a pipe's rows read as an app's do (plan 10.1).
 PUBLISHED_KINDS = ('app', 'pipe')
+
+#: The appManifest fields that reach every caller's app entry (through the
+#: publish row's snapshot, ``manifest_snapshot``), held at deploy to the type
+#: ``AppManifestEntry`` declares for them. ``configuration`` is read from
+#: ``contributes.configuration`` when the manifest has that block.
+MANIFEST_ENTRY_FIELDS = (
+    'name',
+    'description',
+    'icon',
+    'readme',
+    'categories',
+    'shells',
+    'mode',
+    'requiredPermissions',
+    'authenticated',
+    'public',
+    'configuration',
+)
+
+#: The monetization models an app's manifest may declare in ``mode``; left out, the app is free.
+APP_MODES = ('free', 'paywall', 'subscription')
+
+
+def manifest_errors(manifest: Dict[str, Any]) -> List[str]:
+    """
+    Why an appManifest cannot reach the app entries callers sign in with: one line per field, naming it.
+
+    Each field the publish row carries into the entry (``MANIFEST_ENTRY_FIELDS``)
+    is held to the type ``AppManifestEntry`` declares for it, strictly: a list
+    of strings is a JSON list of strings, a flag is ``true`` or ``false``. The
+    account validates every app entry against that type, so a value it
+    cannot carry would otherwise surface at the sign-in of everyone the app
+    reaches. ``mode`` is one of ``APP_MODES``. A field set to ``null`` counts
+    as left out, as the snapshot reads it.
+
+    Args:
+        manifest: The appManifest block from the app's package.json.
+
+    Returns:
+        ``appManifest.<field>: <what is wrong>`` for each field that does not
+        fit; empty when the manifest fits.
+    """
+    # Step 1: the entry's fields as the manifest gives them, a null left out,
+    # each with the manifest path it came from
+    errors: List[str] = []
+    entry: Dict[str, Any] = {}
+    paths: Dict[str, str] = {}
+    for field in MANIFEST_ENTRY_FIELDS:
+        value = manifest.get(field)
+        if value is not None:
+            entry[field], paths[field] = value, field
+
+    # Step 2: with a contributes block the settings come from it alone, as the snapshot reads them
+    contributes = manifest.get('contributes')
+    if isinstance(contributes, dict):
+        entry.pop('configuration', None)
+        if contributes.get('configuration') is not None:
+            entry['configuration'], paths['configuration'] = contributes['configuration'], 'contributes.configuration'
+
+    # Step 3: the declared types, strictly, each failing field named by its manifest path
+    try:
+        APP_ENTRY_ADAPTER.validate_python(entry, strict=True)
+    except ValidationError as exc:
+        for error in exc.errors():
+            location = [str(part) for part in error['loc']]
+            if location:
+                location[0] = paths.get(location[0], location[0])
+            errors.append(f'appManifest.{".".join(location)}: {error["msg"]}')
+
+    # Step 4: the monetization model, one of the known ones
+    mode = entry.get('mode')
+    if isinstance(mode, str) and mode not in APP_MODES:
+        errors.append(f'appManifest.mode: must be one of {", ".join(APP_MODES)} (or left out), not {mode!r}')
+    return errors
 
 
 def build_of(entry: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -535,6 +611,12 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         manifest, app_version = _manifest_of_zip(archive, app_root)
     except ValueError as exc:
         return conn.build_error(request, str(exc))
+    # The fields every caller's app entry carries are held to the types that
+    # entry declares: a value it cannot carry is refused here, naming the
+    # field, never met at the sign-in of everyone the app reaches
+    problems = manifest_errors(manifest)
+    if problems:
+        return conn.build_error(request, 'package.json appManifest cannot be deployed: ' + '; '.join(problems))
     # The manifest carries the app's SLUG; the registry name is that slug
     # inside the DEPLOYING organization's developer namespace, composed here
     # and never read from the file (plan 2.3, B37: one rule for apps and
@@ -953,6 +1035,14 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
         artifact = await _artifact_of(account, home, app_id, {'version': version})
         if not isinstance(artifact, dict) or artifact.get('kind') != 'app':
             return conn.build_error(request, f'Registry version {version} of {app_id} is not an app artifact')
+        # MANIFEST gate — the binding snapshots the version's manifest into the
+        # entry every member of the audience signs in with; a version deployed
+        # before the deploy door held its fields to their types is held here
+        problems = manifest_errors(manifest_of(entry))
+        if problems:
+            return conn.build_error(
+                request, f'Version {version} of {app_id} cannot be published: ' + '; '.join(problems)
+            )
         # DEPLOYMENT-state gate (publish_block_of) — the review state lives on
         # the deployment, not the binding. The binding created here is a pure
         # pointer.

@@ -109,7 +109,7 @@ def _bound(mode='subscription', *, caller_org='org-2', rung='public'):
     control.listing = Listing(mode=mode, plan='Pro')
     task = _task('org-1')
     task._server.control_by_key = lambda key: control if key == control.key else None
-    task.admit_binding(CORRELATION, control.key)
+    task.admit_binding(CORRELATION, control.key, None)
     return task, control
 
 

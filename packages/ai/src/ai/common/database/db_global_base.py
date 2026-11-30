@@ -35,8 +35,15 @@ driver-specific knowledge:
 - ``_build_connection_url``: turns those flat params into a SQLAlchemy DSN
   string, e.g. ``mysql+pymysql://user:pass@host/db``.
 
-Everything else — schema reflection, type inference, table auto-creation,
-session lifecycle — is handled here and is dialect-agnostic.
+Everything else — schema reflection, type inference, table auto-creation —
+is handled here and is dialect-agnostic.
+
+The IGlobal may be shared by every caller whose resolved configuration is the
+same, so it holds only what that configuration determines: the engine (the DSN
+and the dialect, with no connection pool behind it), the behaviour settings and
+the reflected schema. A connection belongs to one pipe's instance
+(``db_connection.PipeConnection``); the global opens one of its own only to
+reflect the schema, and closes it when the reflection is done.
 """
 
 import re
@@ -60,8 +67,9 @@ from sqlalchemy import (
     inspect,
     text,
 )
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.pool import NullPool
 
 from rocketlib import IGlobalBase, error, warning
 
@@ -136,7 +144,7 @@ def _strip_statement_detail(message: str) -> str:
     matters most.
 
     Module-level rather than a method so ``_format_db_error`` stays usable
-    when it is bound onto a stub IGlobal (see tests/database/test_execute_session.py).
+    when it is bound onto a stub IGlobal (see tests/database/test_pipe_transactions.py).
     """
     match = _DB_ERROR_DETAIL.search(message)
     trimmed = message[: match.start()] if match else message
@@ -147,8 +155,9 @@ def _strip_statement_detail(message: str) -> str:
 class DatabaseGlobalBase(IGlobalBase, ABC):
     """Abstract base for the IGlobal layer of any relational database node."""
 
-    engine = None
-    tx_registry = None  # type: ignore[assignment]  # TransactionRegistry, set in beginGlobal
+    # The DSN and the dialect, with no pool behind it (`_create_engine`): every connect opens a connection of the
+    # caller's own, and closing it closes it
+    engine: Optional[Engine] = None
     database: str = ''
     table: str = ''
     db_description: str = ''
@@ -158,12 +167,8 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
     allow_execute: bool = False
     max_execute_rows: int = DEFAULT_MAX_EXECUTE_ROWS
 
-    # SQLAlchemy pool sizing for the runtime engine opened in `beginGlobal`.
-    POOL_SIZE: int = 10
-    MAX_OVERFLOW: int = 20
-
     # Longest a generated query may run, in seconds (`read_only_connection`): a pg_sleep or a cartesian
-    # product the LLM wrote must not hold a worker and a pooled connection indefinitely.
+    # product the LLM wrote must not hold a worker and the pipe's connection indefinitely.
     READ_QUERY_TIMEOUT: int = 60
 
     # ClickHouse only: the last warning about the time limit, so the same one is not written for every query
@@ -171,10 +176,12 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
 
     # Serialises this node's schema re-reflection: `refresh_schema`'s full
     # table walk against `_insertData`'s lazy rebuild of `schema`, and either
-    # of those against another copy of itself. Both writers rebind `schema` and
-    # `db_schema` wholesale, and neither is read by any other IGlobal, so the
-    # state this protects is exactly one node's -- hence one lock per IGlobal,
-    # created in `beginGlobal`. A module-level lock covered the same races but
+    # of those against another copy of itself, whichever caller's pipe runs it
+    # (callers of one resolved configuration share this IGlobal and its schema,
+    # since the schema is the database's, not a caller's). Both writers rebind
+    # `schema` and `db_schema` wholesale, and neither is read by any other
+    # IGlobal, so the state this protects is exactly one node's -- hence one
+    # lock per IGlobal, created in `beginGlobal`. A module-level lock covered the same races but
     # also made them cross-node: a refresh walking a wide database (no
     # statement timeout on the engine) stalled the answers lane of every DB
     # node in the engine process, which the pre-refresh_schema code never did.
@@ -374,21 +381,15 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         Surfaces driver/provider error messages verbatim so the user can see
         exactly what went wrong (wrong password, unreachable host, etc.).
         """
-        engine = None
         try:
+            # Step 1: the DSN, built exactly as beginGlobal builds it
             raw = self.config
             params = self._connection_params(raw)
             db_url = self._build_connection_url(params)
 
-            # Short connect timeout for the validation probe; pre_ping ensures
-            # we don't hand out stale connections.
-            engine = create_engine(
-                db_url,
-                pool_pre_ping=True,
-                connect_args={'connect_timeout': 5},
-            )
-
-            # Minimal probe: confirm credentials and reachability with SELECT 1.
+            # Step 2: one probe connection with a short connect timeout; the engine pools nothing, so leaving the
+            # block closes it and nothing lingers after the config dialog closes
+            engine = self._create_engine(db_url, connect_args={'connect_timeout': 5})
             with engine.connect() as conn:
                 conn.execute(text('SELECT 1'))
 
@@ -401,25 +402,58 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         except Exception as e:
             warning(self._format_db_error(e))
             return
-        finally:
-            # Always release the transient validation engine so connections
-            # don't linger after the config dialog closes.
-            try:
-                if engine:
-                    engine.dispose()
-            except Exception:
-                pass
+
+    def _create_engine(self, url: str, **kwargs: Any) -> Engine:
+        """Return an engine for ``url`` that pools no connection.
+
+        The engine is the node's DSN and dialect and nothing more: with ``NullPool`` every ``connect()`` opens a
+        new DBAPI connection and closing that connection closes it, so each pipe owns the one it opened and none
+        is shared between callers. A node whose driver needs more on its connections (db_clickhouse disconnects
+        its client when one closes) extends this.
+
+        Args:
+            url: The SQLAlchemy DSN.
+            **kwargs: Further ``create_engine`` arguments, such as ``connect_args``.
+
+        Returns:
+            The engine.
+        """
+        return create_engine(url, poolclass=NullPool, **kwargs)
 
     # ------------------------------------------------------------------
     # Table / schema helpers
+    #
+    # Each takes the connection to read through: a pipe's own for its
+    # insert lane, or the one the global opens to reflect the schema.
     # ------------------------------------------------------------------
 
-    def _tableExists(self, table: str) -> bool:
-        """Return True if the table exists in the connected database."""
-        if not self.engine:
-            return False
+    def _ddl_ends_transaction(self, conn: Connection) -> bool:
+        """Return whether DDL on ``conn`` commits the transaction open on it, as MySQL and MariaDB do.
+
+        PostgreSQL and SQLite run DDL inside the transaction (it is rolled back with it); MySQL and MariaDB
+        commit the open transaction before a ``CREATE TABLE`` and start a new one after it.
+
+        Args:
+            conn: The connection the DDL would run on.
+
+        Returns:
+            True on MySQL and MariaDB.
+        """
+        return conn.dialect.name in ('mysql', 'mariadb')
+
+    def _tableExists(self, conn: Connection, table: str) -> bool:
+        """Return True if the table exists in the connected database.
+
+        Args:
+            conn: The connection to look through.
+            table: The table name.
+
+        Returns:
+            Whether the table exists; False when the lookup itself fails.
+        """
         try:
-            inspector = inspect(self.engine)
+            # The inspector reads through the caller's connection, inside whatever it has open
+            inspector = inspect(conn)
             return table in inspector.get_table_names()
         except Exception:
             return False
@@ -469,20 +503,37 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         else:
             return Text
 
-    def _createTableFromData(self, table: str, sample_data: List[Dict[str, Any]]) -> bool:
+    def _createTableFromData(
+        self, conn: Connection, table: str, sample_data: List[Dict[str, Any]]
+    ) -> Optional[Dict[str, Tuple[str, str]]]:
         """Create a table based on sample data structure.
 
         Scans all rows to infer the broadest compatible SQLAlchemy type for
         each column.  An auto-increment ``id`` primary key is always prepended
         so the database engine has an explicit clustered index.
+
+        The DDL runs on ``conn`` inside the work the caller opened, and the
+        column map is RETURNED rather than published: ``IGlobal.schema`` is
+        shared by every caller of this configuration, so it may only name a
+        table once the work that created it has committed (``_insertData``
+        publishes it then, and never a table created inside a caller's open
+        transaction).
+
+        Args:
+            conn: The connection the caller opened its work on: the pipe's, or one of the node's own.
+            table: The table to create.
+            sample_data: The rows the column types are inferred from.
+
+        Returns:
+            The data columns as ``{name: (type, '')}``, or None when the table could not be created.
         """
-        if not self.engine or not sample_data:
-            return False
+        if not sample_data:
+            return None
 
         try:
             first_row = sample_data[0] if sample_data else {}
             if not isinstance(first_row, dict):
-                return False
+                return None
 
             # ------------------------------------------------------------------
             # Phase 1: infer a column type for every key in the first row,
@@ -563,38 +614,46 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
             pk_col = Column('id', Integer, primary_key=True, autoincrement=True)
             metadata = MetaData()
             _sql_table = SQLTable(table, metadata, pk_col, *columns)  # noqa: F841
-            metadata.create_all(self.engine)
+            metadata.create_all(conn)
 
-            # Populate the schema cache with data columns only.  The 'id' PK
-            # is auto-generated by the DB and must not appear in insert
-            # value mappings.
+            # The data columns only.  The 'id' PK is auto-generated by the DB
+            # and must not appear in insert value mappings.
             #
-            # Built locally and published in a single assignment, for the same
-            # reason `_getTableSchema` is: this runs outside `reflect_lock`,
-            # and the table already exists by the time the loop starts, so a
-            # second first-batch can be in `_insertData` right now. Filling
-            # `self.schema` key by key let it snapshot a truthy but incomplete
-            # map and silently drop the columns not yet added.
-            schema = {col.name: (str(col.type), '') for col in columns}
-            self.schema = schema
-
-            return True
+            # Built whole and handed back for the caller to publish in a single
+            # assignment, for the same reason `_getTableSchema` publishes in
+            # one: the publish runs outside `reflect_lock`, and the table
+            # already exists by then, so a second first-batch can be in
+            # `_insertData` right now. Filling `IGlobal.schema` key by key let
+            # it snapshot a truthy but incomplete map and silently drop the
+            # columns not yet added.
+            return {col.name: (str(col.type), '') for col in columns}
 
         except Exception as e:
             error(f'Failed to create table "{table}": {e}')
-            return False
+            return None
 
-    def _getTableSchema(self, table: str) -> Optional[List[Tuple[str, str]]]:
-        """Return column (name, type) pairs, or None if the table doesn't exist."""
-        if not self.engine:
-            raise ValueError('Database connection is not initialized.')
+    def _getTableSchema(self, conn: Connection, table: str, *, publish: bool = True) -> Optional[List[Tuple[str, str]]]:
+        """Return column (name, type) pairs, or None if the table doesn't exist.
 
+        Publishes ``IGlobal.schema`` from what ``conn`` reads when ``publish`` is set. The callers that publish
+        read committed state: the global's own reflection connection, or a pipe's connection outside any
+        transaction; inside a caller's transaction ``_insertData`` reflects without publishing, so the shared map
+        never names a column only one caller's open transaction can see.
+
+        Args:
+            conn: The connection to reflect through.
+            table: The table name.
+            publish: False to read the columns without publishing them.
+
+        Returns:
+            The columns as ``(name, type)`` pairs, or None when the table is missing or cannot be read.
+        """
         try:
-            inspector = inspect(self.engine)
+            inspector = inspect(conn)
 
             # Return None (rather than raising) when the table is absent so
             # callers can handle the missing-table case gracefully.
-            if not self._tableExists(table):
+            if not self._tableExists(conn, table):
                 return None
 
             columns = inspector.get_columns(table)
@@ -611,8 +670,10 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
             # reader arriving mid-rebuild saw a truthy but incomplete map and
             # silently dropped the columns not yet added. Assigning at the end
             # also means a reflection that fails above leaves the previous map
-            # in place instead of a half-built one.
-            self.schema = schema
+            # in place instead of a half-built one. A read inside a caller's
+            # transaction publishes nothing.
+            if publish:
+                self.schema = schema
 
             return [(col_name, str(col_type)) for col_name, (col_type, _comment) in schema.items()]
 
@@ -620,12 +681,20 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
             warning(f'Unable to retrieve database schema for "{table}": {e}')
             return None
 
-    def _getDatabaseSchema(self) -> Dict[str, Dict]:
-        """Reflect the full database schema: columns, primary keys, and foreign keys."""
-        if not self.engine:
-            raise ValueError('Database connection is not initialized.')
+    def _getDatabaseSchema(self, conn: Connection) -> Dict[str, Dict]:
+        """Reflect the full database schema: columns, primary keys, and foreign keys.
 
-        inspector = inspect(self.engine)
+        Builds a new map and returns it; the caller publishes it. Nothing here touches ``db_schema``, so a reader
+        never sees a half-walked database.
+
+        Args:
+            conn: The connection to reflect through: one the global opened for the reflection alone.
+
+        Returns:
+            ``{table: {'columns': [(name, type)], 'primary_key': [...], 'foreign_keys': [...]}}``.
+        """
+        # Every table the connection's user can see, walked one at a time into a map of this call's own
+        inspector = inspect(conn)
         db_schema: Dict[str, Dict] = {}
 
         for table_name in inspector.get_table_names():
@@ -657,11 +726,25 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         return db_schema
 
     @contextmanager
-    def read_only_connection(self) -> Iterator[Connection]:
-        """Yield a connection on which the database refuses writes and stops a query after ``READ_QUERY_TIMEOUT``.
+    def read_only_connection(self, conn: Connection, *, joined: bool = False) -> Iterator[Connection]:
+        """Make ``conn`` refuse writes and stop a query after ``READ_QUERY_TIMEOUT`` for the block, then put it back.
 
-        This is the database's own guarantee that a generated statement cannot change it; ``is_sql_safe`` is a
-        first pass over its shape. On PostgreSQL it covers one statement only, see below.
+        ``conn`` is the pipe's own connection. This is the database's own guarantee that a generated statement
+        cannot change it; ``is_sql_safe`` is a first pass over its shape. On PostgreSQL it covers one statement
+        only, see below. Two cases:
+
+        - No transaction of the caller's is open on ``conn`` (``joined`` False): the block is described below.
+        - The caller's transaction is open (``joined`` True): the block runs inside it, in a savepoint the pipe
+          rolls back when the block ends (``PipeConnection.discarded``), so the query reads the transaction's
+          uncommitted writes and nothing it does stays. Nothing here rolls back: that would end the caller's
+          transaction. PostgreSQL makes the savepoint read-only and time-limited (``SET TRANSACTION READ ONLY``
+          may be set at any point of a transaction, and the rollback to the savepoint puts both settings back);
+          SQLite sets ``query_only`` as outside; ClickHouse has no transactions and sends its settings as
+          outside. MySQL and MariaDB cannot change a transaction's access mode once it has begun: the time
+          limit is set, and the rollback to the savepoint is what undoes anything the statement wrote (on
+          transactional tables; a non-transactional table such as MyISAM keeps a write).
+
+        Outside a transaction:
 
         - PostgreSQL: a READ ONLY transaction (``SET TRANSACTION READ ONLY`` as its first statement) with
           ``SET LOCAL statement_timeout``; both end with the transaction, so nothing is left on the session.
@@ -695,16 +778,27 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
 
         The transaction is rolled back, and the session settings the block changed get back the values they
         had before it (which the server, ``init_connect`` or a role may have set, so not the defaults) before
-        the connection goes back to the pool. A connection whose reset fails is discarded. What a rollback
-        does not end stays on the pooled connection: a session-level lock that a ``SELECT`` takes
-        (PostgreSQL ``pg_advisory_lock``, MySQL ``GET_LOCK``) and MySQL user variables (``@x``). Reads of
-        server files and signals to other sessions (``pg_read_file``, ``pg_terminate_backend``,
-        ``LOAD_FILE``) are reads to the database: only a role without those privileges stops them.
+        the pipe's next statement runs on the connection; so do the connection's execution options (ClickHouse's
+        per-query settings live there). A connection whose reset fails is discarded and the pipe connects anew.
+        What a rollback does not end stays on the pipe's connection until the pipe ends: a session-level lock
+        that a ``SELECT`` takes (PostgreSQL ``pg_advisory_lock``, MySQL ``GET_LOCK``) and MySQL user variables
+        (``@x``). Reads of server files and signals to other sessions (``pg_read_file``,
+        ``pg_terminate_backend``, ``LOAD_FILE``) are reads to the database: only a role without those
+        privileges stops them.
+
+        Args:
+            conn: The pipe's connection.
+            joined: True when the caller's transaction is open on ``conn`` and the block runs inside it, in a
+                savepoint the pipe ends.
+
+        Yields:
+            ``conn``, read-only and time-limited.
 
         Raises:
-            RuntimeError: The engine's dialect has no read-only mode here, so no query is run.
+            RuntimeError: The connection's dialect has no read-only mode here, so no query is run.
         """
-        dialect = self.engine.dialect.name
+        # Step 1: the dialect decides how the database is told to refuse writes
+        dialect = conn.dialect.name
         read_only_statements = {
             'postgresql': self._postgres_read_only_statements,
             'mysql': self._mysql_read_only_statements,
@@ -714,47 +808,75 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         }.get(dialect)
         if read_only_statements is None:
             raise RuntimeError(f'No read-only mode for the {dialect} dialect; the query was not run')
-        with self.engine.connect() as conn, ExitStack() as cleanup:
-            begin, end = read_only_statements(conn, int(self.READ_QUERY_TIMEOUT))
-            # The lookup above may have opened a transaction, which would not be read-only (see the docstring)
-            conn.rollback()
-            # Registered before the first change, so a block that fails half-way gets its session back too
-            cleanup.callback(self._restore_session, conn, end)
+        with ExitStack() as cleanup:
+            # Step 2: the connection lives on after the block, so the execution options a helper changes in place
+            # (ClickHouse's settings) are put back; registered first, so this runs last
+            cleanup.callback(self._restore_options, conn, conn.get_execution_options())
+            begin, end = read_only_statements(conn, int(self.READ_QUERY_TIMEOUT), joined=joined)
+            if joined:
+                # Step 3: inside the caller's transaction nothing is rolled back here, which would end it: the
+                # pipe's savepoint undoes the block's work, and the session settings are put back
+                cleanup.callback(self._restore_joined, conn, end)
+            else:
+                # Step 3: the lookup above may have opened a transaction, which would not be read-only (see the
+                # docstring); then, registered before the first change, so a block that fails half-way gets its
+                # session back too
+                conn.rollback()
+                cleanup.callback(self._restore_session, conn, end)
+            # Step 4: the read-only, time-limited mode for the block
             for statement in begin:
                 conn.exec_driver_sql(statement)
             yield conn
 
-    def _postgres_read_only_statements(self, conn: Connection, timeout: int) -> Tuple[List[str], List[str]]:
+    def _postgres_read_only_statements(
+        self, conn: Connection, timeout: int, *, joined: bool = False
+    ) -> Tuple[List[str], List[str]]:
         """Return the statements that make the block's PostgreSQL transaction read-only and time-limited.
 
-        ``SET TRANSACTION READ ONLY`` must open the transaction, and both settings end with it, so nothing
-        needs undoing.
+        Outside a transaction ``SET TRANSACTION READ ONLY`` opens the block's own; inside the caller's it
+        turns the transaction read-only from that point, which PostgreSQL allows at any time, and the rollback
+        to the pipe's savepoint puts it back to read-write. Both settings end with the transaction or with that
+        rollback, so nothing needs undoing either way.
 
         Args:
             conn: The block's connection; nothing is read from it.
             timeout: The time limit in seconds.
+            joined: True inside the caller's transaction; the statements are the same.
 
         Returns:
             The statements to run before the query, and an empty list for after it.
         """
         return ['SET TRANSACTION READ ONLY', f'SET LOCAL statement_timeout = {timeout * 1000}'], []
 
-    def _mysql_read_only_statements(self, conn: Connection, timeout: int) -> Tuple[List[str], List[str]]:
+    def _mysql_read_only_statements(
+        self, conn: Connection, timeout: int, *, joined: bool = False
+    ) -> Tuple[List[str], List[str]]:
         """Return the statements that make a MySQL or MariaDB session read-only and time-limited, and undo it.
 
         The session, not one transaction: DDL commits implicitly and would start a read-write one. The undo
-        statements give back the values the session had, not the server defaults.
+        statements give back the values the session had, not the server defaults. Inside the caller's
+        transaction the access mode cannot change (MySQL applies it from the next transaction on), so only the
+        time limit is set; the pipe's savepoint is rolled back after the block.
 
         Args:
             conn: The block's connection, whose session settings are read.
             timeout: The time limit in seconds.
+            joined: True inside the caller's transaction.
 
         Returns:
             The statements to run before the query, and those to run after it.
         """
+        # Step 1: the variables' names on this server
         mariadb = conn.dialect.is_mariadb
         setting, value = ('max_statement_time', timeout) if mariadb else ('max_execution_time', timeout * 1000)
-        # MariaDB before 11.1 knows only the old name; 11.1 deprecated it
+
+        # Step 2: inside the caller's transaction, the time limit alone, put back as the session had it
+        if joined:
+            was_limit = conn.exec_driver_sql(f'SELECT @@SESSION.{setting}').scalar()
+            return [f'SET SESSION {setting} = {value}'], [f'SET SESSION {setting} = {was_limit}']
+
+        # Step 3: outside one, the read-only session and the time limit, both put back as the session had them;
+        # MariaDB before 11.1 knows only the old name of the flag, 11.1 deprecated it
         old_mariadb = mariadb and conn.dialect.server_version_info < (11, 1)
         read_only = 'tx_read_only' if old_mariadb else 'transaction_read_only'
         was_read_only, was_limit = conn.exec_driver_sql(f'SELECT @@SESSION.{read_only}, @@SESSION.{setting}').one()
@@ -765,15 +887,20 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         ]
         return begin, end
 
-    def _clickhouse_read_only_statements(self, conn: Connection, timeout: int) -> Tuple[List[str], List[str]]:
+    def _clickhouse_read_only_statements(
+        self, conn: Connection, timeout: int, *, joined: bool = False
+    ) -> Tuple[List[str], List[str]]:
         """Send the read-only settings with each ClickHouse query of the block; no statements are needed.
 
         The settings (``_clickhouse_read_settings``) go on the connection's execution options, which SQLAlchemy
-        changes in place, so the session itself is never changed.
+        changes in place, so the session itself is never changed; ``read_only_connection`` puts the options back
+        when the block ends, because the pipe's later statements run on the same connection. ClickHouse has no
+        transactions, so ``joined`` changes nothing.
 
         Args:
             conn: The block's connection.
             timeout: The time limit in seconds.
+            joined: True after the caller's ``begin``; the settings are the same.
 
         Returns:
             Two empty lists.
@@ -781,12 +908,18 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         conn.execution_options(settings=self._clickhouse_read_settings(conn, timeout))
         return [], []
 
-    def _sqlite_read_only_statements(self, conn: Connection, timeout: int) -> Tuple[List[str], List[str]]:
+    def _sqlite_read_only_statements(
+        self, conn: Connection, timeout: int, *, joined: bool = False
+    ) -> Tuple[List[str], List[str]]:
         """Return the statements that make a SQLite connection query-only, and those that put it back as it was.
+
+        ``query_only`` is a setting of the connection that may change inside a transaction, so ``joined``
+        changes nothing.
 
         Args:
             conn: The block's connection, whose ``query_only`` flag is read.
             timeout: Not used: SQLite gets no time limit here.
+            joined: True inside the caller's transaction; the statements are the same.
 
         Returns:
             The statements to run before the query, and those to run after it.
@@ -807,9 +940,49 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
                 conn.exec_driver_sql(statement)
             conn.rollback()
         except Exception as e:
-            # The session may still be read-only or time-limited: never hand it to another caller
+            # The session may still be read-only or time-limited: the pipe's next statement must not run on it, so
+            # it is discarded and the pipe connects anew (PipeConnection drops an invalidated connection)
             warning(f'Could not reset a read-only database session, discarding it: {e}')
             conn.invalidate()
+
+    def _restore_joined(self, conn: Connection, end: List[str]) -> None:
+        """Run ``end`` inside the caller's transaction, rolling nothing back; discard the connection if that fails.
+
+        Args:
+            conn: The block's connection, with the caller's transaction open on it.
+            end: The statements that give the session back the settings it had before the block.
+        """
+        try:
+            # The settings the block changed go back; the transaction is the caller's, and stays open
+            for statement in end:
+                conn.exec_driver_sql(statement)
+        except Exception as e:
+            # The session may still be read-only or time-limited: the pipe's next statement must not run on it. It
+            # is discarded with the caller's transaction, which the pipe's next call reports as lost
+            warning(f'Could not reset a read-only database session inside a transaction, discarding it: {e}')
+            conn.invalidate()
+
+    def _restore_options(self, conn: Connection, saved: Dict[str, Any]) -> None:
+        """Give the connection back every execution option the block changed.
+
+        SQLAlchemy cannot remove an option, so one the block added is set back to None, which no driver reads as
+        a value (clickhouse-sqlalchemy reads ``settings`` with ``.get``).
+
+        Args:
+            conn: The block's connection.
+            saved: ``conn.get_execution_options()`` as it was before the block.
+        """
+        # Step 1: only what differs is set again, so a block that changed nothing touches nothing
+        changed = {
+            key: saved.get(key) for key, value in conn.get_execution_options().items() if saved.get(key) != value
+        }
+        if not changed:
+            return
+        # Step 2: an invalidated connection takes no options; it is replaced before its next use anyway
+        try:
+            conn.execution_options(**changed)
+        except Exception as e:
+            warning(f'Could not restore the execution options of a read-only database session: {e}')
 
     def _clickhouse_read_settings(self, conn: Connection, timeout: int) -> Dict[str, float]:
         """Return the per-query settings that make a ClickHouse query read-only and time-limited.
@@ -861,7 +1034,7 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
                 warning(message)
         return settings
 
-    def _validateQuery(self, query: str) -> tuple[bool, str]:
+    def _validateQuery(self, conn: Connection, query: str, *, joined: bool = False) -> tuple[bool, str]:
         """Validate a SQL query using EXPLAIN without executing it.
 
         Runs ``EXPLAIN <query>`` inside ``read_only_connection``, so even a database that
@@ -881,17 +1054,25 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         the raw string handed the full ``EXPLAIN`` statement to a caller who
         was never granted raw SQL. The full exception still goes to the log.
 
+        Inside the caller's transaction (``joined``) the plan is asked for in a
+        savepoint the pipe rolls back afterwards (``PipeConnection.discarded``),
+        so a plan the database refuses fails that savepoint alone: on
+        PostgreSQL the caller's transaction is usable again once it is rolled
+        back to, and the plan sees the tables the transaction changed.
+
         Args:
+            conn: The pipe's connection.
             query: The generated SQL.
+            joined: True when the caller's transaction is open on ``conn``
+                (``read_only_connection``).
 
         Returns:
             ``(True, '')`` when the database plans it, else ``(False, message)``.
         """
-        if not self.engine:
-            return False, 'Database engine not initialized'
         try:
-            with self.read_only_connection() as conn:
-                conn.execute(text(f'EXPLAIN {query}'))
+            # The plan is asked for on the pipe's connection, made read-only for the one statement
+            with self.read_only_connection(conn, joined=joined) as read_only:
+                read_only.execute(text(f'EXPLAIN {query}'))
             return True, ''
         except Exception as e:
             warning(f'EXPLAIN validation failed for the generated query: {e}')
@@ -902,6 +1083,12 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
     # ------------------------------------------------------------------
 
     def beginGlobal(self) -> None:
+        """Build what the configuration determines: the settings, the engine, and the reflected schema.
+
+        Every caller whose resolved configuration is the same shares this IGlobal, so nothing here belongs to a
+        caller: the engine pools no connection, and the reflection runs on a connection opened for it and
+        closed when it is done.
+        """
         # One reflection lock per node. Created before anything can reflect, so
         # `refresh_schema` and `_insertData` always find a real lock here.
         self.reflect_lock = threading.Lock()
@@ -928,14 +1115,6 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
             self.max_execute_rows = max(1, int(raw.get('max_execute_rows', DEFAULT_MAX_EXECUTE_ROWS)))
         except (TypeError, ValueError):
             self.max_execute_rows = DEFAULT_MAX_EXECUTE_ROWS
-        try:
-            self.tx_max_sessions = max(1, int(raw.get('tx_max_sessions', 20)))
-        except (TypeError, ValueError):
-            self.tx_max_sessions = 20
-        try:
-            self.tx_idle_timeout = max(1.0, float(raw.get('tx_idle_timeout', 300)))
-        except (TypeError, ValueError):
-            self.tx_idle_timeout = 300.0
 
         self.database = params['database']
         self.table = params['table']
@@ -944,39 +1123,27 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         # any required URL-encoding.
         db_url = self._build_connection_url(params)
 
-        # POOL_SIZE + MAX_OVERFLOW cap the node's concurrent connections
-        # (30 by default; a subclass may override both).
-        self.engine = create_engine(db_url, pool_size=self.POOL_SIZE, max_overflow=self.MAX_OVERFLOW)
-
-        from ai.common.database.tx_registry import TransactionRegistry
-
-        self.tx_registry = TransactionRegistry(
-            self.engine,
-            max_sessions=self.tx_max_sessions,
-            idle_timeout=self.tx_idle_timeout,
-            max_rows=self.max_execute_rows,
-        )
+        # The engine pools nothing: each pipe's instance opens the connection
+        # it uses and closes it when the pipe ends.
+        self.engine = self._create_engine(db_url)
 
         # Reflect the full database schema once at startup so LLM prompts have
-        # complete context without per-query reflection overhead.
-        self.db_schema = self._getDatabaseSchema()
+        # complete context without per-query reflection overhead, on a
+        # connection opened for the reflection and closed when it is done.
+        with self.engine.connect() as conn:
+            self.db_schema = self._getDatabaseSchema(conn)
 
-        # Reflect the target table schema; it may not exist yet if this
-        # pipeline is configured to write to a brand-new table.
-        #
-        # `_getTableSchema` publishes `self.schema` itself when the reflection
-        # succeeds, so there is nothing to assign on that branch: rebuilding
-        # the same map from the pairs it returns only blanked the reflected
-        # column comment, and `_insertData`, the sole reader, indexes this map
-        # by key. The missing-table branch is the one case it leaves untouched.
-        if self._getTableSchema(self.table) is None:
+            # Reflect the target table schema; it may not exist yet if this
+            # pipeline is configured to write to a brand-new table.
+            #
+            # `_getTableSchema` publishes `self.schema` itself when the reflection
+            # succeeds, so there is nothing to assign on that branch: rebuilding
+            # the same map from the pairs it returns only blanked the reflected
+            # column comment, and `_insertData`, the sole reader, indexes this map
+            # by key. The missing-table branch is the one case it leaves untouched.
+            missing = self._getTableSchema(conn, self.table) is None
+        if missing:
             warning(
                 f'Table "{self.table}" does not exist in database "{self.database}". It will be created automatically when data is received. If you prefer to create it manually, please do so before running the pipeline.'
             )
             self.schema = {}
-
-    def endGlobal(self) -> None:
-        if self.tx_registry:
-            self.tx_registry.close_all()
-        if self.engine:
-            self.engine.dispose()

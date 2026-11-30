@@ -566,6 +566,40 @@ export interface AppManifestEntry {
 	 * `moduleId` is that app's module. Absent on an app.
 	 */
 	hostAppId?: string;
+
+	/** The publisher's developer id, derived by the server from the id's namespace (`acme` for `acme.reports`); never authored. */
+	publisher?: string;
+
+	/** URL of the version's readme (`/apps/<id>/v<N>/...`, `/pipelines/<id>/v<N>/...` for an agent). Absent when the manifest declares none. */
+	readme?: string;
+
+	/** The shell editions the app serves (`'saas'`, `'oss'`, `'vscode'`). Null or absent: every shell. */
+	shells?: string[] | null;
+
+	/**
+	 * The app's monetization model: `'free'`, `'paywall'` or `'subscription'`
+	 * (absent = free). Distinct from `appStatus`, which is this account's
+	 * relationship to it.
+	 */
+	mode?: string;
+
+	/** The platform permissions a caller must hold, all of them, to be served the app (SaaS enforces them; empty = none). */
+	requiredPermissions?: string[];
+
+	/** The rung whose publication answers the caller: `'personal'`, `'team'`, `'org'` or `'public'`. */
+	rung?: string;
+
+	/** An agent entry's one-line pitch from its store block. Absent on an app. */
+	tagline?: string;
+
+	/** An agent entry's search tags from its store block. Absent on an app. */
+	tags?: string[];
+
+	/** An agent entry's links from its store block, label to URL. Absent on an app. */
+	links?: Record<string, string>;
+
+	/** The source an agent entry's address names when it names none. Absent on an app. */
+	defaultSource?: string;
 }
 
 /**

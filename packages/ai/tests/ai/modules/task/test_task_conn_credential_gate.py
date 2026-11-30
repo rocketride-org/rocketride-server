@@ -402,7 +402,6 @@ def _team_run(address, task_id):
         owner_id='team-1',
         owner='=team/team-1',
         caller_id='owner-1',
-        restarting=False,
         last_activity=0.0,
         pinned_version=None,
         userId='owner-1',
@@ -432,6 +431,7 @@ async def _monitor_conn(identity):
     server._launched = {}
     server._engine_restarts = {}
     server._restart_tasks = set()
+    server._release_tasks = set()
     server._control_expiry = []
     server._engine_expiry = []
     server._expiry_gen = 0
@@ -614,6 +614,7 @@ def _session_conn(identity):
     server._launched = {}
     server._engine_restarts = {}
     server._restart_tasks = set()
+    server._release_tasks = set()
     server._control_expiry = []
     server._engine_expiry = []
     server._expiry_gen = 0

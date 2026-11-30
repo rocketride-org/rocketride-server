@@ -209,11 +209,13 @@ class IEndpointBase:
     @property
     def files(self) -> NodeFiles:
         """
-        The owner's file store for engine-level work: a source's scan (plan 5.7).
+        The ``.node-storage`` folder for engine-level work: a source's scan (plan 5.7).
 
-        Engine-level work belongs to no binding, so the server answers it only
-        on an engine that exactly one control holds, and resolves the store
-        for that control. Work inside a binding uses the instance's own
+        Engine-level work belongs to no binding and has no caller, so the
+        server answers it only on an engine that exactly one control holds,
+        and resolves the scope through the rung that control was started from
+        (a person's run that person, a team deployment the team, an org
+        deployment the org). Work inside a binding uses the instance's own
         ``self.files``.
         """
         return NodeFiles('')
@@ -295,17 +297,20 @@ class IFilterGlobal(IServiceGlobal, Protocol):
     """
 
     """
-    The control this IGlobal belongs to (plan 4.1 rule 1): the id the server
-    minted for it, transient, never a storage key. Empty for the default
-    IGlobal of a binding the engine opened itself (a scan source).
+    Empty for an IGlobal built under a global key: every control of the same
+    resolved configuration shares that IGlobal (plan 4.1 rule 1), so it names
+    none of them; a binding's own control is ``self.caller.controlId`` on
+    the instance. Also empty for the default IGlobal of a binding the engine
+    opened itself (a scan source). Transient, never a storage key.
     """
     controlId: str
 
     """
-    The control's node configuration, as the server delivered it with the
-    control's open: env-expanded, a tree addressed by the schema's paths, an
-    OWNED dict built by the engine at slot build (never a view into engine
-    memory). One IGlobal, one control, one config.
+    The node configuration, as the server delivered it with the open of the
+    IGlobal's first binding: env-expanded, a tree addressed by the schema's
+    paths, an OWNED dict built by the engine at slot build (never a view
+    into engine memory). One IGlobal, one resolved configuration: every
+    control sharing it carries exactly this config.
     """
     connConfig: Dict
 
@@ -334,14 +339,20 @@ class IGlobalBase:
     """
     Base class for all IGlobals.
 
-    One IGlobal per CONTROL per node (plan 4.1 rule 1): the engine builds it
-    on the control's first request, from the config that rode the control's
-    open, and ends it after the control has been idle for a while. Everything
-    a control needs across its requests - clients, pools, sessions, handles -
-    is built here in ``beginGlobal`` from ``self.config`` and closed in
-    ``endGlobal``. An instance reaches only its own control's IGlobal, so no
-    other control's data is ever on it; but the bindings of ONE control run
-    concurrently on the same IGlobal. The engine's slot lock serializes the
+    One IGlobal per GLOBAL KEY per node (plan 4.1 rule 1): the server keys
+    every control by a hash of its whole resolved configuration, so the
+    controls of one configuration (callers of one pipeline with the same
+    values) share one IGlobal and a control of another configuration gets its
+    own. The engine builds it on the key's first request, from the config
+    that rode that open, and ends it when the server releases the key (the
+    last control using it on the engine ended) or after it has been idle for
+    a while. Everything the configuration needs across requests - clients,
+    pools, sessions, handles - is built here in ``beginGlobal`` from
+    ``self.config`` and closed in ``endGlobal``. An instance reaches only the
+    IGlobal of its own configuration, but that IGlobal may serve several
+    callers: per-caller state belongs on the instance (``self.caller``,
+    ``self.state``), never here, and the bindings of every control sharing
+    it run concurrently on it. The engine's slot lock serializes the
     build, the end and the claim of a binding, not the node's own methods:
     mutable state read across I/O that releases the GIL, and a client that
     is not thread-safe, still need their own lock here.
@@ -730,11 +741,29 @@ class IServiceFilterInstance(Protocol):
         pass
 
     def closing(self) -> None:
-        """Perform any actions required before closing."""
+        """Run the flush pass on the nodes below: each finishes producing its output.
+
+        Refused with ``Ec.Cancelled`` once the request is cancelled.
+        """
         pass
 
     def close(self) -> None:
-        """Close the instance."""
+        """Run the close pass on the nodes below: each releases what it holds. Never refused."""
+        pass
+
+    def cancel(self) -> bool:
+        """
+        Cancel the request this pipe serves, from any thread.
+
+        Accepted until the pipe's close pass begins: the call in flight fails at
+        its next node boundary with ``Ec.Cancelled``, the flush pass stops at the
+        next node, and the object fails before any node's ``close()``. Refused
+        once the close pass has begun: the command is complete, and its real
+        result is returned.
+
+        Returns:
+            bool: True when the request is cancelled; False when the cancel is too late.
+        """
         pass
 
 
@@ -963,6 +992,7 @@ class Caller(NamedTuple):
     """
 
     controlId: str  #: The control the call came through (transient; never a storage key).
+    globalKey: str  #: The key of the IGlobal the binding runs on, shared by controls of one configuration.
     userId: str  #: The calling user.
     teamId: str  #: The team whose environment the control runs with.
     orgId: str  #: The caller's organization.
@@ -977,6 +1007,7 @@ class Caller(NamedTuple):
 #: The caller of a binding that has none (a scan source's own binding, a test).
 NO_CALLER = Caller(
     controlId='',
+    globalKey='',
     userId='',
     teamId='',
     orgId='',
@@ -1031,6 +1062,7 @@ def freeze_caller(envelope: Any) -> Caller:
     env = envelope.get('env') if isinstance(envelope.get('env'), Mapping) else {}
     return Caller(
         controlId=text('controlId'),
+        globalKey=text('globalKey'),
         userId=text('userId'),
         teamId=text('teamId'),
         orgId=text('orgId'),
@@ -1090,6 +1122,24 @@ class BindingLogger:
         monitorSSE(self.pipeId, type, data or None, self.traceId)
 
 
+def _overrides(cls: type, name: str) -> bool:
+    """
+    Whether a node class defines its own ``name`` rather than inheriting ``IInstanceBase``'s.
+
+    The test the engine makes when it probes a node class (python-instance.cpp):
+    the attribute read through the class is not the base's own function. A
+    method defined anywhere between the node class and the base counts.
+
+    Args:
+        cls: The node's class.
+        name: The method name.
+
+    Returns:
+        bool: True when the class resolves ``name`` to something other than the base's.
+    """
+    return getattr(cls, name, None) is not getattr(IInstanceBase, name)
+
+
 class IInstanceBase:
     """
     Base class for all IInstances.
@@ -1114,8 +1164,8 @@ class IInstanceBase:
     A displaced stream that carried no bytes, fell short of what it declared, or
     declared nothing at all gets no END; the handler learns of it from the next BEGIN
     on that lane, or from ``open()``, and must release whatever it holds there. A
-    handler owning an external resource (a write handle, a decoder) should also sweep
-    in its own ``closing()``.
+    handler owning an external resource (a write handle, a decoder) should also
+    release it in its own ``close()``, which always runs.
     """
 
     IEndpoint: IEndpointBase = None  #: Endpoint instance for communication.
@@ -1202,31 +1252,26 @@ class IInstanceBase:
     # the engine froze into it at bind, never anything read off the shared
     # pipe (which serves the next binding after putPipe()). The server ends
     # that id with the binding, so an instance kept past it reaches nothing.
-    # The state door also names this node's component id, which the server
-    # puts in every state key so each node of a pipeline has its own keys.
+    # Whose scope each reaches the server decides from the binding; a node
+    # names a scope word at most (``self.state.at('@team')``).
     # ------------------------------------------------------------------
 
     @property
     def state(self) -> NodeState:
-        """Small JSON values that survive a call, owned by this binding's control and this node (plan 5.7)."""
+        """Small JSON values that survive a call, in the scope the server resolves for this binding (plan 5.7)."""
+        # One door per instance, built on first use from the binding frozen at
+        # bind; it needs nothing of the IGlobal, so a read from the node's
+        # constructor builds the door that is kept
         door = self.__dict__.get(_STATE_KEY)
         if door is None:
-            # The record config.node is filled from; reading it here does not
-            # resolve the node's schema
-            glb = self.IGlobal
-            node_id = glb._node_info().id if glb is not None else ''
-            door = NodeState(self.caller.correlationId, node_id)
-            # The engine assigns IGlobal after it constructs the instance: a
-            # read from the node's constructor gets a door that names no node
-            # (it refuses every call), and that door is never kept, so the
-            # first read after the assignment builds the real one
-            if node_id:
-                self.__dict__[_STATE_KEY] = door
+            door = NodeState(self.caller.correlationId)
+            self.__dict__[_STATE_KEY] = door
         return door
 
     @property
     def files(self) -> NodeFiles:
-        """The file store rooted at this binding's owner's tree (plan 5.7)."""
+        """The ``.node-storage`` folder of the scope the server resolves for this binding (plan 5.7)."""
+        # One door per instance, built on first use from the binding frozen at bind
         door = self.__dict__.get(_FILES_KEY)
         if door is None:
             door = NodeFiles(self.caller.correlationId)
@@ -1468,9 +1513,9 @@ class IInstanceBase:
         Settle whatever is still open as the object closes.
 
         ``close()`` is the last point at which ``currentObject`` is still the
-        stream's own object: ``open()`` has already advanced it and ``closing()``
-        runs after it is cleared, so this is the only per-object place a synthesized
-        END can be attributed correctly. A failed object settles nothing — it must
+        stream's own object: the engine clears it right after the close pass and
+        ``open()`` advances it to the next one, so this is the last per-object place
+        a synthesized END can be attributed correctly. A failed object settles nothing — it must
         not publish output it would never otherwise have produced — and its pending
         streams are reported with that as the stated reason.
 
@@ -1899,18 +1944,52 @@ class IInstanceBase:
         """Send classification context data."""
         pass
 
-    def closing(self) -> None:
-        """Perform any actions required before closing.
+    def flush(self) -> None:
+        """Finish producing this node's output for the current object.
 
-        Nothing is settled here: this runs after the final ``close()``, when the
-        engine has already cleared the current object, so a stream committed from
-        here would have no object to belong to. A node holding an external resource
-        still sweeps it here — releasing a handle needs no object.
+        The engine's flush pass calls it on every node before the close pass,
+        while the object is still current: a node that buffers its input (a
+        summary over the whole text, a batch of rows) writes its output here.
+        It may be called MORE THAN ONCE between ``open()`` and ``close()``, so it
+        must leave the node ready for more input. It releases nothing: resources
+        are released in ``close()``, which always runs.
+
+        A cancelled request skips the flush of every node not yet flushed, and a
+        node's write from here is refused once its request is cancelled.
+
+        A node written against the older name defines ``closing()`` instead; for
+        such a node this runs that ``closing()``, so either spelling reaches the
+        node's hook. The engine itself looks ``flush`` up first and falls back to
+        ``closing``, and calls only one of them.
         """
-        pass
+        # A node that kept the older name has its hook there: run it, so a
+        # caller using the new name reaches it. Not when the node defines
+        # flush itself: then this is its own super().flush(), and the older
+        # name is not its hook
+        if _overrides(type(self), 'closing') and not _overrides(type(self), 'flush'):
+            self.closing()
+
+    def closing(self) -> None:
+        """Older name of ``flush()``: deprecated, define ``flush()``.
+
+        For a node that defines ``flush()``, this runs it, so code calling the
+        older name still reaches the node's hook. A node that defines neither has
+        nothing to flush.
+        """
+        # A node renamed to flush has its hook there: run it, so a caller
+        # using the older name reaches it. Not when the node defines closing
+        # itself: then this is its own super().closing()
+        if _overrides(type(self), 'flush') and not _overrides(type(self), 'closing'):
+            self.flush()
 
     def close(self) -> None:
-        """Close the instance.
+        """Release what this node holds for the current object.
+
+        Always runs, for every node, after the flush pass: on a completed object,
+        a failed one and a cancelled one alike, so a node releases its resources
+        here and nowhere else. A node that commits what it holds at close must
+        check ``self.instance.currentObject.objectFailed`` first: a failed or
+        cancelled object is not committed.
 
         A subclass defining its own ``close()`` gets the same settle wrapped around
         it; this body carries it for the nodes that define none.

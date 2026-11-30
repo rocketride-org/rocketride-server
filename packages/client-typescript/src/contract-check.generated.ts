@@ -361,6 +361,8 @@ import type { SequelizeConstructor as Frozen_SequelizeConstructor } from '../con
 import type { SequelizeConstructor as Current_SequelizeConstructor } from './client/index.js';
 import type { CreateSequelizeOptions as Frozen_CreateSequelizeOptions } from '../contract/versions/v2.0';
 import type { CreateSequelizeOptions as Current_CreateSequelizeOptions } from './client/index.js';
+import type { DatabaseTransaction as Frozen_DatabaseTransaction } from '../contract/versions/v2.0';
+import type { DatabaseTransaction as Current_DatabaseTransaction } from './client/index.js';
 import type { DatabaseLike as Frozen_DatabaseLike } from '../contract/versions/v2.0';
 import type { DatabaseLike as Current_DatabaseLike } from './client/index.js';
 import type { DrizzleDatabaseLike as Frozen_DrizzleDatabaseLike } from '../contract/versions/v2.0';
@@ -1433,6 +1435,12 @@ const _k_CreateSequelizeOptions: { [K in _AllKeys<Frozen_CreateSequelizeOptions>
 void _k_CreateSequelizeOptions;
 const _b_CreateSequelizeOptions: [_DroppedKeys<Frozen_CreateSequelizeOptions, Current_CreateSequelizeOptions>] extends [never] ? true : _DroppedKeys<Frozen_CreateSequelizeOptions, Current_CreateSequelizeOptions> = true;
 void _b_CreateSequelizeOptions;
+const _t_DatabaseTransaction: Frozen_DatabaseTransaction = {} as Current_DatabaseTransaction;
+void _t_DatabaseTransaction;
+const _k_DatabaseTransaction: { [K in _AllKeys<Frozen_DatabaseTransaction>]-?: K } = {} as { [K in _AllKeys<Current_DatabaseTransaction>]-?: K };
+void _k_DatabaseTransaction;
+const _b_DatabaseTransaction: [_DroppedKeys<Frozen_DatabaseTransaction, Current_DatabaseTransaction>] extends [never] ? true : _DroppedKeys<Frozen_DatabaseTransaction, Current_DatabaseTransaction> = true;
+void _b_DatabaseTransaction;
 const _t_DatabaseLike: Frozen_DatabaseLike = {} as Current_DatabaseLike;
 void _t_DatabaseLike;
 const _k_DatabaseLike: { [K in _AllKeys<Frozen_DatabaseLike>]-?: K } = {} as { [K in _AllKeys<Current_DatabaseLike>]-?: K };

@@ -326,6 +326,27 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
+    ///		Releases the IGlobals of one global key on every node of
+    ///		this engine: a slot no binding holds ends now, a held one
+    ///		at its last binding's release. The data channel calls this
+    ///		when the server sends `release`, after the last control
+    ///		using the key on this engine ended. An unknown key does
+    ///		nothing; the empty key (the default slot) is never
+    ///		released.
+    ///------------------------------------------------------------
+    engLib.PYBIND_FUNCTION(releaseGlobals, [](py::str &globalKey) {
+        // The key as the slots are keyed, read while the GIL is held
+        const Text key = globalKey.cast<std::string>();
+
+        // The slot locks are taken with the GIL released, as the sweep
+        // thread takes them: a node's endGlobal and a binding waiting on
+        // the slot both need the interpreter meanwhile
+        engine::python::UnlockPython unlock;
+        IPythonGlobalBase::releaseGlobals(key);
+    });
+
+    //-------------------------------------------------------------
+    /// @details
     ///		Declares a debug output function which can accept
     ///		multiple arguments. All arguments MUST be convertable
     ///		to python strings. This is for nodes to output

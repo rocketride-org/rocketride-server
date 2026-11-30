@@ -584,6 +584,75 @@ async def test_add_refuses_a_slug_that_breaks_the_grammar(registry, content_stor
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('field', 'value', 'named'),
+    [
+        ('shells', 'saas', 'appManifest.shells'),
+        ('categories', ['tools', 7], 'appManifest.categories.1'),
+        ('requiredPermissions', 'sys.admin', 'appManifest.requiredPermissions'),
+        ('mode', 'premium', 'appManifest.mode'),
+        ('mode', 3, 'appManifest.mode'),
+        ('authenticated', 'false', 'appManifest.authenticated'),
+        ('name', {'en': 'Brandy'}, 'appManifest.name'),
+        ('contributes', {'configuration': ['not', 'an', 'object']}, 'appManifest.contributes.configuration'),
+    ],
+)
+async def test_add_refuses_a_manifest_value_no_app_entry_can_carry(registry, content_store, field, value, named):
+    """A value the app entry type cannot carry is refused at deploy, naming the field; nothing is written."""
+    conn = _FakeConn()
+    data = _app_zip(manifest={'id': 'acme.brandy', 'name': 'Brandy', field: value})
+
+    result = await handle_app_add(conn, _add_request(data=data))
+
+    # Refused naming the field, before any version was allocated or any byte written
+    assert result['success'] is False
+    assert named in result['message'] and 'cannot be deployed' in result['message']
+    assert registry.publish_calls == [] and _written(content_store) == {}
+
+
+@pytest.mark.asyncio
+async def test_add_takes_every_entry_field_the_type_declares(registry, content_store):
+    """Lists of strings, a known mode, flags, a settings object and a null (read as left out) all deploy."""
+    conn = _FakeConn()
+    manifest = {
+        'id': 'acme.brandy',
+        'name': 'Brandy',
+        'description': 'A brand kit',
+        'icon': './icon.svg',
+        'readme': './README.md',
+        # A null reads as left out, as the publish snapshot reads it
+        'categories': None,
+        'shells': ['oss', 'saas'],
+        'mode': 'subscription',
+        'requiredPermissions': ['sys.view'],
+        'authenticated': False,
+        'public': True,
+        'contributes': {'configuration': {'title': 'Brandy', 'properties': {}}},
+        # Not an entry field: never checked
+        'billing': {'plans': 'anything'},
+    }
+
+    result = await handle_app_add(conn, _add_request(data=_app_zip(manifest=manifest)))
+
+    assert result['success'] is True, result
+    assert registry.publish_calls[0]['metadata']['manifest']['shells'] == ['oss', 'saas']
+
+
+@pytest.mark.asyncio
+async def test_publish_refuses_a_version_whose_stored_manifest_no_entry_can_carry(registry, quiet_push):
+    """A version deployed before the deploy door checked its manifest is refused at publish, naming the field."""
+    registry.add_version(1, '1.0.0', publisher_id='u1', state='private', manifest={'name': 'Brandy', 'shells': 'saas'})
+    conn = _FakeConn(teams=_TEAMS)
+
+    result = await handle_deploy_app(conn, _request('publish', version=1, target='@Development'))
+
+    # Refused naming the field; no binding points at the version
+    assert result['success'] is False
+    assert 'appManifest.shells' in result['message'] and 'cannot be published' in result['message']
+    assert registry.set_calls == []
+
+
+@pytest.mark.asyncio
 async def test_add_requires_a_developer_id(registry):
     """An org with no developer id owns no namespace and cannot deploy apps.
 

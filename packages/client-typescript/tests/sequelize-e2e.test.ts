@@ -241,7 +241,7 @@ async function ensureCleanPipeline(client: RocketRideClient, token: string): Pro
 				const afterCount = await M.count();
 				expect(afterCount).toBe(beforeCount);
 			} finally {
-				// Release the RocketRide session/connection even if an assertion throws.
+				// Release the RocketRide connection even if an assertion throws.
 				await sq.close();
 			}
 		},
@@ -288,7 +288,7 @@ async function ensureCleanPipeline(client: RocketRideClient, token: string): Pro
 				expect((rows[0] as unknown as Row).label).toBe('row-commit-1');
 				expect((rows[1] as unknown as Row).label).toBe('row-commit-2');
 			} finally {
-				// Release the RocketRide session/connection even if an assertion throws.
+				// Release the RocketRide connection even if an assertion throws.
 				await sq.close();
 			}
 		},

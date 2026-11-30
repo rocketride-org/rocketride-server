@@ -25,9 +25,10 @@ CallerStamp: the ONE mint point of the per-binding caller context (plan 5.3).
 
 Every data request (pipe open/write/close, tool) that EaaS forwards to an
 engine carries ``_caller``: who is calling, through which control (its
-``controlId`` on every subcommand; on the frame that STARTS a binding, the
-OPEN and a standalone ``tool`` call naming no pipe, its resolved ``config``
-by stack index, from which the engine builds that control's IGlobal set), with
+``controlId`` and ``globalKey`` on every subcommand; on the frame that STARTS
+a binding, the OPEN and a standalone ``tool`` call naming no pipe, its
+resolved ``config`` by stack index, from which the engine builds the IGlobal
+set of that key, shared by every control of the same config), with
 which per-call parameters, environment, trace level and request id. Nodes
 read it through ``self.settings`` and nothing else, so it is the whole trust
 boundary between a client and the engine (plan 0 S2, 5.3). Its
@@ -38,7 +39,7 @@ serves every caller of a publication, so the level is the pipe's, never
 the engine's.
 
 - STRIP first: every reserved key a client sent (``_caller``, ``_ctx``,
-  ``config``, ``controlId``) is deleted from the request's ``arguments``, at
+  ``config``, ``controlId``, ``globalKey``) is deleted from the request's ``arguments``, at
   the top level AND inside the object info, on EVERY subcommand. The engine
   cannot tell a server-set key from a client-set one, so nothing
   identity-shaped is ever read from client arguments; a merge
@@ -70,8 +71,8 @@ if TYPE_CHECKING:
 # ==== Constants ===============================================================
 
 #: The argument keys only the server may set (plan 5.3): the context, the
-#: forwarded context, the control's config and its id.
-RESERVED_KEYS = ('_caller', '_ctx', 'config', 'controlId')
+#: forwarded context, the control's config, its id and its global key.
+RESERVED_KEYS = ('_caller', '_ctx', 'config', 'controlId', 'globalKey')
 
 #: The subcommands that may start a binding: their ``_caller`` carries the
 #: control's config (the ``tool`` one only when it names no pipe).
@@ -219,8 +220,8 @@ def mint(
             or None for the control's own.
 
     Returns:
-        ``{controlId, userId, teamId, orgId, address, rung, params, env,
-        traceLevel, correlationId}``, plus ``config`` (the control's
+        ``{controlId, globalKey, userId, teamId, orgId, address, rung,
+        params, env, traceLevel, correlationId}``, plus ``config`` (the control's
         component config by stack index as the spec stores it, expanded for
         this control; the engine resolves it) on the frames that start a
         binding (``carries_config``): the open and a standalone tool call;
@@ -229,8 +230,11 @@ def mint(
     """
     organization = getattr(account_info, 'organization', None) or {}
     stamp: Dict[str, Any] = {
-        # Through which control: the handle the engine keys its IGlobal set by
+        # Through which control: its handle
         'controlId': control.control_id,
+        # Which IGlobal set: the engine keys it by this, shared by every
+        # control whose config resolves to the same values
+        'globalKey': control.global_key,
         # Who: the authenticated account, never a client field
         'userId': getattr(account_info, 'userId', '') or '',
         # The team whose environment applies (the caller's home team; a run

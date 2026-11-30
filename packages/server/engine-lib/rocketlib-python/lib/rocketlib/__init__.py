@@ -52,6 +52,7 @@ from .engine import outputException
 from .engine import outputField
 from .engine import processArguments
 from .engine import readLine
+from .engine import releaseGlobals
 from .engine import resolveSecureParameters
 from .engine import validatePipeline
 from .engine import warning
@@ -174,6 +175,7 @@ __all__ = [
     'outputField',
     'processArguments',
     'readLine',
+    'releaseGlobals',
     'resolveConfig',
     'resolveSecureParameters',
     'PROTOCOL_CAPS',

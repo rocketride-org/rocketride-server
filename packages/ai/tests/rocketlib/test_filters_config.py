@@ -240,6 +240,7 @@ class TestCaller:
 
     ENVELOPE = {
         'controlId': '=control/' + 'c' * 32,
+        'globalKey': 'g' * 64,
         'userId': 'user-1',
         'teamId': 'team-1',
         'orgId': 'org-1',
@@ -262,6 +263,9 @@ class TestCaller:
         assert isinstance(caller, Caller)
         assert (caller.userId, caller.teamId, caller.orgId, caller.rung) == ('user-1', 'team-1', 'org-1', 'spec')
         assert (caller.address, caller.traceLevel) == ('acme.detect.webhook', 'none')
+        # The control it came through and the key of the IGlobal it shares
+        assert (caller.controlId, caller.globalKey) == ('=control/' + 'c' * 32, 'g' * 64)
+        assert NO_CALLER.globalKey == ''
         assert caller.params['depth_estimate_1']['maxEdge'] == 1024
         assert caller.env['ROCKETRIDE_DEPTH_APIKEY'] == 'sk-1'
         # The engine's config list is the engine's: it is not part of the caller

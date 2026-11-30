@@ -23,47 +23,74 @@
  */
 
 import { describe, it, expect, jest } from '@jest/globals';
-import { DatabaseApi } from '../src/client/database';
+import { DatabaseApi, type DatabaseTransaction } from '../src/client/database';
 
 // Compile-time regression check (CodeRabbit, PR #1908): a caller holding a
 // union-typed rowMode must be able to call query() — never executed.
-async function _rowModeUnionCompiles(db: DatabaseApi, rowMode: 'object' | 'array'): Promise<void> {
+async function _rowModeUnionCompiles(db: DatabaseApi, tx: DatabaseTransaction, rowMode: 'object' | 'array'): Promise<void> {
 	void (await db.query({ token: 't', sql: 'select 1', rowMode }));
+	void (await tx.query({ sql: 'select 1', rowMode }));
 }
 void _rowModeUnionCompiles;
 
-function fakeClient() {
-	return { tool: jest.fn(async (a: unknown) => ({ ok: true, a })) } as any;
+/** One fake data pipe: what was sent on it, and how often it was opened and closed. */
+interface FakePipe {
+	token: string;
+	mimeType: string | undefined;
+	calls: Array<{ tool: string; nodeId: string; input: Record<string, unknown> }>;
+	opens: number;
+	closes: number;
 }
 
-describe('DatabaseApi transactions', () => {
-	it('beginTransaction invokes the begin tool', async () => {
-		const c = fakeClient();
-		c.tool.mockResolvedValueOnce({ session_id: 's1' });
-		const db = new DatabaseApi(c);
-		const out = await db.beginTransaction({ token: 't', nodeId: 'n1' });
-		expect(c.tool).toHaveBeenCalledWith({ token: 't', tool: 'begin', nodeId: 'n1', input: {} });
-		expect(out).toEqual({ session_id: 's1' });
+/**
+ * A fake client: standalone tool calls on `tool`, and pipes that record their tool calls.
+ *
+ * @param fail - Tools whose call on a pipe rejects with the given error.
+ * @returns The client and every pipe it made.
+ */
+function fakeClient(fail: Record<string, Error> = {}) {
+	const pipes: FakePipe[] = [];
+	const tool = jest.fn(async (a: unknown) => ({ ok: true, a }));
+	const pipe = jest.fn(async (token: string, _objinfo: Record<string, unknown>, mimeType?: string) => {
+		// Each pipe records its tool calls, its open and its closes
+		const record: FakePipe = { token, mimeType, calls: [], opens: 0, closes: 0 };
+		pipes.push(record);
+		return {
+			open: async () => {
+				record.opens += 1;
+			},
+			tool: async (name: string, nodeId: string, input: Record<string, unknown>) => {
+				record.calls.push({ tool: name, nodeId, input });
+				if (fail[name]) throw fail[name];
+				return name === 'execute' ? { rows: [{ n: 1 }], affected_rows: 0 } : { ok: true };
+			},
+			close: async () => {
+				record.closes += 1;
+				return {};
+			},
+		};
+	});
+	return { client: { tool, pipe } as any, tool, pipe, pipes };
+}
+
+/** The tool names called on a fake pipe, in order. */
+const toolsOf = (p: FakePipe) => p.calls.map((c) => c.tool);
+
+describe('DatabaseApi.query (standalone)', () => {
+	it('forwards sql, params and nodeId as one tool call, with no pipe', async () => {
+		const f = fakeClient();
+		const db = new DatabaseApi(f.client);
+		await db.query({ token: 't', sql: 'SELECT $1', params: [1], nodeId: 'n1' });
+		expect(f.tool).toHaveBeenCalledWith({ token: 't', tool: 'execute', nodeId: 'n1', input: { sql: 'SELECT $1', params: [1] } });
+		expect(f.pipe).not.toHaveBeenCalled();
 	});
 
-	it('query forwards sessionId and params', async () => {
-		const c = fakeClient();
-		const db = new DatabaseApi(c);
-		await db.query({ token: 't', sql: 'SELECT $1', params: [1], sessionId: 's1', nodeId: 'n1' });
-		expect(c.tool).toHaveBeenCalledWith({
-			token: 't',
-			tool: 'execute',
-			nodeId: 'n1',
-			input: { sql: 'SELECT $1', session_id: 's1', params: [1] },
-		});
-	});
-
-	it('query forwards named params for graph nodes', async () => {
-		const c = fakeClient();
-		const db = new DatabaseApi(c);
+	it('forwards named params for graph nodes', async () => {
+		const f = fakeClient();
+		const db = new DatabaseApi(f.client);
 		const rows = [{ id: 1, name: 'a "b"' }];
 		await db.query({ token: 't', sql: 'UNWIND $rows AS r CREATE (:Item {id: r.id})', params: { rows }, nodeId: 'g1' });
-		expect(c.tool).toHaveBeenCalledWith({
+		expect(f.tool).toHaveBeenCalledWith({
 			token: 't',
 			tool: 'execute',
 			nodeId: 'g1',
@@ -72,114 +99,190 @@ describe('DatabaseApi transactions', () => {
 	});
 
 	it('named params do not type-check with rowMode array', async () => {
-		const c = fakeClient();
-		const db = new DatabaseApi(c);
+		const f = fakeClient();
+		const db = new DatabaseApi(f.client);
 		// Graph nodes return row objects, so named params never yield positional rows.
 		// @ts-expect-error named (graph) params pair with rowMode 'object' only
 		await db.query({ token: 't', sql: 'MATCH (n) RETURN n', params: { a: 1 }, rowMode: 'array' });
 	});
 
-	it('commit invokes the commit tool', async () => {
-		const c = fakeClient();
-		const db = new DatabaseApi(c);
-		await db.commit({ token: 't', sessionId: 's1', nodeId: 'n1' });
-		expect(c.tool).toHaveBeenCalledWith({ token: 't', tool: 'commit', nodeId: 'n1', input: { session_id: 's1' } });
-	});
-
-	it('rollback invokes the rollback tool', async () => {
-		const c = fakeClient();
-		const db = new DatabaseApi(c);
-		await db.rollback({ token: 't', sessionId: 's1', nodeId: 'n1' });
-		expect(c.tool).toHaveBeenCalledWith({ token: 't', tool: 'rollback', nodeId: 'n1', input: { session_id: 's1' } });
-	});
-
-	it('commit rejects empty sessionId', async () => {
-		const c = fakeClient();
-		const db = new DatabaseApi(c);
-		await expect(db.commit({ token: 't', sessionId: '' })).rejects.toThrow('sessionId must be a non-empty string');
-		expect(c.tool).not.toHaveBeenCalled();
-	});
-
-	it('rollback rejects empty sessionId', async () => {
-		const c = fakeClient();
-		const db = new DatabaseApi(c);
-		await expect(db.rollback({ token: 't', sessionId: '' })).rejects.toThrow('sessionId must be a non-empty string');
-		expect(c.tool).not.toHaveBeenCalled();
-	});
-
-	it('beginTransaction rejects empty token', async () => {
-		const c = fakeClient();
-		const db = new DatabaseApi(c);
-		await expect(db.beginTransaction({ token: '' })).rejects.toThrow('token must be a non-empty string');
-		expect(c.tool).not.toHaveBeenCalled();
-	});
-
-	it('commit rejects empty token', async () => {
-		const c = fakeClient();
-		const db = new DatabaseApi(c);
-		await expect(db.commit({ token: '', sessionId: 's1' })).rejects.toThrow('token must be a non-empty string');
-		expect(c.tool).not.toHaveBeenCalled();
-	});
-
-	it('commit rejects whitespace-only token', async () => {
-		const c = fakeClient();
-		const db = new DatabaseApi(c);
-		await expect(db.commit({ token: '   ', sessionId: 's1' })).rejects.toThrow('token must be a non-empty string');
-		expect(c.tool).not.toHaveBeenCalled();
-	});
-
-	it('rollback rejects empty token', async () => {
-		const c = fakeClient();
-		const db = new DatabaseApi(c);
-		await expect(db.rollback({ token: '', sessionId: 's1' })).rejects.toThrow('token must be a non-empty string');
-		expect(c.tool).not.toHaveBeenCalled();
-	});
-
-	it('rollback rejects whitespace-only token', async () => {
-		const c = fakeClient();
-		const db = new DatabaseApi(c);
-		await expect(db.rollback({ token: '   ', sessionId: 's1' })).rejects.toThrow('token must be a non-empty string');
-		expect(c.tool).not.toHaveBeenCalled();
-	});
-
-	it('query omits session_id and params when not provided', async () => {
-		const c = fakeClient();
-		const db = new DatabaseApi(c);
+	it('omits params and row_mode when not provided', async () => {
+		const f = fakeClient();
+		const db = new DatabaseApi(f.client);
 		await db.query({ token: 't', sql: 'SELECT 1' });
-		expect(c.tool).toHaveBeenCalledWith({
-			token: 't',
-			tool: 'execute',
-			nodeId: undefined,
-			input: { sql: 'SELECT 1' },
-		});
+		expect(f.tool).toHaveBeenCalledWith({ token: 't', tool: 'execute', nodeId: undefined, input: { sql: 'SELECT 1' } });
+	});
+
+	it('forwards row_mode: array in the tool input', async () => {
+		const f = fakeClient();
+		f.tool.mockResolvedValueOnce({ rows: [[1, 'x']], affected_rows: 0 } as any);
+		const db = new DatabaseApi(f.client);
+		const res = await db.query({ token: 't', sql: 'SELECT 1', rowMode: 'array' });
+		expect(f.tool).toHaveBeenCalledWith({ token: 't', tool: 'execute', nodeId: undefined, input: { sql: 'SELECT 1', row_mode: 'array' } });
+		expect(res.rows).toEqual([[1, 'x']]);
 	});
 });
 
-describe('DatabaseApi.query rowMode', () => {
-	it('forwards row_mode: array in the tool input', async () => {
-		const c = fakeClient();
-		c.tool.mockResolvedValueOnce({ rows: [[1, 'x']], affected_rows: 0 });
-		const db = new DatabaseApi(c);
-		const res = await db.query({ token: 't', sql: 'SELECT 1', rowMode: 'array' });
-		expect(c.tool).toHaveBeenCalledWith({
-			token: 't',
-			tool: 'execute',
-			nodeId: undefined,
-			input: { sql: 'SELECT 1', row_mode: 'array' },
-		});
-		expect(res.rows).toEqual([[1, 'x']]);
+describe('the removed session-id API is refused client-side', () => {
+	it('query with a sessionId rejects naming transaction(), and sends nothing', async () => {
+		const f = fakeClient();
+		const db = new DatabaseApi(f.client);
+		await expect(db.query({ token: 't', sql: 'SELECT 1', sessionId: 's1' })).rejects.toThrow(/sessionId.*client\.database\.transaction/);
+		expect(f.tool).not.toHaveBeenCalled();
+		expect(f.pipe).not.toHaveBeenCalled();
 	});
 
-	it('omits row_mode by default', async () => {
-		const c = fakeClient();
-		c.tool.mockResolvedValueOnce({ rows: [{ a: 1 }], affected_rows: 0 });
-		const db = new DatabaseApi(c);
-		await db.query({ token: 't', sql: 'SELECT 1' });
-		expect(c.tool).toHaveBeenCalledWith({
-			token: 't',
-			tool: 'execute',
-			nodeId: undefined,
-			input: { sql: 'SELECT 1' },
+	it('beginTransaction rejects naming transaction(), and opens nothing', async () => {
+		const f = fakeClient();
+		const db = new DatabaseApi(f.client);
+		await expect(db.beginTransaction({ token: 't', nodeId: 'n1' })).rejects.toThrow('client.database.transaction');
+		expect(f.tool).not.toHaveBeenCalled();
+		expect(f.pipe).not.toHaveBeenCalled();
+	});
+
+	it('commit and rollback by session id reject naming tx.commit() / tx.rollback()', async () => {
+		const f = fakeClient();
+		const db = new DatabaseApi(f.client);
+		await expect(db.commit({ token: 't', sessionId: 's1', nodeId: 'n1' })).rejects.toThrow('tx.commit()');
+		await expect(db.rollback({ token: 't', sessionId: 's1', nodeId: 'n1' })).rejects.toThrow('tx.rollback()');
+		expect(f.tool).not.toHaveBeenCalled();
+		expect(f.pipe).not.toHaveBeenCalled();
+	});
+});
+
+describe('DatabaseApi.transaction', () => {
+	it('opens one pipe, sends begin, the statements and commit on it, then closes it', async () => {
+		const f = fakeClient();
+		const db = new DatabaseApi(f.client);
+		const tx = await db.transaction({ token: 't', nodeId: 'n1' });
+		expect(tx.isOpen).toBe(true);
+		const res = await tx.query({ sql: 'INSERT INTO t VALUES ($1)', params: [42] });
+		expect(res).toEqual({ rows: [{ n: 1 }], affected_rows: 0 });
+		await expect(tx.commit()).resolves.toEqual({ ok: true });
+
+		// One pipe on the token, opened as text, carrying all three calls with no session id, closed once
+		expect(f.pipes).toHaveLength(1);
+		const p = f.pipes[0];
+		expect(p.token).toBe('t');
+		expect(p.mimeType).toBe('text/plain');
+		expect(p.opens).toBe(1);
+		expect(toolsOf(p)).toEqual(['begin', 'execute', 'commit']);
+		expect(p.calls.every((c) => c.nodeId === 'n1')).toBe(true);
+		expect(p.calls.map((c) => c.input)).toEqual([{}, { sql: 'INSERT INTO t VALUES ($1)', params: [42] }, {}]);
+		expect(p.closes).toBe(1);
+		expect(f.tool).not.toHaveBeenCalled();
+		expect(tx.isOpen).toBe(false);
+	});
+
+	it('forwards row_mode: array on the pipe', async () => {
+		const f = fakeClient();
+		const db = new DatabaseApi(f.client);
+		const tx = await db.transaction({ token: 't' });
+		await tx.query({ sql: 'SELECT 1', rowMode: 'array' });
+		expect(f.pipes[0].calls[1]).toEqual({ tool: 'execute', nodeId: '', input: { sql: 'SELECT 1', row_mode: 'array' } });
+		await tx.close();
+	});
+
+	it('rollback is sent on the pipe, which is then closed', async () => {
+		const f = fakeClient();
+		const db = new DatabaseApi(f.client);
+		const tx = await db.transaction({ token: 't' });
+		await expect(tx.rollback()).resolves.toEqual({ ok: true });
+		expect(toolsOf(f.pipes[0])).toEqual(['begin', 'rollback']);
+		expect(f.pipes[0].closes).toBe(1);
+	});
+
+	it('the callback form commits when the callback resolves and returns its result', async () => {
+		const f = fakeClient();
+		const db = new DatabaseApi(f.client);
+		const out = await db.transaction({ token: 't' }, async (tx) => {
+			await tx.query({ sql: 'INSERT INTO t VALUES (1)' });
+			return 'done';
 		});
+		expect(out).toBe('done');
+		expect(toolsOf(f.pipes[0])).toEqual(['begin', 'execute', 'commit']);
+		expect(f.pipes[0].closes).toBe(1);
+	});
+
+	it('an error in a statement rolls back, closes the pipe, and reaches the caller', async () => {
+		const f = fakeClient({ execute: new Error('duplicate key value') });
+		const db = new DatabaseApi(f.client);
+		await expect(
+			db.transaction({ token: 't' }, async (tx) => {
+				await tx.query({ sql: 'INSERT INTO t VALUES (1)' });
+			})
+		).rejects.toThrow('duplicate key value');
+		expect(toolsOf(f.pipes[0])).toEqual(['begin', 'execute', 'rollback']);
+		expect(f.pipes[0].closes).toBe(1);
+	});
+
+	it("a failing rollback never replaces the callback's error, and the pipe is still closed", async () => {
+		const f = fakeClient({ rollback: new Error('Pipe 3 is not open') });
+		const db = new DatabaseApi(f.client);
+		await expect(
+			db.transaction({ token: 't' }, async () => {
+				throw new Error('the callback failed');
+			})
+		).rejects.toThrow('the callback failed');
+		expect(toolsOf(f.pipes[0])).toEqual(['begin', 'rollback']);
+		expect(f.pipes[0].closes).toBe(1);
+	});
+
+	it('a refused begin closes the pipe before the error is thrown', async () => {
+		const f = fakeClient({ begin: new Error('execute tool is disabled for this node') });
+		const db = new DatabaseApi(f.client);
+		await expect(db.transaction({ token: 't' })).rejects.toThrow('execute tool is disabled');
+		expect(toolsOf(f.pipes[0])).toEqual(['begin']);
+		expect(f.pipes[0].closes).toBe(1);
+	});
+
+	it('a failed commit closes the pipe; a later rollback resolves ok without a call', async () => {
+		const f = fakeClient({ commit: new Error('commit refused: an earlier statement failed') });
+		const db = new DatabaseApi(f.client);
+		const tx = await db.transaction({ token: 't' });
+		await expect(tx.commit()).rejects.toThrow('commit refused');
+		expect(f.pipes[0].closes).toBe(1);
+		await expect(tx.rollback()).resolves.toEqual({ ok: true });
+		expect(toolsOf(f.pipes[0])).toEqual(['begin', 'commit']);
+	});
+
+	it('close() without a commit sends nothing more and closes the pipe once', async () => {
+		const f = fakeClient();
+		const db = new DatabaseApi(f.client);
+		const tx = await db.transaction({ token: 't' });
+		await tx.close();
+		await tx.close();
+		expect(toolsOf(f.pipes[0])).toEqual(['begin']);
+		expect(f.pipes[0].closes).toBe(1);
+		expect(tx.isOpen).toBe(false);
+	});
+
+	it('an ended transaction refuses statements and a second commit; rollback says it committed', async () => {
+		const f = fakeClient();
+		const db = new DatabaseApi(f.client);
+		const tx = await db.transaction({ token: 't' });
+		await tx.commit();
+		await expect(tx.query({ sql: 'SELECT 1' })).rejects.toThrow('has ended');
+		await expect(tx.commit()).rejects.toThrow('has ended');
+		await expect(tx.rollback()).resolves.toEqual({ ok: false });
+		expect(toolsOf(f.pipes[0])).toEqual(['begin', 'commit']);
+	});
+
+	it('each transaction has a pipe of its own; a standalone query between them opens none', async () => {
+		const f = fakeClient();
+		const db = new DatabaseApi(f.client);
+		await db.transaction({ token: 't' }, async () => undefined);
+		await db.query({ token: 't', sql: 'SELECT 1' });
+		await db.transaction({ token: 't' }, async () => undefined);
+		expect(f.pipes).toHaveLength(2);
+		expect(f.pipes.map((p) => p.closes)).toEqual([1, 1]);
+		expect(f.tool).toHaveBeenCalledTimes(1);
+	});
+
+	it('rejects an empty token before any pipe is opened', async () => {
+		const f = fakeClient();
+		const db = new DatabaseApi(f.client);
+		await expect(db.transaction({ token: '   ' })).rejects.toThrow('token must be a non-empty string');
+		expect(f.pipe).not.toHaveBeenCalled();
 	});
 });

@@ -88,6 +88,7 @@ def _server():
     ts._launched = {}
     ts._engine_restarts = {}
     ts._restart_tasks = set()
+    ts._release_tasks = set()
     ts._control_expiry = []
     ts._engine_expiry = []
     ts._expiry_gen = 0
@@ -144,7 +145,7 @@ def _live_run(user_id='user-1', complete=False):
     control.control_id = control.key = mint_control_id()
     content = engine_content(control.pipeline, 'src', component_facts)
     control.config = content.config_by_index
-    control.config_hash = config_hash(control.config)
+    control.config_hash = config_hash(content)
     control.task = SimpleNamespace(
         is_task_complete=lambda: complete,
         state=EngineState.STOPPED if complete else EngineState.RUNNING,

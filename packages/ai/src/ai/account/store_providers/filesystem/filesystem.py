@@ -6,6 +6,7 @@ import asyncio
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Optional
 import fnmatch
@@ -334,6 +335,64 @@ class FilesystemStore(IStore):
                 await f.write(data)
         except Exception as e:
             raise StorageError(f'Failed to write file {filename}: {e}') from e
+
+    async def write_bytes_if_absent(self, filename: str, data: bytes) -> bool:
+        """
+        Create a file holding ``data`` only when none is at ``filename``, atomically.
+
+        The bytes go to a temporary file beside the target first, which then
+        takes the target's name with a primitive that fails when the name is
+        taken: ``os.link`` on POSIX (``link(2)`` never replaces), ``os.rename``
+        on Windows (``MoveFileExW`` without ``MOVEFILE_REPLACE_EXISTING``
+        raises ``FileExistsError`` for an existing target). The kernel decides
+        between racing calls, on one host or several sharing the volume, and a
+        reader sees no file or the whole of it.
+
+        Args:
+            filename: Relative path to the file.
+            data: The bytes of the new file.
+
+        Returns:
+            True when this call created the file; False when a file was already there.
+
+        Raises:
+            StorageError: If the write fails for any other reason (a filesystem without hard links on POSIX).
+        """
+
+        def create(target: Path) -> bool:
+            """Write the bytes aside, then give them the target's name unless it is taken: one blocking unit off the loop."""
+            # 1. The whole content in a temporary file in the target's own folder (one filesystem, so
+            #    the link or rename stays atomic)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            descriptor, temporary = tempfile.mkstemp(dir=str(target.parent), prefix=f'.{target.name}.', suffix='.new')
+            try:
+                with os.fdopen(descriptor, 'wb') as f:
+                    f.write(data)
+
+                # 2. The name, only when free: a taken one is the answer False, the target left as it is
+                try:
+                    if sys.platform == 'win32':
+                        os.rename(temporary, str(target))
+                        temporary = None
+                    else:
+                        os.link(temporary, str(target))
+                except FileExistsError:
+                    return False
+                return True
+            finally:
+                # 3. The temporary name goes (on POSIX the target keeps its own link to the bytes)
+                if temporary is not None:
+                    try:
+                        os.unlink(temporary)
+                    except FileNotFoundError:
+                        pass
+
+        try:
+            return await asyncio.to_thread(create, self._get_full_path(filename))
+        except StorageError:
+            raise
+        except Exception as e:
+            raise StorageError(f'Failed to create file {filename}: {e}') from e
 
     async def move_file(self, src: str, dst: str) -> None:
         """Move a file onto ``dst``, replacing it if it exists.

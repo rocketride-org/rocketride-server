@@ -28,17 +28,21 @@
  * `dialectModule` for the Postgres dialect without requiring a real `pg`
  * connection.
  *
- * Transaction handling: `START TRANSACTION` and `BEGIN` call
- * `db.beginTransaction` and pin the returned `session_id` on `_sessionId`.
- * Subsequent queries carry `sessionId` automatically.  `COMMIT` and `ROLLBACK`
- * call the corresponding `db` methods and clear `_sessionId`.
+ * Transaction handling: one pipe per transaction. `START TRANSACTION` and
+ * `BEGIN` call `db.transaction`, which opens a pipe and sends `begin` on it,
+ * and pin the transaction on the client (`_tx`); subsequent queries run on
+ * that pipe. `COMMIT` and `ROLLBACK` end the transaction, which closes its
+ * pipe, and clear `_tx`; `end()` closes a pipe still open, which rolls back.
  *
- * `SAVEPOINT`, `RELEASE SAVEPOINT`, and `SET TRANSACTION` are NOT intercepted
- * — they fall through as ordinary session queries (nested-transaction support
- * is a follow-up).
+ * Nested transactions: Sequelize takes a savepoint (`SAVEPOINT "<uuid>-sp-<n>"`)
+ * and rolls back to it (`ROLLBACK TO SAVEPOINT "..."`), always quoting the
+ * name. The database node maps savepoint statements onto nested transactions
+ * only for an unquoted identifier, so the shim rewrites the quoted name to
+ * one (see {@link nodeSavepoint}). `SET TRANSACTION` runs as an ordinary
+ * statement inside the transaction.
  */
 
-import type { DatabaseLike } from '../../database.js';
+import type { DatabaseLike, DatabaseTransaction } from '../../database.js';
 
 // =============================================================================
 // CONTEXT
@@ -94,8 +98,8 @@ export interface PgShim {
 
 /** Public interface for instances created from the shim `Client` constructor. */
 export interface PgShimClientInstance {
-	/** Placeholder transaction session ID — set by Task A3. */
-	_sessionId?: string;
+	/** The transaction `BEGIN` opened on this connection, until `COMMIT`, `ROLLBACK` or `end()`. */
+	_tx?: DatabaseTransaction;
 	/** Inner connection object exposing parameterStatus event hooks. */
 	connection: ShimConnection;
 	/** Promise form. */
@@ -145,6 +149,42 @@ function escapeIdentifier(s: string): string {
 	return '"' + s.replace(/"/g, '""') + '"';
 }
 
+/** What `BEGIN` answers when the `DatabaseLike` handed to the shim cannot open a transaction. */
+const NO_TRANSACTION =
+	'This database transport has no transaction(): a transaction runs on a pipe of its own, which ' +
+	'client.database.transaction() opens. Pass client.database to createSequelize({ db }).';
+
+/** What a second `BEGIN` on one connection answers: Sequelize nests with a savepoint, never a second begin. */
+const ALREADY_IN_TRANSACTION = 'A transaction is already open on this connection: nest with a savepoint.';
+
+/** A savepoint statement whose name is quoted, as Sequelize writes every one. */
+const QUOTED_SAVEPOINT = /^\s*(SAVEPOINT|RELEASE\s+SAVEPOINT|ROLLBACK\s+TO\s+SAVEPOINT)\s+"((?:[^"]|"")+)"\s*;?\s*$/i;
+
+/**
+ * Rewrite a quoted savepoint statement to the unquoted form the database node maps.
+ *
+ * The node runs `SAVEPOINT x`, `RELEASE SAVEPOINT x` and `ROLLBACK TO SAVEPOINT
+ * x` as nested transactions, the only form that recovers after a failed
+ * statement; a quoted name falls through as raw SQL. Sequelize names a
+ * savepoint `<uuid>-sp-<n>`, so replacing each character outside
+ * `[A-Za-z0-9]` with `_` keeps its names distinct, and the `sp_` prefix makes
+ * the identifier start with a letter.
+ *
+ * @param sql - A statement inside a transaction.
+ * @returns The statement with its savepoint name unquoted, or the statement unchanged.
+ */
+function nodeSavepoint(sql: string): string {
+	// Step 1: only a savepoint statement with a quoted name is rewritten
+	const match = QUOTED_SAVEPOINT.exec(sql);
+	if (!match) {
+		return sql;
+	}
+
+	// Step 2: the same quoted name always maps to the same identifier, so SAVEPOINT and ROLLBACK TO agree
+	const name = 'sp_' + match[2].replace(/""/g, '"').replace(/[^A-Za-z0-9]/g, '_');
+	return `${match[1].toUpperCase().replace(/\s+/g, ' ')} ${name}`;
+}
+
 // =============================================================================
 // SHIM FACTORY
 // =============================================================================
@@ -189,11 +229,11 @@ export function makePgShim(ctx: ShimContext): PgShim {
 	 */
 	class PgShimClientImpl implements PgShimClientInstance {
 		/**
-		 * Active transaction session ID, or `undefined` when no transaction is
-		 * open.  Set by `START TRANSACTION`/`BEGIN` interception and cleared
-		 * by `COMMIT`/`ROLLBACK` interception or `end()`.
+		 * The open transaction, or `undefined` when none is open. Set by
+		 * `START TRANSACTION`/`BEGIN` interception and cleared by
+		 * `COMMIT`/`ROLLBACK` interception or `end()`.
 		 */
-		_sessionId?: string;
+		_tx?: DatabaseTransaction;
 
 		/** Inner connection object — exposes parameterStatus event hooks. */
 		connection: ShimConnection = shimConnection;
@@ -224,44 +264,39 @@ export function makePgShim(ctx: ShimContext): PgShim {
 		/**
 		 * Release the connection.
 		 *
-		 * If a transaction session is still open, rolls it back first for leak
-		 * safety before resolving or calling `cb`.
+		 * If a transaction is still open, closes its pipe first, which rolls it
+		 * back, so nothing stays held until the server reaps the pipe. The close
+		 * never rejects.
 		 *
-		 * Dual-mode: callback form schedules the rollback async, calls `cb()`
-		 * when done, and returns `undefined`; promise form awaits the rollback
-		 * then resolves `Promise<void>`.
+		 * Dual-mode: callback form closes the pipe async, calls `cb()` when
+		 * done, and returns `undefined`; promise form awaits the close then
+		 * resolves `Promise<void>`.
 		 */
 		end(): Promise<void>;
 		end(cb: () => void): undefined;
 		end(cb?: () => void): Promise<void> | undefined {
+			// Step 1: the connection forgets its transaction first, so nothing more runs on that pipe
+			const tx = this._tx;
+			this._tx = undefined;
+
+			// Step 2: nothing open: the callback runs at once, as a pg client's end does with nothing to flush
+			if (!tx) {
+				if (typeof cb === 'function') {
+					cb();
+					return undefined;
+				}
+				return Promise.resolve();
+			}
+
+			// Step 3: close the pipe; a close that rejects anyway (a DatabaseLike of the caller's own) must not keep
+			// the pool's callback waiting. The pg calling convention: a callback after the close, or its promise
+			const release = tx.close().catch(() => undefined);
 			if (typeof cb === 'function') {
-				// Async rollback then callback
 				const capturedCb = cb;
-				const doEnd = async (): Promise<void> => {
-					if (this._sessionId) {
-						const sid = this._sessionId;
-						this._sessionId = undefined;
-						try {
-							await ctx.db.rollback({ token: ctx.token, sessionId: sid, nodeId: ctx.nodeId });
-						} catch {
-							// Swallow rollback errors on close; session will expire server-side
-						}
-					}
-					capturedCb();
-				};
-				doEnd();
+				void release.then(() => capturedCb());
 				return undefined;
 			}
-			// Promise mode
-			if (this._sessionId) {
-				const sid = this._sessionId;
-				this._sessionId = undefined;
-				return ctx.db
-					.rollback({ token: ctx.token, sessionId: sid, nodeId: ctx.nodeId })
-					.then(() => undefined)
-					.catch(() => undefined);
-			}
-			return Promise.resolve();
+			return release;
 		}
 
 		// ------------------------------------------------------------------
@@ -296,12 +331,14 @@ export function makePgShim(ctx: ShimContext): PgShim {
 		 * Execute a SQL statement via the RocketRide database transport.
 		 *
 		 * Transaction-control SQL is intercepted before forwarding:
-		 * - `START TRANSACTION` / `BEGIN` → calls `db.beginTransaction` and pins
-		 *   the returned `session_id` on `this._sessionId`.
-		 * - `COMMIT` → calls `db.commit` (when a session is open) then clears `_sessionId`.
-		 * - `ROLLBACK` → calls `db.rollback` (when a session is open) then clears `_sessionId`.
-		 * - `SAVEPOINT`, `RELEASE SAVEPOINT`, `SET TRANSACTION` → forwarded as
-		 *   ordinary session queries (not intercepted).
+		 * - `START TRANSACTION` / `BEGIN` → calls `db.transaction` (a pipe of its
+		 *   own, begun) and pins the transaction on `this._tx`.
+		 * - `COMMIT` → commits the open transaction (closing its pipe) then clears `_tx`.
+		 * - `ROLLBACK` → rolls the open transaction back (closing its pipe) then clears `_tx`.
+		 * - `SAVEPOINT`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT` → run on the
+		 *   transaction's pipe, a quoted name rewritten for the node ({@link nodeSavepoint}).
+		 * - `SET TRANSACTION` and every other statement → run on the
+		 *   transaction's pipe while one is open, standalone otherwise.
 		 *
 		 * Interception honours the dual callback/promise calling convention:
 		 * callback form calls `cb(null, result)` and returns `undefined`;
@@ -348,34 +385,28 @@ export function makePgShim(ctx: ShimContext): PgShim {
 				}
 			}
 
-			// Intercept transaction-control SQL and drive the RocketRide session.
+			// Intercept transaction-control SQL and drive the transaction's pipe.
 			// Only START TRANSACTION / BEGIN / COMMIT / ROLLBACK are intercepted.
-			// SAVEPOINT, RELEASE SAVEPOINT, and SET TRANSACTION fall through as
-			// ordinary session queries so that nested-savepoint support can be
-			// added later without shim changes.
 			// Anchored to the whole statement so only bare transaction control is
 			// intercepted. Forms like `ROLLBACK TO SAVEPOINT x` / `RELEASE SAVEPOINT x`
-			// must NOT match here — they fall through as ordinary session queries so
-			// nested savepoints keep working.
+			// must NOT match here — they run on the transaction's pipe as
+			// statements, so nested savepoints keep working.
 			const txMatch = /^\s*(START TRANSACTION|BEGIN|COMMIT|ROLLBACK)\s*;?\s*$/i.exec(sql);
 			if (txMatch) {
 				const kw = txMatch[1].toUpperCase();
 				const intercept = async (): Promise<QueryResult> => {
 					if (kw === 'START TRANSACTION' || kw === 'BEGIN') {
-						const r = await ctx.db.beginTransaction({ token: ctx.token, nodeId: ctx.nodeId });
-						this._sessionId = r.session_id;
-					} else if (kw === 'COMMIT') {
-						if (this._sessionId) {
-							await ctx.db.commit({ token: ctx.token, sessionId: this._sessionId, nodeId: ctx.nodeId });
-							this._sessionId = undefined;
-						}
-					} else {
-						// ROLLBACK
-						if (this._sessionId) {
-							await ctx.db.rollback({ token: ctx.token, sessionId: this._sessionId, nodeId: ctx.nodeId });
-							this._sessionId = undefined;
-						}
+						// BEGIN: a pipe of its own for the transaction, begun, unless one is open already
+						if (this._tx) throw new Error(ALREADY_IN_TRANSACTION);
+						if (typeof ctx.db.transaction !== 'function') throw new Error(NO_TRANSACTION);
+						this._tx = await ctx.db.transaction({ token: ctx.token, nodeId: ctx.nodeId });
+					} else if (this._tx) {
+						// COMMIT / ROLLBACK: the connection forgets the transaction first; either call closes its pipe
+						const tx = this._tx;
+						this._tx = undefined;
+						await (kw === 'COMMIT' ? tx.commit() : tx.rollback());
 					}
+					// A COMMIT or ROLLBACK with no transaction open has nothing to end
 					return { rows: [], rowCount: 0, fields: [], command: kw };
 				};
 
@@ -389,20 +420,16 @@ export function makePgShim(ctx: ShimContext): PgShim {
 				return intercept();
 			}
 
-			// Build the db.query options, omitting sessionId when undefined
-			const dbOptions: Parameters<DatabaseLike['query']>[0] = {
-				token: ctx.token,
-				sql,
-				nodeId: ctx.nodeId,
-				...(this._sessionId !== undefined ? { sessionId: this._sessionId } : {}),
-				...(values !== undefined && values.length > 0 ? { params: values } : {}),
-			};
+			// Any other statement: on the transaction's pipe while one is open (a quoted
+			// savepoint name rewritten for the node), a standalone statement otherwise
+			const params = values !== undefined && values.length > 0 ? { params: values } : {};
+			const tx = this._tx;
+			const run = tx ? tx.query({ sql: nodeSavepoint(sql), ...params }) : ctx.db.query({ token: ctx.token, sql, nodeId: ctx.nodeId, ...params });
 
 			if (typeof cb === 'function') {
 				// Callback mode: run async, invoke cb, return undefined
 				const capturedCb = cb;
-				ctx.db
-					.query(dbOptions)
+				run
 					.then((raw) => {
 						capturedCb(null, mapResult(raw, sql));
 					})
@@ -413,7 +440,7 @@ export function makePgShim(ctx: ShimContext): PgShim {
 			}
 
 			// Promise mode
-			return ctx.db.query(dbOptions).then((raw) => mapResult(raw, sql));
+			return run.then((raw) => mapResult(raw, sql));
 		}
 	}
 

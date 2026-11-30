@@ -68,15 +68,22 @@ interface HasQueryWithCache {
  *
  * `query` runs one SQL statement: `method: 'all'` requests positional array
  * rows (selects, mapped by field order); `method: 'execute'` requests object
- * rows (DDL / writes / raw statements). `withSession` returns a transport
- * whose `query` calls run inside the given server-side transaction session.
+ * rows (DDL / writes / raw statements). `begin` opens a transaction on a pipe
+ * of its own and returns that transaction's transport: its `query` calls run
+ * on the pipe, inside the transaction.
  */
 export interface PipesTransport {
 	query(sql: string, params: unknown[], method: 'all' | 'execute'): Promise<{ rows: unknown[]; affectedRows: number }>;
-	begin(): Promise<string>;
-	commit(sessionId: string): Promise<void>;
-	rollback(sessionId: string): Promise<void>;
-	withSession(sessionId: string): PipesTransport;
+	begin(): Promise<PipesTransactionTransport>;
+}
+
+/**
+ * The transport of one open transaction. `commit` and `rollback` end it and
+ * close its pipe; `begin` on it is refused (nesting is a savepoint).
+ */
+export interface PipesTransactionTransport extends PipesTransport {
+	commit(): Promise<void>;
+	rollback(): Promise<void>;
 }
 
 export interface PipesSessionOptions {
@@ -196,26 +203,42 @@ export class PipesSession<
 		);
 	}
 
+	/**
+	 * Run `transaction` inside one database transaction on a pipe of its own.
+	 *
+	 * Commits when the callback resolves and rolls back when it (or the
+	 * commit) rejects; the transaction's transport closes the pipe either way.
+	 *
+	 * @param transaction - The callback, handed the transaction.
+	 * @param config - Isolation level / access mode, sent as `SET TRANSACTION` first.
+	 * @returns The callback's result.
+	 */
 	override async transaction<T>(
 		transaction: (tx: PipesTransaction<TFullSchema, TSchema>) => Promise<T>,
 		config?: PgTransactionConfig,
 	): Promise<T> {
-		const sessionId = await this.transport.begin();
-		const txSession = new PipesSession<TFullSchema, TSchema>(this.transport.withSession(sessionId), this.dialect, this.schema, this.options);
+		// Step 1: the transaction's own pipe, begun; its statements ride the transport begin returns
+		const txTransport = await this.transport.begin();
+		const txSession = new PipesSession<TFullSchema, TSchema>(txTransport, this.dialect, this.schema, this.options);
 		const tx = new PipesTransaction<TFullSchema, TSchema>(this.dialect, txSession, this.schema);
 		try {
+			// Step 2: the config is the transaction's first statement, then the callback
 			if (config) {
 				await tx.setTransaction(config);
 			}
 			const result = await transaction(tx);
-			await this.transport.commit(sessionId);
+
+			// Step 3: commit; the commit closes the pipe whatever it answers
+			await txTransport.commit();
 			return result;
 		} catch (err) {
+			// Step 4: roll back, which closes the pipe; after a failed commit the transaction has ended and this
+			// answers without a call
 			try {
-				await this.transport.rollback(sessionId);
+				await txTransport.rollback();
 			} catch {
-				// Best-effort: the server may have already discarded the session
-				// (idle-reaped, transport down). The original error is the story.
+				// Best-effort: the server may already have let the pipe go (reaped idle, transport down),
+				// which rolled the transaction back. The original error is the story.
 			}
 			throw err;
 		}
@@ -245,9 +268,9 @@ export class PipesTransaction<
 			try {
 				await tx.execute(sql.raw(`rollback to savepoint ${savepointName}`));
 			} catch {
-				// If recovery is impossible the session itself is gone and the
-				// outer transaction's rollback/commit will surface that; keep
-				// the inner statement's error as the cause.
+				// If recovery is impossible the transaction's pipe itself is gone
+				// and the outer transaction's rollback/commit will surface that;
+				// keep the inner statement's error as the cause.
 			}
 			throw err;
 		}

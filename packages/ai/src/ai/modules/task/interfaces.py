@@ -48,9 +48,12 @@
 #     { "<source address>": { nodeId, name, title, kind, entry, lanes } }
 #
 # ``kind`` is the service's ``sourceKind`` (``request``, ``listener`` or
-# ``scan``; a service that declares none is a scan); ``entry`` is how a
-# request reaches it (``tool`` for a source that hosts tools or is one,
-# else ``data``); ``lanes`` are the lanes it declares on ``_source``.
+# ``scan``; a service that declares none is a scan, ``source_kind``); ``entry``
+# is how a request reaches it (``tool`` for a source that hosts tools or is
+# one, else ``data``); ``lanes`` are the lanes it declares on ``_source``.
+# The same kind decides what takes a schedule or a run-now
+# (``schedule_refusal``): never a request source, and a listener's schedule
+# only with a run window.
 #
 # PURE MODULE: the catalog lookup is injected so the derivation is testable
 # without a server and reusable from any door.
@@ -185,22 +188,82 @@ async def pipe_interfaces(
     return interfaces
 
 
-def _source_kind(entry: Optional[Mapping[str, Any]]) -> str:
+def source_kind(entry: Optional[Mapping[str, Any]]) -> str:
     """
-    How work reaches a source, as its service declares it.
+    How work reaches a source, as its service declares it: the ONE rule for what a source is.
+
+    ``request`` (its callers start it: webhook, chat, dropper, tools, the
+    Pipeline Tool), ``listener`` (it waits for messages of its own: Telegram,
+    Discord) or ``scan`` (it reads on its own and finishes). What takes a
+    schedule or a run-now is decided from it (``schedule_refusal``).
 
     Args:
         entry: The catalog entry for the source's provider, or None.
 
     Returns:
         The declared ``sourceKind``; ``scan`` for an unknown provider, a
-        service that declares none, or a value the engine would refuse.
+        service that declares none, or a value the engine would refuse, so a
+        custom node stays schedulable.
     """
+    # Step 1: the service's own declaration, when it is one of the kinds
     if isinstance(entry, Mapping):
         kind = entry.get('sourceKind')
         if kind in SOURCE_KINDS:
             return kind
+
+    # Step 2: anything else reads on its own
     return CONST_DEFAULT_SOURCE_KIND
+
+
+async def schedule_refusal(
+    pipeline: Mapping[str, Any],
+    source_id: str,
+    lookup: CatalogLookup,
+    *,
+    run_now: bool = False,
+    window: Any = None,
+) -> Optional[str]:
+    """
+    Why one source of a pipeline takes no schedule (or no run-now), or None when it takes one.
+
+    The source's kind is its provider's (``source_kind``, through
+    ``lookup``): a ``request`` source has nothing to do at fire time, since
+    its work arrives as its callers' requests, so it takes neither a
+    schedule nor a run-now; a ``listener`` source never finishes by itself,
+    so a schedule of it needs a run window (without one the run never ends
+    and the overlap guard skips every later firing), while a run-now of it
+    runs until it is stopped. A ``scan`` source takes both. A source the
+    pipeline does not contain, or whose provider the catalog does not know,
+    is a ``scan``.
+
+    Args:
+        pipeline: The deployed artifact (its ``components`` are read).
+        source_id: The source component's id.
+        lookup: One async catalog lookup, provider -> entry.
+        run_now: True for a run-now, False for a schedule (set, resumed or fired).
+        window: The schedule's run window in seconds (its ``ttl``); None or 0
+            for none. Read for a schedule only.
+
+    Returns:
+        The refusal, naming the source, or None.
+    """
+    # Step 1: the source component, and the kind its provider declares
+    component = next(
+        (c for c in pipeline.get('components') or [] if isinstance(c, Mapping) and c.get('id') == source_id),
+        None,
+    )
+    provider = str(component.get('provider') or '') if component is not None else ''
+    kind = source_kind(await lookup(provider)) if provider else CONST_DEFAULT_SOURCE_KIND
+    name = str(component.get('name') or source_id) if component is not None else str(source_id)
+
+    # Step 2: a request source's callers start it; nothing runs at fire time
+    if kind == 'request':
+        return f'"{name}" is a request source: its callers start it, so it takes no schedule or run-now'
+
+    # Step 3: a listener's schedule ends only when its window closes
+    if kind == 'listener' and not run_now and not window:
+        return f'"{name}" is a listener source: it runs until its run window closes, so its schedule needs a run window'
+    return None
 
 
 def _source_entry(entry: Optional[Mapping[str, Any]], class_types: List[str]) -> str:
@@ -298,7 +361,7 @@ async def pipe_sources(
             'nodeId': node_id,
             'name': name,
             'title': title if isinstance(title, str) and title else name,
-            'kind': _source_kind(entry),
+            'kind': source_kind(entry),
             'entry': _source_entry(entry, class_types),
             'lanes': _source_lanes(entry),
         }

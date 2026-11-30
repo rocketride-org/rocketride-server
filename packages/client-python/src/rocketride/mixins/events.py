@@ -393,7 +393,7 @@ class EventMixin(DAPClient):
 
         Args:
             key: Monitor key — ``{"token": "..."}`` (the control id; a
-                 restart mints a new one, so resubscribe after one) for one
+                 restart keeps it, so the subscription stays) for one
                  control, or ``{"project_id": "...", "source": "..."}`` (optionally
                  with ``"pipe_id"``, ``"team_id"``, and/or ``"run_kind"``).
             types: Event types to subscribe to (e.g. ``['summary', 'flow']``).

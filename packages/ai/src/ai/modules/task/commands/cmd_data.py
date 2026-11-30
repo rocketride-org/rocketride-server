@@ -52,6 +52,12 @@ if TYPE_CHECKING:
     from ..task_server import TaskServer
 
 
+#: The data subcommands only the server sends an engine, never a client: a
+#: ``release`` names a global key that controls of other callers may share
+#: (``TaskServer`` sends it when the last control using the key ends)
+SERVER_ONLY_SUBCOMMANDS = frozenset({'release'})
+
+
 # ==== The binding a frame belongs to ===============================================
 
 
@@ -163,8 +169,9 @@ class DataCommands(DAPConn):
 
         Raises:
             PermissionError: The caller has no access, names a pipe that is
-                not open on their control, or uses a scoped key on a
-                publication that is not free.
+                not open on their control, uses a scoped key on a
+                publication that is not free, or sends a subcommand only the
+                server sends (``release``).
             TaskError: The engine could not start, or the params were rejected.
             OutOfCreditsError: The control's paying unit is out of credit.
             SubscriptionRequiredError: The caller has no subscription to a
@@ -177,6 +184,12 @@ class DataCommands(DAPConn):
             subcommand = arguments.get('subcommand')
             pipe_id = arguments.get('pipeId')
 
+            # Step 0: a subcommand only the server sends is refused before any
+            # lookup, engine start or forward: a client never ends IGlobals
+            # that other callers' controls may share
+            if isinstance(subcommand, str) and subcommand in SERVER_ONLY_SUBCOMMANDS:
+                raise PermissionError(f'The {subcommand!r} data subcommand is sent by the server only')
+
             # Step 1: the caller's control for the address; its attribution pays
             # for every binding opened through it (plan 8.3)
             control = await self._control_for(request, subcommand, pipe_id)
@@ -184,10 +197,13 @@ class DataCommands(DAPConn):
             # Step 2: the binding this frame belongs to: a new one, or the one
             # the named pipe was opened on. A new one is its control's on the
             # engine BEFORE its first frame goes out, so its nodes' self.state
-            # and self.files reach the owner from the open on (plan 5.7)
+            # and self.files reach the owner from the open on (plan 5.7); it
+            # is admitted with no await after the last of its own, so a
+            # restart that moved the control meanwhile refuses it instead of
+            # racing the drain of the engine it resolved
             if pipe_id is None:
                 frame = await self._new_binding(control, arguments)
-                frame.engine.admit_binding(frame.correlation_id, control.key)
+                self._server.admit_binding(control, frame.engine, frame.correlation_id, self._account_info)
             else:
                 frame = self._attached_binding(control, pipe_id)
 
@@ -223,6 +239,10 @@ class DataCommands(DAPConn):
                 # failed open) has ended: its nodes reach no state or files after it
                 if pipe_id is None and not kept:
                     frame.engine.end_binding(frame.correlation_id)
+                # A request that ended may have been the last one open on an
+                # engine a restart moved the control off: that hold goes now
+                if control.draining:
+                    await self._server.settle_drains(control)
 
             # The envelope is keyed off the INBOUND request so the inbound
             # DAPConn correlates it to the originating client (_send_data
@@ -330,7 +350,8 @@ class DataCommands(DAPConn):
         a slot that is not open on the CALLER's control is refused here, never
         forwarded (on a shared engine the slot number alone must never reach
         the subprocess), and the frame goes to the engine the pipe opened on,
-        whatever the control holds now.
+        whatever the control holds now: a pipe opened before a restart moved
+        the control to another engine finishes on the engine it opened on.
 
         Args:
             control: The caller's control.

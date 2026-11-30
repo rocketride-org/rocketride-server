@@ -35,6 +35,11 @@
 #   schedule_pause/schedule_resume  pause ONE source's schedule (cron/ttl kept)
 #   source_config one source's execution settings (trace level + debug output)
 #   run           start one deployed source NOW (the smoke-test / run-now path)
+#
+# What takes a schedule is the source's kind (``interfaces.schedule_refusal``):
+# a request source takes neither a schedule nor a run-now (its callers start
+# it), a listener's schedule needs a run window; set, resume and run refuse
+# what does not fit, while clear and pause are always allowed.
 #   preview       THE single cron evaluator (validate + next-N occurrences)
 #   interfaces    the callable nodes of the publication that answers an address
 #                 for the caller, by classType — a pure read, no engine (plan 3.6)
@@ -185,7 +190,15 @@ class DeployPipeCommands(_DeployBase):
     # =========================================================================
 
     async def _require_source_in_artifact(
-        self, org_id: str, team_id: str, project_id: str, source_id: str, *, unattended: bool = False
+        self,
+        org_id: str,
+        team_id: str,
+        project_id: str,
+        source_id: str,
+        *,
+        unattended: bool = False,
+        fires: Optional[str] = None,
+        window: Optional[int] = None,
     ) -> Dict[str, Any]:
         """The team's deployment, after proving ``source_id`` is in its artifact.
 
@@ -196,14 +209,26 @@ class DeployPipeCommands(_DeployBase):
         the run has no session, so a team NAME in the pipeline's declared
         roots (``@Development/kb``) cannot be resolved when it starts (plan
         2.5); it is refused here, naming the id form to declare instead.
+        ``fires`` (``'schedule'`` or ``'run'``): the source must be one that
+        takes a schedule (of run window ``window``) or a run-now, by its
+        provider's ``sourceKind`` (``interfaces.schedule_refusal``): never a
+        request source, and a listener's schedule only with a window.
         """
+        from .. import services_catalog
+        from ..interfaces import schedule_refusal
+
+        # Step 1: the deployment and the version it points at
         dep = await account.deployments_get(org_id, team_id, project_id)
         if dep is None or dep.get('state') == 'removed':
             raise ValueError(f'No deployment of {project_id} for team {team_id}')
         pipeline = await account.deployments_artifact(org_id, project_id, dep['version'])
+
+        # Step 2: the source is a component of that version
         components = pipeline.get('components') or []
         if source_id not in {c.get('id') for c in components if isinstance(c, dict)}:
             raise ValueError(f'sourceId {source_id!r} is not a component of version {dep["version"]}')
+
+        # Step 3: an unattended run resolves no team name
         if unattended:
             named = [text for text in pipeline.get('roots') or [] if isinstance(text, str) and _names_a_team(text)]
             if named:
@@ -211,7 +236,39 @@ class DeployPipeCommands(_DeployBase):
                     f'Version {dep["version"]} of {project_id} declares roots by team name ({", ".join(named)}): '
                     'a scheduled or run-now run has no session to resolve a name, so declare each as =team/<tid>/...'
                 )
+
+        # Step 4: what fires it must be something its kind of source takes
+        if fires is not None:
+            refusal = await schedule_refusal(
+                pipeline, source_id, services_catalog.get_service, run_now=fires == 'run', window=window
+            )
+            if refusal:
+                raise ValueError(refusal)
         return dep
+
+    async def _require_resumable(self, org_id: str, team_id: str, project_id: str, source_id: str) -> None:
+        """Refuse to resume a schedule its source does not take, by the rule a schedule set follows.
+
+        The deployed version's source and the stored schedule's run window
+        are judged by ``interfaces.schedule_refusal``: a request source never
+        takes one, a listener's needs a window. A deployment that is gone, or
+        a source the version does not contain, is left to the resume's own
+        handling: only the kind of source is checked here.
+        """
+        from .. import services_catalog
+        from ..interfaces import schedule_refusal
+
+        # Step 1: the deployment, and the window its stored schedule carries
+        dep = await account.deployments_get(org_id, team_id, project_id)
+        if dep is None or dep.get('state') == 'removed':
+            return
+        window = ((dep.get('schedules') or {}).get(source_id) or {}).get('ttl')
+
+        # Step 2: the version it points at, its source judged by the one rule
+        pipeline = await account.deployments_artifact(org_id, project_id, dep['version'])
+        refusal = await schedule_refusal(pipeline, source_id, services_catalog.get_service, window=window)
+        if refusal:
+            raise ValueError(refusal)
 
     # =========================================================================
     # DEPLOY (bind a team to a version)
@@ -371,8 +428,18 @@ class DeployPipeCommands(_DeployBase):
         # The source must exist in the deployed artifact — a schedule for a
         # phantom source would fail on every tick.
         # Setting a schedule makes an unattended run; clearing one makes none,
-        # so only a set meets the declared-roots refusal
-        await self._require_source_in_artifact(org_id, team_id, project_id, source_id, unattended=bool(cron))
+        # so only a set meets the declared-roots refusal and the source-kind
+        # rule (no request source; a listener only with a run window).
+        # Clearing is always allowed, so a schedule that no longer fits can go
+        await self._require_source_in_artifact(
+            org_id,
+            team_id,
+            project_id,
+            source_id,
+            unattended=bool(cron),
+            fires='schedule' if cron else None,
+            window=ttl,
+        )
 
         # The paused flag is NOT part of this call: editing cron/ttl keeps
         # it, and schedule_pause/schedule_resume own flipping it.
@@ -391,13 +458,21 @@ class DeployPipeCommands(_DeployBase):
     async def _set_schedule_paused(
         self, request: Dict[str, Any], args: Dict[str, Any], paused: bool, reason: str
     ) -> Dict[str, Any]:
-        """Shared body of schedule_pause/schedule_resume: flip, resync, audit."""
+        """Shared body of schedule_pause/schedule_resume: flip, resync, audit.
+
+        A resume makes the schedule fire again, so it meets the source-kind
+        rule a schedule set meets; a pause is always allowed.
+        """
         project_id = self._registry_id(args.get('projectId'))
         source_id = args.get('sourceId')
         if not source_id:
             raise ValueError('sourceId is required')
         team_id = self._require_team(args, 'task.control', unattended=True)
         org_id = self._org_id()
+
+        # A schedule its source no longer takes stays paused
+        if not paused:
+            await self._require_resumable(org_id, team_id, project_id, source_id)
 
         dep = await account.deployments_schedule_set_paused(
             org_id, team_id, project_id, source_id, paused, self._actor()
@@ -490,8 +565,11 @@ class DeployPipeCommands(_DeployBase):
         # deployment must not run "just this once" through the back door.
         # Same artifact-membership guard as schedule_set/source_config: a
         # sourceId the deployed version does not contain must fail HERE as a
-        # validation error, not at launch with an engine-level message.
-        dep = await self._require_source_in_artifact(org_id, team_id, project_id, source_id, unattended=True)
+        # validation error, not at launch with an engine-level message. A
+        # request source takes no run-now: its callers start it
+        dep = await self._require_source_in_artifact(
+            org_id, team_id, project_id, source_id, unattended=True, fires='run'
+        )
         if dep.get('state') != 'enabled':
             raise ValueError(f'Deployment is {dep.get("state")} — enable it first')
 

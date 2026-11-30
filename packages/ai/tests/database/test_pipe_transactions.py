@@ -1,0 +1,1108 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""A database connection per pipe, and transactions as tool calls on it.
+
+Each test builds one real ``DatabaseGlobalBase`` over a SQLite file and runs its ``beginGlobal``, as the engine
+does: the IGlobal that every caller of one configuration shares. A pipe is an instance on it (``_pipe``), whose
+``instance.pipe.currentObject`` is what the engine shows a node on a pipe its caller opened (an object open on the
+head of the chain) or on a standalone tool call's own binding (none). Its ``endInstance`` is what the engine runs
+when the pipe ends; ``test_pipe_exits.py`` drives that through every way a pipe ends.
+
+Every connection the engine opens or closes is counted through its pool events (``_Connections``): with no pool
+behind the engine, an open there is a DBAPI connection made, and a close is one closed.
+
+SQLite takes one writer at a time, so the two-caller test never holds two uncommitted writes at once; the live
+test at the end does, on PostgreSQL or MySQL, when their DSN is set.
+"""
+
+import json
+import os
+import sqlite3
+import threading
+import time
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import create_engine, event
+from sqlalchemy.engine import Connection
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.pool import NullPool
+
+from ai.common.database import db_connection as db_connection_module
+from ai.common.database import db_global_base as db_global_base_module
+from ai.common.database.db_connection import PipeConnection, TransactionAbortedError
+from ai.common.database.db_global_base import DatabaseGlobalBase
+from ai.common.database.db_instance_base import DatabaseInstanceBase
+from ai.common.schema import Answer
+
+from ._pipe_harness import Connections as _Connections
+from ._pipe_harness import SqliteGlobal as _SqliteGlobal
+from ._pipe_harness import committed as _committed
+from ._pipe_harness import make_global
+from ._pipe_harness import pipe as _pipe
+
+
+# ---------------------------------------------------------------------------
+# A real global over a SQLite file, and pipes on it (see _pipe_harness)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def glb(tmp_path):
+    """The shared IGlobal over a SQLite file holding an empty table t, after beginGlobal.
+
+    Returns:
+        The global, with ``connections`` counting from the end of beginGlobal.
+    """
+    return make_global(tmp_path)
+
+
+def _values(pipe):
+    """Return what ``pipe`` sees in t, through its own connection.
+
+    Args:
+        pipe: The instance.
+
+    Returns:
+        The values of v, in id order.
+    """
+    return [row['v'] for row in pipe.execute({'sql': 'SELECT v FROM t ORDER BY id'})['rows']]
+
+
+# ---------------------------------------------------------------------------
+# A transaction spans tool calls on one pipe
+# ---------------------------------------------------------------------------
+
+
+def test_a_transaction_spans_several_tool_calls_on_one_pipe_and_commits(glb):
+    """begin, statements, commit: separate tool calls on one pipe, one connection, one transaction."""
+    pipe = _pipe(glb)
+
+    # Begin, then two statements as separate calls; the transaction sees its own rows
+    assert pipe.begin({}) == {'ok': True}
+    pipe.execute({'sql': 'INSERT INTO t (v) VALUES ($1)', 'params': ['a']})
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('b')"})
+    assert _values(pipe) == ['a', 'b']
+
+    # Nobody else sees them until the commit
+    assert _committed(glb) == []
+    assert pipe.commit({}) == {'ok': True}
+    assert _committed(glb) == ['a', 'b']
+
+    # Any number of cycles on one pipe; this one is rolled back
+    pipe.begin({})
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('c')"})
+    assert pipe.rollback({}) == {'ok': True}
+    assert _committed(glb) == ['a', 'b']
+
+    # One connection served every call of the pipe (the reads above open their own and close them)
+    pipe.endInstance()
+    assert glb.connections.open == 0
+    assert glb.connections.opened == 1 + 3  # the pipe's, and _committed's three reads
+
+
+def test_an_uncommitted_transaction_is_gone_after_the_pipe_closes(glb):
+    """Closing the pipe closes its connection; the open transaction is rolled back, with no explicit rollback sent."""
+    pipe = _pipe(glb)
+    pipe.begin({})
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('never')"})
+
+    # The pipe ends: endInstance is all the engine runs
+    pipe.endInstance()
+
+    assert _committed(glb) == []
+    assert glb.connections.open == 0
+    assert pipe._db is None
+
+
+def test_the_failure_path_rolls_back_when_the_pipe_ends(glb):
+    """A failed statement leaves the transaction open; the pipe ending (after a failure, as after any exit) rolls it back."""
+    pipe = _pipe(glb)
+    pipe.begin({})
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('before the failure')"})
+
+    # The failure is reported in the database's words, and the transaction stays open for recovery
+    with pytest.raises(RuntimeError, match='SQL execution failed: no such table: missing'):
+        pipe.execute({'sql': 'INSERT INTO missing (v) VALUES (1)'})
+    assert pipe._db.in_transaction
+
+    # The client never recovers; the pipe ends
+    pipe.endInstance()
+    assert _committed(glb) == []
+    assert glb.connections.open == 0
+
+
+def test_a_lost_connection_is_reported_and_replaced(glb):
+    """A connection SQLAlchemy invalidated mid-transaction is reported as lost; the pipe's next call connects anew."""
+    pipe = _pipe(glb)
+    pipe.begin({})
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('lost')"})
+
+    # The database goes away under the transaction
+    pipe._db._conn.invalidate()
+    with pytest.raises(RuntimeError, match='connection to the database was lost'):
+        pipe.execute({'sql': 'SELECT 1'})
+
+    # Nothing of it was committed, no transaction is left, and the next statement runs on a fresh connection
+    assert not pipe._db.in_transaction
+    assert pipe.execute({'sql': 'SELECT 1 AS one'})['rows'] == [{'one': 1}]
+    assert _committed(glb) == []
+    pipe.endInstance()
+    assert glb.connections.open == 0
+
+
+def test_end_instance_waits_for_a_statement_in_flight(glb, monkeypatch):
+    """The pipe's close waits for its connection's statement in flight instead of closing it underneath."""
+    pipe = _pipe(glb)
+    running, release = threading.Event(), threading.Event()
+    real_run = db_connection_module._run_statement
+
+    def slow_run(conn, sql, params, row_mode, max_rows):
+        """Hold the statement until released."""
+        running.set()
+        assert release.wait(timeout=10)
+        return real_run(conn, sql, params, row_mode, max_rows)
+
+    # A statement holds the pipe's connection on one thread
+    monkeypatch.setattr(db_connection_module, '_run_statement', slow_run)
+    worker = threading.Thread(target=pipe.execute, args=({'sql': "INSERT INTO t (v) VALUES ('in flight')"},))
+    worker.start()
+    assert running.wait(timeout=10)
+
+    # The close on another thread waits for it
+    closer = threading.Thread(target=pipe.endInstance)
+    closer.start()
+    closer.join(timeout=0.5)
+    assert closer.is_alive(), 'the close did not wait for the statement in flight'
+    release.set()
+    for thread in (worker, closer):
+        thread.join(timeout=10)
+
+    # The statement finished as a unit of its own, then the connection closed
+    assert _committed(glb) == ['in flight']
+    assert glb.connections.open == 0
+
+
+def test_concurrent_tool_calls_on_one_pipe_run_one_at_a_time(glb, monkeypatch):
+    """A pipe has one connection, so calls that arrive on it together take turns on it."""
+    pipe = _pipe(glb)
+    active, most = [0], [0]
+    real_run = db_connection_module._run_statement
+
+    def counting_run(conn, sql, params, row_mode, max_rows):
+        """Record how many statements run on the pipe at once."""
+        active[0] += 1
+        most[0] = max(most[0], active[0])
+        time.sleep(0.02)
+        try:
+            return real_run(conn, sql, params, row_mode, max_rows)
+        finally:
+            active[0] -= 1
+
+    # Eight inserts on one pipe from eight threads
+    monkeypatch.setattr(db_connection_module, '_run_statement', counting_run)
+    threads = [
+        threading.Thread(target=pipe.execute, args=({'sql': f"INSERT INTO t (v) VALUES ('{n}')"},)) for n in range(8)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert most[0] == 1
+    assert sorted(_committed(glb)) == [str(n) for n in range(8)]
+    pipe.endInstance()
+
+
+# ---------------------------------------------------------------------------
+# Two callers, one shared IGlobal
+# ---------------------------------------------------------------------------
+
+
+def test_two_pipes_on_one_shared_iglobal_have_their_own_connections_and_transactions(glb):
+    """Two callers' pipes on one IGlobal: separate connections, separate transactions, neither sees the other's work.
+
+    SQLite takes one writer at a time, so the two uncommitted writes come one after the other here; the live test
+    below holds both at once on a server.
+    """
+    a, b = _pipe(glb), _pipe(glb)
+
+    # Caller A writes inside a transaction; caller B, on its own connection, does not see it
+    a.begin({})
+    a.execute({'sql': "INSERT INTO t (v) VALUES ('from a')"})
+    assert _values(b) == []
+    assert a._db._conn is not b._db._conn
+    assert a._db._conn.connection.dbapi_connection is not b._db._conn.connection.dbapi_connection
+
+    # B begins its own transaction; A's rollback leaves it open
+    b.begin({})
+    a.rollback({})
+    assert b._db.in_transaction and not a._db.in_transaction
+
+    # B writes; A does not see the uncommitted row, then sees it once B commits
+    b.execute({'sql': "INSERT INTO t (v) VALUES ('from b')"})
+    assert _values(a) == []
+    b.commit({})
+    assert _values(a) == ['from b']
+    assert _committed(glb) == ['from b']
+
+    # Both pipes end; no connection of either remains
+    a.endInstance()
+    b.endInstance()
+    assert glb.connections.open == 0
+
+
+def test_nothing_per_caller_is_kept_on_the_iglobal(glb):
+    """The IGlobal holds only what the configuration determines; every connection and transaction is a pipe's."""
+    before = dict(vars(glb))
+
+    # What beginGlobal leaves: settings, the engine (no pool), the reflection lock and the reflected schema
+    assert set(before) - {'_path', '_url', '_config', 'connections'} == {
+        'reflect_lock',
+        'max_validation_attempts',
+        'db_description',
+        'allow_execute',
+        'max_execute_rows',
+        'database',
+        'table',
+        'engine',
+        'db_schema',
+        'schema',
+    }
+    assert isinstance(glb.engine.pool, NullPool)
+    for gone in ('tx_registry', 'tx_max_sessions', 'tx_idle_timeout', 'POOL_SIZE', 'MAX_OVERFLOW'):
+        assert not hasattr(glb, gone)
+
+    # Two callers' pipes and a standalone call do transactional work (the standalone write first: SQLite takes
+    # one writer at a time, and A's write stays uncommitted)
+    a, b, s = _pipe(glb), _pipe(glb), _pipe(glb, opened=False)
+    s.execute({'sql': "INSERT INTO t (v) VALUES ('s')"})
+    a.begin({})
+    a.execute({'sql': "INSERT INTO t (v) VALUES ('a')"})
+    b.execute({'sql': 'SELECT count(*) FROM t'})
+    b.begin({})
+
+    # The IGlobal is exactly as it was: no attribute added, none replaced, nothing holding a connection
+    assert vars(glb) == before
+    assert not any(isinstance(value, (Connection, PipeConnection)) for value in vars(glb).values())
+    assert isinstance(a._db, PipeConnection) and a._db is not b._db
+
+    # Clean up the open transactions with the pipes
+    for pipe in (a, b, s):
+        pipe.endInstance()
+    assert glb.connections.open == 0
+
+
+# ---------------------------------------------------------------------------
+# A standalone tool call: its own binding, one committed unit
+# ---------------------------------------------------------------------------
+
+
+def test_a_standalone_call_auto_commits(glb):
+    """A call without a pipe connects, runs as one committed unit, and its binding's end disconnects it."""
+    call = _pipe(glb, opened=False)
+    call.execute({'sql': "INSERT INTO t (v) VALUES ('standalone')"})
+
+    # Committed before the binding even ends
+    assert _committed(glb) == ['standalone']
+    call.endInstance()
+    assert glb.connections.open == 0
+
+
+def test_a_standalone_write_that_overflows_rolls_back(glb):
+    """The unit is all or nothing: an INSERT ... RETURNING over the row cap commits nothing."""
+    glb.max_execute_rows = 0
+    call = _pipe(glb, opened=False)
+    with pytest.raises(RuntimeError, match='max_execute_rows=0'):
+        call.execute({'sql': "INSERT INTO t (v) VALUES ('rollback_me') RETURNING v"})
+    glb.max_execute_rows = 1000
+    assert _committed(glb) == []
+    call.endInstance()
+
+
+@pytest.mark.parametrize('tool', ['begin', 'commit', 'rollback'])
+def test_transaction_tools_without_an_open_pipe_are_refused(glb, tool):
+    """begin, commit and rollback on a binding that ends with the call are refused, and connect nothing."""
+    call = _pipe(glb, opened=False)
+    with pytest.raises(ValueError, match=f'{tool} needs an open pipe'):
+        getattr(call, tool)({})
+    assert glb.connections.opened == 0
+    call.endInstance()
+
+
+def test_an_instance_the_engine_wired_no_pipe_into_is_refused_too(glb):
+    """With no binding at all (a bare fixture) there is no pipe to keep a transaction on."""
+    call = _pipe(glb)
+    call.instance = None
+    with pytest.raises(ValueError, match='begin needs an open pipe'):
+        call.begin({})
+
+
+def test_commit_on_an_open_pipe_without_begin_is_refused(glb):
+    """A commit with nothing begun says so, and costs no connection."""
+    pipe = _pipe(glb)
+    with pytest.raises(ValueError, match='No transaction is open on this pipe'):
+        pipe.commit({})
+    assert glb.connections.opened == 0
+
+
+def test_the_allow_execute_gate_comes_first(glb):
+    """With raw SQL off, every raw-SQL tool refuses before anything else is checked or connected."""
+    glb.allow_execute = False
+    pipe = _pipe(glb)
+    for tool, args in (('execute', {'sql': 'SELECT 1'}), ('begin', {}), ('commit', {}), ('rollback', {})):
+        with pytest.raises(ValueError, match='allow_execute'):
+            getattr(pipe, tool)(args)
+    assert glb.connections.opened == 0
+
+
+@pytest.mark.parametrize(
+    ('tool', 'args'),
+    [
+        ('execute', {'sql': 'SELECT 1', 'session_id': 'abc'}),
+        ('begin', {'session_id': 'abc'}),
+        ('commit', {'session_id': 'abc'}),
+        ('rollback', {'session_id': 'abc'}),
+    ],
+)
+def test_the_removed_session_id_is_refused_not_ignored(glb, tool, args):
+    """An ignored session_id would auto-commit a statement its caller believed inside a transaction."""
+    pipe = _pipe(glb)
+    with pytest.raises(ValueError, match='"session_id" is no longer accepted'):
+        getattr(pipe, tool)(args)
+    assert glb.connections.opened == 0
+
+
+# ---------------------------------------------------------------------------
+# Connections: one per pipe, none left when it ends
+# ---------------------------------------------------------------------------
+
+
+def test_no_connection_remains_open_after_the_pipes_end(glb, monkeypatch):
+    """Every path a pipe takes to the database uses its one connection, and the pipe's end closes it."""
+    pipe = _pipe(glb)
+    pipe._buildSQLQueryOnce = lambda question_text, *, limit, previous_sql, error: {
+        'isValid': True,
+        'query': 'SELECT v FROM t',
+    }
+    pipe.instance.getControllerNodeIds = lambda kind: ['llm_1']
+
+    # Raw SQL in and out of a transaction, a generated query (EXPLAIN and the read), the insert lane
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('one')"})
+    pipe.begin({})
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('two')"})
+    pipe.commit({})
+    assert pipe.get_data({'question': 'all values'})['rows'] == [{'v': 'one'}, {'v': 'two'}]
+    answer = Answer()
+    answer.setAnswer('[{"v": "three"}]')
+    pipe.writeAnswers(answer)
+    assert glb.connections.opened == 1, 'the pipe used one connection for all of it'
+
+    # refresh_schema reads through a connection of its own, closed as soon as the walk ends
+    pipe.refresh_schema({})
+    assert glb.connections.open == 1
+
+    # A standalone call next to it, then both end
+    call = _pipe(glb, opened=False)
+    call.execute({'sql': 'SELECT 1'})
+    pipe.endInstance()
+    call.endInstance()
+    assert glb.connections.open == 0
+    assert _committed(glb) == ['one', 'two', 'three']
+
+
+def test_begin_global_closes_the_connection_it_reflected_through(tmp_path, monkeypatch):
+    """The global's start opens one connection to reflect the schema and closes it before it returns."""
+    counts = []
+    real_create = db_global_base_module.create_engine
+
+    def counted_create(url, **kwargs):
+        """Build the engine and count its connections from the first one on."""
+        engine = real_create(url, **kwargs)
+        counts.append(_Connections(engine))
+        return engine
+
+    # The table to reflect, then the global, counted from its engine's creation
+    path = tmp_path / 'begin.db'
+    raw = sqlite3.connect(path)
+    raw.execute('CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)')
+    raw.commit()
+    raw.close()
+    monkeypatch.setattr(db_global_base_module, 'create_engine', counted_create)
+    glb = _SqliteGlobal(path)
+    glb.beginGlobal()
+
+    assert counts[0].opened == 1 and counts[0].open == 0
+    assert 't' in glb.db_schema and set(glb.schema) == {'id', 'v'}
+
+
+# ---------------------------------------------------------------------------
+# Generated queries and the insert lanes join an open transaction
+# ---------------------------------------------------------------------------
+
+
+def _generating(pipe, query):
+    """Make ``pipe``'s LLM answer every question with ``query``.
+
+    Args:
+        pipe: The instance.
+        query: The SQL the stand-in LLM writes.
+    """
+    # The LLM is the one part not under test: it always writes the same query
+    pipe._buildSQLQueryOnce = lambda question_text, *, limit, previous_sql, error: {'isValid': True, 'query': query}
+
+
+def _answers(rows):
+    """An Answer carrying ``rows`` as the JSON the insert lanes take.
+
+    Args:
+        rows: The rows.
+
+    Returns:
+        The Answer.
+    """
+    # The lanes read the answer's JSON back as the rows
+    answer = Answer()
+    answer.setAnswer(json.dumps(rows))
+    return answer
+
+
+class _Statements:
+    """Every statement the engine sends, with whether SQLite had a transaction open when it was sent.
+
+    A transaction's own commit and rollback go to the driver, not through a cursor, so they are recorded from
+    the connection events as ``COMMIT`` and ``ROLLBACK``.
+    """
+
+    def __init__(self, engine):
+        """Start recording.
+
+        Args:
+            engine: The engine to watch.
+        """
+        # Statements through a cursor, and the transactions' own ends through the connection events
+        self.sent = []
+        event.listen(engine, 'before_cursor_execute', self._before)
+        event.listen(engine, 'commit', self._commit)
+        event.listen(engine, 'rollback', self._rollback)
+
+    def _before(self, conn, cursor, statement, parameters, context, executemany):
+        """Record one statement and the driver's transaction state at that moment."""
+        self.sent.append((statement.strip(), conn.connection.dbapi_connection.in_transaction))
+
+    def _commit(self, conn):
+        """Record a transaction's commit."""
+        self.sent.append(('COMMIT', True))
+
+    def _rollback(self, conn):
+        """Record a transaction's rollback."""
+        self.sent.append(('ROLLBACK', True))
+
+    def texts(self):
+        """The statements alone, in order."""
+        return [statement for statement, _ in self.sent]
+
+
+def test_get_data_inside_a_transaction_sees_its_uncommitted_writes(glb):
+    """A generated query runs in the caller's transaction: it reads the rows only that transaction holds."""
+    pipe = _pipe(glb)
+    _generating(pipe, 'SELECT v FROM t ORDER BY id')
+
+    # A write the transaction holds, then a question on the same pipe
+    pipe.begin({})
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('uncommitted')"})
+    result = pipe.get_data({'question': 'all values'})
+
+    # The read saw the transaction's own row; nobody else does, and the transaction is still the caller's
+    assert result['valid'] is True and result['rows'] == [{'v': 'uncommitted'}]
+    assert _committed(glb) == [] and pipe._db.in_transaction
+    pipe.commit({})
+    assert _committed(glb) == ['uncommitted']
+    pipe.endInstance()
+
+
+def test_a_query_that_fails_validation_rolls_back_only_its_own_savepoint(glb):
+    """The EXPLAIN runs in a savepoint nested in the caller's real transaction and is rolled back to; nothing else is."""
+    # Two attempts, an LLM that always writes a query the database cannot plan, every statement recorded
+    glb.max_validation_attempts = 2
+    pipe = _pipe(glb)
+    _generating(pipe, 'SELECT missing_column FROM t')
+    statements = _Statements(glb.engine)
+
+    # A write, then a question whose every query the database refuses to plan
+    pipe.begin({})
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('before')"})
+    result = pipe.get_sql({'question': 'the impossible'})
+    assert result['valid'] is False and 'missing_column' in result['error']
+
+    # Each EXPLAIN ran between a savepoint and the rollback to it, inside the transaction the begin opened:
+    # SQLite was already in a transaction when each savepoint was taken, and nothing ended that transaction
+    sent = statements.texts()
+    explains = [index for index, text in enumerate(sent) if text.startswith('EXPLAIN')]
+    assert len(explains) == 2
+    for index in explains:
+        savepoint = next(text for text in reversed(sent[:index]) if text.startswith('SAVEPOINT'))
+        name = savepoint.split()[-1]
+        assert f'ROLLBACK TO SAVEPOINT {name}' in sent[index:]
+    assert all(in_transaction for text, in_transaction in statements.sent if text.startswith('SAVEPOINT'))
+    assert sent[0] == 'BEGIN' and not [text for text in sent if text in ('COMMIT', 'ROLLBACK')]
+
+    # The transaction is usable and holds the earlier write; a later one joins it and both commit together
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('after')"})
+    assert _values(pipe) == ['before', 'after'] and _committed(glb) == []
+    pipe.commit({})
+    assert _committed(glb) == ['before', 'after']
+    pipe.endInstance()
+
+
+def test_a_generated_query_inside_a_transaction_cannot_write(glb):
+    """The read-only guarantee holds inside the caller's transaction, and the refused write leaves it as it was."""
+    # A transaction holding one write
+    pipe = _pipe(glb)
+    pipe.begin({})
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('kept')"})
+
+    # A generated write is refused as a failed query; a read plans as ever
+    assert pipe._executeSQLQuery('DELETE FROM t') is None
+    assert pipe._explain('SELECT v FROM t') == (True, '')
+
+    # The connection is read-write again for the caller, and the transaction holds what it held
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('also')"})
+    assert _values(pipe) == ['kept', 'also']
+    pipe.rollback({})
+    assert _committed(glb) == []
+    pipe.endInstance()
+
+
+def test_the_insert_lanes_rows_are_part_of_the_transaction_and_go_with_its_rollback(glb):
+    """The answers lane writes into the open transaction: visible inside, committed nowhere, gone on rollback."""
+    # A transaction holding one write, then a batch through the answers lane
+    pipe = _pipe(glb)
+    pipe.begin({})
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('first')"})
+    pipe.writeAnswers(_answers([{'v': 'lane-1'}, {'v': 'lane-2'}]))
+
+    # The transaction holds the batch beside its own write; the rollback takes all of it
+    assert _values(pipe) == ['first', 'lane-1', 'lane-2'] and _committed(glb) == []
+    pipe.rollback({})
+    assert _values(pipe) == [] and _committed(glb) == []
+    pipe.endInstance()
+
+
+def test_a_refused_insert_batch_inside_a_transaction_undoes_only_itself(glb, monkeypatch):
+    """A row the database refuses rolls the batch back to its savepoint; the caller's earlier write stays."""
+    # The lane's logged errors, and a transaction holding the row with key 1
+    errors = []
+    monkeypatch.setattr('ai.common.database.db_instance_base.error', errors.append)
+    pipe = _pipe(glb)
+    pipe.begin({})
+    pipe.execute({'sql': "INSERT INTO t (id, v) VALUES (1, 'earlier')"})
+
+    # The second row repeats the key: the whole batch is undone, the first row of it included
+    pipe.writeAnswers(_answers([{'id': 2, 'v': 'batch'}, {'id': 1, 'v': 'duplicate'}]))
+
+    # The database's words are logged; the transaction is usable and holds its own write alone
+    assert any('UNIQUE constraint failed' in message for message in errors)
+    assert _values(pipe) == ['earlier'] and pipe._db.in_transaction
+    pipe.commit({})
+    assert _committed(glb) == ['earlier']
+    pipe.endInstance()
+
+
+def test_a_table_the_lane_creates_inside_a_transaction_is_the_transactions(tmp_path):
+    """Created inside the transaction (SQLite's DDL is transactional), never published, gone with the rollback."""
+    # A node configured for a table the database does not have yet
+    path = tmp_path / 'fresh.db'
+    sqlite3.connect(path).close()
+    glb = _SqliteGlobal(path, table='fresh')
+    glb.beginGlobal()
+    pipe = _pipe(glb)
+
+    # The first batch arrives inside a transaction
+    pipe.begin({})
+    pipe.writeAnswers(_answers([{'v': 'in the new table'}]))
+
+    # The transaction sees the table and its row; the shared column map names nothing of it
+    assert pipe.execute({'sql': 'SELECT v FROM fresh'})['rows'] == [{'v': 'in the new table'}]
+    assert glb.schema == {}
+
+    # The rollback takes the table with it
+    pipe.rollback({})
+    with pytest.raises(RuntimeError, match='no such table: fresh'):
+        pipe.execute({'sql': 'SELECT v FROM fresh'})
+    pipe.endInstance()
+
+
+def test_where_ddl_would_commit_the_transaction_the_table_is_created_on_a_connection_of_its_own(glb, monkeypatch):
+    """On MySQL a CREATE TABLE commits the open transaction, so the lane creates it elsewhere and publishes its map."""
+    # A transaction holding a write, and the connections the DDL stand-in is handed
+    pipe = _pipe(glb)
+    pipe.begin({})
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('caller')"})
+    handed = []
+
+    def create(conn, table, sample):
+        """The DDL stand-in: record the connection it was handed, and the map the table would have."""
+        handed.append(conn)
+        return {'v': ('TEXT', '')}
+
+    # The table reads as missing, on a database whose DDL ends transactions
+    monkeypatch.setattr(glb, '_ddl_ends_transaction', lambda conn: True)
+    monkeypatch.setattr(glb, '_tableExists', lambda conn, table: False)
+    monkeypatch.setattr(glb, '_createTableFromData', create)
+    pipe.writeAnswers(_answers([{'v': 'lane'}]))
+
+    # Not the pipe's connection; the committed table's map is published; the rows joined the transaction
+    assert len(handed) == 1 and handed[0] is not pipe._db._conn
+    assert glb.schema == {'v': ('TEXT', '')}
+    assert _values(pipe) == ['caller', 'lane'] and _committed(glb) == []
+    pipe.endInstance()
+
+
+def test_an_aborted_transaction_refuses_the_generated_query_in_its_own_words(glb, monkeypatch):
+    """PostgreSQL refuses every statement of an aborted transaction: the node says so instead of asking the LLM again."""
+    # A transaction the driver reports aborted, as psycopg does after a failed statement
+    pipe = _pipe(glb)
+    _generating(pipe, 'SELECT v FROM t')
+    pipe.begin({})
+    monkeypatch.setattr(db_connection_module, '_transaction_aborted', lambda conn: True)
+
+    with pytest.raises(TransactionAbortedError, match='roll it back'):
+        pipe.get_data({'question': 'all values'})
+    pipe.endInstance()
+
+
+def test_outside_a_transaction_the_generated_queries_and_lanes_run_as_units(glb):
+    """With no transaction open nothing changed: each read and each batch is a unit of its own."""
+    pipe = _pipe(glb)
+    _generating(pipe, 'SELECT v FROM t')
+
+    # The batch commits by itself, the reads see committed rows, and no transaction is left open
+    pipe.writeAnswers(_answers([{'v': 'lane'}]))
+    assert _committed(glb) == ['lane']
+    assert pipe.get_sql({'question': 'all values'}) == {'sql': 'SELECT v FROM t', 'valid': True}
+    assert pipe.get_data({'question': 'all values'})['rows'] == [{'v': 'lane'}]
+    assert not pipe._db.in_transaction
+    pipe.endInstance()
+
+
+# ---------------------------------------------------------------------------
+# The shared schema: one refresh at a time, never half-built
+# ---------------------------------------------------------------------------
+
+
+def test_concurrent_schema_refresh_is_safe(glb, monkeypatch):
+    """Refreshes from several callers' pipes run one at a time, and a reader only ever holds a whole schema."""
+    setup = _pipe(glb, opened=False)
+    for n in range(4):
+        setup.execute({'sql': f'CREATE TABLE w{n} (a INTEGER, b TEXT, c TEXT)'})
+    setup.endInstance()
+
+    walking, most, seen = [0], [0], {}
+    real_walk = DatabaseGlobalBase._getDatabaseSchema
+
+    def counting_walk(self, conn):
+        """Record how many walks run at once, slowly enough for them to overlap if they could."""
+        walking[0] += 1
+        most[0] = max(most[0], walking[0])
+        time.sleep(0.02)
+        try:
+            return real_walk(self, conn)
+        finally:
+            walking[0] -= 1
+
+    # Eight refreshes from four callers' pipes, while a reader samples the published schema
+    monkeypatch.setattr(DatabaseGlobalBase, '_getDatabaseSchema', counting_walk)
+    pipes = [_pipe(glb) for _ in range(4)]
+    stop = threading.Event()
+
+    def read():
+        """Sample the published map until the refreshes are done, keeping each distinct map once."""
+        while not stop.is_set():
+            schema = glb.db_schema
+            seen[id(schema)] = schema
+            time.sleep(0.0005)
+
+    reader = threading.Thread(target=read)
+    reader.start()
+    threads = [threading.Thread(target=pipes[n % 4].refresh_schema, args=({},)) for n in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    stop.set()
+    reader.join(timeout=10)
+
+    # One walk at a time; every map a reader saw was whole: the start-up one, or one with every table complete
+    assert most[0] == 1
+    startup_tables = {'t'}
+    full_tables = {'t', 'w0', 'w1', 'w2', 'w3'}
+    assert seen, 'the reader sampled nothing'
+    for schema in seen.values():
+        assert set(schema) in (startup_tables, full_tables)
+        for name in set(schema) - {'t'}:
+            assert [column for column, _type in schema[name]['columns']] == ['a', 'b', 'c']
+    assert set(glb.db_schema) == full_tables
+    assert glb.connections.open == 0
+
+
+def test_a_refresh_in_progress_leaves_the_old_schema_published(glb, monkeypatch):
+    """While a walk is under way, readers keep the previous map object; the new one appears whole, in one assignment."""
+    pipe = _pipe(glb)
+    pipe.execute({'sql': 'CREATE TABLE later (x INTEGER)'})
+    before = glb.db_schema
+    entered, release = threading.Event(), threading.Event()
+    real_walk = DatabaseGlobalBase._getDatabaseSchema
+
+    def paused_walk(self, conn):
+        """Walk, then hold the result back until released."""
+        result = real_walk(self, conn)
+        entered.set()
+        assert release.wait(timeout=10)
+        return result
+
+    # The refresh is held after its walk, before it publishes
+    monkeypatch.setattr(DatabaseGlobalBase, '_getDatabaseSchema', paused_walk)
+    refresher = threading.Thread(target=pipe.refresh_schema, args=({},))
+    refresher.start()
+    assert entered.wait(timeout=10)
+    assert glb.db_schema is before and 'later' not in glb.db_schema
+
+    # Released, it publishes the whole new map
+    release.set()
+    refresher.join(timeout=10)
+    assert glb.db_schema is not before and 'later' in glb.db_schema
+    pipe.endInstance()
+
+
+def test_a_refresh_leaves_another_callers_open_transaction_alone(glb):
+    """The walk runs on a connection of its own: a refresh from one caller neither joins nor ends another's transaction.
+
+    (SQLite commits DDL as it runs, so the uncommitted work here is a row; on PostgreSQL the same separation is what
+    keeps a caller's uncommitted CREATE TABLE out of the schema every caller shares.)
+    """
+    a, b = _pipe(glb), _pipe(glb)
+
+    # Caller A inserts in an open transaction; caller B's refresh reads only what is committed
+    a.begin({})
+    a.execute({'sql': "INSERT INTO t (v) VALUES ('uncommitted')"})
+    refreshed = b.refresh_schema({})
+    assert 't' in refreshed['tables']
+    assert _committed(glb) == []
+
+    # A's transaction was never touched by the refresh
+    assert a._db.in_transaction
+    a.rollback({})
+    a.endInstance()
+    b.endInstance()
+
+
+# ---------------------------------------------------------------------------
+# One error contract inside a transaction and outside one
+# ---------------------------------------------------------------------------
+
+
+class _FakeDriverError(Exception):
+    """Stand-in for a DBAPI driver exception (psycopg2 / pymysql shapes)."""
+
+
+def _postgres_duplicate_key():
+    """A psycopg2-shaped unique violation, wrapped as SQLAlchemy would wrap it."""
+    orig = _FakeDriverError(
+        'duplicate key value violates unique constraint "users_email_key"\n'
+        'DETAIL:  Key (email)=(ada@example.com) already exists.\n'
+    )
+    orig.diag = SimpleNamespace(message_primary='duplicate key value violates unique constraint "users_email_key"')
+    orig.pgcode = '23505'
+    return DBAPIError.instance(
+        'INSERT INTO users (email) VALUES (%(email)s)', {'email': 'ada@example.com'}, orig, dbapi_base_err=Exception
+    )
+
+
+def _mysql_duplicate_entry():
+    """A pymysql-shaped duplicate entry, wrapped as SQLAlchemy would wrap it."""
+    orig = _FakeDriverError(1062, "Duplicate entry 'ada@example.com' for key 'users.email'")
+    return DBAPIError.instance(
+        'INSERT INTO users (email) VALUES (%s)', ('ada@example.com',), orig, dbapi_base_err=Exception
+    )
+
+
+class _StandInServerException(Exception):
+    """Stand-in for clickhouse_driver.errors.ServerException."""
+
+    def __init__(self, code, message, trailer=''):
+        """Carry the driver's code and message."""
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self._trailer = trailer
+
+    def __str__(self):
+        """Render the driver's ``Code: N.`` form, stack trace included."""
+        return f'Code: {self.code}.\n{self.message}{self._trailer}. Stack trace:\n\n0. DB::Exception::Exception(...)\n'
+
+
+class _StandInDatabaseException(Exception):
+    """Stand-in for clickhouse_sqlalchemy.exceptions.DatabaseException: not a SQLAlchemyError, the driver's on .orig."""
+
+    def __init__(self, orig):
+        """Wrap the driver error."""
+        super().__init__(orig)
+        self.orig = orig
+
+    def __str__(self):
+        """Prefix the wrapped driver error, as the real class does."""
+        return f'Orig exception: {self.orig}'
+
+
+def _clickhouse_syntax_error():
+    """A ClickHouse syntax error, wrapped the way its connector wraps one."""
+    return _StandInDatabaseException(
+        _StandInServerException(62, 'Syntax error', trailer=": failed at position 21 ('hunter2') (line 1, col 21)")
+    )
+
+
+@pytest.mark.parametrize(
+    ('build_error', 'expected'),
+    [
+        (
+            _postgres_duplicate_key,
+            'SQL execution failed: Error 23505: duplicate key value violates unique constraint "users_email_key"',
+        ),
+        (
+            _mysql_duplicate_entry,
+            "SQL execution failed: Error 1062: Duplicate entry 'ada@example.com' for key 'users.email'",
+        ),
+        (_clickhouse_syntax_error, 'SQL execution failed: Error 62: Syntax error'),
+    ],
+    ids=['postgres', 'mysql', 'clickhouse-unwrapped'],
+)
+def test_a_driver_failure_reads_the_same_inside_a_transaction_and_outside_one(glb, monkeypatch, build_error, expected):
+    """One tool, one gate, one error contract: the statement echo and the bound values never reach the caller."""
+    pipe = _pipe(glb)
+
+    def fail(conn, sql, params, row_mode, max_rows):
+        """Fail the way the driver fails."""
+        raise build_error()
+
+    # The same failure outside a transaction and inside one
+    monkeypatch.setattr(db_connection_module, '_run_statement', fail)
+    args = {'sql': 'INSERT INTO users (email) VALUES ($1)', 'params': ['ada@example.com']}
+    with pytest.raises(RuntimeError) as outside:
+        pipe.execute(dict(args))
+    pipe.begin({})
+    with pytest.raises(RuntimeError) as inside:
+        pipe.execute(dict(args))
+
+    assert str(outside.value) == str(inside.value)
+    assert str(outside.value).startswith(expected)
+    for message in (str(outside.value), str(inside.value)):
+        for leak in ('[SQL:', '[parameters:', 'sqlalche.me', 'DETAIL', 'Stack trace', 'Orig exception', 'hunter2'):
+            assert leak not in message
+    # The transaction stays open after the failure, for the caller to recover
+    assert pipe._db.in_transaction
+    pipe.endInstance()
+
+
+@pytest.mark.parametrize('in_transaction', [False, True], ids=['unit', 'transaction'])
+def test_an_exception_that_is_not_a_database_failure_passes_through_unchanged(glb, monkeypatch, in_transaction):
+    """A programming error in a driver is not a statement failure: it reaches the caller as it was raised."""
+    pipe = _pipe(glb)
+
+    def fail(conn, sql, params, row_mode, max_rows):
+        """Raise what a buggy driver raises."""
+        raise ValueError('driver bug, not a database error')
+
+    monkeypatch.setattr(db_connection_module, '_run_statement', fail)
+    if in_transaction:
+        pipe.begin({})
+    with pytest.raises(ValueError, match='^driver bug, not a database error$'):
+        pipe.execute({'sql': 'SELECT 1'})
+    pipe.endInstance()
+
+
+def test_a_real_sqlite_error_reads_the_same_inside_and_outside(glb):
+    """The real driver: the primary sentence, without the bound value or SQLAlchemy's tail, both ways."""
+    pipe = _pipe(glb)
+    args = {'sql': 'SELECT * FROM no_such_table WHERE v = $1', 'params': ['ada@example.com']}
+    with pytest.raises(RuntimeError) as outside:
+        pipe.execute(dict(args))
+    pipe.begin({})
+    with pytest.raises(RuntimeError) as inside:
+        pipe.execute(dict(args))
+
+    assert str(outside.value) == str(inside.value) == 'SQL execution failed: no such table: no_such_table'
+    pipe.endInstance()
+
+
+def test_an_overflow_inside_a_transaction_keeps_it_open(glb):
+    """Inside the caller's transaction an overflowing write stays pending there, for the caller to roll back."""
+    glb.max_execute_rows = 0
+    pipe = _pipe(glb)
+    pipe.begin({})
+    with pytest.raises(RuntimeError, match='max_execute_rows=0'):
+        pipe.execute({'sql': "INSERT INTO t (v) VALUES ('x') RETURNING v"})
+    assert pipe.rollback({}) == {'ok': True}
+    glb.max_execute_rows = 1000
+    assert _committed(glb) == []
+    pipe.endInstance()
+
+
+def test_a_refused_commit_is_reported_and_the_pipe_begins_again(glb, monkeypatch):
+    """A commit PostgreSQL would turn into a rollback is refused with its own message; nothing is committed."""
+    pipe = _pipe(glb)
+    pipe.begin({})
+    pipe.execute({'sql': "INSERT INTO t (v) VALUES ('doomed')"})
+
+    # The driver says the transaction aborted
+    monkeypatch.setattr(db_connection_module, '_transaction_aborted', lambda conn: True)
+    with pytest.raises(TransactionAbortedError, match='no changes were committed'):
+        pipe.commit({})
+    monkeypatch.undo()
+
+    assert _committed(glb) == []
+    assert pipe.begin({}) == {'ok': True}
+    pipe.endInstance()
+
+
+@pytest.mark.parametrize('in_transaction', [False, True], ids=['unit', 'transaction'])
+def test_params_and_row_mode_are_checked_both_ways(glb, in_transaction):
+    """The argument checks run before anything is sent, inside a transaction or not."""
+    pipe = _pipe(glb)
+    if in_transaction:
+        pipe.begin({})
+
+    # A JSON object for params, too few values, a bad row mode
+    with pytest.raises(ValueError, match='"params" must be an array'):
+        pipe.execute({'sql': 'SELECT * FROM t WHERE v = $1', 'params': {'v': 'x'}})
+    with pytest.raises(ValueError, match=r'placeholder \$2 out of range'):
+        pipe.execute({'sql': 'SELECT * FROM t WHERE v = $1 OR v = $2', 'params': ['only-one']})
+    for row_mode in ('csv', ''):
+        with pytest.raises(ValueError, match='row_mode'):
+            pipe.execute({'sql': 'SELECT 1', 'row_mode': row_mode})
+
+    # A literal $5 is not a placeholder, and array rows keep their order
+    assert pipe.execute({'sql': "SELECT '$5' AS v", 'params': ['x']})['rows'] == [{'v': '$5'}]
+    assert pipe.execute({'sql': 'SELECT 1 AS a, 2 AS b', 'row_mode': 'array'})['rows'] == [[1, 2]]
+    pipe.endInstance()
+
+
+# ---------------------------------------------------------------------------
+# What the tools tell an agent
+# ---------------------------------------------------------------------------
+
+
+def _describe(inst, name):
+    """Return the description an agent reads for one tool.
+
+    Args:
+        inst: The instance.
+        name: The tool.
+
+    Returns:
+        The description.
+    """
+    return getattr(DatabaseInstanceBase, name).__tool_meta__['description'](inst)
+
+
+def test_the_tools_describe_transactions_on_a_pipe(glb):
+    """On a transactional database the tools say a transaction is pipe-bound, and how a failure inside it recovers."""
+    inst = _pipe(glb)
+    execute = _describe(inst, 'execute')
+    assert 'rolls nothing back and leaves the transaction open' in execute
+    assert 'rollback to savepoint' in execute and 'commit is refused' in execute
+    assert 'Closing the pipe without commit rolls the transaction back' in execute
+    assert _describe(inst, 'begin').startswith("Begin a transaction on this pipe's connection to the TestDB database.")
+    assert 'Needs an open pipe' in _describe(inst, 'begin')
+    assert _describe(inst, 'commit').startswith('Commit the transaction begin opened on this pipe.')
+    assert _describe(inst, 'rollback').startswith('Roll back the transaction begin opened on this pipe.')
+
+    # No tool takes a session id any more, and begin returns none
+    for name in ('execute', 'begin', 'commit', 'rollback'):
+        meta = getattr(DatabaseInstanceBase, name).__tool_meta__
+        assert 'session_id' not in meta['input_schema'].get('properties', {})
+        assert 'session_id' not in meta['output_schema'].get('properties', {})
+        assert 'session' not in _describe(inst, name)
+
+
+def test_a_node_without_transactions_promises_no_rollback(glb):
+    """db_clickhouse's wording: nothing is undone, ever, and that is what every tool says."""
+    inst = _pipe(glb, transactional=False)
+    execute = _describe(inst, 'execute')
+    assert 'TestDB has no transactions' in execute
+    assert 'rollback discards nothing' in execute and 'savepoints do not exist' in execute
+    assert 'rollback to savepoint' not in execute
+    assert _describe(inst, 'begin').startswith('TestDB has no transactions: begin opens none.')
+    assert _describe(inst, 'commit').startswith('End what begin started on this pipe. It commits nothing')
+    assert _describe(inst, 'rollback').startswith('End what begin started on this pipe. This undoes nothing')
+    for name in ('begin', 'commit', 'rollback'):
+        assert 'Roll back the' not in _describe(inst, name)
+
+
+# ---------------------------------------------------------------------------
+# Live servers: two uncommitted writers at once (run when the DSN is set)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('env', ['RR_TEST_PG_DSN', 'RR_TEST_MYSQL_DSN'])
+def test_live_two_pipes_hold_two_uncommitted_transactions_at_once(tmp_path, env):
+    """On a server both callers write at once; each sees only its own rows, and a rollback of one leaves the other.
+
+    Uses its own table and drops it, as the read-only connection's live tests do.
+    """
+    dsn = os.environ.get(env)
+    if not dsn:
+        pytest.skip(f'Set {env} to run against a live server')
+    table = f'rr_pipe_tx_{uuid4().hex[:12]}'
+    admin = create_engine(dsn, poolclass=NullPool)
+    with admin.begin() as conn:
+        conn.exec_driver_sql(f'CREATE TABLE {table} (id INTEGER PRIMARY KEY, v VARCHAR(40))')
+    try:
+        # The node's global on the server, configured for the test table
+        glb = _SqliteGlobal(tmp_path / 'unused.db', url=dsn, table=table)
+        glb.beginGlobal()
+        connections = _Connections(glb.engine)
+        a, b = _pipe(glb), _pipe(glb)
+
+        # Both write inside their own transactions at the same time; neither sees the other's row
+        a.begin({})
+        b.begin({})
+        a.execute({'sql': f"INSERT INTO {table} (id, v) VALUES (1, 'a')"})
+        b.execute({'sql': f"INSERT INTO {table} (id, v) VALUES (2, 'b')"})
+        assert [r['v'] for r in a.execute({'sql': f'SELECT v FROM {table} ORDER BY id'})['rows']] == ['a']
+        assert [r['v'] for r in b.execute({'sql': f'SELECT v FROM {table} ORDER BY id'})['rows']] == ['b']
+
+        # A rolls back, B commits, and A's pipe closing leaves nothing of A
+        a.rollback({})
+        b.commit({})
+        a.endInstance()
+        b.endInstance()
+        with admin.connect() as conn:
+            assert [row[0] for row in conn.exec_driver_sql(f'SELECT v FROM {table} ORDER BY id')] == ['b']
+        assert connections.open == 0
+    finally:
+        with admin.begin() as conn:
+            conn.exec_driver_sql(f'DROP TABLE IF EXISTS {table}')
+        admin.dispose()

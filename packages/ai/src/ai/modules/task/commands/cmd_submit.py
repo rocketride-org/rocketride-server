@@ -46,7 +46,11 @@ The result carries the stamps of plan 3.1: ``token`` (the control id),
 ``address``, ``resolved`` (the rung, ``team`` names the answering team),
 ``version`` (absent on ``@spec``), ``engineKey``, ``converged``
 (``none``/``started``) and ``ignored`` (server-controlled arguments a NAME
-call passed: ``threads``, ``args``, ``env``, ``ttl``).
+call passed: ``threads``, ``args``, ``env``, ``ttl``; on a SPEC call, what a
+``useExisting`` attach to a live control of another spec did not apply:
+``pipeline``, ``env``). A spec call whose ``${ROCKETRIDE_*}`` values differ
+from those its live control runs with puts them on that control in place, so
+the request runs with them under the same control id.
 
 The server adds no deadline of its own (plan 3.1): a request runs until the
 pipeline answers, fails, or the caller cancels its pipe. How long to wait is
@@ -193,16 +197,24 @@ class SubmitCommands(DAPConn):
         Runs the ordinary dev execute path (dev team, plans, env, the address
         grammar): the caller's control with the same ``project_id`` and
         resolved config is reused, any other spec gets a control of its own.
+        When that control runs with other ``${ROCKETRIDE_*}`` values than
+        this call resolves, they are put on it IN PLACE first (the restart
+        rules, ``apply_env``), so the request runs with the call's values on
+        the same control id.
         """
-        # Step 1: execute as a dev run; the token slot of the result is the control id
+        # Step 1: execute as a dev run, applying the call's values to a live
+        # control of the same spec; the token slot of the result is the control id
         execute_args = {key: value for key, value in args.items() if key not in ('name', 'data')}
         execute = {**request, 'command': 'execute', 'arguments': execute_args}
-        response = await self.on_execute(execute)
+        response = await self.on_execute(execute, apply_env=True)
         result = response.get('body') or {}
 
-        # Step 2: the control that answered, by its id
+        # Step 2: the control that answered, by its id, and what a useExisting
+        # attach did not apply
         control = self._server.control_by_key(result['token'])
-        return control, self._stamps(control, converged=result.get('converged', 'none'))
+        return control, self._stamps(
+            control, converged=result.get('converged', 'none'), ignored=result.get('ignored') or []
+        )
 
     @staticmethod
     def _stamps(control: 'TaskControl', *, converged: str, ignored: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -211,7 +223,9 @@ class SubmitCommands(DAPConn):
             'token': control.control_id,
             'address': control.address,
             'resolved': f'@{control.rung}',
-            'engineKey': control.task.engine_key if control.task is not None else '',
+            # The engine the spec runs on: for a control a restart moved, the
+            # one this request starts or joins
+            'engineKey': control.spec_engine_key,
             'converged': converged,
             'ignored': list(ignored or []),
         }
@@ -242,10 +256,16 @@ class SubmitCommands(DAPConn):
         """
         # Step 1: the engine (started again if it stopped, after the team
         # re-check), ready; the request is in flight through this control
-        # until it returns, so its ttl cannot expire it mid-flight
+        # until it returns, so its ttl cannot expire it mid-flight, the wait
+        # for running included. A wait that fails ends the request here: the
+        # round trip below, whose cleanup ends it otherwise, never starts
         task = await engine_for(self, control, 'task.data')
         control.begin_request()
-        await wait_running(task)
+        try:
+            await wait_running(task)
+        except BaseException:
+            control.end_request()
+            raise
 
         # One server-minted request id for the whole round trip: the open is
         # idempotent on it (ALB seam 7) and every frame's _caller carries it
@@ -313,25 +333,37 @@ class SubmitCommands(DAPConn):
         # or fails. A caller that wants a bound streams through its own pipe
         # and cancels it. The binding is the control's on the engine from
         # before its open to after its close (plan 5.7), including a cleanup
-        # close the bounded wait gave up on, which still runs on the engine
+        # close the bounded wait gave up on, which still runs on the engine.
+        # It is admitted with no await since the wait for running, so a
+        # restart that moved the control meanwhile refuses it (send again)
+        # instead of racing the drain of the engine it resolved
         closing: Dict[str, Optional[asyncio.Future]] = {'close': None}
-        task.admit_binding(correlation_id, control.key)
         try:
+            self._server.admit_binding(control, task, correlation_id, self._account_info)
             return await _round_trip()
         finally:
             pending = closing['close']
             if pending is not None and not pending.done():
 
                 def _closed(done: asyncio.Future) -> None:
-                    """The close the wait gave up on finished: its binding ends now."""
+                    """The close the wait gave up on finished: its binding ends now, and with it a drain it held."""
+                    # Step 1: the close's own failure was reported when the wait gave up
                     if not done.cancelled():
                         done.exception()
+                    # Step 2: the binding ends; it may have been the last one
+                    # open on an engine a restart moved the control off
                     task.end_binding(correlation_id)
+                    self._server.settle_drains_soon(control)
 
                 pending.add_done_callback(_closed)
             else:
                 task.end_binding(correlation_id)
             control.end_request()
+            # The round trip may have been the last request open on an engine
+            # a restart moved the control off: that hold goes now (a cleanup
+            # close still running settles when it finishes, above)
+            if control.draining:
+                await self._server.settle_drains(control)
 
     async def _close_after_failure(self, task: Any, close: Dict[str, Any]) -> Optional[asyncio.Future]:
         """

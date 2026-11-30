@@ -23,103 +23,172 @@
  */
 
 import { describe, it, expect, jest } from '@jest/globals';
-import type { DatabaseLike } from '../src/client/database';
+import type { DatabaseLike, DatabaseTransaction } from '../src/client/database';
 import { makePgShim } from '../src/client/database/sequelize/pg-shim';
 
 // Object-mode call shape the shim uses (DatabaseLike['query'] is overloaded,
 // which jest.fn cannot infer; the shim never passes rowMode).
-type DbQuery = (options: { token: string; sql: string; nodeId?: string; sessionId?: string; params?: unknown[] }) => Promise<{ rows: Record<string, unknown>[]; affected_rows: number }>;
-type DbBeginTransaction = DatabaseLike['beginTransaction'];
-type DbCommit = DatabaseLike['commit'];
-type DbRollback = DatabaseLike['rollback'];
+type DbQuery = (options: { token: string; sql: string; nodeId?: string; params?: unknown[] }) => Promise<{ rows: Record<string, unknown>[]; affected_rows: number }>;
 
-function ctx() {
-	const db = {
-		query: jest.fn<DbQuery>(async (_opts) => ({ rows: [], affected_rows: 1 })),
-		beginTransaction: jest.fn<DbBeginTransaction>(async () => ({ session_id: 's1' })),
-		commit: jest.fn<DbCommit>(async () => ({ ok: true })),
-		rollback: jest.fn<DbRollback>(async () => ({ ok: true })),
-	};
-	return { db: db as unknown as DatabaseLike, token: 'tok', nodeId: 'n1', _db: db };
+/** One fake transaction: what was sent on its pipe, and how often the pipe was closed. */
+interface FakeTx {
+	tx: DatabaseTransaction;
+	statements: Array<{ sql: string; params?: unknown[] }>;
+	events: string[];
+	closes: number;
 }
+
+/**
+ * A fake `DatabaseLike` whose `transaction()` hands out recording transactions.
+ *
+ * @returns The context for `makePgShim`, the standalone query mock, and every transaction made.
+ */
+function ctx() {
+	const txs: FakeTx[] = [];
+	const transaction = jest.fn(async (_opts: { token: string; nodeId?: string }): Promise<DatabaseTransaction> => {
+		// Each transaction records its statements, its end and its pipe's closes
+		const fake: FakeTx = { tx: undefined as unknown as DatabaseTransaction, statements: [], events: [], closes: 0 };
+		let open = true;
+		fake.tx = {
+			get isOpen() {
+				return open;
+			},
+			query: (async (options: { sql: string; params?: unknown[] }) => {
+				fake.statements.push(options);
+				return { rows: [], affected_rows: 1 };
+			}) as DatabaseTransaction['query'],
+			commit: async () => {
+				fake.events.push('commit');
+				open = false;
+				fake.closes += 1;
+				return { ok: true };
+			},
+			rollback: async () => {
+				fake.events.push('rollback');
+				open = false;
+				fake.closes += 1;
+				return { ok: true };
+			},
+			close: async () => {
+				fake.events.push('close');
+				open = false;
+				fake.closes += 1;
+			},
+		};
+		txs.push(fake);
+		return fake.tx;
+	});
+	const query = jest.fn<DbQuery>(async (_opts) => ({ rows: [], affected_rows: 1 }));
+	const db = { query, transaction, beginTransaction: jest.fn(), commit: jest.fn(), rollback: jest.fn() };
+	return { db: db as unknown as DatabaseLike, token: 'tok', nodeId: 'n1', _db: db, txs };
+}
+
+/** Let the shim's callback-form promises settle. */
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('pg-shim transactions', () => {
 	// -------------------------------------------------------------------------
-	// START TRANSACTION / BEGIN → opens a session; subsequent queries carry it
+	// START TRANSACTION / BEGIN → a pipe of its own; statements run on it
 	// -------------------------------------------------------------------------
 
-	it('START TRANSACTION opens a session and later queries carry it', async () => {
+	it('START TRANSACTION opens a transaction and later statements run on its pipe', async () => {
 		const c = ctx();
 		const { Client } = makePgShim(c);
 		const client = new Client({});
 		await client.query('START TRANSACTION');
-		expect(c._db.beginTransaction).toHaveBeenCalledWith({ token: 'tok', nodeId: 'n1' });
+		expect(c._db.transaction).toHaveBeenCalledWith({ token: 'tok', nodeId: 'n1' });
 		await client.query({ text: 'INSERT INTO t (v) VALUES ($1)', values: ['x'] });
-		expect(c._db.query).toHaveBeenCalledWith({ token: 'tok', sql: 'INSERT INTO t (v) VALUES ($1)', nodeId: 'n1', sessionId: 's1', params: ['x'] });
 		await client.query('COMMIT');
-		expect(c._db.commit).toHaveBeenCalledWith({ token: 'tok', sessionId: 's1', nodeId: 'n1' });
+		expect(c.txs).toHaveLength(1);
+		expect(c.txs[0].statements).toEqual([{ sql: 'INSERT INTO t (v) VALUES ($1)', params: ['x'] }]);
+		expect(c.txs[0].events).toEqual(['commit']);
+		// Inside the transaction nothing went out as a standalone statement, and no session member was called
+		expect(c._db.query).not.toHaveBeenCalled();
+		expect(c._db.beginTransaction).not.toHaveBeenCalled();
+		expect(c._db.commit).not.toHaveBeenCalled();
 	});
 
-	it('BEGIN (alias) also opens a session', async () => {
+	it('BEGIN (alias) also opens a transaction', async () => {
 		const c = ctx();
 		const { Client } = makePgShim(c);
 		const client = new Client({});
 		await client.query('BEGIN');
-		expect(c._db.beginTransaction).toHaveBeenCalledWith({ token: 'tok', nodeId: 'n1' });
-		expect((client as any)._sessionId).toBe('s1');
+		expect(c._db.transaction).toHaveBeenCalledWith({ token: 'tok', nodeId: 'n1' });
+		expect((client as any)._tx).toBe(c.txs[0].tx);
+	});
+
+	it('BEGIN without transaction() on the DatabaseLike is refused, naming client.database', async () => {
+		const c = ctx();
+		delete (c._db as Partial<typeof c._db>).transaction;
+		const { Client } = makePgShim(c);
+		const client = new Client({});
+		await expect(client.query('BEGIN')).rejects.toThrow('client.database.transaction()');
+		expect(c._db.beginTransaction).not.toHaveBeenCalled();
+	});
+
+	it('a second BEGIN on one connection is refused and leaves the first transaction open', async () => {
+		const c = ctx();
+		const { Client } = makePgShim(c);
+		const client = new Client({});
+		await client.query('BEGIN');
+		await expect(client.query('BEGIN')).rejects.toThrow('already open');
+		expect(c.txs).toHaveLength(1);
+		expect((client as any)._tx).toBe(c.txs[0].tx);
 	});
 
 	// -------------------------------------------------------------------------
-	// COMMIT → calls db.commit and clears the session
+	// COMMIT / ROLLBACK → end the transaction (closing its pipe), clear it
 	// -------------------------------------------------------------------------
 
-	it('COMMIT calls db.commit and clears the session so later queries have no sessionId', async () => {
+	it('COMMIT ends the transaction and a later statement is standalone', async () => {
 		const c = ctx();
 		const { Client } = makePgShim(c);
 		const client = new Client({});
 		await client.query('BEGIN');
 		await client.query('COMMIT');
-		expect(c._db.commit).toHaveBeenCalledWith({ token: 'tok', sessionId: 's1', nodeId: 'n1' });
-		expect((client as any)._sessionId).toBeUndefined();
-		// A query after COMMIT must NOT carry sessionId
+		expect(c.txs[0].events).toEqual(['commit']);
+		expect(c.txs[0].closes).toBe(1);
+		expect((client as any)._tx).toBeUndefined();
 		await client.query('SELECT 1');
 		expect(c._db.query).toHaveBeenCalledWith({ token: 'tok', sql: 'SELECT 1', nodeId: 'n1' });
 	});
 
-	it('COMMIT without a prior BEGIN is a no-op (no error)', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		await expect(client.query('COMMIT')).resolves.toBeDefined();
-		expect(c._db.commit).not.toHaveBeenCalled();
-	});
-
-	// -------------------------------------------------------------------------
-	// ROLLBACK → calls db.rollback and clears the session
-	// -------------------------------------------------------------------------
-
-	it('ROLLBACK ends the session and clears it so a later query has no sessionId', async () => {
+	it('ROLLBACK ends the transaction and a later statement is standalone', async () => {
 		const c = ctx();
 		const { Client } = makePgShim(c);
 		const client = new Client({});
 		await client.query('BEGIN');
 		await client.query('ROLLBACK');
-		expect(c._db.rollback).toHaveBeenCalledWith({ token: 'tok', sessionId: 's1', nodeId: 'n1' });
-		expect((client as any)._sessionId).toBeUndefined();
+		expect(c.txs[0].events).toEqual(['rollback']);
+		expect(c.txs[0].closes).toBe(1);
+		expect((client as any)._tx).toBeUndefined();
 		await client.query('SELECT 1');
 		expect(c._db.query).toHaveBeenCalledWith({ token: 'tok', sql: 'SELECT 1', nodeId: 'n1' });
 	});
 
-	it('ROLLBACK without a prior BEGIN is a no-op (no error)', async () => {
+	it('COMMIT and ROLLBACK without a prior BEGIN are no-ops (no error)', async () => {
 		const c = ctx();
 		const { Client } = makePgShim(c);
 		const client = new Client({});
+		await expect(client.query('COMMIT')).resolves.toBeDefined();
 		await expect(client.query('ROLLBACK')).resolves.toBeDefined();
-		expect(c._db.rollback).not.toHaveBeenCalled();
+		expect(c.txs).toHaveLength(0);
+	});
+
+	it('each transaction on a connection gets a pipe of its own', async () => {
+		const c = ctx();
+		const { Client } = makePgShim(c);
+		const client = new Client({});
+		await client.query('BEGIN');
+		await client.query('COMMIT');
+		await client.query('BEGIN');
+		await client.query('ROLLBACK');
+		expect(c.txs).toHaveLength(2);
+		expect(c.txs.map((t) => t.closes)).toEqual([1, 1]);
 	});
 
 	// -------------------------------------------------------------------------
-	// Transaction control result shape
+	// Transaction control result shape and callback mode
 	// -------------------------------------------------------------------------
 
 	it('transaction-control SQL returns the expected empty result shape', async () => {
@@ -130,17 +199,11 @@ describe('pg-shim transactions', () => {
 		expect(res).toEqual({ rows: [], rowCount: 0, fields: [], command: 'BEGIN' });
 	});
 
-	// -------------------------------------------------------------------------
-	// Callback mode — transaction control must honour the dual-mode contract
-	// -------------------------------------------------------------------------
-
-	it('COMMIT callback-style invokes cb(null, result) and calls db.commit', async () => {
+	it('COMMIT callback-style invokes cb(null, result) and commits', async () => {
 		const c = ctx();
 		const { Client } = makePgShim(c);
 		const client = new Client({});
-		// Open a transaction in promise mode first
 		await client.query('BEGIN');
-		// Now commit via callback form
 		let cbErr: unknown = 'UNSET';
 		let cbResult: unknown = 'UNSET';
 		const returnVal = (client as any).query('COMMIT', (err: unknown, res: unknown) => {
@@ -149,16 +212,13 @@ describe('pg-shim transactions', () => {
 		});
 		// Must return undefined, not a Promise
 		expect(returnVal).toBeUndefined();
-		// Let the microtask queue flush
-		await Promise.resolve();
-		await Promise.resolve();
+		await flush();
 		expect(cbErr).toBeNull();
 		expect((cbResult as any).command).toBe('COMMIT');
-		expect((cbResult as any).rows).toEqual([]);
-		expect(c._db.commit).toHaveBeenCalledWith({ token: 'tok', sessionId: 's1', nodeId: 'n1' });
+		expect(c.txs[0].events).toEqual(['commit']);
 	});
 
-	it('BEGIN callback-style invokes cb(null, result) and calls db.beginTransaction', async () => {
+	it('BEGIN callback-style invokes cb(null, result) and opens a transaction', async () => {
 		const c = ctx();
 		const { Client } = makePgShim(c);
 		const client = new Client({});
@@ -169,28 +229,27 @@ describe('pg-shim transactions', () => {
 			cbResult = res;
 		});
 		expect(returnVal).toBeUndefined();
-		await Promise.resolve();
-		await Promise.resolve();
+		await flush();
 		expect(cbErr).toBeNull();
 		expect((cbResult as any).command).toBe('BEGIN');
-		expect(c._db.beginTransaction).toHaveBeenCalledWith({ token: 'tok', nodeId: 'n1' });
+		expect(c._db.transaction).toHaveBeenCalledWith({ token: 'tok', nodeId: 'n1' });
 	});
 
 	// -------------------------------------------------------------------------
-	// end() rolls back a still-open session (leak safety)
+	// end() closes a still-open transaction's pipe (which rolls it back)
 	// -------------------------------------------------------------------------
 
-	it('end() rolls back a still-open session (promise mode)', async () => {
+	it('end() closes a still-open transaction (promise mode)', async () => {
 		const c = ctx();
 		const { Client } = makePgShim(c);
 		const client = new Client({});
 		await client.query('BEGIN');
 		await client.end();
-		expect(c._db.rollback).toHaveBeenCalledWith({ token: 'tok', sessionId: 's1', nodeId: 'n1' });
-		expect((client as any)._sessionId).toBeUndefined();
+		expect(c.txs[0].events).toEqual(['close']);
+		expect((client as any)._tx).toBeUndefined();
 	});
 
-	it('end(cb) rolls back a still-open session and then calls cb', async () => {
+	it('end(cb) closes a still-open transaction and then calls cb', async () => {
 		const c = ctx();
 		const { Client } = makePgShim(c);
 		const client = new Client({});
@@ -199,56 +258,53 @@ describe('pg-shim transactions', () => {
 		const returnVal = (client as any).end(() => {
 			cbCalled = true;
 		});
-		// Must return undefined
 		expect(returnVal).toBeUndefined();
-		// Rollback is async; let microtasks flush
-		await Promise.resolve();
-		await Promise.resolve();
-		expect(c._db.rollback).toHaveBeenCalledWith({ token: 'tok', sessionId: 's1', nodeId: 'n1' });
+		await flush();
+		expect(c.txs[0].events).toEqual(['close']);
 		expect(cbCalled).toBe(true);
 	});
 
-	it('end() without an open session resolves cleanly (no rollback call)', async () => {
+	it('end() without an open transaction resolves cleanly', async () => {
 		const c = ctx();
 		const { Client } = makePgShim(c);
 		const client = new Client({});
 		await expect(client.end()).resolves.toBeUndefined();
-		expect(c._db.rollback).not.toHaveBeenCalled();
+		expect(c.txs).toHaveLength(0);
 	});
 
 	// -------------------------------------------------------------------------
-	// Pass-through: SAVEPOINT / RELEASE SAVEPOINT / SET TRANSACTION
+	// Savepoints and SET TRANSACTION run on the transaction's pipe
 	// -------------------------------------------------------------------------
 
-	it('SAVEPOINT falls through as an ordinary session query (not intercepted)', async () => {
+	it('an unquoted SAVEPOINT runs on the pipe unchanged', async () => {
 		const c = ctx();
 		const { Client } = makePgShim(c);
 		const client = new Client({});
 		await client.query('BEGIN');
 		await client.query('SAVEPOINT sp1');
-		// Forwarded to db.query, NOT intercepted
-		expect(c._db.query).toHaveBeenCalledWith({ token: 'tok', sql: 'SAVEPOINT sp1', nodeId: 'n1', sessionId: 's1' });
+		expect(c.txs[0].statements).toEqual([{ sql: 'SAVEPOINT sp1' }]);
 	});
 
-	it('SET TRANSACTION falls through as an ordinary session query (not intercepted)', async () => {
+	it("Sequelize's quoted savepoint names are rewritten to the identifier the node maps", async () => {
+		const c = ctx();
+		const { Client } = makePgShim(c);
+		const client = new Client({});
+		await client.query('BEGIN');
+		await client.query('SAVEPOINT "0f8e-41aa-sp-1";');
+		await client.query('ROLLBACK TO SAVEPOINT "0f8e-41aa-sp-1";');
+		// The same quoted name maps to the same identifier in both statements
+		expect(c.txs[0].statements.map((s) => s.sql)).toEqual(['SAVEPOINT sp_0f8e_41aa_sp_1', 'ROLLBACK TO SAVEPOINT sp_0f8e_41aa_sp_1']);
+		// A rollback to a savepoint is a statement: the transaction stays open
+		expect(c.txs[0].events).toEqual([]);
+		expect((client as any)._tx).toBe(c.txs[0].tx);
+	});
+
+	it('SET TRANSACTION runs on the pipe as a statement', async () => {
 		const c = ctx();
 		const { Client } = makePgShim(c);
 		const client = new Client({});
 		await client.query('BEGIN');
 		await client.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
-		expect(c._db.query).toHaveBeenCalledWith({ token: 'tok', sql: 'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE', nodeId: 'n1', sessionId: 's1' });
-	});
-
-	it('ROLLBACK TO SAVEPOINT is a nested rollback: forwarded as a query, session stays open', async () => {
-		const c = ctx();
-		const { Client } = makePgShim(c);
-		const client = new Client({});
-		await client.query('BEGIN');
-		await client.query('ROLLBACK TO SAVEPOINT sp1');
-		// Must be forwarded to db.query, NOT treated as a top-level ROLLBACK.
-		expect(c._db.query).toHaveBeenCalledWith({ token: 'tok', sql: 'ROLLBACK TO SAVEPOINT sp1', nodeId: 'n1', sessionId: 's1' });
-		expect(c._db.rollback).not.toHaveBeenCalled();
-		// The outer transaction is still open.
-		expect((client as any)._sessionId).toBe('s1');
+		expect(c.txs[0].statements).toEqual([{ sql: 'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE' }]);
 	});
 });

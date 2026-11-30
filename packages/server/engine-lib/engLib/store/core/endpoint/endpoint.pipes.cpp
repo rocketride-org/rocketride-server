@@ -477,8 +477,8 @@ ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
         bound->bindDepth = bindDepth;
 
         // A cancel belongs to the request that asked for it, never to the
-        // next holder of the slot
-        bound->cancelled.store(false, std::memory_order_relaxed);
+        // next holder of the slot, and so does the close pass's mark
+        bound->resetRequestState();
 
         // A new binding: every instance of the chain is constructed again
         // on its first touch under this generation (plan 4.1 rule 2)
@@ -582,12 +582,16 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
                      "The endpoint is not open during call to putPipe");
 
     // If the caller forgot to close the entry, do so now
-    if (auto ccode = pipe->currentEntry) {
-        // Get a referent because close will clear it
-        auto &object = pipe->currentEntry;
+    if (pipe->currentEntry) {
+        // Hold the object itself, not the member: close clears the member,
+        // and a reference to it would be null when the close fails
+        Entry *object = pipe->currentEntry;
 
-        // Close it and save the error
-        if (auto ccode = pipe->close()) object->completionCode(ccode);
+        // Close it and save the error, unless the object already carries
+        // one (a cancelled request's close fails it first): the first
+        // error stands
+        if (auto ccode = pipe->close())
+            if (!object->objectFailed()) object->completionCode(ccode);
     }
 
     // End the binding on every instance of the chain BEFORE the slot can

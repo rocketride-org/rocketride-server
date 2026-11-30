@@ -38,12 +38,33 @@ else:
     # come from typing_extensions on older interpreters.
     from typing_extensions import NotRequired, TypedDict
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter, ValidationError, field_validator
+from rocketlib import warning
 
 from rocketride.types.client import AppManifestEntry
 
 from .audience import AudienceError, org_audience, team_audience
 from .roots import team_name_key
+
+#: One app entry as the SDK's ``AppManifestEntry`` declares it: what
+#: ``AccountInfo.apps`` validates each entry against at sign-in, and what the
+#: app deploy door holds a manifest's fields to (``app_deploy.manifest_errors``).
+APP_ENTRY_ADAPTER = TypeAdapter(AppManifestEntry)
+
+
+def entry_error_fields(exc: ValidationError) -> list[str]:
+    """
+    The fields a failed ``AppManifestEntry`` validation names, as dotted paths.
+
+    Args:
+        exc: The validation failure.
+
+    Returns:
+        Each failing location once (``shells``, ``categories.0``), sorted;
+        ``(entry)`` for a failure of the entry as a whole.
+    """
+    # One dotted path per error location, the entry itself named when it has none
+    return sorted({'.'.join(str(part) for part in error['loc']) or '(entry)' for error in exc.errors()})
 
 
 # =============================================================================
@@ -147,6 +168,8 @@ class AccountInfo(BaseModel):
     # OSS: every reachable app with appStatus="free"; onDesktop from the user's
     # stored desktop list (account/desktop.py), seeded with the inventory.
     # SaaS: populated from app_users table, enriched with full manifest + billing info.
+    # An entry whose stored values the type cannot carry is left out
+    # (``_leave_out_malformed_apps``), never the reason a sign-in fails.
     apps: list[AppManifestEntry] = []
 
     # Server capability tags — 'oss' or 'saas' depending on the account provider
@@ -169,6 +192,49 @@ class AccountInfo(BaseModel):
     # sign-up from a sign-in on the OAuth callback without mistaking "unknown"
     # for "existing user"; never persisted.
     isNewUser: Optional[bool] = None
+
+    @field_validator('apps', mode='before')
+    @classmethod
+    def _leave_out_malformed_apps(cls, apps: Any) -> Any:
+        """
+        Leave out of the account any app entry the ``AppManifestEntry`` type cannot carry, with a logged warning.
+
+        Every entry comes from a published manifest, so one malformed value
+        already stored (a ``shells`` that is a string, a category that is a
+        number) would otherwise fail the whole account's validation, and with
+        it the sign-in of every user that app reaches. The deploy door refuses
+        such values now (``app_deploy.manifest_errors``); this keeps a value
+        stored before it from costing anyone more than that one app. The
+        entry is dropped whole rather than repaired: a field taken out of it
+        could change what it means (a ``mode`` gone reads free, a
+        ``requiredPermissions`` gone reads none).
+
+        Args:
+            apps: The ``apps`` value as given.
+
+        Returns:
+            The list without the malformed entries; anything but a list as
+            given, for the field's own validation to answer.
+        """
+        # Step 1: only a list is filtered; the field's validation answers anything else
+        if not isinstance(apps, list):
+            return apps
+
+        # Step 2: each entry on its own, as the field will validate it
+        kept = []
+        for entry in apps:
+            try:
+                APP_ENTRY_ADAPTER.validate_python(entry)
+            except ValidationError as exc:
+                # Step 3: a malformed entry is named in the log and left out
+                app_id = entry.get('id') if isinstance(entry, dict) else None
+                warning(
+                    f'App {app_id!r} was left out of the account: its entry has values the app entry type '
+                    f'cannot carry ({", ".join(entry_error_fields(exc))}); publish a corrected version'
+                )
+                continue
+            kept.append(entry)
+        return kept
 
     def to_connect_result(self) -> dict:
         """

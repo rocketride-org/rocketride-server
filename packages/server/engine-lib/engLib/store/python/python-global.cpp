@@ -304,12 +304,13 @@ Text IPythonGlobalBase::componentName() noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		One control's view of this node, as rocketlib reads it through
-///		glb: the identity the reserved `config.node` record carries
-///		(plan 5.6.4) and an OWNED python copy of the control's
-///		configuration. Nothing in it points into engine memory, so a
-///		reference a node keeps past the idle sweep stays valid. Called
-///		with the GIL held.
+///		One slot's view of this node, as rocketlib reads it through glb:
+///		the identity the reserved `config.node` record carries (plan
+///		5.6.4) and an OWNED python copy of the configuration. controlId is
+///		empty for a slot keyed by a global key, which several controls
+///		share (see GlobalContext). Nothing in it points into engine
+///		memory, so a reference a node keeps past the idle sweep stays
+///		valid. Called with the GIL held.
 ///
 ///		physicalType is the FACTORY the engine built the node with, the
 ///		service definition's `node` ("python" here), as config.node
@@ -335,7 +336,7 @@ GlobalContext IPythonGlobalBase::makeContext(const Text &controlId,
 
 //-------------------------------------------------------------------------
 /// @details
-///		Nothing per control is begun with the endpoint: a control's
+///		Nothing per key is begun with the endpoint: a global key's
 ///		IGlobal is built by the first binding under it (acquireSlot)
 //-------------------------------------------------------------------------
 Error IPythonGlobalBase::beginFilterGlobal() noexcept {
@@ -348,7 +349,7 @@ Error IPythonGlobalBase::beginFilterGlobal() noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Ends every control's IGlobal still on this node (endGlobal) and
+///		Ends every IGlobal still on this node (endGlobal) and
 ///		releases the Python handles. A node whose endGlobal fails is
 ///		reported after every slot had its turn
 //-------------------------------------------------------------------------
@@ -366,7 +367,7 @@ Error IPythonGlobalBase::endFilterGlobal() noexcept {
 
     // End them one by one, each under its own lock
     Error ccode;
-    for (auto &[controlId, slot] : slots) {
+    for (auto &[key, slot] : slots) {
         std::lock_guard<std::mutex> guard(slot->lock);
 
         slot->retired = true;
@@ -412,31 +413,38 @@ Error IPythonGlobalBase::validateConfig() noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Build one control's IGlobal: construct it from the node's class,
-///		inject IEndpoint and the control's glb (its id and configuration),
+///		Build one slot's IGlobal: construct it from the node's class,
+///		inject IEndpoint and the glb (the identity and the configuration),
 ///		run beginGlobal(). Called with the GIL held and the slot locked.
 ///		A build that fails leaves no object behind
+///	@param[in]	slot
+///		The slot to build, keyed by its global key (slot.key)
+///	@param[in]	controlId
+///		What glb.controlId reads: empty for a slot keyed by a global key
+///		(several controls share it), the one control's id otherwise
+///	@param[in]	connConfig
+///		The configuration the IGlobal is built from
 //-------------------------------------------------------------------------
 Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
                                    json::Value connConfig) noexcept {
-    // The control's config arrives as the pipeline stores it: a secret leaf
-    // rides its `secureParameters` token (plan 12 F). The task-file launch
-    // decoded it with the deployment secret before any node ran
-    // (Pipeline.cpp, PipelineConfig::decrypt); the same decode runs here,
-    // so the node reads plaintext exactly as it did from the task file
+    // The config arrives as the pipeline stores it: a secret leaf rides its
+    // `secureParameters` token (plan 12 F). The task-file launch decoded it
+    // with the deployment secret before any node ran (Pipeline.cpp,
+    // PipelineConfig::decrypt); the same decode runs here, so the node
+    // reads plaintext exactly as it did from the task file
     if (auto ccode = pipeline::PipelineConfig::decryptSection(connConfig))
-        return APERR(ccode, "Control", controlId, "config of", pipeType.id,
+        return APERR(ccode, "IGlobal", slot.key, "config of", pipeType.id,
                      ccode.message());
 
     const auto python = localfcn()->Error {
-        // Create the IGlobal of this control
+        // Create the IGlobal of this slot
         slot.global = m_pyGlobalClass();
 
         // Initialize it with the host endpoint
         slot.global.attr("IEndpoint") = m_pyEndpoint;
 
-        // The control's view of the node: rocketlib resolves self.config
-        // from glb.connConfig, the control's configuration as an owned copy
+        // The slot's view of the node: rocketlib resolves self.config from
+        // glb.connConfig, the configuration as an owned copy
         slot.global.attr("glb") = py::cast(makeContext(controlId, connConfig));
 
         // Begin it
@@ -451,13 +459,13 @@ Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
     }
 
     slot.built = true;
-    LOG(Python, "Built the IGlobal of control", controlId, "on", pipeType.id);
+    LOG(Python, "Built the IGlobal", slot.key, "on", pipeType.id);
     return {};
 }
 
 //-------------------------------------------------------------------------
 /// @details
-///		End one control's IGlobal: endGlobal() when it was begun, then the
+///		End one slot's IGlobal: endGlobal() when it was begun, then the
 ///		object is dropped under the GIL. Called with the slot locked
 //-------------------------------------------------------------------------
 Error IPythonGlobalBase::endSlot(GlobalSlot &slot) noexcept {
@@ -486,8 +494,8 @@ Error IPythonGlobalBase::endSlot(GlobalSlot &slot) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Bind a binding to its control's IGlobal, building it on the first
-///		touch (plan 4.1 rules 1-2)
+///		Bind a binding to the IGlobal of its global key, building it on the
+///		first touch (plan 4.1 rules 1-2)
 //-------------------------------------------------------------------------
 ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
     const py::object &caller) noexcept {
@@ -497,14 +505,20 @@ ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
         return APERR(Ec::InvalidCommand, "No IGlobal is built in config mode",
                      pipeType.id);
 
-    // Step 1: which control this binding runs under, and the configuration
-    // its open carried for this node (the open only; a write/close/tool
-    // names the control alone and finds the slot the open built)
+    // Step 1: which global key this binding runs under (its control's,
+    // shared by every control of the same resolved configuration), the
+    // control it came through, and the configuration its open carried for
+    // this node (the open only; a write/close/tool finds the slot the open
+    // built)
+    Text globalKey;
     Text controlId;
     std::optional<json::Value> config;
     const auto readCaller = localfcn()->Error {
         if (!caller || !py::isinstance<py::dict>(caller)) return {};
         const py::dict dict = py::reinterpret_borrow<py::dict>(caller);
+
+        if (dict.contains("globalKey") && !dict["globalKey"].is_none())
+            globalKey = py::cast<std::string>(dict["globalKey"]);
 
         if (dict.contains("controlId") && !dict["controlId"].is_none())
             controlId = py::cast<std::string>(dict["controlId"]);
@@ -521,15 +535,27 @@ ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
     };
     if (auto ccode = callPython(readCaller)) return ccode;
 
+    // The slot's key: the global key; a caller without one keeps the slot
+    // of its control id, and no caller the default slot (the empty key). A
+    // slot under a global key serves several controls, so its glb names
+    // none of them
+    const Text key = globalKey.empty() ? controlId : globalKey;
+    const Text contextControlId = globalKey.empty() ? controlId : Text{};
+
     // Step 2: find or create the slot and claim it. The wait releases the
     // GIL, so the binding that is building it can run Python meanwhile; a
-    // slot the sweep retired while we waited sends us back for a new one
+    // slot the sweep or a release retired while we waited sends us back for
+    // a new one. A new slot knows its key: a retire that starts from the
+    // slot (its last binding's release) erases it by that key
     for (;;) {
         SlotPtr slot;
         _block() {
             std::lock_guard<std::mutex> guard(m_slotsLock);
-            auto &entry = m_slots[controlId];
-            if (!entry) entry = std::make_shared<GlobalSlot>();
+            auto &entry = m_slots[key];
+            if (!entry) {
+                entry = std::make_shared<GlobalSlot>();
+                entry->key = key;
+            }
             slot = entry;
         }
 
@@ -552,22 +578,23 @@ ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
             json::Value connConfig;
             if (config)
                 connConfig = _mv(*config);
-            else if (controlId.empty() || !m_stackIndex)
+            else if (key.empty() || !m_stackIndex)
                 connConfig = pipeType.connConfig;
 
             Error ccode;
-            if (!config && !controlId.empty() && m_stackIndex)
-                ccode = APERR(Ec::InvalidCommand, "No configuration for control",
-                              controlId, "on node", pipeType.id,
+            if (!config && !key.empty() && m_stackIndex)
+                ccode = APERR(Ec::InvalidCommand, "No configuration for IGlobal",
+                              key, "of control", controlId, "on node",
+                              pipeType.id,
                               "- the control's open did not reach this engine");
             else
-                ccode = buildSlot(*slot, controlId, _mv(connConfig));
+                ccode = buildSlot(*slot, contextControlId, _mv(connConfig));
 
             // A build that failed is not a slot: the next open tries again
             if (ccode) {
                 slot->retired = true;
                 std::lock_guard<std::mutex> guard(m_slotsLock);
-                if (auto it = m_slots.find(controlId);
+                if (auto it = m_slots.find(key);
                     it != m_slots.end() && it->second == slot)
                     m_slots.erase(it);
                 return ccode;
@@ -583,27 +610,94 @@ ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
 
 //-------------------------------------------------------------------------
 /// @details
-///		Release a binding's hold and touch the slot
+///		Release a binding's hold and touch the slot. The last binding to
+///		let go of a released slot (releaseGlobals) ends it through the
+///		retire protocol, on this thread. Called with the GIL held: the slot
+///		lock is taken with the GIL released, the order every claim keeps
+///		(acquireSlot)
+///	@param[in,out]	slot
+///		The binding's hold; empty on return
 //-------------------------------------------------------------------------
 void IPythonGlobalBase::releaseSlot(SlotPtr &slot) noexcept {
     if (!slot) return;
 
+    // Step 1: touch it and drop this binding's hold. The decrement and the
+    // read of `released` after it are sequentially consistent, so a release
+    // racing this one sees either the binding gone or the mark read
     slot->lastTouch = Clock::now();
-    --slot->bindings;
+    const bool last = --slot->bindings == 0;
+
+    // Step 2: the last hold on a released slot ends it. The slot is
+    // re-checked under its lock: one retired meanwhile (the sweep, the
+    // release itself) is gone already, and a binding that claimed it
+    // meanwhile keeps it and ends it at its own release
+    if (last && slot->released.load()) {
+        GlobalSlot &held = *slot;
+        _block() {
+            engine::python::UnlockPython unlock;
+            held.lock.lock();
+        }
+        std::lock_guard<std::mutex> guard(held.lock, std::adopt_lock);
+
+        if (!held.retired && held.built.load() && held.bindings.load() == 0)
+            retireSlot(slot, "released");
+    }
+
+    // Step 3: the binding no longer holds it; the slot lock was let go
+    // above, before this handle can be the last one
     slot.reset();
 }
 
 //-------------------------------------------------------------------------
 /// @details
-///		The controls holding an IGlobal on this node
+///		The keys of the IGlobals built on this node: global keys, the
+///		control id of a caller that carried none, the empty key of the
+///		default slot
 //-------------------------------------------------------------------------
-std::vector<Text> IPythonGlobalBase::controlIds() noexcept {
-    std::vector<Text> ids;
+std::vector<Text> IPythonGlobalBase::globalKeys() noexcept {
+    std::vector<Text> keys;
 
     std::lock_guard<std::mutex> guard(m_slotsLock);
-    for (auto &[controlId, slot] : m_slots)
-        if (slot->built.load()) ids.push_back(controlId);
-    return ids;
+    for (auto &[key, slot] : m_slots)
+        if (slot->built.load()) keys.push_back(key);
+    return keys;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The retire protocol, with the slot locked by the caller: the slot
+///		is marked retired, its IGlobal is ended (endGlobal) and only then
+///		is it taken out of the map. A binding arriving meanwhile waits on
+///		the slot lock (GIL released), wakes on the retired slot and builds
+///		a fresh one only after the old global released what it held, so
+///		two IGlobals of one key never overlap on an exclusive resource. An
+///		endGlobal that fails is the ops stream's to know (>ERR); the slot
+///		is gone either way
+///	@param[in]	slot
+///		The slot to retire, locked by the caller
+///	@param[in]	why
+///		What ended it, for the log ("idle", "released")
+//-------------------------------------------------------------------------
+void IPythonGlobalBase::retireSlot(const SlotPtr &slot,
+                                   const char *why) noexcept {
+    // Step 1: retired first: a waiter that wakes on it goes back to the map
+    slot->retired = true;
+
+    // Step 2: end it; a failed endGlobal is reported, and the slot goes
+    // either way
+    if (auto ccode = endSlot(*slot); ccode && ::engine::config::monitor())
+        ::engine::config::monitor()->error(_mv(ccode));
+
+    // Step 3: out of the map only now, with the old global ended; the key
+    // is erased only while it still names this slot
+    _block() {
+        std::lock_guard<std::mutex> mapGuard(m_slotsLock);
+        if (auto it = m_slots.find(slot->key);
+            it != m_slots.end() && it->second == slot)
+            m_slots.erase(it);
+    }
+
+    LOG(Python, "Ended the", why, "IGlobal", slot->key, "on", pipeType.id);
 }
 
 //-------------------------------------------------------------------------
@@ -611,65 +705,84 @@ std::vector<Text> IPythonGlobalBase::controlIds() noexcept {
 ///		End and erase every slot of this node idle since `before` with no
 ///		open binding. The candidates are picked under the map lock (the
 ///		atomics only), then each is re-checked under its own lock: a
-///		binding that claimed it meanwhile keeps it. The slot stays in the
-///		map, retired, until its endGlobal has RUN: a binding arriving
-///		meanwhile waits on the slot lock (GIL released), wakes on the
-///		retired slot and builds a fresh one only after the old global
-///		released what it held, so two IGlobals of one control never
-///		overlap on an exclusive resource
+///		binding that claimed it meanwhile keeps it. Each still idle goes
+///		through the retire protocol (retireSlot)
 //-------------------------------------------------------------------------
 void IPythonGlobalBase::sweepIdle(Clock::time_point before) noexcept {
     // Step 1: the idle candidates
-    std::vector<std::pair<std::string, SlotPtr>> candidates;
+    std::vector<SlotPtr> candidates;
     _block() {
         std::lock_guard<std::mutex> guard(m_slotsLock);
-        for (auto &[controlId, slot] : m_slots)
+        for (auto &[key, slot] : m_slots)
             if (slot->built.load() && slot->bindings.load() == 0 &&
                 slot->lastTouch.load() < before)
-                candidates.emplace_back(controlId, slot);
+                candidates.push_back(slot);
     }
 
     // Step 2: end each one that is still idle
-    for (auto &[controlId, slot] : candidates) {
+    for (auto &slot : candidates) {
         std::lock_guard<std::mutex> guard(slot->lock);
 
         if (slot->retired || !slot->built.load() ||
             slot->bindings.load() != 0 || slot->lastTouch.load() >= before)
             continue;
 
-        // Retired first: a waiter that wakes on it goes back to the map
-        slot->retired = true;
-
-        // An endGlobal that fails is the ops stream's to know (>ERR); the
-        // slot is gone either way
-        if (auto ccode = endSlot(*slot); ccode && ::engine::config::monitor())
-            ::engine::config::monitor()->error(_mv(ccode));
-
-        // Out of the map only now, with the old global ended
-        _block() {
-            std::lock_guard<std::mutex> mapGuard(m_slotsLock);
-            if (auto it = m_slots.find(controlId);
-                it != m_slots.end() && it->second == slot)
-                m_slots.erase(it);
-        }
-
-        LOG(Python, "Ended the idle IGlobal of control", controlId, "on",
-            pipeType.id);
+        retireSlot(slot, "idle");
     }
 }
 
 //-------------------------------------------------------------------------
 /// @details
-///		The engine-wide sweep over every live node global. The registry
-///		lock covers the snapshot only: each global is pinned (m_sweepHold)
-///		while its sweepIdle runs, so its destructor waits for the sweep
-///		instead of the sweep holding a lock across a node's endGlobal -
-///		which may itself construct or destroy a global (validatePipeline
-///		from Python) and would block on the same, non-recursive, lock
+///		Release the IGlobal of one global key on this node. The slot is
+///		marked released first and then re-checked under its own lock: with
+///		no binding holding it, it is retired now; with bindings, the last
+///		one to let go retires it (releaseSlot). A binding that claims the
+///		slot after the mark joins it and keeps it until it lets go, so two
+///		IGlobals of one key never overlap. A slot still being built is
+///		claimed by its builder as soon as the build is done, and ends with
+///		that binding. Called without the GIL
+///	@param[in]	globalKey
+///		The key whose slot is released (never the default slot)
 //-------------------------------------------------------------------------
-void IPythonGlobalBase::sweepIdleGlobals(std::chrono::seconds idle) noexcept {
-    const auto before = Clock::now() - idle;
+void IPythonGlobalBase::releaseKey(const Text &globalKey) noexcept {
+    // Step 1: the key's slot on this node, if it has one
+    SlotPtr slot;
+    _block() {
+        std::lock_guard<std::mutex> guard(m_slotsLock);
+        if (auto it = m_slots.find(globalKey); it != m_slots.end())
+            slot = it->second;
+    }
+    if (!slot) return;
 
+    // Step 2: mark it before reading the bindings, so the binding that
+    // holds it last sees the mark (see GlobalSlot::released)
+    slot->released = true;
+
+    // Step 3: no binding holds it: end it now, under its lock, unless the
+    // sweep or the endpoint retired it first. The lock is taken without the
+    // GIL, as the sweep takes it
+    std::lock_guard<std::mutex> guard(slot->lock);
+    if (slot->retired || !slot->built.load() || slot->bindings.load() != 0)
+        return;
+
+    // Step 4: the retire protocol ends and erases it
+    retireSlot(slot, "released");
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Visit every live node global, outside the registry lock. The lock
+///		covers the snapshot only: each global is pinned (m_sweepHold)
+///		while it is visited, so its destructor waits for the visit instead
+///		of the visit holding a lock across a node's endGlobal - which may
+///		itself construct or destroy a global (validatePipeline from
+///		Python) and would block on the same, non-recursive, lock. The idle
+///		sweep and a release both walk the globals this way
+///	@param[in]	visit
+///		Called once per global, with no lock held
+//-------------------------------------------------------------------------
+void IPythonGlobalBase::forEachGlobal(
+    const std::function<void(IPythonGlobalBase &)> &visit) noexcept {
     // Step 1: pin every live global
     std::vector<IPythonGlobalBase *> globals;
     _block() {
@@ -681,9 +794,10 @@ void IPythonGlobalBase::sweepIdleGlobals(std::chrono::seconds idle) noexcept {
         }
     }
 
-    // Step 2: sweep each outside the registry lock, then let it go
+    // Step 2: visit each outside the registry lock, then let it go and
+    // wake a destructor waiting for it
     for (auto *global : globals) {
-        global->sweepIdle(before);
+        visit(*global);
 
         _block() {
             std::lock_guard<std::mutex> guard(s_registryLock);
@@ -691,6 +805,39 @@ void IPythonGlobalBase::sweepIdleGlobals(std::chrono::seconds idle) noexcept {
         }
         s_registryIdle.notify_all();
     }
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The engine-wide sweep over every live node global (forEachGlobal)
+//-------------------------------------------------------------------------
+void IPythonGlobalBase::sweepIdleGlobals(std::chrono::seconds idle) noexcept {
+    // Step 1: a slot last touched before this is idle
+    const auto before = Clock::now() - idle;
+
+    // Step 2: sweep every node global, each pinned while it is swept
+    forEachGlobal(
+        [before](IPythonGlobalBase &node) { node.sweepIdle(before); });
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Release the IGlobals of one global key on every live node global
+///		(forEachGlobal): the walk, the pins and the locks are the sweep's,
+///		so a release never races the sweep, a build or a global's
+///		destructor
+//-------------------------------------------------------------------------
+void IPythonGlobalBase::releaseGlobals(const Text &globalKey) noexcept {
+    // Step 1: the default slot belongs to the task, never to a key
+    if (globalKey.empty()) return;
+
+    // Step 2: release the key's slot on every node global, each pinned
+    // while it is visited
+    forEachGlobal([&globalKey](IPythonGlobalBase &node) {
+        node.releaseKey(globalKey);
+    });
+
+    LOG(Python, "Released the IGlobals", globalKey);
 }
 
 //-------------------------------------------------------------------------

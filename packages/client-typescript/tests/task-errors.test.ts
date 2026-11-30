@@ -79,6 +79,26 @@ describe('task error codes', () => {
 		expect(e.code).toBeUndefined();
 	});
 
+	it('exposes the names the packet lists, in its order', () => {
+		const e = new CommandException({ message: 'other values', code: 'TASK_ENV_CHANGED', names: ['ROCKETRIDE_TONE', 'ROCKETRIDE_KEY'] });
+
+		expect(e.names).toEqual(['ROCKETRIDE_TONE', 'ROCKETRIDE_KEY']);
+	});
+
+	it('reads names as an empty list when the packet lists none', () => {
+		// Absent, not a list, or a list with no strings: every exception still has the field
+		expect(new DAPException({ message: 'boom' }).names).toEqual([]);
+		expect(new DAPException({ message: 'boom', names: 'ROCKETRIDE_A' }).names).toEqual([]);
+		expect(new DAPException({ message: 'boom', names: ['ROCKETRIDE_A', 7, null] }).names).toEqual(['ROCKETRIDE_A']);
+	});
+
+	it('keeps names an own field, so it crosses a bus that copies own fields', () => {
+		const e = new CommandException({ message: 'other values', code: 'TASK_ENV_CHANGED', names: ['ROCKETRIDE_TONE'] });
+
+		expect(Object.keys(e)).toContain('names');
+		expect(JSON.parse(JSON.stringify(e)).names).toEqual(['ROCKETRIDE_TONE']);
+	});
+
 	it('open() keeps the server message and moves the checklist to hint', async () => {
 		const err = await openAndCatch({ success: false, message: 'Your pipeline is not running', code: 'TASK_NOT_REGISTERED' });
 
@@ -205,6 +225,41 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 		expect(caught).toBeInstanceOf(CommandException);
 		expect((caught as CommandException).code).toBe('NODE_NOT_ENTITLED');
 		expect((caught as CommandException).message).toBe('Pipeline conversion failed: acme.echo is not published to you');
+	});
+
+	it('use() refused for other environment values keeps TASK_ENV_CHANGED', async () => {
+		const client = new RocketRideClient({ env: {} });
+		const message = 'Task "acme.docBrain.webhook_1" is already running with other values of ROCKETRIDE_TONE: restart the task to apply the new ones, or pass useExisting to use it as it runs';
+		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message, code: 'TASK_ENV_CHANGED' });
+
+		const caught = await client.use({ pipeline: { project_id: 'docBrain', source: 'webhook_1', components: [] } }).catch((e: unknown) => e);
+
+		expect(caught).toBeInstanceOf(CommandException);
+		expect((caught as CommandException).code).toBe('TASK_ENV_CHANGED');
+		expect((caught as CommandException).message).toContain('ROCKETRIDE_TONE');
+		// A server that predates the list sends none: the field reads empty
+		expect((caught as CommandException).names).toEqual([]);
+	});
+
+	it('use() refused for other environment values carries the variable names', async () => {
+		const client = new RocketRideClient({ env: {} });
+		const message = 'Task "acme.docBrain.webhook_1" is already running with other values of ROCKETRIDE_TONE, ROCKETRIDE_MODEL: restart the task to apply the new ones, or pass useExisting to use it as it runs';
+		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message, code: 'TASK_ENV_CHANGED', names: ['ROCKETRIDE_MODEL', 'ROCKETRIDE_TONE'] });
+
+		const caught = await client.use({ pipeline: { project_id: 'docBrain', source: 'webhook_1', components: [] } }).catch((e: unknown) => e);
+
+		expect(caught).toBeInstanceOf(CommandException);
+		expect((caught as CommandException).code).toBe('TASK_ENV_CHANGED');
+		expect((caught as CommandException).names).toEqual(['ROCKETRIDE_MODEL', 'ROCKETRIDE_TONE']);
+	});
+
+	it('validate() keeps the names of the packet it rewrites the message of', async () => {
+		const client = new RocketRideClient({ env: {} });
+		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message: 'refused', code: 'TASK_ENV_CHANGED', names: ['ROCKETRIDE_A'] });
+
+		const caught = await client.validate({ pipeline: { components: [] } }).catch((e: unknown) => e);
+
+		expect((caught as CommandException).names).toEqual(['ROCKETRIDE_A']);
 	});
 
 	it('restart() keeps the server code', async () => {

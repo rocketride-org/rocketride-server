@@ -25,7 +25,8 @@
 
 ``build_exception`` copies an exception's ``code`` onto the DAP error packet,
 and ``DAPException`` exposes ``code`` / ``hint`` so a caller classifies a
-failure without matching the English message.
+failure without matching the English message, and ``names`` (the variables a
+``TASK_ENV_CHANGED`` refusal lists) so it names them without parsing it.
 """
 
 import inspect
@@ -102,6 +103,24 @@ def test_exception_code_and_hint_default_to_none():
     assert e.hint is None
 
 
+def test_exception_exposes_the_names_the_packet_lists():
+    """``TASK_ENV_CHANGED`` lists the variables beside its code; the exception reads them in order."""
+    from rocketride.core.exceptions import CommandException
+
+    e = CommandException(
+        {'message': 'other values', 'code': 'TASK_ENV_CHANGED', 'names': ['ROCKETRIDE_TONE', 'ROCKETRIDE_KEY']}
+    )
+
+    assert e.names == ('ROCKETRIDE_TONE', 'ROCKETRIDE_KEY')
+
+
+def test_exception_names_default_to_an_empty_tuple():
+    """Absent, not a list, or a list with no strings: the field reads empty, never None."""
+    assert DAPException({'message': 'boom'}).names == ()
+    assert DAPException({'message': 'boom', 'names': 'ROCKETRIDE_A'}).names == ()
+    assert DAPException({'message': 'boom', 'names': ['ROCKETRIDE_A', 7, None]}).names == ('ROCKETRIDE_A',)
+
+
 async def test_a_refused_command_keeps_the_servers_code():
     """call() raises a CommandException carrying the code, still a RuntimeError."""
     from rocketride import RocketRideClient
@@ -174,6 +193,53 @@ async def test_a_refused_restart_keeps_the_code():
     assert [m['command'] for m in client.sent] == ['restart']
 
 
+async def test_a_use_refused_for_other_environment_values_keeps_the_env_changed_code():
+    """``TASK_ENV_CHANGED`` reaches the caller as the code, the message naming the variable and the ways out."""
+    from rocketride.core.exceptions import CommandException
+
+    message = (
+        'Task "acme.docBrain.webhook_1" is already running with other values of ROCKETRIDE_TONE: '
+        'restart the task to apply the new ones, or pass useExisting to use it as it runs'
+    )
+    client = _refusing_client(code='TASK_ENV_CHANGED', message=message)
+    try:
+        await client.use(pipeline={'project_id': 'docBrain', 'source': 'webhook_1', 'components': []})
+    except CommandException as e:
+        assert e.code == 'TASK_ENV_CHANGED' and isinstance(e, RuntimeError)
+        assert 'ROCKETRIDE_TONE' in str(e)
+        # A server that predates the list sends none: the field reads empty
+        assert e.names == ()
+    else:
+        raise AssertionError('use() did not raise')
+    assert [m['command'] for m in client.sent] == ['execute']
+
+
+async def test_a_use_refused_for_other_environment_values_carries_the_variable_names():
+    """The refusal's ``names`` reach the caller beside its code, so the variables need no parsing."""
+    from rocketride import RocketRideClient
+    from rocketride.core.exceptions import CommandException
+
+    client = RocketRideClient(uri='http://localhost:1', auth='key')
+    refused = {
+        'success': False,
+        'message': 'Task "acme.docBrain.webhook_1" is already running with other values of ROCKETRIDE_TONE',
+        'code': 'TASK_ENV_CHANGED',
+        'names': ['ROCKETRIDE_MODEL', 'ROCKETRIDE_TONE'],
+    }
+
+    async def request(message, timeout=None):
+        return refused
+
+    client.request = request
+    try:
+        await client.use(pipeline={'project_id': 'docBrain', 'source': 'webhook_1', 'components': []})
+    except CommandException as e:
+        assert e.code == 'TASK_ENV_CHANGED'
+        assert e.names == ('ROCKETRIDE_MODEL', 'ROCKETRIDE_TONE')
+    else:
+        raise AssertionError('use() did not raise')
+
+
 async def test_a_restart_without_the_control_id_is_refused_before_anything_is_sent():
     """``token`` is optional in the signature (SDK 1.x code still calls) and required to run."""
     for missing in ({}, {'token': None}, {'token': ''}):
@@ -198,3 +264,14 @@ def test_a_refusal_crosses_a_process_boundary():
     assert (
         type(e) is CommandException and e.code == 'NODE_NOT_ENTITLED' and str(e) == 'acme.echo is not published to you'
     )
+
+
+def test_the_names_cross_a_process_boundary():
+    import pickle
+
+    from rocketride.core.exceptions import CommandException
+
+    e = pickle.loads(
+        pickle.dumps(CommandException({'message': 'x', 'code': 'TASK_ENV_CHANGED', 'names': ['ROCKETRIDE_A']}))
+    )
+    assert e.names == ('ROCKETRIDE_A',)
