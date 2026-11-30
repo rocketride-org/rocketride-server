@@ -214,6 +214,21 @@ export const OpenSearch: React.FC<IOpenSearchProps> = ({ simple, alwaysOpen, onO
 	// arrives later moves it; a new term, or a picked row that left, starts on the first row.
 	const highlight = useMemo(() => highlightAt(rows, term, picked), [rows, term, picked]);
 
+	/**
+	 * Takes an edit of the search field: the term changes and the pick is forgotten.
+	 *
+	 * @param e - The field's change event.
+	 */
+	const handleTermChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+		// step: the new term is what the lists answer
+		setTerm(e.target.value);
+		// step: a pick belongs to the term it was made under, and an edit ends that term for
+		// good: typing on and coming back to the same text must start on the first row again,
+		// never on a row picked before the edit (answers arriving later do not come through here,
+		// so they still keep the pick)
+		setPicked(null);
+	}, []);
+
 	// ── Moves ─────────────────────────────────────────────────────────────
 
 	/**
@@ -265,7 +280,7 @@ export const OpenSearch: React.FC<IOpenSearchProps> = ({ simple, alwaysOpen, onO
 	return (
 		<>
 			<div style={styles.field}>
-				<InputField type="search" style={styles.input} value={term} placeholder={simple ? 'Open an agent…' : 'Open a pipeline…'} aria-label={simple ? 'Open an agent' : 'Open a pipeline'} spellCheck={false} onChange={(e) => setTerm(e.target.value)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onKeyDown={handleKeyDown} />
+				<InputField type="search" style={styles.input} value={term} placeholder={simple ? 'Open an agent…' : 'Open a pipeline…'} aria-label={simple ? 'Open an agent' : 'Open a pipeline'} spellCheck={false} onChange={handleTermChange} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onKeyDown={handleKeyDown} />
 			</div>
 			{!active ? (
 				children

@@ -109,6 +109,11 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 	// The tree as of the latest render, for handlers subscribed once.
 	const treeRef = useRef(tree);
 	treeRef.current = tree;
+	// Whether a read has set the tree, as of the latest render, for the same handlers.
+	const loadedRef = useRef(loaded);
+	loadedRef.current = loaded;
+	// Agents a frame read before the tree was read, by connection: their rows are judged once it is.
+	const [earlyReads, setEarlyReads] = useState<Readonly<Record<string, ConnectionLabel>>>({});
 	// The newest move's ticket: an open whose read answers after a later move started is dropped.
 	const moveSeq = useRef(0);
 
@@ -208,6 +213,22 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 		moveConnection(shownConnection, move);
 	}, [loaded, moveConnection, moves, shownConnection, shownSessions]);
 
+	// The agents frames read before the tree was read are judged against it now that it is:
+	// a row the tree already holds with the same label is left alone, so its date still says
+	// when it was last opened; a row that is missing, or whose label changed, is written.
+	useEffect(() => {
+		const waiting = Object.entries(earlyReads);
+		// step: nothing waits, or the tree is still unread (this runs again once it is)
+		if (!loaded || waiting.length === 0) return;
+		// step: off the waiting list first, so the re-render a write causes never judges them twice
+		setEarlyReads({});
+		// step: each read gets the rule a read made after the tree loaded gets
+		for (const [connectionId, label] of waiting) {
+			const node = tree.find((n) => n.group.id === connectionId);
+			if (rowWanted(node?.group, label, false)) void openAgent(connectionId, label);
+		}
+	}, [earlyReads, loaded, openAgent, tree]);
+
 	// ── Frames → controller ───────────────────────────────────────────────
 	useEffect(() => {
 		const offs = [
@@ -238,6 +259,13 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 					else next.delete(p.connectionId);
 					return next;
 				});
+				// step: before a read has set the tree, every connection looks missing, and writing its
+				// row then would stamp it used now though nobody opened it (a tab the host restored
+				// reads its agent first); the read is kept and judged once the tree is known
+				if (!loadedRef.current) {
+					setEarlyReads((cur) => ({ ...cur, [p.connectionId]: label }));
+					return;
+				}
 				// step: a frame's read is not an open here (a tab the host restored reads too), so it
 				// writes the row only when it is missing or the agent's name, icon or way changed
 				const node = treeRef.current.find((n) => n.group.id === p.connectionId);
