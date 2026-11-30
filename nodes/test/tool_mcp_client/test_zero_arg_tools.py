@@ -32,7 +32,8 @@ def _ensure_iglobal_import_stubs():
 
     A rocketlib already loaded is extended in place, never replaced, so its own
     exports stay; the names added to it are returned, for the import window to
-    take off it again.
+    take off it again. The node's modules load under a private package name,
+    never under the node's own.
     """
     # Step 1: the loaded rocketlib or a stand-in, given each engine name it lacks; the names added are remembered
     rocketlib = sys.modules.get('rocketlib') or types.ModuleType('rocketlib')
@@ -52,11 +53,13 @@ def _ensure_iglobal_import_stubs():
         if name not in sys.modules:
             sys.modules[name] = types.ModuleType(name)
 
-    # Step 3: the node's package, so its modules import by their package-relative names
-    if 'tool_mcp_client' not in sys.modules:
-        package = types.ModuleType('tool_mcp_client')
+    # Step 3: the node's package under a private name, so its modules import by their package-relative names and
+    # nothing is cached under 'tool_mcp_client', where a later import of the real package would find modules bound
+    # to these stand-ins; the test modules of this folder share it
+    if '_tool_mcp_client_under_test' not in sys.modules:
+        package = types.ModuleType('_tool_mcp_client_under_test')
         package.__path__ = [str(Path(_NODE_SRC).resolve())]
-        sys.modules['tool_mcp_client'] = package
+        sys.modules['_tool_mcp_client_under_test'] = package
     return added
 
 
@@ -66,17 +69,18 @@ _CORE_STUBS = ('rocketlib', 'ai', 'ai.common')
 _saved_core = {_name: sys.modules.get(_name) for _name in _CORE_STUBS}
 _added_to_rocketlib = _ensure_iglobal_import_stubs()
 try:
-    from tool_mcp_client.IGlobal import IGlobal  # noqa: E402
-    from tool_mcp_client.IInstance import IInstance  # noqa: E402
-    from tool_mcp_client.mcp_schema import (  # noqa: E402
+    from _tool_mcp_client_under_test.IGlobal import IGlobal  # noqa: E402
+    from _tool_mcp_client_under_test.IInstance import IInstance  # noqa: E402
+    from _tool_mcp_client_under_test.mcp_schema import (  # noqa: E402
         NOOP_ARG_NAME,
         normalize_tool_input_schema,
         strip_synthesized_args,
     )
-    from tool_mcp_client.mcp_stdio_client import McpStdioClient, McpToolDef  # noqa: E402
+    from _tool_mcp_client_under_test.mcp_stdio_client import McpStdioClient, McpToolDef  # noqa: E402
 finally:
     # The names added to a rocketlib loaded before come off it again (the node's modules keep what they imported),
-    # then every sys.modules entry is put back, so no stub outlives the import
+    # then the three core entries are put back, so no stub outlives the import; the node's modules stay cached only
+    # under their private package name
     if _saved_core['rocketlib'] is not None:
         for _attr in _added_to_rocketlib:
             delattr(_saved_core['rocketlib'], _attr)

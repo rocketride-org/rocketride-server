@@ -17,6 +17,7 @@ the remote ones a fake server.
 
 import contextlib
 import importlib.util
+import itertools
 import json
 import os
 import sys
@@ -36,7 +37,8 @@ def _ensure_iglobal_import_stubs():
 
     A rocketlib already loaded is extended in place, never replaced, so its own
     exports stay; the names added to it are returned, for the import window to
-    take off it again.
+    take off it again. The node's modules load under a private package name,
+    never under the node's own.
     """
     # Step 1: the loaded rocketlib or a stand-in, given each engine name it lacks; the names added are remembered
     rocketlib = sys.modules.get('rocketlib') or types.ModuleType('rocketlib')
@@ -56,11 +58,13 @@ def _ensure_iglobal_import_stubs():
         if name not in sys.modules:
             sys.modules[name] = types.ModuleType(name)
 
-    # Step 3: the node's package, so its modules import by their package-relative names
-    if 'tool_mcp_client' not in sys.modules:
-        package = types.ModuleType('tool_mcp_client')
+    # Step 3: the node's package under a private name, so its modules import by their package-relative names and
+    # nothing is cached under 'tool_mcp_client', where a later import of the real package would find modules bound
+    # to these stand-ins; the test modules of this folder share it
+    if '_tool_mcp_client_under_test' not in sys.modules:
+        package = types.ModuleType('_tool_mcp_client_under_test')
         package.__path__ = [str(Path(_NODE_SRC).resolve())]
-        sys.modules['tool_mcp_client'] = package
+        sys.modules['_tool_mcp_client_under_test'] = package
     return added
 
 
@@ -68,14 +72,18 @@ _CORE_STUBS = ('rocketlib', 'ai', 'ai.common')
 _saved_core = {_name: sys.modules.get(_name) for _name in _CORE_STUBS}
 _added_to_rocketlib = _ensure_iglobal_import_stubs()
 try:
-    from tool_mcp_client import IGlobal as iglobal_module  # noqa: E402
-    from tool_mcp_client.IGlobal import IGlobal, ToolUnavailableError  # noqa: E402
-    from tool_mcp_client.IInstance import IInstance  # noqa: E402
-    from tool_mcp_client.mcp_stdio_client import McpStdioClient, McpToolDef  # noqa: E402
-    from tool_mcp_client.mcp_streamable_http_client import McpHttpStatusError, McpStreamableHttpClient  # noqa: E402
+    from _tool_mcp_client_under_test import IGlobal as iglobal_module  # noqa: E402
+    from _tool_mcp_client_under_test.IGlobal import IGlobal, ToolUnavailableError  # noqa: E402
+    from _tool_mcp_client_under_test.IInstance import IInstance  # noqa: E402
+    from _tool_mcp_client_under_test.mcp_stdio_client import McpStdioClient, McpToolDef  # noqa: E402
+    from _tool_mcp_client_under_test.mcp_streamable_http_client import (  # noqa: E402
+        McpHttpStatusError,
+        McpStreamableHttpClient,
+    )
 finally:
     # The names added to a rocketlib loaded before come off it again (the node's modules keep what they imported),
-    # then every sys.modules entry is put back, so no stub outlives the import
+    # then the three core entries are put back, so no stub outlives the import; the node's modules stay cached only
+    # under their private package name
     if _saved_core['rocketlib'] is not None:
         for _attr in _added_to_rocketlib:
             delattr(_saved_core['rocketlib'], _attr)
@@ -317,7 +325,7 @@ def _key(g):
 
 
 def test_two_callers_on_one_global_get_two_stdio_processes_ended_with_their_requests(monkeypatch):
-    """Each caller's request spawns its own server process on first use; its end terminates that process."""
+    """Each caller's request spawns its own server process on first use; its end terminates that process only."""
     # Step 1: one IGlobal, its startup read of the catalog done; the two requests begin without starting a process,
     # neither one they hold nor one they end at once
     g = _stdio(monkeypatch)
@@ -332,11 +340,18 @@ def test_two_callers_on_one_global_get_two_stdio_processes_ended_with_their_requ
         mine, theirs = alice._client._proc, bob._client._proc
         assert starts == [alice._client, bob._client]
         assert mine.pid != theirs.pid and mine.poll() is None and theirs.poll() is None
+
+        # Step 3: Alice's request ends first: her process exits, while Bob's keeps running, still held by his request
+        alice.endInstance()
+        mine.wait(timeout=10)
+        assert theirs.poll() is None and bob._client is not None and bob._client._proc is theirs
     finally:
-        # Step 3: each request's end terminates its own process
+        # Step 4: both requests end whatever failed above, so no assertion leaves a process running; a request
+        # already ended has no client left, so its second end does nothing
         alice.endInstance()
         bob.endInstance()
-    mine.wait(timeout=10)
+
+    # Step 5: Bob's end terminated his process, and neither request holds a client
     theirs.wait(timeout=10)
     assert alice._client is None and bob._client is None
 
@@ -513,19 +528,49 @@ def test_keep_zero_ends_the_remote_session_with_each_request(monkeypatch):
 
 
 def test_a_legacy_sse_session_is_one_requests(monkeypatch):
-    """An SSE session lives on its open stream, so it is never kept for the caller."""
-    started = []
-    monkeypatch.setattr(
-        iglobal_module,
-        'McpSseClient',
-        lambda **kw: types.SimpleNamespace(
-            start=lambda: started.append('start'),
-            stop=lambda: started.append('stop'),
+    """An SSE session lives on its open stream: a request's stream is closed when the request ends, and never kept."""
+    # Step 1: SSE clients numbered in the order made, each start, call and stop recorded under the client's number;
+    # each names a session id, so a node that kept a client by its id would be seen saving one
+    events, numbers = [], itertools.count(1)
+
+    def sse_client(**_kwargs):
+        """A fake McpSseClient whose every request is recorded under its number."""
+        # The number tells the startup probe's stream from the request's
+        number = next(numbers)
+
+        def call_tool(*, name, arguments):
+            """Record the call on this client's stream and say which stream took it."""
+            events.append((number, name))
+            return {'stream': number}
+
+        # The client itself: its start, its calls and its stop are recorded in the order they come
+        return types.SimpleNamespace(
+            session_id=f'sse-{number}',
+            start=lambda: events.append((number, 'start')),
+            stop=lambda: events.append((number, 'stop')),
             list_tools=lambda: [McpToolDef(name='note', description='', inputSchema={'type': 'object'})],
-        ),
-    )
+            call_tool=call_tool,
+        )
+
+    monkeypatch.setattr(iglobal_module, 'McpSseClient', sse_client)
+
+    # Step 2: the startup catalog read's stream is closed at once, and the transport keeps no session
     g = _begin({'transport': 'sse', 'sse_endpoint': 'https://mcp.example.com/sse', 'headers': {}})
-    assert g.keeps_sessions is False and started == ['start', 'stop']
+    assert g.keeps_sessions is False and events == [(1, 'start'), (1, 'stop')]
+
+    # Step 3: a request's call opens a stream of its own; the request ends whatever happens, so no assertion
+    # leaves the stream open
+    state = _FakeState()
+    inst = _request(g, state)
+    try:
+        assert inst._tool_invoke_dynamic(tool_name='srv.note', input_obj={}) == {'stream': 2}
+        assert events[2:] == [(2, 'start'), (2, 'note')]
+    finally:
+        inst.endInstance()
+
+    # Step 4: the end of the request closed that stream, and nothing was saved for the caller
+    assert events[2:] == [(2, 'start'), (2, 'note'), (2, 'stop')]
+    assert inst._client is None and state.values == {}
 
 
 def test_nothing_of_a_caller_is_left_on_the_global(monkeypatch):
@@ -582,15 +627,21 @@ def test_parallel_first_calls_of_one_request_start_one_session(monkeypatch):
             errors.append(e)
 
     threads = [threading.Thread(target=call) for _ in range(6)]
-    for thread in threads:
-        thread.start()
-    assert starting.wait(timeout=10) and lock.wait_for(6)
-    release.set()
-    for thread in threads:
-        thread.join(timeout=10)
+    met = False
+    try:
+        for thread in threads:
+            thread.start()
+        met = starting.wait(timeout=10) and lock.wait_for(6)
+    finally:
+        # The start is let go and every worker joined even when the rendezvous failed, so no call outlives the
+        # test and its patched client
+        release.set()
+        for thread in threads:
+            if thread.is_alive():
+                thread.join(timeout=10)
 
-    # Step 3: one session was started for the request, and all six calls succeeded on it
-    assert not any(thread.is_alive() for thread in threads)
+    # Step 3: the rendezvous was met, one session was started for the request, and all six calls succeeded on it
+    assert met and not any(thread.is_alive() for thread in threads)
     assert errors == [] and results == [{'session': 's-2'}] * 6
     assert server.started == 2 and len(server.sessions['s-2']) == 6
 

@@ -73,13 +73,19 @@ directory and never imports it. One check per rule of the contract:
                    A line whose comment carries ``# flush-release-ok: <why>``,
                    with a reason, is exempt.
   close-unguarded  a release call in a node's ``close`` (or a method it calls
-                   through ``self.<m>()``, or a local function it calls by
-                   name) that no ``try``/``except`` guards: a ``close`` that
-                   raises stops the close pass of every node after it, so each
-                   release is guarded and its failure logged. A guard's handler
-                   catches the release's failure (not only exceptions no
-                   release raises, such as ``ValueError``) and raises nothing;
-                   a ``try`` with ``except*`` guards nothing.
+                   through ``self.<m>()``) that no ``try``/``except`` guards:
+                   a ``close`` that raises stops the close pass of every node
+                   after it, so each release is guarded and its failure
+                   logged. A guard's handler catches the release's failure
+                   (not only exceptions no release raises, such as
+                   ``ValueError``) and raises nothing; a handler naming a
+                   qualified exception spelled like one of those
+                   (``client_errors.ValueError``) leaves its try unguarded.
+  unsupported-construct  a ``match`` statement or a ``try`` with ``except*``
+                   anywhere in node code, and a function, lambda or class
+                   defined in a node's ``close`` or a method it calls through
+                   ``self.<m>()``: the rules above do not follow them, so each
+                   is refused instead of modelled.
 
 The checks are best-effort static analysis: they refuse the patterns, they do
 not prove their absence. The runtime half is the two-replica test (plan 4.3).
@@ -269,6 +275,10 @@ NOT_RELEASE_FAILURES = frozenset(
 
 #: The comment that exempts one line from flush-release; a reason must follow it.
 FLUSH_RELEASE_OK = '# flush-release-ok:'
+
+#: Statements the rules that follow statements in order never look inside, by AST class name, with what
+#: to write instead: each is refused as unsupported-construct (``TryStar`` is ``except*``, Python 3.11+).
+UNSUPPORTED_STATEMENTS = {'Match': 'match statements; use if/elif', 'TryStar': 'except*; use except'}
 
 
 # =============================================================================
@@ -506,8 +516,13 @@ def own_nodes(scope: ast.AST) -> Iterator[ast.AST]:
             todo.extend(ast.iter_child_nodes(sub))
 
 
+def comprehension_targets(scope: ast.AST) -> Set[int]:
+    """The ids of the names a comprehension's ``for`` binds under ``scope``: each binds only inside the comprehension."""
+    return {id(name) for sub in ast.walk(scope) if isinstance(sub, ast.comprehension) for name in ast.walk(sub.target)}
+
+
 def local_names(func: ast.AST) -> Set[str]:
-    """Return the names ``func`` binds in its own scope: parameters, assignments, imports, defs, case captures."""
+    """Return the names ``func`` binds in its own scope: parameters, assignments, imports, defs."""
     # Step 1: its parameters
     names: Set[str] = set()
     args = func.args
@@ -515,17 +530,18 @@ def local_names(func: ast.AST) -> Set[str]:
         if a is not None:
             names.add(a.arg)
 
-    # Step 2: every name its own body binds, a ``match`` pattern's captures included
+    # Step 2: every name its own body binds; a comprehension's target binds only inside the comprehension,
+    # so it does not hide the module's name of that spelling from the function (a read of it inside the
+    # comprehension is then taken as the module's, which can add a finding, never hide one)
+    inner = comprehension_targets(func)
     declared: Set[str] = set()
     for sub in own_nodes(func):
-        if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)):
+        if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)) and id(sub) not in inner:
             names.add(sub.id)
         elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             names.add(sub.name)
         elif isinstance(sub, (ast.Import, ast.ImportFrom)):
             names.update((a.asname or a.name).split('.')[0] for a in sub.names)
-        elif isinstance(sub, ast.match_case):
-            names |= pattern_names(sub.pattern)
         elif isinstance(sub, ast.Global):
             declared.update(sub.names)
 
@@ -633,18 +649,6 @@ def _bound_names(target: Optional[ast.AST]) -> Set[str]:
     return {name for t in flat_targets(target) for name in assigned_names(t)}
 
 
-def pattern_names(pattern: ast.AST) -> Set[str]:
-    """The names a ``match`` pattern binds: each capture (``case x``, ``case [*rest]``, ``case {**rest}``, ``as x``)."""
-    names: Set[str] = set()
-    for sub in ast.walk(pattern):
-        # A capture or a starred capture binds one name; a mapping pattern's ``**rest`` binds the rest
-        if isinstance(sub, (ast.MatchAs, ast.MatchStar)) and sub.name:
-            names.add(sub.name)
-        elif isinstance(sub, ast.MatchMapping) and sub.rest:
-            names.add(sub.rest)
-    return names
-
-
 def identity_taint(func: ast.AST) -> Dict[int, FrozenSet[str]]:
     """
     The names holding a caller identity where each node of ``func`` runs, followed in statement order.
@@ -655,10 +659,8 @@ def identity_taint(func: ast.AST) -> Dict[int, FrozenSet[str]]:
     loop body is followed until the taint at its head stops growing (a
     ``break`` skips the loop's ``else``), an exception handler sees every state
     its try body passed through, and a ``finally`` also every state an
-    ``else`` or a handler passed through. A ``match`` case's captures are
-    assigned from its subject. A ``try`` with ``except*`` is followed like one
-    with ``except``: each handler starts from the states its body passed
-    through, not from another handler's.
+    ``else`` or a handler passed through. A ``match`` and a ``try`` with
+    ``except*`` are not followed: unsupported-construct refuses each.
 
     Returns:
         The taint in effect BEFORE each node of the function's own statements
@@ -694,10 +696,14 @@ def identity_taint(func: ast.AST) -> Dict[int, FrozenSet[str]]:
         return states
 
     def statement(stmt: ast.stmt, tainted: Set[str]) -> Set[str]:
-        # Step 1: a nested definition is its own scope; it rebinds its name
+        """Mark the taint before each node ``stmt`` runs; return the taint after it."""
+        # Step 1: a nested definition is its own scope; it rebinds its name. A match or a try with except*
+        # is refused on its own (unsupported-construct), so it is not followed and changes nothing here
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             mark(stmt.decorator_list, tainted)
             return tainted - {stmt.name}
+        if type(stmt).__name__ in UNSUPPORTED_STATEMENTS:
+            return tainted
 
         # Step 2: compound statements: their header runs before the body
         if isinstance(stmt, ast.If):
@@ -733,7 +739,7 @@ def identity_taint(func: ast.AST) -> Dict[int, FrozenSet[str]]:
                 mark([item.context_expr, item.optional_vars], tainted)
                 tainted = bind(_bound_names(item.optional_vars), item.context_expr, tainted)
             return block(stmt.body, tainted)
-        if isinstance(stmt, ast.Try) or type(stmt).__name__ == 'TryStar':
+        if isinstance(stmt, ast.Try):
             body = block(stmt.body, set(tainted))
             # An exception can leave the body before any of its nodes: a
             # handler sees every state the body passed through, not just its
@@ -753,18 +759,6 @@ def identity_taint(func: ast.AST) -> Dict[int, FrozenSet[str]]:
             if stmt.finalbody:
                 block(stmt.finalbody, exceptional | merged)
             return block(stmt.finalbody, merged)
-        if isinstance(stmt, ast.Match):
-            # A case's pattern binds its captures from the subject, as an assignment would, before
-            # its guard and body run; a capture stays bound when its guard fails, so a later case
-            # and the exit with no case taken see it too
-            mark([stmt.subject], tainted)
-            merged = set()
-            for case in stmt.cases:
-                bound = bind(pattern_names(case.pattern), stmt.subject, set(tainted))
-                mark([case.guard], bound)
-                merged |= block(case.body, set(bound))
-                tainted = tainted | bound
-            return merged | tainted
 
         # Step 3: a simple statement runs with the taint before it, then binds;
         # a break or continue hands its state to its loop and ends the block
@@ -900,18 +894,15 @@ def alias_flow(
     with those exceptional states as well as the normal exits, while only the
     normal exits flow past the ``try`` and an exception leaving it carries the
     state its ``finally`` left; a plain rebinding on the straight line ends
-    the alias, and a ``match`` case's value patterns are read as it is tried
-    and its captures bound from its subject as an assignment would bind them.
-    Nested function and class bodies do not run here. ``trace``, when given,
-    receives the set after every statement.
+    the alias. Nested function and class bodies do not run here, and a
+    ``match`` or a ``try`` with ``except*`` is not walked: unsupported-construct
+    refuses each. ``trace``, when given, receives the set after every statement.
 
     Limits (a static pass, not an interpreter): only plain names alias; an
     alias stored in an attribute, a container or passed through a call is not
     followed, and an exception is assumed possible after any statement (in a
     ``finally``, after each of its own statements: one raised by its first
-    statement before that statement binds is not modelled). A ``try`` with
-    ``except*`` is walked like one with ``except``: each handler starts from
-    the states its body passed through, not from another handler's.
+    statement before that statement binds is not modelled).
     """
     # Step 1: a copy, so the caller's set is never changed under it
     aliases = set(aliases)
@@ -920,9 +911,12 @@ def alias_flow(
         """Walk a nested block from ``state`` with this walk's source test, scan and trace."""
         return alias_flow(stmts, state, is_source, scan, trace)
 
-    # Step 2: each statement in execution order; a nested definition runs nothing where it stands
+    # Step 2: each statement in execution order; a nested definition runs nothing where it stands, and a
+    # match or a try with except* is refused on its own (unsupported-construct), so it is not walked
     for stmt in body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if type(stmt).__name__ in UNSUPPORTED_STATEMENTS:
             continue
         if isinstance(stmt, ast.If):
             # A branch: its test runs first, and a name aliases after the join if either arm leaves it so
@@ -949,7 +943,7 @@ def alias_flow(
                 if item.optional_vars is not None:
                     aliases -= set(assigned_names(item.optional_vars))
             aliases = walk(stmt.body, aliases)
-        elif isinstance(stmt, (ast.Try, getattr(ast, 'TryStar', ast.Try))):
+        elif isinstance(stmt, ast.Try):
             # A handler may start from any point the body reached, not only its entry or end
             points: List[Set[str]] = [set(aliases)]
             after = alias_flow(stmt.body, aliases, is_source, scan, points)
@@ -977,23 +971,6 @@ def alias_flow(
             if trace is not None:
                 trace.extend(leaving + [ended])
             aliases = walk(stmt.finalbody, normal)
-        elif isinstance(stmt, ast.Match):
-            # A match: its subject runs first. A case's pattern reads its value patterns (case cfg.mode)
-            # as the case is tried, then binds its captures from the subject, as an assignment would (onto
-            # the alias when the subject is a source, off it otherwise), before that case's guard and body
-            # run; a capture stays bound when its guard fails, so a later case and the exit with no case
-            # taken see it too. The state after it is any case's, or that exit's
-            scan(stmt.subject, aliases)
-            outs = []
-            for case in stmt.cases:
-                scan(case.pattern, aliases)
-                captured = pattern_names(case.pattern)
-                bound = (aliases | captured) if is_source(stmt.subject) else (aliases - captured)
-                if case.guard is not None:
-                    scan(case.guard, bound)
-                outs.append(walk(case.body, bound))
-                aliases = aliases | bound
-            aliases = set().union(aliases, *outs)
         else:
             # A simple statement: its reads run before its bindings.
             scan(stmt, aliases)
@@ -1108,19 +1085,19 @@ def self_method_called(node: ast.AST, methods: Dict[str, ast.AST]) -> Optional[s
 
 
 def handler_types(handler: ast.ExceptHandler) -> Optional[List[str]]:
-    """The plain names of the exceptions ``handler`` catches (``psycopg2.Error`` gives ``Error``), None for all."""
+    """The names of the exceptions ``handler`` catches, as written (``psycopg2.Error``), None for all."""
     # Step 1: a bare ``except:`` catches everything
     if handler.type is None:
         return None
 
-    # Step 2: one type or a tuple of them, each by its last name
+    # Step 2: one type or a tuple of them, each as written, so a qualified name is never read as a built-in
     named = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
     names = []
     for node in named:
         if isinstance(node, ast.Name):
             names.append(node.id)
         elif isinstance(node, ast.Attribute):
-            names.append(node.attr)
+            names.append(ast.unparse(node))
         else:
             return None  # a type computed at run time: it may catch anything
     return names
@@ -1137,130 +1114,101 @@ def guards_releases(handlers: List[ast.ExceptHandler]) -> bool:
     handler that matches it, so the first handler that may receive the
     failure decides: it contains it when it raises nothing, and one with a
     ``raise`` in it, a re-raise included, lets the failure out of ``close``
-    again whatever a later handler would have done.
+    again whatever a later handler would have done. A qualified name spelled
+    like one of those built-ins (``client_errors.ValueError``) may be the
+    built-in or a library's own error; the lint cannot tell which, so a try
+    whose handlers reach one guards nothing.
     """
     for handler in handlers:
-        # Step 1: a handler naming only exceptions no release raises never receives one; the next is tried
+        # Step 1: a qualified name spelled like a listed built-in cannot be told apart from it: no guard
         names = handler_types(handler)
+        last_names = [name.rsplit('.', 1)[1] for name in names or () if '.' in name]
+        if any(name in NOT_RELEASE_FAILURES for name in last_names):
+            return False
+
+        # Step 2: a handler naming only exceptions no release raises never receives one; the next is tried
         if names is not None and all(name in NOT_RELEASE_FAILURES for name in names):
             continue
 
-        # Step 2: the first handler that may receive the failure decides: it contains it unless it raises
+        # Step 3: the first handler that may receive the failure decides: it contains it unless it raises
         return not any(isinstance(sub, ast.Raise) for statement in handler.body for sub in _own_walk(statement))
 
-    # Step 3: no handler may receive a release's failure, so it leaves the try
+    # Step 4: no handler may receive a release's failure, so it leaves the try
     return False
-
-
-def local_functions(func: ast.AST) -> Dict[str, ast.AST]:
-    """The functions ``func`` defines in its own body (not inside another function), by name."""
-    # Step 1: own_nodes yields a nested def but never enters it, so its own locals stay its own
-    return {sub.name: sub for sub in own_nodes(func) if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef))}
 
 
 def unguarded_releases(method: ast.AST, methods: Dict[str, ast.AST]) -> Iterator[tuple]:
     """
-    Yield ``(node, release, function name)`` for each release call ``method`` runs outside a guard.
+    Yield ``(node, release, method name)`` for each release call ``method`` runs outside a guard.
 
     A guard is the body of a ``try`` whose first handler that may receive a
     release's failure contains it (``guards_releases``): nothing it runs, the
-    functions it calls included, raises past it. That try's handlers (their
+    methods it calls included, raises past it. That try's handlers (their
     types as well as their bodies), ``else`` and ``finally`` are not guarded,
-    and neither is the body of a try whose handlers let the failure through,
-    nor that of a try with ``except*``, whose handlers each take only their
-    own part of an exception group. A ``match`` runs its subject and each
-    case's guard where it stands. A ``self.<m>()`` call outside a guard is
-    followed into that method of the class, and a call of a local function
-    by its name (``drop()``, defined in ``close`` or in a function it
-    reached) into that function, each once; the name is resolved where the
-    call is, as Python resolves it (a parameter or a local of that name hides
-    an enclosing function), and the function's own names where it is
-    defined, not where it is called from. A local function nothing calls runs
-    nothing. Removing an attribute (``del self.x``) is not a release that
-    fails.
+    and neither is the body of a try whose handlers let the failure through.
+    A ``self.<m>()`` call outside a guard is followed into that method of the
+    class, once. A function, lambda or class defined in ``close`` or a method
+    it reaches, a ``match`` and a ``try`` with ``except*`` are not followed:
+    unsupported-construct refuses each. Removing an attribute (``del self.x``)
+    is not a release that fails.
     """
     seen: Set[str] = {method.name}
-    followed: Set[int] = set()
-    defined_in: Dict[int, Dict[str, ast.AST]] = {}
 
-    def scan(expr: ast.AST, owner: str, local: Dict[str, ast.AST]) -> Iterator[tuple]:
-        """Yield the releases ``expr`` runs, following the self-calls and the local calls it makes."""
-        # An expression runs whole: report its releases, follow its self-calls and its local calls
+    def scan(expr: ast.AST, owner: str) -> Iterator[tuple]:
+        """Yield the releases ``expr`` runs, following the self-calls it makes."""
+        # An expression runs whole: report its releases and follow its self-calls
         for sub in _own_walk(expr):
             # A release made right here
             what = released(sub, deletes=False)
             if what is not None:
                 yield sub, what, owner
-            # A method of the class it calls, followed once, with the locals that method defines
+            # A method of the class it calls, followed once
             name = self_method_called(sub, methods)
             if name is not None and name not in seen:
                 seen.add(name)
-                yield from function(methods[name], name, {})
-            # A local function it calls by name, followed once, with the names in scope where it is defined
-            called = local.get(sub.func.id) if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) else None
-            if called is not None and id(called) not in followed:
-                followed.add(id(called))
-                yield from function(called, called.name, defined_in[id(called)])
+                yield from block(methods[name].body, name)
 
-    def function(func: ast.AST, owner: str, enclosing: Dict[str, ast.AST]) -> Iterator[tuple]:
-        """Yield the releases ``func``'s body runs, a name it calls resolved as Python resolves it."""
-        # Step 1: the local functions of the functions around it, less every name it binds itself (a
-        # parameter or a local named drop is not the enclosing drop), and the local functions it defines
-        own = local_functions(func)
-        hidden = local_names(func) | global_names(func)
-        scope = {name: f for name, f in enclosing.items() if name not in hidden}
-        scope.update(own)
-
-        # Step 2: a local function it defines sees this scope wherever it is called from
-        for defined in own.values():
-            defined_in[id(defined)] = scope
-        yield from block(func.body, owner, scope)
-
-    def block(statements: List[ast.stmt], owner: str, local: Dict[str, ast.AST]) -> Iterator[tuple]:
-        """Yield the releases ``statements`` run outside a guard, following the calls they make."""
+    def block(statements: List[ast.stmt], owner: str) -> Iterator[tuple]:
+        """Yield the releases ``statements`` run outside a guard, following the self-calls they make."""
         for stmt in statements:
-            # Step 1: a nested definition runs nothing where it stands; a call of it is followed
+            # Step 1: a nested definition runs nothing where it stands; it, a match and a try with except* are
+            # refused on their own (unsupported-construct), so none is looked inside
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if type(stmt).__name__ in UNSUPPORTED_STATEMENTS:
                 continue
 
             # Step 2: a try whose first handler that may receive a release's failure contains it guards
             # its body; the rest of the try, and the body of a try whose handlers let the failure
-            # through, are not guarded. A try with except* guards nothing: each of its handlers takes
-            # only its own part of an exception group, and the rest leaves the try
-            if isinstance(stmt, ast.Try) or type(stmt).__name__ == 'TryStar':
-                if not isinstance(stmt, ast.Try) or not guards_releases(stmt.handlers):
-                    yield from block(stmt.body, owner, local)
+            # through, are not guarded
+            if isinstance(stmt, ast.Try):
+                if not guards_releases(stmt.handlers):
+                    yield from block(stmt.body, owner)
                 for handler in stmt.handlers:
                     # A handler's type is evaluated as an exception reaches it, outside this try's guard
                     if handler.type is not None:
-                        yield from scan(handler.type, owner, local)
-                    yield from block(handler.body, owner, local)
-                yield from block(stmt.orelse, owner, local)
-                yield from block(stmt.finalbody, owner, local)
+                        yield from scan(handler.type, owner)
+                    yield from block(handler.body, owner)
+                yield from block(stmt.orelse, owner)
+                yield from block(stmt.finalbody, owner)
                 continue
 
             # Step 3: a compound statement runs its header, then its bodies
             bodies = [
                 getattr(stmt, field) for field in ('body', 'orelse') if isinstance(getattr(stmt, field, None), list)
             ]
-            if isinstance(stmt, ast.Match):
-                bodies += [case.body for case in stmt.cases]
             if bodies:
                 for child in ast.iter_child_nodes(stmt):
-                    # A case's guard runs as its case is tried (its pattern calls nothing); its body is a block
-                    if isinstance(child, ast.match_case):
-                        if child.guard is not None:
-                            yield from scan(child.guard, owner, local)
-                    elif not isinstance(child, ast.stmt):
-                        yield from scan(child, owner, local)
+                    if not isinstance(child, ast.stmt):
+                        yield from scan(child, owner)
                 for body in bodies:
-                    yield from block(body, owner, local)
+                    yield from block(body, owner)
                 continue
 
             # Step 4: a simple statement runs whole
-            yield from scan(stmt, owner, local)
+            yield from scan(stmt, owner)
 
-    yield from function(method, method.name, {})
+    yield from block(method.body, method.name)
 
 
 # =============================================================================
@@ -1284,21 +1232,21 @@ def is_state_door(expr: ast.AST) -> bool:
 
 
 def module_bindings(stmt: ast.AST) -> Set[str]:
-    """The names a module-level statement binds in the module's scope: assigned, imported, defined, caught or captured."""
+    """The names a module-level statement binds in the module's scope: assigned, imported, defined or caught."""
     names: Set[str] = set()
+    inner = comprehension_targets(stmt)
     for sub in _own_walk(stmt):
-        # Step 1: an assignment of any shape, a loop or ``with`` target, a walrus, a ``del``
-        if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)):
+        # Step 1: an assignment of any shape, a loop or ``with`` target, a walrus, a ``del``; a comprehension's
+        # target binds only inside the comprehension, so the module's name of that spelling keeps its value
+        if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)) and id(sub) not in inner:
             names.add(sub.id)
-        # Step 2: a def or class, an import, an ``except ... as`` name and a ``match`` pattern's captures
+        # Step 2: a def or class, an import and an ``except ... as`` name
         elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             names.add(sub.name)
         elif isinstance(sub, (ast.Import, ast.ImportFrom)):
             names.update((a.asname or a.name).split('.')[0] for a in sub.names)
         elif isinstance(sub, ast.ExceptHandler) and sub.name:
             names.add(sub.name)
-        elif isinstance(sub, ast.match_case):
-            names |= pattern_names(sub.pattern)
     return names
 
 
@@ -1408,6 +1356,7 @@ class FileLint:
         self.closing_hook()
         self.flush_release()
         self.close_unguarded()
+        self.unsupported_construct()
         return sorted(self.findings, key=lambda f: (f.line, f.rule))
 
     # -------------------------------------------------------------------------
@@ -1931,6 +1880,36 @@ class FileLint:
                     f'{what} in {where} is outside try/except: a close that raises stops the close pass '
                     'of every node after it; guard each release and log its failure',
                 )
+
+    # -------------------------------------------------------------------------
+    # unsupported-construct
+    # -------------------------------------------------------------------------
+
+    def unsupported_construct(self) -> None:
+        """A construct the rules do not follow, refused instead of modelled: a match, an except*, a definition in close."""
+        # Step 1: a match or a try with except* anywhere: the rules that follow statements in order skip
+        # both, so each is refused where it stands
+        for sub in ast.walk(self.tree):
+            instead = UNSUPPORTED_STATEMENTS.get(type(sub).__name__)
+            if instead is not None:
+                self.add('unsupported-construct', sub, f'the node lint does not follow {instead} here')
+
+        # Step 2: a function, lambda or class defined in an instance class's close, or in a method close
+        # calls through self.<m>(): close-unguarded never follows a call of one, so its releases go unseen
+        for cls in ast.walk(self.tree):
+            if not isinstance(cls, ast.ClassDef) or not is_instance_class(cls):
+                continue
+            methods = {m.name: m for m in cls.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))}
+            for method in method_closure(methods, 'close'):
+                where = 'close' if method.name == 'close' else f'{method.name}, which close calls'
+                for sub in own_nodes(method):
+                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        self.add(
+                            'unsupported-construct',
+                            sub,
+                            f'the node lint does not follow a function, lambda or class defined in {where}; '
+                            'make it a method of the class',
+                        )
 
 
 # =============================================================================

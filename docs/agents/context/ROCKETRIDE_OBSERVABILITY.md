@@ -558,7 +558,7 @@ Sent the same way as `rrext_monitor`:
 | Command                 | `arguments`                                                                      | Returns          | Purpose                            |
 | ----------------------- | -------------------------------------------------------------------------------- | ---------------- | ---------------------------------- |
 | `auth`                  | `{ auth, clientName?, clientVersion? }`                                          | `{ success }`    | Required first message             |
-| `rrext_get_task_status` | - (uses `token`, the control id)                                                 | `TASK_STATUS` (carries `controlId`) | Fetch current status synchronously |
+| `rrext_get_task_status` | - (uses `token`, the control id)                                                 | `TASK_STATUS` (carries `controlId` and `address`) | Fetch current status synchronously |
 | `rrext_get_token`       | `{ projectId, source }`                                                          | `{ token }`      | Resolve a running task's control id (finds a control another session started; a restart keeps the id) |
 | `execute`               | `{ pipeline, token?, threads?, args?, useExisting?, ttl?, pipelineTraceLevel? }` | `{ token, address, ... }` | Start a pipeline; `token` is the control id (transient, never persist it), `address` the stable identity; `pipeline.project_id` is required (`invalid_argument`) |
 | `terminate`             | - (uses `token`, the control id)                                                 | -                | Stop a running pipeline; the control is removed at once |
@@ -742,12 +742,16 @@ your backfill and crash-recovery source.
    is the key. The `controlId` on `apaevt_task` is the `token` your own
    `execute` responses return.
 6. Reconnect on disconnect; the SDK handles auto-resubscribe of monitors,
-   and the next `running` snapshot lists what runs now (by address, with no
-   `controlId`), so an open row whose address it no longer lists ended while
-   you slept. A listed address may have ended and begun again meanwhile, and
-   the recorded run streams (§8) do not hold the server's `end` for a moved
-   control or its `begin` for a control that joined an engine (§5.1): mark
-   an open row that spans the gap as uncertain.
+   and the next `running` snapshot lists what runs now by address (each
+   entry's `id`) with no `controlId`. Read an open row's address with
+   `rrext_get_task_status`, sending its `controlId` as `token`: the reply
+   carries both `controlId` and `address` (§6). An open row whose address
+   the snapshot no longer lists ended while you slept; close one whose
+   lookup is refused too, since its control is gone or no longer one you
+   may watch. An open row whose address is listed may still have ended,
+   and begun again, meanwhile, and the recorded run streams (§8) do not
+   hold the server's `end` for a moved control or its `begin` for a control
+   that joined an engine (§5.1): mark it uncertain.
 7. If you need full per-component data flow, ensure pipelines are launched
    with `pipelineTraceLevel: "summary"` (or `"full"` for debugging). Without
    it `apaevt_flow` does not fire.

@@ -121,8 +121,9 @@ statements there and ends with `commit` or `rollback` and the pipe's close. The
 server reaps a pipe that receives no call for 60 seconds and rolls its
 transaction back; the SDK sends no keepalive, so keep a transaction's statements
 together. The node's insert lanes on that pipe join the open transaction and
-see its uncommitted writes, each batch in a savepoint, so a failed batch undoes
-only itself. Its generated-query tools and its questions lane are refused while
+see its uncommitted writes, each batch in a savepoint that a failed batch is
+rolled back to (what that undoes is what a rollback undoes, below). Its
+generated-query tools and its questions lane are refused while
 the transaction is open: send the transaction's SQL with `tx.query()`, or
 commit or roll back first.
 
@@ -132,7 +133,7 @@ commit or roll back first.
 | `database.transaction` | `database.transaction({ token, nodeId? }): Promise<DatabaseTransaction>`; `database.transaction({ token, nodeId? }, fn): Promise<T>` | Begin a transaction on a pipe of its own. With `fn`: commits when it resolves, rolls back when it rejects, closes the pipe either way, and returns its result. With no `nodeId` only `begin` is broadcast: the transaction's later calls go to the node that answered it (`begin`'s answer names it as `nodeId`). A server whose `begin` names no node leaves them broadcast, so pass `nodeId` when the pipeline has more than one node with an `execute` tool. |
 | `DatabaseTransaction.query` | `tx.query({ sql, params?, rowMode? }): Promise<{ rows, affected_rows, truncated? }>` | Run a statement inside the transaction. A failed statement leaves it open for a rollback (or a rollback to a savepoint). |
 | `DatabaseTransaction.commit` | `tx.commit(): Promise<{ ok }>` | Commit and close the pipe, whatever the commit answers. A refused commit rejects with a `PipeException` whose `code` is `TRANSACTION_NOT_COMMITTED` only when nothing was written in the transaction (a savepoint statement aside), and then nothing was committed. Every other failure, an answer that never came included, leaves the outcome unknown: once any statement or insert-lane batch was sent in the transaction, whatever its SQL, some of it may be in the database, so neither a transaction of plain inserts lost with its connection nor, on PostgreSQL, a commit refused after a failed statement carries the code. |
-| `DatabaseTransaction.rollback` | `tx.rollback(): Promise<{ ok }>` | Roll back and close the pipe; once the transaction has ended it never rejects. `ok: true` only when it certainly ended without a commit; `ok: false` when it committed or a commit's outcome is unknown, so its work must not be repeated then. A rollback cannot undo what is already durable, though it answers `ok: true`: work a statement committed implicitly (MySQL DDL inside the transaction, and what ran before it), or anything on a database without transactions. |
+| `DatabaseTransaction.rollback` | `tx.rollback(): Promise<{ ok }>` | Roll back and close the pipe; once the transaction has ended it never rejects. `ok: true` only when it certainly ended without a commit; `ok: false` when it committed or a commit's outcome is unknown, so its work must not be repeated then. A rollback undoes only what the database itself can roll back, though it answers `ok: true`: not work a statement commits by itself (MySQL DDL, which commits the transaction's earlier work too), and not writes to a table engine without transactions (MySQL's MyISAM) or to a database without them (ClickHouse). |
 | `DatabaseTransaction.close` | `tx.close(): Promise<void>` | Close the pipe; an uncommitted transaction is rolled back by the server. Never rejects. |
 | `DatabaseTransaction.isOpen` | `tx.isOpen: boolean` | Whether the transaction still takes statements. |
 | `database.beginTransaction` | `database.beginTransaction({ token, nodeId? })` | **Removed** (kept in the frozen contract): rejects naming `transaction()`. |

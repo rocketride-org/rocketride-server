@@ -391,13 +391,27 @@ def test_run_command_passes_timeout_and_strips_cwd(monkeypatch):
 
 
 def test_run_code_runs_the_configured_languages_command(monkeypatch):
-    # A sandbox found again by id carries the SDK's Python builder whatever its
-    # language, so the command comes from the configured language's toolbox
-    sandbox = _FakeSandbox(response=_FakeResponse(result='3', exit_code=0))
-    glb = _begin(monkeypatch, _FakeClient(sandbox), language='javascript')
-    inst = _instance(glb, _FakeState(), exec_timeout_secs=9)
-    assert inst.run_code({'code': 'console.log(3)'}) == {'exit_code': 0, 'output': '3', 'truncated': False}
-    assert sandbox.process.calls == [('exec', 'javascript<console.log(3)>', {'timeout': 9})]
+    """run_code sends the configured language's command, on a new sandbox and on one found again by id."""
+    # Step 1: the first request creates the caller's sandbox and runs JavaScript in it
+    sandbox, state = _FakeSandbox('sb-1', response=_FakeResponse(result='3', exit_code=0)), _FakeState()
+    client = _FakeClient(sandbox, _FakeSandbox('sb-unused'))
+    glb = _begin(monkeypatch, client, language='javascript')
+    first = _instance(glb, state, exec_timeout_secs=9)
+    assert first.run_code({'code': 'console.log(3)'}) == {'exit_code': 0, 'output': '3', 'truncated': False}
+    first.endInstance()
+
+    # Step 2: the caller's next request reconnects by the saved id and creates nothing. A sandbox
+    # found again by id carries the SDK's Python builder whatever its language, so this command
+    # too must come from the configured language's toolbox
+    second = _instance(glb, state, exec_timeout_secs=9)
+    assert second.run_code({'code': 'console.log(4)'}) == {'exit_code': 0, 'output': '3', 'truncated': False}
+    assert [created.id for created in client.created] == ['sb-1'] and client.got == ['sb-1']
+
+    # Step 3: both requests sent the JavaScript command to the one sandbox
+    assert sandbox.process.calls == [
+        ('exec', 'javascript<console.log(3)>', {'timeout': 9}),
+        ('exec', 'javascript<console.log(4)>', {'timeout': 9}),
+    ]
 
 
 def test_run_code_returns_error_dict_on_daytona_error(monkeypatch):

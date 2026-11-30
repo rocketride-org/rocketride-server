@@ -112,9 +112,9 @@ settings>`), so all of the caller's requests, in any pipeline with the same Luxo
 the same VM. Each request reconnects to it by that id, resumes it when Luxor paused it, creates a
 new one when Luxor no longer has it, and holds the handle only for that request; ending the request
 releases the handle and leaves the VM to the caller. The saved id is kept for one running stretch
-plus the pause retention, at most seven days, and every request that uses the session starts that
-time again. Two first requests of one caller that start together may each create a session; the
-one saved first is kept and the other closed at once.
+plus the pause retention, at most seven days, and every request that uses the session, and every
+resume of it, starts that time again. Two first requests of one caller that start together may each
+create a session; the one saved first is kept and the other closed at once.
 
 Nothing tells the node that a caller has left: **Max Duration** pauses an unused session and
 **Pause Retention** discards it. A session whose saved id has expired (after seven days unused, when

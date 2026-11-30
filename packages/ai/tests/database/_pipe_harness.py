@@ -30,11 +30,11 @@ chain, which holds an open object on a pipe its caller opened and none on a stan
 open there is a DBAPI connection made and a close is one closed.
 
 Python's sqlite3 driver manages transactions itself: it sends no ``BEGIN`` until the first write, so a ``begin``
-opens nothing in SQLite, reads before the first write run outside the transaction, and a savepoint taken then
-starts a transaction of its own instead of nesting in the caller's. The engine here turns that handling off and
-sends ``BEGIN`` when SQLAlchemy begins, as SQLAlchemy documents for the driver (``_driver_leaves_transactions``,
-``_begin_explicitly``), so a pipe's transaction is a real SQLite transaction from its ``begin`` and every savepoint
-the node takes nests inside it, as it does on the servers the shipped nodes connect to.
+would open nothing in SQLite and a savepoint taken then would start a transaction of its own instead of nesting in
+the caller's. The base's own engine turns that handling off and sends ``BEGIN`` when SQLAlchemy begins
+(``DatabaseGlobalBase._create_engine``), and these tests run on that engine, so a pipe's transaction is a real
+SQLite transaction from its ``begin`` and every savepoint the node takes nests inside it, as it does on the servers
+the shipped nodes connect to.
 """
 
 import sqlite3
@@ -89,11 +89,10 @@ class SqliteGlobal(DatabaseGlobalBase):
         return self._url or f'sqlite:///{self._path}'
 
     def _create_engine(self, url, **kwargs):
-        """Return the base's engine; on SQLite with its thread check off and its transactions left to SQLAlchemy.
+        """Return the base's own engine; on SQLite with the driver's same-thread check off.
 
-        A pipe's calls arrive on worker threads, so the driver's same-thread check is off. The driver's own
-        transaction handling is off too (see the module docstring), so ``BEGIN``, savepoints and their
-        rollbacks reach SQLite as SQLAlchemy sends them.
+        A pipe's calls arrive on worker threads, so the check is off. The transactions are the base's to set up
+        (see the module docstring); a live server's DSN takes the base's engine as it is.
 
         Args:
             url: The DSN.
@@ -102,37 +101,10 @@ class SqliteGlobal(DatabaseGlobalBase):
         Returns:
             The engine.
         """
-        # Step 1: a live server's DSN takes the base's engine as it is
-        if not url.startswith('sqlite'):
-            return super()._create_engine(url, **kwargs)
-
-        # Step 2: SQLite's thread check off, then the transactions SQLAlchemy begins sent to SQLite as BEGIN
-        kwargs['connect_args'] = {'check_same_thread': False, **kwargs.get('connect_args', {})}
-        engine = super()._create_engine(url, **kwargs)
-        event.listen(engine, 'connect', _driver_leaves_transactions)
-        event.listen(engine, 'begin', _begin_explicitly)
-        return engine
-
-
-def _driver_leaves_transactions(dbapi_connection, connection_record):
-    """Stop the sqlite3 driver from beginning and committing transactions on its own.
-
-    Args:
-        dbapi_connection: The new DBAPI connection.
-        connection_record: SQLAlchemy's record of it; not used.
-    """
-    # No implicit BEGIN before a write, and no implicit COMMIT: SQLAlchemy's begin sends the BEGIN
-    dbapi_connection.isolation_level = None
-
-
-def _begin_explicitly(conn):
-    """Send BEGIN when SQLAlchemy begins a transaction, so a pipe's begin opens one in SQLite at once.
-
-    Args:
-        conn: The SQLAlchemy connection beginning.
-    """
-    # The transaction exists from here on, reads included, and savepoints nest in it
-    conn.exec_driver_sql('BEGIN')
+        # SQLite's thread check off, everything else exactly as the base builds it
+        if url.startswith('sqlite'):
+            kwargs['connect_args'] = {'check_same_thread': False, **kwargs.get('connect_args', {})}
+        return super()._create_engine(url, **kwargs)
 
 
 class Instance(DatabaseInstanceBase):

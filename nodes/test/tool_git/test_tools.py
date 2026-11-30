@@ -1689,9 +1689,10 @@ def test_a_failed_clone_of_the_configured_url_is_an_error_without_credentials() 
     with patch.object(_pygit2_stub, 'clone_repository', side_effect=_pygit2_stub.GitError(echoed)):
         message = _err(_invoke(inst, 'git.ls_files', {}))
 
-    # Step 2: the node names the repository and passes the library's reason on, neither with the credentials
+    # Step 2: the node names the repository and passes the library's reason on, its URL redacted, neither
+    # with the credentials
     assert 'failed to clone' in message and "'https://example.com/acme/tools.git'" in message
-    assert '<redacted>@example.com' in message
+    assert 'unable to access https://<redacted>@example.com/acme/tools.git/' in message
     assert 'secrettoken' not in message and 'alice' not in message
 
     # Step 3: the end of the request deletes the area the clone was given

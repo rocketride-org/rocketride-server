@@ -1526,9 +1526,10 @@ def test_a_parallel_call_waits_while_its_request_recovers_the_session_it_reconne
     session.state = 'RESUMING'
     _ready_once_resumed(session)
 
-    # Step 2: every command start is noted with the state it met, and refused while the session still resumes, as the
-    # SDK refuses it
+    # Step 2: every command start and every file read is noted with the state it met; a start is refused while the
+    # session still resumes, as the SDK refuses it, while a read is not, so only its note shows when it ran
     start, met, started = session.start, [], threading.Event()
+    read_bytes, read_met = session.fs.read_bytes, []
 
     def start_noting_the_state(*argv, **kwargs):
         """Note the state the start met, then start, refused while the session still resumes."""
@@ -1538,29 +1539,46 @@ def test_a_parallel_call_waits_while_its_request_recovers_the_session_it_reconne
             raise RuntimeError('sandbox data-plane endpoint unavailable')
         return start(*argv, **kwargs)
 
-    session.start = start_noting_the_state
+    def read_noting_the_state(path):
+        """Note the state the read met, then read."""
+        read_met.append(session.state)
+        return read_bytes(path)
 
-    # Step 3: as the first call turns to the recovery, a second call of the request comes in and is given a second
-    # to start a command before the recovery goes on
+    session.start, session.fs.read_bytes = start_noting_the_state, read_noting_the_state
+
+    # Step 3: as the first call turns to the recovery, a second call of the request comes in. The recovery goes on only
+    # once that call has asked for the session, so the two overlap however the threads are scheduled, and after
+    # giving it a second in which a call that did not wait would start a command on the resuming session
     second = _request(inst.IGlobal, inst.state)
     holder = second._session()
-    recover, parallel, results = holder._recover, [], {}
+    recover, get_session = holder._recover, holder._get_session
+    parallel, results, overlapped, asked = [], {}, [], threading.Event()
+
+    def asking_for_the_session(events):
+        """Note that the second call asks for the session, then ask for it."""
+        if parallel and threading.current_thread() is parallel[0]:
+            asked.set()
+        return get_session(events)
 
     def with_a_second_call_coming_in(*args):
-        """Start the second call, wait until it starts a command or a second has passed, then recover."""
+        """Start the second call, wait until it asks for the session, give it a second to start a command, recover."""
         if not parallel:
             parallel.append(threading.Thread(target=lambda: results.update(b=second.read_file({'path': 'a'}))))
             parallel[0].start()
+            overlapped.append(asked.wait(timeout=5))
             started.wait(timeout=1)
         return recover(*args)
 
-    holder._recover = with_a_second_call_coming_in
+    holder._get_session, holder._recover = asking_for_the_session, with_a_second_call_coming_in
     first = second.read_file({'path': 'a'})
     parallel[0].join(timeout=10)
 
-    # Step 4: both calls read the file; the one warm-up ran once the resume landed, and nothing asked for a resume
+    # Step 4: the second call asked for the session before the recovery went on; both calls read the file once it
+    # ran, the one warm-up ran once the resume landed, and nothing asked for a resume
+    assert overlapped == [True]
     assert (first['content'], first['session']) == ('1', 'resumed')
     assert results['b']['content'] == '1'
+    assert read_met == ['RUNNING', 'RUNNING']
     assert met == ['RUNNING']
     assert 'resume' not in session.calls and len(client.created) == 1
 
@@ -1585,6 +1603,40 @@ def test_the_saved_id_is_kept_for_one_running_stretch_plus_the_pause_retention(m
     # A retention longer than node state keeps a value is cut to its seven days
     inst, _ = _used(monkeypatch, _Session(), cfg={'pause_retention_hours': 24 * 30})
     assert inst.state.ttls[_key(inst.IGlobal)] == 7 * 24 * 3600
+
+
+@pytest.mark.parametrize('held', [True, False])
+def test_a_resume_saves_the_id_again_for_the_new_running_stretch(monkeypatch, logs, held):
+    """A resume starts a new running stretch, so the saved id is saved again after it, not only when the request began.
+
+    ``held``: Luxor paused the session during a request that already holds it, or between two requests, so the
+    next one reconnects (saving the id) and then resumes it.
+    """
+    # Step 1: the caller's session, created and used, then paused at max_duration during this request or after it
+    session = _Session('sb-1', files={'/home/tenki/a': '1'})
+    inst, _ = _used(monkeypatch, session, cfg={'max_duration_minutes': 1, 'pause_retention_hours': 1})
+    if not held:
+        inst.endInstance()
+        inst = _request(inst.IGlobal, inst.state)
+    session.state = 'PAUSED'
+
+    # Step 2: every save of the id is noted in the session's own record, so it is ordered against the resume
+    put = inst.state.put
+
+    def put_noting_the_save(key, value, ttl=None):
+        """Note the save among the session's calls, then save."""
+        session.calls.append(('saved', value, ttl))
+        put(key, value, ttl)
+
+    inst.state.put = put_noting_the_save
+
+    # Step 3: the call resumes the session, and the id is saved after the resume for a whole lifetime from it
+    result = inst.read_file({'path': 'a'})
+    assert (result['content'], result['session']) == ('1', 'resumed')
+    resumed = session.calls.index('resume')
+    assert ('saved', 'sb-1', 60 + 3600) in session.calls[resumed:]
+    assert inst.state.get(_key(inst.IGlobal)) == 'sb-1'
+    assert not any('could not keep' in line for line in logs)
 
 
 def test_two_first_requests_of_one_caller_keep_one_session(monkeypatch, logs):
@@ -1642,7 +1694,7 @@ def test_a_session_whose_claim_failed_is_closed_unless_its_id_was_saved(monkeypa
 
     # Step 3: unsaved, the session is closed at once; saved, it is the caller's and keeps running, without this
     # request's handle on it
-    assert (session.state == 'TERMINATED') is not stores
+    assert session.state == ('RUNNING' if stores else 'TERMINATED')
     assert session.calls.count('release') == (1 if stores else 0)
 
     # Step 4: the cleanup leaves the caller's state as the save left it: naming the session that keeps running, or
