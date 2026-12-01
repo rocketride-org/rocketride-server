@@ -4204,6 +4204,7 @@ class TaskEngine(DAPBase):
                     task_status=self._status,
                     on_update_callback=self._on_metrics_updated,
                     attribute=self._attribute_trace,
+                    ops=self._emit_ops,
                     **self._metrics_identity(),
                 )
                 self._task_metrics.start_monitoring()
