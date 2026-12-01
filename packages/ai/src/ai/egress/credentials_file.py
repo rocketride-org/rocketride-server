@@ -102,6 +102,7 @@ import base64
 import collections.abc
 import contextlib
 import copy
+import errno
 import hashlib
 import hmac
 import json
@@ -173,6 +174,10 @@ _KEY_ID_INPUT = b'rocketride-keyring key id/1'
 # is tried once
 _REPLACE_TRIES = 20 if os.name == 'nt' else 1
 _REPLACE_PAUSE_SECS = 0.05
+
+# Whether a folder is flushed after a replace: POSIX only, since Windows
+# cannot open a folder to flush it (NTFS journals the rename itself)
+_DIRECTORY_FSYNC = os.name != 'nt'
 
 # How long a writer waits for another writer's lock before giving up (Windows;
 # POSIX flock waits for as long as it takes, and is let go when its holder dies)
@@ -483,9 +488,10 @@ def _check_secret(value: Any) -> str:
 
     Raises:
         CredentialsInvalid: It is not text, is empty or is too long, cannot be
-            written as UTF-8, or is not one JSON object whose members are
-            non-empty text (:func:`~ai.egress.keyring.secret_fields`). The
-            message says which, never what the value was.
+            written as UTF-8, is not one JSON object whose members are
+            non-empty text UTF-8 can carry once decoded
+            (:func:`~ai.egress.keyring.secret_fields`), or has more than one
+            member. The message says which, never what the value was.
     """
     if not isinstance(value, str) or not 0 < len(value) <= _MAX_SECRET:
         raise CredentialsInvalid('secret', f'A secret is text of 1 to {_MAX_SECRET} characters')
@@ -498,10 +504,20 @@ def _check_secret(value: Any) -> str:
         raise CredentialsInvalid('secret', 'A secret is text that can be written as UTF-8') from None
 
     # The proxy reads what it opens with the same definition, so a secret
-    # accepted here is one a node can use, not one that fails on first use
-    if secret_fields(value) is None:
+    # accepted here is one a node can use, not one that fails on first use.
+    # It checks the members as decoded too: a JSON escape can spell in ASCII
+    # an unpaired surrogate the check above never sees
+    fields = secret_fields(value)
+    if fields is None:
         raise CredentialsInvalid(
-            'secret', 'A secret is one JSON object of its secret fields, each non-empty text ({"apikey": "..."})'
+            'secret', 'A secret is one JSON object of its secret fields, each non-empty UTF-8 text ({"apikey": "..."})'
+        )
+
+    # The proxy places one key per request (task_identity._one_secret refuses
+    # more at every grant): a secret with several would be kept but never used
+    if len(fields) > 1:
+        raise CredentialsInvalid(
+            'secret', 'A secret has one field: multi-field secrets are not supported by the proxy yet'
         )
     return value
 
@@ -770,24 +786,40 @@ def _replace(source: str, target: str) -> None:
             time.sleep(_REPLACE_PAUSE_SECS)
 
 
-def _fsync_directory(directory: str) -> None:
+def _fsync_directory(directory: str, target: str) -> None:
     """
     Flush a folder's entries to disk, so a replace survives a power cut.
 
+    Windows is skipped: it has no folder flush (a folder cannot be opened to
+    flush it), and NTFS journals the rename itself. So is a POSIX file
+    system that answers ``EINVAL`` or ``EBADF``, the answers of one that
+    cannot flush a folder at all (PostgreSQL's ``fsync_fname`` skips the
+    same two).
+
     Args:
         directory: The folder.
+        target: The file just replaced in it, for the message.
+
+    Raises:
+        CredentialsFileError: POSIX cannot open or flush the folder. The new
+            content is already in place, so it is read from now on; only
+            whether it survives a power cut is unknown.
     """
-    # Windows cannot open a folder to flush it; NTFS journals the rename itself
-    if os.name == 'nt':
+    if not _DIRECTORY_FSYNC:
         return
     try:
         fd = os.open(directory, os.O_RDONLY)
-    except OSError:
-        return
+    except OSError as e:
+        raise CredentialsFileError(
+            f'The folder {directory} cannot be opened to flush it: {target} is replaced, but may not survive a power cut'
+        ) from e
     try:
         os.fsync(fd)
-    except OSError:
-        pass
+    except OSError as e:
+        if e.errno not in (errno.EINVAL, errno.EBADF):
+            raise CredentialsFileError(
+                f'The folder {directory} cannot be flushed: {target} is replaced, but may not survive a power cut'
+            ) from e
     finally:
         os.close(fd)
 
@@ -809,6 +841,9 @@ def _write_atomic(path: str, data: bytes) -> None:
             file is gone.
         CredentialsFileError: The file cannot be made private (Windows); the
             old file is untouched and not a byte of the new one was written.
+            Or the folder cannot be flushed after the replace (POSIX): the
+            new file is in place and read from now on, but may not survive
+            a power cut.
     """
     directory, base = os.path.split(path)
     fd, temporary = tempfile.mkstemp(dir=directory, prefix=f'.{base}.', suffix='.tmp')
@@ -823,7 +858,7 @@ def _write_atomic(path: str, data: bytes) -> None:
         with contextlib.suppress(OSError):
             os.unlink(temporary)
         raise
-    _fsync_directory(directory)
+    _fsync_directory(directory, path)
 
 
 @contextlib.contextmanager
@@ -1070,9 +1105,10 @@ class FileKeyringBackend:
         Record the credential a person picked for one node of one pipeline, replacing any earlier pick.
 
         Only the refusals this file can make on its own are made here: any
-        account of another org (a person's own and a team's included), and
-        another person's own account. Whether a team account belongs to the
-        person's home team is the server's to check, with :meth:`usable`.
+        account of another org (a person's own and a team's included),
+        another person's own account, and an account that is not active.
+        Whether a team account belongs to the person's home team is the
+        server's to check, with :meth:`usable`.
 
         Args:
             org_id: The org.
@@ -1086,6 +1122,8 @@ class FileKeyringBackend:
             CredentialsInvalid: An argument is not well formed, or the account
                 is another person's or another org's.
             AccountNotFound: No account has this id.
+            AccountInactive: The account is not active (a ``KeyError`` too,
+                so the caller selects again).
             CredentialsFileError: The keyring file cannot be read, written or locked.
         """
         key = (
@@ -1104,6 +1142,10 @@ class FileKeyringBackend:
                 raise CredentialsInvalid('row_id', f"The account {row_id} is another org's")
             if account['scope_kind'] == 'user' and account['scope_id'] != user_id:
                 raise CredentialsInvalid('row_id', f"The account {row_id} is another person's")
+            # Checked in the same write that keeps the pick: one disabled since
+            # the caller listed it is refused, as get, usable and secret refuse it
+            if account['status'] != ACTIVE:
+                raise AccountInactive(f'The account {row_id} is {account["status"]}, not active')
             pick = dict(zip(('org_id', 'user_id', 'pipeline_key', 'node_id'), key))
             pick.update(credential_id=row_id, updated_at=_now())
             picks = [existing for existing in doc.picks if _pick_key(existing) != key] + [pick]
@@ -1142,7 +1184,8 @@ class FileKeyringBackend:
             name: Its name, unique for that org, scope and provider.
             secret: The credential's secret fields (its key, password, private
                 key or refresh token) as one JSON object's text, each member
-                non-empty text (``{"apikey": "..."}``).
+                non-empty text (``{"apikey": "..."}``); one member for now,
+                since the proxy places one key per request.
             origin: The destination the secret may be sent to.
             fields: Non-secret settings (host, port, region, ...).
             scopes: The scopes the credential holds.
@@ -1406,6 +1449,10 @@ class FileKeyringBackend:
             content = json.loads(raw.decode('utf-8'))
         except ValueError:  # UnicodeDecodeError and JSONDecodeError both are
             raise self._corrupt('it is not JSON') from None
+        except RecursionError:
+            # Nesting deeper than the parser recurses ([[[[...) is refused by
+            # recursion, not by a parse error
+            raise self._corrupt('it is nested too deeply to be a keyring') from None
         if not isinstance(content, dict):
             raise self._corrupt('it is not a JSON object')
         version = content.get('version')
@@ -1629,7 +1676,10 @@ class FileKeyringBackend:
 
         Raises:
             CredentialsFileError: The folder, the lock or the file cannot be
-                made, taken or written; the old file is then unchanged.
+                made, taken or written; the old file is then unchanged. Or
+                the folder cannot be flushed after the write (POSIX): the
+                change is then in place, and only its surviving a power cut
+                is unknown.
             Exception: Whatever ``change`` raised; nothing was written.
         """
         with self._lock:

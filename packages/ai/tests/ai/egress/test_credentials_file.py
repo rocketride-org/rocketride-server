@@ -34,6 +34,7 @@ name a file but never quote it.
 from __future__ import annotations
 
 import base64
+import errno
 import json
 import os
 import sys
@@ -82,10 +83,12 @@ def _load(path):
 
 
 def _save(path, content):
-    # A hand edit, as another process or an operator would make it: a new file in place of the old
+    # A hand edit, as another process or an operator would make it: a new file in place of the old.
+    # Through the module's own replace: on Windows a scanner or the indexer holds a file just written
+    # for a moment, and a bare os.replace is then refused (WinError 5) where the server's writes wait
     with open(path + '.edit', 'w', encoding='utf-8') as f:
         json.dump(content, f)
-    os.replace(path + '.edit', path)
+    cf._replace(path + '.edit', path)
 
 
 # =============================================================================
@@ -370,6 +373,22 @@ def test_a_pick_of_another_persons_or_orgs_account_is_refused(ring, org_id, scop
     assert ring.pick(**_pick_args()) is None
 
 
+@pytest.mark.parametrize('status', ['disabled', 'auth_required'])
+def test_a_pick_of_an_account_that_is_not_active_is_refused_and_keeps_the_old_pick(ring, status):
+    # Disabled after the caller listed it: refused in the write itself, as the protocol's KeyError,
+    # so the caller selects again
+    kept = ring.create(ORG, 'org', ORG, 'openai', 'shared', SECRET).id
+    inactive = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
+    ring.set_pick(**_pick_args(), row_id=kept)
+    ring.update(inactive, org_id=ORG, status=status)
+
+    with pytest.raises(AccountInactive) as caught:
+        ring.set_pick(**_pick_args(), row_id=inactive)
+    assert isinstance(caught.value, KeyError)
+    assert str(caught.value) == f'The account {inactive} is {status}, not active'
+    assert ring.pick(**_pick_args()) == kept
+
+
 def test_a_run_with_no_person_has_picks_of_its_own(ring):
     org_account = ring.create(ORG, 'org', ORG, 'openai', 'shared', SECRET).id
     personal = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
@@ -536,15 +555,39 @@ def test_a_malformed_secret_is_refused_without_being_repeated(ring, path, secret
     assert not os.path.exists(path)
 
 
-def test_a_secret_utf8_cannot_carry_is_refused_before_the_key_file_is_made(ring, path):
-    # An unpaired surrogate parses as JSON but cannot be sealed: refused before the first create writes the key
-    unsealable = f'{{"apikey": "{KEY}\ud800"}}'  # gitleaks:allow (built from the KEY fixture)
+@pytest.mark.parametrize(
+    'unsealable',
+    [
+        f'{{"apikey": "{KEY}\ud800"}}',  # gitleaks:allow (built from the KEY fixture)
+        f'{{"apikey": "{KEY}\\ud800"}}',  # gitleaks:allow (built from the KEY fixture)
+        f'{{"\\ud800": "{KEY}"}}',  # gitleaks:allow (built from the KEY fixture)
+    ],
+    ids=['raw', 'escaped-in-a-member', 'escaped-in-a-name'],
+)
+def test_a_secret_utf8_cannot_carry_is_refused_before_the_key_file_is_made(ring, path, unsealable):
+    # An unpaired surrogate parses as JSON but cannot be sealed or sent: refused before the first create
+    # writes the key. Written as a JSON escape the text is plain ASCII, so only its decoded members show it
     with pytest.raises(CredentialsInvalid) as caught:
         ring.create(ORG, 'user', USER, 'openai', 'work', unsealable)
     assert caught.value.field == 'secret'
     assert KEY not in str(caught.value)
     assert not os.path.exists(path)
     assert not os.path.exists(ring.key_path)
+
+
+def test_a_secret_with_several_fields_is_never_stored_while_the_proxy_places_one(ring, path):
+    # The proxy refuses such a secret at every request (unsupported_credential), so create and update refuse it first
+    several = json.dumps({'apikey': KEY, 'signing': KEY})
+    with pytest.raises(CredentialsInvalid, match='multi-field secrets are not supported by the proxy yet') as caught:
+        ring.create(ORG, 'user', USER, 'openai', 'work', several)
+    assert caught.value.field == 'secret' and KEY not in str(caught.value)
+    assert not os.path.exists(path)
+
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    with pytest.raises(CredentialsInvalid, match='multi-field secrets are not supported by the proxy yet') as caught:
+        ring.update(stored.id, org_id=ORG, secret=several)
+    assert caught.value.field == 'secret' and KEY not in str(caught.value)
+    assert ring.secret(stored.id) == SECRET
 
 
 def test_update_refuses_an_unknown_status(ring):
@@ -577,6 +620,98 @@ def test_a_failed_write_leaves_the_old_file_whole(ring, path, monkeypatch, faili
     assert [name for name in os.listdir(os.path.dirname(path)) if name.endswith('.tmp')] == []
     assert [a.name for a in ring.list()] == ['work']
     assert ring.secret(stored.id) == SECRET
+
+
+def _folder_flush_failing(monkeypatch, path, *, opening=None, flushing=None):
+    # The POSIX folder flush, run on every platform: Windows has none, so the switch is turned on and the
+    # folder's open is answered with a stand-in descriptor, or refused with the errno `opening`; the
+    # stand-in's fsync fails with the errno `flushing`. A stand-in counts once: the flush closes it, and
+    # the next write's temporary file may get its number. Returns the refusals, as they happen
+    directory = os.path.dirname(path)
+    real_open, real_fsync = os.open, os.fsync
+    stand_ins, refused = set(), []
+
+    def open_(name, flags, *args, **kwargs):
+        if os.path.abspath(name) != directory:
+            return real_open(name, flags, *args, **kwargs)
+        if opening is not None:
+            refused.append('open')
+            raise OSError(opening, os.strerror(opening))
+        fd = real_open(os.devnull, os.O_RDONLY)
+        stand_ins.add(fd)
+        return fd
+
+    def fsync(fd):
+        if fd not in stand_ins:
+            return real_fsync(fd)
+        stand_ins.discard(fd)
+        refused.append('fsync')
+        raise OSError(flushing, os.strerror(flushing))
+
+    monkeypatch.setattr(cf, '_DIRECTORY_FSYNC', True)
+    monkeypatch.setattr(os, 'open', open_)
+    monkeypatch.setattr(os, 'fsync', fsync)
+    return refused
+
+
+@pytest.mark.parametrize('failing', ['open', 'fsync'])
+def test_a_folder_that_cannot_be_flushed_after_the_replace_is_an_error_naming_it(ring, path, monkeypatch, failing):
+    # Apart from the file's own fsync, which fails before the replace (test_a_failed_write_leaves_the_old_file_whole):
+    # here the new file is already in place
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    if failing == 'open':
+        refused = _folder_flush_failing(monkeypatch, path, opening=errno.EACCES)
+    else:
+        refused = _folder_flush_failing(monkeypatch, path, flushing=errno.EIO)
+    with pytest.raises(CredentialsFileError) as caught:
+        ring.create(ORG, 'user', USER, 'openai', 'second', _sealed('another'))
+    monkeypatch.undo()
+
+    assert refused == [failing]
+    message = str(caught.value)
+    assert os.path.dirname(path) in message and 'is replaced, but may not survive a power cut' in message
+    assert KEY not in message
+    # The change is in place: the error says durability is unknown, not that nothing was written
+    assert [a.name for a in ring.list()] == ['work', 'second']
+    assert ring.secret(stored.id) == SECRET
+
+
+@pytest.mark.parametrize('answer', [errno.EINVAL, errno.EBADF], ids=['EINVAL', 'EBADF'])
+def test_a_file_system_that_cannot_flush_a_folder_is_skipped_as_windows_is(ring, path, monkeypatch, answer):
+    # A file system with no folder flush answers EINVAL or EBADF: the write stands, as on Windows
+    refused = _folder_flush_failing(monkeypatch, path, flushing=answer)
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    monkeypatch.undo()
+
+    # The key file's write and the keyring's each flushed the folder
+    assert refused == ['fsync', 'fsync']
+    assert ring.secret(stored.id) == SECRET
+
+
+def test_a_replace_refused_while_another_process_holds_the_file_goes_through_once_it_lets_go(path, monkeypatch):
+    # Windows refuses os.replace (WinError 5) while a scanner or the indexer holds a file just written;
+    # the server's writes, and the tests' hand edits (_save), wait it out. A refusal that lasts is raised
+    os.makedirs(os.path.dirname(path))
+    real_replace = os.replace
+    refusals = []
+
+    def replace(source, target):
+        if len(refusals) < 2:
+            refusals.append(target)
+            raise PermissionError(errno.EACCES, 'Access is denied')
+        real_replace(source, target)
+
+    monkeypatch.setattr(cf, '_REPLACE_TRIES', 3)
+    monkeypatch.setattr(cf, '_REPLACE_PAUSE_SECS', 0)
+    monkeypatch.setattr(os, 'replace', replace)
+    _save(path, {'version': 1, 'accounts': []})
+    assert refusals == [path, path] and _load(path) == {'version': 1, 'accounts': []}
+
+    refusals.clear()
+    monkeypatch.setattr(cf, '_REPLACE_TRIES', 2)
+    with pytest.raises(PermissionError):
+        _save(path, {'version': 1, 'accounts': [], 'picks': []})
+    assert _load(path) == {'version': 1, 'accounts': []}
 
 
 def test_two_writers_lose_nothing(path):
@@ -663,6 +798,8 @@ def _one_account(**overrides):
         # A complete entry, so the parser reaches the name; "!" is a character no label carries
         json.dumps(_one_account(name=KEY + '!')).encode(),
         json.dumps({'version': 1, 'picks': [{'org_id': KEY}]}).encode(),
+        # Deeper than the JSON parser recurses: a RecursionError, not a parse error
+        b'[' * 200_000 + json.dumps(KEY).encode() + b']' * 200_000,
     ],
     ids=[
         'not-json',
@@ -674,6 +811,7 @@ def _one_account(**overrides):
         'account-not-an-object',
         'account-bad-name',
         'pick-incomplete',
+        'nested-too-deep',
     ],
 )
 def test_a_corrupt_file_is_an_error_naming_the_file_not_its_content(ring, path, content):

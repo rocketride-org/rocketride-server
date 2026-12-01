@@ -210,8 +210,8 @@ def _check_field(field: str, schema: Mapping[str, Any], *, needs_enum: Optional[
             enum whose every value is among them.
 
     Raises:
-        ValueError: The node has no such field, the field is a parameter, or
-            a map does not cover the field's enum.
+        ValueError: The node has no such field, the field or a selector
+            above it is a parameter, or a map does not cover the field's enum.
     """
     # Step 1: a leaf of the node of that short name, in any branch
     index = _index_schema(dict(schema))
@@ -224,7 +224,23 @@ def _check_field(field: str, schema: Mapping[str, Any], *, needs_enum: Optional[
     if any(leaf.path in params for leaf in leaves):
         raise ValueError(f'a scope names "{field}", which is a parameter: a scope field must be configuration')
 
-    # Step 3: a map covers every value of the field's enum
+    # Step 3: nor is any selector above it: a per-call branch would switch
+    # which leaf of that name the call reads (a.collection or b.collection)
+    # while the control keeps the scope it read from the stored branch
+    for leaf in leaves:
+        seen: Set[str] = set()
+        owner = index.branch_of(leaf.path)
+        while owner is not None and owner[0].path not in seen:
+            selector = owner[0]
+            if selector.path in params:
+                raise ValueError(
+                    f'a scope names "{field}", which lies under "{selector.path}", a parameter: '
+                    'a scope field and every selector above it must be configuration'
+                )
+            seen.add(selector.path)
+            owner = index.branch_of(selector.path)
+
+    # Step 4: a map covers every value of the field's enum
     if needs_enum is not None:
         listed = set(needs_enum)
         for leaf in leaves:
@@ -257,8 +273,9 @@ def credential_decl(
         ValueError: The block breaks a rule: not one object (a node has at
             most one credential), a type the catalog does not know, a name
             that cannot travel in a label, a credential field that is also
-            the node's, or a scope field that is missing, a parameter, or a
-            map that does not cover its enum.
+            the node's, or a scope field that is missing, a parameter or
+            under a selector that is one, or a map that does not cover its
+            enum.
     """
     # Step 1: no block, no credential; one block, an object (two credentials is open item O3)
     block = (service or {}).get(CREDENTIALS_BLOCK)
@@ -594,6 +611,28 @@ async def select_account(control: 'TaskControl', node_id: str, decl: CredentialD
     raise CredentialMissing(node_id, decl.type, REASON_NOT_PICKED)
 
 
+async def _usable_by_id(backend: KeyringBackend, control: 'TaskControl', kind: str) -> Dict[str, AccountRef]:
+    """
+    The rows of one type open to the control's person (their own, their home team's, the org's), read off the loop.
+
+    Args:
+        backend: The keyring.
+        control: The control, its caller set.
+        kind: The credential type; a row of another type is left out.
+
+    Returns:
+        The rows by id, in the keyring's order.
+    """
+    usable = await asyncio.to_thread(
+        backend.usable,
+        org_id=control.orgId,
+        user_id=control.userId or None,
+        team_id=control.env_team or None,
+        provider=kind,
+    )
+    return {ref.row_id: ref for ref in usable if ref.provider == kind}
+
+
 async def _choose(backend: KeyringBackend, control: 'TaskControl', node_id: str, decl: CredentialDecl) -> AccountRef:
     """
     One round of :func:`select_account`'s rules, on the keyring as it reads now.
@@ -613,23 +652,20 @@ async def _choose(backend: KeyringBackend, control: 'TaskControl', node_id: str,
     """
     # Step 1: the rows open to the person, of this type
     user_id = control.userId or None
-    usable = await asyncio.to_thread(
-        backend.usable,
-        org_id=control.orgId,
-        user_id=user_id,
-        team_id=control.env_team or None,
-        provider=decl.type,
-    )
-    by_id = {ref.row_id: ref for ref in usable if ref.provider == decl.type}
+    by_id = await _usable_by_id(backend, control, decl.type)
     key = pipeline_key(control)
 
     # Step 2: the person's own pick for this node; one no longer open to them
-    # is theirs to change, never replaced here
+    # is theirs to change, never replaced here. A pick of a row the list
+    # above lacks may be newer than the list (another session added the row
+    # and picked it since), so the rows are read again before it is refused
     if user_id:
         picked = await asyncio.to_thread(
             backend.pick, org_id=control.orgId, user_id=user_id, pipeline_key=key, node_id=node_id
         )
         if picked is not None:
+            if picked not in by_id:
+                by_id = await _usable_by_id(backend, control, decl.type)
             if picked in by_id:
                 return by_id[picked]
             raise CredentialMissing(node_id, decl.type, REASON_PICK_UNUSABLE)
