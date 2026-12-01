@@ -488,23 +488,20 @@ class _DeployBase(DAPConn):
         (``pipe_serving_block_of``). With a review ladder that is the approved
         version; without one the pipe door promotes each version to 'ready' as
         it is stored, so a version in any other state never finished its
-        deploy. Only a pipe version takes this door: an app reaches the store
-        through the app door, which keeps its manifest. Every door that can
+        deploy. Only a pipe or node version takes this door: an app reaches the
+        store through the app door, which keeps its manifest. Every door that can
         point ``@public`` calls this first (``rrext_deploy_pipe deploy`` and
         ``add``'s ``deployTo``).
 
         Raises:
-            ValueError: The version is not on the rail, is an app's or a node's, declares
+            ValueError: The version is not on the rail, is an app's, declares
                 roots, or the gate refuses it.
         """
         entries = await account.deployments_versions(org_id, project_id)
         entry = next((e for e in entries if int(e.get('version', 0)) == version), None)
         if entry is None:
             raise ValueError(f'version {version} is not published for {project_id}')
-        if entry.get('kind') == 'node':
-            # A published node runs user code: the store serves none until each run has its own container
-            raise ValueError(f'Version {version} of {project_id} is a node: a node is not published to the store')
-        if str(entry.get('kind') or 'pipe') != 'pipe':
+        if str(entry.get('kind') or 'pipe') not in ('pipe', 'node'):
             raise ValueError(
                 f'Version {version} of {project_id} is an app: point the store at an app with the app door '
                 '(rrext_deploy_app publish), which keeps its manifest'

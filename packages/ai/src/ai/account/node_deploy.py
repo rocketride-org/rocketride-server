@@ -312,10 +312,10 @@ async def read_package(node: Dict[str, Any]) -> bytes:
 
 
 async def _published_to(account_info: Any) -> List[str]:
-    """The ids of the nodes published in the caller's own org to them: on @me, one of their teams or @org."""
+    """The ids of the nodes published to the caller: on @me, one of their teams or @org, and the store's."""
     from ai.account import account
 
-    from .audience import audience_fields, org_audience, team_audience, user_audience
+    from .audience import PUBLIC_AUDIENCE, audience_fields, org_audience, team_audience, user_audience
     from .pipe_deploy import teams_to_probe
 
     org_id = str((getattr(account_info, 'organization', None) or {}).get('id') or '')
@@ -323,7 +323,7 @@ async def _published_to(account_info: Any) -> List[str]:
         return []
     user_id = str(getattr(account_info, 'userId', '') or '')
     slots = [user_audience(user_id)] if user_id else []
-    slots += [team_audience(team) for team in teams_to_probe(account_info)] + [org_audience(org_id)]
+    slots += [team_audience(team) for team in teams_to_probe(account_info)] + [org_audience(org_id), PUBLIC_AUDIENCE]
     rows = await account.publish_list(org_id, 'node', [audience_fields(slot) for slot in slots])
     return sorted({str(row.get('projectId') or '').lower() for row in rows if row.get('projectId')})
 

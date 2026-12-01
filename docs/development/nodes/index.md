@@ -925,10 +925,12 @@ node is refused.
   space), two paths that differ only in case, a requirement line that names an
   index, a URL or a local path, or an icon that is not a plain SVG drawing.
 - **Publish.** `--deploy-to @me` or a team on the upload, or
-  `rocketride deploy` later, points a rung at a version, as for a pipe. A node
-  is not published to `@public`.
+  `rocketride deploy` later, points a rung at a version, as for a pipe.
+  `@public` takes a version only once its review is approved (on a server
+  without reviewers, any version that did not fail).
 - **Catalogue.** The node catalogue and pipeline validation list a published
-  node, at the version its rungs serve, only to the people it is published to.
+  node, at the version its rungs serve, only to the people it is published to;
+  a node on `@public`, to everyone.
 - **Run.** A pipeline names the node by its id (`acme.echo`). Each run
   resolves the version its caller's rungs serve, and refuses a node no rung
   serves them. Two versions of one node never share an engine, and while one
