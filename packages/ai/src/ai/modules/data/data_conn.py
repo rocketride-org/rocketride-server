@@ -760,9 +760,12 @@ class DataConn(DAPConn):
             metrics.set_current_trace(previous)
         if trace_id is not None:
             # A pool item the request never put back goes back now: its
-            # processes would otherwise hold the tree open for good
-            HELD.request_ended(trace_id)
-            metrics.close_trace(trace_id)
+            # processes would otherwise hold the tree open for good. The tree
+            # closes whatever the put-back does
+            try:
+                HELD.request_ended(trace_id)
+            finally:
+                metrics.close_trace(trace_id)
         # Step 3: flush the cumulative snapshot through the >MET* protocol now,
         # not at the next object end
         report = metrics.report()
@@ -790,12 +793,29 @@ class DataConn(DAPConn):
             Whatever ``work`` returns.
         """
         previous = metrics.set_current_trace(trace_id)
+        # Engine work an earlier step left on this pool thread is not this step's
+        metrics.take_excluded_thread_cpu()
         started = time.thread_time()
         try:
             return work()
         finally:
-            metrics.add_time({'cpu_thread': (time.thread_time() - started) * 1000})
+            DataConn._book_step_cpu(started)
             metrics.set_current_trace(previous)
+
+    @staticmethod
+    def _book_step_cpu(started: float) -> None:
+        """
+        Book a request step's thread CPU since ``started`` as ``cpu_thread``, less the engine work it ran.
+
+        A node global built or ended inside the step (``beginGlobal``,
+        ``endGlobal``) runs as engine work (``rocketlib.process.engine_work``):
+        it serves every control that shares it, so its CPU is not the step's.
+
+        Args:
+            started: ``time.thread_time()`` when the step began.
+        """
+        used = (time.thread_time() - started) * 1000 - metrics.take_excluded_thread_cpu()
+        metrics.add_time({'cpu_thread': max(0.0, used)})
 
     def _write_text(self, conn_pipe: DataConnPipe, data: bytes) -> None:
         """
@@ -1203,6 +1223,7 @@ class DataConn(DAPConn):
             def open_sync():
                 pipe_instance = None
                 hold_started = None
+                stopwatch = None  # set once the thread works for the binding's request tree
 
                 try:
                     # Create an entry object from the provided object metadata
@@ -1226,6 +1247,8 @@ class DataConn(DAPConn):
                     pipe_id = pipe_instance.pipeId
                     trace_id = pipe_instance.traceId
                     metrics.set_current_trace(trace_id)
+                    metrics.take_excluded_thread_cpu()
+                    stopwatch = time.thread_time()
                     lane = self._determine_lane(mime_type, pipe_instance)
                     self._warn_on_unconsumed_lane(mime_type, lane, pipe_instance)
 
@@ -1280,9 +1303,15 @@ class DataConn(DAPConn):
                             self.debug_message(f'Returned pipe {pipe_instance.pipeId} due to error')
                         except Exception as cleanup_error:
                             self.debug_message(f'Error returning pipe during cleanup: {cleanup_error}')
+                        # The step's CPU goes to the tree before the hold closes it
+                        if stopwatch is not None:
+                            self._book_step_cpu(stopwatch)
+                            stopwatch = None
                         self._record_hold(hold_started, 0, failed_trace_id)
                     raise
                 finally:
+                    if stopwatch is not None:
+                        self._book_step_cpu(stopwatch)
                     metrics.set_current_trace(None)
 
             # Execute sync operations in thread

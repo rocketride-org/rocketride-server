@@ -1634,6 +1634,7 @@ async def test_a_text_body_is_written_bound_to_its_request_tree(monkeypatch):
         return previous
 
     fake_metrics.set_current_trace = set_current_trace
+    fake_metrics.take_excluded_thread_cpu.return_value = 0.0  # no engine work ran in the step
     monkeypatch.setattr(data_conn_mod, 'metrics', fake_metrics)
     seen = []
     conn_pipe.pipe.writeText.side_effect = lambda _text: seen.append(bound[0])
@@ -1755,6 +1756,27 @@ def test_exec_request_books_even_when_the_step_raises(fresh_metrics):
     with pytest.raises(RuntimeError):
         DataConn._exec_request(8, fail)
     assert fresh_metrics.report()['traces']['8']['timers']['cpu_thread'] >= 50.0
+
+
+def test_exec_request_leaves_out_the_engine_work_it_ran(fresh_metrics, monkeypatch):
+    """A node global built inside the step (engine work) is not the step's CPU; leftovers of an earlier step neither."""
+    from rocketlib import process
+    from ai.web.metrics import _MetricsProcessMeter
+
+    monkeypatch.setattr(process, '_meter', _MetricsProcessMeter())
+    monkeypatch.setattr('ai.web.metrics.metrics', fresh_metrics)
+    fresh_metrics.exclude_thread_cpu(5000.0)  # left on this pool thread by work outside any step
+
+    def step():
+        _busy(0.1)
+        with process.engine_work():  # beginGlobal, as rocketlib runs it
+            assert fresh_metrics.current_trace() is None
+            _busy(0.3)
+
+    DataConn._exec_request(9, step)
+
+    cpu = fresh_metrics.report()['traces']['9']['timers']['cpu_thread']
+    assert 50.0 <= cpu < 250.0
 
 
 def _tool_conn(events, invoke):

@@ -428,6 +428,8 @@ class TaskMetrics:
         self._controls: Dict[str, ControlUsage] = {}
         # A private engine's CPU, all its owner's: ms so far
         self._owner_cpu_ms: float = 0.0
+        # A shared engine's CPU charged to its callers so far, ms (the task's tokens show it)
+        self._shared_cpu_ms: float = 0.0
         # The ops stream, and the health line the last split found (sent by the report)
         self._ops = ops
         self._health: Optional[Dict[str, float]] = None
@@ -795,9 +797,17 @@ class TaskMetrics:
 
         rates = account.get_billing_rates()
 
-        # OS-level: convert accumulators to rate-table units
-        cpu_ms = self._cpu_seconds * 1000.0
-        memory_gb_sec = self._memory_mb_seconds / 1024.0
+        # OS-level: convert accumulators to rate-table units. Once the node
+        # engine reports its own CPU, the figures are what the reports bill:
+        # the owner's CPU on a private engine, the callers' shares on a shared
+        # one, and no memory (not charged); the psutil sample stays the
+        # dashboard's CPU percent only
+        if 'busy_cpu_ms' in self._engine_block:
+            cpu_ms = self._owner_cpu_ms + self._shared_cpu_ms
+            memory_gb_sec = 0.0
+        else:
+            cpu_ms = self._cpu_seconds * 1000.0
+            memory_gb_sec = self._memory_mb_seconds / 1024.0
 
         # OS-level token charges (rate is tokens-per-unit from DB)
         cpu_tokens = cpu_ms * rates.get('cpu_compute', 0.0)
@@ -1005,6 +1015,8 @@ class TaskMetrics:
         total_weight = sum(weights.values())
         for key, delta in deltas.items():
             ms = max(0.0, delta['cpu_child']) + (rest * weights[key] / total_weight if total_weight > 0 else 0.0)
+            if ms > 0:
+                self._shared_cpu_ms += ms
             if ms > 0 and rate > 0:
                 self.usage_sink.post(self._controls[key].attribution, {'tokens': ms * rate}, requests=0)
         return True
@@ -1266,8 +1278,15 @@ class TaskMetrics:
             if usage is None:
                 return False
             self.traces[trace_id] = usage
-        usage.timers = {str(k): float(v) for k, v in (bucket.get('timers') or {}).items()}
-        usage.counters = {str(k): int(v) for k, v in (bucket.get('counters') or {}).items()}
+        # Running totals: snapshots can arrive out of order (several writers
+        # send them), so an older one never takes a figure back down, which
+        # the next report's CPU split would count again
+        timers = {str(k): float(v) for k, v in (bucket.get('timers') or {}).items()}
+        counters = {str(k): int(v) for k, v in (bucket.get('counters') or {}).items()}
+        usage.timers = {k: max(timers.get(k, 0.0), float(usage.timers.get(k, 0.0))) for k in {*timers, *usage.timers}}
+        usage.counters = {
+            k: max(counters.get(k, 0), int(usage.counters.get(k, 0))) for k in {*counters, *usage.counters}
+        }
         control = self._control(usage)
         if bucket.get('closed'):
             tokens = self.tokens_for(usage)

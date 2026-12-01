@@ -424,7 +424,11 @@ standalone catalog nodes.
    Each request is charged for the CPU its own work uses, and
    `self.process` is how the engine knows which work is whose: every call
    charges the request current when it is made, and a call made outside any
-   request (in `beginGlobal`, a listener's connection loop) charges none.
+   request (a listener's connection loop) charges none. `beginGlobal` and
+   `endGlobal` run as engine work: the IGlobal is built inside whichever
+   request first touches it but serves every control that shares it, so no
+   request is current there, what they start is charged to no request, and
+   their CPU is not the triggering request's.
 
    | Instead of | Use |
    |---|---|
@@ -442,7 +446,9 @@ standalone catalog nodes.
    `ProcessApi` as a parameter from the node that builds it. A process a
    request starts is charged to it until it is reaped (its descendants
    included) and keeps the request open until then; end it where the request
-   ends: `close` for a node with lanes, `endInstance` for one without.
+   ends: `close` for a node with lanes, `endInstance` for one without. What a
+   tool function starts ends inside the call or in `endInstance`: a tool call
+   on a borrowed pipe opens no object, so it never reaches `close`.
 
    Long-lived processes serving many requests (a pool of workers) live in a
    pool: `self.process.iglobal.define_pool(name, create, max_items)` in
@@ -453,7 +459,10 @@ standalone catalog nodes.
    module-level function that uses nothing of a control's configuration or
    environment). A request takes an item with `with self.process.iglobal.pool(name) as item:`,
    or `get`/`put` when a `with` block does not fit, and is charged for what
-   the item's processes use while it holds it.
+   the item's processes use while it holds it. An item holds no request's
+   data between uses (pass `validate` to reset or refuse one as it comes
+   back). Engine pool names are the node type's own: two node types that both
+   name a pool `transcoder` get two pools.
 
    The node lint refuses the native calls in node code (ruff `TID251`,
    `nodes/ruff.toml`), naming the `self.process` call to use.

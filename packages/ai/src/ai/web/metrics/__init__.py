@@ -55,6 +55,17 @@ class _MetricsProcessMeter:
     def release(self, request: int) -> None:
         metrics.release_trace_hold(request)
 
+    def detach(self) -> Optional[int]:
+        return metrics.set_current_trace(None)
+
+    def restore(self, previous: Optional[int], excluded_ms: float) -> None:
+        metrics.set_current_trace(previous)
+        if previous is not None and excluded_ms > 0:
+            metrics.exclude_thread_cpu(excluded_ms)
+
+    def take_excluded(self) -> float:
+        return metrics.take_excluded_thread_cpu()
+
 
 # rocketlib does not import ai: the process API charges through what is registered here
 set_meter(_MetricsProcessMeter())

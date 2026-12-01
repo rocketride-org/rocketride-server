@@ -1087,6 +1087,38 @@ def test_an_engine_without_the_busy_counter_keeps_the_sampled_cpu(fake_psutil, n
     assert lines['cpu_utilization'] == 4.0
 
 
+def test_the_tasks_tokens_show_what_the_reports_bill(fake_psutil, no_gpu, monkeypatch):
+    """Private: the owner's engine CPU; shared: the callers' shares; no memory tokens either way."""
+    tm, status, _ = _engine_metrics(fake_psutil, {}, shared=False)
+    tm._cpu_seconds, tm._memory_mb_seconds = 99.0, 99999.0  # the psutil sample: not billed
+    tm.merge_subprocess_metrics(_snapshot(2000.0, 500.0))
+    _report(tm, monkeypatch)
+    tm._update_tokens()
+    assert status.tokens.cpu_utilization == pytest.approx(2.5)
+    assert status.tokens.cpu_memory == 0.0
+
+    tm, status, _ = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
+    tm.merge_subprocess_metrics(_snapshot(3000.0, 0.0, t1=(200.0, 0.0, 0.0, False), t2=(1800.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+    tm._update_tokens()
+    assert status.tokens.cpu_utilization == pytest.approx(3.0)
+
+
+def test_an_older_snapshot_never_takes_a_requests_figures_back(fake_psutil, no_gpu, monkeypatch):
+    """Snapshots can arrive out of order: the split counts each ms of thread CPU once."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(500.0, 0.0, 0.0, False), t2=(500.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+    posts.clear()
+
+    # An older snapshot of tree 1 arrives late, then the engine works for B only
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(100.0, 0.0, 0.0, False)))
+    tm.merge_subprocess_metrics(_snapshot(2000.0, 0.0, t1=(500.0, 0.0, 0.0, False), t2=(900.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+
+    assert _cpu_shares(posts) == pytest.approx({'b': 1.0})
+
+
 def test_a_dip_in_the_childrens_total_is_never_counted_twice(fake_psutil, no_gpu, monkeypatch):
     """Children 1000 → 900 (a child between reads) → 1100: 1100 ms in all, not 1300."""
     tm, _, _ = _engine_metrics(fake_psutil, {}, shared=False)

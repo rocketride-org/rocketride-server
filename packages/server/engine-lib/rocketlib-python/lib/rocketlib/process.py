@@ -96,6 +96,18 @@ class ProcessMeter(Protocol):
         """Drop one hold; the tree closes with its last hold once its close was asked for."""
         ...
 
+    def detach(self) -> Any:
+        """Make no request current on this thread; returns what ``restore`` puts back."""
+        ...
+
+    def restore(self, previous: Any, excluded_ms: float) -> None:
+        """Put back what ``detach`` returned, and keep ``excluded_ms`` of this thread's CPU off its request."""
+        ...
+
+    def take_excluded(self) -> float:
+        """The engine work (ms) this thread recorded since the last call, then zero."""
+        ...
+
 
 class _NoMeter:
     """The meter before the engine registers one: no request, nothing booked."""
@@ -112,6 +124,15 @@ class _NoMeter:
     def release(self, request: int) -> None:
         pass
 
+    def detach(self) -> Any:
+        return None
+
+    def restore(self, previous: Any, excluded_ms: float) -> None:
+        pass
+
+    def take_excluded(self) -> float:
+        return 0.0
+
 
 _meter: ProcessMeter = _NoMeter()
 
@@ -125,6 +146,27 @@ def set_meter(meter: Optional[ProcessMeter]) -> None:
     """
     global _meter
     _meter = meter if meter is not None else _NoMeter()
+
+
+@contextmanager
+def engine_work() -> Iterator[None]:
+    """
+    Run work that belongs to the engine, not to the request that happened to trigger it.
+
+    A node global is built and ended inside whichever request first or last
+    touches it, but it serves every control that shares it. Inside this
+    block no request is current, so what it starts (threads, processes) is
+    charged to no request, and the CPU it used on this thread is kept off
+    the triggering request's stopwatch. That CPU stays in the engine's
+    total: the owner's on a private engine, part of the rest a shared engine
+    splits by share.
+    """
+    previous = _meter.detach()
+    started = time.thread_time()
+    try:
+        yield
+    finally:
+        _meter.restore(previous, (time.thread_time() - started) * 1000.0)
 
 
 # ============================================================================
@@ -162,12 +204,19 @@ def subtree_cpu_ms(pid: int) -> Optional[float]:
     return total * 1000.0
 
 
-def _is_running(pid: int) -> bool:
-    """Whether a process is alive (not gone, not a zombie waiting to be reaped)."""
+def _process_state(pid: int) -> tuple:
+    """
+    A process's start time (what ties it to its pid) and whether it is still running.
+
+    Returns:
+        ``(start, running)``: ``start`` is None when the process is gone;
+        ``running`` is False for a zombie waiting to be reaped.
+    """
     try:
-        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+        process = psutil.Process(pid)
+        return process.create_time(), process.status() != psutil.STATUS_ZOMBIE
     except (psutil.NoSuchProcess, psutil.AccessDenied):
-        return False
+        return None, False
 
 
 # ============================================================================
@@ -181,6 +230,7 @@ class _Child:
 
     request: int  # The request it is charged to
     charged_ms: float  # Its running CPU total already charged (its total when linked, for a pool item)
+    started: Optional[float] = None  # Its start time when linked: a pid reused by another process has another
 
 
 class ChildTable:
@@ -201,9 +251,14 @@ class ChildTable:
         """
         if request is None:
             return
+        started, _ = _process_state(pid)
         with self._lock:
-            self._by_pid[pid] = _Child(request, baseline)
+            replaced = self._by_pid.get(pid)
+            self._by_pid[pid] = _Child(request, baseline, started)
         _meter.hold(request)
+        # An entry for a process that ended unseen, whose pid this one now has
+        if replaced is not None:
+            _meter.release(replaced.request)
 
     def unlink(self, pid: int) -> None:
         """
@@ -243,11 +298,22 @@ class ChildTable:
 
         Called before each periodic snapshot. A process that exited and was
         reaped by someone else, or sits unreaped, is unlinked here so its
-        request can close.
+        request can close. A pid that now names another process (the kernel
+        reused it) is released without reading it.
         """
         with self._lock:
             linked = list(self._by_pid.items())
         for pid, child in linked:
+            # Step 1: still the process that was linked?
+            started, running = _process_state(pid)
+            if started is None or (child.started is not None and abs(started - child.started) > 0.01):
+                with self._lock:
+                    gone = self._by_pid.get(pid) is child and self._by_pid.pop(pid, None) is not None
+                if gone:
+                    _meter.release(child.request)
+                continue
+
+            # Step 2: what it used since the last read
             total = subtree_cpu_ms(pid)
             if total is not None:
                 with self._lock:
@@ -257,8 +323,14 @@ class ChildTable:
                         child.charged_ms = total
                 if delta > 0:
                     _meter.add_time_to(child.request, {'cpu_child': delta})
-            if not _is_running(pid):
-                self.unlink(pid)
+
+            # Step 3: a zombie's total is final: release its request
+            if not running:
+                # Only the entry read above: the pid may have been linked anew since
+                with self._lock:
+                    final = self._by_pid.get(pid) is child and self._by_pid.pop(pid, None) is not None
+                if final:
+                    _meter.release(child.request)
 
 
 CHILDREN = ChildTable()
@@ -313,14 +385,26 @@ class MeteredPopen(subprocess.Popen):
             if returncode is not None:
                 CHILDREN.unlink(self.pid)
             return returncode
+        # The reap holds the Popen's own lock, as the original's does: a thread
+        # inside wait() holds it, and that wait books the exit
+        if not self._waitpid_lock.acquire(False):
+            return None
         try:
-            pid, sts, usage = os.wait4(self.pid, os.WNOHANG)
-        except ChildProcessError:
-            return super().poll()
-        if pid == self.pid:
-            CHILDREN.reaped(self.pid, (usage.ru_utime + usage.ru_stime) * 1000.0)
-            self.returncode = os.waitstatus_to_exitcode(sts)
-        return self.returncode
+            if self.returncode is not None:
+                return self.returncode
+            try:
+                pid, sts, usage = os.wait4(self.pid, os.WNOHANG)
+            except ChildProcessError:
+                # Reaped outside this object: status unknown, as the original reports it
+                CHILDREN.reaped(self.pid, 0.0)
+                self.returncode = 0
+                return self.returncode
+            if pid == self.pid:
+                CHILDREN.reaped(self.pid, (usage.ru_utime + usage.ru_stime) * 1000.0)
+                self.returncode = os.waitstatus_to_exitcode(sts)
+            return self.returncode
+        finally:
+            self._waitpid_lock.release()
 
     def wait(self, timeout: Optional[float] = None) -> int:
         """``Popen.wait``; without ``os.wait4`` the reap releases the request with what the last read saw."""
@@ -349,12 +433,16 @@ def _metered(fn: Callable[..., Any], request: Optional[int], context: contextvar
     """
 
     def run(*args: Any, **kwargs: Any) -> Any:
+        # Engine work an earlier item left on this pool thread is not this item's
+        _meter.take_excluded()
         started = time.thread_time()
         try:
             return context.run(fn, *args, **kwargs)
         finally:
-            if request is not None:
-                _meter.add_time_to(request, {'cpu_thread': (time.thread_time() - started) * 1000.0})
+            # A node global built on this thread (engine work) is not the request's
+            used = (time.thread_time() - started) * 1000.0 - _meter.take_excluded()
+            if request is not None and used > 0:
+                _meter.add_time_to(request, {'cpu_thread': used})
 
     return run
 
@@ -398,9 +486,10 @@ def new_event_loop() -> asyncio.AbstractEventLoop:
 
     ``run_in_executor(None, ...)`` and ``asyncio.to_thread`` on the loop go to
     the metered pool, charged to the request of the coroutine that called
-    them; closing the loop leaves the shared pool running. The engine's own
-    shared loop (``ai.node.server_loop``) is made with it, as is
-    ``ProcessApi.new_event_loop``.
+    them; closing the loop leaves the shared pool running. It backs
+    ``ProcessApi.new_event_loop``. The engine's own server loop
+    (``ai.node.server_loop``) keeps asyncio's executor: data_conn's request
+    steps run on it, and they must not share the node pool.
     """
     loop = asyncio.new_event_loop()
     loop.set_default_executor(_SharedExecutor())
@@ -464,7 +553,12 @@ class HeldItems:
             from .engine import warning
 
             warning(f'Pool "{pool.name}": an item was still out when its request ended; put back')
-            pool.put(item.value)
+            # Each item on its own: a node thread may be putting the same item
+            # back at this moment, and the request's close must still happen
+            try:
+                pool.put(item.value)
+            except Exception as e:
+                warning(f'Pool "{pool.name}": putting back an item of an ended request failed: {e}')
 
 
 HELD = HeldItems()
@@ -582,7 +676,13 @@ class ProcessPool:
                 self._count -= 1
             self._cond.notify()
         if not keep:
-            _close_item(item)
+            # A give-back often runs in a node's close: a failing item is logged, never raised there
+            try:
+                _close_item(item)
+            except Exception as e:
+                from .engine import warning
+
+                warning(f'Pool "{self.name}": closing an item failed: {e}')
 
     def close(self) -> None:
         """Close the idle items now; the items out close when they are put back."""
@@ -670,11 +770,50 @@ ENGINE_POOLS = PoolScope(shared=True)
 # ============================================================================
 
 
+class _NodePools:
+    """The node engine's pools as one node type sees them: its pool names are its own."""
+
+    def __init__(self, scope: PoolScope, namespace: str) -> None:
+        self._scope = scope
+        self._namespace = namespace
+
+    def _key(self, name: str) -> str:
+        return f'{self._namespace}:{name}' if self._namespace else name
+
+    def define_pool(
+        self,
+        name: str,
+        create: Callable[[], Any],
+        max_items: int,
+        *,
+        validate: Optional[Callable[[Any], bool]] = None,
+    ) -> None:
+        """``PoolScope.define_pool`` under this node type's name."""
+        self._scope.define_pool(self._key(name), create, max_items, validate=validate)
+
+    def get(self, name: str, timeout: Optional[float] = None) -> Any:
+        """``PoolScope.get`` under this node type's name."""
+        return self._scope.get(self._key(name), timeout)
+
+    def put(self, name: str, item: Any, *, discard: bool = False) -> None:
+        """``PoolScope.put`` under this node type's name."""
+        self._scope.put(self._key(name), item, discard=discard)
+
+    def pool(self, name: str, timeout: Optional[float] = None) -> Any:
+        """``PoolScope.pool`` under this node type's name."""
+        return self._scope.pool(self._key(name), timeout)
+
+
 class ProcessApi:
     """``self.process``: the only way node code starts processes, threads and event loops."""
 
-    def __init__(self) -> None:
+    def __init__(self, namespace: str = '') -> None:
+        """
+        Args:
+            namespace: The node type's package (``nodes.<node>``): its engine pool names are its own.
+        """
         self._iglobal = PoolScope(shared=False)
+        self._namespace = namespace
 
     @property
     def iglobal(self) -> PoolScope:
@@ -682,9 +821,9 @@ class ProcessApi:
         return self._iglobal
 
     @property
-    def engine(self) -> PoolScope:
-        """The pools shared by every node global on this node engine (closed at shutdown)."""
-        return ENGINE_POOLS
+    def engine(self) -> _NodePools:
+        """The pools shared by every node global of this node type on this node engine (closed at shutdown)."""
+        return _NodePools(ENGINE_POOLS, self._namespace)
 
     def run(
         self,
@@ -798,5 +937,6 @@ def process_api_of(owner: Any) -> ProcessApi:
         with _api_lock:
             api = owner.__dict__.get('_rr_process_api')
             if api is None:
-                api = owner.__dict__['_rr_process_api'] = ProcessApi()
+                namespace = '.'.join(type(owner).__module__.split('.')[:2])
+                api = owner.__dict__['_rr_process_api'] = ProcessApi(namespace)
     return api

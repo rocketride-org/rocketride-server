@@ -50,7 +50,7 @@ import threading
 from typing import Optional
 
 from rocketlib import Entry, debug, monitorMetrics
-from rocketlib.process import CHILDREN
+from rocketlib.process import CHILDREN, ENGINE_POOLS
 
 from ai.constants import CONST_BILLING_REPORT_INTERVAL
 
@@ -194,8 +194,12 @@ def taskMetricsEnd(taskId: str):
     _periodic.stop()
 
     # Emit final snapshot — captures any trailing metrics, the child
-    # processes' CPU so far included
+    # processes' CPU so far included; every tree goes out closed, a tree
+    # a still-running child holds open included
+    # The engine pools end with the engine: their items close (processes end) first
+    ENGINE_POOLS.close()
     CHILDREN.sample()
+    metrics.close_all_traces()
     report = metrics.report()
     if report:
         monitorMetrics(report)

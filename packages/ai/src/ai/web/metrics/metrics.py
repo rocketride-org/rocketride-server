@@ -102,8 +102,9 @@ from typing import Any, Callable, Dict, Optional
 # ============================================================================
 
 #: How many delivered request trees are remembered, so a late booking for one
+#: (a thread or child that outlived its request by many requests)
 #: is kept out of a bucket that would otherwise be created again and never close
-CONST_DELIVERED_TRACES = 4096
+CONST_DELIVERED_TRACES = 65536
 
 
 # ============================================================================
@@ -153,6 +154,9 @@ class MetricsManager:
         self._delivered_order: deque = deque()
         # Reads the engine's own figures for each snapshot (the task hooks set it)
         self._engine_reader: Optional[Callable[[], Dict[str, float]]] = None
+        # Per thread: CPU (ms) a request step spent on engine work (a node
+        # global's begin or end), which that step's stopwatch leaves out
+        self._excluded = threading.local()
 
     # ========================================================================
     # RESET
@@ -191,6 +195,26 @@ class MetricsManager:
         previous = self._request.get()
         self._request.set(trace_id)
         return previous
+
+    def exclude_thread_cpu(self, ms: float) -> None:
+        """
+        Keep CPU this thread spent on engine work off the current request step's stopwatch.
+
+        Args:
+            ms: Milliseconds of this thread's CPU.
+        """
+        self._excluded.ms = getattr(self._excluded, 'ms', 0.0) + ms
+
+    def take_excluded_thread_cpu(self) -> float:
+        """
+        The CPU this thread spent on engine work since the last call, in ms (then zero).
+
+        Returns:
+            Milliseconds the request step's stopwatch leaves out.
+        """
+        ms = getattr(self._excluded, 'ms', 0.0)
+        self._excluded.ms = 0.0
+        return ms
 
     def current_trace(self) -> Optional[int]:
         """
@@ -276,6 +300,19 @@ class MetricsManager:
                 return
             bucket['holds'] -= 1
             if bucket['holds'] == 0 and bucket['close_requested']:
+                bucket['closed'] = True
+
+    def close_all_traces(self) -> None:
+        """
+        Close every request tree, held or not: the engine is ending.
+
+        A tree held open by a child process or a thread that is still running
+        is delivered with what it has booked so far, so its request is never
+        lost with the engine.
+        """
+        with self._lock:
+            for bucket in self._traces.values():
+                bucket['holds'] = 0
                 bucket['closed'] = True
 
     def has_open_traces(self) -> bool:

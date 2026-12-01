@@ -588,3 +588,31 @@ class TestEngineBlock:
         report = m.report()
         assert 'engine' not in report
         assert report['timers'] == {'gpu': 1.0}
+
+
+class TestEngineWorkAndEngineEnd:
+    """CPU of engine work kept off a request step; every tree delivered when the engine ends."""
+
+    def test_excluded_cpu_is_taken_once_per_thread(self, m):
+        m.exclude_thread_cpu(10.0)
+        m.exclude_thread_cpu(5.0)
+        seen = []
+        worker = threading.Thread(target=lambda: seen.append(m.take_excluded_thread_cpu()))
+        worker.start()
+        worker.join()
+        assert seen == [0.0], "another thread's engine work is not this one's"
+        assert m.take_excluded_thread_cpu() == 15.0
+        assert m.take_excluded_thread_cpu() == 0.0
+
+    def test_close_all_traces_delivers_held_and_open_trees(self, m):
+        m.add_time_to(1, {'cpu_child': 3.0})
+        m.hold_trace_open(1)
+        m.close_trace(1)  # held: stays open
+        m.add_time_to(2, {'cpu_thread': 4.0})  # never closed
+        assert m.has_open_traces()
+
+        m.close_all_traces()
+
+        traces = m.report()['traces']
+        assert traces['1']['closed'] and traces['2']['closed']
+        assert not m.has_open_traces()

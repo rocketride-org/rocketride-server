@@ -23,6 +23,7 @@
 # =============================================================================
 
 from __future__ import annotations  # Enables forward references
+import contextvars
 import copy
 import functools
 import json
@@ -373,18 +374,47 @@ def _close_pools(node_global: Any) -> None:
         api.close()
 
 
-def _close_pools_after(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """Wrap a node's ``endGlobal`` so its node global's pools close after it, however it ends."""
+#: The node globals whose beginGlobal or endGlobal is running in this context (a subclass hook's super() runs plain)
+_IN_GLOBAL_HOOK: contextvars.ContextVar[frozenset] = contextvars.ContextVar('rr_in_global_hook', default=frozenset())
+
+
+def _global_hook(fn: Callable[..., Any], closes_pools: bool) -> Callable[..., Any]:
+    """
+    Wrap a node's ``beginGlobal`` or ``endGlobal`` to run as engine work.
+
+    A node global is built and ended inside whichever request touches it
+    first or last, but it serves every control that shares it: the hook runs
+    with no request current (``rocketlib.process.engine_work``). After the
+    outermost ``endGlobal`` the node global's pools close, however it ended;
+    a subclass hook calling ``super()`` runs the base's hook plain.
+
+    Args:
+        fn: The node's hook.
+        closes_pools: True for ``endGlobal``.
+
+    Returns:
+        The wrapped hook.
+    """
 
     @functools.wraps(fn)
-    def endGlobal(self, *args: Any, **kwargs: Any) -> Any:
-        try:
+    def hook(self, *args: Any, **kwargs: Any) -> Any:
+        running = _IN_GLOBAL_HOOK.get()
+        if id(self) in running:
             return fn(self, *args, **kwargs)
-        finally:
-            _close_pools(self)
 
-    endGlobal.__rr_closes_pools__ = True
-    return endGlobal
+        from .process import engine_work
+
+        token = _IN_GLOBAL_HOOK.set(running | {id(self)})
+        try:
+            with engine_work():
+                return fn(self, *args, **kwargs)
+        finally:
+            _IN_GLOBAL_HOOK.reset(token)
+            if closes_pools:
+                _close_pools(self)
+
+    hook.__rr_global_hook__ = True
+    return hook
 
 
 class IGlobalBase:
@@ -533,11 +563,12 @@ class IGlobalBase:
         return process_api_of(self)
 
     def __init_subclass__(cls, **kwargs):
-        """Close the node global's pools after the subclass's own ``endGlobal`` (it may still use them there)."""
+        """Run the subclass's ``beginGlobal`` and ``endGlobal`` as engine work, and close its pools after ``endGlobal``."""
         super().__init_subclass__(**kwargs)
-        fn = cls.__dict__.get('endGlobal')
-        if callable(fn) and not getattr(fn, '__rr_closes_pools__', False):
-            setattr(cls, 'endGlobal', _close_pools_after(fn))
+        for name, closes_pools in (('beginGlobal', False), ('endGlobal', True)):
+            fn = cls.__dict__.get(name)
+            if callable(fn) and not getattr(fn, '__rr_global_hook__', False):
+                setattr(cls, name, _global_hook(fn, closes_pools))
 
     # -------------------
     # These the following are all overridable by
@@ -553,7 +584,10 @@ class IGlobalBase:
         """
         Clean up global resources at the end of execution.
         """
-        _close_pools(self)
+        # Reached through a subclass's super(): the subclass may still use its
+        # pools after this returns, and its wrapper closes them when it ends
+        if id(self) not in _IN_GLOBAL_HOOK.get():
+            _close_pools(self)
 
 
 class IValidatorBase(IGlobalBase):

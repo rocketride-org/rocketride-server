@@ -75,6 +75,8 @@ class RecordingMeter:
         self.request = contextvars.ContextVar('test_request', default=None)
         self.booked = []
         self.holds = {}
+        self.excluded = []
+        self._local = threading.local()
         self._lock = threading.Lock()
 
     def current_request(self):
@@ -91,6 +93,23 @@ class RecordingMeter:
     def release(self, request):
         with self._lock:
             self.holds[request] = self.holds.get(request, 0) - 1
+
+    def detach(self):
+        previous = self.request.get()
+        self.request.set(None)
+        return previous
+
+    def restore(self, previous, excluded_ms):
+        self.request.set(previous)
+        if previous is not None:
+            with self._lock:
+                self.excluded.append((previous, excluded_ms))
+            self._local.ms = getattr(self._local, 'ms', 0.0) + excluded_ms
+
+    def take_excluded(self):
+        ms = getattr(self._local, 'ms', 0.0)
+        self._local.ms = 0.0
+        return ms
 
     def total(self, request, name):
         with self._lock:
@@ -417,7 +436,7 @@ class TestNodeApi:
         instance.IGlobal = node_global
         assert node_global.process is node_global.process
         assert instance.process is node_global.process
-        assert node_global.process.engine is process.ENGINE_POOLS
+        assert node_global.process.engine._scope is process.ENGINE_POOLS
 
     def test_the_pools_close_after_the_nodes_own_end_global(self):
         events = []
@@ -444,3 +463,147 @@ class TestNodeApi:
         node_global.endGlobal()
         with pytest.raises(KeyError):
             node_global.process.iglobal.get('w')
+
+    def test_begin_and_end_global_run_as_engine_work(self, meter):
+        """No request inside the hooks (what they start is charged to none); their CPU is kept off the request."""
+        seen = []
+
+        class Global(IGlobalBase):
+            def beginGlobal(self):
+                seen.append(process._meter.current_request())
+                self.process.thread(lambda: seen.append(process._meter.current_request())).join()
+                _burn(0.05)
+
+        meter.request.set(7)
+        Global().beginGlobal()
+
+        assert seen == [None, None]
+        assert meter.request.get() == 7
+        ((request, excluded_ms),) = meter.excluded
+        assert request == 7 and excluded_ms >= 40
+
+    def test_a_subclass_hook_calling_super_closes_the_pools_once_after_it_ends(self, meter):
+        events = []
+
+        class Base(IGlobalBase):
+            def endGlobal(self):
+                with self.process.iglobal.pool('w') as item:
+                    events.append(('base', item.closed))
+
+        class Sub(Base):
+            def endGlobal(self):
+                super().endGlobal()
+                # The pools are still open after the base's endGlobal returned
+                with self.process.iglobal.pool('w') as item:
+                    events.append(('sub', item.closed))
+
+        node_global = Sub()
+        node_global.process.iglobal.define_pool('w', create=_Thing, max_items=1)
+        meter.request.set(3)
+        node_global.endGlobal()
+
+        assert events == [('base', False), ('sub', False)]
+        assert len(meter.excluded) == 1  # one engine-work block, not one per class
+        with pytest.raises(KeyError):
+            node_global.process.iglobal.get('w')
+
+    def test_a_node_global_built_on_a_metered_worker_is_not_the_requests_cpu(self, meter):
+        class Global(IGlobalBase):
+            def beginGlobal(self):
+                _burn(0.3)
+
+        def tool_call():
+            Global().beginGlobal()  # first touched from a worker: built there
+            _burn(0.05)
+
+        meter.request.set(4)
+        process.ProcessApi().submit(tool_call).result()
+
+        assert 30 <= meter.total(4, 'cpu_thread') < 200
+
+    def test_the_base_end_global_reached_through_super_leaves_the_pools_open(self, meter):
+        events = []
+
+        class Global(IGlobalBase):
+            def endGlobal(self):
+                super().endGlobal()  # reaches IGlobalBase.endGlobal first
+                with self.process.iglobal.pool('w') as item:
+                    events.append(item.closed)
+
+        node_global = Global()
+        node_global.process.iglobal.define_pool('w', create=_Thing, max_items=1)
+        node_global.endGlobal()
+
+        assert events == [False]
+        with pytest.raises(KeyError):
+            node_global.process.iglobal.get('w')
+
+    def test_a_failed_put_back_at_request_end_is_logged_and_the_rest_go_back(self, meter, monkeypatch):
+        logged = []
+        monkeypatch.setattr('rocketlib.engine.warning', logged.append)
+        broken, healthy = MagicMock(), MagicMock()
+        broken.put.side_effect = ValueError('already put back')
+        held = process.HeldItems()
+        held.add(5, broken, SimpleNamespace(value='a'))
+        held.add(5, healthy, SimpleNamespace(value='b'))
+
+        held.request_ended(5)
+
+        healthy.put.assert_called_once_with('b')
+        assert any('failed' in line for line in logged)
+
+    def test_engine_pool_names_are_each_node_types_own(self, monkeypatch):
+        monkeypatch.setattr(process, 'ENGINE_POOLS', process.PoolScope(shared=True))
+        transcoder_a, transcoder_b = process.ProcessApi('nodes.a'), process.ProcessApi('nodes.b')
+        transcoder_a.engine.define_pool('transcoder', create=_Thing, max_items=1)
+        transcoder_b.engine.define_pool('transcoder', create=_Thing, max_items=4)  # another node type: no clash
+
+        # Two node globals of one type share it, and must agree on its size
+        process.ProcessApi('nodes.a').engine.define_pool('transcoder', create=_Thing, max_items=1)
+        with pytest.raises(ValueError):
+            process.ProcessApi('nodes.a').engine.define_pool('transcoder', create=_Thing, max_items=2)
+        with transcoder_b.engine.pool('transcoder') as item:
+            assert isinstance(item, _Thing)
+
+
+class TestChildIdentity:
+    """A child is tied to its pid by its start time; a reaper's lock is respected."""
+
+    def test_a_pid_reused_by_another_process_is_released_without_charging(self, meter, monkeypatch):
+        table = process.ChildTable()
+        monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))
+        table.link(5, 9)
+        assert meter.holds == {9: 1}
+
+        # The child ended unseen and the kernel gave its pid to another process
+        monkeypatch.setattr(process, '_process_state', lambda pid: (200.0, True))
+        monkeypatch.setattr(process, 'subtree_cpu_ms', lambda pid: 99999.0)
+        table.sample()
+
+        assert meter.holds == {9: 0}
+        assert meter.total(9, 'cpu_child') == 0.0
+
+    def test_linking_a_pid_again_releases_the_entry_it_replaces(self, meter, monkeypatch):
+        table = process.ChildTable()
+        monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))
+        table.link(5, 9)
+        table.link(5, 10)  # the first ended unseen; its pid went to a new child
+        assert meter.holds == {9: 0, 10: 1}
+
+    def test_a_gone_child_is_released(self, meter, monkeypatch):
+        table = process.ChildTable()
+        monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))
+        table.link(5, 9)
+        monkeypatch.setattr(process, '_process_state', lambda pid: (None, False))
+        table.sample()
+        assert meter.holds == {9: 0}
+
+    @pytest.mark.skipif(not process.HAS_WAIT4, reason='poll reaps through os.wait4 only where it exists')
+    def test_poll_leaves_the_reap_to_a_thread_inside_wait(self, meter):
+        child = process.MeteredPopen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        try:
+            with child._waitpid_lock:
+                assert child.poll() is None
+        finally:
+            child.kill()
+            child.wait()
