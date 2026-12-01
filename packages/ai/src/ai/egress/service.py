@@ -132,6 +132,7 @@ class EgressService:
         self._core: Optional[ProxyCore] = None
         self._clients: Tuple[httpx.AsyncClient, ...] = ()
         self._ports: Dict[str, int] = {}
+        self._sweeper: Optional[asyncio.Task] = None
 
     # ==== Lifecycle ===================================================================
 
@@ -161,6 +162,13 @@ class EgressService:
                 http_client, ws_client = core.call(make_clients(), _CALL_WAIT)
                 self._clients = (http_client, ws_client)
 
+                # The cache's sweeper: an idle proxy still drops each decrypted
+                # key at its expiry, not when the next request happens to come
+                async def start_sweeper() -> asyncio.Task:
+                    return asyncio.get_running_loop().create_task(self._identity.sweep_forever())
+
+                self._sweeper = core.call(start_sweeper(), _CALL_WAIT)
+
                 # Step 3: the HTTP listener, the HTTP and WebSocket relays on one app
                 app = create_http_app(
                     identity=self._identity, catalog=self._catalog, client=http_client, meter=self._meter
@@ -185,12 +193,16 @@ class EgressService:
     def _shutdown(self) -> None:
         """Close the clients, then stop the core; the caller holds the lifecycle lock."""
         # Step 1: nothing running
-        core, clients = self._core, self._clients
-        self._core, self._clients, self._ports = None, (), {}
+        core, clients, sweeper = self._core, self._clients, self._sweeper
+        self._core, self._clients, self._ports, self._sweeper = None, (), {}, None
         if core is None:
             return
 
-        # Step 2: the clients first, so a long stream still open ends now
+        # Step 2: the sweeper, cancelled on its own loop before the loop stops
+        if sweeper is not None:
+            core.call_soon(sweeper.cancel)
+
+        # Step 3: the clients, so a long stream still open ends now
         # rather than holding the listener's close for its full wait
         for client in clients:
             try:

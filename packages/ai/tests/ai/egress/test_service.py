@@ -259,6 +259,17 @@ def test_stop_is_safe_before_start_and_twice():
         socket.create_connection(('127.0.0.1', port), timeout=2).close()
 
 
+def test_the_cache_sweeper_runs_while_started_and_ends_with_the_service():
+    service = EgressService(holds=lambda engine, control: False, workers=1)
+    service.start()
+    sweeper = service._sweeper
+    assert sweeper is not None and not sweeper.done()
+    service.stop()
+    assert service._sweeper is None
+    # cancelled on its own loop before that loop stopped
+    assert sweeper.cancelled() or sweeper.done()
+
+
 def test_a_configured_port_is_used_as_is():
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
