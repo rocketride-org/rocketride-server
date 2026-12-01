@@ -45,6 +45,7 @@ import pytest
 import rocketlib
 
 from ai.common import node_config
+from ai.egress.credentials_file import AccountNotFound
 from ai.egress.keyring import AccountRef, set_keyring_backend
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
@@ -54,6 +55,7 @@ from ai.modules.task.task_credentials import (
     REASON_PICK_UNUSABLE,
     CredentialDecl,
     CredentialMissing,
+    NodeCredential,
     NodeScopes,
     ScopeField,
     ScopeMap,
@@ -291,6 +293,8 @@ def _breaking(**changes: Any) -> Dict[str, Any]:
         (_breaking(scopes=[{'field': 'access', 'map': {'readonly': ['points_read']}}]), 'lists nothing for write'),
         (_breaking(scopes=[{'field': 'collection', 'map': {'docs': ['points_read']}}]), 'not an enum'),
         (_breaking(scopes=[{'collection': True}]), 'names a "field"'),
+        (_breaking(scopes='read'), 'is a list of scopes'),
+        (_breaking(scopes=1), 'is a list of scopes'),
     ],
     ids=[
         'two blocks',
@@ -306,11 +310,21 @@ def _breaking(**changes: Any) -> Dict[str, Any]:
         'a map that misses an enum value',
         'a map on a field that is no enum',
         'an entry that is neither',
+        'scopes as one string, never its letters',
+        'scopes as a number',
     ],
 )
 def test_a_block_that_breaks_a_loader_rule_is_refused(service, error):
     with pytest.raises(ValueError, match=error):
         credential_decl(service, SCHEMA)
+
+
+def test_a_block_with_no_scopes_or_an_empty_list_has_none():
+    without = copy.deepcopy(SERVICE)
+    del without['credentials']['scopes']
+
+    assert credential_decl(without, SCHEMA).scopes == ()
+    assert credential_decl(_breaking(scopes=[]), SCHEMA).scopes == ()
 
 
 def test_picks_are_kept_under_the_registry_name_of_a_publication_and_the_dev_form_of_any_other_run():
@@ -339,7 +353,7 @@ def test_scope_names_travel_and_targets_are_kept_each_in_order_without_repeats()
     [
         ({'collection': '', 'access': 'readonly'}, 'collection is empty'),
         ({'access': 'readonly'}, 'collection is empty'),
-        ({'collection': 'docs', 'access': 'admin'}, "access is 'admin'"),
+        ({'collection': 'docs', 'access': 'admin'}, 'access holds a value for which'),
         ({'collection': ['docs', 7], 'access': 'readonly'}, 'not a name'),
     ],
 )
@@ -347,6 +361,16 @@ def test_a_scope_the_config_cannot_give_is_refused_naming_the_node(values, error
     with pytest.raises(TaskError, match=error) as refused:
         node_scopes(credential_decl(SERVICE, SCHEMA), values, 'store_1')
     assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
+
+
+def test_a_mapped_value_with_no_scope_is_refused_naming_the_field_never_the_value():
+    """An env expansion may fill the field with a value the caller runs with but may not read."""
+    secret = 'team-env-value-7f3a'
+
+    with pytest.raises(TaskError) as refused:
+        node_scopes(credential_decl(SERVICE, SCHEMA), {'collection': 'docs', 'access': secret}, 'store_1')
+    assert 'access' in str(refused.value) and secret not in str(refused.value)
+    assert secret not in repr(refused.value.wire_fields())
 
 
 # =============================================================================
@@ -451,6 +475,68 @@ async def test_the_keyring_is_called_off_the_servers_loop(stores, keyring):
     assert threading.get_ident() not in keyring.threads
 
 
+def _deleted_when_kept(ring: _Keyring, row_id: str) -> None:
+    """Make ``row_id`` gone the moment the server keeps it as a pick: deleted after usable() listed it."""
+    keep = ring.set_pick
+
+    def set_pick(**arguments):
+        if arguments['row_id'] == row_id:
+            ring.rows.pop(row_id, None)
+            raise AccountNotFound(f'No account has the id {row_id!r}')
+        keep(**arguments)
+
+    ring.set_pick = set_pick
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'theirs, outcome',
+    [('row-2', OTHER_ROW), ('row-gone', REASON_PICK_UNUSABLE)],
+    ids=['a row they added', 'a row no longer open to the person'],
+)
+async def test_a_pick_kept_by_another_session_over_an_automatic_one_is_the_one_used(stores, keyring, theirs, outcome):
+    """Another session adds a row and picks it just after the server keeps the only row: theirs stands, on a fresh read."""
+    key = ('org-1', 'user-a', DEV_KEY, 'store_1')
+    keep = keyring.set_pick
+
+    def racing(**arguments):
+        keep(**arguments)
+        keyring.rows['row-2'] = OTHER_ROW
+        keyring.picks[key] = theirs
+
+    keyring.set_pick = racing
+    if isinstance(outcome, AccountRef):
+        assert await select_account(_control(), 'store_1', DECL) == outcome
+    else:
+        with pytest.raises(CredentialMissing) as missing:
+            await select_account(_control(), 'store_1', DECL)
+        assert missing.value.entry['reason'] == outcome
+
+    # Their pick is kept, never replaced by the automatic one again
+    assert keyring.picks[key] == theirs and keyring.kept() == [('store_1', 'row-1')]
+
+
+@pytest.mark.asyncio
+async def test_a_row_deleted_before_its_automatic_pick_is_kept_is_chosen_again(stores, keyring):
+    """store_2's pick is deleted as store_1 copies it: the rules run again, and the one row left is chosen."""
+    keyring.rows['row-2'] = OTHER_ROW
+    keyring.picks[('org-1', 'user-a', DEV_KEY, 'store_2')] = 'row-2'
+    _deleted_when_kept(keyring, 'row-2')
+
+    assert await select_account(_control(_node('store_1'), _node('store_2')), 'store_1', DECL) == ROW
+    assert keyring.picks[('org-1', 'user-a', DEV_KEY, 'store_1')] == 'row-1'
+
+
+@pytest.mark.asyncio
+async def test_a_storage_failure_keeping_a_pick_is_no_missing_credential(stores, keyring):
+    def failing(**arguments):
+        raise OSError('the keyring file cannot be written')
+
+    keyring.set_pick = failing
+    with pytest.raises(OSError):
+        await select_account(_control(), 'store_1', DECL)
+
+
 # =============================================================================
 # THE CONTROL'S CREDENTIALS (spec §5)
 # =============================================================================
@@ -462,11 +548,10 @@ async def test_the_node_carries_its_resolved_value_and_the_stored_config_never_d
     control = await _start(ts, _stored(_node(collection='stinky')))
     index = control.index_map.to_index('store_1')
 
-    # The row, the scopes and the value, by node id
+    # The row, the scopes and the value, by node id, as one record
     value = ts._egress.credential_value(control.control_id, 'store_1', 'qdrant', ('read', 'points_read'))
-    assert control.credentials == {'store_1': ROW}
-    assert control.credential_scopes == {'store_1': NodeScopes(('read', 'points_read'), ('stinky',))}
-    assert control.credential_values == {'store_1': value}
+    scopes = NodeScopes(('read', 'points_read'), ('stinky',))
+    assert control.credentials == {'store_1': NodeCredential(ROW, scopes, value)}
 
     # The open carries it under the reserved key, and so does what the key hashes
     assert control.caller_config()[index] == {'collection': 'stinky', 'credential': value}
@@ -522,6 +607,22 @@ async def test_every_node_without_a_row_is_named_in_one_refusal(catalog, engines
 
 
 @pytest.mark.asyncio
+async def test_the_only_row_deleted_before_it_is_kept_is_a_missing_entry_not_an_error(
+    catalog, engines, stores, keyring
+):
+    """The row is deleted between usable() and the keep: the start is the same refusal as with no row at all."""
+    _deleted_when_kept(keyring, 'row-1')
+    ts = _proxied()
+
+    with pytest.raises(TaskError) as refused:
+        await _start(ts, _stored())
+
+    assert refused.value.code == TaskError.AUTH_REQUIRED
+    assert refused.value.wire_fields() == {'missing': [{'node': 'store_1', 'type': 'qdrant', 'reason': REASON_NONE}]}
+    assert len(ts._task_control) == 0
+
+
+@pytest.mark.asyncio
 async def test_two_callers_with_a_credential_share_the_engine_and_never_the_key(catalog, engines, stores, keyring):
     """One published shape, one configuration, two callers: one engine, and each control its own IGlobal."""
     ts = _proxied()
@@ -565,9 +666,10 @@ async def test_a_restart_resolves_the_credentials_again_and_the_proxy_forgets_th
     await global_key_tests._drain(ts)
 
     # The new pick and scopes are the control's, its values still name it, and only it was forgotten
-    assert control.credentials == {'store_1': OTHER_ROW}
-    assert control.credential_scopes['store_1'].targets == ('other',)
-    assert control.credential_values['store_1']['control'] == control.control_id
+    credential = control.credentials['store_1']
+    assert list(control.credentials) == ['store_1'] and credential.account == OTHER_ROW
+    assert credential.scopes.targets == ('other',)
+    assert credential.value['control'] == control.control_id
     assert ts._egress.forgotten == [control.control_id]
 
 
@@ -581,10 +683,40 @@ async def test_a_spec_checked_on_another_control_names_this_one_once_put_on_it(c
 
     live.put_spec(checked)
 
-    assert live.credentials == checked.credentials and live.credential_scopes == checked.credential_scopes
-    assert live.credential_values['store_1']['control'] == live.control_id
-    assert checked.credential_values['store_1']['control'] == checked.control_id
+    mine, theirs = live.credentials['store_1'], checked.credentials['store_1']
+    assert (mine.account, mine.scopes) == (theirs.account, theirs.scopes)
+    assert mine.value['control'] == live.control_id
+    assert theirs.value['control'] == checked.control_id
     assert live.global_key == global_key_of(live.resolved_caller_config()) != checked.global_key
+
+
+@pytest.mark.asyncio
+async def test_a_spec_swap_never_pairs_one_specs_row_with_the_others_scopes(
+    catalog, engines, stores, keyring, monkeypatch
+):
+    """The proxy reads a node's row and scope names from its own thread: after every assignment put_spec makes, it reads one spec's pair."""
+    ts = _proxied()
+    live = await _start(ts, _stored())
+    keyring.rows['row-2'] = OTHER_ROW
+    keyring.picks[('org-1', 'user-a', 'dev:docBrainCopy', 'store_1')] = 'row-2'
+    checked = await _start(ts, _stored(_node(access='write'), project_id='docBrainCopy'))
+    before = (ROW, ('read', 'points_read'))
+    after = (OTHER_ROW, ('read', 'points_read', 'points_write'))
+    assert ts._egress_credential(live.control_id, 'store_1') == before
+
+    # What the proxy would read between any two of put_spec's statements
+    seen = []
+    assign = TaskControl.__setattr__
+
+    def watched(control, name, value):
+        assign(control, name, value)
+        if control is live:
+            seen.append(ts._egress_credential(live.control_id, 'store_1'))
+
+    monkeypatch.setattr(TaskControl, '__setattr__', watched)
+    live.put_spec(checked)
+
+    assert seen and all(pair in (before, after) for pair in seen) and seen[-1] == after
 
 
 @pytest.mark.asyncio

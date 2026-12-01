@@ -28,8 +28,8 @@ Every credential is a row in the server's database, never a value in an
 engine. This module is the one door between the server and that store:
 
 - :class:`AccountRef`: what the server holds of a row. Not secret: a control
-  keeps one per node that has a credential (``TaskControl.credentials``), and
-  the UI renders from it.
+  keeps one per node that has a credential (the ``account`` of each
+  ``NodeCredential`` in ``TaskControl.credentials``), and the UI renders from it.
 - :class:`KeyringBackend`: what a store implements. The SaaS extension
   registers its database backend; on OSS the server registers a file-backed
   one (``ai.egress.credentials_file.FileKeyringBackend``) unless one is
@@ -38,6 +38,9 @@ engine. This module is the one door between the server and that store:
 - :func:`set_keyring_backend` and :func:`keyring_backend`: registration. The
   backend may be registered after the server starts, so every caller reads it
   at the moment it needs it.
+- :func:`secret_fields`: the one form a credential's secret is kept in. A
+  backend checks a secret with it before sealing it, and the proxy reads
+  :meth:`KeyringBackend.secret`'s answer with it, so the two ends agree.
 
 Every backend method is synchronous and may block on a database or a file.
 Server code calls them off its event loop (``asyncio.to_thread``), and the
@@ -47,10 +50,11 @@ returns plaintext, and only the proxy calls it.
 
 from __future__ import annotations
 
+import json
 import threading
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, List, Mapping, Optional, Protocol, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
 
 @dataclass(frozen=True)
@@ -126,12 +130,18 @@ class KeyringBackend(Protocol):
         """
         A row's secret, decrypted: the only plaintext. Called by the proxy alone.
 
+        The proxy reads :meth:`get` before and after it and uses the pair only
+        when the row did not change between, so a backend need not read the
+        row and its secret in one transaction.
+
         Args:
             row_id: The row's id.
 
         Returns:
             Every ``secret: true`` field of the credential, sealed together,
-            as one JSON object's text (``{"apikey": "..."}``).
+            as one JSON object's text (``{"apikey": "..."}``): the form
+            :func:`secret_fields` reads, which a backend checks a secret
+            against before it seals it.
 
         Raises:
             KeyError: No such row.
@@ -160,11 +170,48 @@ class KeyringBackend(Protocol):
         Args:
             org_id: The org.
             user_id: The person.
-            pipeline_key: The pipeline (``<developerId>.<pipeId>``).
+            pipeline_key: The pipeline (``task_credentials.pipeline_key``).
             node_id: The node's id in that pipeline.
             row_id: The row picked.
+
+        Raises:
+            KeyError: No such row (deleted meanwhile): the caller selects again.
         """
         ...
+
+
+def secret_fields(sealed: Any) -> Optional[Dict[str, str]]:
+    """
+    A credential's secret fields, read from the one form every keyring keeps them in.
+
+    Every ``secret: true`` field of a credential is sealed together as one
+    JSON object's text, each member non-empty text (``{"apikey": "..."}``).
+    A bare key is not that form, and neither is a secret that is itself JSON
+    (a service account's key file): it is one member's value. A backend
+    checks a secret with this before it seals it, and the proxy reads what
+    :meth:`KeyringBackend.secret` returns with it, so a secret one end
+    accepts is one the other can use.
+
+    Args:
+        sealed: The text.
+
+    Returns:
+        The fields by name, or None when the text is not that form. Nothing
+        says why: any reason would describe the secret.
+    """
+    if not isinstance(sealed, str):
+        return None
+    try:
+        members = json.loads(sealed)
+    except (ValueError, RecursionError):
+        # A parse error's message can quote the text, so it goes nowhere;
+        # deep nesting is refused by recursion, not by a parse error
+        return None
+    if not isinstance(members, dict) or not members:
+        return None
+    if not all(name and isinstance(value, str) and value for name, value in members.items()):
+        return None
+    return members
 
 
 # The one registered backend. Written by the server's start and the SaaS

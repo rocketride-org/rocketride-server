@@ -58,7 +58,7 @@ import json
 import re
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Tuple
 
 from rocketride.types.task import TASK_METRICS, TASK_STATE, TASK_STATUS, TASK_STATUS_FLOW, TASK_TOKENS
@@ -253,10 +253,9 @@ def expand_note(note: Any, address: str, project_id: str) -> Any:
 
 if TYPE_CHECKING:
     from ai.account.file_store import DeclaredRoot
-    from ai.egress.keyring import AccountRef
 
     from .task_conn import TaskConn
-    from .task_credentials import NodeScopes
+    from .task_credentials import NodeCredential
     from .task_engine import TaskEngine
 
 
@@ -872,17 +871,16 @@ class TaskControl:
             resolve to the same values, its env filled in, shares one
             IGlobal per node, however its spec spells them. It rides every
             frame's ``_caller.globalKey``; ``refresh_global_key`` recomputes it.
-        credentials: The keyring row each node with a credential runs on, by
-            node id (egress proxy plan §4), resolved with the spec from its
-            caller's pick (``task_credentials.select_account``). Not secret;
-            the egress proxy reads it for every label of this control.
-        credential_scopes: Each such node's scopes, by node id: the catalog
+        credentials: Each node with a credential, by node id (egress proxy
+            plan §4), resolved with the spec as one ``NodeCredential``: the
+            keyring row it runs on, from its caller's pick
+            (``task_credentials.select_account``); its scopes, the catalog
             names its label carries and the targets read from its config (a
-            collection), kept for the approval (``NodeScopes``).
-        credential_values: The resolved value of each such node's
-            credential, by node id: what that node's config carries under the
-            reserved key ``credential`` (``{node, control, url, host, port,
-            user, verify, scopes}``, ``scopes`` the catalog names). It names
+            collection) kept for the approval; and the value its config
+            carries under the reserved key ``credential`` (``{node,
+            control, url, host, port, user, verify, scopes}``, ``scopes``
+            the catalog names). Not secret; the egress proxy reads the row
+            and scopes for every label of this control. The value names
             this control, so the global key hashes a control of its own for
             a pipeline with one.
         parameters: The pipeline's ``parameters`` admission map (plan 5.2).
@@ -1010,12 +1008,11 @@ class TaskControl:
     env: Dict[str, str] = field(default_factory=dict)
 
     # Each credentialed node's keyring row, scopes and resolved value, by node
-    # id (egress proxy plan §4), resolved with the spec. Each map is replaced
-    # whole, never changed in place: the egress proxy reads them from its own
-    # thread
-    credentials: Dict[str, 'AccountRef'] = field(default_factory=dict, repr=False, compare=False)
-    credential_scopes: Dict[str, 'NodeScopes'] = field(default_factory=dict, repr=False, compare=False)
-    credential_values: Dict[str, Dict[str, Any]] = field(default_factory=dict, repr=False, compare=False)
+    # id (egress proxy plan §4), resolved with the spec as one record. The map
+    # is replaced whole in one assignment, never changed in place: the egress
+    # proxy reads a node's row and scopes from its own thread, and one record
+    # never pairs a row with another spec's scopes
+    credentials: Dict[str, 'NodeCredential'] = field(default_factory=dict, repr=False, compare=False)
 
     # The RocketRide cloud databases this control's DB nodes may open, as
     # dsn_key -> the owner the account approved FOR THIS CONTROL'S RUN
@@ -1283,16 +1280,16 @@ class TaskControl:
         for index, component in enumerate(components):
             if index >= len(entries):
                 break
-            value = self.credential_values.get(str(component.get('id') or ''))
+            credential = self.credentials.get(str(component.get('id') or ''))
             entry = entries[index]
-            if value is None:
+            if credential is None:
                 if isinstance(entry, dict):
                     entry.pop(CREDENTIAL_KEY, None)
                 continue
             # A component stored with no config still carries its credential
             if not isinstance(entry, dict):
                 entry = entries[index] = {}
-            entry[CREDENTIAL_KEY] = copy.deepcopy(value)
+            entry[CREDENTIAL_KEY] = copy.deepcopy(credential.value)
         return entries
 
     def refresh_global_key(self) -> str:
@@ -1401,15 +1398,16 @@ class TaskControl:
         # the databases the account approved for it and each node's
         # credential. A submit checks its spec on the call's own control, so
         # its credential values name that control: they are this one's from
-        # here, and the key that hashes them is computed again
+        # here, and the key that hashes them is computed again. Each node's
+        # row, scopes and value move as one record, in one assignment: the
+        # egress proxy reads them from its own thread
         self.roots = spec.roots
         self.db_approved = dict(spec.db_approved)
-        self.credentials = dict(spec.credentials)
-        self.credential_scopes = dict(spec.credential_scopes)
-        self.credential_values = {
-            node: {**copy.deepcopy(value), 'control': self.control_id} for node, value in spec.credential_values.items()
+        self.credentials = {
+            node: replace(credential, value={**copy.deepcopy(credential.value), 'control': self.control_id})
+            for node, credential in spec.credentials.items()
         }
-        if self.credential_values and spec.control_id != self.control_id:
+        if self.credentials and spec.control_id != self.control_id:
             self.global_key = global_key_of(self.resolved_caller_config())
 
     @property

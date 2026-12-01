@@ -3567,9 +3567,11 @@ class TaskServer(DAPBase):
         The egress proxy's account question: the keyring row and scope names a live control resolved for one node.
 
         Runs on the proxy's own thread, so it only reads, as ``_egress_holds``
-        does: one lookup in the registry and one in each of the control's
-        credential maps, which a control replaces whole and never changes in
-        place. It takes no lock and never waits.
+        does: one lookup in the registry and one in the control's
+        credentials. A spec put on the control (``put_spec``) replaces that
+        map whole in one assignment and never changes a record in place, so
+        the row and the scope names come from one record of one spec. It
+        takes no lock and never waits.
 
         Args:
             control_id: The control the label names (its registry key).
@@ -3583,11 +3585,10 @@ class TaskServer(DAPBase):
         control = self._task_control.get(control_id)
         if control is None:
             return None
-        ref = control.credentials.get(node_id)
-        scopes = control.credential_scopes.get(node_id)
-        if ref is None or scopes is None:
+        credential = control.credentials.get(node_id)
+        if credential is None:
             return None
-        return ref, scopes.names
+        return credential.account, credential.scopes.names
 
     def _credential_value_of(self) -> Optional[Callable[[str, str, str, Tuple[str, ...]], Dict[str, Any]]]:
         """
@@ -4692,7 +4693,7 @@ class TaskServer(DAPBase):
         running = None if control.moved else control.task
         old_key = control.global_key
         old_names = control.index_map
-        had_credentials = bool(control.credential_values)
+        had_credentials = bool(control.credentials)
 
         # Step 2: an engine change is another key, or an engine of the same key
         # that cannot serve the new spec: one that is not running (stopped,
@@ -4719,7 +4720,7 @@ class TaskServer(DAPBase):
         # so a row picked or rotated since reaches its next request
         control.put_spec(spec)
         changes_globals = control.global_key != old_key
-        if had_credentials or control.credential_values:
+        if had_credentials or control.credentials:
             self.egress_forget_control(control.control_id)
 
         # Step 4: another engine: the next request starts or joins it, and

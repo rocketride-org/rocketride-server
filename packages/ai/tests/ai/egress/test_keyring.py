@@ -47,7 +47,7 @@ from ai.egress.catalog import Catalog, Placement, Provider
 from ai.egress.client import PLACEHOLDER_KEY, NodeGateway
 from ai.egress.core import ProxyCore
 from ai.egress.identity import Grant, IdentityError
-from ai.egress.keyring import AccountRef, keyring_backend, set_keyring_backend
+from ai.egress.keyring import AccountRef, keyring_backend, secret_fields, set_keyring_backend
 from ai.egress.service import EgressService
 from ai.egress.task_identity import KeyringAccountStore
 
@@ -157,8 +157,9 @@ async def test_a_grant_carries_the_rows_secret_and_origin_and_the_nodes_scopes(b
     grant = await store.lookup(CONTROL_ID, 'store_1', 'qdrant')
 
     assert grant == Grant(CONTROL_ID, 'store_1', 'qdrant', 'https://q.example.com', SECRET, ('read', 'docs'))
-    # The row is read again at the lookup, not trusted from the control's start
-    assert backend.got == ['row-1']
+    # The row is read again at the lookup, not trusted from the control's
+    # start: before its secret, and after it to prove the two are one revision
+    assert backend.got == ['row-1', 'row-1']
     # The secret never shows in the grant's repr
     assert SECRET not in repr(grant)
 
@@ -217,6 +218,66 @@ async def test_a_row_deleted_between_its_two_reads_is_refused(backend):
     store = _store({(CONTROL_ID, 'store_1'): (_row(), ())})
 
     assert await store.lookup(CONTROL_ID, 'store_1', 'qdrant') is None
+
+
+def _update_during_the_secret_read(backend, row, sealed, *, commits_first):
+    """Make the backend commit one update of row-1 while its secret is being read: before the read or after it."""
+    read = backend.secret
+    pending = [True]
+
+    def secret(row_id):
+        if commits_first and pending:
+            backend.rows[row_id], backend.secrets[row_id] = row, sealed
+            pending.clear()
+        found = read(row_id)
+        if pending:
+            backend.rows[row_id], backend.secrets[row_id] = row, sealed
+            pending.clear()
+        return found
+
+    backend.secret = secret
+
+
+@pytest.mark.parametrize('commits_first', [True, False], ids=['before the secret is read', 'after it'])
+async def test_an_update_between_the_rows_reads_never_pairs_one_revisions_origin_with_anothers_key(
+    backend, commits_first
+):
+    # An operator moves the row to a new origin with a new key in one update,
+    # which commits while the proxy is between the row and its secret
+    new_key = 'sk-NEW-keyring-secret'
+    _update_during_the_secret_read(
+        backend, _row(origin='https://q2.example.com'), json.dumps({'apikey': new_key}), commits_first=commits_first
+    )
+    store = _store({(CONTROL_ID, 'store_1'): (_row(), ())})
+
+    grant = await store.lookup(CONTROL_ID, 'store_1', 'qdrant')
+
+    # The mixed pair was dropped and the row read again: the new origin with the new key
+    assert (grant.origin, grant.secret) == ('https://q2.example.com', new_key)
+    assert len(backend.read_on) == 2
+
+
+async def test_a_row_deactivated_after_its_secret_was_read_is_refused(backend):
+    _update_during_the_secret_read(backend, None, SEALED, commits_first=False)
+    store = _store({(CONTROL_ID, 'store_1'): (_row(), ())})
+
+    assert await store.lookup(CONTROL_ID, 'store_1', 'qdrant') is None
+
+
+async def test_a_row_that_changes_during_every_read_is_a_503_to_try_again(backend, caplog):
+    # A new revision at every read: never one the proxy can pair, so it stops
+    # after a bounded number of reads instead of trying for ever
+    revisions = iter(range(1000))
+    backend.get = lambda row_id: _row(origin=f'https://q{next(revisions)}.example.com')
+    store = _store({(CONTROL_ID, 'store_1'): (_row(), ())})
+
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(IdentityError) as refused:
+            await store.lookup(CONTROL_ID, 'store_1', 'qdrant')
+
+    assert (refused.value.status, refused.value.code) == (503, 'keyring_unavailable')
+    assert 1 < len(backend.read_on) < 10
+    assert SECRET not in str(refused.value) and SECRET not in caplog.text
 
 
 async def test_with_no_keyring_every_lookup_is_refused_and_one_registered_later_is_used():
@@ -283,6 +344,54 @@ async def test_a_secret_the_proxy_cannot_place_is_refused_naming_the_type_and_ne
     assert 'qdrant' in str(refused.value)
     assert SECRET not in str(refused.value) and 'apikey' not in str(refused.value)
     assert refused.value.__cause__ is None and refused.value.__context__ is None
+
+
+# ==== The sealed form =================================================================
+
+
+def test_the_sealed_form_is_one_json_object_of_non_empty_text():
+    assert secret_fields(SEALED) == {'apikey': SECRET}
+    assert secret_fields(json.dumps({'apikey': SECRET, 'signing': 'x'})) == {'apikey': SECRET, 'signing': 'x'}
+
+    # A secret that is itself JSON (a service account's key file) is one
+    # member's value, never the object: unwrapped, it reads as other fields
+    key_file = json.dumps({'type': 'service_account', 'private_key': SECRET})
+    assert secret_fields(json.dumps({'serviceKey': key_file})) == {'serviceKey': key_file}
+
+
+@pytest.mark.parametrize(
+    'sealed',
+    [
+        SECRET,
+        '12345',
+        json.dumps(SECRET),
+        json.dumps([SECRET]),
+        json.dumps({}),
+        json.dumps({'apikey': ''}),
+        json.dumps({'': SECRET}),
+        json.dumps({'apikey': 12345}),
+        json.dumps({'apikey': {'nested': SECRET}}),
+        '[' * 100_000,
+        None,
+        b'{"apikey": "x"}',
+    ],
+    ids=[
+        'a bare key',
+        'a bare key that parses as a number',
+        'a JSON string',
+        'a JSON array',
+        'no member',
+        'an empty member',
+        'an unnamed member',
+        'a member that is a number',
+        'a member that is an object',
+        'nesting deeper than the parser recurses',
+        'not text',
+        'bytes',
+    ],
+)
+def test_anything_else_is_not_the_sealed_form(sealed):
+    assert secret_fields(sealed) is None
 
 
 # ==== End to end ======================================================================

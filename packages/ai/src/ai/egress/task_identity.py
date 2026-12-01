@@ -49,17 +49,21 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import ipaddress
-import json
 import logging
 import threading
 from typing import Callable, Dict, Optional, Protocol, Tuple
 
 from .catalog import DEFAULT_CATALOG, Catalog
 from .identity import EngineRef, Grant, Identity, IdentityError
-from .keyring import AccountRef, KeyringBackend, keyring_backend
+from .keyring import AccountRef, KeyringBackend, keyring_backend, secret_fields
 from .label import Label
 
 _log = logging.getLogger(__name__)
+
+#: How many times a lookup reads a row and its secret before giving up on a
+#: row that keeps changing under it. One update during a read costs one more
+#: read; one during every read is an edit in a loop, answered "try again".
+_READS = 3
 
 #: ``(engine_id, control_id) -> whether that engine holds that control now``.
 Holds = Callable[[str, str], bool]
@@ -90,13 +94,23 @@ class AccountStore(Protocol):
         ...
 
 
+class _RowChanging(Exception):
+    """The row changed during every read of it and its secret; the lookup answers 503, so the engine tries again."""
+
+
 def _current(backend: KeyringBackend, row_id: str, provider: str) -> Optional[Tuple[str, str]]:
     """
-    A row as it is now, and its secret: the blocking half of a lookup, run on the proxy's worker pool.
+    A row as it is now and its secret, of one revision: the blocking half of a lookup, run on the proxy's worker pool.
 
     The row is read again rather than trusted from the control: a row deleted,
     deactivated or moved to another type since the control started is refused
     at the next request the cache does not answer.
+
+    ``get`` and ``secret`` are two reads, and an update can commit between
+    them: one that moves a row to a new origin with a new key would pair the
+    old origin with the new key. So the row is read once more after its
+    secret, and the pair is used only when the row is unchanged; otherwise
+    all three are read again.
 
     Args:
         backend: The keyring.
@@ -107,15 +121,22 @@ def _current(backend: KeyringBackend, row_id: str, provider: str) -> Optional[Tu
         ``(origin, sealed secret)``: the secret as the keyring keeps it, a
         JSON object of the credential's secret fields. None when the row is
         gone, inactive or of another type.
+
+    Raises:
+        _RowChanging: The row changed during each of :data:`_READS` reads.
     """
-    current = backend.get(row_id)
-    if current is None or current.provider != provider:
-        return None
-    try:
-        return current.origin, backend.secret(row_id)
-    except KeyError:
-        # Deleted between the two reads
-        return None
+    for _ in range(_READS):
+        before = backend.get(row_id)
+        if before is None or before.provider != provider:
+            return None
+        try:
+            sealed = backend.secret(row_id)
+        except KeyError:
+            # Deleted between the two reads
+            return None
+        if backend.get(row_id) == before:
+            return before.origin, sealed
+    raise _RowChanging()
 
 
 def _one_secret(sealed: str, provider: str) -> str:
@@ -123,9 +144,11 @@ def _one_secret(sealed: str, provider: str) -> str:
     The one key in a row's secret, which the keyring keeps as a JSON object of its secret fields.
 
     A credential type seals every ``secret: true`` field of its credential
-    together (``{"apikey": "..."}``). The proxy places one key per request
-    for now; a type with several (a key and a signing secret) waits for E3's
-    per-placement members. No refusal quotes the text or any member of it.
+    together (``{"apikey": "..."}``), in the form ``keyring.secret_fields``
+    reads and every backend checks before sealing. The proxy places one key
+    per request for now; a type with several (a key and a signing secret)
+    waits for E3's per-placement members. No refusal quotes the text or any
+    member of it.
 
     Args:
         sealed: What ``KeyringBackend.secret`` returned.
@@ -138,17 +161,14 @@ def _one_secret(sealed: str, provider: str) -> str:
         IdentityError: 403 ``unsupported_credential`` for a type with more
             than one secret field, or a secret that is not one object of text.
     """
-    # Step 1: one JSON object; a parse error's own message is never passed on
-    try:
-        members = json.loads(sealed)
-    except (TypeError, ValueError):
-        members = None
-    if not isinstance(members, dict) or not members:
+    # Step 1: the keyring's one form, read where every backend checks it
+    members = secret_fields(sealed)
+    if members is None:
         raise IdentityError(
             403, 'unsupported_credential', f'The {provider} credential is not stored as the proxy reads it'
         )
 
-    # Step 2: exactly one secret field, of text
+    # Step 2: exactly one secret field
     if len(members) > 1:
         raise IdentityError(
             403,
@@ -157,10 +177,6 @@ def _one_secret(sealed: str, provider: str) -> str:
             'multi-secret credential types are not supported by the proxy yet',
         )
     (secret,) = members.values()
-    if not isinstance(secret, str) or not secret:
-        raise IdentityError(
-            403, 'unsupported_credential', f'The {provider} credential is not stored as the proxy reads it'
-        )
     return secret
 
 
@@ -204,7 +220,8 @@ class KeyringAccountStore:
 
         Raises:
             IdentityError: 503 ``keyring_unavailable`` when the keyring failed
-                to answer: not a refusal, so the engine may try again; 403
+                to answer, or the row changed during every read of it: not a
+                refusal, so the engine may try again; 403
                 ``unsupported_credential`` for a type with several secret
                 fields, which the proxy cannot place yet.
         """

@@ -49,10 +49,10 @@ The ``.pipe`` names no credential. A person picks a keyring row per node,
 kept by the keyring as ``(person, pipeline, node id)``. :func:`select_account`
 is the one function that decides which row a control's node runs on, and
 :func:`resolve_credentials` resolves every such node when a spec is put on a
-control: its row (``TaskControl.credentials``), its scopes
-(``TaskControl.credential_scopes``) and the value its config carries under
-the reserved key ``credential`` (``TaskControl.credential_values``). Nodes no
-row can be chosen for are refused together, in one ``TASK_AUTH_REQUIRED``.
+control: its row, its scopes and the value its config carries under the
+reserved key ``credential``, kept together as one :class:`NodeCredential`
+per node (``TaskControl.credentials``). Nodes no row can be chosen for are
+refused together, in one ``TASK_AUTH_REQUIRED``.
 
 The keyring is synchronous and may block, so every call to it runs on a
 worker thread; service definitions and schemas are read on the server's loop,
@@ -63,7 +63,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple, Union
 
 from rocketlib.config import CREDENTIAL_KEY, _enum_values, _index_schema, _param_paths
@@ -269,9 +269,14 @@ def credential_decl(
     if shared:
         raise ValueError(f"{', '.join(shared)} is a credential field and cannot also be one of the node's properties")
 
-    # Step 4: the scopes, each a fixed name, a field value or a field map
+    # Step 4: the scopes, each a fixed name, a field value or a field map.
+    # Omitted is none; present, a list: a string would iterate as its
+    # letters, and a number would fail outside the loader's own refusal
+    declared = block.get('scopes', [])
+    if not isinstance(declared, list):
+        raise ValueError(f'"{CREDENTIALS_BLOCK}.scopes" is a list of scopes')
     scopes: List[Scope] = []
-    for scope in block.get('scopes') or []:
+    for scope in declared:
         if isinstance(scope, str):
             scopes.append(_short_name(scope, 'A fixed scope name'))
             continue
@@ -376,8 +381,10 @@ def node_scopes(decl: CredentialDecl, values: Mapping[str, Any], node_id: str) -
                 raise refuse(f"{scope.field} is empty, and the node's credential scope is read from it")
             if isinstance(scope, ScopeMap):
                 listed = scope.names_for(value)
+                # The field, never its value: an env expansion may fill it
+                # with a value the caller may run with but not read
                 if listed is None:
-                    raise refuse(f'{scope.field} is {value!r}, for which the node declares no credential scope')
+                    raise refuse(f'{scope.field} holds a value for which the node declares no credential scope')
                 found, into = list(listed), names
             else:
                 found = list(value) if isinstance(value, (list, tuple)) else [value]
@@ -454,17 +461,58 @@ def _siblings(control: 'TaskControl', node_id: str, kind: str) -> List[str]:
     return found
 
 
+#: How many times one node's row is chosen again when the keyring changed
+#: under an automatic choice, before the person is asked to pick.
+_SELECT_ROUNDS = 3
+
+
+class _Reselect(Exception):
+    """The keyring changed under an automatic choice (its row deleted, another pick kept): choose again on what it holds now."""
+
+
 async def _keep(backend: KeyringBackend, control: 'TaskControl', node_id: str, ref: AccountRef) -> None:
-    """Keep a pick made for the person, so the next run asks nothing; a run with no person keeps none."""
-    if control.userId:
-        await asyncio.to_thread(
-            backend.set_pick,
-            org_id=control.orgId,
-            user_id=control.userId,
-            pipeline_key=pipeline_key(control),
-            node_id=node_id,
-            row_id=ref.row_id,
-        )
+    """
+    Keep an automatic choice as the person's pick, so the next run asks nothing; a run with no person keeps none.
+
+    The keyring protocol has no insert-if-absent, so the pick is read again
+    after the write, and the node runs on the pick kept then: one another
+    session kept since is the person's, used on a fresh read (rule 1) and
+    never undone here. TODO: a pick kept between the selection's read and
+    this write is still replaced; a conditional ``set_pick`` in the
+    protocol (``keyring.py``) closes that window.
+
+    Args:
+        backend: The keyring.
+        control: The control, its caller set.
+        node_id: The node's id.
+        ref: The row chosen for it.
+
+    Raises:
+        _Reselect: The row is gone (deleted since ``usable`` listed it), or
+            the pick kept now is not this row.
+    """
+    if not control.userId:
+        return
+    where = {
+        'org_id': control.orgId,
+        'user_id': control.userId,
+        'pipeline_key': pipeline_key(control),
+        'node_id': node_id,
+    }
+
+    # Step 1: keep it. A row deleted since usable() listed it is the
+    # protocol's KeyError (no such row): choose again, so the node gets
+    # another row or joins the run's refusal. A storage failure is no
+    # KeyError: it propagates, never counted as a missing credential
+    try:
+        await asyncio.to_thread(backend.set_pick, row_id=ref.row_id, **where)
+    except KeyError:
+        raise _Reselect() from None
+
+    # Step 2: the node runs on the pick kept now, which another session may
+    # have written since this one
+    if await asyncio.to_thread(backend.pick, **where) != ref.row_id:
+        raise _Reselect()
 
 
 async def select_account(control: 'TaskControl', node_id: str, decl: CredentialDecl) -> AccountRef:
@@ -488,6 +536,10 @@ async def select_account(control: 'TaskControl', node_id: str, decl: CredentialD
 
     Only a row open to the person is ever kept as their pick. A run with no
     person has no picks: only the second rule applies, and nothing is kept.
+    An automatic choice (rules 2 and 3) never stands over a pick kept since:
+    when its row is deleted before it is kept, or the pick read back after
+    keeping it is another (``_keep``), the rules run again on what the
+    keyring holds then.
 
     Args:
         control: The control, its caller and pipeline set.
@@ -500,10 +552,36 @@ async def select_account(control: 'TaskControl', node_id: str, decl: CredentialD
     Raises:
         CredentialMissing: No row can be chosen, a server with no keyring included.
     """
-    # Step 1: the rows open to the person, of this type
     backend = keyring_backend()
     if backend is None:
         raise CredentialMissing(node_id, decl.type, REASON_NO_KEYRING)
+    for _ in range(_SELECT_ROUNDS):
+        try:
+            return await _choose(backend, control, node_id, decl)
+        except _Reselect:
+            continue
+    # The keyring changed under every automatic choice: the person picks
+    raise CredentialMissing(node_id, decl.type, REASON_NOT_PICKED)
+
+
+async def _choose(backend: KeyringBackend, control: 'TaskControl', node_id: str, decl: CredentialDecl) -> AccountRef:
+    """
+    One round of :func:`select_account`'s rules, on the keyring as it reads now.
+
+    Args:
+        backend: The keyring.
+        control: The control, its caller and pipeline set.
+        node_id: The node's id.
+        decl: The node's declaration.
+
+    Returns:
+        The row.
+
+    Raises:
+        CredentialMissing: No row can be chosen.
+        _Reselect: The keyring changed under an automatic choice.
+    """
+    # Step 1: the rows open to the person, of this type
     user_id = control.userId or None
     usable = await asyncio.to_thread(
         backend.usable,
@@ -551,15 +629,38 @@ async def select_account(control: 'TaskControl', node_id: str, decl: CredentialD
 # ==== The control's credentials =================================================
 
 
+@dataclass(frozen=True)
+class NodeCredential:
+    """
+    One credentialed node's resolution, kept on its control as one unit (``TaskControl.credentials``).
+
+    The egress proxy reads it from its own thread. The row, its scopes and
+    the value are one record, replaced whole with the map that holds it, so a
+    reader never pairs one spec's row with another spec's scopes.
+
+    Attributes:
+        account: The keyring row the node runs on.
+        scopes: The node's scopes: the names its label carries, the targets
+            kept for the approval.
+        value: What the node's config carries under the reserved key
+            ``credential``; never changed in place (a copy that names
+            another control is a new record).
+    """
+
+    account: AccountRef
+    scopes: NodeScopes
+    # Not hashed: a dict is not hashable, and the row and scopes already tell two apart
+    value: Dict[str, Any] = field(hash=False)
+
+
 async def resolve_credentials(control: 'TaskControl', value_of: Optional[CredentialValue]) -> None:
     """
     Resolve every node with a credential: its keyring row, its scopes and the value its config carries (spec §5).
 
-    Sets ``control.credentials`` (``{node id: AccountRef}``),
-    ``control.credential_scopes`` (``{node id: NodeScopes}``) and
-    ``control.credential_values`` (``{node id: value}``), each a new dict, so
-    a reader on another thread (the egress proxy) never sees one half built.
-    Every node no row can be chosen for is named in one refusal.
+    Sets ``control.credentials`` (``{node id: NodeCredential}``) to a new
+    dict in one assignment, so a reader on another thread (the egress proxy)
+    never sees it half built nor one node's row beside another spec's
+    scopes. Every node no row can be chosen for is named in one refusal.
 
     Args:
         control: The control, its env, config and caller set.
@@ -574,9 +675,7 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
         ValueError: A ``credentials`` block that breaks a loader rule, no
             egress proxy to reach, or a node id or type the proxy cannot serve.
     """
-    credentials: Dict[str, AccountRef] = {}
-    scopes_of: Dict[str, NodeScopes] = {}
-    values: Dict[str, Dict[str, Any]] = {}
+    credentials: Dict[str, NodeCredential] = {}
     missing: List[Dict[str, Any]] = []
     components = control.index_map.order((control.pipeline or {}).get('components', []) or [])
     for component, stored in zip(components, control.config):
@@ -615,25 +714,23 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
         except ValueError as exc:
             raise ValueError(f'Node "{node_id}" cannot use a credential: {exc}') from None
 
-        # Step 5: the row the person runs it on; a node with none joins the refusal
+        # Step 5: the row the person runs it on, kept with its scopes and
+        # value as one record; a node with none joins the refusal
         try:
-            credentials[node_id] = await select_account(control, node_id, decl)
+            account = await select_account(control, node_id, decl)
         except CredentialMissing as exc:
             missing.append(exc.entry)
             continue
-        scopes_of[node_id] = scopes
-        values[node_id] = value
+        credentials[node_id] = NodeCredential(account, scopes, value)
 
     # Step 6: one refusal naming every node without a row, so a client asks for them together
     if missing:
         nodes = ', '.join(f'"{entry["node"]}" ({entry["type"]}: {entry["reason"]})' for entry in missing)
         raise TaskError(TaskError.AUTH_REQUIRED, f'The pipeline needs a credential for {nodes}', missing=missing)
 
-    # Step 7: all three at once, as new dicts.
+    # Step 7: every node's record at once, as a new dict.
     # TODO(E7): check each node's scopes (names and targets) lie within the
     # caller's approval for that node, and for an OAuth type within what the
     # provider granted the row; a node outside is a `missing` entry with its
     # `scopes` (spec §6 run rules 2 and 3)
     control.credentials = credentials
-    control.credential_scopes = scopes_of
-    control.credential_values = values

@@ -96,6 +96,45 @@ class TestDefaults:
         with pytest.raises(ConfigError, match=f'unknown config key "cloud.{CREDENTIAL_KEY}"'):
             resolveConfig(QDRANT, {'mode': 'cloud', 'cloud': {CREDENTIAL_KEY: credential}})
 
+    @pytest.mark.parametrize(
+        'declared',
+        [
+            {'name': CREDENTIAL_KEY, 'path': CREDENTIAL_KEY, 'type': 'string'},
+            {
+                'name': CREDENTIAL_KEY,
+                'properties': [{'name': 'host', 'path': f'{CREDENTIAL_KEY}.host', 'type': 'string'}],
+            },
+            {
+                'name': 'auth',
+                'path': 'auth',
+                'type': 'string',
+                'default': 'none',
+                'enum': {'none': {'properties': []}, CREDENTIAL_KEY: {'properties': []}},
+            },
+        ],
+        ids=['a root setting', 'a root group', 'a root branch'],
+    )
+    def test_a_services_json_declaring_the_servers_credential_key_at_the_root_is_refused(self, declared):
+        # The server writes its value under that root key, so a setting there
+        # would read the server's mapping; refused at load, naming the service,
+        # whatever the stored values
+        schema = copy.deepcopy(QDRANT)
+        schema['properties'].append(declared)
+        for stored in ({}, {'score': 0.25}):
+            with pytest.raises(ConfigError, match=rf'Qdrant declares "{CREDENTIAL_KEY}" at the root.*server'):
+                resolveConfig(schema, stored)
+
+    def test_the_credential_name_below_the_root_is_the_nodes_own(self):
+        schema = copy.deepcopy(QDRANT)
+        schema['properties'].append(
+            {
+                'name': 'auth',
+                'properties': [{'name': CREDENTIAL_KEY, 'path': f'auth.{CREDENTIAL_KEY}', 'type': 'string'}],
+            }
+        )
+        view = resolveConfig(schema, {'auth': {CREDENTIAL_KEY: 'mine'}})
+        assert view[CREDENTIAL_KEY] == 'mine'
+
 
 class TestSelectors:
     """Branch selection, hoisting and nesting."""

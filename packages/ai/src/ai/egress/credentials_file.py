@@ -89,9 +89,11 @@ The file:
   size on every call, so a change written by another process is seen without a
   restart.
 - **Permissions.** Both files are made readable and writable by the server's
-  user alone: mode 0600 on POSIX; on Windows, a protected DACL with one entry
-  for the process's user, set through pywin32, best effort (a warning, never a
-  failure, when it cannot be set).
+  user alone before a byte is written: mode 0600 on POSIX; on Windows, a
+  protected DACL with one entry for the process's user, set through pywin32
+  (a baseline requirement there). A file that cannot be made private is not
+  written at all: the write fails, naming the file, rather than leave the key
+  open to whoever its folder lets in.
 """
 
 from __future__ import annotations
@@ -103,7 +105,6 @@ import copy
 import hashlib
 import hmac
 import json
-import logging
 import os
 import re
 import tempfile
@@ -118,14 +119,12 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optio
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from .keyring import AccountRef
+from .keyring import AccountRef, secret_fields
 
 if os.name == 'nt':
     import msvcrt
 else:
     import fcntl
-
-_log = logging.getLogger(__name__)
 
 _T = TypeVar('_T')
 
@@ -431,6 +430,29 @@ def _check_scopes(value: Any) -> List[str]:
     return sorted(set(scopes))
 
 
+def _check_file_scopes(value: Any) -> List[str]:
+    """
+    Check the scopes of an account read from the keyring file, which always holds them as a list.
+
+    The management calls take any iterable (:func:`_check_scopes`), but a JSON
+    object read that way would count as its keys alone, its values dropped,
+    and the next write would keep that changed meaning. So the file's value
+    must be an array.
+
+    Args:
+        value: The value read.
+
+    Returns:
+        The scopes, sorted and without repeats.
+
+    Raises:
+        CredentialsInvalid: It is not a JSON array, or a scope is not a catalog short name.
+    """
+    if not isinstance(value, list):
+        raise CredentialsInvalid('scopes', 'Scopes in the keyring file are a JSON array')
+    return _check_scopes(value)
+
+
 def _check_status(value: Any) -> str:
     """
     Check an account's status.
@@ -454,17 +476,26 @@ def _check_secret(value: Any) -> str:
     Check a secret without ever repeating it.
 
     Args:
-        value: The value given.
+        value: The value given: the credential's secret fields as one JSON object's text.
 
     Returns:
         The value.
 
     Raises:
-        CredentialsInvalid: It is not text, is empty or is too long. The message
-            says which, never what the value was.
+        CredentialsInvalid: It is not text, is empty or is too long, or is not
+            one JSON object whose members are non-empty text
+            (:func:`~ai.egress.keyring.secret_fields`). The message says which,
+            never what the value was.
     """
     if not isinstance(value, str) or not 0 < len(value) <= _MAX_SECRET:
         raise CredentialsInvalid('secret', f'A secret is text of 1 to {_MAX_SECRET} characters')
+
+    # The proxy reads what it opens with the same definition, so a secret
+    # accepted here is one a node can use, not one that fails on first use
+    if secret_fields(value) is None:
+        raise CredentialsInvalid(
+            'secret', 'A secret is one JSON object of its secret fields, each non-empty text ({"apikey": "..."})'
+        )
     return value
 
 
@@ -668,13 +699,19 @@ def _stamp_of(stat: os.stat_result) -> _Stamp:
     return (stat.st_ino, stat.st_mtime_ns, stat.st_size)
 
 
-def _restrict(fd: int, path: str) -> None:
+def _restrict(fd: int, path: str, target: str) -> None:
     """
     Make a file readable and writable by this process's user alone, as mode 0600 does.
 
     Args:
         fd: The file, open.
         path: Its path, which Windows sets the access list by.
+        target: The file it is written for, which the message names.
+
+    Raises:
+        OSError: POSIX cannot change the file's mode.
+        CredentialsFileError: Windows cannot limit the file to this user:
+            pywin32 is not installed, or the access list is refused.
     """
     if os.name != 'nt':
         os.fchmod(fd, 0o600)
@@ -682,14 +719,18 @@ def _restrict(fd: int, path: str) -> None:
 
     # Windows has no mode bits that keep other users out (os.chmod there only
     # sets the read-only flag): the equivalent is a protected access list, so
-    # nothing is inherited from the folder, granting this process's user alone
+    # nothing is inherited from the folder, granting this process's user alone.
+    # Without it the file keeps whatever access its folder grants, which may
+    # let other users read the master key and the sealed secrets both, so the
+    # write is refused rather than made with a warning
     try:
         import ntsecuritycon
         import win32api
         import win32security
     except ImportError:
-        _log.warning('pywin32 is not installed, so %s keeps the access its folder grants', path)
-        return
+        raise CredentialsFileError(
+            f'The file {target} is not written: pywin32 is not installed, so it cannot be limited to this user'
+        ) from None
     try:
         token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
         user = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
@@ -698,7 +739,7 @@ def _restrict(fd: int, path: str) -> None:
         info = win32security.DACL_SECURITY_INFORMATION | win32security.PROTECTED_DACL_SECURITY_INFORMATION
         win32security.SetNamedSecurityInfo(path, win32security.SE_FILE_OBJECT, info, None, None, dacl, None)
     except Exception as e:  # pywintypes.error is not an OSError
-        _log.warning('Could not limit %s to this user: %s', path, e)
+        raise CredentialsFileError(f'The file {target} is not written: it cannot be limited to this user ({e})') from e
 
 
 def _replace(source: str, target: str) -> None:
@@ -759,12 +800,14 @@ def _write_atomic(path: str, data: bytes) -> None:
     Raises:
         OSError: The write failed; the old file is untouched and the temporary
             file is gone.
+        CredentialsFileError: The file cannot be made private (Windows); the
+            old file is untouched and not a byte of the new one was written.
     """
     directory, base = os.path.split(path)
     fd, temporary = tempfile.mkstemp(dir=directory, prefix=f'.{base}.', suffix='.tmp')
     try:
         with os.fdopen(fd, 'wb') as f:
-            _restrict(f.fileno(), temporary)
+            _restrict(f.fileno(), temporary, path)
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
@@ -1089,7 +1132,9 @@ class FileKeyringBackend:
                 account's is ``org_id``.
             provider: The credential type, a catalog short name.
             name: Its name, unique for that org, scope and provider.
-            secret: The key, password, private key or refresh token.
+            secret: The credential's secret fields (its key, password, private
+                key or refresh token) as one JSON object's text, each member
+                non-empty text (``{"apikey": "..."}``).
             origin: The destination the secret may be sent to.
             fields: Non-secret settings (host, port, region, ...).
             scopes: The scopes the credential holds.
@@ -1154,7 +1199,8 @@ class FileKeyringBackend:
             row_id: The account's id.
             org_id: The caller's org: an account of another org is not found.
             name: A new name.
-            secret: A new secret (a rotation).
+            secret: New secret fields (a rotation), as one JSON object's text
+                like ``create``'s.
             origin: A new origin; ``''`` clears it.
             fields: New fields, replacing the old; ``{}`` clears them.
             scopes: New scopes, replacing the old; ``()`` clears them.
@@ -1415,7 +1461,7 @@ class FileKeyringBackend:
                 'name': _check_name(item.get('name')),
                 'origin': _check_origin(item.get('origin')),
                 'fields': _check_fields(item.get('fields')),
-                'scopes': _check_scopes(item.get('scopes')),
+                'scopes': _check_file_scopes(item.get('scopes')),
                 'status': _check_status(item.get('status')),
                 'created_at': _check_text('created_at', item.get('created_at'), _MAX_TIME),
                 'updated_at': _check_text('updated_at', item.get('updated_at'), _MAX_TIME),
@@ -1475,8 +1521,9 @@ class FileKeyringBackend:
 
         Raises:
             CredentialsFileError: The key file is missing while accounts exist,
-                cannot be read or written, is not 32 bytes, or is not the key
-                the keyring was written with. The message names the file only.
+                cannot be read, written or made private, is not 32 bytes, or is
+                not the key the keyring was written with. The message names the
+                file only.
         """
         with self._lock:
             # Step 1: a missing key file is made only when nothing was sealed under another
