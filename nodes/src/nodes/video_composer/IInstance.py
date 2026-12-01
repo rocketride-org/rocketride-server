@@ -228,7 +228,7 @@ class IInstance(IInstanceBase):
         stdin_data = b''.join(frames)
         debug(f'video_composer _encode_video: frame_count={len(frames)} input_codec={input_codec} cmd={" ".join(cmd)}')
         try:
-            proc = subprocess.Popen(
+            proc = self.process.popen(
                 cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,

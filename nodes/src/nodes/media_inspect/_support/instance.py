@@ -234,7 +234,7 @@ class MediaInstance(IInstanceBase):
         if mode == 'stills':
             self._ctx['stream'] = 'yes'
         local = self._workspace.resolve(source)
-        result = self._measure(mode, self._ctx, source, local, probe(local))
+        result = self._measure(mode, self._ctx, source, local, probe(local, process=self.process))
         self._answer(result)
 
     def _status_to(self, spec=None):

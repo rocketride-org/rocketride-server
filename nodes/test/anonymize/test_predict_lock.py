@@ -35,6 +35,7 @@ import types
 from pathlib import Path
 
 import pytest
+from rocketlib.process import ProcessApi
 
 _PKG = '_anonymize_lock_pkg_under_test'
 _SRC = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'anonymize'
@@ -88,7 +89,7 @@ def make_recognizer(monkeypatch, tmp_path):
         monkeypatch.setattr(_mod, 'GLiNER', _StubGLiNER)
         monkeypatch.setattr(_mod, 'RuleParser', lambda _path: None)
         monkeypatch.setattr(_mod, 'expand', lambda _spec: str(tmp_path))
-        return GliNERRecognizer(_CONFIG, {})
+        return GliNERRecognizer(_CONFIG, {}, ProcessApi())
 
     return _make
 

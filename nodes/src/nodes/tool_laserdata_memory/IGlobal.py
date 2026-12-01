@@ -44,7 +44,7 @@ class IGlobal(IGlobalBase):
     stream: str = 'rocketride-memory'
 
     _loop: asyncio.AbstractEventLoop | None = None
-    _loop_thread: threading.Thread | None = None
+    _loop_thread: threading.Thread | None = None  # noqa: TID251 - annotation only; started by self.process.thread
     # Guards lazy connect: agents issue parallel tool calls, and an
     # unsynchronized check-then-act would open two connections and leak one.
     _connect_lock: threading.Lock | None = None
@@ -86,9 +86,8 @@ class IGlobal(IGlobalBase):
         self._pending = set()
         self._pending_lock = threading.Lock()
         self._connect_lock = threading.Lock()
-        self._loop = asyncio.new_event_loop()
-        self._loop_thread = threading.Thread(target=self._run_loop, name='tool_laserdata_memory-loop', daemon=True)
-        self._loop_thread.start()
+        self._loop = self.process.new_event_loop()
+        self._loop_thread = self.process.thread(self._run_loop, name='tool_laserdata_memory-loop', daemon=True)
 
     def _run_loop(self) -> None:
         """Thread body: pin the bridge loop to this thread and run it forever."""

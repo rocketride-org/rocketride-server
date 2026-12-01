@@ -51,6 +51,7 @@ from ai.common.avi.descriptor import build_stream_descriptor, descriptor_to_payl
 from ai.common.chat import ChatBase
 from ai.common.schema import Question
 from rocketlib import AVI_ACTION
+from rocketlib.process import ProcessApi
 
 from .framework.controls import assert_config_refuses, assert_params, bind_call, control_config
 
@@ -504,6 +505,17 @@ def _load_driver(monkeypatch, node: str, module: str, fakes) -> types.ModuleType
     return driver
 
 
+#: The drivers that run each request on a thread they start through the ``process`` their IGlobal passes
+THREADED_DRIVERS = {'llm_vision_openai', 'llm_vision_gemini', 'llm_vision_ollama'}
+
+
+def _driver_chat(driver: types.ModuleType, node: str, config):
+    """The driver's chat over the control's config, as its IGlobal builds it."""
+    if node in THREADED_DRIVERS:
+        return driver.Chat('test', config, {}, process=ProcessApi())
+    return driver.Chat('test', config, {})
+
+
 def _image_question() -> Question:
     """One image as context and a prompt, as the instance builds it."""
     import base64
@@ -521,7 +533,7 @@ def test_each_call_reaches_the_provider_on_its_own_model(monkeypatch, node):
     module, fakes = PROVIDERS[node](sent)
     driver = _load_driver(monkeypatch, node, module, fakes)
     config = _vision_config(node)
-    chat = driver.Chat('test', config, {})
+    chat = _driver_chat(driver, node, config)
     calls = [chat.resolve_call(config.overlay({'model': model})) for model in (other_model, default_model)]
     for call in calls:
         # The request runs on a worker thread in most drivers: the call is read before it
@@ -540,7 +552,7 @@ def test_the_inherited_ask_sends_the_calls_system_prompt(monkeypatch, node):
     module, fakes = PROVIDERS[node](sent)
     driver = _load_driver(monkeypatch, node, module, fakes)
     config = _vision_config(node)
-    glb = SimpleNamespace(config=config, _chat=driver.Chat('test', config, {}))
+    glb = SimpleNamespace(config=config, _chat=_driver_chat(driver, node, config))
     for params in ({}, {'systemPrompt': 'Answer in French.'}):
         instance = bind_call(importlib.import_module(f'nodes.{node}.IInstance').IInstance(), glb, params)
         assert instance.ask(SimpleNamespace(question=_image_question())).getText() == 'seen'
@@ -555,7 +567,7 @@ def test_the_context_window_is_the_one_the_call_resolved(monkeypatch, node):
     module, fakes = PROVIDERS[node]([])
     driver = _load_driver(monkeypatch, node, module, fakes)
     config = _vision_config(node)
-    glb = SimpleNamespace(config=config, _chat=driver.Chat('test', config, {}))
+    glb = SimpleNamespace(config=config, _chat=_driver_chat(driver, node, config))
     custom = {'model': 'custom', 'customModel': 'my-vision-model'}
     windows = []
     for params in ({}, custom, {**custom, 'custom.modelTotalTokens': None}):
@@ -567,7 +579,7 @@ def test_the_context_window_is_the_one_the_call_resolved(monkeypatch, node):
 def test_a_vision_chat_outside_a_call_refuses_to_guess_its_model(monkeypatch):
     module, fakes = PROVIDERS['llm_vision_openai']([])
     chat = _load_driver(monkeypatch, 'llm_vision_openai', module, fakes).Chat(
-        'test', _vision_config('llm_vision_openai'), {}
+        'test', _vision_config('llm_vision_openai'), {}, process=ProcessApi()
     )
     with pytest.raises(RuntimeError, match='no call is being served'):
         chat.chat(_image_question())

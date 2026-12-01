@@ -22,6 +22,7 @@ the server keeps running.
 
 import json
 import os
+import subprocess
 import sys
 import threading
 import types
@@ -97,6 +98,9 @@ finally:
             sys.modules[_name] = _mod
 
 STUB_SERVER = os.path.join(os.path.dirname(__file__), 'stub_mcp_server.py')
+
+#: The node's ``self.process`` as these tests need it: the stub server started as a plain child process
+_PROCESS = types.SimpleNamespace(popen=subprocess.Popen)
 
 
 def _tool(name):
@@ -331,7 +335,7 @@ class TestRefreshOutcomes:
 
     def test_failed_later_page_keeps_previous_catalog(self, clock, warnings, monkeypatch):
         """A transport failure on page two propagates with its own message; the old catalog stays."""
-        client = McpStdioClient(command='unused', args=[])  # never started; _request is scripted
+        client = McpStdioClient(command='unused', args=[], process=None)  # never started; _request is scripted
         calls = []
 
         def _request(method, params):
@@ -351,7 +355,7 @@ class TestRefreshOutcomes:
 
     def test_helper_validation_error_on_a_later_page_names_the_page(self, clock, warnings, monkeypatch):
         """A malformed page two is refused by the helper; the warning names the page and the old catalog stays."""
-        client = McpStdioClient(command='unused', args=[])
+        client = McpStdioClient(command='unused', args=[], process=None)
 
         def _request(method, params):
             if 'cursor' in params:
@@ -411,7 +415,7 @@ def live_tools_file(tmp_path, monkeypatch):
 
 @pytest.fixture
 def stub_client(live_tools_file):
-    c = McpStdioClient(command=sys.executable, args=[STUB_SERVER], timeout_s=10.0)
+    c = McpStdioClient(command=sys.executable, args=[STUB_SERVER], timeout_s=10.0, process=_PROCESS)
     c.start()
     try:
         yield c
@@ -426,7 +430,7 @@ def paged_stub_client(tmp_path, monkeypatch):
     path.write_text(json.dumps(tools))
     monkeypatch.setenv('STUB_MCP_TOOLS_FILE', str(path))
     monkeypatch.setenv('STUB_MCP_PAGE_SIZE', '1')
-    c = McpStdioClient(command=sys.executable, args=[STUB_SERVER], timeout_s=10.0)
+    c = McpStdioClient(command=sys.executable, args=[STUB_SERVER], timeout_s=10.0, process=_PROCESS)
     c.start()
     try:
         yield c

@@ -23,7 +23,6 @@
 
 import asyncio
 import collections
-import concurrent.futures
 import contextlib
 import contextvars
 import functools
@@ -796,7 +795,7 @@ class IEndpoint(IEndpointBase):
         self._message_slots = asyncio.Semaphore(self._max_concurrent_messages)
         self._backfill_done = False
         self._handled_message_ids = collections.OrderedDict()
-        self._pipeline_executor = concurrent.futures.ThreadPoolExecutor(
+        self._pipeline_executor = self.process.new_executor(
             max_workers=PIPELINE_WORKERS, thread_name_prefix='discord-pipeline'
         )
         self._pipeline_slots = asyncio.Semaphore(PIPELINE_WORKERS)
@@ -2572,7 +2571,7 @@ class IEndpoint(IEndpointBase):
             raise ShuttingDown('shutdown began before the pipeline run')
         executor = getattr(self, '_pipeline_executor', None)
         if executor is None:
-            executor = self._pipeline_executor = concurrent.futures.ThreadPoolExecutor(
+            executor = self._pipeline_executor = self.process.new_executor(
                 max_workers=PIPELINE_WORKERS, thread_name_prefix='discord-pipeline'
             )
         slots = getattr(self, '_pipeline_slots', None)
@@ -2839,6 +2838,7 @@ class IEndpoint(IEndpointBase):
         self._capture = CaptureWriter(
             self.target,
             source=self._capture_source_label,
+            process=self.process,
             table=self._capture_table,
             node_id=self._capture_node_id,
         )

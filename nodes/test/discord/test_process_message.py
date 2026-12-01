@@ -35,6 +35,7 @@ import types
 from unittest import mock
 
 import pytest
+from rocketlib.process import ProcessApi
 
 _NODE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../src/nodes/discord'))
 _SERVICES_JSON = os.path.join(_NODE_DIR, 'services.json')
@@ -128,7 +129,8 @@ def _load_endpoint_class():
     rocketlib = types.ModuleType('rocketlib')
 
     class _IEndpointBase:
-        pass
+        # A real ProcessApi, as IEndpointBase.process gives: it starts threads normally and charges nothing without a meter
+        process = ProcessApi()
 
     rocketlib.IEndpointBase = _IEndpointBase
     for _name in ('monitorOther', 'monitorStatus', 'monitorCompleted', 'monitorFailed', 'debug'):

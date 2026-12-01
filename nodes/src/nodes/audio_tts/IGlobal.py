@@ -147,8 +147,7 @@ class IGlobal(IGlobalBase):
 
         return KPipeline(lang_code=lang)
 
-    @staticmethod
-    def _ensure_spacy_en_model() -> None:
+    def _ensure_spacy_en_model(self) -> None:
         """Install ``en_core_web_sm`` matching the installed spaCy version (GitHub wheel)."""
         try:
             import en_core_web_sm  # noqa: F401
@@ -166,7 +165,7 @@ class IGlobal(IGlobalBase):
         major, minor = spacy.__version__.split('.')[:2]
         model_ver = f'{major}.{minor}.0'
         url = f'https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-{model_ver}/en_core_web_sm-{model_ver}-py3-none-any.whl'
-        subprocess.run(
+        self.process.run(
             [sys.executable, '-m', 'pip', 'install', url],
             check=True,
             stdout=subprocess.DEVNULL,

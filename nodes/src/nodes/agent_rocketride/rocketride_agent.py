@@ -218,9 +218,15 @@ class RocketRideDriver(AgentBase):
     FRAMEWORK = 'wave'
     REQUIRES_MEMORY = True
 
-    def __init__(self, iGlobal) -> None:
-        """Initialize the Wave driver; the loop bound and check rule are each run's (``WaveSettings``)."""
+    def __init__(self, iGlobal, *, process: Any) -> None:
+        """Initialize the Wave driver; the loop bound and check rule are each run's (``WaveSettings``).
+
+        Args:
+            iGlobal: The node global.
+            process: The node global's ``self.process``, which makes each wave's thread pool.
+        """
         super().__init__(iGlobal)
+        self._process = process
 
     # ------------------------------------------------------------------
     # Main driver
@@ -445,6 +451,7 @@ class RocketRideDriver(AgentBase):
                 tool_calls,
                 agent_base=self,
                 context=context,
+                process=self._process,
                 wave_name=f'wave-{wave_num}',
                 state=state,
                 timeout=wave.tool_timeout_s,

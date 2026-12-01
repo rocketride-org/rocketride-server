@@ -68,7 +68,7 @@ class IGlobal(IGlobalBase):
 
         from ..deepagent import DeepAgentDriver
 
-        self.agent = DeepAgentDriver(self)
+        self.agent = DeepAgentDriver(self, process=self.process)
 
     def endGlobal(self) -> None:
         """

@@ -95,7 +95,7 @@ class IEndpoint(IEndpointBase):
         specs = self._load_specs()
         self._specs = {s.name: s for s in specs}
         self._columns = row_columns(specs)
-        self._fetcher = build_fetcher(self._params())
+        self._fetcher = build_fetcher(self._params(), process=self.process)
         for spec in specs:
             # A non-zero return means the engine wants the scan stopped.
             if scanCallback({'name': spec.name, 'size': len(spec.urls)}):
@@ -118,7 +118,7 @@ class IEndpoint(IEndpointBase):
                 raise ValueError(f'Web Scraper source: unknown source {name!r}')
 
             params = self._params()
-            fetcher = getattr(self, '_fetcher', None) or build_fetcher(params)
+            fetcher = getattr(self, '_fetcher', None) or build_fetcher(params, process=self.process)
             max_body = config_int(params, 'maxBodyChars', DEFAULT_MAX_BODY_CHARS, min_value=200)
             result = run_source(spec, fetcher, max_body_chars=max_body)
 

@@ -418,6 +418,46 @@ standalone catalog nodes.
    Debug a node in your own run, where the engine is private and its engine
    output reaches you.
 
+   **How a node starts processes, threads and event loops.** Only through
+   `self.process`, on the IGlobal, the IInstance (an instance's is its
+   IGlobal's) or the IEndpoint (a listener's connection, a source's scan).
+   Each request is charged for the CPU its own work uses, and
+   `self.process` is how the engine knows which work is whose: every call
+   charges the request current when it is made, and a call made outside any
+   request (in `beginGlobal`, a listener's connection loop) charges none.
+
+   | Instead of | Use |
+   |---|---|
+   | `subprocess.run` / `call` / `check_output` | `self.process.run(...)` (the same arguments) |
+   | `subprocess.Popen` | `self.process.popen(...)` |
+   | `threading.Thread(...).start()` | `self.process.thread(fn, *args, name=..., daemon=...)` (started on return) |
+   | a `ThreadPoolExecutor` you shut down | `self.process.new_executor(max_workers=n)` |
+   | "run this on a thread" | `self.process.submit(fn, ...)` or `self.process.executor` |
+   | `asyncio.run` | `self.process.run_async(coro)` |
+   | `asyncio.new_event_loop` | `self.process.new_event_loop()` |
+
+   `asyncio.to_thread` and `loop.run_in_executor(None, ...)` stay as they are:
+   inside `run_async` or a loop from `new_event_loop` they use the metered
+   pool. A helper class that is not the IGlobal or the IInstance takes the
+   `ProcessApi` as a parameter from the node that builds it. A process a
+   request starts is charged to it until it is reaped (its descendants
+   included) and keeps the request open until then; end it where the request
+   ends: `close` for a node with lanes, `endInstance` for one without.
+
+   Long-lived processes serving many requests (a pool of workers) live in a
+   pool: `self.process.iglobal.define_pool(name, create, max_items)` in
+   `beginGlobal` for items built from this IGlobal's configuration (IGlobals
+   are shared by every control whose resolved configuration matches, so an
+   item holds nothing of a caller), or `self.process.engine.define_pool(...)`
+   for items shared by every IGlobal on the engine (their `create` is a
+   module-level function that uses nothing of a control's configuration or
+   environment). A request takes an item with `with self.process.iglobal.pool(name) as item:`,
+   or `get`/`put` when a `with` block does not fit, and is charged for what
+   the item's processes use while it holds it.
+
+   The node lint refuses the native calls in node code (ruff `TID251`,
+   `nodes/ruff.toml`), naming the `self.process` call to use.
+
    The node test framework's two-replica harness (`nodes/test/framework/replicas.py`)
    runs a node's calls alternately on two independent replicas sharing only the
    server's state and files, and checks the answers match a single replica's.

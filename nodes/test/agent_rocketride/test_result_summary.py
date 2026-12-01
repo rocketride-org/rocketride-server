@@ -26,6 +26,7 @@ import random
 import re
 import sys
 import types
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -991,8 +992,12 @@ def test_a_plain_list_that_json_cannot_encode_is_summarised_rather_than_lost(kin
         result.append(result)
     agent = _FakeAgent()
     agent.call_tool = lambda *args: result
+    # rocketlib is stubbed here, so a plain pool stands in for the node's self.process
+    process = types.SimpleNamespace(new_executor=ThreadPoolExecutor)
 
-    entries = executor.execute_wave([{'tool': 'test', 'args': {}}], agent_base=agent, context=_FakeContext())
+    entries = executor.execute_wave(
+        [{'tool': 'test', 'args': {}}], agent_base=agent, context=_FakeContext(), process=process
+    )
 
     assert 'error' not in entries[0]
     assert '1 items' in entries[0]['summary']

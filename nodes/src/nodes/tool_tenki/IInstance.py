@@ -36,7 +36,7 @@ import threading
 import time
 import urllib.parse
 import uuid
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from rocketlib import IInstanceBase, tool_function, warning
 
@@ -47,6 +47,9 @@ from luxor_ai import FileNotFoundError as TenkiFileNotFoundError  # also subclas
 
 from .IGlobal import CallerSession, CommandNotStartedError, IGlobal, about_the_vm_link
 from .sdk_shims import run_ended, stop_keeping_output
+
+if TYPE_CHECKING:
+    from rocketlib.process import ProcessApi
 
 _HOME = '/home/tenki'  # the home and working directory, and the only root Luxor's file API accepts
 
@@ -441,7 +444,7 @@ def _stopped_by_kill(report: tuple[int, int] | None, ran_on: float) -> int:
 class _OutputGuard:
     """Reads a command's output as it arrives; past ``limit`` bytes the SDK keeps no more and the command is killed."""
 
-    def __init__(self, process, limit: int, session, marker: str):
+    def __init__(self, process, limit: int, session, marker: str, process_api: ProcessApi):
         self._process = process
         self._session = session
         self._marker = marker
@@ -452,12 +455,11 @@ class _OutputGuard:
         self.cut = False
         self.kill = None  # what _kill_command_tree reported, and when it returned
         self.kill_done = 0.0
+        # process_api is the node's self.process (process is the sandbox's command): it starts each reader
         self._readers = [
-            threading.Thread(target=self._read, args=(stream, kept), name='tool_tenki-output', daemon=True)
+            process_api.thread(self._read, stream, kept, name='tool_tenki-output', daemon=True)
             for stream, kept in zip((process.stdout, process.stderr), self._kept)
         ]
-        for reader in self._readers:
-            reader.start()
 
     def kept(self) -> tuple[bytes, bytes]:
         """The stdout and stderr kept: all of both, or once ``cut``, the first ``limit`` bytes."""
@@ -546,7 +548,7 @@ def _change_once(what: str) -> _Once:
     return _Once(frozenset({'resumed'}), lambda cause: ChangeInterruptedError(what, cause))
 
 
-def _run_process(session, argv, timeout: int, once: _Once):
+def _run_process(session, argv, timeout: int, once: _Once, process_api: ProcessApi):
     """Run ``argv`` with bounded waits and output; (result, cut, killed), with ``once.done`` set once it started."""
     limit = timeout + _RESULT_GRACE_SECS
     marker = f'{_RUN_MARKER}={uuid.uuid4().hex}'
@@ -564,7 +566,7 @@ def _run_process(session, argv, timeout: int, once: _Once):
         process.kill()
         raise CommandNotStartedError('the sandbox did not start the command in time, so it was cancelled') from e
     once.done = True
-    guard = _OutputGuard(process, _OUTPUT_LIMIT_BYTES, session, marker)
+    guard = _OutputGuard(process, _OUTPUT_LIMIT_BYTES, session, marker, process_api)
     try:
         result = process.wait(timeout=limit)
         ended = time.monotonic()
@@ -708,7 +710,9 @@ class IInstance(IInstanceBase):
             # On its own line, so a failed cd ends the script instead of skipping only the first command.
             command = f'cd {shlex.quote(_normalize_path(cwd))} || exit 1\n{command}'
         timeout = self.IGlobal.exec_timeout_secs
-        return self._run(lambda session, once: _run_process(session, ('bash', '-lc', command), timeout, once))
+        return self._run(
+            lambda session, once: _run_process(session, ('bash', '-lc', command), timeout, once, self.process)
+        )
 
     @_tool(
         'execution',
@@ -751,7 +755,9 @@ class IInstance(IInstanceBase):
             # Through the file API rather than a heredoc, whose escaping would mangle multi-line code.
             session.fs.write_text(path, code)
             try:
-                return _run_process(session, ('bash', '-lc', 'exec "$@"', 'bash', interpreter, path), timeout, once)
+                return _run_process(
+                    session, ('bash', '-lc', 'exec "$@"', 'bash', interpreter, path), timeout, once, self.process
+                )
             finally:
                 try:
                     session.fs.remove(path)
@@ -1113,7 +1119,8 @@ class IInstance(IInstanceBase):
             if private is None:
                 once.done = True
                 return session.git.clone(repo, branch=branch, depth=depth, directory=directory)
-            return _run_process(session, private, glb.rpc_timeout_secs, once)  # sent once git started, as a command
+            # Sent once git started, as a command
+            return _run_process(session, private, glb.rpc_timeout_secs, once, self.process)
 
         def failed(error) -> dict:
             text, cut = _truncate(str(error), cap)

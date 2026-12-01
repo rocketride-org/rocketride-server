@@ -277,14 +277,19 @@ class DeepAgentDriver(AgentBase):
 
     FRAMEWORK = 'deepagent'
 
-    def __init__(self, iGlobal: Any) -> None:
+    def __init__(self, iGlobal: Any, *, process: Any) -> None:
         """Initialise the DeepAgents driver.
 
         ``description``, ``system_prompt`` and ``instructions`` are per-call
         parameters: the driver reads them from the invoking (or described)
         instance's settings, never from the control's config.
+
+        Args:
+            iGlobal: The node global.
+            process: The node global's ``self.process``, which runs each call's event loop.
         """
         super().__init__(iGlobal)
+        self._process = process
 
     @staticmethod
     def system_prompt_of(invoker: Any) -> str:
@@ -374,12 +379,12 @@ class DeepAgentDriver(AgentBase):
             # RocketRideToolCallingChatModel._agenerate bridge the blocking engine
             # RPCs off the event loop via asyncio.to_thread.
             #
-            # asyncio.run is safe here because the caller chain is sync:
+            # run_async (asyncio.run) is safe here because the caller chain is sync:
             # AgentBase.run_agent -> IInstance.writeQuestions (plain def, called
             # from the engine's C++ side).  If a future change makes any caller
             # async, this needs to switch to `await agent.ainvoke(...)` and _run
             # itself must become async.
-            state = asyncio.run(
+            state = self._process.run_async(
                 agent.ainvoke(
                     {'messages': [HumanMessage(content=safe_str(question.getPrompt() or ''))]},
                     config={'callbacks': [_SSECallbackHandler(_send_sse)]},

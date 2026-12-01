@@ -91,7 +91,7 @@ def _build_stubs() -> dict:
     sub_pkg.__path__ = []
 
     mod_runner = types.ModuleType('agent_crewai.crewai_runner')
-    mod_runner.get_shared_runner = lambda: object()
+    mod_runner.get_shared_runner = lambda process: object()
 
     mod_manager = types.ModuleType('agent_crewai.crewai_manager.manager')
 
