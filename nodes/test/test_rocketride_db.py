@@ -412,9 +412,13 @@ class TestSqlEnginePoolsNothing:
             """The one connection beginGlobal opens to reflect the schema."""
             yield types.SimpleNamespace()
 
-        # The engine is recorded rather than connected; the reflection reads nothing
+        # The engine is recorded rather than connected; the reflection reads nothing. It names its
+        # dialect as a real engine does, since the base reads it to decide the SQLite transaction setup
+        dialect = types.SimpleNamespace(name='postgresql')
         monkeypatch.setattr(
-            db_global, 'create_engine', lambda url, **kw: calls.append(kw) or types.SimpleNamespace(connect=connect)
+            db_global,
+            'create_engine',
+            lambda url, **kw: calls.append(kw) or types.SimpleNamespace(connect=connect, dialect=dialect),
         )
         monkeypatch.setattr(type(glb), '_getDatabaseSchema', lambda self, conn: {})
         monkeypatch.setattr(type(glb), '_getTableSchema', lambda self, conn, table: [])
