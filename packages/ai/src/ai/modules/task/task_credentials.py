@@ -99,6 +99,19 @@ CredentialValue = Callable[[str, str, str, Tuple[str, ...]], Dict[str, Any]]
 # ==== The declaration ===========================================================
 
 
+def _map_key(value: Any) -> str:
+    """
+    The key a scope map lists one value of its field under.
+
+    A boolean is its JSON text (``"true"``, ``"false"``), so the key matches
+    both a literal ``true`` in the config and the text a whole
+    ``${ROCKETRIDE_*}`` placeholder expands to; any other value is its text.
+    """
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    return str(value)
+
+
 @dataclass(frozen=True)
 class ScopeField:
     """
@@ -118,7 +131,7 @@ class ScopeMap:
 
     Attributes:
         field: The field's short name, as ``self.config`` reads it.
-        map: Each value of the field to its catalog short names.
+        map: Each value of the field (its :func:`_map_key`) to its catalog short names.
     """
 
     field: str
@@ -126,7 +139,7 @@ class ScopeMap:
 
     def names_for(self, value: Any) -> Optional[Tuple[str, ...]]:
         """The names listed for one value of the field, or None when the map lists none."""
-        return dict(self.map).get(str(value))
+        return dict(self.map).get(_map_key(value))
 
 
 Scope = Union[str, ScopeField, ScopeMap]
@@ -218,7 +231,7 @@ def _check_field(field: str, schema: Mapping[str, Any], *, needs_enum: Optional[
             values = _enum_values(leaf.descriptor.get('enum'))
             if values is None:
                 raise ValueError(f'a scope maps "{field}", which is not an enum')
-            uncovered = sorted(str(value) for value in values if str(value) not in listed)
+            uncovered = sorted(_map_key(value) for value in values if _map_key(value) not in listed)
             if uncovered:
                 raise ValueError(f'the scope map of "{field}" lists nothing for {", ".join(uncovered)}')
 

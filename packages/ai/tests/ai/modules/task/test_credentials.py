@@ -373,6 +373,25 @@ def test_a_mapped_value_with_no_scope_is_refused_naming_the_field_never_the_valu
     assert secret not in repr(refused.value.wire_fields())
 
 
+def test_a_boolean_map_keyed_by_its_json_text_matches_a_literal_and_a_placeholders_text():
+    """A literal reaches the scopes as ``True``; a whole ``${ROCKETRIDE_*}`` placeholder as the text ``"true"``."""
+    schema = copy.deepcopy(SCHEMA)
+    schema['properties'][1] = {
+        'name': 'access',
+        'path': 'access',
+        'type': 'boolean',
+        'enum': [[True, 'Read and write'], [False, 'Read']],
+        'default': False,
+    }
+    mapped = {'field': 'access', 'map': {'true': ['points_write'], 'false': ['points_read']}}
+    decl = credential_decl(_breaking(scopes=[mapped]), schema)
+
+    for value in (True, 'true'):
+        assert node_scopes(decl, {'access': value}, 'store_1').names == ('points_write',)
+    for value in (False, 'false'):
+        assert node_scopes(decl, {'access': value}, 'store_1').names == ('points_read',)
+
+
 # =============================================================================
 # THE PICK (spec §4)
 # =============================================================================

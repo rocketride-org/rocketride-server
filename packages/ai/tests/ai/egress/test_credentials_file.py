@@ -536,6 +536,17 @@ def test_a_malformed_secret_is_refused_without_being_repeated(ring, path, secret
     assert not os.path.exists(path)
 
 
+def test_a_secret_utf8_cannot_carry_is_refused_before_the_key_file_is_made(ring, path):
+    # An unpaired surrogate parses as JSON but cannot be sealed: refused before the first create writes the key
+    unsealable = f'{{"apikey": "{KEY}\ud800"}}'  # gitleaks:allow (built from the KEY fixture)
+    with pytest.raises(CredentialsInvalid) as caught:
+        ring.create(ORG, 'user', USER, 'openai', 'work', unsealable)
+    assert caught.value.field == 'secret'
+    assert KEY not in str(caught.value)
+    assert not os.path.exists(path)
+    assert not os.path.exists(ring.key_path)
+
+
 def test_update_refuses_an_unknown_status(ring):
     stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
     with pytest.raises(CredentialsInvalid):

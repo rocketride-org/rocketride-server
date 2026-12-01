@@ -482,13 +482,20 @@ def _check_secret(value: Any) -> str:
         The value.
 
     Raises:
-        CredentialsInvalid: It is not text, is empty or is too long, or is not
-            one JSON object whose members are non-empty text
-            (:func:`~ai.egress.keyring.secret_fields`). The message says which,
-            never what the value was.
+        CredentialsInvalid: It is not text, is empty or is too long, cannot be
+            written as UTF-8, or is not one JSON object whose members are
+            non-empty text (:func:`~ai.egress.keyring.secret_fields`). The
+            message says which, never what the value was.
     """
     if not isinstance(value, str) or not 0 < len(value) <= _MAX_SECRET:
         raise CredentialsInvalid('secret', f'A secret is text of 1 to {_MAX_SECRET} characters')
+
+    # Sealing encodes it as UTF-8, after the first create has made the key
+    # file; text that cannot be (an unpaired surrogate) is refused before
+    try:
+        value.encode('utf-8')
+    except UnicodeEncodeError:
+        raise CredentialsInvalid('secret', 'A secret is text that can be written as UTF-8') from None
 
     # The proxy reads what it opens with the same definition, so a secret
     # accepted here is one a node can use, not one that fails on first use

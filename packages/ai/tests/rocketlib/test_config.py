@@ -124,6 +124,29 @@ class TestDefaults:
             with pytest.raises(ConfigError, match=rf'Qdrant declares "{CREDENTIAL_KEY}" at the root.*server'):
                 resolveConfig(schema, stored)
 
+    def test_a_root_branch_whose_name_only_starts_with_the_credential_key_is_the_nodes_own(self):
+        # "credential.v1" is one declared segment, not a "credential" block,
+        # although its leaf's path splits into a "credential" prefix; the
+        # server's value at the root is still its own, never walked as that prefix
+        branch = f'{CREDENTIAL_KEY}.v1'
+        schema = copy.deepcopy(QDRANT)
+        schema['properties'].append(
+            {
+                'name': 'api',
+                'path': 'api',
+                'type': 'string',
+                'default': 'none',
+                'enum': {
+                    'none': {'properties': []},
+                    branch: {'properties': [{'name': 'endpoint', 'path': f'{branch}.endpoint', 'type': 'string'}]},
+                },
+            }
+        )
+        credential = {'node': 'store_1', 'control': '=control/' + '0' * 32, 'url': 'http://127.0.0.1:7480/h/qdrant'}
+        for stored in ({}, {CREDENTIAL_KEY: credential}):
+            view = resolveConfig(schema, {'api': branch, branch: {'endpoint': 'https://q.example.com'}, **stored})
+            assert view.endpoint == 'https://q.example.com' and CREDENTIAL_KEY not in view
+
     def test_the_credential_name_below_the_root_is_the_nodes_own(self):
         schema = copy.deepcopy(QDRANT)
         schema['properties'].append(
