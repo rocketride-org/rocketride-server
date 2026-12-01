@@ -1,0 +1,351 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+End-to-end tests of ai.egress.service over real sockets.
+
+The service runs as the server would run it. An engine-side client is built
+exactly as rocketlib builds one: from the task file's ``egress`` section (the
+service's own block, through JSON) and an account field's resolved value. A
+stand-in provider on a separate core reports what reached it.
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+import time
+
+import httpx
+import pytest
+from fastapi import FastAPI, Request, WebSocket
+from httpx_ws import connect_ws
+
+from ai.egress.catalog import Catalog, Placement, Provider
+from ai.egress.client import PLACEHOLDER_KEY, ProxyEndpoints, credential, http_client
+from ai.egress.core import ProxyCore, ProxyCoreError
+from ai.egress.identity import Grant
+from ai.egress.label import Label
+from ai.egress.service import EgressService
+
+CONTROL = '0123456789abcdef0123456789abcdef'
+CONTROL_ID = f'=control/{CONTROL}'
+CATALOG = Catalog([Provider('openai', Placement('header', 'authorization', 'Bearer '))])
+
+
+class _Store:
+    """An account store: the openai accounts in ``accounts`` are open to CONTROL; records what it is asked."""
+
+    def __init__(self, origin: str, accounts) -> None:
+        self.origin = origin
+        self.accounts = set(accounts)
+        self.asked = []
+
+    async def lookup(self, control_id, account, provider):
+        self.asked.append((control_id, account, provider))
+        if control_id != CONTROL_ID or account not in self.accounts:
+            return None
+        return Grant(control_id, account, 'openai', self.origin, 'sk-REAL')
+
+
+def _upstream(state):
+    """A stand-in provider that answers with the headers that reached it."""
+    app = FastAPI()
+
+    @app.get('/echo/{rest:path}')
+    async def echo(request: Request, rest: str):
+        state['hits'] += 1
+        return dict(request.headers.items())
+
+    @app.websocket('/socket')
+    async def socket_(ws: WebSocket):
+        await ws.accept()
+        await ws.send_text(ws.headers.get('authorization', ''))
+        await ws.close()
+
+    return app
+
+
+@pytest.fixture(scope='module')
+def upstream():
+    core = ProxyCore(workers=2, name='egress-service-upstream')
+    core.start()
+    state = {'hits': 0}
+    listener = core.add_http_app('upstream', _upstream(state), '127.0.0.1')
+    try:
+        yield {'origin': f'http://127.0.0.1:{listener.port}', 'state': state}
+    finally:
+        core.stop()
+
+
+@pytest.fixture(scope='module')
+def stack(upstream):
+    held = set()
+    store = _Store(upstream['origin'], {'work', 'rotating'})
+    metered = []
+    service = EgressService(
+        holds=lambda engine, control: (engine, control) in held,
+        accounts=store,
+        catalog=CATALOG,
+        workers=2,
+        meter=lambda grant, traffic: metered.append((grant.account, traffic.provider, traffic.status)),
+    )
+    service.start()
+    try:
+        yield {'service': service, 'held': held, 'store': store, 'metered': metered, 'state': upstream['state']}
+    finally:
+        service.stop()
+
+
+def _endpoints(service: EgressService, token: str) -> ProxyEndpoints:
+    """The engine's endpoints, read from the service's task-file block after a trip through JSON."""
+    return ProxyEndpoints.from_task_file(json.loads(json.dumps(service.task_file_block(token))))
+
+
+def _engine_client(service: EgressService, token: str, account: str = 'work') -> httpx.Client:
+    """An httpx client built as a base class builds one in the engine."""
+    endpoints = _endpoints(service, token)
+    value = {'account': account, 'control': CONTROL_ID, 'url': f'http://{endpoints.address("http")}/h/openai'}
+    return http_client(credential(endpoints, value), timeout=10)
+
+
+def _launch(stack, engine_id: str, holds: bool = True) -> str:
+    """Register an engine, holding CONTROL or not, and return its token."""
+    if holds:
+        stack['held'].add((engine_id, CONTROL_ID))
+    return stack['service'].register_engine(engine_id)
+
+
+def _eventually(predicate, timeout: float = 5.0) -> bool:
+    """Whether the predicate holds within the timeout (the meter runs after the response ends)."""
+    deadline = time.monotonic() + timeout
+    while not predicate() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return predicate()
+
+
+# ==== Requests ========================================================================
+
+
+def test_a_registered_engine_reaches_the_provider_with_the_real_key(stack):
+    token = _launch(stack, 'e-ok')
+    with _engine_client(stack['service'], token) as client:
+        response = client.get('/echo/models', headers={'authorization': f'Bearer {PLACEHOLDER_KEY}'})
+    assert response.status_code == 200
+    seen = response.json()
+    assert seen['authorization'] == 'Bearer sk-REAL'
+    assert 'x-rr-engine' not in seen and 'x-rr-credential' not in seen
+    assert _eventually(lambda: ('work', 'openai', 200) in stack['metered'])
+
+
+def test_the_websocket_relay_is_installed(stack):
+    token = _launch(stack, 'e-ws')
+    endpoints = _endpoints(stack['service'], token)
+    base = f'http://{endpoints.address("http")}'
+    # the hooks' two headers on the handshake, as the base classes add them
+    headers = credential(endpoints, {'account': 'work', 'control': CONTROL_ID, 'url': f'{base}/ws/openai'}).headers()
+    with httpx.Client() as client:
+        with connect_ws(f'{base}/ws/openai/socket', client, headers=headers) as ws:
+            assert ws.receive_text() == 'Bearer sk-REAL'
+
+
+def test_a_revoked_engine_is_refused_at_once(stack):
+    token = _launch(stack, 'e-revoked')
+    with _engine_client(stack['service'], token) as client:
+        assert client.get('/echo/x').status_code == 200
+        hits = stack['state']['hits']
+        stack['service'].revoke_engine('e-revoked')
+        response = client.get('/echo/x')
+    assert response.status_code == 401
+    assert response.json()['error'] == 'unknown_engine'
+    assert token not in response.text
+    assert stack['state']['hits'] == hits
+
+
+def test_registering_an_engine_again_retires_its_old_token(stack):
+    old = _launch(stack, 'e-again')
+    with _engine_client(stack['service'], old) as client:
+        assert client.get('/echo/x').status_code == 200
+    new = stack['service'].register_engine('e-again')
+    assert new != old
+    with _engine_client(stack['service'], old) as client:
+        assert client.get('/echo/x').status_code == 401
+    with _engine_client(stack['service'], new) as client:
+        assert client.get('/echo/x').status_code == 200
+
+
+def test_a_control_the_engine_does_not_hold_never_reaches_the_store_or_the_provider(stack):
+    token = _launch(stack, 'e-stranger', holds=False)
+    hits, asked = stack['state']['hits'], len(stack['store'].asked)
+    with _engine_client(stack['service'], token) as client:
+        response = client.get('/echo/x')
+    assert response.status_code == 403
+    assert response.json()['error'] == 'not_held'
+    assert stack['state']['hits'] == hits
+    assert len(stack['store'].asked) == asked
+
+
+def test_forgetting_a_control_drops_its_cached_grants(stack):
+    token = _launch(stack, 'e-forget')
+    with _engine_client(stack['service'], token, account='rotating') as client:
+        assert client.get('/echo/x').status_code == 200
+        stack['store'].accounts.discard('rotating')
+        # still the cached grant: the store is not asked again until the control is forgotten
+        assert client.get('/echo/x').status_code == 200
+        stack['service'].forget_control(CONTROL_ID)
+        response = client.get('/echo/x')
+    assert response.status_code == 403
+    assert response.json()['error'] == 'no_account'
+
+
+def test_the_connect_listener_refuses_a_bare_library_call(stack):
+    with socket.create_connection(('127.0.0.1', stack['service'].ports['connect']), timeout=10) as sock:
+        sock.sendall(b'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n')
+        reply = b''
+        while chunk := sock.recv(4096):
+            reply += chunk
+    assert reply.startswith(b'HTTP/1.1 403')
+    assert b'egress_refused' in reply
+
+
+def test_the_connect_listener_refuses_a_label_for_a_control_the_engine_does_not_hold(stack):
+    token = _launch(stack, 'e-connect-stranger', holds=False)
+    label = str(Label(CONTROL, 'web'))
+    with socket.create_connection(('127.0.0.1', stack['service'].ports['connect']), timeout=10) as sock:
+        sock.sendall(
+            (
+                'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n'
+                f'Proxy-Authorization: Bearer {label}\r\nx-rr-engine: {token}\r\n\r\n'
+            ).encode()
+        )
+        reply = b''
+        while chunk := sock.recv(4096):
+            reply += chunk
+    assert reply.startswith(b'HTTP/1.1 403')
+    assert b'not_held' in reply
+
+
+def test_stopping_drops_every_cached_grant(upstream):
+    service = EgressService(holds=lambda engine, control: True, catalog=CATALOG, workers=1)
+    service.start()
+    service._identity._grants[('e1', 'label', 'openai')] = (float('inf'), object())
+    service.stop()
+    assert not service._identity._grants
+
+
+def test_with_no_account_store_every_label_is_refused(upstream):
+    service = EgressService(holds=lambda engine, control: True, catalog=CATALOG, workers=1)
+    service.start()
+    try:
+        hits = upstream['state']['hits']
+        with _engine_client(service, service.register_engine('e1')) as client:
+            response = client.get('/echo/x')
+        assert response.status_code == 403
+        assert response.json()['error'] == 'no_account'
+        assert upstream['state']['hits'] == hits
+    finally:
+        service.stop()
+
+
+# ==== Lifecycle and the task file =====================================================
+
+
+def test_stop_is_safe_before_start_and_twice():
+    service = EgressService(holds=lambda engine, control: False, workers=1)
+    service.stop()
+    service.start()
+    with pytest.raises(ProxyCoreError):
+        service.start()
+    port = service.ports['http']
+    service.stop()
+    service.stop()
+    with pytest.raises(ProxyCoreError):
+        service.ports
+    with pytest.raises(OSError):
+        socket.create_connection(('127.0.0.1', port), timeout=2).close()
+
+
+def test_the_cache_sweeper_runs_while_started_and_ends_with_the_service():
+    service = EgressService(holds=lambda engine, control: False, workers=1)
+    service.start()
+    sweeper = service._sweeper
+    assert sweeper is not None and not sweeper.done()
+    service.stop()
+    assert service._sweeper is None
+    # cancelled on its own loop before that loop stopped
+    assert sweeper.cancelled() or sweeper.done()
+
+
+@pytest.mark.parametrize('host', ['192.168.1.5', '10.0.0.1', 'proxy.example', '2001:db8::1'])
+def test_a_bind_address_engines_could_not_be_recognised_from_is_refused(host):
+    with pytest.raises(ValueError):
+        EgressService(holds=lambda engine, control: False, host=host)
+
+
+@pytest.mark.parametrize(
+    'host, engine_host',
+    [('127.0.0.1', '127.0.0.1'), ('::1', '::1'), ('localhost', 'localhost'), ('0.0.0.0', '127.0.0.1'), ('::0', '::1')],
+)
+def test_a_wildcard_is_reached_at_loopback_whatever_its_spelling(host, engine_host):
+    assert EgressService(holds=lambda engine, control: False, host=host)._engine_host == engine_host
+
+
+def test_a_configured_port_is_used_as_is():
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    service = EgressService(holds=lambda engine, control: False, ports={'connect': port}, workers=1)
+    service.start()
+    try:
+        assert service.ports['connect'] == port
+        assert service.ports['http'] not in (0, port)
+    finally:
+        service.stop()
+
+
+def test_a_port_for_a_listener_the_service_does_not_open_is_refused():
+    with pytest.raises(ValueError, match='postgres'):
+        EgressService(holds=lambda engine, control: False, ports={'postgres': 7481})
+
+
+def test_the_task_file_block_round_trips(stack):
+    service = stack['service']
+    token = service.register_engine('e-block')
+    block = service.task_file_block(token)
+    assert set(block) == {'runtime', 'host', 'ports', 'token'}
+    endpoints = _endpoints(service, token)
+    assert (endpoints.runtime, endpoints.host, endpoints.token, endpoints.ca) == ('spawn', '127.0.0.1', token, None)
+    assert dict(endpoints.ports) == service.ports
+    assert endpoints.address('connect') == f'127.0.0.1:{service.ports["connect"]}'
+    service.revoke_engine('e-block')
+
+
+@pytest.mark.parametrize('runtime', ['docker', 'k8s'])
+def test_docker_and_k8s_are_not_wired_yet(stack, runtime):
+    with pytest.raises(ValueError, match='not wired'):
+        stack['service'].task_file_block('token', runtime)
+
+
+def test_an_unknown_runtime_is_refused(stack):
+    with pytest.raises(ValueError, match='Unknown'):
+        stack['service'].task_file_block('token', 'vm')

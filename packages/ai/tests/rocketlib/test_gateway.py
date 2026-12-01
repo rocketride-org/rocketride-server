@@ -1,0 +1,145 @@
+# =============================================================================
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""``self.server`` from the node's side (egress proxy plan §5): a thin door onto the gateway the hosting process installs."""
+
+from __future__ import annotations
+
+import ast
+import inspect
+
+import pytest
+import rocketlib
+from rocketlib import gateway as gateway_module
+from rocketlib.filters import IEndpointBase, IGlobalBase, IInstanceBase
+from rocketlib.gateway import GatewayError, NodeServer, node_server, setNodeGateway
+
+ACCOUNT = {'account': 'work', 'control': '=control/' + '0' * 32, 'url': 'http://127.0.0.1:7480/h/openai/v1'}
+
+
+class _Gateway:
+    """Records every call and answers with what it was asked."""
+
+    def __init__(self):
+        self.calls = []
+
+    def credential(self, account, scopes=()):
+        self.calls.append(('credential', account, tuple(scopes), {}))
+        return 'cred'
+
+    def db_url(self, account, database, scopes=(), **kwargs):
+        self.calls.append(('db_url', account, (database, *scopes), kwargs))
+        return 'url'
+
+    def http(self, account=None, scopes=(), **kwargs):
+        self.calls.append(('http', account, tuple(scopes), kwargs))
+        return 'client'
+
+    def async_http(self, account=None, scopes=(), **kwargs):
+        self.calls.append(('async_http', account, tuple(scopes), kwargs))
+        return 'async client'
+
+
+@pytest.fixture
+def gateway():
+    """Install a recording gateway; removed after."""
+    recorder = _Gateway()
+    setNodeGateway(recorder)
+    yield recorder
+    setNodeGateway(None)
+
+
+def _instance():
+    """An instance as a node author writes one; ``server`` needs nothing the engine sets."""
+
+    class _Node(IInstanceBase):
+        pass
+
+    return _Node()
+
+
+def test_it_is_exported_beside_the_doors():
+    for name in ('setNodeGateway', 'GatewayError', 'NodeServer'):
+        assert name in rocketlib.__all__
+        assert getattr(rocketlib, name) is getattr(gateway_module, name)
+
+
+def test_every_base_has_the_one_server():
+    assert isinstance(node_server, NodeServer)
+    assert _instance().server is IGlobalBase().server is IEndpointBase().server is node_server
+
+
+def test_a_node_cannot_replace_it():
+    with pytest.raises(AttributeError):
+        _instance().server = object()
+
+
+@pytest.mark.parametrize(
+    'call',
+    [
+        lambda server: server.credential(ACCOUNT),
+        lambda server: server.db_url(ACCOUNT, 'sales'),
+        lambda server: server.http(),
+        lambda server: server.async_http(ACCOUNT),
+    ],
+)
+def test_without_a_gateway_every_call_says_this_engine_has_no_egress_proxy(call):
+    setNodeGateway(None)
+    with pytest.raises(GatewayError, match='no egress proxy'):
+        call(_instance().server)
+
+
+def test_each_call_reaches_the_installed_gateway_unchanged(gateway):
+    server = _instance().server
+    assert server.credential(ACCOUNT, ['read']) == 'cred'
+    assert server.db_url(ACCOUNT, 'sales', ['read'], driver='mysql+pymysql') == 'url'
+    assert server.http(ACCOUNT, timeout=5) == 'client'
+    assert server.async_http() == 'async client'
+    assert gateway.calls == [
+        ('credential', ACCOUNT, ('read',), {}),
+        ('db_url', ACCOUNT, ('sales', 'read'), {'driver': 'mysql+pymysql'}),
+        ('http', ACCOUNT, (), {'timeout': 5}),
+        ('async_http', None, (), {}),
+    ]
+
+
+def test_a_gateway_installed_after_the_node_was_built_is_the_one_used(gateway):
+    # The data server installs it at start-up, but a node keeps nothing of it
+    server = _instance().server
+    later = _Gateway()
+    setNodeGateway(later)
+    server.http()
+    assert later.calls and not gateway.calls
+
+
+def test_rocketlib_never_imports_ai():
+    # ai passes the gateway in; the reverse would tie the engine library to the server's package
+    tree = ast.parse(inspect.getsource(gateway_module))
+    imported = [
+        node.module if isinstance(node, ast.ImportFrom) else alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+        for alias in node.names
+    ]
+    assert not [name for name in imported if name and name.split('.')[0] == 'ai']

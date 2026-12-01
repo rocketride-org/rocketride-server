@@ -1647,7 +1647,11 @@ class TaskEngine(DAPBase):
             config['type'] = provider
 
     def _build_task(
-        self, pipeline: Dict[str, Any], env: Optional[Dict[str, str]] = None, data_path: Optional[str] = None
+        self,
+        pipeline: Dict[str, Any],
+        env: Optional[Dict[str, str]] = None,
+        data_path: Optional[str] = None,
+        egress: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Construct complete task configuration for subprocess: the SHAPE of the spec.
@@ -1670,6 +1674,10 @@ class TaskEngine(DAPBase):
                  a shared engine): what a binding without a caller reads.
             data_path: The engine data directory as the task sees it; the
                       runtime's (``Launcher.task_data_path``), this engine's by default.
+            egress: This launch's egress block (``TaskServer.egress_admit``):
+                    the proxy's addresses and the launch's token. None writes
+                    no ``egress`` key: no proxy runs, or the runtime is not
+                    wired to it yet.
 
         Returns:
             Complete subprocess task configuration
@@ -1722,7 +1730,7 @@ class TaskEngine(DAPBase):
         # No identity and no storage anchor ride the task file: whose state and
         # files a node reaches is decided by the server per binding, from the
         # control that owns it (self.state / self.files, plan 5.7)
-        return {
+        task = {
             'config': config,
             'paths': {'base': data_path},
             'nodeId': '9a0b9f66-f693-4b3b-a85b-bb810261c26e',
@@ -1732,7 +1740,20 @@ class TaskEngine(DAPBase):
             'type': 'pipeline',
         }
 
-    def _task_file_bytes(self, pipeline: Dict[str, Any], data_path: str, env: Optional[Dict[str, str]] = None) -> bytes:
+        # Where the engine reaches its egress proxy and the token that proves
+        # this launch to it (egress proxy plan §2, §3): here and nowhere else,
+        # never the engine's environment
+        if egress is not None:
+            task['egress'] = egress
+        return task
+
+    def _task_file_bytes(
+        self,
+        pipeline: Dict[str, Any],
+        data_path: str,
+        env: Optional[Dict[str, str]] = None,
+        egress: Optional[Dict[str, Any]] = None,
+    ) -> bytes:
         """
         Serialize the task configuration for the runtime.
 
@@ -1744,11 +1765,12 @@ class TaskEngine(DAPBase):
                       The caller must not retain a reference after this returns.
             data_path: The engine data directory as the task sees it.
             env: The engine's default environment (see ``_default_env``).
+            egress: This launch's egress block, or None (see ``_build_task``).
 
         Returns:
             The task file, UTF-8 encoded.
         """
-        pipeline_task = self._build_task(pipeline, env, data_path)
+        pipeline_task = self._build_task(pipeline, env, data_path, egress)
         return (json.dumps(pipeline_task, indent=2) + '\n\n').encode('utf-8')
 
     def _is_debugging(self) -> bool:
@@ -2306,7 +2328,8 @@ class TaskEngine(DAPBase):
         Handle task termination with comprehensive resource cleanup.
 
         Manages subprocess termination, resource cleanup, connection management,
-        and final status updates. The run's channel token is dropped here.
+        and final status updates. The run's channel token is dropped here, and
+        the egress proxy revokes the launch's token.
 
         Idempotent: safe to call multiple times (only the first call performs
         cleanup; subsequent calls return immediately).
@@ -2317,6 +2340,12 @@ class TaskEngine(DAPBase):
         if self._terminated_called:
             return
         self._terminated_called = True
+
+        # The launch's egress token dies first, before any teardown step can
+        # raise: every end of a run comes through here (an exit, a crash, a
+        # kill, a start that failed or was cancelled), and a token left
+        # registered would outlive the engine it proves (egress proxy plan §3)
+        self._server.egress_revoke(self)
 
         # Run the teardown, then signal anyone waiting in wait_terminated(),
         # even when a teardown step raised
@@ -3659,6 +3688,22 @@ class TaskEngine(DAPBase):
         """The registry keys of the controls holding this engine."""
         return frozenset(self._holds)
 
+    def holds_control(self, control_key: str) -> bool:
+        """
+        Whether one control holds this engine, safe to ask from another thread.
+
+        The egress proxy asks on its own thread (``TaskServer._egress_holds``):
+        one key lookup is a single read the server's loop cannot tear, where
+        copying the holds (``holds``) walks a dict the loop may be changing.
+
+        Args:
+            control_key: The control's registry key (its control id).
+
+        Returns:
+            True while the control holds this engine.
+        """
+        return control_key in self._holds
+
     @property
     def ages(self) -> bool:
         """
@@ -3717,13 +3762,24 @@ class TaskEngine(DAPBase):
         """
         Drop a control's hold on this engine.
 
+        Every path that lets go of a hold ends here, so here the egress proxy
+        drops what it cached for the control: its labels are checked against
+        the holds again on their next request, and one naming a control this
+        engine no longer holds is refused (egress proxy plan §3).
+
         Args:
             control_key: The releasing control's registry key.
 
         Returns:
             The number of holds that remain.
         """
+        # Step 1: the hold, if the control had one here
+        held = control_key in self._holds
         self._holds.pop(control_key, None)
+
+        # Step 2: a hold that went is what the proxy's cache must not outlive
+        if held:
+            self._server.egress_forget_control(control_key)
         return len(self._holds)
 
     def debug_task_message(self, title: str, reason: Optional[str] = None) -> None:
@@ -4016,8 +4072,15 @@ class TaskEngine(DAPBase):
             # Parameter tokens the subprocess has no key for are decoded.
             spec = resolve_parameter_tokens(copy.deepcopy(self._pipeline))
 
+            # The egress proxy's addresses and this launch's token (egress proxy
+            # plan §3), registered before the task file is written; from here
+            # on any end of the run revokes it (_terminated). Held only in this
+            # local and the task file, never on self. None without a proxy or
+            # under a runtime not wired to it yet
+            egress = self._server.egress_admit(self, self._launcher.name)
+
             # Serialize it for the runtime
-            task_file = self._task_file_bytes(spec, self._launcher.task_data_path, env=default_env)
+            task_file = self._task_file_bytes(spec, self._launcher.task_data_path, env=default_env, egress=egress)
 
             # The nodes it names that the server does not carry go on disk first: the run's start-up scan
             # loads them. Every control that attaches later runs this engine's spec, so its nodes are these
@@ -4025,8 +4088,9 @@ class TaskEngine(DAPBase):
                 await asyncio.to_thread(node_store.place, resolved)
             except Exception as e:
                 raise RuntimeError(f"Refusing to run: could not get the pipeline's nodes ({e})") from e
-            # Let the copies go out of scope
-            del resolved, spec, default_env
+            # Let the copies go out of scope (the token's only other copy is
+            # task_file, dropped once the runtime has it)
+            del resolved, spec, default_env, egress
 
             # VS Code subprocess debugging goes through the python shim (subprocess runtime)
             debug_attach = self._is_debugging() and self._get_attach_subprocesses()

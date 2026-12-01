@@ -1,0 +1,378 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+The egress service: the one object the server holds (egress proxy plan §2, §3).
+
+:class:`EgressService` assembles the proxy from its parts and gives the server
+the few calls it needs:
+
+- :meth:`~EgressService.start` and :meth:`~EgressService.stop`, with the server;
+- :meth:`~EgressService.register_engine` at each engine launch, which mints the
+  engine's per-launch token, and :meth:`~EgressService.task_file_block`, the
+  task file's ``egress`` section carrying it (read in the engine by
+  ``ProxyEndpoints.from_task_file``);
+- :meth:`~EgressService.revoke_engine` when the engine ends, and
+  :meth:`~EgressService.forget_control` when a control releases its engine or
+  its accounts change.
+
+The proxy it starts runs on a :class:`~ai.egress.core.ProxyCore` (its own
+thread, loop and worker pool): an HTTP listener serving the HTTP relay with
+the WebSocket relay installed, and a CONNECT listener for open egress. Both ask
+one :class:`~ai.egress.identity.CachedIdentity` over a
+:class:`~ai.egress.task_identity.TaskIdentity`.
+
+Only the spawn runtime is wired: docker and k8s add the address map and, under
+k8s, TLS with our CA (plan §2, §3) when they are.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import secrets
+import threading
+from typing import Any, Callable, Dict, Mapping, Optional, Tuple
+
+import httpx
+
+from .catalog import DEFAULT_CATALOG, Catalog
+from .connect import DefaultPolicy, connect_handler
+from .core import DEFAULT_WORKERS, ProxyCore, ProxyCoreError
+from .http_relay import Meter, create_http_app, create_upstream_client
+from .identity import CachedIdentity
+from .task_identity import AccountStore, Holds, TaskIdentity
+from .ws_relay import install_websocket_relay
+
+#: The listeners this service opens; a configured port is used as is, else the system picks one.
+LISTENERS = ('http', 'connect')
+
+#: Seconds a grant or an engine's recognition is kept (plan §2: a decrypted key
+#: sits in memory for at most 60 s).
+IDENTITY_TTL = 60.0
+
+#: Seconds to wait on the proxy's loop for a client to be built or closed, or a cache to change.
+_CALL_WAIT = 10.0
+
+
+def _engine_host(host: str) -> str:
+    """
+    The address an engine under spawn connects to, for a bind address.
+
+    Engines under spawn run on this machine and the identity refuses any
+    connection that is not from loopback, so the bind address must be a
+    loopback or an unspecified (wildcard) one; a wildcard is reached at the
+    loopback address of its family. Parsed, so every spelling of an address
+    (``::0``, ``0:0::0``) is judged alike.
+
+    Args:
+        host: The configured bind address.
+
+    Returns:
+        The address the task file names.
+
+    Raises:
+        ValueError: Any other address: engines would reach it from a
+            non-loopback address and every request would be refused.
+    """
+    if host == 'localhost':
+        return host
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        raise ValueError(f'The egress proxy binds a loopback or wildcard address under spawn, not {host!r}') from None
+    if address.is_unspecified:
+        return '127.0.0.1' if address.version == 4 else '::1'
+    if not address.is_loopback:
+        raise ValueError(f'The egress proxy binds a loopback or wildcard address under spawn, not {host!r}')
+    return host
+
+
+class EgressService:
+    """The egress proxy as the server runs it: listeners, identity and engine tokens."""
+
+    def __init__(
+        self,
+        *,
+        holds: Holds,
+        accounts: Optional[AccountStore] = None,
+        catalog: Catalog = DEFAULT_CATALOG,
+        host: str = '127.0.0.1',
+        ports: Optional[Mapping[str, int]] = None,
+        workers: int = DEFAULT_WORKERS,
+        meter: Optional[Meter] = None,
+    ) -> None:
+        """
+        Args:
+            holds: ``holds(engine_id, control_id)``: whether that engine holds
+                that control now. It runs on the proxy's loop, so it must not
+                block and must be safe to call from the proxy's thread.
+            accounts: The account store (the keyring), or None until it exists;
+                without one every label is refused.
+            catalog: Where each provider's key goes.
+            host: The address the listeners bind. Under spawn engines connect
+                from this machine, so it is a loopback or a wildcard address.
+            ports: A port per listener (``http``, ``connect``); a listener not
+                named gets one the system picks.
+            workers: The proxy's worker pool size, for calls that block.
+            meter: Called once per relayed HTTP request when its response ends.
+
+        Raises:
+            ValueError: ``ports`` names a listener this service does not open,
+                or ``host`` is neither a loopback nor a wildcard address.
+        """
+        # Step 1: only the listeners this service opens may be configured
+        configured = dict(ports or {})
+        unknown = sorted(set(configured) - set(LISTENERS))
+        if unknown:
+            raise ValueError(f'The egress service opens only {", ".join(LISTENERS)}, not {", ".join(unknown)}')
+
+        self._catalog = catalog
+        self._host = host
+        # Checked here, so a bad setting is a proxy that does not start (the
+        # server logs it), not one whose every engine request gets a 401
+        self._engine_host = _engine_host(host)
+        self._configured = {name: int(configured.get(name, 0)) for name in LISTENERS}
+        self._workers = workers
+        self._meter = meter
+
+        # Step 2: the identity exists before the proxy starts, so an engine can
+        # be registered whenever the server launches one
+        self._tasks = TaskIdentity(holds=holds, accounts=accounts)
+        self._identity = CachedIdentity(self._tasks, ttl=IDENTITY_TTL)
+
+        # Step 3: what start() builds; start, stop and the cache calls from the
+        # server's thread take the lock, so none of them meets a half-stopped core
+        self._lifecycle = threading.Lock()
+        self._core: Optional[ProxyCore] = None
+        self._clients: Tuple[httpx.AsyncClient, ...] = ()
+        self._ports: Dict[str, int] = {}
+        self._sweeper: Optional[asyncio.Task] = None
+
+    # ==== Lifecycle ===================================================================
+
+    def start(self) -> None:
+        """
+        Start the proxy, and return once both listeners accept.
+
+        Raises:
+            ProxyCoreError: Already started, or a listener could not start; on
+                a failure everything already started is stopped again.
+        """
+        with self._lifecycle:
+            # Step 1: one start per service
+            if self._core is not None:
+                raise ProxyCoreError('The egress service is already started')
+            core = self._core = ProxyCore(workers=self._workers, name='egress')
+
+            try:
+                core.start()
+
+                # Step 2: the upstream clients, built on the proxy's loop where
+                # they are used: HTTP/2 for the HTTP relay, HTTP/1.1 for the
+                # WebSocket relay (an upgrade needs HTTP/1.1)
+                async def make_clients() -> Tuple[httpx.AsyncClient, httpx.AsyncClient]:
+                    return create_upstream_client(), create_upstream_client(http2=False)
+
+                http_client, ws_client = core.call(make_clients(), _CALL_WAIT)
+                self._clients = (http_client, ws_client)
+
+                # The cache's sweeper: an idle proxy still drops each decrypted
+                # key at its expiry, not when the next request happens to come
+                async def start_sweeper() -> asyncio.Task:
+                    return asyncio.get_running_loop().create_task(self._identity.sweep_forever())
+
+                self._sweeper = core.call(start_sweeper(), _CALL_WAIT)
+
+                # Step 3: the HTTP listener, the HTTP and WebSocket relays on one app
+                app = create_http_app(
+                    identity=self._identity, catalog=self._catalog, client=http_client, meter=self._meter
+                )
+                install_websocket_relay(app, identity=self._identity, catalog=self._catalog, client=ws_client)
+                http = core.add_http_app('http', app, self._host, self._configured['http'])
+
+                # Step 4: the CONNECT listener for open egress, under the default
+                # policy until E8 wires each org's own
+                handler = connect_handler(identity=self._identity, policy=DefaultPolicy())
+                connect = core.add_tcp_listener('connect', handler, self._host, self._configured['connect'])
+            except BaseException:
+                self._shutdown()
+                raise
+            self._ports = {'http': http.port, 'connect': connect.port}
+
+    def stop(self) -> None:
+        """Close the upstream clients and stop the proxy. Safe to call twice, or before start."""
+        with self._lifecycle:
+            self._shutdown()
+
+    def _shutdown(self) -> None:
+        """Close the clients, then stop the core; the caller holds the lifecycle lock."""
+        # Step 1: nothing running
+        core, clients, sweeper = self._core, self._clients, self._sweeper
+        self._core, self._clients, self._ports, self._sweeper = None, (), {}, None
+        if core is None:
+            return
+
+        # Step 2: the sweeper, cancelled on its own loop before the loop stops
+        if sweeper is not None:
+            core.call_soon(sweeper.cancel)
+
+        # Step 3: the clients, so a long stream still open ends now
+        # rather than holding the listener's close for its full wait
+        for client in clients:
+            try:
+                core.call(client.aclose(), _CALL_WAIT)
+            except Exception:
+                pass
+        core.stop()
+
+        # Step 4: nothing reads the cache now; a stopped service that is still
+        # referenced must not keep a decrypted key in it
+        self._identity.clear()
+
+    @property
+    def ports(self) -> Dict[str, int]:
+        """
+        The bound port of each listener: ``{'http': n, 'connect': n}``.
+
+        Raises:
+            ProxyCoreError: The service is not running.
+        """
+        ports = self._ports
+        if not ports:
+            raise ProxyCoreError('The egress service is not running')
+        return dict(ports)
+
+    # ==== Engines and controls ========================================================
+
+    def register_engine(self, engine_id: str) -> str:
+        """
+        Mint an engine's per-launch token; registering an engine again replaces its token.
+
+        Only the token's digest is kept. The token itself goes into the
+        engine's task file (:meth:`task_file_block`) and nowhere else.
+
+        Args:
+            engine_id: The engine's id.
+
+        Returns:
+            The token.
+        """
+        # Step 1: 32 random bytes, URL-safe, since they travel in a header
+        token = secrets.token_urlsafe(32)
+
+        # Step 2: the table first, then the cache: in the other order a request
+        # between the two could put the old token's recognition back
+        if self._tasks.register(engine_id, token):
+            self._on_proxy_loop(self._identity.forget_engine, engine_id)
+        return token
+
+    def revoke_engine(self, engine_id: str) -> None:
+        """
+        Refuse an engine's token from now on, and drop everything cached for it.
+
+        When this returns, a request with that token is refused.
+
+        Args:
+            engine_id: The engine's id.
+        """
+        # The table first, then the cache, for the reason in register_engine
+        self._tasks.revoke(engine_id)
+        self._on_proxy_loop(self._identity.forget_engine, engine_id)
+
+    def forget_control(self, control_id: str) -> None:
+        """
+        Drop every cached grant of a control, so its next request asks again.
+
+        The server calls it when the control releases its engine or its
+        accounts change.
+
+        Args:
+            control_id: The control's id (``=control/<hex>``).
+        """
+        self._on_proxy_loop(self._identity.forget_control, control_id)
+
+    def task_file_block(self, token: str, runtime: str = 'spawn') -> Dict[str, Any]:
+        """
+        The task file's ``egress`` section for one engine, as ``ProxyEndpoints.from_task_file`` reads it.
+
+        Args:
+            token: The engine's token, from :meth:`register_engine`.
+            runtime: The engine's runtime.
+
+        Returns:
+            ``{'runtime', 'host', 'ports', 'token'}``.
+
+        Raises:
+            ValueError: A runtime other than spawn: docker and k8s are not
+                wired to the egress proxy yet.
+            ProxyCoreError: The service is not running.
+        """
+        # Step 1: spawn only, for now
+        if runtime in ('docker', 'k8s'):
+            raise ValueError(f'The {runtime} runtime is not wired to the egress proxy yet; only spawn is')
+        if runtime != 'spawn':
+            raise ValueError(f'Unknown engine runtime {runtime!r}')
+
+        # Step 2: a spawned engine connects on loopback, to the address bound
+        # or, for a wildcard, to the loopback address of its family
+        host = self._engine_host
+        return {'runtime': runtime, 'host': host, 'ports': self.ports, 'token': token}
+
+    # ==== The proxy's thread ==========================================================
+
+    def _on_proxy_loop(self, fn: Callable[..., None], *args: Any) -> None:
+        """
+        Run a cache change where the cache is read, the proxy's loop, and wait until it is done.
+
+        The cache is not safe to change from another thread while the loop
+        reads it, and the caller needs the change in effect when it returns
+        (a revoked engine is refused at once).
+
+        Args:
+            fn: The cache's method.
+            *args: Its arguments.
+        """
+        # Step 1: already on the proxy's loop (a callback there): change it at
+        # once; waiting on the loop from the loop itself would never return
+        core = self._core
+        if core is not None:
+            try:
+                if asyncio.get_running_loop() is core.loop:
+                    fn(*args)
+                    return
+            except RuntimeError:
+                pass
+
+        # Step 2: from another thread, under the lifecycle lock so the core
+        # cannot stop meanwhile; with no core, nothing reads the cache
+        with self._lifecycle:
+            core = self._core
+            if core is None:
+                fn(*args)
+                return
+
+            async def change() -> None:
+                fn(*args)
+
+            core.call(change(), _CALL_WAIT)

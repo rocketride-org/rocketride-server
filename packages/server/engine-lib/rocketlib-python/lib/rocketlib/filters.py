@@ -33,6 +33,7 @@ from .types import AVI_ACTION, OPEN_MODE, ENDPOINT_MODE, SERVICE_MODE, Entry, IC
 from .error import APERR, Ec
 from .config import ConfigError, ConfigView, NodeInfo, resolveConfig
 from .doors import NodeFiles, NodeState
+from .gateway import NodeServer, node_server
 
 if TYPE_CHECKING:
     from ai.common.schema import Doc, Question, Answer
@@ -219,6 +220,21 @@ class IEndpointBase:
         ``self.files``.
         """
         return NodeFiles('')
+
+    @property
+    def server(self) -> NodeServer:
+        """
+        Clients aimed at the egress proxy, for engine-level work such as a source's scan (plan §5).
+
+        The same object as every node's ``self.server``: a client is built
+        from the account field's resolved value, which names its control, not
+        from anything about this endpoint::
+
+            # account: the account field's resolved value from the node's config
+            with self.server.http(account) as client:
+                listing = client.get('/v1/files').json()
+        """
+        return node_server
 
     def beginEndpoint(self) -> None:
         """
@@ -447,6 +463,25 @@ class IGlobalBase:
         if self._config_restricted is None:
             self._config_restricted = self._resolved().restricted(refuse_params=True)
         return self._config_restricted
+
+    @property
+    def server(self) -> NodeServer:
+        """
+        Clients aimed at the egress proxy, built here once per control (plan §5).
+
+        ``beginGlobal`` is where a node builds its clients: the account
+        field's resolved value in ``self.config`` names this IGlobal's
+        control, so a client built from it serves exactly that control::
+
+            def beginGlobal(self):
+                cred = self.server.credential(self.config.account)
+                self.client = OpenAI(
+                    base_url=cred.url, api_key='rr-egress', http_client=self.server.http(self.config.account)
+                )
+
+        The ``api_key`` is a placeholder: the proxy writes the real key in.
+        """
+        return node_server
 
     # -------------------
     # These the following are all overridable by
@@ -1403,6 +1438,20 @@ class IInstanceBase:
             door = NodeFiles(self._bound_correlation_id)
             self.__dict__[_FILES_KEY] = door
         return door
+
+    @property
+    def server(self) -> NodeServer:
+        """
+        Clients aimed at the egress proxy (plan §5); build them in ``beginGlobal`` and keep them there.
+
+        Unlike the storage doors it names no binding: a client is built from
+        the account field's resolved value, which names the control. A
+        client made for one call is closed with it::
+
+            with self.server.http(self.IGlobal.config.account) as client:
+                answer = client.post('/v1/lookup', json={'q': text}).json()
+        """
+        return node_server
 
     def _bound_correlation_id(self) -> str:
         """

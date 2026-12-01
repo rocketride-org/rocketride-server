@@ -41,6 +41,9 @@ Everything here runs inside an engine and works without a round trip:
 - :func:`shared_ssl_context`: one TLS context per process. A client that builds
   its own loads the CA bundle every time (measured: 808 KB and 5.4 ms per httpx
   client, against 21 KB and 0.16 ms with a shared context).
+- :class:`NodeGateway`: all of the above bound to this engine's endpoints. The
+  engine's data server builds it from the task file and installs it with
+  ``rocketlib.setNodeGateway``, which is what a node's ``self.server`` calls.
 
 The base classes (``ChatBase``, ``StoreGlobalBase``, ``DatabaseGlobalBase``, the
 graph base, the Google Workspace and Microsoft 365 bases) call these when they
@@ -121,7 +124,7 @@ class ProxyEndpoints:
         try:
             runtime, host, token = section['runtime'], section['host'], section['token']
             ports = dict(section['ports'])
-        except (KeyError, TypeError) as error:
+        except (KeyError, TypeError, ValueError) as error:
             raise EgressConfigError(f"The task file's egress section lacks {error}") from None
         if runtime not in RUNTIMES:
             raise EgressConfigError(f'Unknown runtime {runtime!r}')
@@ -520,12 +523,245 @@ def open_egress_client(endpoints: ProxyEndpoints, label: Optional[Label] = None,
     Returns:
         The client.
     """
-    # Step 1: the proxy's own headers, sent on the CONNECT (never to the destination)
+    # The CONNECT listener; TLS to the destination with the shared context
+    kwargs.setdefault('timeout', CLIENT_TIMEOUT)
+    return httpx.Client(
+        proxy=_open_egress_proxy(endpoints, label), verify=shared_ssl_context(), trust_env=False, **kwargs
+    )
+
+
+def async_open_egress_client(
+    endpoints: ProxyEndpoints, label: Optional[Label] = None, **kwargs: Any
+) -> httpx.AsyncClient:
+    """
+    The asyncio form of :func:`open_egress_client`.
+
+    Args:
+        endpoints: This engine's proxy.
+        label: The control's label, so the org's policy applies; None reaches
+            only the platform hosts.
+        **kwargs: Further ``httpx.AsyncClient`` arguments.
+
+    Returns:
+        The client.
+    """
+    kwargs.setdefault('timeout', CLIENT_TIMEOUT)
+    return httpx.AsyncClient(
+        proxy=_open_egress_proxy(endpoints, label), verify=shared_ssl_context(), trust_env=False, **kwargs
+    )
+
+
+def _open_egress_proxy(endpoints: ProxyEndpoints, label: Optional[Label]) -> httpx.Proxy:
+    """
+    The CONNECT listener as an httpx proxy, carrying the proxy's own headers.
+
+    One place builds them for the sync and the asyncio client, so the two
+    cannot drift on what the engine presents to its proxy.
+
+    Args:
+        endpoints: This engine's proxy.
+        label: The control's label, or None.
+
+    Returns:
+        The proxy.
+    """
+    # The engine's proof and the label ride the CONNECT (or the forwarded
+    # plain-HTTP request's proxy headers), never the tunnel to the destination
     headers = {ENGINE_HEADER: endpoints.token}
     if label is not None:
         headers['proxy-authorization'] = f'Bearer {label}'
+    return httpx.Proxy(f'http://{endpoints.address("connect")}', headers=headers)
 
-    # Step 2: the CONNECT listener; TLS to the destination with the shared context
-    proxy = httpx.Proxy(f'http://{endpoints.address("connect")}', headers=headers)
-    kwargs.setdefault('timeout', CLIENT_TIMEOUT)
-    return httpx.Client(proxy=proxy, verify=shared_ssl_context(), trust_env=False, **kwargs)
+
+def _account_value(account: Any) -> Mapping[str, Any]:
+    """
+    Check that a node passed an account field's resolved value, not a bare account name.
+
+    Args:
+        account: What the node passed.
+
+    Returns:
+        The value.
+
+    Raises:
+        EgressConfigError: It is not a mapping. The message names its type
+            only, so nothing the node holds lands in a log through it.
+    """
+    if not isinstance(account, Mapping):
+        raise EgressConfigError(
+            f"Pass the account field's resolved value as the node's config holds it, not a {type(account).__name__}"
+        )
+    return account
+
+
+class NodeGateway:
+    """
+    This engine's way out through its proxy: what a node's ``self.server`` calls (plan §5).
+
+    Built once per engine process by the data server from the task file's
+    ``egress`` section, and installed with ``rocketlib.setNodeGateway``;
+    rocketlib never imports this package and only calls the four methods
+    below. Nothing here makes a round trip: each method builds from the
+    endpoints and the account field's resolved value
+    (``{account, control, url, host, port, user, verify}``, computed by the
+    server). The engine's token stays inside this object, the
+    :class:`Credential` (hidden from its repr) and the client hooks.
+
+    Every client shares the process's TLS context (:func:`shared_ssl_context`).
+    """
+
+    __slots__ = ('_endpoints',)
+
+    def __init__(self, endpoints: ProxyEndpoints) -> None:
+        """
+        Args:
+            endpoints: This engine's proxy, from the task file.
+        """
+        self._endpoints = endpoints
+
+    @classmethod
+    def from_task(cls, task: Mapping[str, Any]) -> Optional['NodeGateway']:
+        """
+        The gateway a task file names.
+
+        Args:
+            task: The whole task file.
+
+        Returns:
+            The gateway, or None when the task file has no ``egress`` section
+            (the proxy is off, or this runtime is not wired to it yet).
+
+        Raises:
+            EgressConfigError: The section is there and not usable.
+        """
+        # Step 1: no section, no proxy
+        section = task.get('egress')
+        if section is None:
+            return None
+
+        # Step 2: the section, checked field by field
+        if not isinstance(section, Mapping):
+            raise EgressConfigError("The task file's egress section is not an object")
+        return cls(ProxyEndpoints.from_task_file(section))
+
+    def __repr__(self) -> str:
+        """The runtime only: the endpoints carry the token."""
+        return f'NodeGateway(runtime={self._endpoints.runtime!r})'
+
+    def credential(self, account: Mapping[str, Any], scopes: Iterable[str] = ()) -> Credential:
+        """
+        An account's proxy URL and label, for a client the node builds itself.
+
+        Example, in ``beginGlobal``::
+
+            cred = self.server.credential(self.config.account, ['chat'])
+            self.client = OpenAI(
+                base_url=cred.url,
+                api_key='rr-egress',  # a placeholder: the proxy writes the real key in
+                http_client=self.server.http(self.config.account, ['chat']),
+            )
+
+        Args:
+            account: The account field's resolved value.
+            scopes: The catalog short names of the scopes asked for; none asks
+                for everything the approval holds.
+
+        Returns:
+            The credential: ``url``, ``key`` (the label), ``verify``.
+
+        Raises:
+            EgressConfigError: The value is not one, or lacks a field.
+            LabelError: A part of the label is not well formed.
+        """
+        return credential(self._endpoints, _account_value(account), scopes)
+
+    def db_url(
+        self,
+        account: Mapping[str, Any],
+        database: str,
+        scopes: Iterable[str] = (),
+        *,
+        driver: str = 'postgresql+psycopg2',
+    ) -> str:
+        """
+        A SQLAlchemy URL to the proxy's database listener, with the label as its user and no password.
+
+        Example::
+
+            engine = sqlalchemy.create_engine(self.server.db_url(self.config.account, 'sales', ['read']))
+
+        Args:
+            account: The account field's resolved value.
+            database: The database to open.
+            scopes: The scopes asked for (``read``, ``write``, ``ddl``).
+            driver: The SQLAlchemy dialect and driver.
+
+        Returns:
+            The URL.
+
+        Raises:
+            EgressConfigError: The value is not one, or lacks a field.
+            LabelError: A part of the label is not well formed.
+        """
+        return db_url(self._endpoints, _account_value(account), database, scopes, driver=driver)
+
+    def http(
+        self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = (), **kwargs: Any
+    ) -> httpx.Client:
+        """
+        An httpx client aimed at the proxy: for one account, or open egress with none.
+
+        With an account, the client's base URL is the account's proxy URL and
+        its hook adds the label and the engine's token to each request. With
+        none, every request goes through the CONNECT listener with no label,
+        which reaches only the platform hosts (PyPI, the Hugging Face hub).
+
+        Example::
+
+            with self.server.http(self.config.account) as client:
+                rows = client.get('/v1/items').json()
+
+        Args:
+            account: The account field's resolved value, or None for open egress.
+            scopes: The scopes asked for; ignored for open egress.
+            **kwargs: Further ``httpx.Client`` arguments.
+
+        Returns:
+            The client; the caller closes it.
+
+        Raises:
+            EgressConfigError: The value is not one, or lacks a field; or this
+                engine reaches no CONNECT listener.
+            LabelError: A part of the label is not well formed.
+        """
+        if account is None:
+            return open_egress_client(self._endpoints, **kwargs)
+        return http_client(self.credential(account, scopes), **kwargs)
+
+    def async_http(
+        self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = (), **kwargs: Any
+    ) -> httpx.AsyncClient:
+        """
+        The asyncio form of :meth:`http`.
+
+        Example::
+
+            async with self.server.async_http(self.config.account) as client:
+                rows = (await client.get('/v1/items')).json()
+
+        Args:
+            account: The account field's resolved value, or None for open egress.
+            scopes: The scopes asked for; ignored for open egress.
+            **kwargs: Further ``httpx.AsyncClient`` arguments.
+
+        Returns:
+            The client; the caller closes it.
+
+        Raises:
+            EgressConfigError: The value is not one, or lacks a field; or this
+                engine reaches no CONNECT listener.
+            LabelError: A part of the label is not well formed.
+        """
+        if account is None:
+            return async_open_egress_client(self._endpoints, **kwargs)
+        return async_http_client(self.credential(account, scopes), **kwargs)

@@ -106,6 +106,7 @@ def test_an_ipv6_host_is_bracketed():
         {'token': ''},
         {'ports': {'nope': 1}},
         {'ports': {'http': 0}},
+        {'ports': ['http']},  # not a mapping: dict() raises ValueError
         {'runtime': 'k8s'},  # k8s needs its CA
         {'ca': '/etc/ca.pem'},  # and only k8s has one
     ],
