@@ -37,6 +37,7 @@ from .gateway import NodeServer, node_server
 
 if TYPE_CHECKING:
     from ai.common.schema import Doc, Question, Answer
+    from .process import ProcessApi
 
 
 # =========================================================================
@@ -236,6 +237,20 @@ class IEndpointBase:
         """
         return node_server
 
+    @property
+    def process(self) -> 'ProcessApi':
+        """
+        Processes, threads and event loops for engine-level work: a listener's connection, a source's scan.
+
+        Engine-level work belongs to no binding, so what it starts is
+        charged to no request; on its own engine (a listener's, a scan's) the
+        owner pays it with the rest of the engine. Work inside a binding uses
+        the instance's own ``self.process``.
+        """
+        from .process import process_api_of
+
+        return process_api_of(self)
+
     def beginEndpoint(self) -> None:
         """
         Begin the endpoint.
@@ -349,6 +364,27 @@ class IFilterGlobal(IServiceGlobal, Protocol):
     For python based drivers, this will be "python".
     """
     physicalType: str
+
+
+def _close_pools(node_global: Any) -> None:
+    """Close the pools a node global defined on ``self.process.iglobal``, if it made any."""
+    api = node_global.__dict__.get('_rr_process_api')
+    if api is not None:
+        api.close()
+
+
+def _close_pools_after(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap a node's ``endGlobal`` so its node global's pools close after it, however it ends."""
+
+    @functools.wraps(fn)
+    def endGlobal(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(self, *args, **kwargs)
+        finally:
+            _close_pools(self)
+
+    endGlobal.__rr_closes_pools__ = True
+    return endGlobal
 
 
 class IGlobalBase:
@@ -483,6 +519,26 @@ class IGlobalBase:
         """
         return node_server
 
+    @property
+    def process(self) -> 'ProcessApi':
+        """
+        Processes, threads, event loops and pools for this node (``rocketlib.process``).
+
+        Each call charges the request current when it is made. Pools defined
+        on ``self.process.iglobal`` belong to this node global and close after
+        its ``endGlobal``.
+        """
+        from .process import process_api_of
+
+        return process_api_of(self)
+
+    def __init_subclass__(cls, **kwargs):
+        """Close the node global's pools after the subclass's own ``endGlobal`` (it may still use them there)."""
+        super().__init_subclass__(**kwargs)
+        fn = cls.__dict__.get('endGlobal')
+        if callable(fn) and not getattr(fn, '__rr_closes_pools__', False):
+            setattr(cls, 'endGlobal', _close_pools_after(fn))
+
     # -------------------
     # These the following are all overridable by
     # the python implementation driver
@@ -497,7 +553,7 @@ class IGlobalBase:
         """
         Clean up global resources at the end of execution.
         """
-        pass
+        _close_pools(self)
 
 
 class IValidatorBase(IGlobalBase):
@@ -1415,6 +1471,18 @@ class IInstanceBase:
     # Whose scope each reaches the server decides from the binding; a node
     # names a scope word at most (``self.state.at('@team')``).
     # ------------------------------------------------------------------
+
+    @property
+    def process(self) -> 'ProcessApi':
+        """
+        ``self.process`` of this binding's node global: processes, threads, event loops and pools.
+
+        Each call charges the request current when it is made, which inside a
+        binding's work is this binding's request.
+        """
+        from .process import process_api_of
+
+        return process_api_of(self.IGlobal if self.IGlobal is not None else self)
 
     @property
     def state(self) -> NodeState:

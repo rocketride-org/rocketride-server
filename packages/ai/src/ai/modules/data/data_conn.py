@@ -35,6 +35,7 @@ from ai.common.dap import DAPConn
 from ai.common.cprofile_manager import profiler
 from ai.common.schema import Question, Doc, Answer
 from ai.web.metrics import metrics
+from rocketlib.process import HELD
 from .caller_context import set_pending_caller
 from rocketlib import (
     APERR,
@@ -758,6 +759,9 @@ class DataConn(DAPConn):
         finally:
             metrics.set_current_trace(previous)
         if trace_id is not None:
+            # A pool item the request never put back goes back now: its
+            # processes would otherwise hold the tree open for good
+            HELD.request_ended(trace_id)
             metrics.close_trace(trace_id)
         # Step 3: flush the cumulative snapshot through the >MET* protocol now,
         # not at the next object end

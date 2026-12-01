@@ -49,6 +49,7 @@ import time
 from typing import Callable, Dict, Optional
 
 import psutil
+from rocketlib.process import subtree_cpu_ms
 
 
 # ============================================================================
@@ -63,36 +64,6 @@ CONST_ENGINE_CPU_READ_SECONDS = 1.0
 # ============================================================================
 # READS
 # ============================================================================
-
-
-def subtree_cpu_ms(pid: int) -> Optional[float]:
-    """
-    The CPU a live process and its live descendants have used, including the descendants they reaped.
-
-    Args:
-        pid: The process.
-
-    Returns:
-        Milliseconds, or None when the process is gone or cannot be read.
-    """
-    # Step 1: the process and every live descendant
-    try:
-        root = psutil.Process(pid)
-        processes = [root] + root.children(recursive=True)
-    except (psutil.NoSuchProcess, psutil.AccessDenied):
-        return None
-
-    # Step 2: each one's running total, with the descendants it has reaped
-    total = 0.0
-    for process in processes:
-        try:
-            times = process.cpu_times()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-        total += (
-            times.user + times.system + getattr(times, 'children_user', 0.0) + getattr(times, 'children_system', 0.0)
-        )
-    return total * 1000.0
 
 
 def children_cpu_ms() -> float:

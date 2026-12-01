@@ -61,32 +61,6 @@ def fake_psutil(monkeypatch):
     return fake
 
 
-class TestSubtreeCpu:
-    """subtree_cpu_ms(): a live process, its live descendants, and what they reaped."""
-
-    def test_sums_the_process_and_its_descendants(self, fake_psutil):
-        root = MagicMock()
-        root.cpu_times.return_value = _times(1.0, 0.5, children_user=0.25)  # a reaped grandchild included
-        descendant = MagicMock()
-        descendant.cpu_times.return_value = _times(2.0, 0.0)
-        root.children.return_value = [descendant]
-        fake_psutil.Process.return_value = root
-        assert cpu.subtree_cpu_ms(10) == pytest.approx(3750.0)
-
-    def test_a_gone_process_reads_none(self, fake_psutil):
-        fake_psutil.Process.side_effect = _NoSuchProcess('gone')
-        assert cpu.subtree_cpu_ms(10) is None
-
-    def test_a_descendant_that_vanishes_is_skipped(self, fake_psutil):
-        root = MagicMock()
-        root.cpu_times.return_value = _times(1.0, 0.0)
-        vanished = MagicMock()
-        vanished.cpu_times.side_effect = _NoSuchProcess('gone')
-        root.children.return_value = [vanished]
-        fake_psutil.Process.return_value = root
-        assert cpu.subtree_cpu_ms(10) == pytest.approx(1000.0)
-
-
 class TestChildrenCpu:
     """children_cpu_ms(): the reaped children's counters plus each live child's subtree."""
 

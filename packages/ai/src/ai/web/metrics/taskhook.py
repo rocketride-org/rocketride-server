@@ -50,6 +50,7 @@ import threading
 from typing import Optional
 
 from rocketlib import Entry, debug, monitorMetrics
+from rocketlib.process import CHILDREN
 
 from ai.constants import CONST_BILLING_REPORT_INTERVAL
 
@@ -106,6 +107,8 @@ class _PeriodicReport:
             if not metrics.has_open_traces():
                 continue
             try:
+                # The linked child processes' CPU so far, booked to their requests
+                CHILDREN.sample()
                 report = metrics.report()
                 if report:
                     monitorMetrics(report)
@@ -190,7 +193,9 @@ def taskMetricsEnd(taskId: str):
     # No periodic snapshot may follow the final one
     _periodic.stop()
 
-    # Emit final snapshot — captures any trailing metrics
+    # Emit final snapshot — captures any trailing metrics, the child
+    # processes' CPU so far included
+    CHILDREN.sample()
     report = metrics.report()
     if report:
         monitorMetrics(report)
