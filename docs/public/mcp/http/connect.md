@@ -21,7 +21,9 @@ https://api.rocketride.ai/mcp
 In claude.ai and Claude Desktop, add RocketRide as a connector with the
 endpoint URL. Claude Code signed in with the same claude.ai account already has
 it: run `/mcp` and look for RocketRide. In an organization, use that one, so
-your owner's tool settings apply. Otherwise, in Claude Code, run
+your owner's tool settings apply. If you added RocketRide in Claude Code
+earlier, remove that copy with `claude mcp remove rocketride`: it hides the
+connector. Otherwise, in Claude Code, run
 `claude mcp add --transport http rocketride --scope user https://api.rocketride.ai/mcp`.
 [Set up Claude](/connect/mcp/http/claude) has the steps for each plan,
 organization setup and sign-in fixes.
