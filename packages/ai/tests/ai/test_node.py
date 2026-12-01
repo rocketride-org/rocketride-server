@@ -32,6 +32,7 @@ satisfy:
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import threading
 import time
@@ -822,3 +823,92 @@ def test_a_server_that_ends_before_listening_is_never_announced(monkeypatch):
     time.sleep(0.2)
 
     assert calls == []
+
+
+# ---------------------------------------------------------------------------
+# _solve_published_requirements — a run solves its published nodes' requirements
+# ---------------------------------------------------------------------------
+
+
+def _task_file(tmp_path, monkeypatch, components):
+    """Write the task file the engine hands the run, as argv[1]."""
+    path = tmp_path / 'task.json'
+    path.write_text(json.dumps({'config': {'pipeline': {'components': components}}}), encoding='utf-8')
+    monkeypatch.setattr(sys, 'argv', ['node.py', str(path)])
+
+
+def _published_node(tmp_path, monkeypatch, module):
+    """A published node unpacked where place() puts it: nodes/<developerId>__<name>."""
+    folder = tmp_path / 'nodes' / module
+    folder.mkdir(parents=True)
+    (folder / '__init__.py').write_text('')
+    monkeypatch.syspath_prepend(str(tmp_path))
+    return str(folder)
+
+
+def test_a_run_solves_the_requirements_of_its_published_nodes_only(monkeypatch, tmp_path):
+    import depends
+
+    echo = _published_node(tmp_path, monkeypatch, 'acme__echo')
+    _task_file(tmp_path, monkeypatch, [{'provider': 'webhook'}, {'provider': 'ACME.Echo'}, {'provider': 'acme.gone'}])
+    solved = []
+    monkeypatch.setattr(depends, 'ensure_run_constraints', solved.append)
+
+    node._solve_published_requirements()
+
+    assert solved == [[echo]]
+
+
+def test_a_run_without_a_published_node_solves_nothing(monkeypatch, tmp_path):
+    import depends
+
+    _task_file(tmp_path, monkeypatch, [{'provider': 'webhook'}, {'provider': 'response'}])
+    monkeypatch.setattr(depends, 'ensure_run_constraints', lambda dirs: pytest.fail('nothing to solve'))
+
+    node._solve_published_requirements()
+
+
+def test_a_run_whose_published_nodes_cannot_be_installed_together_stops_and_names_them(monkeypatch, tmp_path):
+    import depends
+
+    _published_node(tmp_path, monkeypatch, 'acme__a')
+    _task_file(tmp_path, monkeypatch, [{'provider': 'acme.a'}])
+
+    def conflict(dirs):
+        raise depends.RequirementsConflict('acme__a cannot be installed with the server: Because shared==1')
+
+    monkeypatch.setattr(depends, 'ensure_run_constraints', conflict)
+    warned = []
+    monkeypatch.setattr(node, 'warning', warned.append)
+
+    with pytest.raises(node.TaskRequirementsError):
+        node._solve_published_requirements()
+
+    assert warned == ['Refusing to run: acme__a cannot be installed with the server: Because shared==1']
+
+
+def test_a_run_solves_its_requirements_before_the_engine_loads_its_nodes(monkeypatch):
+    import types
+
+    import ai
+    import rocketlib
+
+    order = []
+    # The real guard imports the model stack; only its install call matters here
+    monkeypatch.setitem(
+        sys.modules, 'ai.common.models.gpu_guard', types.SimpleNamespace(install_gpu_guard=lambda: None)
+    )
+    monkeypatch.setattr(node, '_proc_private_error', None)
+    monkeypatch.setattr(node, '_start_event_loop', lambda: None)
+    monkeypatch.setattr(node, '_stop_event_loop', lambda: None)
+    monkeypatch.setattr(node, '_setup_shared_web_server', lambda: (None, None))
+    monkeypatch.setattr(node, '_teardown_shared_web_server', lambda server, future: None)
+    monkeypatch.setattr(node, '_announce_channel', lambda server: order.append('announce'))
+    monkeypatch.setattr(node, '_solve_published_requirements', lambda: order.append('solve'))
+    monkeypatch.setattr(ai, 'install_node_baseline', lambda: order.append('baseline'), raising=False)
+    monkeypatch.setattr(rocketlib, 'monitorStatus', lambda message: None, raising=False)
+    monkeypatch.setattr(rocketlib, 'processArguments', lambda argv: order.append('load'), raising=False)
+
+    node.run()
+
+    assert order == ['announce', 'solve', 'baseline', 'load']

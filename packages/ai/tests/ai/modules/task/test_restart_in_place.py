@@ -3128,3 +3128,24 @@ async def test_another_persons_restart_keeps_the_runs_ttl_and_names_it(catalog, 
     result = await _restart_as(ts, control, _pipeline(), _person('user-b'), ttl=5)
 
     assert control.ttl == ttl and result['ignored'] == ['ttl']
+
+
+@pytest.mark.asyncio
+async def test_a_restart_that_resolves_another_version_of_a_published_node_moves_to_its_engine(
+    catalog, engines, serving, monkeypatch
+):
+    """The version a restart resolves is the control's from then on; its next request starts that version's engine."""
+    versions = iter(['sha-1', 'sha-2'])
+
+    async def resolve(account_info, pipeline):
+        return {'acme.echo': {'sha256': next(versions), 'module': 'acme__echo'}}
+
+    monkeypatch.setattr(task_server_module.node_store, 'resolve', resolve)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+
+    await _restart(ts, control, _pipeline())
+
+    assert control.nodes['acme.echo']['sha256'] == 'sha-2' and control.moved
+    new = await ts.ensure_engine(control)
+    assert new.nodes == control.nodes

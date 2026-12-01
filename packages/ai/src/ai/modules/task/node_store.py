@@ -29,6 +29,7 @@ scan loads them.
 """
 
 import base64
+import contextvars
 import copy
 import json
 import os
@@ -80,6 +81,10 @@ def started() -> bool:
 def unavailable() -> Optional[str]:
     """Why this process serves none of the index's nodes, in words fit for a caller (no server detail), or None."""
     return _unavailable
+
+
+# The published nodes the control being built or started resolved: provider -> node (``use``)
+_published: contextvars.ContextVar[Dict[str, Dict[str, Any]]] = contextvars.ContextVar('published_nodes', default={})
 
 
 def start() -> None:
@@ -240,6 +245,12 @@ def _listed(nodes: Dict[str, Any], providers: Dict[str, str], definitions: Dict[
     return listing if accepted else None
 
 
+def _services_of(listed: Any) -> Dict[str, Any]:
+    """Every service a `getServiceDefinitions` listing holds, by lower-case name."""
+    services = (IJson.toDict(listed) if listed is not None else {}).get('services') or {}
+    return {str(name).lower(): entry for name, entry in services.items()}
+
+
 def _schemas_of(listed: Any, providers: Iterable[str]) -> Dict[str, Dict[str, Any]]:
     """The resolved schema the engine made of each served definition: provider -> what `resolveConfig` consumes.
 
@@ -251,8 +262,7 @@ def _schemas_of(listed: Any, providers: Iterable[str]) -> Dict[str, Dict[str, An
     Returns:
         The schema of each provider the listing holds.
     """
-    services = (IJson.toDict(listed) if listed is not None else {}).get('services') or {}
-    by_name = {str(name).lower(): entry for name, entry in services.items()}
+    by_name = _services_of(listed)
     schemas: Dict[str, Dict[str, Any]] = {}
     for provider in providers:
         entry = by_name.get(provider)
@@ -437,13 +447,32 @@ def _inline_icon(service: Dict[str, Any], icons: Dict[str, str]) -> Dict[str, An
     return service
 
 
+def use(nodes: Dict[str, Dict[str, Any]]) -> None:
+    """Serve ``nodes`` (``resolve_nodes``) to the lookups of this request alone, as the engine's custom services are."""
+    _published.set(nodes)
+
+
+def published_definitions(nodes: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Each resolved node's definitions, provider -> definition, the icon inlined as for an index node."""
+    definitions: Dict[str, Dict[str, Any]] = {}
+    for node in nodes.values():
+        for service in node['services'].values():
+            provider = str(service.get('protocol', '')).split(':')[0].lower()
+            if provider in nodes:
+                definitions[provider] = _inline_icon(service, node['icons'])
+    return definitions
+
+
 def custom() -> List[Dict[str, Any]]:
-    """The definitions of the nodes EaaS serves, for the engine's `custom` argument."""
-    return list(_definitions.values())
+    """The definitions of the nodes EaaS serves, this request's published ones included, for the engine's `custom` argument."""
+    return list({**_definitions, **published_definitions(_published.get())}.values())
 
 
 def served(provider: str) -> Optional[Dict[str, Any]]:
     """The definition of a node EaaS serves, for a lookup the engine cannot answer."""
+    published = _published.get()
+    if provider.lower() in published:
+        return published_definitions(published).get(provider.lower())
     return _definitions.get(provider.lower())
 
 
@@ -451,6 +480,9 @@ def schema(provider: str) -> Optional[Dict[str, Any]]:
     """The resolved schema of a node EaaS serves (`properties`, `params`, `capabilities`): what the engine's
     `getServiceSchema` answers for a node it carries. `ai.common.node_config.node_schema` falls back to it.
     """
+    published = _published.get()
+    if provider.lower() in published:
+        return published[provider.lower()]['schema']
     return _schemas.get(provider.lower())
 
 
@@ -516,3 +548,60 @@ def place(pipeline: Dict[str, Any], isolated: bool = False) -> List[str]:
             for name in loaded
             if name not in names and node_packages.digest_of(os.path.join(nodes_dir, name)) is not None
         ]
+
+
+async def resolve(account_info: Any, pipeline: Optional[Dict[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
+    """The published nodes ``pipeline`` names (whole, or one ``component``) as the caller's rungs serve them,
+    every one they serve with no pipeline; each with its definition as the engine parsed it and its schema.
+
+    The definitions go through the engine's parser here, as an index node's do at ``start``: one it refuses
+    refuses the run. Empty with the rail off.
+    """
+    from ai.account.node_deploy import resolve_nodes
+
+    providers = None
+    if pipeline is not None:
+        providers = _providers_of(pipeline.get('components') or [pipeline.get('component')])
+    nodes = await resolve_nodes(account_info, providers)
+    if nodes:
+        definitions = published_definitions(nodes)
+        listed = getServiceDefinitions(list(definitions.values()), True)
+        schemas = _schemas_of(listed, definitions)
+        services = _services_of(listed)
+        for provider, node in nodes.items():
+            node['schema'] = schemas.get(provider, {})
+            node['definition'] = services.get(provider, {})
+    return nodes
+
+
+async def place_published(nodes: Dict[str, Dict[str, Any]], in_use: Iterable[Dict[str, Dict[str, Any]]] = ()) -> None:
+    """Unpack into nodes/ the version each resolved published node names, unless it is there already.
+
+    Raises:
+        RuntimeError: An engine in ``in_use`` (its ``nodes``) runs another version of one of them.
+    """
+    import asyncio
+
+    from ai.account.node_deploy import read_package
+
+    in_use = list(in_use)
+    for provider, node in nodes.items():
+        # Every engine reads the one nodes/: while one runs a version, no other version of that node starts
+        running = next(
+            (used[provider] for used in in_use if provider in used and used[provider]['sha256'] != node['sha256']), None
+        )
+        if running is not None:
+            raise RuntimeError(
+                f'{provider} v{running["version"]} is running on this server; v{node["version"]} runs once it stops'
+            )
+        folder = os.path.join(node_release.nodes_dir(), node['module'])
+        if node_packages.digest_of(folder) == node['sha256']:
+            continue
+        data = await read_package(node)
+        await asyncio.to_thread(_locked_unpack, node['module'], data, node['sha256'])
+
+
+def _locked_unpack(name: str, data: bytes, sha256: str) -> None:
+    """Unpack one package under the lock every placement takes."""
+    with _unpacking:
+        node_packages.unpack(name, data, sha256, node_release.nodes_dir())

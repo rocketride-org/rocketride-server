@@ -83,6 +83,12 @@ doors, and the server runs every statement.
 Pipeline code can read everything on that list. Any other engine setting stays
 in the engine.
 
+A task that runs a node someone published (see
+[Publishing a node](https://github.com/rocketride-org/rocketride-server/tree/develop/docs/development/nodes#publishing-a-node)) gets only the
+exact names on that list: no prefix passes, the `RR_SUBPROCESS_ENV` ones
+included, because a prefix such as `HF_` or `UV_` also passes credentials
+(`HF_TOKEN`, `UV_INDEX_<NAME>_PASSWORD`).
+
 No `AWS_*` variable reaches a task by default: the engine's AWS identity
 (boto3's environment chain: keys, profile, web-identity role, container
 credentials) is the engine's, not a pipeline's. On a self-hosted engine you

@@ -5500,3 +5500,28 @@ async def test_the_next_launch_drops_the_last_runs_shares(monkeypatch):
     # The stubbed run started a status loop and wrote a task file: end both
     await t._status_update_task
     await t._launch.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_an_engine_running_a_published_node_passes_exact_names_only(monkeypatch):
+    """A prefix also passes credentials (HF_TOKEN, UV_INDEX_<NAME>_PASSWORD, AWS_*): a published node's engine gets none."""
+    for name, value in {
+        'HF_TOKEN': 'hf',
+        'UV_INDEX_PRIVATE_PASSWORD': 'pw',
+        'AWS_SECRET_ACCESS_KEY': 'aws',
+        'ROCKETRIDE_X': 'x',
+        'PATH': '/usr/bin',
+        'RR_SUBPROCESS_ENV': 'HF_*,AWS_*',
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr('ai.modules.task.task_engine._is_saas_engine', lambda: False)
+    t = _env_task()
+
+    shared = await _build_env(t)
+    t.nodes = {'acme.echo': {'sha256': 'sha-1'}}
+    published = await _build_env(t)
+
+    # Self-hosted, the opt-in prefixes pass them; a published node's engine passes exact names only
+    assert {'HF_TOKEN', 'UV_INDEX_PRIVATE_PASSWORD', 'AWS_SECRET_ACCESS_KEY', 'ROCKETRIDE_X'} <= set(shared)
+    assert not {'HF_TOKEN', 'UV_INDEX_PRIVATE_PASSWORD', 'AWS_SECRET_ACCESS_KEY', 'ROCKETRIDE_X'} & set(published)
+    assert published['PATH'] == '/usr/bin'

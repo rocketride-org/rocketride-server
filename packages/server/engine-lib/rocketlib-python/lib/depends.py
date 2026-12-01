@@ -111,6 +111,13 @@ def _tool_spec(name: str) -> str:
 # Track processed requirements to avoid redundant installs in same session
 _processed: set[str] = set()
 
+# (constraints, overrides) of this run's published nodes, once ensure_run_constraints solved them
+_run_state: Optional[tuple[str, str]] = None
+
+
+class RequirementsConflict(RuntimeError):
+    """The published nodes a run names cannot be installed together, or with the server."""
+
 
 # ---------------------------------------------------------------------------
 # File Locking
@@ -391,6 +398,11 @@ def _get_overrides_path() -> str:
     return os.path.join(engine_cache_dir(), 'overrides-combined.txt')
 
 
+def _active_overrides_path() -> str:
+    """The overrides installs apply: this run's, else the server's."""
+    return _run_state[1] if _run_state else _get_overrides_path()
+
+
 def _override_args(exe_dir: str, overrides_path: Optional[str] = None) -> list[str]:
     """Return uv ``--override`` args if the combined overrides file is non-empty, else ``[]``.
 
@@ -398,7 +410,7 @@ def _override_args(exe_dir: str, overrides_path: Optional[str] = None) -> list[s
     ``overrides_path`` names another file than the cached one: the compile reads
     the one it has just written, before that is swapped in.
     """
-    overrides_path = overrides_path or _get_overrides_path()
+    overrides_path = overrides_path or _active_overrides_path()
     if os.path.exists(overrides_path) and os.path.getsize(overrides_path) > 0:
         return ['--override', os.path.relpath(overrides_path, exe_dir)]
     return []
@@ -1183,8 +1195,8 @@ def _combine_requirements(file_paths: list[str], output_path: str):
             out.write('\n')
 
 
-def _compile_constraints(constraints_path: str, combined_path: str, overrides_path: str):
-    """Use uv pip compile to generate the constraints file from combined_path and overrides_path.
+def _compile_constraints(constraints_path: str, combined_path: str, overrides_path: str, pinned: Optional[str] = None):
+    """Use uv pip compile to generate the constraints file from combined_path and overrides_path, holding what ``pinned`` fixes.
 
     uv writes ``--output-file`` only once the resolve succeeds, so a failed
     compile leaves the previous constraints in place.
@@ -1210,6 +1222,8 @@ def _compile_constraints(constraints_path: str, combined_path: str, overrides_pa
         '--emit-index-url',  # Preserve --extra-index-url etc. so install/dry-run can find packages (e.g. torch+cu128)
     ]
     args.extend(_override_args(exe_dir, overrides_path))
+    if pinned:
+        args.extend(['-c', os.path.relpath(pinned, exe_dir)])
     debug(f'Compile: {args}')
     result = subprocess.run(
         args,
@@ -2080,6 +2094,105 @@ def check_lock(lock_path: str) -> int:
     return 0
 
 
+def _node_files(node_dirs: list[str], name: str) -> list[str]:
+    """The files called ``name`` (a glob) at the top of each node folder."""
+    return sorted(path for node_dir in node_dirs for path in glob(os.path.join(node_dir, name)) if os.path.isfile(path))
+
+
+def _content_hash(file_paths: list[str]) -> str:
+    """A digest of the files' contents, in order."""
+    hasher = hashlib.sha256()
+    for path in file_paths:
+        with open(path, 'rb') as f:
+            hasher.update(path.encode() + b'\0' + f.read() + b'\0')
+    return hasher.hexdigest()
+
+
+def ensure_run_constraints(node_dirs: list[str]) -> str:
+    """
+    Solve the requirements of a run's published nodes around the server's pins, and install with that from now on.
+
+    The server's own solve leaves out a node unpacked at run time; two published nodes whose pins
+    cannot coexist fail only a run naming both, and the error names them.
+
+    Args:
+        node_dirs: The folders of the run's published nodes.
+
+    Returns:
+        str: The run's constraints file.
+
+    Raises:
+        RequirementsConflict: The nodes cannot be installed together, or with the server.
+    """
+    global _run_state
+    with FileLock(os.path.join(engine_cache_dir(), 'install.lock')):
+        bootstrap()
+        baseline = ensure_constraints()
+        requirements = _node_files(node_dirs, 'requirement*.txt')
+        overrides = _node_files(node_dirs, 'overrides.txt')
+        if not requirements and not overrides:
+            _run_state = None
+            return baseline
+        server_overrides = [p for p in [_get_overrides_path()] if os.path.exists(p)]
+        key = _content_hash([baseline] + requirements + server_overrides + overrides)
+        root = os.path.join(engine_cache_dir(), 'runs', key)
+        constraints, overrides_path = os.path.join(root, 'constraints.txt'), os.path.join(root, 'overrides.txt')
+        if not os.path.exists(constraints):
+            os.makedirs(root, exist_ok=True)
+            _combine_requirements(server_overrides + overrides, overrides_path)
+            _run_state = (constraints, overrides_path)
+            # A cold solve can outlast the run's startup wait: the heartbeat keeps the status moving
+            updateProgress("Solving the pipeline's requirements...")
+            _start_heartbeat()
+            try:
+                _solve(requirements, constraints, root, baseline)
+            except RuntimeError:
+                _run_state = None
+                raise RequirementsConflict(_conflict(requirements, root, baseline)) from None
+            finally:
+                _stop_heartbeat()
+        _run_state = (constraints, overrides_path)
+        return constraints
+
+
+def _solve(sources: list[str], constraints: str, root: str, baseline: str) -> None:
+    """Compile ``sources`` into ``constraints`` holding the server's pins, which the result keeps for later installs."""
+    combined = os.path.join(root, 'combined.txt')
+    _combine_requirements(sources, combined)
+    # Written whole, then moved in place: a later run reuses any constraints file it finds
+    partial = f'{constraints}.part'
+    _compile_constraints(partial, combined, _active_overrides_path(), pinned=baseline)
+    # Its pins only: the index options are the run's own already
+    with open(baseline, encoding='utf-8') as server, open(partial, 'a', encoding='utf-8') as run:
+        run.writelines(['\n'] + [line for line in server if not line.startswith('-')])
+    os.replace(partial, constraints)
+
+
+def _conflict(requirements: list[str], root: str, baseline: str) -> str:
+    """Say which node, or which two, cannot be installed with the rest."""
+
+    def node(path: str) -> str:
+        return os.path.basename(os.path.dirname(path))
+
+    def fails(files: list[str]) -> Optional[str]:
+        try:
+            _solve(files, os.path.join(root, 'probe.txt'), root, baseline)
+        except RuntimeError as e:
+            return str(e).removeprefix('Failed to compile constraints: ')
+        return None
+
+    for path in requirements:
+        reason = fails([path])
+        if reason:
+            return f'{node(path)} cannot be installed with the server: {reason}'
+    for i, first in enumerate(requirements):
+        for second in requirements[i + 1 :]:
+            reason = fails([first, second])
+            if reason and node(first) != node(second):
+                return f'{node(first)} and {node(second)} cannot be installed together: {reason}'
+    return f'the nodes {", ".join(sorted({node(path) for path in requirements}))} cannot be installed together'
+
+
 # ---------------------------------------------------------------------------
 # Installation
 # ---------------------------------------------------------------------------
@@ -2282,7 +2395,7 @@ def _verdict_key(requirements_path: str, constraints_path: str) -> Optional[str]
     parts.extend(
         [
             _file_digest(constraints_path),
-            _file_digest(_get_overrides_path()),
+            _file_digest(_active_overrides_path()),
             _excludes_content(),
             installed,
         ]
@@ -2629,8 +2742,9 @@ def depends(requirements: Optional[str] = None):
         # Phase 1: Bootstrap
         bootstrap()
 
-        # Phase 2: Ensure constraints, the file being installed among their inputs
-        constraints_path = ensure_constraints(requirements)
+        # Phase 2: Ensure constraints, the file being installed among their inputs; a run with
+        # published nodes installs against its own (ensure_run_constraints)
+        constraints_path = _run_state[0] if _run_state else ensure_constraints(requirements)
 
         # Phase 3: Install if requirements provided
         if requirements:

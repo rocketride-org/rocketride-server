@@ -908,6 +908,35 @@ standalone catalog nodes.
 
 ---
 
+## Publishing a node
+
+A server started with `RR_NODE_RAIL_ENABLED=1` takes nodes from developers. It
+is off by default: until each run has its own container, a published node runs
+on the server's host. A run unpacks the node into the server's `nodes/` folder,
+where it stays; before restarting a server with the rail on, delete
+`nodes/<developerId>__*`. With the rail off, a pipeline that names a published
+node is refused.
+
+- **Upload.** `rocketride deploy add <node>.rrnode --kind node` stores the
+  package as the next version of `<developerId>.<name>`, the folder inside it
+  named `<developerId>__<name>`. The upload is refused if the package holds a
+  symlink, a C++ node, a `_depends_hooks.py`, a folder named `services.*`, a
+  name Windows rewrites on extraction (`\ : < > " | ? *`, a trailing dot or
+  space), two paths that differ only in case, a requirement line that names an
+  index, a URL or a local path, or an icon that is not a plain SVG drawing.
+- **Publish.** `--deploy-to @me` or a team on the upload, or
+  `rocketride deploy` later, points a rung at a version, as for a pipe. A node
+  is not published to `@public`.
+- **Catalogue.** The node catalogue and pipeline validation list a published
+  node, at the version its rungs serve, only to the people it is published to.
+- **Run.** A pipeline names the node by its id (`acme.echo`). Each run
+  resolves the version its caller's rungs serve, and refuses a node no rung
+  serves them. Two versions of one node never share an engine, and while one
+  runs, a run that needs another version of that node is refused. Before the
+  node loads, the run solves its requirements against the server's pins
+  (`uv pip compile -c`) and refuses, naming them, nodes that cannot be
+  installed together. The run's environment holds exact names only.
+
 ## Converting a Custom Node from 1.x
 
 A node written for a 1.x server does not load on 4.0 until it follows the

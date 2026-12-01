@@ -63,6 +63,7 @@ Call :func:`invalidate`; the next request rebuilds.
 
 import asyncio
 import contextlib
+import contextvars
 from typing import Any, Dict, Optional, Tuple
 
 from rocketlib import debug, getServiceDefinition, getServiceDefinitions, warning
@@ -166,6 +167,9 @@ def _build() -> Tuple[Dict[str, Any], Dict[str, Any]]:
     svg_by_path: Dict[Any, Optional[str]] = {}  # path -> SVG (one read per file)
 
     for name, entry in services.items():
+        # A published node (its id holds a dot) an earlier run left in nodes/ is listed per caller only
+        if '.' in name:
+            continue
         # Full entry: everything except the icon — the server-local path
         # must not leak, and clients take icons from the summary table.
         full = dict(entry)
@@ -230,7 +234,8 @@ async def _get_catalog() -> Tuple[Dict[str, Any], Dict[str, Any]]:
         # build bumps it, and a stale result must not be published as the
         # shared cache.
         generation = _generation
-        built = await asyncio.to_thread(_build)
+        # Built outside any request's scope: a caller's published nodes never reach the shared cache
+        built = await asyncio.to_thread(contextvars.Context().run, _build)
         if generation == _generation:
             _catalog = built
         # Even when stale, the requesting call keeps its own snapshot — it
@@ -238,7 +243,26 @@ async def _get_catalog() -> Tuple[Dict[str, Any], Dict[str, Any]]:
         return built
 
 
-async def get_summary() -> Dict[str, Any]:
+async def _views(nodes: Optional[Dict[str, Dict[str, Any]]]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """The cached (master, summary) with ``nodes`` (``node_store.resolve``) added, the cache itself unchanged."""
+    master, summary = await _get_catalog()
+    if not nodes:
+        return master, summary
+    master, services, icons = dict(master), dict(summary['services']), dict(summary['icons'])
+    definitions = node_store.published_definitions(nodes)
+    for provider, node in nodes.items():
+        full = {key: value for key, value in node['definition'].items() if key != 'icon'}
+        master[provider] = full
+        brief = {key: full[key] for key in SUMMARY_FIELDS if key in full}
+        svg = _read_icon(definitions.get(provider, {}).get('icon'))
+        if svg is not None:
+            brief['icon'] = str(len(icons))
+            icons[brief['icon']] = svg
+        services[provider] = brief
+    return master, {**summary, 'services': services, 'icons': icons}
+
+
+async def get_summary(nodes: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     """
     Return the cached bulk response body:
     ``{'services': {...}, 'icons': {...}, 'version'}``.
@@ -246,12 +270,15 @@ async def get_summary() -> Dict[str, Any]:
     Every service entry carries only the display fields plus an ``icon``
     id into the deduplicated ``icons`` table — the configuration schema
     is served by :func:`get_service`.
+
+    Args:
+        nodes: The caller's published nodes (``node_store.resolve``), listed with the rest.
     """
-    _, summary = await _get_catalog()
+    _, summary = await _views(nodes)
     return summary
 
 
-async def get_definitions() -> Dict[str, Any]:
+async def get_definitions(nodes: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     """
     Return every service's FULL entry (configuration schema included).
 
@@ -259,20 +286,24 @@ async def get_definitions() -> Dict[str, Any]:
     'version'}`` with no icon table. Served to callers that need the
     properties of every service at once (credential discovery), where
     one round trip per service would be the alternative.
+
+    Args:
+        nodes: The caller's published nodes (``node_store.resolve``), listed with the rest.
     """
-    master, summary = await _get_catalog()
+    master, summary = await _views(nodes)
     return {'services': master, 'version': summary.get('version')}
 
 
-async def get_service(name: str) -> Optional[Dict[str, Any]]:
+async def get_service(name: str, nodes: Optional[Dict[str, Dict[str, Any]]] = None) -> Optional[Dict[str, Any]]:
     """
     Return one service's full entry (configuration schema included).
 
     Args:
         name: The service's logical type (e.g. ``'ocr'``).
+        nodes: The caller's published nodes (``node_store.resolve``), served with the rest.
 
     Returns:
         The full entry dict, or None when the service is unknown.
     """
-    master, _ = await _get_catalog()
+    master, _ = await _views(nodes)
     return master.get(name)
