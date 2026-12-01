@@ -388,12 +388,35 @@ export function credentialOriginOf(fields: Record<string, unknown>): string | un
 	for (const wanted of ORIGIN_FIELD_NAMES) {
 		for (const [path, value] of Object.entries(fields)) {
 			// The field's own name is the last segment of its path (`cloud.host` is `host`)
-			if (path.slice(path.lastIndexOf('.') + 1) !== wanted) continue;
+			const dot = path.lastIndexOf('.');
+			if (path.slice(dot + 1) !== wanted) continue;
 			// Only text names a server; an empty one names nothing
-			if (typeof value === 'string' && value.trim().length > 0) return value.trim();
+			if (typeof value !== 'string' || value.trim().length === 0) continue;
+			// A host and a port typed apart make one origin: the sibling `port` beside it
+			return originFrom(value.trim(), fields[`${path.slice(0, dot + 1)}port`]);
 		}
 	}
 	return undefined;
+}
+
+/**
+ * An origin the proxy can use from what the person typed: a scheme
+ * (`https://` when none is given, as a bare host `vectors.example` is) and the
+ * port from a separate field when the text names none. A value with a path is
+ * a full URL and is kept as typed.
+ *
+ * @param text - The trimmed host, server or URL.
+ * @param port - The sibling `port` field's value, if any.
+ * @returns The origin.
+ */
+function originFrom(text: string, port: unknown): string {
+	const origin = text.includes('://') ? text : `https://${text}`;
+	const portText = typeof port === 'number' ? String(port) : typeof port === 'string' ? port.trim() : '';
+	if (!/^\d{1,5}$/.test(portText)) return origin;
+	// Only a bare scheme://authority takes the port; `[::1]` keeps its colons, `host:6333` keeps its own port
+	const rest = origin.slice(origin.indexOf('://') + 3).replace(/\/+$/, '');
+	if (rest.includes('/') || /:\d+$/.test(rest)) return origin;
+	return `${origin.slice(0, origin.indexOf('://') + 3)}${rest}:${portText}`;
 }
 
 /**

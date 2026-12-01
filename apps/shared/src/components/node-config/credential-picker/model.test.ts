@@ -337,6 +337,22 @@ test('the origin is the first of url, host, server that holds text, by the last 
 	assert.equal(credentialOriginOf({ baseurl: 'https://a.example', hostname: 'https://b.example' }), undefined);
 });
 
+test('a host and a port typed apart make one origin the proxy can use', () => {
+	// A bare host gets https:// and its sibling port
+	assert.equal(credentialOriginOf({ host: 'vectors.example', port: 6333 }), 'https://vectors.example:6333');
+	assert.equal(credentialOriginOf({ 'cloud.host': 'xyz.qdrant.io', 'cloud.port': '6334' }), 'https://xyz.qdrant.io:6334');
+	assert.equal(credentialOriginOf({ host: '[::1]', port: 6333 }), 'https://[::1]:6333');
+
+	// A port already in the text, a path, or a port field elsewhere is left alone
+	assert.equal(credentialOriginOf({ host: 'vectors.example:7000', port: 6333 }), 'https://vectors.example:7000');
+	assert.equal(credentialOriginOf({ url: 'https://llm.acme.io/v1', port: 443 }), 'https://llm.acme.io/v1');
+	assert.equal(credentialOriginOf({ 'cloud.host': 'xyz.qdrant.io', port: 6333 }), 'https://xyz.qdrant.io');
+
+	// A port that is not a port number is ignored; a scheme typed by the person is kept
+	assert.equal(credentialOriginOf({ host: 'vectors.example', port: 'abc' }), 'https://vectors.example');
+	assert.equal(credentialOriginOf({ host: 'http://127.0.0.1', port: 6333 }), 'http://127.0.0.1:6333');
+});
+
 // =============================================================================
 // THE TEST'S OUTCOME
 // =============================================================================
