@@ -171,6 +171,9 @@ class KeyringBackend(Protocol):
         """
         Keep a person's pick for one node of one pipeline, replacing an earlier one.
 
+        Only an active row is kept, checked in the same write that keeps it:
+        a row disabled after the caller listed it is never kept as a pick.
+
         Args:
             org_id: The org.
             user_id: The person.
@@ -179,7 +182,8 @@ class KeyringBackend(Protocol):
             row_id: The row picked.
 
         Raises:
-            KeyError: No such row (deleted meanwhile): the caller selects again.
+            KeyError: No such row (deleted meanwhile), or the row is not
+                active (disabled meanwhile): the caller selects again.
         """
         ...
 
@@ -226,7 +230,10 @@ class KeyringAdmin(Protocol):
             provider: The credential type.
             name: The name its owner gives it, unique for that scope and type.
             secret: Every secret field of the credential as one JSON
-                object's text: the form :func:`secret_fields` reads.
+                object's text: the form :func:`secret_fields` reads. One
+                field for now: the proxy places one key per request, so a
+                store refuses a secret with several rather than keep one no
+                request can use.
             origin: The upstream origin it names, or ``''`` for the provider
                 catalog's fixed one.
             fields: Its non-secret fields.
@@ -236,7 +243,8 @@ class KeyringAdmin(Protocol):
             The new row (its ``id`` at least).
 
         Raises:
-            ValueError: An argument is not well formed, or the name is taken.
+            ValueError: An argument is not well formed (a secret with several
+                fields included), or the name is taken.
         """
         ...
 
@@ -246,12 +254,12 @@ def secret_fields(sealed: Any) -> Optional[Dict[str, str]]:
     A credential's secret fields, read from the one form every keyring keeps them in.
 
     Every ``secret: true`` field of a credential is sealed together as one
-    JSON object's text, each member non-empty text (``{"apikey": "..."}``).
-    A bare key is not that form, and neither is a secret that is itself JSON
-    (a service account's key file): it is one member's value. A backend
-    checks a secret with this before it seals it, and the proxy reads what
-    :meth:`KeyringBackend.secret` returns with it, so a secret one end
-    accepts is one the other can use.
+    JSON object's text, each member non-empty text that UTF-8 can carry
+    (``{"apikey": "..."}``). A bare key is not that form, and neither is a
+    secret that is itself JSON (a service account's key file): it is one
+    member's value. A backend checks a secret with this before it seals it,
+    and the proxy reads what :meth:`KeyringBackend.secret` returns with it,
+    so a secret one end accepts is one the other can use.
 
     Args:
         sealed: The text.
@@ -271,6 +279,15 @@ def secret_fields(sealed: Any) -> Optional[Dict[str, str]]:
     if not isinstance(members, dict) or not members:
         return None
     if not all(name and isinstance(value, str) and value for name, value in members.items()):
+        return None
+
+    # What the text decodes to: a JSON escape (\ud800) spells an unpaired
+    # surrogate in plain ASCII, which no request can carry
+    try:
+        for name, value in members.items():
+            name.encode('utf-8')
+            value.encode('utf-8')
+    except UnicodeEncodeError:
         return None
     return members
 

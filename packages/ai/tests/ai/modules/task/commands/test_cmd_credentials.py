@@ -208,7 +208,7 @@ def _create_args(**over: Any) -> Dict[str, Any]:
         'scope': 'user',
         'name': 'prod-vectors',
         'fields': {'qdrant.url': 'https://q.example.com'},
-        'secretFields': {'qdrant.apikey': APIKEY, 'qdrant.password': PASSWORD},
+        'secretFields': {'qdrant.apikey': APIKEY},
     }
     args.update(over)
     return args
@@ -437,7 +437,7 @@ async def test_create_seals_the_secret_fields_as_one_json_object_apart_from_the_
     body = await _call(_conn(), 'rrext_credentials_create', **_create_args())
 
     [created] = keyring.created
-    secrets = {'qdrant.apikey': APIKEY, 'qdrant.password': PASSWORD}
+    secrets = {'qdrant.apikey': APIKEY}
     assert json.loads(created['secret']) == secrets
     assert secret_fields(created['secret']) == secrets
     assert created['fields'] == {'qdrant.url': 'https://q.example.com'}
@@ -517,6 +517,8 @@ async def test_a_person_with_no_home_team_adds_no_team_credential(keyring):
     [
         ({'secretFields': {'qdrant.apikey': ''}}, 'secretFields'),
         ({'secretFields': {'qdrant.apikey': APIKEY, 'qdrant.port': 6333}}, 'secretFields'),
+        # An unpaired surrogate, as a request's JSON escape decodes: no request to the provider can carry it
+        ({'secretFields': {'qdrant.apikey': APIKEY + '\ud800'}}, 'secretFields'),
         ({'secretFields': {}}, 'secretFields'),
         ({'secretFields': APIKEY}, 'secretFields'),
         ({'secretFields': [APIKEY]}, 'secretFields'),
@@ -535,6 +537,19 @@ async def test_create_refuses_a_malformed_form_without_quoting_a_secret(keyring,
 
     assert refused.value.code == TaskError.INVALID_ARGUMENT
     assert refused.value.field == field
+    assert keyring.created == []
+    _no_secret(str(refused.value))
+
+
+@pytest.mark.asyncio
+async def test_a_credential_with_several_secret_fields_is_refused_before_any_keyring_holds_it(keyring):
+    # The proxy places one key per request and refuses such a credential at every one
+    args = _create_args(secretFields={'qdrant.apikey': APIKEY, 'qdrant.password': PASSWORD})
+
+    with pytest.raises(TaskError, match='multi-field secrets are not supported by the proxy yet') as refused:
+        await _call(_conn(), 'rrext_credentials_create', **args)
+
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'secretFields')
     assert keyring.created == []
     _no_secret(str(refused.value))
 
@@ -639,7 +654,7 @@ async def test_the_file_keyring_adds_lists_picks_and_seals_through_the_commands(
     assert usable == {'credentials': [created]}
     assert state['state'] == 'satisfied' and state['pickId'] == created['id']
     # Sealed as one JSON object: the form the proxy reads back
-    assert secret_fields(file_keyring.secret(created['id'])) == {'qdrant.apikey': APIKEY, 'qdrant.password': PASSWORD}
+    assert secret_fields(file_keyring.secret(created['id'])) == {'qdrant.apikey': APIKEY}
     # Nothing in the clear on disk
     with open(file_keyring.path, encoding='utf-8') as f:
         _no_secret(f.read())

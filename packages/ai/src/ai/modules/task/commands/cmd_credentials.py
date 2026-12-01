@@ -173,12 +173,21 @@ def _sealed_secret(value: Any) -> str:
 
     Raises:
         TaskError: ``TASK_INVALID_ARGUMENT``, not an object of non-empty text
-            values; the message never says which value or what it was.
+            values, or more than one; the message never says which value or
+            what it was.
     """
     sealed = json.dumps(value) if isinstance(value, dict) else ''
     if secret_fields(sealed) is None:
         raise _refuse(
             'secretFields', "secretFields is an object of the credential's secret fields, each non-empty text"
+        )
+
+    # The proxy places one key per request, so a credential with several
+    # would be kept and then refused at every request: refused here, before
+    # any keyring holds it
+    if len(value) > 1:
+        raise _refuse(
+            'secretFields', 'secretFields has one field: multi-field secrets are not supported by the proxy yet'
         )
     return sealed
 
@@ -426,7 +435,8 @@ class CredentialsCommands(DAPConn):
                 for the caller's home team, ``org`` for their org); ``name``;
                 ``fields`` (the non-secret fields, optional); ``secretFields``
                 (every secret field, each non-empty text, sealed together as
-                one JSON object); ``origin`` (optional: the upstream origin,
+                one JSON object; one field for now, the one key the proxy
+                places); ``origin`` (optional: the upstream origin,
                 when the type has no fixed one).
 
         Returns:

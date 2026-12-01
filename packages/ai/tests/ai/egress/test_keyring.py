@@ -330,8 +330,16 @@ async def test_a_keyring_that_fails_is_a_503_that_never_quotes_it(caplog):
         (json.dumps({}), 'not stored as the proxy reads it'),
         (json.dumps([SECRET]), 'not stored as the proxy reads it'),
         (json.dumps({'apikey': {'nested': SECRET}}), 'not stored as the proxy reads it'),
+        ('{"apikey": "' + SECRET + '\\ud800"}', 'not stored as the proxy reads it'),  # gitleaks:allow (a fixture)
     ],
-    ids=['several secret fields', 'not JSON', 'no member', 'not an object', 'a member that is not text'],
+    ids=[
+        'several secret fields',
+        'not JSON',
+        'no member',
+        'not an object',
+        'a member that is not text',
+        'a member no request can carry',
+    ],
 )
 async def test_a_secret_the_proxy_cannot_place_is_refused_naming_the_type_and_never_the_secret(backend, sealed, error):
     backend.secrets['row-1'] = sealed
@@ -374,6 +382,9 @@ def test_the_sealed_form_is_one_json_object_of_non_empty_text():
         '[' * 100_000,
         None,
         b'{"apikey": "x"}',
+        # Plain ASCII text whose JSON escape decodes to an unpaired surrogate, which no request can carry
+        '{"apikey": "' + SECRET + '\\ud800"}',  # gitleaks:allow (built from the SECRET fixture)
+        '{"\\udfff": "' + SECRET + '"}',  # gitleaks:allow (built from the SECRET fixture)
     ],
     ids=[
         'a bare key',
@@ -388,6 +399,8 @@ def test_the_sealed_form_is_one_json_object_of_non_empty_text():
         'nesting deeper than the parser recurses',
         'not text',
         'bytes',
+        'a member escaping to an unpaired surrogate',
+        'a name escaping to an unpaired surrogate',
     ],
 )
 def test_anything_else_is_not_the_sealed_form(sealed):

@@ -320,6 +320,55 @@ def test_a_block_that_breaks_a_loader_rule_is_refused(service, error):
         credential_decl(service, SCHEMA)
 
 
+def _collection(path: str) -> Dict[str, Any]:
+    """A collection field at ``path``."""
+    return {'name': 'collection', 'path': path, 'type': 'string', 'default': 'docs'}
+
+
+def _selected(params: List[str], *, nested: bool = False) -> Dict[str, Any]:
+    """
+    A schema whose collection lies in each branch of the selector ``mode``: a.collection and b.collection.
+
+    Nested, ``mode`` itself lies in the branch ``x`` of the selector ``outer``, whose other branch has none.
+    """
+    prefix = 'x.' if nested else ''
+    mode = {
+        'name': 'mode',
+        'path': f'{prefix}mode',
+        'type': 'string',
+        'default': 'a',
+        'enum': {
+            'a': {'properties': [_collection(f'{prefix}a.collection')]},
+            'b': {'properties': [_collection(f'{prefix}b.collection')]},
+        },
+    }
+    if nested:
+        mode = {
+            'name': 'outer',
+            'path': 'outer',
+            'type': 'string',
+            'default': 'x',
+            'enum': {'x': {'properties': [mode]}, 'y': {'properties': []}},
+        }
+    return {'properties': [mode], 'params': [{'field': field} for field in params]}
+
+
+@pytest.mark.parametrize(
+    'schema, selector',
+    [(_selected(['mode']), 'mode'), (_selected(['outer'], nested=True), 'outer')],
+    ids=['the selector over it', 'a selector over that one'],
+)
+def test_a_scope_field_under_a_selector_that_is_a_parameter_is_refused(schema, selector):
+    """A per-call value would switch the leaf read (a.collection or b.collection), not the control's stored scope."""
+    with pytest.raises(ValueError, match=f'"collection", which lies under "{selector}", a parameter'):
+        credential_decl(_breaking(scopes=[{'field': 'collection'}]), schema)
+
+
+@pytest.mark.parametrize('schema', [_selected([]), _selected([], nested=True)], ids=['one selector', 'nested'])
+def test_a_scope_field_under_selectors_that_are_configuration_is_read(schema):
+    assert credential_decl(_breaking(scopes=[{'field': 'collection'}]), schema).scopes == (ScopeField('collection'),)
+
+
 def test_a_block_with_no_scopes_or_an_empty_list_has_none():
     without = copy.deepcopy(SERVICE)
     del without['credentials']['scopes']
@@ -453,6 +502,25 @@ async def test_a_pick_no_longer_open_to_the_person_is_missing_and_never_replaced
         await select_account(_control(), 'store_1', DECL)
     assert missing.value.entry == {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_PICK_UNUSABLE}
     assert keyring.kept() == []
+
+
+@pytest.mark.asyncio
+async def test_a_pick_newer_than_the_rows_listed_is_read_again_and_used(stores, keyring):
+    """usable() lists only row-1; another session then adds row-2 and picks it, before this one reads the pick."""
+    key = ('org-1', 'user-a', DEV_KEY, 'store_1')
+    read_pick = keyring.pick
+
+    def pick(**arguments):
+        if 'row-2' not in keyring.rows:
+            keyring.rows['row-2'] = OTHER_ROW
+            keyring.picks[key] = 'row-2'
+        return read_pick(**arguments)
+
+    keyring.pick = pick
+    assert await select_account(_control(), 'store_1', DECL) == OTHER_ROW
+    # The rows were read again for it, and their pick stands as it is
+    assert [name for name, _ in keyring.calls] == ['usable', 'pick', 'usable']
+    assert keyring.picks[key] == 'row-2' and keyring.kept() == []
 
 
 @pytest.mark.asyncio
