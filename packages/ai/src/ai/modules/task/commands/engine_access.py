@@ -79,6 +79,12 @@ async def wait_running(engine: 'TaskEngine') -> None:
     and raises a bare ``TimeoutError``; callers get the structured error of
     plan 3.8 instead, with the engine key.
 
+    The callers (a data frame, a submit's round trip, a profiler command)
+    send a REQUEST to the engine, so this is the wait for an engine that can
+    serve one, not the wait on a start (``TaskServer.start_task``): a run that
+    already completed, even the clean end of a scan, cannot take the request
+    and answers ``TASK_COMPLETED``.
+
     Args:
         engine: The engine a request is about to run on.
 

@@ -175,12 +175,52 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		Set by the caller's cancel: Binder::callMethods refuses every
-    ///		lane but close/closing with Ec::Cancelled from then on, so the
-    ///		request unwinds at the next node boundary without any node
-    ///		taking part. Cleared by getPipe() when the slot is handed out
+    ///		The request's cancel state, ONE atomic word holding two bits:
+    ///		REQUEST_CANCELLED once the caller's cancel was accepted, and
+    ///		REQUEST_CLOSING once the pipe's close pass has begun. Both
+    ///		moments change the word with an atomic read-modify-write
+    ///		(requestCancel, beginClosePass), so every cancel is ordered
+    ///		against the start of the close pass: it lands wholly before
+    ///		it (accepted: the flush pass stops at the next node and the
+    ///		object fails before any node's close hook) or wholly after it
+    ///		(too late: nothing changes and the real result is returned).
+    ///		Binder::callMethods refuses every lane but close with
+    ///		Ec::Cancelled once a cancel was accepted. One binding is one
+    ///		request: cleared by getPipe() when the slot is handed out
     //-----------------------------------------------------------------
-    std::atomic<bool> cancelled{false};
+    std::atomic<uint32_t> requestState{0};
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Ask to cancel the request, from any thread
+    ///	@returns
+    ///		true when the request is cancelled (accepted now, or by an
+    ///		earlier cancel); false when the close pass has already begun
+    ///		and the cancel is too late
+    //-----------------------------------------------------------------
+    bool requestCancel() noexcept;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Whether a cancel was accepted for the current binding
+    //-----------------------------------------------------------------
+    bool isCancelled() const noexcept;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Mark the close pass begun: from here a cancel is refused as
+    ///		too late. Called by close() between the flush pass and the
+    ///		close pass
+    ///	@returns
+    ///		true when a cancel was accepted before this moment
+    //-----------------------------------------------------------------
+    bool beginClosePass() noexcept;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Clear the cancel state for a new binding of the slot
+    //-----------------------------------------------------------------
+    void resetRequestState() noexcept;
 
     //-----------------------------------------------------------------
     /// @details
@@ -234,4 +274,12 @@ public:
 ///		call fails with Ec::Recursion
 //-------------------------------------------------------------------------
 _const int CONST_MAX_BIND_DEPTH = 64;
+
+//-------------------------------------------------------------------------
+/// @details
+///		The bits of IFilterInstance::requestState: the caller's cancel was
+///		accepted, and the close pass has begun
+//-------------------------------------------------------------------------
+_const uint32_t REQUEST_CANCELLED = 0x1;
+_const uint32_t REQUEST_CLOSING = 0x2;
 }  // namespace engine::store::filter::pipe

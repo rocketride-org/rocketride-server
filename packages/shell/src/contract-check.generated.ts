@@ -904,6 +904,8 @@ import type { ServiceDefinitionsResponse as Frozen_ServiceDefinitionsResponse } 
 import type { ServiceDefinitionsResponse as Current_ServiceDefinitionsResponse } from './api';
 import type { ConvertResult as Frozen_ConvertResult } from '../contract/versions/v15';
 import type { ConvertResult as Current_ConvertResult } from './api';
+import type { DatabaseTransaction as Frozen_DatabaseTransaction } from '../contract/versions/v15';
+import type { DatabaseTransaction as Current_DatabaseTransaction } from './api';
 import type { CreatedPipe as Frozen_CreatedPipe } from '../contract/versions/v15';
 import type { CreatedPipe as Current_CreatedPipe } from './api';
 import type { ChatMessageBody as Frozen_ChatMessageBody } from '../contract/versions/v15';
@@ -1826,6 +1828,8 @@ const _t_ServiceDefinitionsResponse: Frozen_ServiceDefinitionsResponse = {} as C
 void _t_ServiceDefinitionsResponse;
 const _t_ConvertResult: Frozen_ConvertResult = {} as Current_ConvertResult;
 void _t_ConvertResult;
+const _t_DatabaseTransaction: Frozen_DatabaseTransaction = {} as Current_DatabaseTransaction;
+void _t_DatabaseTransaction;
 const _t_CreatedPipe: Frozen_CreatedPipe = {} as Current_CreatedPipe;
 void _t_CreatedPipe;
 const _t_ChatMessageBody: Frozen_ChatMessageBody = {} as Current_ChatMessageBody;

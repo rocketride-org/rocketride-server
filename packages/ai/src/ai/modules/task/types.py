@@ -45,7 +45,7 @@ and ensuring consistent event handling across the distributed system.
 """
 
 from enum import Enum
-from typing import Any
+from typing import Any, Dict, Tuple
 
 from ai.constants import CONST_TASK_CANCELLED_CODE
 
@@ -160,9 +160,16 @@ class TaskError(RuntimeError):
     - TASK_VERSION_MISMATCH: a login named a wire protocol this server does
       not speak (plan 3.8, 11.2), or named none while protocol 1 is no
       longer accepted; ``serverProtocol`` and ``clientProtocol``
+    - TASK_ENV_CHANGED: a ``use`` of a spec whose live ``@spec`` control
+      runs with other ``${ROCKETRIDE_*}`` values than the call resolves;
+      ``names`` lists the variables that differ (never a value), and rides
+      the error packet beside ``code`` and ``message`` (``wire_fields``).
+      Restart the task to apply the new values, or pass ``useExisting`` to
+      use it as it runs; a ``submit`` applies them in place instead
 
     Extra keyword fields (``field``, ``address``, ``sources``, …) become
-    attributes so a caller can classify on more than the code.
+    attributes so a caller can classify on more than the code. Only the ones
+    ``WIRE_FIELDS`` names for the code reach a client, beside ``code``.
     """
 
     NOT_REGISTERED = 'TASK_NOT_REGISTERED'
@@ -176,9 +183,42 @@ class TaskError(RuntimeError):
     ENGINE_START_FAILED = 'TASK_ENGINE_START_FAILED'
     PARAM_REJECTED = 'TASK_PARAM_REJECTED'
     VERSION_MISMATCH = 'TASK_VERSION_MISMATCH'
+    ENV_CHANGED = 'TASK_ENV_CHANGED'
+
+    #: The fields an error of each code carries on its DAP error packet, beside
+    #: ``code`` and ``message``, as structured values a client reads instead of
+    #: the prose. A field not named here stays on the exception only.
+    WIRE_FIELDS: Dict[str, Tuple[str, ...]] = {ENV_CHANGED: ('names',)}
 
     def __init__(self, code: str, message: str, **fields: Any):
+        """Keep the code beside the message, and every extra field as an attribute."""
+        # Step 1: the prose for people, the code a client classifies on
         super().__init__(message)
         self.code = code
+
+        # Step 2: every extra field, readable by name on the exception
         for name, value in fields.items():
             setattr(self, name, value)
+
+    def wire_fields(self) -> Dict[str, Any]:
+        """
+        The structured fields this error's DAP packet carries beside ``code`` and ``message``.
+
+        ``TASK_ENV_CHANGED`` carries ``names``: the variables whose values
+        differ, as a list of names (never a value).
+
+        Returns:
+            ``{field: value}`` for each field ``WIRE_FIELDS`` names for this
+            code and this error carries; a list value is copied. Empty for
+            any other code.
+        """
+        # Step 1: the fields this code puts on the wire, as the error holds them
+        fields: Dict[str, Any] = {}
+        for name in self.WIRE_FIELDS.get(self.code, ()):
+            if not hasattr(self, name):
+                continue
+
+            # Step 2: a list goes out as a copy, so the packet shares nothing with the exception
+            value = getattr(self, name)
+            fields[name] = list(value) if isinstance(value, (list, tuple)) else value
+        return fields

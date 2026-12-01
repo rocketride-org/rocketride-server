@@ -116,12 +116,28 @@ class ExecutionMixin(DAPClient):
             ) from err
 
     def _rocket_env(self, env: Optional[Dict[str, str]]) -> Dict[str, str]:
-        """The client's ``ROCKETRIDE_*`` values with per-call overrides on top."""
+        """
+        The environment a spec call sends: the client's ``ROCKETRIDE_*`` values with per-call overrides on top.
+
+        ``use()``, a spec ``submit()`` and ``restart()`` all send it. A restart
+        keeps the client's own values only: a one-off value passed to an
+        earlier ``use()`` or ``submit()`` is not kept, so pass it to
+        ``restart(env=...)`` again.
+
+        Args:
+            env: The call's own values, laid over the client's.
+
+        Returns:
+            The environment map to send (empty when there is nothing to send).
+        """
+        # Step 1: only the ROCKETRIDE_* entries of the client's environment go: the rest is not the server's
         rocket_env: Dict[str, str] = {}
         if hasattr(self, '_env'):
             for k, v in self._env.items():
                 if k.startswith('ROCKETRIDE_'):
                     rocket_env[k] = v
+
+        # Step 2: the call's own values win over the client's
         if env:
             rocket_env.update(env)
         return rocket_env
@@ -343,7 +359,8 @@ class ExecutionMixin(DAPClient):
             - token: The CONTROL ID (str): an opaque transient handle, valid
               for the life of the control, that send/pipe/terminate/
               get_task_status and the monitor verbs take. Never persist it:
-              it dies with the control and a restart mints a new one
+              it dies with the control (a terminate, its idle ttl); a
+              restart keeps the control and its id
             - address: The task address ``developerId.pipelineId[.source]``,
               the stable identity, beside the id
             - Additional pipeline startup information
@@ -542,21 +559,29 @@ class ExecutionMixin(DAPClient):
         pipeline: PipelineConfig,
         token: Optional[str] = None,
         team_id: str = '',
+        env: Dict[str, str] = None,
     ) -> None:
         """
         Restart a running pipeline with a new configuration.
 
-        Terminates the control ``token`` names and creates its successor in
-        one server round-trip. The restart MINTS A NEW CONTROL ID: the id
-        you held before is dead afterwards, so read the replacement from
-        :meth:`get_task_token` (or the next ``use()``) before sending again,
-        and resubscribe monitors keyed on the old id. Read it right after
-        the restart: the lookup answers the most recently touched of your
-        controls under that project/source, which the successor is at that
-        moment. The IDEs' Restart action is this call (Play is ``use()``).
+        The new pipeline goes on the control ``token`` names IN PLACE, in one
+        server round-trip: the control and its id stay, so keep sending to
+        the id you hold and keep your monitors. Nothing is started by the
+        restart: when the new pipeline needs another engine, the control's
+        next request starts it (the control reads stopped until then).
+        Requests already open finish on what they opened on. The IDEs'
+        Restart action is this call (Play is ``use()``).
+
+        Your own dev run restarts with the environment ``use()`` sends: the
+        client's ``ROCKETRIDE_*`` values with ``env`` laid over them, the
+        top layer of its environment chain. A one-off value passed to an
+        earlier ``use()`` or ``submit()`` is not kept: pass it in ``env``
+        again, where it keeps its precedence.
 
         The scope IS the kind: pass ``team_id`` to address the team's
-        DEPLOYED run; omit it to address your own dev run.
+        DEPLOYED run; omit it to address your own dev run. A deployed run
+        takes no caller environment: the client's values are not sent for
+        it, and an ``env`` passed is forwarded as given and not applied.
 
         Args:
             project_id: The project identifier.
@@ -568,20 +593,24 @@ class ExecutionMixin(DAPClient):
                 anything is sent. Resolve it with :meth:`get_task_token`
                 first when you hold only project/source.
             team_id: Address the team's deploy run; empty for your own dev run.
+            env: ``ROCKETRIDE_*`` overrides laid over the client's own
+                values, as ``use()`` takes them (your own dev run only).
 
         Raises:
             ValueError: If ``token`` is missing or empty.
             RuntimeError: If the restart fails (a foreign ``token`` is
-                ``permission_denied``).
+                ``permission_denied``); the control is then left as it was.
         """
-        # The signature keeps ``token`` optional so code written for SDK 1.x
-        # still calls; the server no longer resolves the run from
+        # Step 1: the signature keeps ``token`` optional so code written for
+        # SDK 1.x still calls; the server no longer resolves the run from
         # project/source, so a missing id is refused here with the way to
         # get one
         if not token:
             raise ValueError(
                 'restart() needs the control id in token: read it with get_task_token(project_id, source) first'
             )
+
+        # Step 2: the control to restart and the configuration it takes
         arguments: Dict[str, Any] = {
             'token': token,
             'projectId': project_id,
@@ -590,6 +619,18 @@ class ExecutionMixin(DAPClient):
         }
         if team_id:
             arguments['teamId'] = team_id
+
+        # Step 3: the environment use() sends: the client's own values, with
+        # this call's env over them (a one-off value an earlier use() carried
+        # is not kept unless passed again here). A team's deployed run is not
+        # a spec control: the server keeps no caller environment for it, so
+        # only an explicit env goes, as submit() sends for a name
+        rocket_env = self._rocket_env(env) if not team_id else (env or {})
+        if rocket_env:
+            arguments['env'] = rocket_env
+
+        # Step 4: one round-trip; a refusal keeps the server's code. The
+        # control keeps its id, so there is nothing to return
         request = self.build_request(
             command='restart',
             arguments=arguments,
@@ -673,7 +714,8 @@ class ExecutionMixin(DAPClient):
         Resolve a running task's control id from its project ID and source component.
 
         The control id is what terminate, restart, send and the status verbs
-        take; look it up again after a restart, which mints a new one.
+        take. Use it to find a control another session started (the id you
+        got from ``use()`` or ``submit()`` stays valid across a restart).
         Returns None if no task is currently running for the given project/source.
 
         The scope IS the kind: pass ``team_id`` to resolve the team's

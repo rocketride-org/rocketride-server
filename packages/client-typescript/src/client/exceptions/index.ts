@@ -36,8 +36,11 @@ export class DAPException extends Error {
 	 * Machine-readable error code sent by the server, when the failure has one.
 	 *
 	 * Task failures carry one (`TASK_NOT_REGISTERED`, `TASK_AMBIGUOUS`,
-	 * `TASK_COMPLETED`, `TASK_STOPPED`); classify on it rather than on the
-	 * message text, which is written for people and may be reworded.
+	 * `TASK_COMPLETED`, `TASK_STOPPED`, and `TASK_ENV_CHANGED` when a `use()`
+	 * of a pipeline already running with other `ROCKETRIDE_*` values is
+	 * refused: restart the task to apply them, or pass `useExisting`; that
+	 * refusal lists the variables in `names`); classify on it rather than on
+	 * the message text, which is written for people and may be reworded.
 	 */
 	public readonly code?: string;
 
@@ -49,18 +52,46 @@ export class DAPException extends Error {
 	 */
 	public readonly hint?: string;
 
+	/**
+	 * The names the server's error packet lists beside its code, as structured
+	 * values to read instead of the message.
+	 *
+	 * A `TASK_ENV_CHANGED` refusal lists the `ROCKETRIDE_*` variables whose
+	 * values differ from those the running pipeline uses (names only, never a
+	 * value), so a caller can show them without parsing the message. Every
+	 * exception this SDK constructs sets the field: an empty array when the
+	 * packet lists none (any other failure, or a server that predates the
+	 * field). It is declared optional only so that an exception type of an
+	 * older contract, which predates the field, stays assignable to this one;
+	 * under strict typing read it as `err.names ?? []`.
+	 */
+	public readonly names?: readonly string[];
+
+	/**
+	 * Wraps a DAP error packet: its `message` becomes the error message, and
+	 * its `code`, `hint` and `names` are read into typed fields.
+	 *
+	 * @param dapResult - The server's error packet (or one the SDK built).
+	 */
 	constructor(dapResult: Record<string, unknown>) {
+		// Step 1: the message people read, and the whole packet for anything else it carries
 		const errorMessage = String(dapResult.message || 'Unknown DAP error');
 		super(errorMessage);
 		this.name = 'DAPException';
 		this.dapResult = dapResult || {};
 
+		// Step 2: the code and the hint, each only when the packet has one.
 		// Optional so a frozen contract floor, whose ConnectionException predates
 		// these fields, stays assignable where a callback takes one as a parameter.
 		const code = this.dapResult.code;
 		if (typeof code === 'string') this.code = code;
 		const hint = this.dapResult.hint;
 		if (typeof hint === 'string') this.hint = hint;
+
+		// Step 3: the listed names, always set: the string entries of the
+		// packet's list, or none. Optional in the type for the same floors.
+		const names = this.dapResult.names;
+		this.names = Array.isArray(names) ? names.filter((name): name is string => typeof name === 'string') : [];
 	}
 }
 

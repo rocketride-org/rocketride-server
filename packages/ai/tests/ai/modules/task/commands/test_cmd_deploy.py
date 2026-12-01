@@ -1403,6 +1403,132 @@ class TestStateAndSchedules:
 
 
 # ============================================================================
+# what takes a schedule — the source's kind
+# ============================================================================
+
+#: The services' declared ``sourceKind``, as the catalog serves them
+SOURCE_KINDS = {'webhook': 'request', 'chat': 'request', 'filesys': 'scan', 'telegram': 'listener'}
+
+#: A deployed version with one source of each kind, and a custom node the catalog does not know
+KINDS_ARTIFACT = {
+    'project_id': 'proj-1',
+    'components': [
+        {'id': 'webhook_1', 'provider': 'webhook', 'name': 'Inbox hook'},
+        {'id': 'files_1', 'provider': 'filesys'},
+        {'id': 'telegram_1', 'provider': 'telegram'},
+        {'id': 'custom_1', 'provider': 'my_custom_source'},
+    ],
+}
+
+
+@pytest.fixture
+def kinds(monkeypatch, account_stub):
+    """The deployed version holds one source of each kind; the catalog answers their declared kinds."""
+    import ai.modules.task.services_catalog as services_catalog
+
+    async def get_service(name):
+        """The catalog entry of ``name``: its declared kind, or nothing for a provider it does not know."""
+        # A provider the catalog does not know answers None
+        return {'sourceKind': SOURCE_KINDS[name]} if name in SOURCE_KINDS else None
+
+    account_stub.deployments_artifact.return_value = KINDS_ARTIFACT
+    monkeypatch.setattr(services_catalog, 'get_service', get_service)
+    return SOURCE_KINDS
+
+
+def _schedule(source, schedule='0 2 * * *', **extra):
+    """The schedule_set arguments for ``source`` on the team's deployment."""
+    return {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': source, 'schedule': schedule, **extra}
+
+
+class TestWhatTakesASchedule:
+    @pytest.mark.asyncio
+    async def test_a_request_source_takes_no_schedule_naming_it(self, account_stub, kinds):
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError) as err:
+            await conn._deploy_schedule_set({}, _schedule('webhook_1'))
+        assert str(err.value) == (
+            '"Inbox hook" is a request source: its callers start it, so it takes no schedule or run-now'
+        )
+        account_stub.deployments_schedule_set.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_scan_source_and_a_listener_with_a_window_take_one(self, account_stub, kinds):
+        conn = _make_conn(_account_info())
+        await conn._deploy_schedule_set({}, _schedule('files_1'))
+        await conn._deploy_schedule_set({}, _schedule('telegram_1', ttl=9 * 3600))
+        sources = [call.args[3] for call in account_stub.deployments_schedule_set.await_args_list]
+        assert sources == ['files_1', 'telegram_1']
+
+    @pytest.mark.asyncio
+    async def test_a_listener_without_a_window_is_refused(self, account_stub, kinds):
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match='"telegram_1" is a listener source: .*needs a run window'):
+            await conn._deploy_schedule_set({}, _schedule('telegram_1'))
+        account_stub.deployments_schedule_set.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_provider_the_catalog_does_not_know_is_schedulable(self, account_stub, kinds):
+        conn = _make_conn(_account_info())
+        await conn._deploy_schedule_set({}, _schedule('custom_1'))
+        account_stub.deployments_schedule_set.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_clearing_and_pausing_a_request_sources_schedule_are_always_allowed(self, account_stub, kinds):
+        # A stored schedule that no longer fits can always be removed or stopped
+        conn = _make_conn(_account_info())
+        await conn._deploy_schedule_set({}, _schedule('webhook_1', schedule='manual'))
+        assert account_stub.deployments_schedule_set.await_args.args[3:5] == ('webhook_1', None)
+        await conn._deploy_schedule_pause(
+            {}, {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': 'webhook_1'}
+        )
+        assert account_stub.deployments_schedule_set_paused.await_args.args[3:5] == ('webhook_1', True)
+
+    @pytest.mark.asyncio
+    async def test_run_now_is_refused_on_a_request_source_and_taken_by_a_listener(
+        self, account_stub, kinds, monkeypatch
+    ):
+        conn = _make_conn(_account_info())
+        dispatched = AsyncMock(return_value='=control/' + 'b' * 32)
+        monkeypatch.setattr('ai.modules.task.task_server_facade.start_server_task_as_team', dispatched)
+        with pytest.raises(ValueError, match='is a request source'):
+            await conn._deploy_run({}, {'projectId': 'proj-1', 'sourceId': 'webhook_1', 'teamId': '=team/team-1'})
+        dispatched.assert_not_awaited()
+        conn._test_scheduler.try_reserve_run.assert_not_called()
+
+        # A listener's run-now runs until it is stopped: no window needed
+        conn._server.control_by_key = MagicMock(
+            return_value=SimpleNamespace(address='acme.proj-1.telegram_1', control_id='=control/' + 'b' * 32)
+        )
+        await conn._deploy_run({}, {'projectId': 'proj-1', 'sourceId': 'telegram_1', 'teamId': '=team/team-1'})
+        dispatched.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_resume_meets_the_same_rule_as_a_set(self, account_stub, kinds):
+        conn = _make_conn(_account_info())
+        resume = {'projectId': 'proj-1', 'teamId': '=team/team-1'}
+
+        # A request source's stored schedule stays paused
+        with pytest.raises(ValueError, match='is a request source'):
+            await conn._deploy_schedule_resume({}, {**resume, 'sourceId': 'webhook_1'})
+
+        # A listener's resumes only with the window it was stored with
+        account_stub.deployments_get.return_value = {
+            **account_stub.deployments_get.return_value,
+            'schedules': {'telegram_1': {'cron': '0 8 * * *', 'paused': True}},
+        }
+        with pytest.raises(ValueError, match='needs a run window'):
+            await conn._deploy_schedule_resume({}, {**resume, 'sourceId': 'telegram_1'})
+        account_stub.deployments_schedule_set_paused.assert_not_awaited()
+        account_stub.deployments_get.return_value = {
+            **account_stub.deployments_get.return_value,
+            'schedules': {'telegram_1': {'cron': '0 8 * * *', 'paused': True, 'ttl': 9 * 3600}},
+        }
+        await conn._deploy_schedule_resume({}, {**resume, 'sourceId': 'telegram_1'})
+        assert account_stub.deployments_schedule_set_paused.await_args.args[3:5] == ('telegram_1', False)
+
+
+# ============================================================================
 # delete — one version's storage goes, apps and pipes through the one door
 # ============================================================================
 

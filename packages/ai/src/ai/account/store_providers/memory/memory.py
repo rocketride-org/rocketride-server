@@ -74,6 +74,28 @@ class MemoryStore(IStore):
         self._versions[filename] = self._versions.get(filename, 0) + 1
         return str(self._versions[filename])
 
+    async def write_bytes_if_absent(self, filename: str, data: bytes) -> bool:
+        """
+        Create a file holding ``data`` only when none is at ``filename``.
+
+        The check and the store run with no await between them, so on the
+        event loop that owns this store no other call can come between them.
+        Bytes are kept as the base class's ``write_bytes`` keeps them (latin-1
+        text), so ``read_bytes`` returns them unchanged.
+
+        Returns:
+            True when this call created the file; False when a file was already there.
+        """
+        # 1. A file already there is left as it is
+        filename = _check_path(filename)
+        if filename in self._files:
+            return False
+
+        # 2. Otherwise this call's bytes become it, versioned as every write is
+        self._files[filename] = data.decode('latin-1')
+        self._versions[filename] = self._versions.get(filename, 0) + 1
+        return True
+
     async def delete_file(self, filename: str, expected_version: Optional[str] = None) -> None:
         filename = _check_path(filename)
         if filename not in self._files:

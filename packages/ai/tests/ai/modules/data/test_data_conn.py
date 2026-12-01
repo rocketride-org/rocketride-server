@@ -18,8 +18,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import asyncio
+import threading
 
 import pytest
+from rocketlib import Ec
 
 from ai.modules.data import data_conn
 from ai.modules.data.data_conn import DataConn, DataConnPipe
@@ -680,9 +682,10 @@ def _make_text_conn(monkeypatch):
     conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
     entry = MagicMock(objectId='obj-1', objectFailed=False)
     entry.response.toDict = MagicMock(return_value={})
-    conn_pipe = DataConnPipe(
-        pipe_id=1, pipe=MagicMock(), mime_type='text/plain', lane='text', is_open=True, entry=entry
-    )
+    # The engine pipe accepts a cancel unless a test says its close pass has begun
+    pipe = MagicMock()
+    pipe.cancel.return_value = True
+    conn_pipe = DataConnPipe(pipe_id=1, pipe=pipe, mime_type='text/plain', lane='text', is_open=True, entry=entry)
     conn._pipe_map = {1: conn_pipe}
     return conn, conn_pipe
 
@@ -968,7 +971,8 @@ def test_record_hold_books_the_tree_less_its_queue_wait_and_closes_it(monkeypatc
 
 @pytest.mark.asyncio
 async def test_cancel_flags_the_pipe_and_keeps_the_binding(monkeypatch):
-    """One store on the engine pipe, no removal: the close that follows releases the slot."""
+    """The engine accepts, the record carries it, nothing is removed: the close that follows releases the slot."""
+    # The engine accepts the cancel (its close pass has not begun)
     conn, conn_pipe = _make_text_conn(monkeypatch)
 
     body = await conn._cancel({}, {'pipeId': 1})
@@ -1095,7 +1099,7 @@ async def test_cancel_reaches_a_text_request_while_its_close_runs(monkeypatch):
         raise refused
 
     conn_pipe.pipe.writeText.side_effect = write_text
-    conn_pipe.pipe.cancel.side_effect = flagged.set
+    conn_pipe.pipe.cancel.side_effect = _accepts(flagged)
 
     await conn._write({}, {'pipeId': 1, 'data': b'summarise this'})
     closing = asyncio.ensure_future(conn._close({}, {'pipeId': 1, '_caller': {'correlationId': 'req-a'}}))
@@ -1114,6 +1118,26 @@ async def test_cancel_reaches_a_text_request_while_its_close_runs(monkeypatch):
     assert 1 not in conn._closing
     with pytest.raises(ValueError, match='not found'):
         await conn._cancel({}, {'pipeId': 1})
+
+
+def _accepts(flagged):
+    """
+    An engine pipe's ``cancel`` that accepts the cancel and tells the waiting test it landed.
+
+    Args:
+        flagged: The event a node's work waits on until the cancel lands.
+
+    Returns:
+        The side effect: sets the event and answers True, as the engine does
+        before its close pass begins.
+    """
+
+    def cancel():
+        """Accept the cancel and let the work waiting for it go on."""
+        flagged.set()
+        return True
+
+    return cancel
 
 
 def _count_outcomes(monkeypatch):
@@ -1246,31 +1270,151 @@ async def test_a_cancelled_pipe_keeps_the_error_the_pipeline_already_recorded(mo
     conn_pipe.pipe.close.assert_called_once_with()
 
 
-@pytest.mark.asyncio
-async def test_a_cancel_once_the_nodes_close_the_object_is_refused_and_the_close_answers_its_result(monkeypatch):
-    """Once the object is in the nodes' close, whose hooks may commit it, a cancel is too late: refused, and the object completes."""
-    import threading
+class _TwoPassClose:
+    """
+    The engine pipe's close and cancel as the engine runs them: a flush pass a cancel can still stop, then a close pass it cannot.
 
-    # A json pipe (nothing held) whose close runs a node's close hook that
-    # finishes the object without a lane call, as a store committing at close
-    # does: it commits unless the object failed, once the test tried to cancel
-    conn, conn_pipe = _make_text_conn(monkeypatch)
-    completed, failed = _count_outcomes(monkeypatch)
+    ``cancel`` answers as the engine's does, ordered against the start of the
+    close pass by one lock (the engine's one atomic word): accepted until the
+    close pass begins, refused once it has. A cancel accepted by then fails the
+    object as the close pass begins, before any close hook, and the close then
+    raises the engine's Cancelled. ``flush_hook`` and ``close_hook`` stand for a
+    node's work in each pass; the close pass ends with a node committing the
+    object unless it failed, as a store does, recorded in ``commits``.
+    """
+
+    def __init__(self, entry, *, flush_hook=None, close_hook=None):
+        """
+        Start with the request neither cancelled nor closing.
+
+        Args:
+            entry: The object open on the pipe.
+            flush_hook: A node's work in the flush pass, skipped for a request cancelled before it.
+            close_hook: A node's work in the close pass, which always runs.
+        """
+        self.entry = entry
+        self.flush_hook = flush_hook
+        self.close_hook = close_hook
+        self.commits = []
+        self._lock = threading.Lock()
+        self._cancelled = False
+        self._closing = False
+
+    def cancel(self):
+        """Accept the cancel until the close pass begins; refuse it after, changing nothing."""
+        # Decided under the lock the close pass's start takes, so every cancel lands wholly on one side
+        with self._lock:
+            if self._cancelled:
+                return True
+            if self._closing:
+                return False
+            self._cancelled = True
+            return True
+
+    def close(self):
+        """Run the flush pass, then the close pass: the object is failed first when a cancel was accepted."""
+        # The flush pass: a request cancelled before it flushes nothing
+        if not self._cancelled and self.flush_hook is not None:
+            self.flush_hook()
+
+        # The close pass begins: from here a cancel is too late
+        with self._lock:
+            self._closing = True
+            cancelled = self._cancelled
+
+        # A cancel accepted before now fails the object before any close hook
+        if cancelled and not self.entry.objectFailed:
+            self.entry.completionCode(Ec.Cancelled, 'Pipeline request cancelled')
+
+        # The close hooks always run; the last commits the object unless it failed
+        if self.close_hook is not None:
+            self.close_hook()
+        self.commits.append(not self.entry.objectFailed)
+
+        # The engine answers a cancelled request's close with its code
+        if cancelled:
+            raise _cancelled_code()
+
+
+def _two_pass_close(conn_pipe, **hooks):
+    """
+    Put an engine with both passes behind a json pipe, its object failing when a completion code is set.
+
+    Args:
+        conn_pipe: The binding the test drives.
+        **hooks: ``flush_hook`` and ``close_hook`` for ``_TwoPassClose``.
+
+    Returns:
+        The engine stand-in.
+    """
+    # Nothing held on the json lane: the object's fate is the engine's close
     conn_pipe.lane = 'json'
     entry = conn_pipe.entry
-    working, tried = threading.Event(), threading.Event()
-    commits = []
+    entry.completionCode.side_effect = lambda *args: setattr(entry, 'objectFailed', True)
 
-    def close_hook():
-        """A node committing its object at close, unless the object failed."""
+    # The pipe's cancel and close are the engine's
+    engine = _TwoPassClose(entry, **hooks)
+    conn_pipe.pipe.cancel.side_effect = engine.cancel
+    conn_pipe.pipe.close.side_effect = engine.close
+    return engine
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_flush_pass_is_accepted_and_the_close_answers_cancelled(monkeypatch):
+    """A node still finishing its output when the caller cancels: the object fails before any close hook, and the close answers TASK_CANCELLED."""
+    from ai.constants import CONST_TASK_CANCELLED_CODE
+    from ai.modules.data.data_conn import RequestCancelled
+
+    # A node's flush runs until the test has tried to cancel
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    completed, failed = _count_outcomes(monkeypatch)
+    working, tried = threading.Event(), threading.Event()
+
+    def flush_hook():
+        """A node finishing its output, while the caller cancels."""
         working.set()
         assert tried.wait(10), 'the test never tried to cancel'
-        commits.append(not entry.objectFailed)
 
-    conn_pipe.pipe.close.side_effect = close_hook
+    engine = _two_pass_close(conn_pipe, flush_hook=flush_hook)
     await conn._write({}, {'pipeId': 1, 'data': b'{"k": 1}'})
 
-    # The cancel arrives while the hook runs: refused as too late
+    # The cancel arrives during the flush pass: the engine accepts it
+    closing = asyncio.ensure_future(conn._close({}, {'pipeId': 1}))
+    assert await asyncio.to_thread(working.wait, 10)
+    try:
+        assert await conn._cancel({}, {'pipeId': 1}) == {'pipeId': 1, 'cancelled': True}
+    finally:
+        tried.set()
+
+    # The object failed before the close hooks, so nothing committed it; the
+    # close answers with the request's code, counted failed
+    with pytest.raises(RequestCancelled) as err:
+        await closing
+    assert err.value.code == CONST_TASK_CANCELLED_CODE
+    assert engine.commits == [False]
+    assert failed == [len(b'{"k": 1}')] and completed == []
+    assert 1 not in conn._closing
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_once_the_close_pass_has_begun_is_refused_and_the_close_answers_its_result(monkeypatch):
+    """Once the engine's close pass has begun the command is complete: the cancel is refused as too late, and the object completes."""
+    # A node's close hook runs until the test has tried to cancel; the object
+    # is held here, since the pipe lets go of it once it is released
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    completed, failed = _count_outcomes(monkeypatch)
+    entry = conn_pipe.entry
+    working, tried = threading.Event(), threading.Event()
+
+    def close_hook():
+        """A node releasing what it holds, while the caller cancels."""
+        working.set()
+        assert tried.wait(10), 'the test never tried to cancel'
+
+    engine = _two_pass_close(conn_pipe, close_hook=close_hook)
+    await conn._write({}, {'pipeId': 1, 'data': b'{"k": 1}'})
+
+    # The cancel arrives during the close pass: the engine refuses it
     closing = asyncio.ensure_future(conn._close({}, {'pipeId': 1}))
     assert await asyncio.to_thread(working.wait, 10)
     try:
@@ -1279,15 +1423,37 @@ async def test_a_cancel_once_the_nodes_close_the_object_is_refused_and_the_close
     finally:
         tried.set()
 
-    # Nothing flagged the engine pipe or failed the object: the hook committed
-    # it, and the close answers with its result, counted completed
+    # Asked once, refused, nothing recorded or failed: the object committed,
+    # and the close answers with its result, counted completed
     body = await closing
-    conn_pipe.pipe.cancel.assert_not_called()
+    conn_pipe.pipe.cancel.assert_called_once_with()
+    assert not conn_pipe.cancelled
     entry.completionCode.assert_not_called()
-    assert commits == [True]
+    assert engine.commits == [True]
     assert body['objectId'] == 'obj-1' and 'error' not in body
     assert completed == [len(b'{"k": 1}')] and failed == []
     assert 1 not in conn._closing
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('cancelled_answer, logged', [(True, False), (False, True)])
+async def test_a_cancelled_close_expects_the_engines_cancelled_answer_and_logs_any_other_error(
+    monkeypatch, cancelled_answer, logged
+):
+    """The engine refuses a cancelled request's flush pass, so its close raises Cancelled: expected, not logged. A hook's own error is."""
+    from ai.modules.data.data_conn import RequestCancelled
+
+    # A cancelled request whose engine close raises the request's code, or a hook's own error
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    conn._cleanup_pipe = MagicMock()
+    conn_pipe.pipe.close.side_effect = _cancelled_code() if cancelled_answer else RuntimeError('a hook blew up')
+    await conn._cancel({}, {'pipeId': 1})
+
+    # Either way the close answers cancelled; only the unexpected error is logged
+    with pytest.raises(RequestCancelled):
+        await conn._close({}, {'pipeId': 1})
+    messages = [str(call.args[0]) for call in conn.debug_message.call_args_list]
+    assert any('Error closing the cancelled pipe' in message for message in messages) is logged
 
 
 @pytest.mark.asyncio
@@ -1314,7 +1480,7 @@ async def test_a_cancel_while_the_last_node_takes_the_text_fails_the_object_befo
         order.append(('text',))
 
     conn_pipe.pipe.writeText.side_effect = last_node
-    conn_pipe.pipe.cancel.side_effect = flagged.set
+    conn_pipe.pipe.cancel.side_effect = _accepts(flagged)
     conn_pipe.entry.completionCode.side_effect = lambda *args: order.append(('failed', args[0]))
     conn_pipe.pipe.close.side_effect = lambda: order.append(('close',))
     await conn._write({}, {'pipeId': 1, 'data': b'summarise this'})
@@ -1362,7 +1528,7 @@ async def test_a_cancel_accepted_while_the_text_flush_fails_still_fails_the_obje
             return real_decoder.decode(data, final=final)
 
     conn_pipe.text_decoder = _DecoderThatWaitsForTheCancel()
-    conn_pipe.pipe.cancel.side_effect = flagged.set
+    conn_pipe.pipe.cancel.side_effect = _accepts(flagged)
 
     # The order the object is failed and closed in
     order = []
@@ -1539,3 +1705,43 @@ async def test_a_cancelled_pipe_refuses_a_tool_dispatch_before_any_candidate_run
             {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, 'pipeId': 1, '_caller': {'userId': 'u1'}},
         )
     pipe.pyInstance.invoke.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# release — the server ends a global key's IGlobals on every node
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_release_ends_the_keys_iglobals_off_the_event_loop(monkeypatch):
+    """The engine call gets the key alone, on a worker thread; no pipe, no slot, no target is touched."""
+    import threading
+
+    calls = []
+    monkeypatch.setattr(data_conn, 'releaseGlobals', lambda key: calls.append((key, threading.get_ident())))
+    conn = _make_conn()
+    conn._pipe_map = {}
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
+
+    body = await conn.on_rrext_process(
+        {'command': 'rrext_process', 'arguments': {'subcommand': 'release', 'globalKey': 'k' * 64}}
+    )
+
+    assert body == {'globalKey': 'k' * 64, 'released': True}
+    assert [key for key, _ in calls] == ['k' * 64]
+    assert calls[0][1] != threading.get_ident(), 'the engine call runs off the event loop'
+    assert conn._pipe_map == {}
+    conn._server._target.getPipe.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('arguments', [{}, {'globalKey': ''}, {'globalKey': None}, {'globalKey': ['k']}])
+async def test_release_without_a_key_is_refused_and_ends_nothing(monkeypatch, arguments):
+    """No key, an empty one or one that is not a string: refused before the engine is called."""
+    calls = []
+    monkeypatch.setattr(data_conn, 'releaseGlobals', lambda key: calls.append(key))
+    conn = _make_conn()
+
+    with pytest.raises(ValueError, match='No globalKey'):
+        await conn._release({}, arguments)
+    assert calls == []

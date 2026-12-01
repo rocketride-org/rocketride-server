@@ -52,6 +52,7 @@ from enum import Enum
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple, Optional
 
+from .audience import AudienceError, parse_owner
 from .models import RequestContext, resolve_task_permissions, team_id_of_name
 from .roots import (
     KIND_CONTROL,
@@ -203,6 +204,13 @@ def mint_directory_url(dir_path: str, entry_file: str, expires_in: int = 86400, 
 # invisible in listings (cmd_store filters) and denied on access.
 SYSTEM_TREES = frozenset({'.logs', '.deployments'})
 
+# The NODES' folder at the root of every file space (a user's, a team's, an
+# org's), beside .projects and .agents: a node's self.files reaches this
+# folder of the scope its binding resolves to, any path inside it and nothing
+# outside it. Not a system tree: whoever may open the file space sees it and
+# may read what nodes left there through the file API like any folder.
+NODE_STORAGE = '.node-storage'
+
 # Everything outside the system trees requires the file-storage permission.
 _DEFAULT_PERMISSION = 'task.store'
 
@@ -324,44 +332,35 @@ def validate_storage_root(root: str) -> str:
     return '/'.join(segments)
 
 
-def storage_root_for(owner_kind: str, user_id: str, team_id: str, project_id: str, org_id: str = '') -> str:
-    """The storage anchor of a control's owner: where its nodes' plain paths resolve (plan 2.5, 5.7).
+def node_storage_root(owner: str) -> str:
+    """
+    Where a node's ``self.files`` resolves for one scope: the ``.node-storage`` folder of that scope's file space.
 
-    A TEAM-owned run (a @team deploy) anchors in a task-specific subtree of
-    TEAM storage, so teammates can watch and replay it and two deployments
-    never share working storage; an ORG-owned run anchors the same way in the
-    org's tree; a USER-owned run (an interactive run, a personal @me deploy)
-    anchors in the owner's whole user tree, private and never colliding with
-    the team's run of the same project. Node-level paths are identical in all.
+    One folder per file space, shared by every node of every pipeline that
+    resolves to the scope (no per-node or per-pipeline subfolder): nodes
+    keep apart by the names they choose, as tables of one database do.
 
     Args:
-        owner_kind: ``'team'``, ``'org'`` or ``'user'``.
-        user_id: The owning (or launching) user.
-        team_id: The owning team of a team-owned run.
-        project_id: The pipeline's short id.
-        org_id: The owning org of an org-owned run.
+        owner: The resolved scope identity (``=user/<uid>``, ``=team/<tid>``
+            or ``=org/<oid>``, ``door_scope.DoorScope.owner``).
 
     Returns:
-        The validated root.
+        ``users/<uid>/files/.node-storage``, ``teams/<tid>/files/.node-storage``
+        or ``orgs/<oid>/files/.node-storage``, validated.
 
     Raises:
-        ValueError: There is no owner to anchor in (an anonymous run), an
-            identifier is not a path-safe segment, or the owner kind is
-            unknown.
+        ValueError: The owner is not kind-qualified, or its id is not a
+            path-safe segment.
     """
-    if owner_kind == 'team':
-        if not team_id or not project_id:
-            raise ValueError('team-owned runs require a team_id and a project_id for their storage anchor')
-        return validate_storage_root(f'teams/{team_id}/files/tasks/{project_id}')
-    if owner_kind == 'org':
-        if not org_id or not project_id:
-            raise ValueError('org-owned runs require an org_id and a project_id for their storage anchor')
-        return validate_storage_root(f'orgs/{org_id}/files/tasks/{project_id}')
-    if owner_kind != 'user':
-        raise ValueError(f'Unknown owner kind for a storage anchor: {owner_kind!r}')
-    if not user_id:
-        raise ValueError('a run with no owner has no storage anchor')
-    return validate_storage_root(f'users/{user_id}/files')
+    # Step 1: the scope's kind and id; parse_owner refuses a bare id and every other spelling
+    try:
+        decoded = parse_owner(str(owner or ''))
+    except AudienceError:
+        raise ValueError(f'a node storage scope is =user/<uid>, =team/<tid> or =org/<oid>, got {owner!r}') from None
+
+    # Step 2: the reserved folder at the root of that kind's file space,
+    # validated as every engine anchor is (an id that is no path segment fails)
+    return validate_storage_root(f'{_PHYSICAL_ROOTS[decoded.kind]}/{decoded.id}/files/{NODE_STORAGE}')
 
 
 def _resolve_team_name(account_info, name: str) -> str:
@@ -384,9 +383,9 @@ class DeclaredRoot(NamedTuple):
     """
     One root a pipeline declared (``"roots": ["@Development/kb"]``), resolved through its run's owner (plan 2.5).
 
-    ``self.files`` admits a rooted path only under a declared root: the same
-    tree (a team by the name it was declared by, ignoring case, or by its id;
-    the org as ``@org`` or by its id) and the declared path or below it.
+    Resolved when a control starts, so a root the owner could not reach
+    refuses the start. ``self.files`` does not read it: a node's files are
+    the ``.node-storage`` folder of the scope its binding resolves to.
 
     Attributes:
         kind: ``team`` or ``org``.
@@ -403,17 +402,6 @@ class DeclaredRoot(NamedTuple):
     rest: str
     physical: str
     text: str
-
-    def admits(self, root: Root, rest: str) -> bool:
-        """Whether a parsed node path (``root`` and its ``rest``) is under this declaration."""
-        if root.kind != self.kind:
-            return False
-        if root.by_id:
-            if root.ref != self.ref_id:
-                return False
-        elif self.kind == KIND_TEAM and (not self.name_key or team_name_key(root.ref) != self.name_key):
-            return False
-        return not self.rest or rest == self.rest or rest.startswith(self.rest + '/')
 
 
 def declared_roots(
@@ -501,7 +489,6 @@ def resolve_scope(
     client_id: str,
     normalized: str,
     engine_root: 'Optional[str]' = None,
-    declared: 'tuple[DeclaredRoot, ...]' = (),
 ) -> 'tuple[str, str, str]':
     """Authorize and resolve a normalized path to its physical scope root.
 
@@ -512,11 +499,10 @@ def resolve_scope(
 
     Who may resolve what (plan 2.5):
       - ``ctx.source == 'engine'`` (a node's ``self.files``): plain paths
-        land in the run's storage anchor; a team or org root only under a
-        root the pipeline DECLARED (``declared``, resolved through the run's
-        owner when its control started); every other root (``@me/`` and
-        ``=user/`` always) and every system tree is rejected — an
-        LLM-generated path can never reach a root nobody declared.
+        only, landing in the ``.node-storage`` folder the door resolved
+        (``engine_root``, ``node_storage_root``); every root is rejected
+        (the door consumed the one scope word a path may begin with), so
+        an LLM-generated path never leaves that folder.
       - ``'internal'`` sysPermission (trusted subsystems: the run-log writer,
         the deploy commands): they hold ids, so they write ``=`` roots,
         resolved by id with no checks, system trees included. A team name or
@@ -542,23 +528,20 @@ def resolve_scope(
     rest = root.rest
     own = root.kind in (KIND_NONE, KIND_ME)
 
-    # -- Engine (a node's self.files): most restricted — plain paths, no system trees
-    # Every path is relative to the binding owner's storage anchor (chroot
-    # semantics, storage_root_for): the owner's whole tree for dev runs, a
-    # task-specific team subtree for deploy runs — so node-level paths are
-    # identical in both modes and can never leave the anchor.
+    # -- Engine (a node's self.files): most restricted — plain paths under .node-storage
+    # Every path is relative to the .node-storage folder of the scope the
+    # door resolved (chroot semantics, node_storage_root). The root kinds are
+    # refused here whatever the door did before: normalization already
+    # refused '..', so nothing a node writes resolves outside that folder.
     if ctx.source == 'engine':
-        if _system_tree(rest):
-            raise PermissionError(f'{_system_tree(rest)}/ is not available in the engine context')
-        if root.kind == KIND_NONE:
-            return ('own', engine_root or f'users/{client_id}/files', rest)
-        match = next((entry for entry in declared if entry.admits(root, rest)), None)
-        if match is None:
+        if root.kind != KIND_NONE:
             raise PermissionError(
-                f'{format_root(root.kind, root.ref, root.by_id)}/ is not a root this pipeline declares '
-                '(list it in the pipeline\'s "roots")'
+                f'{format_root(root.kind, root.ref, root.by_id)}/ leaves {NODE_STORAGE}: a node reaches only '
+                f'the {NODE_STORAGE} folder of its scope (name a scope word at most, first, as "@team/x")'
             )
-        return (root.kind, match.physical, rest)
+        if not engine_root:
+            raise PermissionError(f'a node has no {NODE_STORAGE} folder to resolve {normalized!r} in')
+        return ('own', engine_root, rest)
 
     account_info = ctx.account_info
     if account_info is None:
@@ -717,7 +700,6 @@ class FileStore:
         client_id: str,
         ctx: RequestContext,
         root: 'Optional[str]' = None,
-        declared: 'tuple[DeclaredRoot, ...]' = (),
     ):
         """Bind this instance to its owning Store, account, and identity.
 
@@ -728,17 +710,14 @@ class FileStore:
             ctx: REQUIRED per-request identity (the handler's ctx, or
                  RequestContext.internal()/engine() for server subsystems) —
                  omission is a TypeError, not a silently-unauthorized store.
-            root: ENGINE contexts only — the storage anchor of the binding's
-                  owner (``storage_root_for``); every plain path a node's
-                  ``self.files`` speaks resolves relative to it (chroot
-                  semantics), so dev and deploy runs use identical
-                  node-level paths. Validated by ``validate_storage_root``;
-                  forbidden for other identities (their anchor is their own
-                  namespace).
-            declared: ENGINE contexts only — the roots the binding's pipeline
-                  declared, resolved through its owner (``declared_roots``):
-                  the team and org paths ``self.files`` admits beyond the anchor.
+            root: ENGINE contexts only, and required there — the
+                  ``.node-storage`` folder of the scope the binding resolved
+                  (``node_storage_root``); every path a node's ``self.files``
+                  speaks resolves relative to it (chroot semantics).
+                  Validated by ``validate_storage_root``; forbidden for other
+                  identities (their anchor is their own namespace).
         """
+        # Step 1: the account id that anchors plain paths, one path-safe segment
         if not client_id:
             raise ValueError('client_id is required')
         if '/' in client_id or '\\' in client_id:
@@ -747,18 +726,22 @@ class FileStore:
             raise ValueError('client_id must not be "." or ".."')
         if not isinstance(ctx, RequestContext):
             raise TypeError('ctx must be a RequestContext')
+
+        # Step 2: an engine context resolves inside its root and nowhere else,
+        # so it cannot be built without one; no other identity takes one
         if root is not None:
             if ctx.source != 'engine':
                 raise ValueError('storage root overrides exist for engine contexts only')
             root = validate_storage_root(root)
-        if declared and ctx.source != 'engine':
-            raise ValueError('declared roots exist for engine contexts only')
+        elif ctx.source == 'engine':
+            raise ValueError(f'an engine context needs its {NODE_STORAGE} root')
+
+        # Step 3: the shared backend and registries, and this view's identity
         self._owner = owner
         self._store: IStore = owner._store
         self._client_id = client_id
         self._ctx = ctx
         self._root = root
-        self._declared = tuple(declared)
 
     # Shared single-process guards live on the owning Store so every
     # FileStore instance — regardless of which user or identity constructed
@@ -1012,17 +995,8 @@ class FileStore:
             StorageError: If the value is not serialisable, exceeds
                 MAX_CHUNK_SIZE, or the write fails.
         """
-        try:
-            # allow_nan=False: NaN/Infinity would serialize to text the
-            # browser's JSON.parse rejects, making the file unreadable.
-            payload = json.dumps(value, indent=2, allow_nan=False).encode('utf-8')
-        except (TypeError, ValueError) as exc:
-            raise StorageError(f'Value is not JSON-serialisable for {path}: {exc}') from exc
-
-        # One message carries the whole document, so it is bounded by the
-        # same chunk ceiling a single fs_write is.
-        if len(payload) > MAX_CHUNK_SIZE:
-            raise StorageError(f'JSON payload for {path} exceeds {MAX_CHUNK_SIZE} bytes; use the streaming handle API')
+        # The document's bytes, refused before any write when the value cannot be stored whole
+        payload = self._json_payload(path, value)
 
         # Go through the raw store operation, not self.write(): the handle
         # API registers a committable handle that disconnect cleanup would
@@ -1037,6 +1011,64 @@ class FileStore:
         finally:
             self._write_locks.discard(full_path)
         return len(payload)
+
+    async def create_json(self, path: str, value: Any) -> bool:
+        """
+        Create a JSON document only when no file is at ``path``, atomically.
+
+        Of any number of concurrent calls for one path, from any number of
+        servers sharing the backend, exactly one creates the document and the
+        others leave it as it is: the backend's own create-if-absent primitive
+        decides (``IStore.write_bytes_if_absent``), so a value proposed by
+        several callers at once settles on one. A reader sees no document or
+        the whole of it. A caller that needs the stored value reads it back
+        after a False.
+
+        Args:
+            path: Relative path within the account store.
+            value: Any JSON-serialisable value.
+
+        Returns:
+            True when this call created the document; False when a file was already there.
+
+        Raises:
+            StorageError: If the value is not serialisable, exceeds
+                MAX_CHUNK_SIZE, the path is open for writing here, or the
+                write fails.
+        """
+        # 1. The document, bounded as put_json's is
+        payload = self._json_payload(path, value)
+
+        # 2. The single-process write lock, as put_json holds it, then the backend's atomic create
+        full_path = self._full_path(path)
+        if full_path in self._write_locks:
+            raise StorageError(f'File already open for writing: {path}')
+        self._write_locks.add(full_path)
+        try:
+            return await self._store.write_bytes_if_absent(full_path, payload)
+        finally:
+            self._write_locks.discard(full_path)
+
+    @staticmethod
+    def _json_payload(path: str, value: Any) -> bytes:
+        """
+        The bytes a JSON document is stored as, bounded so one channel message carries it whole.
+
+        Raises:
+            StorageError: If the value is not serialisable or exceeds MAX_CHUNK_SIZE.
+        """
+        try:
+            # allow_nan=False: NaN/Infinity would serialize to text the
+            # browser's JSON.parse rejects, making the file unreadable.
+            payload = json.dumps(value, indent=2, allow_nan=False).encode('utf-8')
+        except (TypeError, ValueError) as exc:
+            raise StorageError(f'Value is not JSON-serialisable for {path}: {exc}') from exc
+
+        # One message carries the whole document, so it is bounded by the
+        # same chunk ceiling a single fs_write is.
+        if len(payload) > MAX_CHUNK_SIZE:
+            raise StorageError(f'JSON payload for {path} exceeds {MAX_CHUNK_SIZE} bytes; use the streaming handle API')
+        return payload
 
     async def get_json(self, path: str) -> Any:
         """
@@ -1504,9 +1536,7 @@ class FileStore:
         validated = self._validate_path(path)
         # resolve_scope hands back the kind it parsed — no second parse; the
         # scope-root guards key off (kind, rest).
-        kind, scope_root, rest = resolve_scope(
-            self._ctx, self._client_id, validated, engine_root=self._root, declared=self._declared
-        )
+        kind, scope_root, rest = resolve_scope(self._ctx, self._client_id, validated, engine_root=self._root)
         full = f'{scope_root}/{rest}' if rest else scope_root
         return full, kind, rest
 

@@ -11,12 +11,12 @@ the retired dev-overlay module: publish refreshes are platform behavior,
 not a dev feature, and they outlive the dev overlay's removal.
 """
 
-from typing import Any
+from typing import Any, Sequence
 
 from rocketlib import debug
 
 
-async def push_account(server: Any, user_id: str) -> None:
+async def push_account(server: Any, user_id: str, removed: Sequence[str] = ()) -> None:
     """
     Push the rebuilt account payload to every open connection of ONE user.
 
@@ -30,6 +30,11 @@ async def push_account(server: Any, user_id: str) -> None:
     Args:
         server:  TaskServer instance (holds the connection registry).
         user_id: The only user whose connections receive the push.
+        removed: The names ``desktop_remove`` just took off the desktop.
+                 On OSS each pipe among them rides this one push with
+                 ``onDesktop: False``, as an app off the desktop rides every
+                 push, so the user's other sessions stop offering Open. The
+                 SaaS rebuild does not read them.
     """
     from ai.account import account
 
@@ -57,7 +62,25 @@ async def push_account(server: Any, user_id: str) -> None:
                 # The OSS authenticate() decoration already rode in with the
                 # rebuilt list (free + the user's real desktop membership);
                 # the desktop's agents follow, as authenticate() appends them.
-                info.apps = [a for a in apps if a.get('id')] + await account.desktop_pipe_tiles(info)
+                listed = [a for a in apps if a.get('id')] + await account.desktop_pipe_tiles(info)
+
+                # A pipe just taken off the desktop is in neither part, so a
+                # session merging this push by id would keep showing it as
+                # held: it follows, off the desktop, resolved as this
+                # connection's identity reaches it. A name already listed
+                # (an app, or a pipe added back meanwhile) is left as listed,
+                # and a failed lookup costs the extra entries, never the push.
+                shown = {a.get('id') for a in listed}
+                gone = [name for name in removed if name not in shown]
+                if gone:
+                    from ai.account.pipe_deploy import removed_pipe_entries
+
+                    try:
+                        listed += await removed_pipe_entries(account, info, gone)
+                    except Exception as exc:
+                        debug(f'[manifest_push] removed agents could not be resolved: {exc}')
+
+                info.apps = listed
                 await conn.send_event('apaext_account', body=info.to_push_result())
             except Exception as exc:
                 debug(f'[manifest_push] OSS account push failed: {exc}')

@@ -152,7 +152,8 @@ export enum EVENT_TYPE {
  * Action Types:
  * - 'running': Lists all currently running tasks for the client's API key
  * - 'begin': Notifies that a new task has started execution
- * - 'end': Notifies that a task has completed or terminated
+ * - 'end': Notifies that a task has completed or terminated (`reason: 'restart'`
+ *   when a restart moved its control off its engine)
  *
  * Event Flow:
  * 1. Client subscribes to EVENT_TYPE.TASK
@@ -217,6 +218,15 @@ interface TaskEventEnd {
 	projectId: string;
 	/** Source component identifier. */
 	source: string;
+	/**
+	 * Why the run ended, when the server says. `'restart'` when a restart
+	 * moved the control off its engine: its run ended, its status reads
+	 * stopped with `awaitingRequestAfterRestart`, and its next request sends
+	 * `begin` as any engine start does. An engine that stopped for a reason
+	 * names it too (`'user'`, `'ttl'`, and `'restart'` when a restart let its
+	 * last hold go). Absent when the run ended on its own.
+	 */
+	reason?: string;
 }
 
 /** A task has been restarted. */

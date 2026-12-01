@@ -209,11 +209,13 @@ class IEndpointBase:
     @property
     def files(self) -> NodeFiles:
         """
-        The owner's file store for engine-level work: a source's scan (plan 5.7).
+        The ``.node-storage`` folder for engine-level work: a source's scan (plan 5.7).
 
-        Engine-level work belongs to no binding, so the server answers it only
-        on an engine that exactly one control holds, and resolves the store
-        for that control. Work inside a binding uses the instance's own
+        Engine-level work belongs to no binding and has no caller, so the
+        server answers it only on an engine that exactly one control holds,
+        and resolves the scope through the rung that control was started from
+        (a person's run that person, a team deployment the team, an org
+        deployment the org). Work inside a binding uses the instance's own
         ``self.files``.
         """
         return NodeFiles('')
@@ -295,17 +297,20 @@ class IFilterGlobal(IServiceGlobal, Protocol):
     """
 
     """
-    The control this IGlobal belongs to (plan 4.1 rule 1): the id the server
-    minted for it, transient, never a storage key. Empty for the default
-    IGlobal of a binding the engine opened itself (a scan source).
+    Empty for an IGlobal built under a global key: every control of the same
+    resolved configuration shares that IGlobal (plan 4.1 rule 1), so it names
+    none of them; a binding's own control is ``self.caller.controlId`` on
+    the instance. Also empty for the default IGlobal of a binding the engine
+    opened itself (a scan source). Transient, never a storage key.
     """
     controlId: str
 
     """
-    The control's node configuration, as the server delivered it with the
-    control's open: env-expanded, a tree addressed by the schema's paths, an
-    OWNED dict built by the engine at slot build (never a view into engine
-    memory). One IGlobal, one control, one config.
+    The node configuration, as the server delivered it with the open of the
+    IGlobal's first binding: env-expanded, a tree addressed by the schema's
+    paths, an OWNED dict built by the engine at slot build (never a view
+    into engine memory). One IGlobal, one resolved configuration: every
+    control sharing it carries exactly this config.
     """
     connConfig: Dict
 
@@ -334,14 +339,20 @@ class IGlobalBase:
     """
     Base class for all IGlobals.
 
-    One IGlobal per CONTROL per node (plan 4.1 rule 1): the engine builds it
-    on the control's first request, from the config that rode the control's
-    open, and ends it after the control has been idle for a while. Everything
-    a control needs across its requests - clients, pools, sessions, handles -
-    is built here in ``beginGlobal`` from ``self.config`` and closed in
-    ``endGlobal``. An instance reaches only its own control's IGlobal, so no
-    other control's data is ever on it; but the bindings of ONE control run
-    concurrently on the same IGlobal. The engine's slot lock serializes the
+    One IGlobal per GLOBAL KEY per node (plan 4.1 rule 1): the server keys
+    every control by a hash of its whole resolved configuration, so the
+    controls of one configuration (callers of one pipeline with the same
+    values) share one IGlobal and a control of another configuration gets its
+    own. The engine builds it on the key's first request, from the config
+    that rode that open, and ends it when the server releases the key (the
+    last control using it on the engine ended) or after it has been idle for
+    a while. Everything the configuration needs across requests - clients,
+    pools, sessions, handles - is built here in ``beginGlobal`` from
+    ``self.config`` and closed in ``endGlobal``. An instance reaches only the
+    IGlobal of its own configuration, but that IGlobal may serve several
+    callers: per-caller state belongs on the instance (``self.caller``,
+    ``self.state``), never here, and the bindings of every control sharing
+    it run concurrently on it. The engine's slot lock serializes the
     build, the end and the claim of a binding, not the node's own methods:
     mutable state read across I/O that releases the GIL, and a client that
     is not thread-safe, still need their own lock here.
@@ -730,11 +741,29 @@ class IServiceFilterInstance(Protocol):
         pass
 
     def closing(self) -> None:
-        """Perform any actions required before closing."""
+        """Run the flush pass on the nodes below: each finishes producing its output.
+
+        Refused with ``Ec.Cancelled`` once the request is cancelled.
+        """
         pass
 
     def close(self) -> None:
-        """Close the instance."""
+        """Run the close pass on the nodes below: each releases what it holds. Never refused."""
+        pass
+
+    def cancel(self) -> bool:
+        """
+        Cancel the request this pipe serves, from any thread.
+
+        Accepted until the pipe's close pass begins: the call in flight fails at
+        its next node boundary with ``Ec.Cancelled``, the flush pass stops at the
+        next node, and the object fails before any node's ``close()``. Refused
+        once the close pass has begun: the command is complete, and its real
+        result is returned.
+
+        Returns:
+            bool: True when the request is cancelled; False when the cancel is too late.
+        """
         pass
 
 
@@ -772,8 +801,9 @@ class IFilterInstance(IServiceFilterInstance, Protocol):
 # The wrapper below closes that for every node at once. It counts the bytes a
 # stream receives, compares them against the size the stream's own BEGIN
 # declared, and calls the node's own END handler for a stream that got
-# everything it promised — before letting the next BEGIN through. Consumers see
-# whole streams and need no bookkeeping of their own.
+# everything it promised — before letting the next BEGIN through, and before
+# the node's flush, where it writes its output. Consumers see whole streams and
+# need no bookkeeping of their own.
 # =========================================================================
 
 #: Doc.type values marking a media BEGIN payload as a stream descriptor. Mirrors
@@ -858,6 +888,20 @@ class _AviLane:
         self.written = 0
         self.late = 0
 
+    @property
+    def complete(self) -> bool:
+        """
+        Whether the stream received exactly the bytes its BEGIN declared, and at least one.
+
+        The declared size is the only completeness signal a lane has: a stream that declared none, fell short,
+        ran over or carried nothing is not complete, so nothing is ever committed on a guess.
+
+        Returns:
+            bool: True when an END may be delivered in the producer's place.
+        """
+        # A known size, met exactly, by a stream that carried something
+        return self.declared is not None and self.written == self.declared and self.written > 0
+
 
 def _avi_media_wrapper(method: Callable, lane: str) -> Callable:
     """
@@ -939,6 +983,101 @@ def _avi_close_wrapper(method: Callable) -> Callable:
     return wrapper
 
 
+def _avi_flush_wrapper(method: Callable) -> Callable:
+    """
+    Wrap flush(), or its older name closing(), so a byte-complete stream gets its END before the node's own flush.
+
+    The engine calls one of the two names; a call under the other reaches the node's hook through the base's
+    ``flush`` or ``closing``, and a node subclassing another reaches the parent's wrapper through ``super()``.
+    However the call arrives, the settle runs once per flush call, in the outermost wrapper.
+
+    Args:
+        method (Callable): The subclass's own ``flush`` or ``closing``.
+
+    Returns:
+        Callable: The wrapping hook, stamped so it is never wrapped twice.
+    """
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        # Step 1: reached from inside another flush wrapper (super(), or the base running one name as the other):
+        # that one settled already, so this passes straight through
+        if getattr(self, '_avi_flushing', False):
+            return method(self, *args, **kwargs)
+
+        # Step 2: the complete streams are ended first, so the node's flush writes their output with the rest;
+        # then the node's own body, with the flag held so an inner wrapper does not settle again
+        self._avi_flushing = True
+        try:
+            self._avi_settle_complete_lanes()
+            return method(self, *args, **kwargs)
+        finally:
+            self._avi_flushing = False
+
+    wrapper.__avi_normalized__ = True
+    return wrapper
+
+
+def _avi_default_hook(self, *args, **kwargs) -> None:
+    """
+    The body of a per-object hook a media node does not define: nothing of its own.
+
+    The wrapper around it (``_avi_open_wrapper``, ``_avi_flush_wrapper``, ``_avi_close_wrapper``) does the work;
+    this only stands where the node's own body would.
+
+    Args:
+        *args: What the engine passes the hook (``open`` gets the object), unused.
+        **kwargs: Unused.
+    """
+    return None
+
+
+def _avi_default_hooks(cls: type) -> None:
+    """
+    Give a node class that consumes a media lane the per-object hooks it does not define, so the engine calls them.
+
+    The engine calls a node's ``open``, its flush hook (``flush``, or ``closing``, the older name) and ``close`` only
+    when the node's class defines them: it probes each name against ``IInstanceBase``'s (python-instance.cpp). The
+    settle those base bodies carry therefore never ran for a node defining none of them, though it consumes media:
+    a byte-complete stream got no END before the flush pass (so text its END produces missed a downstream node that
+    writes at its own flush), an unfinished one was never settled or reported at close, and an object's leftover
+    END debt crossed into the next object. Each missing hook is given here as the normalization's wrapper around a
+    body that does nothing else, which the engine's probe counts as defined. A node that consumes no media lane has
+    no stream to settle, and is left with the hooks it defines.
+
+    Each is decided by plain lookup, the engine's own test (``_overrides``): a default is given only under a name the
+    class resolves to the base's. The one correction after that is for a subclass defining ``closing`` under a parent
+    given the default ``flush``: it takes the base's ``flush`` back, so the engine, which calls ``flush`` when it
+    finds both names, calls that ``closing``. This follows single inheritance of node classes (``IInstanceBase``).
+
+    Args:
+        cls: The node class being created.
+    """
+    # Step 1: only a node that consumes a media lane has streams to settle
+    if not any(_overrides(cls, name) for name in _AVI_MEDIA_METHODS):
+        return
+
+    # Step 2: open clears what the last object left and close settles what is still open, where the node (or a
+    # class between it and the base) defines neither
+    for name, wrap in (('open', _avi_open_wrapper), ('close', _avi_close_wrapper)):
+        if not _overrides(cls, name):
+            hook = wrap(_avi_default_hook)
+            hook.__avi_default__ = True
+            setattr(cls, name, hook)
+
+    # Step 3: the flush hook, under the name the engine calls first, where the node defines neither name: it
+    # ends every byte-complete stream before the flush pass reaches the nodes downstream
+    if not _overrides(cls, 'flush') and not _overrides(cls, 'closing'):
+        hook = _avi_flush_wrapper(_avi_default_hook)
+        hook.__avi_default__ = True
+        setattr(cls, 'flush', hook)
+
+    # Step 4: a class defining closing under a parent given that default flush takes the base's flush back, so the
+    # engine finds no flush in front of the closing and calls the closing, which its own wrapper settles
+    if _overrides(cls, 'closing') and getattr(cls.flush, '__avi_default__', False):
+        setattr(cls, 'flush', IInstanceBase.flush)
+
+
 # =========================================================================
 # The caller of a binding (plan 4.1 rule 7)
 #
@@ -963,6 +1102,7 @@ class Caller(NamedTuple):
     """
 
     controlId: str  #: The control the call came through (transient; never a storage key).
+    globalKey: str  #: The key of the IGlobal the binding runs on, shared by controls of one configuration.
     userId: str  #: The calling user.
     teamId: str  #: The team whose environment the control runs with.
     orgId: str  #: The caller's organization.
@@ -977,6 +1117,7 @@ class Caller(NamedTuple):
 #: The caller of a binding that has none (a scan source's own binding, a test).
 NO_CALLER = Caller(
     controlId='',
+    globalKey='',
     userId='',
     teamId='',
     orgId='',
@@ -1031,6 +1172,7 @@ def freeze_caller(envelope: Any) -> Caller:
     env = envelope.get('env') if isinstance(envelope.get('env'), Mapping) else {}
     return Caller(
         controlId=text('controlId'),
+        globalKey=text('globalKey'),
         userId=text('userId'),
         teamId=text('teamId'),
         orgId=text('orgId'),
@@ -1090,6 +1232,24 @@ class BindingLogger:
         monitorSSE(self.pipeId, type, data or None, self.traceId)
 
 
+def _overrides(cls: type, name: str) -> bool:
+    """
+    Whether a node class defines its own ``name`` rather than inheriting ``IInstanceBase``'s.
+
+    The test the engine makes when it probes a node class (python-instance.cpp):
+    the attribute read through the class is not the base's own function. A
+    method defined anywhere between the node class and the base counts.
+
+    Args:
+        cls: The node's class.
+        name: The method name.
+
+    Returns:
+        bool: True when the class resolves ``name`` to something other than the base's.
+    """
+    return getattr(cls, name, None) is not getattr(IInstanceBase, name)
+
+
 class IInstanceBase:
     """
     Base class for all IInstances.
@@ -1101,7 +1261,8 @@ class IInstanceBase:
     for ``writeImage``/``writeAudio``/``writeVideo`` receives, per stream, exactly
     one BEGIN, zero or more WRITEs, and at most one END. That END is either the
     producer's own, forwarded exactly as it arrives, or one this base supplies in its
-    place — when the next stream begins on the lane, or as the object closes.
+    place — when the next stream begins on the lane, before the node's flush, or as
+    the object closes.
 
     The base supplies one only for a stream that received every byte its BEGIN
     declared, so the guarantee is this and no more: a stream displaced by the next
@@ -1111,11 +1272,25 @@ class IInstanceBase:
     having lost nothing. A producer's own END is never checked against the declared
     size, so a handler that must know its bytes are whole still checks them itself.
 
+    Before each flush the base ends only a stream that has all its declared bytes, so
+    the output the node writes in ``flush`` includes it. A stream still short of its
+    size is left as it is there, neither ended nor reported: flush may run more than
+    once and the stream may still be arriving. The close settles or reports it.
+
     A displaced stream that carried no bytes, fell short of what it declared, or
     declared nothing at all gets no END; the handler learns of it from the next BEGIN
     on that lane, or from ``open()``, and must release whatever it holds there. A
-    handler owning an external resource (a write handle, a decoder) should also sweep
-    in its own ``closing()``.
+    handler owning an external resource (a write handle, a decoder) should also
+    release it in its own ``close()``, which always runs.
+
+    All of this follows single inheritance of node classes. A media handler or a
+    per-object hook (``open``, ``flush`` or ``closing``, ``close``) is wrapped where
+    a node class defines it in its own body, and a subclass inherits that wrapper.
+    One a node takes from a class outside this hierarchy (a mixin among its bases)
+    is not wrapped, and under multiple inheritance a media base's default hook can
+    resolve ahead of a hook another base defines. A node combining classes that
+    define any of these methods defines the method in its own body and calls
+    theirs from it, so the normalization runs around them.
     """
 
     IEndpoint: IEndpointBase = None  #: Endpoint instance for communication.
@@ -1202,36 +1377,41 @@ class IInstanceBase:
     # the engine froze into it at bind, never anything read off the shared
     # pipe (which serves the next binding after putPipe()). The server ends
     # that id with the binding, so an instance kept past it reaches nothing.
-    # The state door also names this node's component id, which the server
-    # puts in every state key so each node of a pipeline has its own keys.
+    # Whose scope each reaches the server decides from the binding; a node
+    # names a scope word at most (``self.state.at('@team')``).
     # ------------------------------------------------------------------
 
     @property
     def state(self) -> NodeState:
-        """Small JSON values that survive a call, owned by this binding's control and this node (plan 5.7)."""
+        """Small JSON values that survive a call, in the scope the server resolves for this binding (plan 5.7)."""
+        # One door per instance, built on first use. It reads the binding frozen
+        # at bind at each request, never at its own construction: the engine
+        # binds the caller after the node's constructor ran, so a door a
+        # constructor built is the one kept and still names the binding
         door = self.__dict__.get(_STATE_KEY)
         if door is None:
-            # The record config.node is filled from; reading it here does not
-            # resolve the node's schema
-            glb = self.IGlobal
-            node_id = glb._node_info().id if glb is not None else ''
-            door = NodeState(self.caller.correlationId, node_id)
-            # The engine assigns IGlobal after it constructs the instance: a
-            # read from the node's constructor gets a door that names no node
-            # (it refuses every call), and that door is never kept, so the
-            # first read after the assignment builds the real one
-            if node_id:
-                self.__dict__[_STATE_KEY] = door
+            door = NodeState(self._bound_correlation_id)
+            self.__dict__[_STATE_KEY] = door
         return door
 
     @property
     def files(self) -> NodeFiles:
-        """The file store rooted at this binding's owner's tree (plan 5.7)."""
+        """The ``.node-storage`` folder of the scope the server resolves for this binding (plan 5.7)."""
+        # One door per instance, built on first use; like the state door it reads the binding at each request
         door = self.__dict__.get(_FILES_KEY)
         if door is None:
-            door = NodeFiles(self.caller.correlationId)
+            door = NodeFiles(self._bound_correlation_id)
             self.__dict__[_FILES_KEY] = door
         return door
+
+    def _bound_correlation_id(self) -> str:
+        """
+        The ``correlationId`` of the binding the engine bound to this instance, read when a door sends a request.
+
+        Returns:
+            The id frozen with the caller at bind; ``''`` before the bind and for a binding with no caller.
+        """
+        return self.caller.correlationId
 
     # ------------------------------------------------------------------
     # Binding identity
@@ -1299,18 +1479,36 @@ class IInstanceBase:
     # ------------------------------------------------------------------
 
     def __init_subclass__(cls, **kwargs):
-        """Wrap the subclass's media and per-object handlers with the AVI normalization."""
+        """Wrap the subclass's media and per-object handlers with the AVI normalization.
+
+        Only what the subclass defines itself is wrapped, once: an inherited handler is already its parent's
+        wrapper. Both names of the flush hook are wrapped, since the engine calls whichever one the node defines.
+        A subclass that consumes a media lane is then given the per-object hooks it lacks (``_avi_default_hooks``),
+        since the engine calls only the hooks a node defines.
+        """
         super().__init_subclass__(**kwargs)
 
+        # Step 1: each media handler counts its stream's bytes and settles a displaced one
         for name, lane in _AVI_MEDIA_METHODS.items():
             fn = cls.__dict__.get(name)
             if callable(fn) and not getattr(fn, '__avi_normalized__', False):
                 setattr(cls, name, _avi_media_wrapper(fn, lane))
 
-        for name, wrap in (('open', _avi_open_wrapper), ('close', _avi_close_wrapper)):
+        # Step 2: the per-object hooks: open clears what the last object left, flush ends what is complete before
+        # the node writes its output, close settles or reports what is left
+        hooks = (
+            ('open', _avi_open_wrapper),
+            ('flush', _avi_flush_wrapper),
+            ('closing', _avi_flush_wrapper),
+            ('close', _avi_close_wrapper),
+        )
+        for name, wrap in hooks:
             fn = cls.__dict__.get(name)
             if callable(fn) and not getattr(fn, '__avi_normalized__', False):
                 setattr(cls, name, wrap(fn))
+
+        # Step 3: a media node is given the per-object hooks it lacks, so the engine calls the settle in them
+        _avi_default_hooks(cls)
 
     def _avi_lane(self, lane: str) -> '_AviLane':
         """
@@ -1440,7 +1638,8 @@ class IInstanceBase:
             state (_AviLane): The lane's state.
             method (Callable): The subclass's own (unwrapped) handler.
         """
-        if state.declared is not None and state.written == state.declared and state.written > 0:
+        # A stream with every byte it declared gets the END its producer never sent; any other is reported lost
+        if state.complete:
             self._avi_invoke(method, AVI_ACTION.END, state.mime, b'')
             return
         self._avi_warn_lost(lane, state)
@@ -1468,9 +1667,9 @@ class IInstanceBase:
         Settle whatever is still open as the object closes.
 
         ``close()`` is the last point at which ``currentObject`` is still the
-        stream's own object: ``open()`` has already advanced it and ``closing()``
-        runs after it is cleared, so this is the only per-object place a synthesized
-        END can be attributed correctly. A failed object settles nothing — it must
+        stream's own object: the engine clears it right after the close pass and
+        ``open()`` advances it to the next one, so this is the last per-object place
+        a synthesized END can be attributed correctly. A failed object settles nothing — it must
         not publish output it would never otherwise have produced — and its pending
         streams are reported with that as the stated reason.
 
@@ -1498,6 +1697,41 @@ class IInstanceBase:
                 if method is not None:
                     self._avi_settle(lane, state, method)
             state.open = False
+
+    def _avi_settle_complete_lanes(self) -> None:
+        """
+        End every open stream that has received all its declared bytes, before the node flushes.
+
+        ``flush`` runs before ``close``, while the object is current, and is where a node writes its output. A
+        stream whose producer never sent its END would otherwise be ended only at close, after that output went,
+        and its content would be lost to it. Only a byte-complete stream is touched here: flush may run more than
+        once, and a stream short of its declared size may still be arriving, so it stays open and unreported for a
+        later flush, or for the close-time settle (``_avi_settle_lanes``), which ends or reports whatever is left.
+        A failed object, or no current object, settles nothing: it must not publish output it would never
+        otherwise have produced, and the close reports its streams with that reason.
+        """
+        # Step 1: nothing has streamed through this node
+        lanes = getattr(self, '_avi_lanes', None)
+        if not lanes:
+            return
+
+        # Step 2: only the stream's own object, current and not failed, may have its output written
+        obj = self._avi_current_object()
+        if obj is None or _avi_object_failed(obj):
+            return
+
+        # Step 3: each open, byte-complete lane gets its END through the node's own handler
+        for lane, state in lanes.items():
+            if not state.open or not state.complete:
+                continue
+            method = self._avi_handler(lane)
+            if method is None:
+                continue
+            # Closed before the END runs, as the producer's own END closes it, and owed one swallow: the producer
+            # may still send that END later, and the node must not receive a second one for the stream
+            state.open = False
+            state.late += 1
+            self._avi_invoke(method, AVI_ACTION.END, state.mime, b'')
 
     def _avi_reset_lanes(self) -> None:
         """
@@ -1899,18 +2133,66 @@ class IInstanceBase:
         """Send classification context data."""
         pass
 
-    def closing(self) -> None:
-        """Perform any actions required before closing.
+    def flush(self) -> None:
+        """Finish producing this node's output for the current object.
 
-        Nothing is settled here: this runs after the final ``close()``, when the
-        engine has already cleared the current object, so a stream committed from
-        here would have no object to belong to. A node holding an external resource
-        still sweeps it here — releasing a handle needs no object.
+        The engine's flush pass calls it on every node before the close pass,
+        while the object is still current: a node that buffers its input (a
+        summary over the whole text, a batch of rows) writes its output here.
+        It may be called MORE THAN ONCE between ``open()`` and ``close()``, so it
+        must leave the node ready for more input. It releases nothing: resources
+        are released in ``close()``, which always runs.
+
+        A cancelled request skips the flush of every node not yet flushed, and a
+        node's write from here is refused once its request is cancelled.
+
+        A node written against the older name defines ``closing()`` instead; for
+        such a node this runs that ``closing()``, so either spelling reaches the
+        node's hook. The engine itself looks ``flush`` up first and falls back to
+        ``closing``, and calls only one of them.
+
+        Before the node's own flush, every media stream that received all the
+        bytes its BEGIN declared but no END gets that END, so the node's output
+        includes it (``_avi_settle_complete_lanes``). A subclass defining either
+        name gets that wrapped around its hook; this body carries it for the
+        nodes that define neither.
         """
-        pass
+        # Step 1: a node that kept the older name has its hook there: run it, so
+        # a caller using the new name reaches it, and its wrapper settles. Not
+        # when the node defines flush itself: then this is its own
+        # super().flush(), and its wrapper settled already
+        if _overrides(type(self), 'closing') and not _overrides(type(self), 'flush'):
+            self.closing()
+        # Step 2: a node with neither hook has no wrapper, so the settle runs here
+        elif not _overrides(type(self), 'flush'):
+            self._avi_settle_complete_lanes()
+
+    def closing(self) -> None:
+        """Older name of ``flush()``: deprecated, define ``flush()``.
+
+        For a node that defines ``flush()``, this runs it, so code calling the
+        older name still reaches the node's hook. A node that defines neither has
+        nothing of its own to flush, and gets the settle of complete media
+        streams that ``flush()`` describes, here as there.
+        """
+        # Step 1: a node renamed to flush has its hook there: run it, so a
+        # caller using the older name reaches it, and its wrapper settles. Not
+        # when the node defines closing itself: then this is its own
+        # super().closing(), and its wrapper settled already
+        if _overrides(type(self), 'flush') and not _overrides(type(self), 'closing'):
+            self.flush()
+        # Step 2: a node with neither hook has no wrapper, so the settle runs here
+        elif not _overrides(type(self), 'closing'):
+            self._avi_settle_complete_lanes()
 
     def close(self) -> None:
-        """Close the instance.
+        """Release what this node holds for the current object.
+
+        Always runs, for every node, after the flush pass: on a completed object,
+        a failed one and a cancelled one alike, so a node releases its resources
+        here and nowhere else. A node that commits what it holds at close must
+        check ``self.instance.currentObject.objectFailed`` first: a failed or
+        cancelled object is not committed.
 
         A subclass defining its own ``close()`` gets the same settle wrapped around
         it; this body carries it for the nodes that define none.

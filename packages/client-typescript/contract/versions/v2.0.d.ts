@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: b664ccc1eb2c96dea76f7cde48855d33f2f0c59c
+// Source commit: d66a5ba5cf085f22c641e411b1385e674b7e6544
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -73,8 +73,11 @@ export declare class DAPException extends Error {
      * Machine-readable error code sent by the server, when the failure has one.
      *
      * Task failures carry one (`TASK_NOT_REGISTERED`, `TASK_AMBIGUOUS`,
-     * `TASK_COMPLETED`, `TASK_STOPPED`); classify on it rather than on the
-     * message text, which is written for people and may be reworded.
+     * `TASK_COMPLETED`, `TASK_STOPPED`, and `TASK_ENV_CHANGED` when a `use()`
+     * of a pipeline already running with other `ROCKETRIDE_*` values is
+     * refused: restart the task to apply them, or pass `useExisting`; that
+     * refusal lists the variables in `names`); classify on it rather than on
+     * the message text, which is written for people and may be reworded.
      */
     readonly code?: string;
     /**
@@ -84,6 +87,26 @@ export declare class DAPException extends Error {
      * user without the developer checklist.
      */
     readonly hint?: string;
+    /**
+     * The names the server's error packet lists beside its code, as structured
+     * values to read instead of the message.
+     *
+     * A `TASK_ENV_CHANGED` refusal lists the `ROCKETRIDE_*` variables whose
+     * values differ from those the running pipeline uses (names only, never a
+     * value), so a caller can show them without parsing the message. Every
+     * exception this SDK constructs sets the field: an empty array when the
+     * packet lists none (any other failure, or a server that predates the
+     * field). It is declared optional only so that an exception type of an
+     * older contract, which predates the field, stays assignable to this one;
+     * under strict typing read it as `err.names ?? []`.
+     */
+    readonly names?: readonly string[];
+    /**
+     * Wraps a DAP error packet: its `message` becomes the error message, and
+     * its `code`, `hint` and `names` are read into typed fields.
+     *
+     * @param dapResult - The server's error packet (or one the SDK built).
+     */
     constructor(dapResult: Record<string, unknown>);
 }
 /**
@@ -2536,6 +2559,30 @@ export interface AppManifestEntry {
      * `moduleId` is that app's module. Absent on an app.
      */
     hostAppId?: string;
+    /** The publisher's developer id, derived by the server from the id's namespace (`acme` for `acme.reports`); never authored. */
+    publisher?: string;
+    /** URL of the version's readme (`/apps/<id>/v<N>/...`, `/pipelines/<id>/v<N>/...` for an agent). Absent when the manifest declares none. */
+    readme?: string;
+    /** The shell editions the app serves (`'saas'`, `'oss'`, `'vscode'`). Null or absent: every shell. */
+    shells?: string[] | null;
+    /**
+     * The app's monetization model: `'free'`, `'paywall'` or `'subscription'`
+     * (absent = free). Distinct from `appStatus`, which is this account's
+     * relationship to it.
+     */
+    mode?: string;
+    /** The platform permissions a caller must hold, all of them, to be served the app (SaaS enforces them; empty = none). */
+    requiredPermissions?: string[];
+    /** The rung whose publication answers the caller: `'personal'`, `'team'`, `'org'` or `'public'`. */
+    rung?: string;
+    /** An agent entry's one-line pitch from its store block. Absent on an app. */
+    tagline?: string;
+    /** An agent entry's search tags from its store block. Absent on an app. */
+    tags?: string[];
+    /** An agent entry's links from its store block, label to URL. Absent on an app. */
+    links?: Record<string, string>;
+    /** The source an agent entry's address names when it names none. Absent on an app. */
+    defaultSource?: string;
 }
 /**
  * A Stripe pricing tier for a paid app.
@@ -3129,6 +3176,15 @@ interface TaskEventEnd {
     projectId: string;
     /** Source component identifier. */
     source: string;
+    /**
+     * Why the run ended, when the server says. `'restart'` when a restart
+     * moved the control off its engine: its run ended, its status reads
+     * stopped with `awaitingRequestAfterRestart`, and its next request sends
+     * `begin` as any engine start does. An engine that stopped for a reason
+     * names it too (`'user'`, `'ttl'`, and `'restart'` when a restart let its
+     * last hold go). Absent when the run ended on its own.
+     */
+    reason?: string;
 }
 interface TaskEventRestart {
     action: "restart";
@@ -3736,6 +3792,15 @@ export interface TASK_STATUS {
     idleLongestSeconds?: number;
     /** Epoch when the longest unused stretch began (0 while none is recorded). */
     idleLongestAt?: number;
+    /**
+     * True when a restart moved this control off its engine and no request has
+     * started or joined the engine of its new pipeline yet: the status reads
+     * stopped (`state` CANCELLED, `completed`, `status` 'Stopped', no start
+     * time) because nothing of the new pipeline has run, not because a run
+     * ended. The control's next request (or Play) starts it. Absent from every
+     * other status, so a server that predates the field never sends it.
+     */
+    awaitingRequestAfterRestart?: boolean;
 }
 /**
  * Per-component timing accumulated by the supervisor for one run.
@@ -4704,17 +4769,112 @@ export interface CreateSequelizeOptions {
  */
 export declare function createSequelize(opts: CreateSequelizeOptions): Sequelize;
 /**
+ * One database transaction on a pipe of its own, from
+ * `client.database.transaction()`.
+ *
+ * `query` runs a statement inside it; `commit` or `rollback` ends it and
+ * closes the pipe; `close` closes the pipe without a commit, which rolls the
+ * transaction back. A failed statement leaves the transaction open, as the
+ * node does: roll back, or `ROLLBACK TO SAVEPOINT <name>` after a
+ * `SAVEPOINT <name>`, before sending more (on PostgreSQL the transaction stays
+ * aborted until then and commit is refused).
+ *
+ * A rollback undoes only what the database can roll back. Work a statement
+ * commits by itself (a COMMIT sent as SQL, DDL on MySQL and MariaDB) and
+ * writes to a table engine or database without transactions (MySQL's MyISAM,
+ * ClickHouse) stay committed: no rollback, close or reap undoes them, and a
+ * rollback still answers `ok: true`.
+ *
+ * The server reaps a pipe that receives no call for 60 seconds and rolls its
+ * transaction back. The SDK sends no keepalive: keep a transaction's
+ * statements together, and do not hold one open across a wait for a person.
+ * After a reap the next call on the transaction fails with the server's
+ * error, and nothing of it is committed but what no rollback undoes (above).
+ */
+export interface DatabaseTransaction {
+    /** Whether the transaction still takes statements (no commit, rollback or close yet). */
+    readonly isOpen: boolean;
+    /**
+     * Run one statement inside the transaction; options as `DatabaseApi.query` takes them, without `token`/`nodeId`.
+     * `params` is a positional array only (`[7]` for `$1`): only SQL nodes hold transactions, and they take no
+     * named values, so every overload types it as an array and an object passed without the types is refused
+     * before anything is sent. Named binds for graph (Cypher) nodes go through `DatabaseApi.query`.
+     */
+    query(options: {
+        sql: string;
+        params?: unknown[];
+        rowMode: "array";
+    }): Promise<{
+        rows: unknown[][];
+        affected_rows: number;
+        truncated?: boolean;
+    }>;
+    query(options: {
+        sql: string;
+        params?: unknown[];
+        rowMode?: "object";
+    }): Promise<{
+        rows: Record<string, unknown>[];
+        affected_rows: number;
+        truncated?: boolean;
+    }>;
+    query(options: {
+        sql: string;
+        params?: unknown[];
+        rowMode?: "object" | "array";
+    }): Promise<{
+        rows: unknown[][] | Record<string, unknown>[];
+        affected_rows: number;
+        truncated?: boolean;
+    }>;
+    /**
+     * Commit and close the pipe, whatever the commit answers. Rejects once the
+     * transaction has ended. A refusal carries the PipeException `code`
+     * `TRANSACTION_NOT_COMMITTED` only when the transaction wrote nothing (no
+     * statement or insert batch ran in it, savepoint statements aside), so
+     * nothing of it can be in the database. Every other failure (any other
+     * refusal, the database failing the COMMIT, an answer that never came)
+     * leaves the outcome unknown: some or all of it may have been committed.
+     */
+    commit(): Promise<{
+        ok: boolean;
+    }>;
+    /**
+     * Roll back and close the pipe. Once the transaction has ended it never
+     * rejects, so a rollback in a `catch` never replaces the error it handles:
+     * `ok: true` only when it certainly ended without a commit (rolled back,
+     * closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
+     * once the pipe has closed when another rollback or close is still under
+     * way; `ok: false` when it committed or when a commit's outcome is unknown
+     * (any other commit failure, or an answer that never came or has not come
+     * yet): the server may have applied it, so do not repeat its work then.
+     * `ok` speaks of the transaction's own end only: a rollback cannot undo work
+     * a statement committed by itself, or writes to a table engine or database
+     * without transactions (see {@link DatabaseTransaction}), and still answers
+     * `ok: true`.
+     */
+    rollback(): Promise<{
+        ok: boolean;
+    }>;
+    /** Close the pipe; a transaction not committed is rolled back by the server. Never rejects. */
+    close(): Promise<void>;
+}
+/**
  * Structural interface satisfied by `DatabaseApi` (and test doubles) for the
- * Sequelize pg-compatible shim.  Only the four methods the shim needs are
- * required, so the interface remains stable across future `DatabaseApi`
- * additions without forcing shim changes.
+ * Sequelize pg-compatible shim.  The shim runs statements with `query` and
+ * transactions with `transaction`, so the interface remains stable across
+ * future `DatabaseApi` additions without forcing shim changes.
  *
  * This shape is part of the frozen SDK contract: consumers implement it, so
- * its requirements must never be strengthened. Drivers that need positional
- * rows consume {@link DrizzleDatabaseLike} instead.
+ * its requirements must never be strengthened. That is why `transaction` is
+ * optional (a double without it cannot open a transaction, and the shim says
+ * so) and why the session-id members `beginTransaction`, `commit` and
+ * `rollback` are still required although nothing calls them: on `DatabaseApi`
+ * they refuse. Drivers that need positional rows consume
+ * {@link DrizzleDatabaseLike} instead.
  */
 export interface DatabaseLike {
-    /** Execute a raw SQL statement. */
+    /** Execute a raw SQL statement: a standalone tool call, committed when it succeeds. */
     query(options: {
         token: string;
         sql: string;
@@ -4726,14 +4886,14 @@ export interface DatabaseLike {
         affected_rows: number;
         truncated?: boolean;
     }>;
-    /** Begin a database transaction. */
+    /** Removed: a session-id transaction. Required by the frozen contract only; `DatabaseApi` refuses it. */
     beginTransaction(options: {
         token: string;
         nodeId?: string;
     }): Promise<{
         session_id: string;
     }>;
-    /** Commit an open transaction. */
+    /** Removed: commit by session id. Required by the frozen contract only; `DatabaseApi` refuses it. */
     commit(options: {
         token: string;
         sessionId: string;
@@ -4741,7 +4901,7 @@ export interface DatabaseLike {
     }): Promise<{
         ok: boolean;
     }>;
-    /** Roll back an open transaction. */
+    /** Removed: roll back by session id. Required by the frozen contract only; `DatabaseApi` refuses it. */
     rollback(options: {
         token: string;
         sessionId: string;
@@ -4749,13 +4909,19 @@ export interface DatabaseLike {
     }): Promise<{
         ok: boolean;
     }>;
+    /** Begin a transaction on a pipe of its own, as `DatabaseApi.transaction` does. The shim needs it for `BEGIN`. */
+    transaction?(options: {
+        token: string;
+        nodeId?: string;
+    }): Promise<DatabaseTransaction>;
 }
 /**
  * Structural interface satisfied by `DatabaseApi` (and test doubles),
  * consumed by the Drizzle-over-pipes driver (`rocketride/drizzle`).  Extends
  * the {@link DatabaseLike} transport with `rowMode: 'array'`, which Drizzle's
  * positional result mappers require (dict rows would silently collapse
- * duplicate column names in joins).
+ * duplicate column names in joins). Frozen like {@link DatabaseLike}, with
+ * the same optional `transaction` and the same refusing session-id members.
  */
 export interface DrizzleDatabaseLike {
     /** Execute a raw SQL statement. `rowMode: 'array'` returns positional rows. */
@@ -4795,14 +4961,14 @@ export interface DrizzleDatabaseLike {
         affected_rows: number;
         truncated?: boolean;
     }>;
-    /** Begin a database transaction. */
+    /** Removed: a session-id transaction. Required by the frozen contract only; `DatabaseApi` refuses it. */
     beginTransaction(options: {
         token: string;
         nodeId?: string;
     }): Promise<{
         session_id: string;
     }>;
-    /** Commit an open transaction. */
+    /** Removed: commit by session id. Required by the frozen contract only; `DatabaseApi` refuses it. */
     commit(options: {
         token: string;
         sessionId: string;
@@ -4810,7 +4976,7 @@ export interface DrizzleDatabaseLike {
     }): Promise<{
         ok: boolean;
     }>;
-    /** Roll back an open transaction. */
+    /** Removed: roll back by session id. Required by the frozen contract only; `DatabaseApi` refuses it. */
     rollback(options: {
         token: string;
         sessionId: string;
@@ -4818,6 +4984,11 @@ export interface DrizzleDatabaseLike {
     }): Promise<{
         ok: boolean;
     }>;
+    /** Begin a transaction on a pipe of its own, as `DatabaseApi.transaction` does. The driver needs it for `db.transaction()`. */
+    transaction?(options: {
+        token: string;
+        nodeId?: string;
+    }): Promise<DatabaseTransaction>;
 }
 /**
  * Underlying database engine a pipeline is connected to.
@@ -4844,15 +5015,18 @@ export declare class DatabaseApi {
     /**
      * Execute a raw SQL or Cypher statement against a database pipeline node.
      *
-     * Invokes the `execute` tool function on the target database node,
-     * bypassing LLM translation and SQL safety checks.
+     * Invokes the `execute` tool function on the target database node as a
+     * standalone tool call, bypassing LLM translation and SQL safety checks.
+     * The statement is committed when it succeeds and rolled back when it
+     * fails. To run statements inside one transaction, use `transaction()`.
      *
      * @param options.token - Pipeline token for authentication and resource access.
      * @param options.sql - Raw SQL or Cypher statement to execute.
      * @param options.nodeId - Target database node ID.  When empty the call
      *   broadcasts to all tool-lane nodes; the first database node handles it.
-     * @param options.sessionId - Optional transaction session ID returned by
-     *   `beginTransaction`.  When provided the statement runs within that session.
+     * @param options.sessionId - Removed. Transactions no longer have a session
+     *   id: a non-empty value throws, naming `transaction()`. Kept in the
+     *   signature because the frozen contract requires it.
      * @param options.params - Optional parameters bound to the statement: a
      *   positional array for SQL nodes (e.g. `[1, 'foo']` for `$1`, `$2`), or an
      *   object keyed by placeholder name for graph (Cypher) nodes (e.g.
@@ -4863,6 +5037,7 @@ export declare class DatabaseApi {
      *   (column order preserved, duplicate column names kept) — the shape ORM
      *   drivers such as Drizzle require.
      * @returns Object with `rows` (row objects, or positional arrays with `rowMode: 'array'`) and `affected_rows` (number); `graph_falkordb` adds `truncated: true` when it saved a write but cut its rows, at `max_execute_rows` or at the server's `RESULTSET_SIZE`.
+     * @throws Error if `token` or `sql` is empty, or a `sessionId` is given.
      */
     query(options: {
         token: string;
@@ -4901,31 +5076,64 @@ export declare class DatabaseApi {
         truncated?: boolean;
     }>;
     /**
-     * Begin a database transaction on a pipeline node.
+     * Begin a database transaction on a pipe of its own.
      *
-     * Returns a `session_id` that must be threaded through subsequent
-     * `query`, `commit`, and `rollback` calls to keep them within the
-     * same transaction.
+     * Opens a pipe on the control `token` names and sends `begin` on it; the
+     * transaction runs its statements on that pipe and closes it when it ends.
+     * A refused `begin` closes the pipe before the error is thrown.
      *
-     * @param options.token - Pipeline token for authentication and resource access.
-     * @param options.nodeId - Target database node ID.
-     * @returns Object containing the `session_id` string for the new transaction.
+     * Without `fn` it returns the begun {@link DatabaseTransaction}: end it with
+     * `commit()` or `rollback()`, and call `close()` in a `finally` so the pipe
+     * is released on every path. With `fn` it runs the callback with the
+     * transaction, commits when the callback resolves, rolls back when it
+     * rejects (a failing rollback never replaces the callback's error), and
+     * closes the pipe either way.
+     *
+     * @param options.token - Pipeline token (control id or address) for the pipe.
+     * @param options.nodeId - Target database node ID. When empty, `begin`
+     *   broadcasts to the pipe's tool-lane nodes and the first database node
+     *   takes it; the transaction's later calls go to the node that answered
+     *   (`begin` names it), so no other node with an `execute` tool runs a
+     *   statement outside the transaction. A server whose `begin` names no node
+     *   leaves them broadcast: pin it then when the pipeline has more than one
+     *   node with an `execute` tool.
+     * @param fn - Optional callback that runs inside the transaction.
+     * @returns The transaction, or the callback's result.
+     * @throws Error if `token` is empty; PipeException if the pipe cannot be opened or `begin` is refused.
      */
-    beginTransaction(options: {
+    transaction(options: {
+        token: string;
+        nodeId?: string;
+    }): Promise<DatabaseTransaction>;
+    transaction<T>(options: {
+        token: string;
+        nodeId?: string;
+    }, fn: (tx: DatabaseTransaction) => Promise<T>): Promise<T>;
+    /**
+     * Removed: a transaction is no longer a session id. Always rejects, naming
+     * `transaction()`, which returns the transaction itself. Kept because the
+     * frozen contract requires the member.
+     *
+     * @param _options - Ignored.
+     * @returns Never resolves.
+     * @throws Error always.
+     */
+    beginTransaction(_options: {
         token: string;
         nodeId?: string;
     }): Promise<{
         session_id: string;
     }>;
     /**
-     * Commit an open transaction session, making all its changes permanent.
+     * Removed: commit the transaction itself with `tx.commit()`. Always
+     * rejects: a session id names no transaction any more. Kept because the
+     * frozen contract requires the member.
      *
-     * @param options.token - Pipeline token for authentication and resource access.
-     * @param options.sessionId - Transaction session ID returned by `beginTransaction`.
-     * @param options.nodeId - Target database node ID.
-     * @returns Object with `ok: true` on success.
+     * @param _options - Ignored.
+     * @returns Never resolves.
+     * @throws Error always.
      */
-    commit(options: {
+    commit(_options: {
         token: string;
         sessionId: string;
         nodeId?: string;
@@ -4933,14 +5141,15 @@ export declare class DatabaseApi {
         ok: boolean;
     }>;
     /**
-     * Roll back an open transaction session, discarding all its changes.
+     * Removed: roll the transaction itself back with `tx.rollback()`. Always
+     * rejects: a session id names no transaction any more. Kept because the
+     * frozen contract requires the member.
      *
-     * @param options.token - Pipeline token for authentication and resource access.
-     * @param options.sessionId - Transaction session ID returned by `beginTransaction`.
-     * @param options.nodeId - Target database node ID.
-     * @returns Object with `ok: true` on success.
+     * @param _options - Ignored.
+     * @returns Never resolves.
+     * @throws Error always.
      */
-    rollback(options: {
+    rollback(_options: {
         token: string;
         sessionId: string;
         nodeId?: string;
@@ -4964,7 +5173,7 @@ export declare class DatabaseApi {
     }): Promise<DatabaseDialect>;
     /**
      * Build a Sequelize ORM instance that transports its SQL over this RocketRide
-     * pipe (via `query`/`beginTransaction`/`commit`/`rollback`) instead of a TCP socket.
+     * pipe (via `query`, and `transaction` for a Sequelize transaction) instead of a TCP socket.
      *
      * @deprecated Prefer the Drizzle driver (`import { drizzle } from 'rocketride/drizzle'`),
      * which has no Node built-in requirements and is browser-bundle safe. This surface is
@@ -5719,9 +5928,18 @@ export declare class DataPipe {
      * Sets a flag on the pipe inside the engine. The write (or tool call) in flight
      * fails at the next node boundary with a PipeException whose `code` is
      * `TASK_CANCELLED`; a node in the middle of its own work finishes that step
-     * first. The pipe stays open: call close() afterwards as usual, and it
-     * releases the server-side slot. Cancelling a pipe with nothing in flight
-     * makes its next write fail at once. This is how a caller stops a request:
+     * first. The pipe stays open: call close() afterwards to release it. After an
+     * accepted cancel, close() finishes nothing (what the pipe still held is
+     * dropped, and no node's close-time work completes the object) and rejects
+     * with a PipeException whose `code` is `TASK_CANCELLED`. A cancel is accepted
+     * until the engine's close pass begins: while close() frames the end of the
+     * object and while the nodes' flush pass runs (where a text body is worked on,
+     * and the nodes finish their output), it still lands. A cancel sent once the
+     * close pass has begun is refused with a PipeException saying it is too late,
+     * because a node may already have committed the object, and close() then
+     * returns the object's result as usual. Work a node finished before the cancel
+     * landed is not undone.
+     * Cancelling a pipe with nothing in flight makes its next write fail at once. This is how a caller stops a request:
      * neither the SDK nor the server adds a deadline of its own (a `requestTimeout`
      * configured on the client still applies, as the caller's own bound).
      * Cancellation is cooperative: a node in the middle of its step finishes it
@@ -5729,7 +5947,7 @@ export declare class DataPipe {
      * complete.
      *
      * @throws Error if the pipe is not open
-     * @throws PipeException if the server refuses the cancel
+     * @throws PipeException if the server refuses the cancel, among others because it is too late: the engine's close pass has begun (the flush pass before it still takes a cancel)
      *
      * @example
      * ```typescript
@@ -5749,11 +5967,13 @@ export declare class DataPipe {
      * Close the pipe and get the processing results.
      *
      * Finalizes the data stream and signals the server that no more data will be sent.
-     * The server processes any buffered data and returns the final result. After closing,
-     * the pipe cannot be reopened or written to again.
+     * The server processes any buffered data and returns the final result. After an
+     * accepted cancel(), close() rejects with PipeException code `TASK_CANCELLED`
+     * instead of returning a result; it still releases the pipe. After closing, the pipe
+     * cannot be reopened or written to again.
      *
      * @returns The processing result from the server, or undefined if already closed
-     * @throws PipeException if the server reports a failure while finalizing the pipe
+     * @throws PipeException if the server reports a failure while finalizing the pipe; its `code` is `TASK_CANCELLED` after an accepted cancel (the object counts as failed)
      */
     close(): Promise<PIPELINE_RESULT | undefined>;
     /**
@@ -5793,7 +6013,7 @@ export declare class DataPipe {
  * Identifies a monitor subscription key.
  *
  * - `{ token }` — monitors one control by its control id (a `use()`/`submit()`
- *   result's `token`); a restart mints a new id, so resubscribe after one.
+ *   result's `token`); a restart keeps the id, so the subscription stays.
  * - `{ projectId, source }` — monitors the CALLER's own dev run of the
  *   project/source (the server binds the connection's user identity).
  * - `{ teamId, projectId, source }` — monitors the team's DEPLOYED run.
@@ -6134,7 +6354,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
      * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set, captures every lane write and invoke call in the response under '_trace'.
      *
-     * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control and a restart mints a new one. The task address `developerId.pipelineId[.source]` rides beside it as `address`
+     * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`
      * @throws Error if neither pipeline nor filepath is provided
      *
      * @example
@@ -6251,20 +6471,28 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Restart a running pipeline with a new configuration.
      *
-     * Terminates the control `token` names and creates its successor in one
-     * server round-trip. The restart MINTS A NEW CONTROL ID: the id you held
-     * before is dead afterwards, so read the replacement with
-     * `getTaskToken()` (or the next `use()`) before sending again, and
-     * resubscribe monitors keyed on the old id. Read it right after the
-     * restart: the lookup answers the most recently touched of your controls
-     * under that project/source, which the successor is at that moment. The
-     * IDEs' Restart action is this call (Play is `use()`).
+     * The new pipeline goes on the control `token` names IN PLACE, in one
+     * server round-trip: the control and its id stay, so keep sending to the
+     * id you hold and keep your monitors. Nothing is started by the restart:
+     * when the new pipeline needs another engine, the control's next request
+     * starts it (the control reads stopped until then). Requests already
+     * open finish on what they opened on. The IDEs' Restart action is this
+     * call (Play is `use()`).
+     *
+     * Your own dev run restarts with the environment `use()` sends: the
+     * client's `ROCKETRIDE_*` values with `options.env` laid over them, the
+     * top layer of its environment chain. A one-off value passed to an
+     * earlier `use()` or `submit()` is not kept: pass it in `options.env`
+     * again, where it keeps its precedence. A team's DEPLOYED run (`teamId`)
+     * takes no caller environment: the client's values are not sent for it,
+     * and an `env` passed is forwarded as given and not applied.
      *
      * @param options.token - The existing control id. Optional in the type, as it was in SDK 1.x, where the server looked the run up; a restart now needs it, so a call without one throws before anything is sent. Resolve it with `getTaskToken()` first when you hold only project/source.
      * @param options.projectId - The project identifier.
      * @param options.source - The source component identifier.
      * @param options.pipeline - The pipeline configuration to restart with.
      * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
+     * @param options.env - `ROCKETRIDE_*` overrides laid over the client's own values, as `use()` takes them (your own dev run only).
      * @throws Error when `options.token` is missing or empty.
      */
     restart(options: {
@@ -6273,6 +6501,7 @@ export declare class RocketRideClient extends DAPClient {
         source: string;
         pipeline: Record<string, unknown>;
         teamId?: string;
+        env?: Record<string, string>;
     }): Promise<void>;
     /**
      * Get the current status of a running pipeline.
@@ -6290,7 +6519,8 @@ export declare class RocketRideClient extends DAPClient {
      * Resolve a running task's control id from its project ID and source component.
      *
      * The control id is what terminate, restart, send and the status verbs
-     * take; look it up again after a restart, which mints a new one.
+     * take. Use it to find a control another session started (the id a
+     * `use()` or `submit()` returned stays valid across a restart).
      * Returns undefined if no task is currently running for the given project/source.
      *
      * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run;

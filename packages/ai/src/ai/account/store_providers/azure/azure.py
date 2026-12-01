@@ -213,6 +213,48 @@ class AzureBlobStore(IStore):
         retry=retry_if_exception_type((ConnectionError, TimeoutError)),
         reraise=True,
     )
+    async def write_bytes_if_absent(self, filename: str, data: bytes) -> bool:
+        """
+        Create a blob holding ``data`` only when none has the name, atomically.
+
+        ``upload_blob(overwrite=False)`` sends the upload with
+        ``If-None-Match: *`` (azure-storage-blob's ``upload_block_blob``), so
+        the service stores the blob only when none has the name and answers
+        ``BlobAlreadyExists`` (a ``ResourceExistsError``) otherwise; of racing
+        uploads exactly one is stored.
+
+        Returns:
+            True when this call created the blob; False when one was already there.
+
+        Raises:
+            StorageError: If the upload fails for any other reason.
+        """
+        try:
+            # 1. The conditional upload: the service decides between racing writers
+            client = self._get_client()
+            blob_client = client.get_blob_client(container=self._container, blob=self._get_blob_name(filename))
+            try:
+                await asyncio.to_thread(blob_client.upload_blob, bytes(data), overwrite=False)
+            except Exception as e:
+                # 2. A blob with the name is left as it is
+                if getattr(e, 'error_code', None) == 'BlobAlreadyExists' or 'BlobAlreadyExists' in str(e):
+                    return False
+                raise
+            return True
+
+        except (ConnectionError, TimeoutError):
+            raise
+        except StorageError:
+            raise
+        except Exception as e:
+            raise StorageError(f'Failed to create file {filename} in Azure: {e}') from e
+
+    @retry(
+        stop=stop_after_attempt(STORE_MAX_RETRY_ATTEMPTS),
+        wait=wait_exponential(multiplier=1, min=1),
+        retry=retry_if_exception_type((ConnectionError, TimeoutError)),
+        reraise=True,
+    )
     async def delete_file(self, filename: str, expected_version: Optional[str] = None) -> None:
         """
         Delete file from Azure Blob with optional ETag check.

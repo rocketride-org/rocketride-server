@@ -21,6 +21,8 @@
 // SOFTWARE.
 // =============================================================================
 
+#include <pybind11/embed.h>
+
 #include <set>
 
 #include "../store.h"
@@ -367,12 +369,12 @@ TEST_CASE("store::bindings") {
     SECTION("a cancel fails every lane but close, and dies with the binding") {
         auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
         REQUIRE_NO_ERROR(pipe);
-        REQUIRE_FALSE((*pipe)->cancelled.load());
+        REQUIRE_FALSE((*pipe)->isCancelled());
 
         // The request is open and writing when the caller cancels
         auto entry = test.getDummyEntry("cancelled.txt");
         REQUIRE_NO_ERROR((*pipe)->open(entry));
-        (*pipe)->cancelled.store(true);
+        REQUIRE((*pipe)->requestCancel());
 
         // The next lane fails with Cancelled and the entry carries the code
         REQUIRE_ERROR((*pipe)->writeText(u"more text"_tv), Ec::Cancelled,
@@ -380,14 +382,18 @@ TEST_CASE("store::bindings") {
         REQUIRE(entry.objectFailed());
         REQUIRE(entry.completionCode().code() == Ec::Cancelled);
 
-        // Close still runs, so the pipe releases its slot
-        REQUIRE_NO_ERROR((*pipe)->close());
+        // The close's flush pass is refused like any lane, its close pass
+        // still runs, so the pipe releases its object and its slot; the
+        // close answers with the request's code
+        REQUIRE_ERROR((*pipe)->close(), Ec::Cancelled,
+                      "Pipeline request cancelled");
+        REQUIRE((*pipe)->currentEntry == nullptr);
         REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
 
         // The next holder of the slot starts clean
         auto again = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
         REQUIRE_NO_ERROR(again);
-        REQUIRE_FALSE((*again)->cancelled.load());
+        REQUIRE_FALSE((*again)->isCancelled());
         auto fresh = test.getDummyEntry("fresh.txt");
         REQUIRE_NO_ERROR((*again)->open(fresh));
         REQUIRE_NO_ERROR((*again)->close());
@@ -395,5 +401,371 @@ TEST_CASE("store::bindings") {
         REQUIRE_NO_ERROR(endpoint->putPipe(*again));
     }
 
+    SECTION("a cancel is accepted until the close pass begins, then refused as too late") {
+        auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+        REQUIRE_NO_ERROR(pipe);
+
+        // Open and not yet closing: accepted, and a second cancel of the
+        // same request is answered the same way
+        auto entry = test.getDummyEntry("accepted.txt");
+        REQUIRE_NO_ERROR((*pipe)->open(entry));
+        REQUIRE((*pipe)->requestCancel());
+        REQUIRE((*pipe)->requestCancel());
+        REQUIRE((*pipe)->isCancelled());
+
+        // The close pass reports the accepted cancel; the request stays
+        // cancelled, so a cancel after it is still answered yes
+        REQUIRE((*pipe)->beginClosePass());
+        REQUIRE((*pipe)->requestCancel());
+        REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
+
+        // A request whose close pass has begun with no cancel: every later
+        // cancel is refused and leaves the request uncancelled
+        auto next = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+        REQUIRE_NO_ERROR(next);
+        auto done = test.getDummyEntry("done.txt");
+        REQUIRE_NO_ERROR((*next)->open(done));
+        REQUIRE_NO_ERROR((*next)->close());
+        REQUIRE_FALSE((*next)->requestCancel());
+        REQUIRE_FALSE((*next)->isCancelled());
+        REQUIRE_FALSE(done.objectFailed());
+        REQUIRE_NO_ERROR(endpoint->putPipe(*next));
+    }
+
+    SECTION("a cancelled pipe put back without its close is closed failed") {
+        auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+        REQUIRE_NO_ERROR(pipe);
+
+        // Cancelled with its object still open, then handed back: putPipe
+        // closes the object itself, and that close answers Cancelled
+        auto entry = test.getDummyEntry("abandoned.txt");
+        REQUIRE_NO_ERROR((*pipe)->open(entry));
+        REQUIRE((*pipe)->requestCancel());
+        REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
+
+        // The object ended failed with the request's code, and the pipe let
+        // go of it
+        REQUIRE(entry.objectFailed());
+        REQUIRE(entry.completionCode().code() == Ec::Cancelled);
+        REQUIRE((*pipe)->currentEntry == nullptr);
+    }
+
+    REQUIRE_NO_ERROR(test.disconnect());
+}
+
+//-----------------------------------------------------------------------------
+// The flush pass and the close pass over real Python nodes. Four nodes stand
+// on one stack, each defining the flush hook its own way: `flush` only,
+// `closing` only (the older name), both, and neither. Each records what the
+// engine called on it, and whether its object had already failed when its
+// close hook ran. The hook named in the package's `state` cancels the request
+// through the pipe, as a caller's cancel frame does, and records the engine's
+// answer. The nodes are Python packages injected into sys.modules and
+// registered for the test thread as custom services, so nothing in nodes/ is
+// touched.
+//-----------------------------------------------------------------------------
+namespace flushpass {
+namespace py = pybind11;
+
+// The four node types, in stack order; each is also its package's name
+constexpr const char *kTypes[] = {"fp_flush", "fp_closing", "fp_both",
+                                  "fp_neither"};
+
+// The nodes. Run again for every section: fresh records each time
+constexpr const char *kSource = R"PY(
+import importlib.machinery
+import sys
+import types
+
+from rocketlib import IGlobalBase, IInstanceBase
+
+log = []              # what the engine called, in order: flush:, closing:, close:, and cancel: with its answer
+failed_at_close = []  # whether the object had failed when each close hook ran, in order
+state = {'cancel_in': None, 'prevent': False}  # the hook that cancels, and whether it then stops the flush there
+
+
+def _cancel_here(node, where):
+    # Only the hook the test named cancels: through the pipe, recording the engine's answer
+    if state['cancel_in'] != where:
+        return
+    accepted = node.instance.pipe.cancel()
+    log.append('cancel:' + ('accepted' if accepted else 'refused'))
+    if state['prevent']:
+        node.preventDefault()
+
+
+def _closed(node, name):
+    # A close hook: recorded with whether the object had failed by then
+    log.append('close:' + name)
+    failed_at_close.append(bool(node.instance.currentObject.objectFailed))
+    _cancel_here(node, 'close:' + name)
+
+
+class IGlobal(IGlobalBase):
+    pass
+
+
+class FlushOnly(IInstanceBase):
+    def flush(self):
+        log.append('flush:fp_flush')
+        _cancel_here(self, 'flush:fp_flush')
+
+    def close(self):
+        _closed(self, 'fp_flush')
+
+
+class ClosingOnly(IInstanceBase):
+    def closing(self):
+        log.append('closing:fp_closing')
+        _cancel_here(self, 'closing:fp_closing')
+
+    def close(self):
+        _closed(self, 'fp_closing')
+
+
+class Both(IInstanceBase):
+    def flush(self):
+        log.append('flush:fp_both')
+        _cancel_here(self, 'flush:fp_both')
+
+    def closing(self):
+        log.append('closing:fp_both')
+
+    def close(self):
+        _closed(self, 'fp_both')
+
+
+class Neither(IInstanceBase):
+    def close(self):
+        _closed(self, 'fp_neither')
+
+
+def _module(name, **attrs):
+    # A module the engine imports by name, holding the given attributes
+    module = types.ModuleType(name)
+    module.__spec__ = importlib.machinery.ModuleSpec(name, None)
+    module.__dict__.update(attrs)
+    sys.modules[name] = module
+    return module
+
+
+# The records' package, then one package per node: IGlobal and IInstance submodules
+_module('fptest', log=log, failed_at_close=failed_at_close, state=state).__path__ = []
+for name, cls in (('fp_flush', FlushOnly), ('fp_closing', ClosingOnly), ('fp_both', Both), ('fp_neither', Neither)):
+    _module(name).__path__ = []
+    _module(name + '.IGlobal', IGlobal=IGlobal)
+    _module(name + '.IInstance', IInstance=cls)
+)PY";
+
+// Installs the packages, in a scope of their own (named, so the classes
+// carry a module name of their own)
+void install() {
+    // Under the GIL, the source runs in a fresh named scope, so nothing it
+    // defines collides with another test's source
+    engine::python::LockPython lock;
+    py::dict scope;
+    scope["__name__"] = "fptest_source";
+    py::exec(kSource, scope);
+}
+
+// The nodes' service definitions: python filters, each its own package
+json::Value definitions() {
+    json::Value list = json::arrayValue;
+    for (const char *type : kTypes) {
+        // The shape every python filter definition has
+        json::Value def = R"({
+            "register": "filter", "node": "python", "classType": ["text"],
+            "capabilities": [], "lanes": {"text": ["text"]},
+            "icon": "data:image/svg+xml;base64,PHN2Zy8+"
+        })"_json;
+
+        // Named, addressed and loaded as this type, with one property
+        const std::string label = std::string(type) + ".label";
+        def["title"] = type;
+        def["protocol"] = _ts(type, "://");
+        def["path"] = type;
+        def["prefix"] = type;
+        def["propertyDefinitions"][label]["type"] = "string";
+        def["propertyDefinitions"][label]["title"] = "Label";
+        def["properties"].append(label.c_str());
+        list.append(def);
+    }
+    return list;
+}
+
+// One of the package's string lists
+std::vector<std::string> strings(const char *name) {
+    // Copied out under the GIL, in the order the nodes appended them
+    engine::python::LockPython lock;
+    std::vector<std::string> out;
+    for (auto item : py::module_::import("fptest").attr(name))
+        out.push_back(py::cast<std::string>(item));
+    return out;
+}
+
+// The package's record of whether the object had failed at each close hook
+std::vector<bool> failedAtClose() {
+    // Copied out under the GIL, one flag per close hook, in hook order
+    engine::python::LockPython lock;
+    std::vector<bool> out;
+    for (auto item : py::module_::import("fptest").attr("failed_at_close"))
+        out.push_back(py::cast<bool>(item));
+    return out;
+}
+
+// Names the hook that cancels the request, and whether it then stops the
+// flush pass there (preventDefault: no node boundary follows it)
+void cancelIn(const char *where, bool prevent = false) {
+    // Written under the GIL into the dict every hook reads
+    engine::python::LockPython lock;
+    auto state = py::module_::import("fptest").attr("state");
+    state["cancel_in"] = where;
+    state["prevent"] = prevent;
+}
+
+using Log = std::vector<std::string>;
+using Flags = std::vector<bool>;
+}  // namespace flushpass
+
+TEST_CASE("store::flushPass") {
+    using namespace flushpass;
+    using PyFilterGlobal = engine::store::filter::python::IFilterGlobal;
+    using PyFilterInstance = engine::store::filter::python::IFilterInstance;
+    using engine::store::pythonBase::IPythonGlobalBase;
+    using engine::store::pythonBase::IPythonInstanceBase;
+
+    // The nodes: their packages, their definitions for this thread, their
+    // factories
+    install();
+    auto scope = IServices::withCustomServices(definitions());
+    REQUIRE_NO_ERROR(scope);
+
+    // Each node type is a python filter: one global and one instance
+    // factory, registered for the test and removed with it
+    auto flushGlobal =
+        Factory::makeFactory<PyFilterGlobal, IPythonGlobalBase>("fp_flush"_itv);
+    auto flushInstance =
+        Factory::makeFactory<PyFilterInstance, IPythonInstanceBase>(
+            "fp_flush"_itv);
+    auto closingGlobal =
+        Factory::makeFactory<PyFilterGlobal, IPythonGlobalBase>(
+            "fp_closing"_itv);
+    auto closingInstance =
+        Factory::makeFactory<PyFilterInstance, IPythonInstanceBase>(
+            "fp_closing"_itv);
+    auto bothGlobal =
+        Factory::makeFactory<PyFilterGlobal, IPythonGlobalBase>("fp_both"_itv);
+    auto bothInstance =
+        Factory::makeFactory<PyFilterInstance, IPythonInstanceBase>(
+            "fp_both"_itv);
+    auto neitherGlobal = Factory::makeFactory<PyFilterGlobal, IPythonGlobalBase>(
+        "fp_neither"_itv);
+    auto neitherInstance =
+        Factory::makeFactory<PyFilterInstance, IPythonInstanceBase>(
+            "fp_neither"_itv);
+    REQUIRE_NO_ERROR(Factory::registerFactory(
+        flushGlobal, flushInstance, closingGlobal, closingInstance, bothGlobal,
+        bothInstance, neitherGlobal, neitherInstance));
+    util::Guard deregister{[] {}, [&] {
+                               Factory::deregisterFactory(
+                                   flushGlobal, flushInstance, closingGlobal,
+                                   closingInstance, bothGlobal, bothInstance,
+                                   neitherGlobal, neitherInstance);
+                           }};
+
+    // The four nodes ride the task file in stack order, each configured
+    json::Value taskConfig = json::objectValue;
+    for (const char *type : kTypes) {
+        // One component per node, its config naming it
+        json::Value node = json::objectValue;
+        node["id"] = type;
+        node["provider"] = type;
+        node["config"]["label"] = type;
+        taskConfig["config"]["service"]["filters"].append(node);
+    }
+
+    IFilterTest test({"pipe", "bottom"}, taskConfig);
+    REQUIRE_NO_ERROR(test.connect());
+
+    // One request: a pipe with its object open
+    auto pipe = test.getPipe();
+    REQUIRE_NO_ERROR(pipe);
+    auto entry = test.getDummyEntry("flush.txt");
+    REQUIRE_NO_ERROR((*pipe)->open(entry));
+
+    SECTION("the flush pass calls flush, falls back to closing, never both") {
+        // No cancel: the close answers the object's result
+        REQUIRE_NO_ERROR((*pipe)->close());
+
+        // flush where defined, closing where only it is, flush alone where
+        // both are, nothing where neither is; then every close
+        REQUIRE(strings("log") ==
+                Log{"flush:fp_flush", "closing:fp_closing", "flush:fp_both",
+                    "close:fp_flush", "close:fp_closing", "close:fp_both",
+                    "close:fp_neither"});
+        REQUIRE(failedAtClose() == Flags{false, false, false, false});
+        REQUIRE_FALSE(entry.objectFailed());
+    }
+
+    SECTION("a cancel during the flush pass skips the flushes still to come, fails the object, and every close runs") {
+        // The first node to flush cancels the request while it flushes
+        cancelIn("flush:fp_flush");
+
+        // The close answers with the request's code
+        REQUIRE_ERROR((*pipe)->close(), Ec::Cancelled,
+                      "Pipeline request cancelled");
+
+        // The cancel was accepted; no node after it flushed; every node
+        // closed, each seeing its object already failed
+        REQUIRE(strings("log") ==
+                Log{"flush:fp_flush", "cancel:accepted", "close:fp_flush",
+                    "close:fp_closing", "close:fp_both", "close:fp_neither"});
+        REQUIRE(failedAtClose() == Flags{true, true, true, true});
+        REQUIRE(entry.objectFailed());
+        REQUIRE(entry.completionCode().code() == Ec::Cancelled);
+
+        // The request stays cancelled: a later cancel is answered the same
+        REQUIRE((*pipe)->requestCancel());
+    }
+
+    SECTION("a cancel in the last flush, with no node boundary left, still fails the object before any close hook") {
+        // The last flushing node cancels and then stops the pass itself, so
+        // the binder never meets the cancel at a node boundary
+        cancelIn("flush:fp_both", true);
+
+        REQUIRE_ERROR((*pipe)->close(), Ec::Cancelled,
+                      "Pipeline request cancelled");
+
+        // Every flush ran; the close pass failed the object as it began, so
+        // no close hook saw it whole
+        REQUIRE(strings("log") ==
+                Log{"flush:fp_flush", "closing:fp_closing", "flush:fp_both",
+                    "cancel:accepted", "close:fp_flush", "close:fp_closing",
+                    "close:fp_both", "close:fp_neither"});
+        REQUIRE(failedAtClose() == Flags{true, true, true, true});
+        REQUIRE(entry.objectFailed());
+        REQUIRE(entry.completionCode().code() == Ec::Cancelled);
+    }
+
+    SECTION("a cancel once the close pass has begun is too late and changes nothing") {
+        // The first node to close tries to cancel the request from its close
+        cancelIn("close:fp_flush");
+
+        // The close answers with the object's real result
+        REQUIRE_NO_ERROR((*pipe)->close());
+
+        // The cancel was refused, every close still ran, and no node saw a
+        // failed object
+        REQUIRE(strings("log") ==
+                Log{"flush:fp_flush", "closing:fp_closing", "flush:fp_both",
+                    "close:fp_flush", "cancel:refused", "close:fp_closing",
+                    "close:fp_both", "close:fp_neither"});
+        REQUIRE(failedAtClose() == Flags{false, false, false, false});
+        REQUIRE_FALSE(entry.objectFailed());
+        REQUIRE_FALSE((*pipe)->isCancelled());
+    }
+
+    // The binding ends; the endpoint goes
+    REQUIRE_NO_ERROR(test.putPipe(*pipe));
     REQUIRE_NO_ERROR(test.disconnect());
 }

@@ -353,6 +353,17 @@ export interface TASK_STATUS {
 	/** Epoch when the longest unused stretch began (0 while none is recorded). */
 	idleLongestAt?: number;
 
+	// Restart Signal
+
+	/**
+	 * True when a restart moved this control off its engine and no request has
+	 * started or joined the engine of its new pipeline yet: the status reads
+	 * stopped (`state` CANCELLED, `completed`, `status` 'Stopped', no start
+	 * time) because nothing of the new pipeline has run, not because a run
+	 * ended. The control's next request (or Play) starts it. Absent from every
+	 * other status, so a server that predates the field never sends it.
+	 */
+	awaitingRequestAfterRestart?: boolean;
 }
 
 /**

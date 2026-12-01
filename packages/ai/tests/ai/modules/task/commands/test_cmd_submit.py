@@ -54,6 +54,7 @@ from ..test_task_engine_sharing import ADDRESS, _attach, _caller, _pipeline, _se
 
 # The runtime-model fixtures, shared with the engine-sharing tests
 catalog = sharing.catalog
+clock = sharing.clock
 deployments = sharing.deployments
 engines = sharing.engines
 serving = sharing.serving
@@ -400,6 +401,32 @@ async def test_a_start_that_never_confirms_running_is_engine_start_failed(
     assert ts._task_control == {} and ts._engines == {}
 
 
+@pytest.mark.asyncio
+async def test_a_failed_wait_for_running_ends_its_request_and_the_control_still_expires(
+    catalog, engines, deployments, data_path, clock, monkeypatch
+):
+    """The request a failed wait began is ended with it: the in-flight count goes back and the idle ttl still runs."""
+    # A @spec control with a 60 s idle ttl, after one request that ran
+    ts = _server()
+    conn = _conn(ts, _caller())
+    first = await _submit(conn, pipeline=_pipeline(), data=b'a', ttl=60)
+    control = ts._task_control[first['token']]
+    assert control.inflight == 0
+
+    # The next request's wait fails: the request is refused, and it is no longer in flight
+    monkeypatch.setattr(
+        cmd_submit, 'wait_running', AsyncMock(side_effect=TaskError(TaskError.COMPLETED, 'Task has already completed'))
+    )
+    with pytest.raises(TaskError) as err:
+        await _submit(conn, pipeline=_pipeline(), data=b'b')
+    assert err.value.code == TaskError.COMPLETED and control.inflight == 0
+
+    # Nothing holds its idle clock: the control expires at its ttl
+    clock.advance(60)
+    await ts._ttl_cycle()
+    assert control.key not in ts._task_control
+
+
 # =============================================================================
 # SPEC CALLS
 # =============================================================================
@@ -564,13 +591,15 @@ async def test_a_cleanup_close_the_wait_gave_up_on_keeps_its_binding_until_it_fi
         if sub == 'close':
             seen['engine'], seen['cid'] = self, arguments['_caller']['correlationId']
             await release.wait()
-            # The node's closing() runs here: its self.files still name the owner
+            # The node's flush runs here: its doors still name the control and the caller
             seen['during'] = self.binding_control(seen['cid'])
+            seen['caller'] = self.binding_caller(seen['cid'])
         return {'body': {'pipeId': 1}}
 
     monkeypatch.setattr(TaskEngine, '_send_data', send)
+    conn = _conn(ts, _caller())
     with pytest.raises(TaskError):
-        await _submit(_conn(ts, _caller()), name=ADDRESS, data=b'x')
+        await _submit(conn, name=ADDRESS, data=b'x')
     # The request returned; the close still runs and its binding is still admitted
     assert seen['engine'].binding_control(seen['cid']) is not None
     release.set()
@@ -579,4 +608,5 @@ async def test_a_cleanup_close_the_wait_gave_up_on_keeps_its_binding_until_it_fi
             break
         await asyncio.sleep(0.01)
     assert seen['during'] is not None
+    assert seen['caller'] is conn._account_info
     assert seen['engine'].binding_control(seen['cid']) is None

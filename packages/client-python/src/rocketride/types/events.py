@@ -81,6 +81,9 @@ Usage:
 
 from enum import Flag
 from typing import Literal, TypedDict, List, Union
+
+from typing_extensions import NotRequired
+
 from .task import TASK_STATUS
 from .data import PIPELINE_RESULT
 
@@ -246,12 +249,22 @@ class TASK_EVENT_BEGIN(TypedDict):
 
 
 class TASK_EVENT_END(TypedDict):
-    """A task has completed or been terminated."""
+    """
+    A task has completed or been terminated.
+
+    ``reason`` says why, when the server says: ``'restart'`` when a restart
+    moved the control off its engine (its run ended, its status reads stopped
+    with ``awaitingRequestAfterRestart``, and its next request sends
+    ``begin`` as any engine start does). An engine that stopped for a reason
+    names it too (``'user'``, ``'ttl'``, and ``'restart'`` when a restart let
+    its last hold go). Absent when the run ended on its own.
+    """
 
     action: Literal['end']
     name: str  # Display name of the task
     projectId: str  # Project identifier
     source: str  # Source component identifier
+    reason: NotRequired[str]  # Why the run ended: 'restart' for a control a restart moved off its engine
 
 
 class TASK_EVENT_RESTART(TypedDict):

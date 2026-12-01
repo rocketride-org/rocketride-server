@@ -66,6 +66,7 @@ def _make_server(*, config=None, web_server=None):
     ts._launched = {}
     ts._engine_restarts = {}
     ts._restart_tasks = set()
+    ts._release_tasks = set()
     ts._connections = {}
     ts._connection_id = 0
     ts._unauthed_by_ip = {}
@@ -103,6 +104,7 @@ def _make_control(*, key=KEY, user_id='user-1', team_id='team-1', task=None, ttl
         control_id=key,
         index_key=f'spec.{user_id}.acme.proj-1.src-1',
         config_hash='',
+        global_key='',
         last_activity=0.0,
         address='acme.proj-1.src-1',
         developer_id='acme',
@@ -118,10 +120,10 @@ def _make_control(*, key=KEY, user_id='user-1', team_id='team-1', task=None, ttl
         source='src-1',
         ttl=ttl,
         dormant=False,
-        restarting=False,
         deployment=None,
         registered_at=0.0,
         launch_owner=None,
+        draining=[],
         task=task or MagicMock(),
     )
 
@@ -908,32 +910,27 @@ async def test_remove_task_calls_stop_and_broadcasts():
     ts = _make_server()
     ts.broadcast_server_event = AsyncMock()
 
+    key = '=control/d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0'
     task = MagicMock()
     task.stop_task = AsyncMock()
     task.is_task_complete.return_value = False
     task.is_live = True
     task.release.return_value = 0
-    control = SimpleNamespace(
+    # The control's one hold: the engine's last
+    task.holds = frozenset({key})
+    # A user-owned dev control (monitor-key cleanup builds the owner-scoped key from it)
+    control = TaskControl(
         id='acme.proj-1.src-1',
-        key='=control/d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0',
-        control_id='=control/d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0',
-        index_key='spec.u1.acme.proj-1.src-1',
+        key=key,
+        control_id=key,
         address='acme.proj-1.src-1',
         developer_id='acme',
         userId='u1',
         teamId='t1',
         run_kind='dev',
-        # Monitor-key cleanup builds the owner-scoped key from the control.
-        owner_id='u1',
-        owner='=user/u1',
-        pinned_version=None,
         task=task,
         project_id='proj-1',
         source='src-1',
-        apikey='ak_x',
-        deployment=None,
-        registered_at=0.0,
-        launch_owner=None,
     )
     ts._task_control[control.key] = control
 
@@ -1294,7 +1291,7 @@ def _seed_running_task(ts):
         key=LAUNCH_ID,
         control_id=LAUNCH_ID,
         index_key=LAUNCH_INDEX,
-        config_hash=config_hash(content.config_by_index),
+        config_hash=config_hash(content),
         address=LAUNCH_ADDRESS,
         deployment=None,
         registered_at=0.0,
@@ -1313,7 +1310,11 @@ def _seed_running_task(ts):
         orgId=None,
         task=task,
         dormant=False,
-        restarting=False,
+        # The spec runs on its own engine (no restart moved it), with no
+        # environment values and nothing left finishing elsewhere
+        spec_engine_key=task.engine_key,
+        env={},
+        draining=[],
         last_activity=0.0,
     )
     ts._task_control[LAUNCH_ID] = control

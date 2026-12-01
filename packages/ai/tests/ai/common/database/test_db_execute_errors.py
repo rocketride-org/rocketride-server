@@ -110,6 +110,32 @@ def _make_instance(engine):
     return inst
 
 
+def _second_pipe(inst):
+    """Return another pipe's instance on the same IGlobal: a second caller of one configuration.
+
+    Each instance owns its pipe's connection, so two of them on one IGlobal
+    contend only for what the IGlobal really shares: the reflection lock and
+    the column map.
+    """
+    other = _TestableInstance.__new__(_TestableInstance)
+    other.IGlobal = inst.IGlobal
+    return other
+
+
+def _table_schema(iglobal, table):
+    """Reflect ``table`` the way the node does, through a connection opened for it and closed after.
+
+    Args:
+        iglobal: The global whose ``_getTableSchema`` runs (it publishes ``iglobal.schema`` as it always did).
+        table: The table name.
+
+    Returns:
+        What ``_getTableSchema`` returns: ``(name, type)`` pairs, or None.
+    """
+    with iglobal.engine.connect() as conn:
+        return iglobal._getTableSchema(conn, table)
+
+
 @pytest.fixture
 def instance():
     """Single-threaded instance on an in-memory SQLite database.
@@ -143,8 +169,7 @@ def shared_instance():
 
     ``sqlite:///:memory:`` normally hands every thread its own empty database,
     which would make a concurrency test assert nothing. StaticPool plus
-    ``check_same_thread`` pins all threads to one connection (the same shape
-    tests/database/test_execute_session.py uses).
+    ``check_same_thread`` pins all threads to one connection.
     """
     engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
     inst = _make_instance(engine)
@@ -440,7 +465,7 @@ def test_a_failed_refresh_leaves_both_caches_exactly_as_they_were(instance, monk
 
     instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)'})
     instance.refresh_schema({})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('widgets')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
     db_schema_before = dict(iglobal.db_schema)
     schema_before = dict(iglobal.schema)
 
@@ -520,14 +545,14 @@ def test_refresh_schema_rebuilds_the_insert_lane_column_map(instance):
 
     instance.execute({'sql': 'CREATE TABLE widgets (label TEXT)'})
     # Start-up state: beginGlobal reflected the one-column table.
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('widgets')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
     assert set(iglobal.schema) == {'label'}
 
     instance.execute({'sql': 'ALTER TABLE widgets ADD COLUMN size INTEGER'})
     instance.refresh_schema({})
 
     # Rebuilt, not emptied -- and in the shape _getTableSchema publishes.
-    assert iglobal.schema == {name: (col_type, '') for name, col_type in iglobal._getTableSchema('widgets')}
+    assert iglobal.schema == {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
     assert set(iglobal.schema) == {'label', 'size'}
 
     instance._insertData([{'label': 'a', 'size': 7}])
@@ -552,9 +577,9 @@ def test_an_insert_after_a_refresh_does_not_reflect_the_table_again(instance, mo
     calls: list[str] = []
     real_get_table_schema = type(iglobal)._getTableSchema
 
-    def _spy(self, table):
+    def _spy(self, conn, table):
         calls.append(table)
-        return real_get_table_schema(self, table)
+        return real_get_table_schema(self, conn, table)
 
     monkeypatch.setattr(type(iglobal), '_getTableSchema', _spy)
 
@@ -570,7 +595,7 @@ def test_insert_lane_drops_a_new_column_without_a_refresh(instance):
     iglobal.table = 'widgets'
 
     instance.execute({'sql': 'CREATE TABLE widgets (label TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('widgets')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
 
     instance.execute({'sql': 'ALTER TABLE widgets ADD COLUMN size INTEGER'})
     # No refresh_schema call: the stale map still has only `label`.
@@ -585,7 +610,7 @@ def test_refresh_schema_empties_the_column_map_when_the_table_is_gone(instance):
     iglobal.table = 'widgets'
 
     instance.execute({'sql': 'CREATE TABLE widgets (label TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('widgets')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
 
     instance.execute({'sql': 'DROP TABLE widgets'})
     instance.refresh_schema({})
@@ -663,8 +688,13 @@ def test_a_concurrent_insert_waits_for_the_schema_rebuild(file_instance, monkeyp
     not simulated. Once the lock covers check + rebuild + snapshot, the second
     insert provably cannot proceed until the first has published, so the
     assertions below do not depend on how long the window is held open.
+
+    The second insert is another caller's pipe on the same IGlobal: each pipe
+    has its own connection, so what it waits on is the shared reflection lock,
+    not the first pipe's connection.
     """
     inst = file_instance
+    other = _second_pipe(inst)
     iglobal = inst.IGlobal
     iglobal.table = 'widgets'
     inst.execute({'sql': 'CREATE TABLE widgets (label TEXT, size INTEGER)'})
@@ -677,19 +707,19 @@ def test_a_concurrent_insert_waits_for_the_schema_rebuild(file_instance, monkeyp
 
     errors: list[BaseException] = []
 
-    def _insert(row, ready=None):
+    def _insert(pipe, row, ready=None):
         try:
             if ready is not None:
                 ready.set()
-            inst._insertData([row])
+            pipe._insertData([row])
         except BaseException as exc:  # noqa: BLE001 - the test reports whatever escaped
             errors.append(exc)
 
-    rebuilder = threading.Thread(target=_insert, args=({'label': 'a', 'size': 1},))
+    rebuilder = threading.Thread(target=_insert, args=(inst, {'label': 'a', 'size': 1}))
     rebuilder.start()
     assert entered.wait(timeout=10), 'the rebuild never started'
 
-    reader = threading.Thread(target=_insert, args=({'label': 'b', 'size': 2}, reached_table_check))
+    reader = threading.Thread(target=_insert, args=(other, {'label': 'b', 'size': 2}, reached_table_check))
     reader.start()
     assert reached_table_check.wait(timeout=10)
     # Give the reader every chance to race ahead into the schema check; under
@@ -858,12 +888,17 @@ def test_a_concurrent_insert_waits_for_the_auto_created_column_map(file_instance
     column by column, outside ``reflect_lock`` — the same publish-then-fill
     shape ``_getTableSchema`` was fixed for. A second first-batch arriving
     after the CREATE found a truthy one-column map, snapshotted it under the
-    lock, and silently dropped every other column the row carried.
+    lock, and silently dropped every other column the row carried. Now the
+    map is built whole, returned, and published by ``_insertData`` once the
+    unit that created the table has committed, so nothing partial is ever on
+    the shared IGlobal.
 
     The fill loop is paused through the type object it stringifies, so the real
-    loop runs; the lock is NOT widened over table creation.
+    loop runs; the lock is NOT widened over table creation. The second batch is
+    another caller's pipe on the same IGlobal.
     """
     inst = file_instance
+    other = _second_pipe(inst)
     iglobal = inst.IGlobal
     iglobal.table = 'widgets'
 
@@ -885,19 +920,19 @@ def test_a_concurrent_insert_waits_for_the_auto_created_column_map(file_instance
 
     errors: list[BaseException] = []
 
-    def _insert(row):
+    def _insert(pipe, row):
         try:
-            inst._insertData([row])
+            pipe._insertData([row])
         except BaseException as exc:  # noqa: BLE001 - the test reports whatever escaped
             errors.append(exc)
 
-    creator = threading.Thread(target=_insert, args=({'label': 'a', 'size': 'one', 'colour': 'red'},))
+    creator = threading.Thread(target=_insert, args=(inst, {'label': 'a', 'size': 'one', 'colour': 'red'}))
     creator.start()
     assert entered.wait(timeout=10), 'the auto-create never reached its fill loop'
-    # The table now exists and the map holds exactly one of its three columns.
-    assert set(iglobal.schema) != {'label', 'size', 'colour'}
+    # The table now exists and the shared map holds none of its columns yet, never a part of them.
+    assert iglobal.schema == {}
 
-    reader = threading.Thread(target=_insert, args=({'label': 'b', 'size': 'two', 'colour': 'blue'},))
+    reader = threading.Thread(target=_insert, args=(other, {'label': 'b', 'size': 'two', 'colour': 'blue'}))
     reader.start()
     # Under the lock the reader cannot finish while the map is unpublished, so
     # this timeout is the expected outcome; without it the window is wider.
@@ -935,7 +970,7 @@ def test_a_failed_reflection_leaves_the_previous_column_map_in_place(file_instan
     release.set()  # fail immediately rather than pausing
     _install_pausing_inspector(monkeypatch, entered=entered, release=release, armed=armed, fail_after=True)
 
-    assert iglobal._getTableSchema('widgets') is None
+    assert _table_schema(iglobal, 'widgets') is None
     assert iglobal.schema == stale
 
 
@@ -945,7 +980,7 @@ def test_insert_follows_a_column_added_and_then_dropped(instance):
     iglobal.table = 'widgets'
 
     instance.execute({'sql': 'CREATE TABLE widgets (label TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('widgets')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
 
     instance.execute({'sql': 'ALTER TABLE widgets ADD COLUMN size INTEGER'})
     instance.refresh_schema({})
@@ -1147,7 +1182,7 @@ def test_insert_omits_a_reflected_primary_key_the_rows_do_not_supply(instance):
     iglobal.table = 'widgets'
 
     instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('widgets')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
     assert set(iglobal.schema) == {'id', 'label'}
 
     columns = _compiled_insert_columns(instance, [{'label': 'a'}])
@@ -1160,7 +1195,7 @@ def test_insert_still_binds_a_primary_key_the_rows_do_supply(instance):
     iglobal.table = 'widgets'
 
     instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('widgets')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
 
     columns = _compiled_insert_columns(instance, [{'id': 42, 'label': 'a'}])
     assert set(columns) == {'id', 'label'}
@@ -1179,7 +1214,7 @@ def test_insert_into_a_generated_only_table_uses_default_values(instance):
     iglobal.table = 'ids'
 
     instance.execute({'sql': 'CREATE TABLE ids (id INTEGER PRIMARY KEY)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('ids')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'ids')}
 
     captured = _captured_inserts(instance, [{'label': 'ignored'}])
     assert len(captured) == 1
@@ -1234,7 +1269,7 @@ def test_insert_leaves_a_sole_primary_key_the_database_does_not_generate_to_the_
     iglobal.table = 'codes'
 
     instance.execute({'sql': 'CREATE TABLE codes (code TEXT PRIMARY KEY)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('codes')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'codes')}
 
     captured = _captured_inserts(instance, [{'label': 'ignored'}])
     assert len(captured) == 1
@@ -1260,7 +1295,7 @@ def test_insert_mixes_supplied_and_generated_keys_within_one_batch(instance):
     iglobal.table = 'widgets'
 
     instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('widgets')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
 
     captured = _captured_inserts(instance, [{'label': 'a'}, {'id': 42, 'label': 'b'}, {'label': 'c'}])
 
@@ -1288,7 +1323,7 @@ def test_insert_leaves_an_explicit_null_generated_key_to_the_database(instance):
     iglobal.table = 'widgets'
 
     instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('widgets')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
 
     captured = _captured_inserts(instance, [{'id': None, 'label': 'a'}])
     assert len(captured) == 1
@@ -1319,7 +1354,7 @@ def test_insert_reads_an_explicit_null_on_a_not_null_default_as_omitted(instance
     iglobal.table = 'notes'
 
     instance.execute({'sql': "CREATE TABLE notes (label TEXT, created_at TEXT NOT NULL DEFAULT 'now')"})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('notes')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'notes')}
 
     columns = _compiled_insert_columns(instance, [{'label': 'a', 'created_at': None}])
     assert columns == ['label']
@@ -1341,7 +1376,7 @@ def test_insert_reads_an_explicit_null_on_a_nullable_default_as_omitted(instance
     iglobal.table = 'widgets'
 
     instance.execute({'sql': "CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT, note TEXT DEFAULT 'unset')"})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('widgets')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
 
     columns = _compiled_insert_columns(instance, [{'label': 'a', 'note': None}])
     assert columns == ['label']
@@ -1359,7 +1394,7 @@ def test_insert_still_binds_an_explicit_null_on_a_column_the_database_does_not_o
     iglobal.table = 'widgets'
 
     instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT, note TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('widgets')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
 
     columns = _compiled_insert_columns(instance, [{'label': 'a', 'note': None}])
     assert columns == ['label', 'note']
@@ -1379,7 +1414,7 @@ def test_insert_groups_an_explicit_null_and_an_omission_into_one_run(instance):
     iglobal.table = 'notes'
 
     instance.execute({'sql': "CREATE TABLE notes (label TEXT, created_at TEXT NOT NULL DEFAULT 'now')"})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('notes')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'notes')}
 
     captured = _captured_inserts(
         instance,
@@ -1422,7 +1457,7 @@ def test_insert_binds_a_supplied_value_over_a_server_default(instance):
     iglobal.table = 'notes'
 
     instance.execute({'sql': "CREATE TABLE notes (label TEXT, created_at TEXT NOT NULL DEFAULT 'now')"})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('notes')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'notes')}
 
     columns = _compiled_insert_columns(instance, [{'label': 'a', 'created_at': 'yesterday'}])
     assert columns == ['label', 'created_at']
@@ -1441,7 +1476,7 @@ def test_insert_still_binds_null_for_an_omitted_column_without_a_default(instanc
     iglobal.table = 'widgets'
 
     instance.execute({'sql': 'CREATE TABLE widgets (label TEXT, note TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('widgets')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
 
     columns = _compiled_insert_columns(instance, [{'label': 'a'}])
     assert columns == ['label', 'note']
@@ -1460,7 +1495,7 @@ def test_insert_omits_a_composite_primary_key_column_the_row_does_not_carry(inst
     iglobal.table = 'pairs'
 
     instance.execute({'sql': 'CREATE TABLE pairs (a INTEGER, b INTEGER, PRIMARY KEY (a, b))'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('pairs')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'pairs')}
 
     captured = _captured_inserts(instance, [{'a': 1, 'b': 2}, {'a': 3}])
     assert [_statement_columns(statement) for statement, _ in captured] == [['a', 'b'], ['a']]
@@ -1486,7 +1521,7 @@ def test_insert_omits_a_text_primary_key_a_trigger_might_fill(instance):
     iglobal.table = 'codes'
 
     instance.execute({'sql': 'CREATE TABLE codes (code TEXT PRIMARY KEY, label TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('codes')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'codes')}
 
     assert _compiled_insert_columns(instance, [{'label': 'a'}]) == ['label']
     assert instance.execute({'sql': 'SELECT code, label FROM codes'})['rows'] == [{'code': None, 'label': 'a'}]
@@ -1506,7 +1541,7 @@ def test_insert_surfaces_the_drivers_refusal_of_an_ungenerated_primary_key(insta
     iglobal.table = 'codes'
 
     instance.execute({'sql': 'CREATE TABLE codes (code TEXT NOT NULL PRIMARY KEY, label TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('codes')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'codes')}
 
     # SQLAlchemy announces the same condition before the database refuses it: a
     # primary key column with no default and no value. That announcement is
@@ -1531,7 +1566,7 @@ def test_insert_still_lets_an_integer_primary_key_generate_itself(instance):
     iglobal.table = 'widgets'
 
     instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)'})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('widgets')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
 
     assert _compiled_insert_columns(instance, [{'label': 'a'}]) == ['label']
 
@@ -1545,7 +1580,7 @@ def test_insert_lets_a_server_default_primary_key_generate_itself(instance):
     iglobal.table = 'codes'
 
     instance.execute({'sql': "CREATE TABLE codes (code TEXT PRIMARY KEY DEFAULT 'generated', label TEXT)"})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('codes')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'codes')}
 
     columns = _compiled_insert_columns(instance, [{'label': 'a'}])
     assert columns == ['label']
@@ -1555,16 +1590,16 @@ def test_insert_lets_a_server_default_primary_key_generate_itself(instance):
 def test_a_failing_run_rolls_back_the_rows_of_every_other_run(instance):
     """Splitting a batch into runs must not split its transaction.
 
-    All the runs share one engine.begin(), so a constraint violation in the
-    second discards the first as well -- the all-or-nothing semantics a single
-    executemany used to give for free.
+    All the runs share one unit of work on the pipe's connection, so a
+    constraint violation in the second discards the first as well -- the
+    all-or-nothing semantics a single executemany used to give for free.
     """
     iglobal = instance.IGlobal
     iglobal.table = 'widgets'
 
     instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT UNIQUE)'})
     instance.execute({'sql': "INSERT INTO widgets (id, label) VALUES (1, 'taken')"})
-    iglobal.schema = {name: (col_type, '') for name, col_type in iglobal._getTableSchema('widgets')}
+    iglobal.schema = {name: (col_type, '') for name, col_type in _table_schema(iglobal, 'widgets')}
 
     with pytest.raises(Exception):  # noqa: B017 - the driver's IntegrityError, whatever it is called
         instance._insertData([{'label': 'fresh'}, {'id': 9, 'label': 'taken'}])
@@ -1623,7 +1658,8 @@ def test_validate_query_reports_the_driver_message_without_the_statement_echo(in
     -- bind values included -- out of a helper whose callers have no
     allow_execute gate in front of them.
     """
-    ok, message = instance.IGlobal._validateQuery("SELECT secret FROM no_such_table WHERE token = 'hunter2'")
+    with instance.IGlobal.engine.connect() as conn:
+        ok, message = instance.IGlobal._validateQuery(conn, "SELECT secret FROM no_such_table WHERE token = 'hunter2'")
 
     assert ok is False
     assert 'no such table' in message.lower()
@@ -1637,7 +1673,8 @@ def test_validate_query_accepts_a_statement_the_database_can_plan(instance):
     """The success half of the contract is unchanged: ``(True, '')``."""
     instance.execute({'sql': 'CREATE TABLE widgets (id INTEGER PRIMARY KEY)'})
 
-    assert instance.IGlobal._validateQuery('SELECT id FROM widgets') == (True, '')
+    with instance.IGlobal.engine.connect() as conn:
+        assert instance.IGlobal._validateQuery(conn, 'SELECT id FROM widgets') == (True, '')
 
 
 def test_get_sql_rejection_carries_no_statement_echo(instance, monkeypatch):
@@ -1688,9 +1725,9 @@ def test_get_data_rejection_carries_no_statement_echo(instance, monkeypatch):
 def test_is_db_failure_answers_for_every_shape_the_except_arms_used_to_test():
     """One predicate replaces the copy-pasted SQLAlchemyError / `.orig` duck-test.
 
-    dylan-savage, review 5215826786 nit 2. The three sites (`execute`'s session
-    block, `_executeRawQuery`, `_insertData`) now each have ONE
-    `except Exception` arm that asks this. The cases below are exactly what the
+    The sites (`_executeRawQuery`, commit and rollback, `_explain`,
+    `_executeSQLQuery`, `_insertData`) each have ONE `except Exception` arm
+    that asks this. The cases below are exactly what the
     old arms distinguished, and the RuntimeError one is the load-bearing half:
     the `max_execute_rows` overflow must stay a re-raise, because its wording
     and its rollback are pinned by other tests.
@@ -1712,5 +1749,5 @@ def test_is_db_failure_answers_for_every_shape_the_except_arms_used_to_test():
 
     # Everything else, the max_execute_rows overflow above all.
     assert _isDbFailure(RuntimeError('EXECUTE query exceeded max_execute_rows=1000')) is False
-    assert _isDbFailure(KeyError('session')) is False
+    assert _isDbFailure(KeyError('table')) is False
     assert _isDbFailure(ValueError('bad params')) is False

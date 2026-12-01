@@ -491,73 +491,38 @@ class TestSysAdminCrossingAudit:
 
 
 class TestEngineIdentity:
-    """RequestContext.engine: plain paths only, reserved subtrees denied."""
+    """RequestContext.engine: plain paths only, inside the .node-storage folder of one scope."""
+
+    ROOT = 'users/user-1/files/.node-storage'
 
     def test_rooted_paths_rejected(self, store):
-        # EVERY root is rejected — including @me, which merely names the own
-        # tree for sessions: LLM-generated paths inside the subprocess must
-        # never speak the root grammar at all.
-        fs = store._file_store(RequestContext.engine('user-1'), client_id='user-1')
+        # EVERY root is rejected — the node door consumed the one scope word
+        # a path may begin with, so a root here is a second one, or an escape
+        fs = store._file_store(RequestContext.engine('user-1'), client_id='user-1', root=self.ROOT)
         for spelling in ('=team/team-1/x', '=org/org-1/x', '=user/user-1/x', '@org/x', '@me/x', '@Development/x'):
-            with pytest.raises(PermissionError, match='not a root this pipeline declares'):
+            with pytest.raises(PermissionError, match='leaves .node-storage'):
                 fs._full_path(spelling)
+        with pytest.raises(ValueError):
+            fs._full_path('../x')
 
-    def test_a_declared_root_is_the_only_root_admitted(self, store):
-        # Plan 2.5: the roots the pipeline declared, resolved through its
-        # owner when the control started; nothing else, and never a system tree
-        from ai.account.file_store import DeclaredRoot
-
-        declared = (DeclaredRoot('team', 'team-1', 'development', 'kb', 'teams/team-1/files', '@Development/kb'),)
-        fs = store._file_store(
-            RequestContext.engine('user-1'), client_id='user-1', root='users/user-1/files', declared=declared
-        )
-        assert fs._full_path('@Development/kb/a.txt') == 'teams/team-1/files/kb/a.txt'
-        assert fs._full_path('=team/team-1/kb') == 'teams/team-1/files/kb'
-        for spelling in ('@Development/kbx/a', '@Development/a', '=team/team-2/kb/a', '@org/kb/a', '@me/kb/a'):
-            with pytest.raises(PermissionError, match='not a root this pipeline declares'):
-                fs._full_path(spelling)
-        with pytest.raises(ValueError, match='engine contexts only'):
-            store._file_store(_ctx(_account()), declared=declared)
-
-    def test_reserved_subtrees_rejected(self, store):
-        fs = store._file_store(RequestContext.engine('user-1'), client_id='user-1')
-        for subtree in ('.logs/p/x', '.deployments/p.json'):
-            with pytest.raises(PermissionError, match='engine context'):
-                fs._full_path(subtree)
+    def test_an_engine_context_needs_its_root(self, store):
+        # Without its folder a node's store would fall back to nothing at all: refused
+        with pytest.raises(ValueError, match='needs its .node-storage root'):
+            store._file_store(RequestContext.engine('user-1'), client_id='user-1')
 
     @pytest.mark.asyncio
-    async def test_plain_paths_work_unchecked(self, store):
-        fs = store._file_store(RequestContext.engine('user-1'), client_id='user-1')
+    async def test_paths_resolve_inside_the_folder(self, store):
+        fs = store._file_store(RequestContext.engine('user-1'), client_id='user-1', root=self.ROOT)
         await fs.write('notes/todo.md', b'x')
         assert (await fs.read('notes/todo.md')) == b'x'
-
-    @pytest.mark.asyncio
-    async def test_storage_anchor_chroots_deploy_runs(self, store):
-        # Deploy runs anchor at a task-specific TEAM subtree; the node's
-        # plain relative paths are identical to dev — only the anchor moves.
-        fs = store._file_store(
-            RequestContext.engine('user-1'),
-            client_id='user-1',
-            root='teams/team-1/files/tasks/proj-1',
-        )
-        assert fs._full_path('out/report.csv') == 'teams/team-1/files/tasks/proj-1/out/report.csv'
-        await fs.write('out/report.csv', b'rows')
-        assert (await fs.read('out/report.csv')) == b'rows'
-
-    def test_storage_anchor_still_rejects_roots_and_system_trees(self, store):
-        # The anchor widens NOTHING: roots and system trees stay denied.
-        fs = store._file_store(
-            RequestContext.engine('user-1'),
-            client_id='user-1',
-            root='teams/team-1/files/tasks/proj-1',
-        )
-        with pytest.raises(PermissionError, match='not a root this pipeline declares'):
-            fs._full_path('=team/team-2/x')
-        with pytest.raises(PermissionError, match='engine context'):
-            fs._full_path('.logs/p/x')
+        assert fs._full_path('notes/todo.md') == f'{self.ROOT}/notes/todo.md'
+        # A system tree's name inside the folder is the nodes' own folder
+        assert fs._full_path('.logs/p/x') == f'{self.ROOT}/.logs/p/x'
+        # A leading separator names a path inside the folder
+        assert fs._full_path('/etc/passwd') == f'{self.ROOT}/etc/passwd'
 
     def test_storage_anchor_validation(self, store):
-        # Malformed anchors (fed back from the task file) fail closed.
+        # Malformed anchors fail closed.
         for bad in ('', 'foo/bar', 'users/u1', 'teams/../files/x', 'teams/t/files/../up', 'users/u1/files/@x'):
             with pytest.raises(ValueError):
                 store._file_store(RequestContext.engine('user-1'), client_id='user-1', root=bad)
@@ -568,55 +533,33 @@ class TestEngineIdentity:
         with pytest.raises(ValueError, match='engine contexts only'):
             store._file_store(_ctx(_account()), root='users/user-1/files')
 
-    def test_file_store_for_caller_anchors_a_team_run_in_its_task_subtree(self, store, monkeypatch):
-        # A node's self.files (plan 5.7): the server builds it from the
-        # control that owns the binding, never from the subprocess
-        monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: store))
-        fs = Store.file_store_for_caller(
-            owner_kind='team', user_id='user-1', team_id='team-1', project_id='proj-1', conn_id='engine:7:team-1'
-        )
-        assert fs._client_id == 'user-1'
-        assert fs._ctx.source == 'engine' and fs._ctx.conn_id == 'engine:7:team-1'
-        assert fs._full_path('out/x.csv') == 'teams/team-1/files/tasks/proj-1/out/x.csv'
-        with pytest.raises(PermissionError, match='not a root this pipeline declares'):
-            fs._full_path('=team/team-2/x')
+    @pytest.mark.parametrize(
+        'owner, root',
+        [
+            ('=user/user-1', 'users/user-1/files/.node-storage'),
+            ('=team/team-1', 'teams/team-1/files/.node-storage'),
+            ('=org/org-1', 'orgs/org-1/files/.node-storage'),
+        ],
+    )
+    def test_node_storage_root_of_each_scope(self, owner, root):
+        assert file_store.node_storage_root(owner) == root
 
-    def test_file_store_for_caller_anchors_an_org_run_in_the_org_tree(self, store, monkeypatch):
-        # C.35: an org-owned run anchors in tasks/<project> inside the org's tree
-        monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: store))
-        fs = Store.file_store_for_caller(
-            owner_kind='org', user_id='', team_id='', project_id='proj-1', conn_id='engine:7:org', org_id='org-1'
-        )
-        assert fs._full_path('out/x.csv') == 'orgs/org-1/files/tasks/proj-1/out/x.csv'
-
-    def test_file_store_for_caller_anchors_a_user_run_in_the_owners_tree(self, store, monkeypatch):
-        monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: store))
-        fs = Store.file_store_for_caller(
-            owner_kind='user', user_id='user-1', team_id='team-1', project_id='proj-1', conn_id='engine:7:user-1'
-        )
-        assert fs._full_path('out/x.csv') == 'users/user-1/files/out/x.csv'
-
-    def test_file_store_for_caller_refuses_an_owner_with_no_tree(self, store, monkeypatch):
-        # A team run with no team, and an anonymous user run, have no anchor:
-        # the shared 'users//files' prefix is never composed
-        monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: store))
-        with pytest.raises(ValueError, match='team_id'):
-            Store.file_store_for_caller(owner_kind='team', user_id='u', team_id='', project_id='p', conn_id='c')
-        with pytest.raises(ValueError, match='no owner'):
-            Store.file_store_for_caller(owner_kind='user', user_id='', team_id='t', project_id='p', conn_id='c')
+    @pytest.mark.parametrize('owner', ['user-1', '', '@me', '=public', '=user/', '=control/' + '0' * 32, '=user/a/b'])
+    def test_node_storage_root_refuses_what_is_no_scope(self, owner):
         with pytest.raises(ValueError):
-            Store.file_store_for_caller(owner_kind='team', user_id='u', team_id='t', project_id='../x', conn_id='c')
+            file_store.node_storage_root(owner)
 
-    def test_storage_root_for(self):
-        assert file_store.storage_root_for('team', 'u1', 't1', 'p1') == 'teams/t1/files/tasks/p1'
-        assert file_store.storage_root_for('user', 'u1', 't1', 'p1') == 'users/u1/files'
-        assert file_store.storage_root_for('org', 'u1', '', 'p1', org_id='o1') == 'orgs/o1/files/tasks/p1'
-
-    def test_storage_root_for_refuses_what_has_no_anchor(self):
-        with pytest.raises(ValueError, match='org_id'):
-            file_store.storage_root_for('org', 'u1', 't1', 'p1')
-        with pytest.raises(ValueError, match='Unknown owner kind'):
-            file_store.storage_root_for('public', 'u1', 't1', 'p1')
+    def test_node_file_store_roots_a_scope_at_its_folder(self, store, monkeypatch):
+        # A node's self.files (plan 5.7): the server builds it from the scope
+        # the binding resolved, never from the subprocess
+        monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: store))
+        fs = Store.node_file_store('=team/team-1', 'engine:7:c1')
+        assert fs._ctx.source == 'engine' and fs._ctx.conn_id == 'engine:7:c1'
+        assert fs._full_path('out/x.csv') == 'teams/team-1/files/.node-storage/out/x.csv'
+        with pytest.raises(PermissionError, match='leaves .node-storage'):
+            fs._full_path('=team/team-2/x')
+        with pytest.raises(ValueError):
+            Store.node_file_store('team-1', 'engine:7:c1')
 
 
 # ============================================================================

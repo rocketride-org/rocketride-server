@@ -69,15 +69,17 @@ class RequestProcessing:
         refuses the request's next node, and the close that follows only
         releases the pipe (``DataConn._close``): the text body it still holds
         is dropped, no END framing marks a partial stream whole, the object is
-        failed, and the close answers ``TASK_CANCELLED``. A pipe that finishes
-        opening after this is cancelled as it opens (see ``_pipe``).
+        failed, and the close answers ``TASK_CANCELLED``. A cancel that lands
+        inside the close, while the text is worked on or the nodes flush their
+        output, ends it the same way. A pipe that finishes opening after this
+        is cancelled as it opens (see ``_pipe``).
         """
         # Step 1: remember that the caller has gone, so a pipe whose open is
         # still in flight is cancelled the moment it opens
         self._abandoned = True
 
         # Step 2: cancel every pipe open now. A pipe whose close finished in the
-        # meantime, or whose object is already closing (its close answers its
+        # meantime, or whose engine close pass has begun (its close answers its
         # result), refuses the cancel; that is the race ending, not an error
         for pipe in list(self._pipes):
             try:

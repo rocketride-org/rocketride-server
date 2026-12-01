@@ -74,6 +74,7 @@ def _server() -> TaskServer:
     ts._launched = {}
     ts._engine_restarts = {}
     ts._restart_tasks = set()
+    ts._release_tasks = set()
     ts._control_expiry = []
     ts._engine_expiry = []
     ts._expiry_gen = 0

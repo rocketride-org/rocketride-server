@@ -87,8 +87,11 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t.engine_key = 'enginehash:user-1'
     t.engine_id = 1
     t.shared = False
-    # One hold: the control that started it
-    t._holds = {'dev.user-1.acme.proj-test.src-id': 900}
+    # A request source's engine: it runs no work of its own, so it keeps no started values
+    t.self_driven = False
+    t.started_env = None
+    # One hold, which lets the engine age: the control that started it
+    t._holds = {'dev.user-1.acme.proj-test.src-id': True}
     t.dormant_reason = None
     t.state = EngineState.STARTING
     t.address = 'acme.proj-test.src-id'
@@ -123,6 +126,40 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     # Channel state __init__ would have set
     TaskEngine._reset_channel_state(t)
     return t
+
+
+async def _reach_or_join(reached: asyncio.Event, call: asyncio.Future) -> None:
+    """
+    Wait for a held start's checkpoint; when it is not reached, join ``call`` before the test fails.
+
+    A call that raised before the checkpoint fails the test with its own error, not a timeout, and a call that
+    stalled before it is cancelled and joined, so none is left pending.
+
+    Args:
+        reached: Set when the start reaches its checkpoint.
+        call: The task making the start.
+
+    Raises:
+        Exception: What ``call`` raised before the checkpoint.
+        pytest.fail.Exception: The checkpoint was not reached within five seconds.
+    """
+    # Step 1: the checkpoint, or the call ending first, within the deadline; the checkpoint's wait never outlives it
+    checkpoint = asyncio.ensure_future(reached.wait())
+    try:
+        await asyncio.wait({checkpoint, call}, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        checkpoint.cancel()
+    if reached.is_set():
+        return
+
+    # Step 2: never reached: a call still running is cancelled, and the call is joined either way
+    call.cancel()
+    (outcome,) = await asyncio.gather(call, return_exceptions=True)
+
+    # Step 3: the call's own failure says why; otherwise it stalled before the checkpoint
+    if isinstance(outcome, Exception):
+        raise outcome
+    pytest.fail('the start never reached its checkpoint')
 
 
 # ---------------------------------------------------------------------------
@@ -351,11 +388,43 @@ def test_a_held_engine_ages_on_its_own_timer():
 
 
 def test_a_ttl_zero_holder_keeps_the_engine_from_aging():
-    """An engine ages only while every holder has an idle ttl; a ttl-0 holder (a listener) pins it."""
+    """An engine ages only while every hold ages; a ttl-0 holder (a listener) pins it."""
     t = _task()
+    t._holds = {}
     assert TaskEngine.ages.fget(t) is True
-    t._holds = {'dev.user-1.acme.proj-test.src-id': 900, 'dev.user-2.acme.proj-test.src-id': 0}
+    TaskEngine.acquire(t, 'dev.user-1.acme.proj-test.src-id', 900, True)
+    assert TaskEngine.ages.fget(t) is True
+    TaskEngine.acquire(t, 'dev.user-2.acme.proj-test.src-id', 0, True)
     assert TaskEngine.ages.fget(t) is False
+
+
+def test_a_deploy_rail_hold_keeps_the_engine_from_aging_whatever_its_ttl():
+    """A hold recorded as not ageing (a schedule, a run-now) pins the engine though its ttl is a window."""
+    t = _task()
+    t._holds = {}
+    TaskEngine.acquire(t, '=control/' + 'a' * 32, 3600, False)
+    assert t._holds == {'=control/' + 'a' * 32: False} and TaskEngine.ages.fget(t) is False
+
+    # Its release lets the engine age again
+    TaskEngine.release(t, '=control/' + 'a' * 32)
+    assert TaskEngine.ages.fget(t) is True
+
+
+def test_a_hold_kept_only_to_finish_requests_ages_whatever_its_ttl():
+    """A ttl-0 control's hold left on an engine its spec moved off no longer pins it; a control holding nothing gets no hold."""
+    # A ttl-0 hold pins the engine
+    t = _task()
+    t._holds = {}
+    TaskEngine.acquire(t, '=control/' + 'b' * 32, 0, True)
+    assert TaskEngine.ages.fget(t) is False
+
+    # Kept only to finish its requests there, it ages
+    TaskEngine.age_hold(t, '=control/' + 'b' * 32)
+    assert t._holds == {'=control/' + 'b' * 32: True} and TaskEngine.ages.fget(t) is True
+
+    # A control that holds nothing here is not given a hold
+    TaskEngine.age_hold(t, '=control/' + 'c' * 32)
+    assert set(t._holds) == {'=control/' + 'b' * 32}
 
 
 def test_an_unheld_engine_ages_from_its_last_activity_or_pipeline_event():
@@ -685,7 +754,7 @@ async def test_forward_task_event_non_debugger_routes_to_server_broadcast():
     server = MagicMock()
     server.broadcast_task_event = AsyncMock()
     t._server = server
-    t._holds = {'dev.user-1.acme.proj-x.src-x': 900}
+    t._holds = {'dev.user-1.acme.proj-x.src-x': True}
 
     payload = {'event': 'summary', 'body': {}}
     await TaskEngine._forward_task_event(t, EVENT_TYPE.SUMMARY, payload)
@@ -1890,6 +1959,46 @@ async def test_a_stop_while_the_runtime_starts_the_task_ends_it(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_start_cancelled_while_the_runtime_starts_the_task_ends_its_run(monkeypatch):
+    """A start withdrawn part way (the server stopping) still goes through _terminated() before it ends cancelled.
+
+    Nothing else would end it: it would stay STARTING for good, and a stop that arrived meanwhile would wait for
+    an end that never comes.
+    """
+    import ai.modules.task.task_engine as engine
+
+    # A start whose runtime never comes back with the task
+    _fake_db_account(monkeypatch)
+    t = _env_task(pipeline={'components': [{'id': 'src', 'provider': 'tools'}]})
+    t.source = 'src'
+    t._env_source = AsyncMock(return_value={})
+    t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
+    t._launch_args = {}
+    t._server = MagicMock(_config={})
+    t._is_debugging = lambda: False
+    t._task_file_bytes = MagicMock(return_value=b'{}')
+    t._send_status_update = AsyncMock()
+    t._terminated = AsyncMock()
+    reached = asyncio.Event()
+
+    async def start_that_never_returns(spec):
+        """The runtime starting the task, held until the start is cancelled."""
+        reached.set()
+        await asyncio.Event().wait()
+
+    t._launcher = MagicMock(task_data_path='/opt/data', start=start_that_never_returns)
+
+    # The start is cancelled while the runtime starts the task: the run is ended, then the cancellation goes on.
+    # A start that never gets there is joined, its own error raised
+    start = asyncio.ensure_future(TaskEngine.start_task(t))
+    await _reach_or_join(reached, start)
+    start.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await start
+    t._terminated.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_task_loads_placeholder_values_at_each_resolve():
     """A Task given an env_source calls it every time it resolves the pipeline
     and keeps no copy of the values; a plain env dict still works.
@@ -2101,6 +2210,30 @@ async def test_on_event_exit_still_defaults_when_no_code_is_sent():
     assert t._status.exitCode == 1
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('holder', ['this reader', 'none', 'a newer reader'])
+async def test_a_reader_delivers_frames_only_while_its_task_holds_it(holder):
+    """A frame after the teardown let go of the reader is dropped: no status after the final one, no new chapter.
+
+    A task that ends by itself writes >EXIT*, whose handler runs the whole teardown; the reader then reaches EOF
+    and synthesizes >SVC*0. Delivered, that service-down sent a status after the final one and, every run-log
+    continuum being closed, opened a new one: a run-begin for a run that was not starting.
+    """
+    # A reader, and a Task that holds it, whose teardown let go of it, or that a new start gave a newer one
+    stdio = TaskEngine.TaskDbgStdio.__new__(TaskEngine.TaskDbgStdio)
+    parent = SimpleNamespace(stamp_log_event=MagicMock(), on_event=AsyncMock())
+    parent._debug_stdio = {'this reader': stdio, 'none': None, 'a newer reader': object()}[holder]
+    stdio._parent_task = parent
+
+    # The service-down the reader synthesizes when the task's stdout ends
+    await TaskEngine.TaskDbgStdio.on_event(stdio, {'event': 'apaevt_status_state', 'body': {'service': False}})
+
+    # Stamped and handled only while the Task holds this reader
+    delivered = 1 if holder == 'this reader' else 0
+    assert parent.stamp_log_event.call_count == delivered
+    assert parent.on_event.await_count == delivered
+
+
 # ---------------------------------------------------------------------------
 # on_event / apaevt_trace — the trace level that means "no traces"
 # ---------------------------------------------------------------------------
@@ -2160,7 +2293,7 @@ async def test_an_sse_event_leaves_with_the_wire_trace_id():
     t.engine_id = 4
     t._forward_task_event = TaskEngine._forward_task_event.__get__(t)  # the real forwarder stamps the body
     t._server.broadcast_task_event = AsyncMock()
-    t._holds = {'dev.user-1.acme.proj-test.src-id': 900}
+    t._holds = {'dev.user-1.acme.proj-test.src-id': True}
     t._run_logs = {}
     t._run_log_open_lock = asyncio.Lock()
     t._run_log_failed = set()
@@ -2674,6 +2807,22 @@ async def test_start_task_passes_only_the_token_hash_ahead_of_pipeline_args(monk
     assert [arg for arg in argv if arg.startswith('--data_token_sha256')][0] == expected
     assert not any(t._data_token in arg for arg in argv)
     assert not any(t._data_token in value for value in env.values())
+
+
+@pytest.mark.parametrize('self_driven', [True, False])
+async def test_a_self_driven_engines_started_values_are_the_ones_its_start_loaded(monkeypatch, self_driven):
+    """The building control's snapshot is replaced by what the start loads: a stored value changed since is the one run."""
+    # An engine built with the building control's values, whose owner's stored value changed before the start
+    t, _ = _startable_task(monkeypatch)
+    t.self_driven = self_driven
+    t.started_env = {'ROCKETRIDE_TONE': 'dry'} if self_driven else None
+    t._default_env = AsyncMock(return_value={'ROCKETRIDE_TONE': 'warm'})
+
+    with pytest.raises(_LaunchStop):
+        await TaskEngine.start_task(t)
+
+    # A self-driven engine is compared by the values it runs on; any other keeps none
+    assert t.started_env == ({'ROCKETRIDE_TONE': 'warm'} if self_driven else None)
 
 
 async def test_data_connection_presents_the_token(monkeypatch):

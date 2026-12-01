@@ -373,15 +373,19 @@ _ENV_SPEC = {'scope': 'team', 'target': '${ROCKETRIDE_DB_TEAM}'}
 async def test_the_same_spec_on_another_environments_database_is_asked_about_on_its_own(catalog, engines, db_account):
     """A spec is compared with its placeholders in place: the same spec can hold another database.
 
-    The answer given for what this call resolved does not cover the running
-    control, whose engine holds the database its own environment named.
+    Another environment's values are refused without ``useExisting``; with it
+    the caller attaches to the control as it runs, and the answer given for
+    what this call resolved does not cover that control, whose engine holds
+    the database its own environment named.
     """
     ts = _server()
     running = await _start_as(ts, _db_pipeline(**_ENV_SPEC), SESSION, caller_env={'ROCKETRIDE_DB_TEAM': 'team-1'})
     assert running.db_approved == {'team:team-1': 'team-1'}
     del db_account[:]
 
-    again = await _start_as(ts, _db_pipeline(**_ENV_SPEC), SESSION, caller_env={'ROCKETRIDE_DB_TEAM': 'team-9'})
+    again = await _start_as(
+        ts, _db_pipeline(**_ENV_SPEC), SESSION, caller_env={'ROCKETRIDE_DB_TEAM': 'team-9'}, useExisting=True
+    )
 
     assert again is running, 'the same spec: the caller gets the control it already has'
     # What this call resolved, then what the running control holds
@@ -394,7 +398,7 @@ async def test_the_same_spec_on_another_environments_database_is_asked_about_on_
 async def test_a_key_denied_the_running_controls_database_cannot_reach_it_through_another_environment(
     catalog, engines, monkeypatch
 ):
-    """A key that may reach team-9 and not team-1 does not get the control that holds team-1's database."""
+    """A key that may reach team-9 and not team-1 does not attach to the control that holds team-1's database."""
     import ai.account
 
     async def authorize(identity, request, *, credential=None):
@@ -407,7 +411,9 @@ async def test_a_key_denied_the_running_controls_database_cannot_reach_it_throug
     running = await _start_as(ts, _db_pipeline(**_ENV_SPEC), SESSION, caller_env={'ROCKETRIDE_DB_TEAM': 'team-1'})
 
     with pytest.raises(PermissionError) as refused:
-        await _start_as(ts, _db_pipeline(**_ENV_SPEC), SCOPED, caller_env={'ROCKETRIDE_DB_TEAM': 'team-9'})
+        await _start_as(
+            ts, _db_pipeline(**_ENV_SPEC), SCOPED, caller_env={'ROCKETRIDE_DB_TEAM': 'team-9'}, useExisting=True
+        )
 
     message = str(refused.value)
     assert message.startswith(f'Cannot reuse the running task "{running.id}"')

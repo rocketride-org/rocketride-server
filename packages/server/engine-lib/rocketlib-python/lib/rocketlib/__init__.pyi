@@ -10,7 +10,20 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Protocol, TypedDict, overload
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Protocol,
+    TypedDict,
+    overload,
+)
 
 # ---------------------------------------------------------------------------
 # Re-exports — everything listed in __all__
@@ -671,8 +684,15 @@ class IServiceFilterPipe(Protocol):
         classificationsRules: Dict[str, Any],
     ) -> None: ...
     def writeClassificationContext(self, classifications: Dict[str, Any]) -> None: ...
-    def closing(self) -> None: ...
-    def close(self) -> None: ...
+    def closing(self) -> None:
+        """Run the flush pass on the nodes below; refused with Ec.Cancelled once the request is cancelled."""
+        ...
+    def close(self) -> None:
+        """Run the close pass on the nodes below: each releases what it holds. Never refused."""
+        ...
+    def cancel(self) -> bool:
+        """Cancel the request: True when it is cancelled, False once the close pass has begun (too late)."""
+        ...
 
     # Monkey-patched by _patch_classes() in filters.py
     def invoke(self, param: Any, component_id: str = '') -> Any: ...
@@ -686,7 +706,7 @@ class IEndpointBase:
     def preventDefault(self) -> None: ...
     @property
     def files(self) -> NodeFiles:
-        """The owner's file store for engine-level work (a source's scan): answered only on an engine one control holds."""
+        """The .node-storage folder for engine-level work (a source's scan): the rung's scope, on an engine one control holds."""
         ...
     def beginEndpoint(self) -> None: ...
     def getConfigSubKey(self) -> str: ...
@@ -707,9 +727,18 @@ def setNodeChannel(
     ...
 
 class NodeState:
-    """self.state: small JSON values that survive a call, owned by the binding's control and this node (plan 5.7)."""
+    """
+    self.state: small JSON values that survive a call, in the scope the server resolves for the binding (plan 5.7).
 
-    def __init__(self, binding: str, node_id: str) -> None: ...
+    One pool of at most 64 keys per scope, shared by every node reaching it:
+    name keys ``<provider>.<key>``. ``at('@team')`` (``@me``, ``@org``,
+    ``@<team name>``) is the binding's door to another scope.
+    """
+
+    def __init__(self, binding: str, *, scope: str = '') -> None: ...
+    def at(self, scope: Optional[str]) -> NodeState:
+        """This binding's door to another scope (@me, @team, @org, @<team name>; '' for the default); one per word."""
+        ...
     def get(self, key: str, default: Any = None) -> Any: ...
     def put(self, key: str, value: Any, ttl: Optional[float] = None) -> None: ...
     def delete(self, key: str) -> bool: ...
@@ -719,12 +748,24 @@ class NodeState:
         ...
 
 class NodeFiles:
-    """self.files: the file store rooted at the binding's owner's tree (plan 5.7)."""
+    """
+    self.files: the .node-storage folder of the scope the server resolves for the binding (plan 5.7).
 
-    def __init__(self, binding: str) -> None: ...
+    Any path inside the folder, nothing outside it. The scope is the default
+    one, a door's ``at('@team')``, or the word a path begins with
+    (``'@team/x.txt'``), never two.
+    """
+
+    def __init__(self, binding: str, *, scope: str = '') -> None: ...
+    def at(self, scope: Optional[str]) -> NodeFiles:
+        """This binding's door to another scope's .node-storage (@me, @team, @org, @<team name>; '' for the default)."""
+        ...
     def read(self, path: str, max_size: int = ...) -> bytes: ...
     def write(self, path: str, data: bytes) -> None: ...
     def put_json(self, path: str, value: Any) -> int: ...
+    def create_json(self, path: str, value: Any) -> bool:
+        """Create a JSON document only when no file is at ``path``, atomically; True when this call created it."""
+        ...
     def get_json(self, path: str) -> Any: ...
     def open_write(self, path: str) -> str: ...
     def write_chunk(self, handle: str, data: bytes) -> int: ...
@@ -784,11 +825,12 @@ class ConfigView(Mapping[str, Any]):
 def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeInfo] = None) -> ConfigView: ...
 
 class IGlobalBase:
-    """Base class for all Python global driver implementations: one object per CONTROL per node."""
+    """Base class for all Python global driver implementations: one object per GLOBAL KEY per node, shared by the controls of one resolved configuration."""
 
     IEndpoint: IEndpointBase
-    # IFilterGlobal: controlId, id, name, logicalType, physicalType, capabilities (the
-    # config.node record) and connConfig, the control's configuration as an owned dict
+    # IFilterGlobal: controlId ('' for an IGlobal shared under a global key), id, name,
+    # logicalType, physicalType, capabilities (the config.node record) and connConfig,
+    # the configuration as an owned dict
     glb: Any
 
     @property
@@ -818,6 +860,7 @@ class Caller(NamedTuple):
     """Who a binding serves: the server-set caller context, frozen and read-only (plan 4.1 rule 7)."""
 
     controlId: str
+    globalKey: str
     userId: str
     teamId: str
     orgId: str
@@ -889,8 +932,15 @@ class IInstanceBase:
         classificationsRules: Dict[str, Any],
     ) -> None: ...
     def writeClassificationContext(self, classifications: Dict[str, Any]) -> None: ...
-    def closing(self) -> None: ...
-    def close(self) -> None: ...
+    def flush(self) -> None:
+        """Finish producing this node's output; may run more than once between open and close; releases nothing."""
+        ...
+    def closing(self) -> None:
+        """Deprecated older name of flush(): define flush()."""
+        ...
+    def close(self) -> None:
+        """Release what this node holds; always runs, completed, failed or cancelled."""
+        ...
 
     # Internal dispatch helpers (not typically overridden)
     def _collect_invoke_methods(self) -> Dict[str, Callable]: ...
@@ -1017,6 +1067,10 @@ def setPipeGate(gate: Callable[[], None]) -> None:
 
 def isCancelled() -> bool:
     """Return whether the engine or the calling engine thread is cancelled."""
+    ...
+
+def releaseGlobals(globalKey: str) -> None:
+    """Release one global key's IGlobals on every node: idle ones end now, held ones at their last binding's release."""
     ...
 
 def getTask() -> Optional[Dict[str, Any]]:

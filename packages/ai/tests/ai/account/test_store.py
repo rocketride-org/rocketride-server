@@ -126,6 +126,30 @@ class BaseStoreTest:
         assert 'Path traversal detected' in str(exc_info.value)
 
     @pytest.mark.asyncio
+    async def test_write_bytes_if_absent_creates_a_file_once(self, store):
+        """The first create of a path stores its bytes; a later one finds the file there and leaves it as it is."""
+        # The first create stores its bytes; the second is refused and changes nothing
+        assert await store.write_bytes_if_absent('once/doc.json', b'{"id": "first"}') is True
+        assert await store.write_bytes_if_absent('once/doc.json', b'{"id": "second"}') is False
+        assert await store.read_bytes('once/doc.json') == b'{"id": "first"}'
+
+    @pytest.mark.asyncio
+    async def test_write_bytes_if_absent_takes_a_name_as_long_as_a_write_does(self, store):
+        """A 255-byte name a plain write takes is created once too: the temporary file's name does not grow with it."""
+        # A plain write of a 255-byte name, then a create-once of another name of the same length beside it
+        name = 'n' * 250 + '.json'
+        await store.write_bytes(f'long/{name}', b'written')
+        assert await store.write_bytes_if_absent(f'long/other-{name[6:]}', b'created') is True
+        assert await store.read_bytes(f'long/other-{name[6:]}') == b'created'
+
+    @pytest.mark.asyncio
+    async def test_write_bytes_if_absent_never_replaces_a_written_file(self, store):
+        """A file written by any other operation is there too: the create leaves it as it is."""
+        await store.write_bytes('kept.json', b'written')
+        assert await store.write_bytes_if_absent('kept.json', b'created') is False
+        assert await store.read_bytes('kept.json') == b'written'
+
+    @pytest.mark.asyncio
     async def test_large_file(self, store):
         """Test writing and reading a large file."""
         filename = 'large.txt'
@@ -402,6 +426,21 @@ class TestFilesystemStore(BaseStoreTest):
         # reach past MAX_PATH on Windows.
         deep_root = Path(temp_dir) / segment
         shutil.rmtree(f'\\\\?\\{deep_root}' if os.name == 'nt' else str(deep_root), ignore_errors=True)
+
+    @pytest.mark.asyncio
+    async def test_racing_creates_store_exactly_one_whole_file(self, store, temp_dir):
+        """Creates racing on threads for one path: the kernel lets exactly one store its bytes, whole, and none leaves a temporary file."""
+        # 1. Eight creates at once, each with its own bytes, on the loop's worker threads
+        results = await asyncio.gather(
+            *(store.write_bytes_if_absent('race/doc.json', f'writer-{i}'.encode()) for i in range(8))
+        )
+
+        # 2. One created the file, and it holds that one's bytes whole
+        assert sorted(results) == [False] * 7 + [True]
+        assert await store.read_bytes('race/doc.json') == f'writer-{results.index(True)}'.encode()
+
+        # 3. Only the file is in its folder: every temporary name went
+        assert os.listdir(Path(temp_dir) / 'race') == ['doc.json']
 
 
 # ============================================================================
@@ -993,6 +1032,52 @@ class TestS3StoreMocked:
         # Verify put_object was called STORE_MAX_RETRY_ATTEMPTS times
         assert mock_s3_client.put_object.call_count == STORE_MAX_RETRY_ATTEMPTS
 
+    @staticmethod
+    def _client_error(status, code):
+        """The botocore ClientError S3 answers a refused request with."""
+        from botocore.exceptions import ClientError
+
+        return ClientError(
+            {'Error': {'Code': code, 'Message': code}, 'ResponseMetadata': {'HTTPStatusCode': status}}, 'PutObject'
+        )
+
+    @pytest.mark.asyncio
+    async def test_write_bytes_if_absent_is_one_conditional_put(self, store, mock_s3_client):
+        """The create is one PutObject with If-None-Match: *, so S3 itself decides; no check precedes it."""
+        mock_s3_client.put_object.return_value = {'ETag': '"new"'}
+        assert await store.write_bytes_if_absent('a/doc.json', b'{}') is True
+        mock_s3_client.put_object.assert_called_once_with(
+            Bucket='test-bucket', Key='prefix/a/doc.json', Body=b'{}', IfNoneMatch='*'
+        )
+        mock_s3_client.head_object.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_write_bytes_if_absent_reports_a_key_already_there(self, store, mock_s3_client):
+        """S3's 412 PreconditionFailed is an object already there: the call created nothing."""
+        mock_s3_client.put_object.side_effect = self._client_error(412, 'PreconditionFailed')
+        assert await store.write_bytes_if_absent('a/doc.json', b'{}') is False
+        assert mock_s3_client.put_object.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_write_bytes_if_absent_retries_a_conditional_conflict(self, store, mock_s3_client, monkeypatch):
+        """S3's 409 ConditionalRequestConflict is retried, as the S3 API says to; any other refusal is a StorageError."""
+
+        # 1. Retries without their waits
+        async def instant_sleep(seconds):
+            pass
+
+        monkeypatch.setattr(asyncio, 'sleep', instant_sleep)
+
+        # 2. A conflict, then the write that lands
+        mock_s3_client.put_object.side_effect = [self._client_error(409, 'ConditionalRequestConflict'), {'ETag': '"e"'}]
+        assert await store.write_bytes_if_absent('a/doc.json', b'{}') is True
+        assert mock_s3_client.put_object.call_count == 2
+
+        # 3. Access denied is no answer about the key: the call fails saying so
+        mock_s3_client.put_object.side_effect = self._client_error(403, 'AccessDenied')
+        with pytest.raises(StorageError, match='AccessDenied'):
+            await store.write_bytes_if_absent('a/doc.json', b'{}')
+
     def test_verify_credential_chain_without_mock(self, tmp_path, monkeypatch):
         """Test that S3Store without secret_key attempts to use AWS credential chain.
 
@@ -1239,6 +1324,29 @@ class TestAzureBlobStoreMocked:
         call_args = mock_blob.upload_blob.call_args
         assert call_args[0][0] == b'Test data'
         assert call_args[1]['overwrite'] is True
+
+    @pytest.mark.asyncio
+    async def test_write_bytes_if_absent_uploads_without_overwrite(self, store, mock_blob_client):
+        """The create is one upload with overwrite=False (If-None-Match: *), so the service decides."""
+        mock_client, mock_blob = mock_blob_client
+        assert await store.write_bytes_if_absent('a/doc.json', b'{}') is True
+        mock_blob.upload_blob.assert_called_once_with(b'{}', overwrite=False)
+        mock_blob.exists.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_write_bytes_if_absent_reports_a_blob_already_there(self, store, mock_blob_client):
+        """BlobAlreadyExists is a blob already there: the call created nothing; any other failure is a StorageError."""
+        # 1. The service's answer for a name taken (azure-storage-blob's ResourceExistsError)
+        mock_client, mock_blob = mock_blob_client
+        taken = Exception('The specified blob already exists.')
+        taken.error_code = 'BlobAlreadyExists'
+        mock_blob.upload_blob.side_effect = taken
+        assert await store.write_bytes_if_absent('a/doc.json', b'{}') is False
+
+        # 2. Any other refusal is no answer about the name
+        mock_blob.upload_blob.side_effect = Exception('AuthorizationFailure')
+        with pytest.raises(StorageError, match='AuthorizationFailure'):
+            await store.write_bytes_if_absent('a/doc.json', b'{}')
 
     @pytest.mark.asyncio
     async def test_read_file(self, store, mock_blob_client):

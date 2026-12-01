@@ -160,6 +160,33 @@ class IStore(ABC):
         pass
 
     @abstractmethod
+    async def write_bytes_if_absent(self, filename: str, data: bytes) -> bool:
+        """
+        Create a file holding ``data`` only when no file is at ``filename``, atomically.
+
+        Of any number of concurrent calls for one path, on any number of
+        servers sharing the backend, exactly one creates the file; the others
+        find it there and leave it as it is. Each backend uses its own atomic
+        primitive (an exclusive link or rename on a filesystem, a conditional
+        put on an object store), never a check followed by a write. A reader
+        sees no file or the whole of ``data``, never part of it.
+
+        A backend that retries a request whose first attempt landed reports
+        the file as already there: a caller that needs the stored value reads
+        it back rather than trusting its own.
+
+        Args:
+            filename: Relative path to the file.
+            data: The bytes of the new file.
+
+        Returns:
+            True when this call created the file; False when a file was already there.
+
+        Raises:
+            StorageError: If the write fails for any other reason.
+        """
+
+    @abstractmethod
     async def delete_file(self, filename: str, expected_version: Optional[str] = None) -> None:  # noqa: D102
         """
         Delete file with optional version check.
@@ -592,9 +619,7 @@ class Store:
         return self._store
 
     @classmethod
-    def file_store(
-        cls, ctx, client_id: Optional[str] = None, root: Optional[str] = None, declared: tuple = ()
-    ) -> 'FileStore':
+    def file_store(cls, ctx, client_id: Optional[str] = None, root: Optional[str] = None) -> 'FileStore':
         """
         The one-liner every call site uses: an identity-bound FileStore view
         over the process singleton.
@@ -607,62 +632,47 @@ class Store:
                  and may NOT name a foreign one (mismatch raises) — only
                  internal/engine identities address other users' namespaces,
                  and must pass it explicitly.
-            root: ENGINE contexts only — the storage anchor all plain paths
-                 resolve under; see FileStore.__init__.
-            declared: ENGINE contexts only — the pipeline's declared roots
-                 (``file_store.declared_roots``); see FileStore.__init__.
+            root: ENGINE contexts only — the ``.node-storage`` folder all
+                 paths resolve under; see FileStore.__init__.
 
         Returns:
             A new FileStore bound to (singleton store, client_id, ctx).
         """
-        return cls.instance()._file_store(ctx, client_id, root, declared)
+        return cls.instance()._file_store(ctx, client_id, root)
 
     @classmethod
-    def file_store_for_caller(
-        cls,
-        *,
-        owner_kind: str,
-        user_id: str,
-        team_id: str,
-        project_id: str,
-        conn_id: str,
-        org_id: str = '',
-        declared: tuple = (),
-    ) -> 'FileStore':
-        """The FileStore behind a node's ``self.files``: rooted at the CALLER's owner tree (plan 5.7).
+    def node_file_store(cls, owner: str, conn_id: str) -> 'FileStore':
+        """
+        The FileStore behind a node's ``self.files``: the ``.node-storage`` folder of one resolved scope (plan 5.7).
 
-        The server builds it per request from the control that owns the
-        binding, never from anything the engine subprocess says: the
-        identifiers come from the control record, so a node can neither name
-        nor reach another owner's tree. The engine context is the most
-        restricted one: plain relative paths land in the anchor, a team or
-        org path only under a root the pipeline declared (``declared``),
-        every other scoped path and every system tree refused.
+        The server builds it per request from the scope the binding resolved
+        to (``door_scope.resolve_door_scope``), never from anything the engine
+        subprocess says, so a node can neither name nor reach another scope's
+        folder. The engine context is the most restricted one: plain relative
+        paths inside the folder, every root refused.
 
         Args:
-            owner_kind: ``'user'``, ``'team'`` or ``'org'``: who owns the control.
-            user_id: The control's user.
-            team_id: The control's team (the owner of a team-owned run).
-            project_id: The control's pipeline id (a team or org run's subtree).
+            owner: The resolved scope identity (``=user/<uid>``, ``=team/<tid>`` or ``=org/<oid>``).
             conn_id: Whose handles these are: the engine they were opened
                 from, so they close with it.
-            org_id: The control's org (the owner of an org-owned run).
-            declared: The control's declared roots, resolved when it started.
 
         Returns:
-            An engine-context FileStore anchored at ``storage_root_for`` the owner.
+            An engine-context FileStore rooted at ``node_storage_root(owner)``.
 
         Raises:
-            ValueError: The control has no owner to anchor in.
+            ValueError: The owner is not a kind-qualified identity with a path-safe id.
         """
-        from .file_store import storage_root_for
+        from .audience import parse_owner
+        from .file_store import node_storage_root
         from .models import RequestContext
 
-        root = storage_root_for(owner_kind, user_id, team_id, project_id, org_id)
-        client_id = user_id or team_id or org_id
-        return cls.file_store(
-            RequestContext.engine(client_id, conn_id=conn_id), client_id=client_id, root=root, declared=declared
-        )
+        # Step 1: the folder, validated (a malformed owner fails here, before any store exists)
+        root = node_storage_root(owner)
+
+        # Step 2: the engine view over it; the scope's id names the namespace
+        # only for the record, every path resolves under the root
+        client_id = parse_owner(owner).id
+        return cls.file_store(RequestContext.engine(client_id, conn_id=conn_id), client_id=client_id, root=root)
 
     # =========================================================================
     # Public Static Methods
@@ -749,9 +759,7 @@ class Store:
         # Wrap backend in Store instance
         return Store(backend)
 
-    def _file_store(
-        self, ctx, client_id: 'Optional[str]' = None, root: 'Optional[str]' = None, declared: tuple = ()
-    ) -> 'FileStore':
+    def _file_store(self, ctx, client_id: 'Optional[str]' = None, root: 'Optional[str]' = None) -> 'FileStore':
         """
         Construct an identity-bound FileStore view (see Store.file_store).
 
@@ -799,7 +807,7 @@ class Store:
         elif not client_id:
             raise ValueError('internal/engine contexts must pass an explicit client_id')
 
-        return FileStore(self, client_id, ctx, root, declared)
+        return FileStore(self, client_id, ctx, root)
 
     async def close_all_handles(self, connection_id) -> None:
         """

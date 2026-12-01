@@ -1572,7 +1572,9 @@ class AccountBase(ABC):
                 changed = list(dict.fromkeys(changed))
                 if changed != desktop:
                     await self._desktop_backend().write(org_id, user_id, changed)
-            await push_account(conn._server, user_id)
+            # A removal names what it took off: the push carries a removed
+            # pipe, flagged off the desktop, to every session of the user
+            await push_account(conn._server, user_id, removed=(app_id,) if sub == 'desktop_remove' else ())
             if sub == 'desktop_add':
                 return conn.build_response(request, body={'added': True, 'appId': app_id})
             return conn.build_response(request, body={'removed': True, 'appId': app_id})

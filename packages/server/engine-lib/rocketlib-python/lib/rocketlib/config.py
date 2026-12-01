@@ -128,7 +128,7 @@ class NodeInfo(NamedTuple):
     provider: str  #: The logical type: the pipeline's ``provider`` word.
     physicalType: str  #: The factory the engine built: ``python``, ``cpp``, ...
     capabilities: int  #: The node's PROTOCOL_CAPS bitmask.
-    controlId: str  #: The control this IGlobal serves (transient; '' for the default slot).
+    controlId: str  #: '' for an IGlobal shared under a global key and for the default slot; else its one control.
 
 
 #: The one name no schema leaf may take: it is the identity record on every view.

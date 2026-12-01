@@ -282,6 +282,8 @@ export class DataPipe {
 			arguments: {
 				subcommand: 'write',
 				pipeId: this._pipeId,
+				// The request tree the open answered with: a slot is handed out again once its pipe ends, a tree never is
+				...(this._traceId !== undefined ? { traceId: this._traceId } : {}),
 				data: buffer,
 			},
 			token: this._token,
@@ -301,9 +303,18 @@ export class DataPipe {
 	 * Sets a flag on the pipe inside the engine. The write (or tool call) in flight
 	 * fails at the next node boundary with a PipeException whose `code` is
 	 * `TASK_CANCELLED`; a node in the middle of its own work finishes that step
-	 * first. The pipe stays open: call close() afterwards as usual, and it
-	 * releases the server-side slot. Cancelling a pipe with nothing in flight
-	 * makes its next write fail at once. This is how a caller stops a request:
+	 * first. The pipe stays open: call close() afterwards to release it. After an
+	 * accepted cancel, close() finishes nothing (what the pipe still held is
+	 * dropped, and no node's close-time work completes the object) and rejects
+	 * with a PipeException whose `code` is `TASK_CANCELLED`. A cancel is accepted
+	 * until the engine's close pass begins: while close() frames the end of the
+	 * object and while the nodes' flush pass runs (where a text body is worked on,
+	 * and the nodes finish their output), it still lands. A cancel sent once the
+	 * close pass has begun is refused with a PipeException saying it is too late,
+	 * because a node may already have committed the object, and close() then
+	 * returns the object's result as usual. Work a node finished before the cancel
+	 * landed is not undone.
+	 * Cancelling a pipe with nothing in flight makes its next write fail at once. This is how a caller stops a request:
 	 * neither the SDK nor the server adds a deadline of its own (a `requestTimeout`
 	 * configured on the client still applies, as the caller's own bound).
 	 * Cancellation is cooperative: a node in the middle of its step finishes it
@@ -311,7 +322,7 @@ export class DataPipe {
 	 * complete.
 	 *
 	 * @throws Error if the pipe is not open
-	 * @throws PipeException if the server refuses the cancel
+	 * @throws PipeException if the server refuses the cancel, among others because it is too late: the engine's close pass has begun (the flush pass before it still takes a cancel)
 	 *
 	 * @example
 	 * ```typescript
@@ -335,6 +346,8 @@ export class DataPipe {
 			arguments: {
 				subcommand: 'cancel',
 				pipeId: this._pipeId,
+				// The request tree the open answered with: a slot is handed out again once its pipe ends, a tree never is
+				...(this._traceId !== undefined ? { traceId: this._traceId } : {}),
 			},
 			token: this._token,
 		});
@@ -351,11 +364,13 @@ export class DataPipe {
 	 * Close the pipe and get the processing results.
 	 *
 	 * Finalizes the data stream and signals the server that no more data will be sent.
-	 * The server processes any buffered data and returns the final result. After closing,
-	 * the pipe cannot be reopened or written to again.
+	 * The server processes any buffered data and returns the final result. After an
+	 * accepted cancel(), close() rejects with PipeException code `TASK_CANCELLED`
+	 * instead of returning a result; it still releases the pipe. After closing, the pipe
+	 * cannot be reopened or written to again.
 	 *
 	 * @returns The processing result from the server, or undefined if already closed
-	 * @throws PipeException if the server reports a failure while finalizing the pipe
+	 * @throws PipeException if the server reports a failure while finalizing the pipe; its `code` is `TASK_CANCELLED` after an accepted cancel (the object counts as failed)
 	 */
 	async close(): Promise<PIPELINE_RESULT | undefined> {
 		// Allow closing after a failed open() path where the server assigned a pipeId
@@ -369,6 +384,8 @@ export class DataPipe {
 				arguments: {
 					subcommand: 'close',
 					pipeId: this._pipeId,
+					// The request tree the open answered with: a slot is handed out again once its pipe ends, a tree never is
+					...(this._traceId !== undefined ? { traceId: this._traceId } : {}),
 				},
 				token: this._token,
 			});
@@ -425,6 +442,8 @@ export class DataPipe {
 				nodeId,
 				input,
 				pipeId: this._pipeId,
+				// The request tree the open answered with: a slot is handed out again once its pipe ends, a tree never is
+				...(this._traceId !== undefined ? { traceId: this._traceId } : {}),
 			},
 			token: this._token,
 		});
@@ -467,7 +486,7 @@ export class DataPipe {
  * Identifies a monitor subscription key.
  *
  * - `{ token }` — monitors one control by its control id (a `use()`/`submit()`
- *   result's `token`); a restart mints a new id, so resubscribe after one.
+ *   result's `token`); a restart keeps the id, so the subscription stays.
  * - `{ projectId, source }` — monitors the CALLER's own dev run of the
  *   project/source (the server binds the connection's user identity).
  * - `{ teamId, projectId, source }` — monitors the team's DEPLOYED run.
@@ -1482,6 +1501,29 @@ export class RocketRideClient extends DAPClient {
 		};
 	}
 
+	/**
+	 * The environment a spec call sends: the client's `ROCKETRIDE_*` values
+	 * with the per-call values laid over them. `use()`, a spec `submit()`
+	 * and `restart()` all send it. A restart keeps the client's own values
+	 * only: a one-off value passed to an earlier `use()` or `submit()` is
+	 * not kept, so pass it to `restart({ env })` again.
+	 *
+	 * @param env - Unfiltered per-call values merged over the filtered client environment.
+	 * @returns The environment map to send (empty when there is nothing to send).
+	 */
+	private _rocketEnv(env?: Record<string, string>): Record<string, string> {
+		// Only the ROCKETRIDE_* entries of _env (seeded by config.env/process.env
+		// or replaced by setEnv) go: the rest of the process environment is not the server's
+		const rocketEnv: Record<string, string> = {};
+		for (const [k, v] of Object.entries(this._env)) {
+			if (k.startsWith('ROCKETRIDE_')) rocketEnv[k] = v;
+		}
+
+		// The per-call values win over the client's own
+		if (env) Object.assign(rocketEnv, env);
+		return rocketEnv;
+	}
+
 	// ============================================================================
 	// VALIDATION METHODS
 	// ============================================================================
@@ -1624,7 +1666,7 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
 	 * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set, captures every lane write and invoke call in the response under '_trace'.
 	 *
-	 * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control and a restart mints a new one. The task address `developerId.pipelineId[.source]` rides beside it as `address`
+	 * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`
 	 * @throws Error if neither pipeline nor filepath is provided
 	 *
 	 * @example
@@ -1717,12 +1759,9 @@ export class RocketRideClient extends DAPClient {
 		if (pipelineTraceLevel !== undefined) {
 			arguments_.pipelineTraceLevel = pipelineTraceLevel;
 		}
-		// Filter _env (seeded by config.env/process.env or replaced by setEnv), then apply per-use overrides.
-		const rocketEnv: Record<string, string> = {};
-		for (const [k, v] of Object.entries(this._env)) {
-			if (k.startsWith('ROCKETRIDE_')) rocketEnv[k] = v;
-		}
-		if (env) Object.assign(rocketEnv, env);
+		// The client's ROCKETRIDE_* values with the per-use overrides on top
+		// (the same map restart() sends, so a restart keeps them)
+		const rocketEnv = this._rocketEnv(env);
 		if (Object.keys(rocketEnv).length > 0) {
 			arguments_.env = rocketEnv;
 		}
@@ -1849,13 +1888,10 @@ export class RocketRideClient extends DAPClient {
 		for (const [key, value] of Object.entries(optional)) {
 			if (value !== undefined) arguments_[key] = value;
 		}
-		const rocketEnv: Record<string, string> = {};
-		if (name === undefined) {
-			for (const [k, v] of Object.entries(this._env)) {
-				if (k.startsWith('ROCKETRIDE_')) rocketEnv[k] = v;
-			}
-		}
-		if (env) Object.assign(rocketEnv, env);
+		// A spec call sends the map use() and restart() send (the client's
+		// ROCKETRIDE_* values, the per-call ones on top); a name call sends
+		// only an explicit env, which the server lists in `ignored`
+		const rocketEnv = name === undefined ? this._rocketEnv(env) : { ...(env ?? {}) };
 		if (Object.keys(rocketEnv).length > 0) {
 			arguments_.env = rocketEnv;
 		}
@@ -1931,29 +1967,47 @@ export class RocketRideClient extends DAPClient {
 	/**
 	 * Restart a running pipeline with a new configuration.
 	 *
-	 * Terminates the control `token` names and creates its successor in one
-	 * server round-trip. The restart MINTS A NEW CONTROL ID: the id you held
-	 * before is dead afterwards, so read the replacement with
-	 * `getTaskToken()` (or the next `use()`) before sending again, and
-	 * resubscribe monitors keyed on the old id. Read it right after the
-	 * restart: the lookup answers the most recently touched of your controls
-	 * under that project/source, which the successor is at that moment. The
-	 * IDEs' Restart action is this call (Play is `use()`).
+	 * The new pipeline goes on the control `token` names IN PLACE, in one
+	 * server round-trip: the control and its id stay, so keep sending to the
+	 * id you hold and keep your monitors. Nothing is started by the restart:
+	 * when the new pipeline needs another engine, the control's next request
+	 * starts it (the control reads stopped until then). Requests already
+	 * open finish on what they opened on. The IDEs' Restart action is this
+	 * call (Play is `use()`).
+	 *
+	 * Your own dev run restarts with the environment `use()` sends: the
+	 * client's `ROCKETRIDE_*` values with `options.env` laid over them, the
+	 * top layer of its environment chain. A one-off value passed to an
+	 * earlier `use()` or `submit()` is not kept: pass it in `options.env`
+	 * again, where it keeps its precedence. A team's DEPLOYED run (`teamId`)
+	 * takes no caller environment: the client's values are not sent for it,
+	 * and an `env` passed is forwarded as given and not applied.
 	 *
 	 * @param options.token - The existing control id. Optional in the type, as it was in SDK 1.x, where the server looked the run up; a restart now needs it, so a call without one throws before anything is sent. Resolve it with `getTaskToken()` first when you hold only project/source.
 	 * @param options.projectId - The project identifier.
 	 * @param options.source - The source component identifier.
 	 * @param options.pipeline - The pipeline configuration to restart with.
 	 * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
+	 * @param options.env - `ROCKETRIDE_*` overrides laid over the client's own values, as `use()` takes them (your own dev run only).
 	 * @throws Error when `options.token` is missing or empty.
 	 */
-	async restart(options: { token?: string; projectId: string; source: string; pipeline: Record<string, unknown>; teamId?: string }): Promise<void> {
-		// The type keeps `token` optional so code written for SDK 1.x compiles;
-		// the server no longer resolves the run from project/source, so a
-		// missing id is refused here with the way to get one
+	async restart(options: { token?: string; projectId: string; source: string; pipeline: Record<string, unknown>; teamId?: string; env?: Record<string, string> }): Promise<void> {
+		// Step 1: the type keeps `token` optional so code written for SDK 1.x
+		// compiles; the server no longer resolves the run from project/source,
+		// so a missing id is refused here with the way to get one
 		if (!options.token) {
 			throw new Error('restart() needs the control id in options.token: read it with getTaskToken({ projectId, source }) first');
 		}
+
+		// Step 2: the environment use() sends: the client's own values, with
+		// this call's env over them (a one-off value an earlier use() carried
+		// is not kept unless passed again here). A team's deployed run is not
+		// a spec control: the server keeps no caller environment for it, so
+		// only an explicit env goes, as submit() sends for a name
+		const rocketEnv = options.teamId ? { ...(options.env ?? {}) } : this._rocketEnv(options.env);
+
+		// Step 3: one round-trip; the server puts the pipeline on the same
+		// control, so there is nothing to return
 		try {
 			await this.call('restart', {
 				token: options.token,
@@ -1961,6 +2015,7 @@ export class RocketRideClient extends DAPClient {
 				source: options.source,
 				pipeline: options.pipeline,
 				...(options.teamId ? { teamId: options.teamId } : {}),
+				...(Object.keys(rocketEnv).length > 0 ? { env: rocketEnv } : {}),
 			});
 		} catch (err) {
 			const errorMsg = err instanceof Error ? err.message : String(err);
@@ -1999,7 +2054,8 @@ export class RocketRideClient extends DAPClient {
 	 * Resolve a running task's control id from its project ID and source component.
 	 *
 	 * The control id is what terminate, restart, send and the status verbs
-	 * take; look it up again after a restart, which mints a new one.
+	 * take. Use it to find a control another session started (the id a
+	 * `use()` or `submit()` returned stays valid across a restart).
 	 * Returns undefined if no task is currently running for the given project/source.
 	 *
 	 * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run;

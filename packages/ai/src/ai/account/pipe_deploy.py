@@ -73,7 +73,7 @@ from ai.account.audience import (
     user_audience,
 )
 from ai.account.deployment_backend import DEFAULT_REVIEW_STATE
-from ai.account.models import team_order
+from ai.account.models import team_id_of_name, team_order
 from ai.constants import CONST_PIPE_HOST_APP_ID
 
 if TYPE_CHECKING:
@@ -233,6 +233,42 @@ def teams_to_probe(account_info: 'AccountInfo', team: Optional[str] = None) -> L
     if team not in allowed:
         raise PermissionError(f'You are not a member of team {team!r}')
     return [team]
+
+
+def team_root(account_info: 'AccountInfo', ref: str, by_id: bool, label: str) -> str:
+    """
+    The team a team root names (``@<team>`` or ``=team/<tid>``), resolved for the caller (plan 2.5, 3.2).
+
+    THE resolution of a team root against a caller: by name (ignoring case)
+    inside the caller's own org only, then membership checked
+    (``teams_to_probe``); a scoped key's frozen team refuses any other team.
+    The task address grammar and the node doors' named-team scope both
+    resolve through here.
+
+    Args:
+        account_info: The caller's account.
+        ref: The team name (``by_id`` False) or the team id.
+        by_id: True for ``=team/<tid>``.
+        label: The root as the caller wrote it, for the refusal.
+
+    Returns:
+        The team id.
+
+    Raises:
+        PermissionError: No team of the caller carries the name, the caller is
+            not a member, or a scoped key names a team other than its own.
+    """
+    # Step 1: a name resolves inside the caller's own membership only, so
+    # another org's team names are inexpressible
+    team_id = ref if by_id else team_id_of_name(account_info, ref)
+    if not team_id:
+        if getattr(account_info, 'endpoints', None) is not None:
+            raise PermissionError(f'This API key is frozen to its own team; {label} names another')
+        raise PermissionError(f'You are not a member of a team named {ref!r}')
+
+    # Step 2: membership, and a scoped key's frozen team
+    teams_to_probe(account_info, team_id)
+    return team_id
 
 
 def _check_scope(endpoints: Optional[List[str]], address: 'Address') -> None:
@@ -979,3 +1015,38 @@ async def desktop_pipe_tiles(
             tile['onDesktop'] = True
             tiles.append(tile)
     return tiles
+
+
+async def removed_pipe_entries(account: Any, account_info: 'AccountInfo', names: Sequence[str]) -> List[Dict[str, Any]]:
+    """
+    The entries of pipes just taken off a desktop, each ``onDesktop: False``, for the account push.
+
+    An app taken off the desktop stays in the pushed list, ``onDesktop``
+    False, because the list is the caller's whole app inventory; a pipe is
+    in it only while it is a tile. So that every session of the user turns
+    the Catalog's Open back into Get, the push carries the pipes among
+    ``names`` as well: each resolved as :func:`desktop_pipe_tiles` resolves
+    a tile (the name rows' kind, then the caller's reach now), flagged off
+    the desktop. A name that is an app, or a pipe the caller no longer
+    reaches, has no entry.
+
+    Args:
+        account: The account singleton.
+        account_info: The caller.
+        names: The names just taken off the desktop.
+
+    Returns:
+        The entries, in the order of ``names``.
+
+    Raises:
+        Exception: The name-row lookup failed (the push catches it).
+    """
+    # Step 1: the entry each name's tile would carry now, so a removed pipe
+    # is described the one way the desktop describes it
+    entries = await desktop_pipe_tiles(account, account_info, names)
+
+    # Step 2: flag each one off the desktop, the app inventory's spelling
+    # of a name the user does not hold
+    for entry in entries:
+        entry['onDesktop'] = False
+    return entries

@@ -217,6 +217,44 @@ class TestReadWrite:
             await fs.read('does-not-exist.txt')
 
 
+class TestCreateJson:
+    """create_json: a JSON document created only when no file is at the path, by the backend's atomic create."""
+
+    @pytest.mark.asyncio
+    async def test_the_first_create_stores_and_a_later_one_leaves_it(self, fs):
+        """The first call creates the document; a later one is told a file is there and changes nothing."""
+        assert await fs.create_json('owner/id.json', {'id': 'first'}) is True
+        assert await fs.create_json('owner/id.json', {'id': 'second'}) is False
+        assert await fs.get_json('owner/id.json') == {'id': 'first'}
+
+    @pytest.mark.asyncio
+    async def test_a_file_put_there_before_is_left_as_it_is(self, fs):
+        """A document put_json wrote is a file there: the create refuses to replace it."""
+        await fs.put_json('owner/id.json', {'id': 'put'})
+        assert await fs.create_json('owner/id.json', {'id': 'created'}) is False
+        assert await fs.get_json('owner/id.json') == {'id': 'put'}
+
+    @pytest.mark.asyncio
+    async def test_each_account_creates_its_own(self, fs, fs2):
+        """One path in two accounts' trees is two files: each account's first create stores its own."""
+        assert await fs.create_json('id.json', {'id': 'one'}) is True
+        assert await fs2.create_json('id.json', {'id': 'two'}) is True
+        assert (await fs.get_json('id.json'), await fs2.get_json('id.json')) == ({'id': 'one'}, {'id': 'two'})
+
+    @pytest.mark.asyncio
+    async def test_a_value_that_cannot_be_stored_or_a_path_open_for_writing_is_refused(self, fs):
+        """The same refusals put_json makes: an unserialisable value, a path a handle holds open for writing."""
+        # 1. A value JSON cannot hold
+        with pytest.raises(StorageError, match='not JSON-serialisable'):
+            await fs.create_json('bad.json', {'n': float('nan')})
+
+        # 2. A path open for writing, until its handle closes
+        handle = await fs.open_write('open.json')
+        with pytest.raises(StorageError, match='already open for writing'):
+            await fs.create_json('open.json', {'id': 'x'})
+        await fs.close_write(handle)
+
+
 class TestDelete:
     """Test delete operations."""
 

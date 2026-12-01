@@ -144,12 +144,15 @@ Error Binder::callMethods(
         return ccode;
     }
 
-    // A cancelled request fails every lane but the two that finalize it:
-    // close and closing must still run so the pipe releases its slot. The
-    // entry carries the code, so the caller sees it in the pipe result, and
-    // no node is called - the pipe is in a stable state between calls, so
-    // this is the one place a cancel can land without node support
-    const bool finalizing = methodName == "close" || methodName == "closing";
+    // A cancelled request fails every lane but close. The flush pass
+    // (closing) is refused like any lane: a node that has not flushed yet
+    // is skipped, since its output would go to a request nobody waits
+    // for. close must still run on every node, so each releases what it
+    // holds and the pipe frees its slot. The entry carries the code, so
+    // the caller sees it in the pipe result, and no node is called - the
+    // pipe is in a stable state between calls, so this is the one place a
+    // cancel can land without node support
+    const bool releasing = methodName == "close";
     auto cancelledError = [&]() -> Error {
         auto ccode =
             APERR(Ec::Cancelled, "Pipeline request cancelled", methodName);
@@ -158,8 +161,7 @@ Error Binder::callMethods(
             pThis->m_pInstance->currentEntry->completionCode(ccode);
         return ccode;
     };
-    if (!finalizing && pipe->cancelled.load(std::memory_order_relaxed))
-        return cancelledError();
+    if (!releasing && pipe->isCancelled()) return cancelledError();
 
     // If pipeline mode is disabled, directly invoke the next driver
     if (!pThis->isPipeline()) {
@@ -179,9 +181,9 @@ Error Binder::callMethods(
     // Iterate over bound instances and invoke the callback
     for (auto *pInstance : *(it->second)) {
         // A cancel that arrived while the previous node ran stops the chain
-        // here, at the node boundary, instead of at the next lane
-        if (!finalizing && pipe->cancelled.load(std::memory_order_relaxed))
-            return cancelledError();
+        // here, at the node boundary, instead of at the next lane; in the
+        // flush pass that skips the flush of every node still to come
+        if (!releasing && pipe->isCancelled()) return cancelledError();
 
         // First touch of this instance under the current binding builds
         // its per-binding state (plan 4.1 rule 2). A failure is a node
@@ -737,7 +739,10 @@ Error Binder::writeDocuments(const pybind11::object &documents) noexcept {
 }
 
 /**
- * @brief Calls the closing operation on all bound service filter instances.
+ * @brief Runs the flush pass (closing) on all bound service filter instances.
+ *
+ * Each node finishes producing its output here. Refused, like any lane but
+ * close, once the request was cancelled.
  *
  * @return Error Returns an error code if any instance fails, otherwise success.
  */

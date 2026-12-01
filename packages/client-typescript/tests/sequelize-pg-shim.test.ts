@@ -28,12 +28,15 @@ import { makePgShim } from '../src/client/database/sequelize/pg-shim';
 
 // Object-mode call shape the shim uses (DatabaseLike['query'] is overloaded,
 // which jest.fn cannot infer; the shim never passes rowMode).
-type DbQuery = (options: { token: string; sql: string; nodeId?: string; sessionId?: string; params?: unknown[] }) => Promise<{ rows: Record<string, unknown>[]; affected_rows: number }>;
+type DbQuery = (options: { token: string; sql: string; nodeId?: string; params?: unknown[] }) => Promise<{ rows: Record<string, unknown>[]; affected_rows: number }>;
 
 function ctx() {
 	const query = jest.fn<DbQuery>(async (_opts) => ({ rows: [{ v: 'a' }], affected_rows: 0 }));
 	return { db: { query } as unknown as DatabaseLike, token: 'tok', nodeId: 'n1', _query: query };
 }
+
+/** Let the shim's callback-form promises settle: a statement runs in its turn on the connection's queue. */
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('pg-shim Client (no transaction)', () => {
 	// -------------------------------------------------------------------------
@@ -102,9 +105,8 @@ describe('pg-shim Client (no transaction)', () => {
 		});
 		// Return value must NOT be a thenable (Sequelize distinguishes callback vs promise mode)
 		expect(returnVal).toBeUndefined();
-		// cb is async; wait a tick
-		await Promise.resolve();
-		await Promise.resolve();
+		// cb is async: let the statement run
+		await flush();
 		expect(cbErr).toBeNull();
 		expect((cbResult as any).rows).toEqual([{ v: 'b' }]);
 		expect((cbResult as any).command).toBe('SELECT');
@@ -120,8 +122,7 @@ describe('pg-shim Client (no transaction)', () => {
 			cbResult = res;
 		});
 		expect(returnVal).toBeUndefined();
-		await Promise.resolve();
-		await Promise.resolve();
+		await flush();
 		expect(c._query).toHaveBeenCalledWith({
 			token: 'tok',
 			sql: 'INSERT INTO t (v) VALUES ($1)',
@@ -255,14 +256,14 @@ describe('pg-shim Client (no transaction)', () => {
 	});
 
 	// -------------------------------------------------------------------------
-	// _sessionId placeholder (task requirement: field present but unused)
+	// No transaction until BEGIN
 	// -------------------------------------------------------------------------
 
-	it('client has _sessionId field initialized to undefined', () => {
+	it('client holds no transaction until BEGIN', () => {
 		const c = ctx();
 		const { Client } = makePgShim(c);
 		const client = new Client({});
-		expect((client as any)._sessionId).toBeUndefined();
+		expect((client as any)._tx).toBeUndefined();
 	});
 
 	// -------------------------------------------------------------------------
@@ -279,8 +280,7 @@ describe('pg-shim Client (no transaction)', () => {
 			cbResult = res;
 		});
 		expect(returnVal).toBeUndefined();
-		await Promise.resolve();
-		await Promise.resolve();
+		await flush();
 		expect(c._query).toHaveBeenCalledWith({
 			token: 'tok',
 			sql: 'UPDATE t SET v=$1 WHERE id=$2',
@@ -291,12 +291,12 @@ describe('pg-shim Client (no transaction)', () => {
 		expect((cbResult as any).command).toBe('UPDATE');
 	});
 
-	it('does not send sessionId to db.query when _sessionId is undefined', async () => {
+	it('sends no sessionId with a statement outside a transaction', async () => {
 		const c = ctx();
 		const { Client } = makePgShim(c);
 		const client = new Client({});
 		await client.query('SELECT 1');
-		// sessionId must not be forwarded when undefined
+		// A standalone statement: token, sql and node only
 		expect(c._query).toHaveBeenCalledWith({ token: 'tok', sql: 'SELECT 1', nodeId: 'n1' });
 	});
 });
