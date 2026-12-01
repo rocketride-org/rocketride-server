@@ -398,6 +398,10 @@ async def _substitute(text: str, provider: Provider, engine: EngineRef, identity
         return None
     if grant.provider != provider.name:
         return None
+    # A frame provider's socket is open to the catalog's origin, not the
+    # grant's: a key whose account names another origin is not sent here
+    if grant.origin.rstrip('/') != provider.origin.rstrip('/'):
+        return None
 
     # Step 3: the key at that pointer, nowhere else
     _pointer_set(frame, provider.placement.name, grant.secret)

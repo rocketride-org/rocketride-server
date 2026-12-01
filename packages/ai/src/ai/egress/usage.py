@@ -232,7 +232,7 @@ class Tap:
         self._found = False
 
     def feed(self, chunk: bytes) -> None:
-        """Read one chunk, already sent on."""
+        """Read one chunk, just before it is sent on (so a disconnect at the send still counts it)."""
         raise NotImplementedError
 
     def finish(self) -> Optional[Usage]:

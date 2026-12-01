@@ -396,6 +396,18 @@ def connect_handler(
                     )
                     return
 
+                # A label speaks for one control: only an engine holding it may
+                # use it, even here, where no account (and so no grant) is named
+                try:
+                    await identity.admits(engine, label)
+                except IdentityError:
+                    writer.write(
+                        _reply(
+                            403, 'Forbidden', 'not_held', 'The calling engine does not hold the control its label names'
+                        )
+                    )
+                    return
+
             # Step 4: the policy, then the destination check
             reason = await policy.refusal(engine, label, host, port)
             if reason is not None:

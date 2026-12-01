@@ -145,6 +145,24 @@ class Identity(Protocol):
         """
         ...
 
+    async def admits(self, engine: EngineRef, label: Label) -> None:
+        """
+        Check that a calling engine holds the control its label names, and nothing more.
+
+        The CONNECT lane's check: open egress names no account, so it cannot
+        ask for a grant, but a label still speaks for one control only, and
+        only an engine holding that control may use it.
+
+        Args:
+            engine: The calling engine.
+            label: The label the request carries.
+
+        Raises:
+            IdentityError: 403 ``not_held`` when the engine does not hold the
+                label's control.
+        """
+        ...
+
 
 class CachedIdentity:
     """
@@ -194,16 +212,27 @@ class CachedIdentity:
         for key in [k for k, (expires, _) in self._engines.items() if expires <= now]:
             del self._engines[key]
 
-    async def sweep_forever(self, interval: Optional[float] = None) -> None:
+    async def sweep_forever(self) -> None:
         """
-        Sweep on a timer, for a proxy that may sit idle; run it as a task on the proxy's loop.
+        Drop each entry at its expiry, for a proxy that may sit idle; run it as a task on the proxy's loop.
 
-        Args:
-            interval: Seconds between sweeps; a quarter of the TTL by default.
+        It sleeps until the earliest expiry in the cache, or one TTL when the
+        cache is empty. An entry added while it sleeps expires a full TTL after
+        it was added, never before the wake-up, so no entry outlives its
+        expiry by more than the loop's scheduling delay.
         """
         while True:
-            await asyncio.sleep(interval if interval is not None else self._ttl / 4)
             self.sweep()
+            expiries = [e for e, _ in self._grants.values()] + [e for e, _ in self._engines.values()]
+            now = self._clock()
+            await asyncio.sleep(max(0.0, min(expiries, default=now + self._ttl) - now))
+
+    def clear(self) -> None:
+        """Drop every cached answer and every lookup in flight: the service calls it when the proxy stops."""
+        self._epoch += 1
+        self._pending.clear()
+        self._grants.clear()
+        self._engines.clear()
 
     def _sweep_if_due(self) -> None:
         """Sweep when a TTL has passed since the last sweep: the busy path's share of the work."""
@@ -291,6 +320,22 @@ class CachedIdentity:
             # newer lookup for the same key may have taken its place
             if self._pending.get(key) is future:
                 del self._pending[key]
+
+    async def admits(self, engine: EngineRef, label: Label) -> None:
+        """
+        Check that the engine holds the label's control, every time: never cached.
+
+        The answer is one dictionary read in the server, and a cached yes would
+        outlive a released hold.
+
+        Args:
+            engine: The calling engine.
+            label: The label the request carries.
+
+        Raises:
+            IdentityError: As the inner identity raises it.
+        """
+        await self._inner.admits(engine, label)
 
     def forget_control(self, control_id: str) -> None:
         """

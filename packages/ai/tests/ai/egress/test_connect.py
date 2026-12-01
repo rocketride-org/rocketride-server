@@ -47,6 +47,7 @@ from ai.egress.identity import EngineRef, IdentityError
 from ai.egress.label import Label, parse_label
 
 LABEL = str(Label('0123456789abcdef0123456789abcdef', 'web'))
+NOT_HELD = 'fedcba9876543210fedcba9876543210'
 TOKEN = 'engine-token-1'
 
 
@@ -58,6 +59,10 @@ class _Identity:
 
     async def grant(self, engine, label, provider):
         raise AssertionError('open egress never asks for a grant')
+
+    async def admits(self, engine, label):
+        if label.control == NOT_HELD:
+            raise IdentityError(403, 'not_held', 'no')
 
 
 @pytest.fixture(scope='module')
@@ -234,6 +239,12 @@ def test_the_real_destination_check_refuses_addresses_that_are_not_public(stack,
 def test_a_credential_that_does_not_check_out_is_a_407(stack, label, token):
     status, body = _refusal(stack['port'], _connect(f'echo.test:{stack["echo"]}', label=label, token=token))
     assert (status, body['error']) == (407, 'bad_credential')
+
+
+def test_a_label_for_a_control_the_engine_does_not_hold_opens_no_tunnel(stack):
+    other = str(Label(NOT_HELD, 'web'))
+    status, body = _refusal(stack['port'], _connect(f'echo.test:{stack["echo"]}', label=other))
+    assert (status, body['error']) == (403, 'not_held')
 
 
 def test_a_plain_http_request_is_forwarded_once_without_the_proxys_headers(stack):

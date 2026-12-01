@@ -55,7 +55,7 @@ import asyncio
 import logging
 import socket
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import anyio
@@ -63,6 +63,7 @@ import httpcore
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from .catalog import Catalog, Provider
 from .destination import DestinationRefused, Resolver, resolve_destination
@@ -300,16 +301,20 @@ def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str) -
         The ``Location`` to relay: as it came when it does not parse
         (``http://a]b/x``, which httpx accepts and ``urlsplit`` refuses).
     """
-    # Step 1: an absolute URL on the account's own origin goes through the proxy
+    # Step 1: an absolute URL on the account's own origin goes through the
+    # proxy. A scheme-relative one (``//host/path``) is on the origin's scheme,
+    # so it is the same origin when its host is
     try:
         parts = urlsplit(value)
         own = urlsplit(origin)
     except ValueError:
         return value
-    if parts.scheme and parts.netloc:
-        if (parts.scheme.lower(), parts.netloc.lower()) != (own.scheme.lower(), own.netloc.lower()):
+    if parts.netloc:
+        scheme = parts.scheme or own.scheme
+        if (scheme.lower(), parts.netloc.lower()) != (own.scheme.lower(), own.netloc.lower()):
             return value
-        rest = value[len(f'{parts.scheme}://{parts.netloc}') :]
+        lead = f'{parts.scheme}:' if parts.scheme else ''
+        rest = value[len(f'{lead}//{parts.netloc}') :]
         return f'{proxy_base.rstrip("/")}/h/{provider}/{rest.lstrip("/")}'
 
     # Step 2: a path on the upstream's root is a path under the provider's prefix
@@ -318,6 +323,41 @@ def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str) -
 
     # Step 3: a relative path already resolves under the provider's prefix
     return value
+
+
+class _RelayedResponse(StreamingResponse):
+    """
+    The upstream's response on its way to the engine, released however the sending ends.
+
+    Starlette sends ``http.response.start`` before it starts the body. An
+    engine that hangs up at that send (the send raises, or the task is
+    cancelled) leaves the body generator unstarted, so its ``finally`` never
+    runs; this response runs the release itself once the sending is over.
+    """
+
+    def __init__(
+        self, content: AsyncIterator[bytes], release: Callable[[], Awaitable[None]], *, status_code: int
+    ) -> None:
+        """
+        Args:
+            content: The body, relayed as it arrives.
+            release: Releases the upstream response and tells the meter; safe to call more than once.
+            status_code: The upstream's status.
+        """
+        super().__init__(content, status_code=status_code)
+        self._release = release
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """
+        Send the response, then release the upstream on every path, a failure or cancellation included.
+
+        Raises:
+            BaseException: Whatever the sending raised, cancellation included, after the release.
+        """
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._release()
 
 
 def create_http_app(
@@ -437,12 +477,19 @@ def create_http_app(
             return _error(502, 'upstream_unreachable', f'{provider.name} could not be reached')
 
         # Step 6: the response, relayed raw as it arrives. The tap reads each
-        # chunk after it has been sent on; the upstream connection is released
+        # chunk before it is sent on; the upstream connection is released
         # and the meter told however the engine's side ends
         traffic.status = response.status_code
         tap = None
+        released = False
 
         async def release() -> None:
+            # Once only: the body's end, the response's own end and a failure
+            # building it each call it, and the meter is told once per request
+            nonlocal released
+            if released:
+                return
+            released = True
             # Shielded: an engine that hangs up cancels this task, and the
             # upstream must still be released and the traffic still metered
             with anyio.CancelScope(shield=True):
@@ -464,9 +511,12 @@ def create_http_app(
             try:
                 async for chunk in response.aiter_raw():
                     traffic.bytes_in += len(chunk)
-                    yield chunk
+                    # Fed before the yield: an engine that hangs up while this
+                    # waits there closes the generator at the yield, and the
+                    # provider has billed the usage in this chunk all the same
                     if tap is not None:
                         tap.feed(chunk)
+                    yield chunk
             finally:
                 await release()
 
@@ -488,7 +538,7 @@ def create_http_app(
                 else (k, v)
                 for k, v in raw
             ]
-            relayed = StreamingResponse(body(), status_code=response.status_code)
+            relayed = _RelayedResponse(body(), release, status_code=response.status_code)
             relayed.raw_headers = raw
         except BaseException:
             # The provider has answered but nothing reaches the engine: the
@@ -542,7 +592,8 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
         Args:
             host: The upstream's host, as the URL names it.
             port: The upstream's port.
-            timeout: The connect timeout, per address.
+            timeout: The connect timeout. It bounds the name's resolution, and
+                each address's connect gets what remains of it.
             local_address: The local address to connect from.
             socket_options: Options for the socket.
 
@@ -551,20 +602,33 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
 
         Raises:
             DestinationRefused: The host does not resolve, or an address it resolves to is refused.
+            httpcore.ConnectTimeout: The host did not resolve within the timeout,
+                or the last address tried did not answer within what remained.
             httpcore.ConnectError: No address answered.
         """
-        # Step 1: resolve and check, on the proxy's worker pool (resolution blocks)
+        # Step 1: resolve and check, on the proxy's worker pool (resolution
+        # blocks). The connect timeout bounds the lookup as well: httpcore sets
+        # no deadline of its own around this call, so a stalled resolver would
+        # otherwise hold the request past it
         loop = asyncio.get_running_loop()
-        addresses = await loop.run_in_executor(
-            None, lambda: resolve_destination(host, port, extra_refused=self._refused, resolver=self._resolver)
-        )
+        started = loop.time()
+        try:
+            addresses = await asyncio.wait_for(
+                loop.run_in_executor(
+                    None, lambda: resolve_destination(host, port, extra_refused=self._refused, resolver=self._resolver)
+                ),
+                timeout,
+            )
+        except asyncio.TimeoutError:
+            raise httpcore.ConnectTimeout(f'{host} did not resolve within the connect timeout') from None
+        remaining = None if timeout is None else max(timeout - (loop.time() - started), 0.0)
 
         # Step 2: connect to a checked address, never to the name again
         failure: Optional[Exception] = None
         for address in addresses:
             try:
                 return await self._inner.connect_tcp(
-                    str(address), port, timeout=timeout, local_address=local_address, socket_options=socket_options
+                    str(address), port, timeout=remaining, local_address=local_address, socket_options=socket_options
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as error:
                 failure = error

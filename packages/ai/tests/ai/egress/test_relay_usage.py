@@ -25,6 +25,8 @@
 End-to-end tests of the relay's metering, over real sockets: the usage taps,
 ``include_usage``, the encodings a tap can read, redirects, and a meter that is
 told even when the engine hangs up or the relay fails after the provider answered.
+The hang-ups no socket can stage on cue (at the response's start, at a given
+chunk) drive the relay's ASGI app directly.
 """
 
 from __future__ import annotations
@@ -105,6 +107,9 @@ def _upstream(origin_box):
     async def redirect(kind: str):
         location = {
             'own': f'{origin_box[0]}/v1/after?x=1',
+            # the origin's own host, on the origin's scheme
+            'scheme-relative': f'{origin_box[0].split(":", 1)[1]}/v1/after?x=1',
+            'scheme-relative-away': '//elsewhere.example/x',
             'root': '/v1/root',
             'relative': 'next',
             'away': 'https://elsewhere.example/x',
@@ -239,6 +244,8 @@ def test_only_encodings_a_tap_can_read_are_asked_for(stack, sent, expected):
     'kind, expected',
     [
         ('own', '{proxy}/h/openai/v1/after?x=1'),
+        ('scheme-relative', '{proxy}/h/openai/v1/after?x=1'),
+        ('scheme-relative-away', '//elsewhere.example/x'),
         ('root', '/h/openai/v1/root'),
         ('relative', 'next'),
         ('away', 'https://elsewhere.example/x'),
@@ -299,3 +306,137 @@ def test_a_meter_that_fails_never_reaches_the_engine(stack):
     assert response.status_code == 200
     assert response.json()['usage']['prompt_tokens'] == 7
     _last(stack)
+
+
+# ==== Hang-ups staged on the ASGI interface ===========================================
+
+JSON_WITH_USAGE = json.dumps({'model': 'gpt-4o', 'usage': {'prompt_tokens': 7, 'completion_tokens': 3}}).encode()
+
+
+class _ProviderBody(httpx.AsyncByteStream):
+    """The provider's response body, in one chunk; records whether the relay closed it."""
+
+    def __init__(self) -> None:
+        self.closed = 0
+
+    async def __aiter__(self):
+        yield JSON_WITH_USAGE
+
+    async def aclose(self) -> None:
+        self.closed += 1
+
+
+async def _relay_directly(mode):
+    """
+    One request through the relay's ASGI app, with an engine that ends as ``mode`` says.
+
+    Modes: ``normal``; ``start fails`` (the response start's send raises, as
+    a socket gone under an ASGI 2.4 server does); ``start cancelled`` (the
+    task is cancelled while that send waits); ``gone`` (an ASGI 2.3 server,
+    as uvicorn is, reports the disconnect before the start is sent);
+    ``body fails`` (the send of the provider's chunk raises).
+
+    Returns:
+        (the provider's body, the meter's traffic list, the messages the engine got, what the app raised)
+    """
+    provider_body = _ProviderBody()
+
+    async def provider(request):
+        return httpx.Response(200, headers={'content-type': 'application/json'}, stream=provider_body)
+
+    class Identity:
+        async def engine_for(self, token, peer):
+            return EngineRef('e1')
+
+        async def grant(self, engine, label, provider):
+            return Grant(label.control_id, label.account, provider, 'https://provider.example', 'sk-REAL')
+
+    metered = []
+    client = httpx.AsyncClient(transport=httpx.MockTransport(provider))
+    app = create_http_app(
+        identity=Identity(),
+        catalog=Catalog([Provider('openai', Placement('header', 'authorization', 'Bearer '), usage='openai')]),
+        client=client,
+        meter=lambda grant, traffic: metered.append(traffic),
+    )
+    scope = {
+        'type': 'http',
+        'asgi': {'version': '3.0', 'spec_version': '2.3' if mode == 'gone' else '2.4'},
+        'http_version': '1.1',
+        'method': 'GET',
+        'scheme': 'http',
+        'path': '/h/openai/v1/models',
+        'raw_path': b'/h/openai/v1/models',
+        'query_string': b'',
+        'root_path': '',
+        'headers': [(b'host', b'proxy.test')] + [(k.encode(), v.encode()) for k, v in _hooks().items()],
+        'client': ('127.0.0.1', 50000),
+        'server': ('proxy.test', 80),
+    }
+    received = []
+    at_start = asyncio.Event()
+    never = asyncio.Event()
+
+    async def receive():
+        received.append(None)
+        if len(received) == 1:
+            return {'type': 'http.request', 'body': b'', 'more_body': False}
+        if mode == 'gone':
+            return {'type': 'http.disconnect'}
+        await never.wait()
+
+    sent = []
+
+    async def send(message):
+        if message['type'] == 'http.response.start' and mode in ('start fails', 'start cancelled', 'gone'):
+            at_start.set()
+            if mode == 'start fails':
+                raise OSError('the engine hung up')
+            await never.wait()
+        if message['type'] == 'http.response.body' and message['body'] and mode == 'body fails':
+            raise OSError('the engine hung up')
+        sent.append(message)
+
+    # what the app raised is part of the result, cancellation included
+    raised = None
+    task = asyncio.ensure_future(app(scope, receive, send))
+    try:
+        if mode == 'start cancelled':
+            await asyncio.wait_for(at_start.wait(), 5)
+            task.cancel()
+        await task
+    except BaseException as error:
+        raised = error
+    await client.aclose()
+    return provider_body, metered, sent, raised
+
+
+def test_a_relayed_response_is_released_and_metered_once():
+    provider_body, metered, sent, raised = asyncio.run(_relay_directly('normal'))
+    assert raised is None
+    assert b''.join(m.get('body', b'') for m in sent) == JSON_WITH_USAGE
+    assert provider_body.closed == 1
+    assert len(metered) == 1
+    assert (metered[0].usage.input, metered[0].usage.output) == (7, 3)
+
+
+@pytest.mark.parametrize('mode', ['start fails', 'start cancelled', 'gone'])
+def test_an_engine_gone_before_the_response_starts_still_releases_and_meters(mode):
+    # the body never started, so only the response itself can release the upstream
+    provider_body, metered, sent, raised = asyncio.run(_relay_directly(mode))
+    if mode == 'start cancelled':
+        assert isinstance(raised, asyncio.CancelledError)  # cancellation still propagates
+    assert sent == []
+    assert provider_body.closed == 1
+    assert len(metered) == 1
+    assert (metered[0].status, metered[0].bytes_in) == (200, 0)
+
+
+def test_the_usage_in_a_chunk_the_engine_hung_up_on_is_still_metered():
+    # the generator is closed where it waits at the yield: the chunk was read first
+    provider_body, metered, sent, raised = asyncio.run(_relay_directly('body fails'))
+    assert raised is not None
+    assert provider_body.closed == 1
+    assert len(metered) == 1
+    assert metered[0].bytes_in == len(JSON_WITH_USAGE)
+    assert (metered[0].usage.input, metered[0].usage.output) == (7, 3)

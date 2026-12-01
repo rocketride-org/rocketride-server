@@ -195,6 +195,48 @@ async def test_a_busy_cache_sweeps_on_its_own():
     assert list(cached._grants) == [(ENGINE.engine_id, str(LABEL), 'openai')]
 
 
+async def test_the_sweeper_drops_an_entry_at_its_expiry_not_a_sweep_later():
+    cached = CachedIdentity(_Inner(), ttl=0.2)
+    sweeper = asyncio.create_task(cached.sweep_forever())
+    try:
+        await asyncio.sleep(0.05)  # the sweeper is asleep on an empty cache
+        await cached.grant(ENGINE, LABEL, 'openai')
+        await asyncio.sleep(0.1)
+        assert cached._grants  # not expired yet
+        await asyncio.sleep(0.25)
+        assert not cached._grants
+    finally:
+        sweeper.cancel()
+
+
+async def test_clear_drops_everything():
+    cached = CachedIdentity(_Inner())
+    await cached.engine_for('tok', '127.0.0.1')
+    await cached.grant(ENGINE, LABEL, 'openai')
+    cached.clear()
+    assert not cached._grants and not cached._engines and not cached._pending
+
+
+async def test_admits_asks_the_inner_identity_every_time():
+    class _Holds(_Inner):
+        def __init__(self):
+            super().__init__()
+            self.admits_calls = 0
+
+        async def admits(self, engine, label):
+            self.admits_calls += 1
+            if label.account != 'work':
+                raise IdentityError(403, 'not_held', 'no')
+
+    inner = _Holds()
+    cached = CachedIdentity(inner)
+    await cached.admits(ENGINE, LABEL)
+    await cached.admits(ENGINE, LABEL)
+    with pytest.raises(IdentityError):
+        await cached.admits(ENGINE, Label(CONTROL, 'other'))
+    assert inner.admits_calls == 3
+
+
 async def test_the_engine_cache_never_holds_the_raw_token():
     cached = CachedIdentity(_Inner())
     await cached.engine_for('tok', '127.0.0.1')

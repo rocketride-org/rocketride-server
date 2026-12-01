@@ -123,9 +123,11 @@ def stack():
             return EngineRef('e1')
 
         async def grant(self, engine, label, provider):
-            if label.control not in state['granted'] or label.account != 'work':
+            if label.control not in state['granted'] or label.account not in ('work', 'elsewhere'):
                 raise IdentityError(403, 'not_granted', 'no')
-            return Grant(label.control_id, label.account, provider, origin, 'sk-REAL')
+            # 'elsewhere' is an account that names its own origin
+            where = 'https://elsewhere.example' if label.account == 'elsewhere' else origin
+            return Grant(label.control_id, label.account, provider, where, 'sk-REAL')
 
     catalog = Catalog(
         [
@@ -212,14 +214,17 @@ def test_the_engines_close_code_reaches_the_provider(stack):
     assert close['code'] == 4001
 
 
-def test_an_engine_that_vanishes_is_closed_upstream_as_going_away(stack):
+def test_an_engine_that_vanishes_is_closed_upstream_with_a_code_that_may_be_sent(stack):
     close = stack['state']['closes']['vanish'] = {'event': threading.Event(), 'code': None}
     url = stack['proxy'].replace('http://', 'ws://') + '/ws/realtime/v1/realtime?tag=vanish'
     ws = ws_connect(url, additional_headers=_hooks())
     ws.recv(timeout=10)
-    ws.socket.close()  # no close frame: the proxy sees 1006, which may never be sent on
+    ws.socket.close()  # no close frame
     assert close['event'].wait(10)
-    assert close['code'] == 1001
+    # uvicorn reports the drop as 1006 (sent on as 1001) or, when it noticed the
+    # drop between two receives, as 1005 (sent on as 1000; uvicorn 0.55 does).
+    # Either way the provider gets a code that may be sent, never 1005 or 1006
+    assert close['code'] in (1000, 1001)
 
 
 @pytest.mark.parametrize(
@@ -282,9 +287,10 @@ def test_a_frame_nested_past_the_parsers_limit_goes_on_as_sent(stack):
     assert frames == [deep]
 
 
-# a label that is not granted, and a raw token where only a label may stand (the
-# pointer is the credential's slot, so the engine's own key is never sent on there)
-@pytest.mark.parametrize('token', [str(Label(OTHER, 'work')), 'a-raw-bot-token'])
+# a label that is not granted, a raw token where only a label may stand (the
+# pointer is the credential's slot, so the engine's own key is never sent on
+# there), and an account whose key belongs to an origin this socket is not open to
+@pytest.mark.parametrize('token', [str(Label(OTHER, 'work')), 'a-raw-bot-token', str(Label(HEX, 'elsewhere'))])
 def test_a_frame_label_that_does_not_check_out_closes_the_socket_unsent(stack, token):
     frames = stack['state']['frames']
     frames.clear()

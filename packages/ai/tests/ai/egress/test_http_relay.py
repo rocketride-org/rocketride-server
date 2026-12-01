@@ -34,6 +34,8 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import threading
+import time
 
 import httpcore
 import httpx
@@ -357,13 +359,15 @@ def test_a_public_only_proxy_refuses_an_account_origin_aimed_inward(stack, schem
 
 
 class _Connections(httpcore.AsyncNetworkBackend):
-    """Records the address each connection is opened to, and opens none."""
+    """Records the address and timeout each connection is opened with, and opens none."""
 
     def __init__(self) -> None:
         self.hosts = []
+        self.timeouts = []
 
     async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
         self.hosts.append(host)
+        self.timeouts.append(timeout)
         return 'stream'
 
 
@@ -396,3 +400,40 @@ def test_a_public_only_connection_to_a_private_answer_is_never_opened():
     with pytest.raises(DestinationRefused):
         asyncio.run(backend.connect_tcp('metadata.example', 80))
     assert connections.hosts == []
+
+
+def test_a_public_only_lookup_that_stalls_ends_at_the_connect_timeout():
+    # the request ends at the connect timeout, not when the system resolver gives up
+    gate = threading.Event()
+
+    def stalled(host, port, type=0):
+        gate.wait(10)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', port))]
+
+    connections = _Connections()
+    backend = _PublicBackend(resolver=stalled, inner=connections)
+
+    async def connect():
+        try:
+            await backend.connect_tcp('provider.example', 443, timeout=0.2)
+        finally:
+            # the lookup's worker thread finishes, so the loop can close
+            gate.set()
+
+    started = time.monotonic()
+    with pytest.raises(httpcore.ConnectTimeout):
+        asyncio.run(connect())
+    assert time.monotonic() - started < 5
+    assert connections.hosts == []
+
+
+def test_a_public_only_connect_gets_what_the_lookup_left_of_the_timeout():
+    def slow(host, port, type=0):
+        time.sleep(0.2)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', port))]
+
+    connections = _Connections()
+    backend = _PublicBackend(resolver=slow, inner=connections)
+    asyncio.run(backend.connect_tcp('provider.example', 443, timeout=1.0))
+    assert connections.hosts == ['93.184.216.34']
+    assert 0 < connections.timeouts[0] <= 0.85
