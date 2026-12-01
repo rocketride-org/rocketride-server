@@ -1,0 +1,99 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+Unit tests for the task hooks' periodic snapshot and engine block wiring.
+
+The hooks' ``metrics`` singleton and ``monitorMetrics`` are replaced with a
+fresh ``MetricsManager`` and a recorder, so nothing reaches stdout.
+"""
+
+import importlib
+import threading
+
+import pytest
+
+from ai.web.metrics.metrics import MetricsManager
+
+taskhook = importlib.import_module('ai.web.metrics.taskhook')
+
+
+@pytest.fixture
+def hooked(monkeypatch):
+    """A fresh MetricsManager and a recorder of every snapshot sent."""
+    manager = MetricsManager()
+    sent = []
+    arrived = threading.Event()
+
+    def record(report):
+        sent.append(report)
+        arrived.set()
+
+    monkeypatch.setattr(taskhook, 'metrics', manager)
+    monkeypatch.setattr(taskhook, 'monitorMetrics', record)
+    return manager, sent, arrived
+
+
+class TestPeriodicReport:
+    """A snapshot each interval while a request tree is open, and none after stop()."""
+
+    def test_sends_only_while_a_tree_is_open(self, hooked):
+        manager, sent, arrived = hooked
+        periodic = taskhook._PeriodicReport(0.01)
+        periodic.start()
+        try:
+            assert not arrived.wait(0.1)  # nothing open: nothing sent
+            manager.hold_trace_open(3)
+            assert arrived.wait(2.0)
+            assert '3' in sent[-1]['traces']
+        finally:
+            periodic.stop()
+        count = len(sent)
+        threading.Event().wait(0.05)
+        assert len(sent) == count  # nothing after stop()
+
+    def test_stop_without_start_is_harmless(self, hooked):
+        taskhook._PeriodicReport(0.01).stop()
+
+
+class TestHooks:
+    """taskMetricsBegin wires the engine block and starts the snapshot; taskMetricsEnd stops it before the final one."""
+
+    def test_begin_and_end(self, hooked, monkeypatch):
+        steps = []
+
+        class Periodic:
+            def start(self):
+                steps.append('start')
+
+            def stop(self):
+                steps.append('stop')
+
+        monkeypatch.setattr(taskhook, '_periodic', Periodic())
+        monkeypatch.setattr(taskhook, 'monitorMetrics', lambda report: steps.append(('final', report.get('engine'))))
+        monkeypatch.setattr(taskhook, 'EngineCpuReader', lambda: lambda: {'children_cpu_ms': 1.0})
+
+        taskhook.taskMetricsBegin('task')
+        assert steps == ['start']
+        taskhook.taskMetricsEnd('task')
+        assert steps == ['start', 'stop', ('final', {'children_cpu_ms': 1.0})]
