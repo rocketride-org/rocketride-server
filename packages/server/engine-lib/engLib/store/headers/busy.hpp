@@ -57,15 +57,32 @@ void pipeIdle() noexcept;
 //-------------------------------------------------------------------------
 /// @details
 ///		The process's CPU while at least one pipe was out, including the
-///		period still open: a running total in nanoseconds.
+///		period still open: a running total in nanoseconds. A period whose
+///		clock could not be read at its start or its end adds nothing.
 //-------------------------------------------------------------------------
 uint64_t busyCpuNs() noexcept;
 
 //-------------------------------------------------------------------------
 /// @details
 ///		The CPU every thread of this process has used since it started, in
-///		nanoseconds.
+///		nanoseconds; 0 when the clock cannot be read.
 //-------------------------------------------------------------------------
 uint64_t processCpuNs() noexcept;
+
+//-------------------------------------------------------------------------
+/// @details
+///		A clock the counter can read in place of the process's: it stores
+///		the CPU in nanoseconds and returns true, or returns false when it
+///		could not be read.
+//-------------------------------------------------------------------------
+using Clock = bool (*)(uint64_t &ns) noexcept;
+
+//-------------------------------------------------------------------------
+/// @details
+///		Replace the clock the counter reads, so a unit test can model a
+///		failed read; nullptr restores the process's. Change it only while
+///		no pipe is out: a period is never measured across two clocks.
+//-------------------------------------------------------------------------
+void setClock(Clock clock) noexcept;
 
 }  // namespace engine::store::busy

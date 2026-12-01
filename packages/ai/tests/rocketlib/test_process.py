@@ -32,8 +32,10 @@ system's, read the way the engine reads it.
 """
 
 import asyncio
+import concurrent.futures
 import contextvars
 import importlib
+import os
 import subprocess
 import sys
 import threading
@@ -49,6 +51,9 @@ process = importlib.import_module('rocketlib.process')
 
 #: A child that burns the given CPU seconds, then exits
 BURN = 'import time\nend = time.process_time() + {seconds}\nwhile time.process_time() < end:\n    pass\n'
+
+#: A child that burns the given CPU seconds, then waits for its stdin to close before it exits
+BURN_THEN_WAIT = BURN + 'import sys\nsys.stdin.read()\n'
 
 #: A worker that burns 0.5 s of CPU for each line it reads, then answers
 WORKER = (
@@ -110,6 +115,9 @@ class RecordingMeter:
         ms = getattr(self._local, 'ms', 0.0)
         self._local.ms = 0.0
         return ms
+
+    def exclude(self, ms):
+        self._local.ms = getattr(self._local, 'ms', 0.0) + ms
 
     def total(self, request, name):
         with self._lock:
@@ -179,6 +187,19 @@ class TestSubtreeCpu:
         fake_psutil.Process.return_value = root
         assert process.subtree_cpu_ms(10) == pytest.approx(1000.0)
 
+    def test_a_whole_read_refuses_a_descendant_that_vanished_mid_read(self, fake_psutil):
+        root = MagicMock()
+        root.cpu_times.return_value = _times(1.0, 0.0)  # read before its parent reaped it: not in here either
+        vanished = MagicMock()
+        vanished.cpu_times.side_effect = _NoSuchProcess('reaped')
+        unreadable = MagicMock()
+        unreadable.cpu_times.side_effect = _AccessDenied('another user')
+        root.children.return_value = [unreadable, vanished]
+        fake_psutil.Process.return_value = root
+        assert process.subtree_cpu_ms(10, whole=True) is None
+        root.children.return_value = [unreadable]  # never readable: every read leaves it out alike
+        assert process.subtree_cpu_ms(10, whole=True) == pytest.approx(1000.0)
+
 
 # ============================================================================
 # Child processes
@@ -190,13 +211,15 @@ class TestChildren:
 
     def test_a_child_is_charged_to_the_request_that_started_it(self, meter):
         meter.request.set(7)
-        child = process.MeteredPopen([sys.executable, '-c', BURN.format(seconds=0.5)])
+        child = process.MeteredPopen([sys.executable, '-c', BURN_THEN_WAIT.format(seconds=0.5)], stdin=subprocess.PIPE)
         assert meter.holds == {7: 1}
-        if not process.HAS_WAIT4:
-            # No reap report on this platform: the live reads are what charge it
-            while child.poll() is None:
-                process.CHILDREN.sample()
-                time.sleep(0.05)
+        # Live reads while it is alive (without os.wait4 its reap reports nothing):
+        # it waits for the test, so a late first read still sees it running
+        deadline = time.monotonic() + 30
+        while meter.total(7, 'cpu_child') < 400.0 and time.monotonic() < deadline:
+            process.CHILDREN.sample()
+            time.sleep(0.05)
+        child.stdin.close()
         child.wait()
         assert meter.total(7, 'cpu_child') >= 400.0
         assert meter.holds == {7: 0}
@@ -214,6 +237,21 @@ class TestChildren:
         child.wait()
         assert meter.booked == [] and meter.holds == {}
 
+    def test_a_child_dropped_before_it_is_reaped_is_charged_at_its_reap(self, meter):
+        meter.request.set(14)
+        child = process.MeteredPopen([sys.executable, '-c', BURN.format(seconds=0.3)])
+        pid = child.pid
+        del child  # dropped while it runs, never waited for
+        deadline = time.monotonic() + 30
+        while process._process_state(pid)[1] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        # The next Popen reaps what subprocess was left to reap (with waitpid, which reports no CPU)
+        subprocess.run([sys.executable, '-c', 'pass'])
+        process.CHILDREN.sample()
+        assert meter.holds == {14: 0}
+        if process.HAS_WAIT4:
+            assert meter.total(14, 'cpu_child') >= 250.0
+
 
 class TestRun:
     """ProcessApi.run behaves as subprocess.run."""
@@ -230,6 +268,26 @@ class TestRun:
     def test_a_timeout_kills_the_child(self, meter):
         with pytest.raises(subprocess.TimeoutExpired):
             process.ProcessApi().run([sys.executable, '-c', 'import time; time.sleep(30)'], timeout=3)
+
+    def test_conflicting_options_are_refused_before_a_child_starts(self, meter):
+        with pytest.raises(ValueError):
+            process.ProcessApi().run([sys.executable, '-c', 'pass'], input='x', stdin=subprocess.PIPE)
+        with pytest.raises(ValueError):
+            process.ProcessApi().run([sys.executable, '-c', 'pass'], capture_output=True, stderr=subprocess.STDOUT)
+        assert meter.holds == {}
+
+    @pytest.mark.skipif(os.name == 'nt', reason='Windows collects the output after the kill, as subprocess.run does')
+    def test_a_timeout_is_kept_when_a_descendant_holds_the_output_open(self, meter):
+        # The child's own child inherits its stdout and outlives the kill
+        script = (
+            'import subprocess, sys, time\n'
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'])\n"
+            'time.sleep(30)\n'
+        )
+        started = time.monotonic()
+        with pytest.raises(subprocess.TimeoutExpired):
+            process.ProcessApi().run([sys.executable, '-c', script], capture_output=True, timeout=1)
+        assert time.monotonic() - started < 5.0
 
 
 # ============================================================================
@@ -279,6 +337,20 @@ class TestThreads:
         # The loop's shutdown left the shared pool running
         assert process.ProcessApi().submit(lambda: 'still running').result() == 'still running'
 
+    def test_run_async_waits_for_the_work_its_loop_left_running(self, meter):
+        finished = threading.Event()
+
+        def work():
+            time.sleep(0.3)
+            finished.set()
+
+        async def main():
+            asyncio.get_running_loop().run_in_executor(None, work)  # never awaited
+
+        process.ProcessApi().run_async(main())
+        # As asyncio.run does: the loop's shutdown waited for its executor's work
+        assert finished.is_set()
+
     def test_a_pool_of_the_nodes_own_is_metered_and_shut_down_by_the_node(self, meter):
         meter.request.set(12)
         pool = process.ProcessApi().new_executor(max_workers=1)
@@ -297,6 +369,147 @@ class TestThreads:
             loop.close()
         assert meter.total(13, 'cpu_thread') >= 150.0
         assert process.ProcessApi().submit(lambda: 'still running').result() == 'still running'
+
+
+class TestLoops:
+    """A loop of the node's own books each task's steps to the request the task was made in, once."""
+
+    @staticmethod
+    def _start(api):
+        """A new_event_loop loop running forever on a self.process thread, as a runner keeps one."""
+        loop = api.new_event_loop()
+        return loop, api.thread(loop.run_forever)
+
+    @staticmethod
+    def _stop(loop, runner):
+        loop.call_soon_threadsafe(loop.stop)
+        runner.join()
+        loop.close()
+
+    def test_a_coroutine_handed_to_a_loop_thread_is_charged_to_its_submitter_once(self, meter):
+        api = process.ProcessApi()
+        meter.request.set(31)  # the loop's thread starts inside request 31: its own meter charges 31
+        loop, runner = self._start(api)
+
+        async def work():
+            _burn(0.2)
+            await asyncio.sleep(0)
+            _burn(0.1)
+            return 'done'
+
+        try:
+            meter.request.set(32)
+            assert asyncio.run_coroutine_threadsafe(work(), loop).result(timeout=30) == 'done'
+        finally:
+            self._stop(loop, runner)
+        assert meter.total(32, 'cpu_thread') >= 250.0
+        # The thread's own meter, booked as the thread ends, leaves out what the steps booked
+        assert meter.total(31, 'cpu_thread') < 100.0
+
+    def test_a_task_made_with_no_request_books_nothing(self, meter):
+        api = process.ProcessApi()
+        meter.request.set(33)
+        loop, runner = self._start(api)
+
+        async def work():
+            _burn(0.1)
+
+        try:
+            meter.request.set(None)
+            asyncio.run_coroutine_threadsafe(work(), loop).result(timeout=30)
+        finally:
+            self._stop(loop, runner)
+        # Nothing for the task itself; the meter around its thread still has its CPU
+        assert {request for request, _ in meter.booked} == {33}
+        assert meter.total(33, 'cpu_thread') >= 70.0
+
+    def test_a_metered_task_keeps_a_tasks_semantics(self, meter):
+        meter.request.set(34)
+        marker = contextvars.ContextVar('marker', default=None)
+        loop = process.ProcessApi().new_event_loop()
+
+        async def returns():
+            _burn(0.05)
+            await asyncio.sleep(0)
+            return marker.get()
+
+        async def raises():
+            await asyncio.sleep(0)
+            raise ValueError('boom')
+
+        async def absorbs_cancel():
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                return 'cleaned up'
+
+        async def driver():
+            marker.set('seen')
+            seen = await asyncio.create_task(returns())  # a copy of the context it was made in
+            with pytest.raises(ValueError, match='boom'):
+                await asyncio.create_task(raises())
+            sleeper = asyncio.create_task(asyncio.sleep(30))
+            await asyncio.sleep(0)
+            sleeper.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await sleeper
+            absorbing = asyncio.create_task(absorbs_cancel())
+            await asyncio.sleep(0)
+            absorbing.cancel()
+            return seen, sleeper.cancelled(), await absorbing, asyncio.current_task().get_coro().__qualname__
+
+        try:
+            seen, cancelled, absorbed, name = loop.run_until_complete(driver())
+        finally:
+            loop.close()
+        assert (seen, cancelled, absorbed) == ('seen', True, 'cleaned up')
+        assert name.endswith('driver')  # the task still shows its coroutine
+        assert meter.total(34, 'cpu_thread') >= 30.0
+
+    def test_cancellation_and_exceptions_cross_the_loop_thread_unchanged(self, meter):
+        api = process.ProcessApi()
+        meter.request.set(35)
+        loop, runner = self._start(api)
+        started, cancelled = threading.Event(), threading.Event()
+
+        async def raises():
+            await asyncio.sleep(0)
+            raise ValueError('boom')
+
+        async def waits():
+            started.set()
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        try:
+            with pytest.raises(ValueError, match='boom'):
+                asyncio.run_coroutine_threadsafe(raises(), loop).result(timeout=30)
+            future = asyncio.run_coroutine_threadsafe(waits(), loop)
+            assert started.wait(30)
+            future.cancel()
+            assert cancelled.wait(30)
+            with pytest.raises(concurrent.futures.CancelledError):
+                future.result(timeout=30)
+        finally:
+            self._stop(loop, runner)
+
+    def test_engine_work_inside_a_step_is_not_the_requests(self, meter):
+        meter.request.set(36)
+        loop = process.ProcessApi().new_event_loop()
+
+        async def builds():
+            with process.engine_work():
+                _burn(0.15)
+            _burn(0.1)
+
+        try:
+            loop.run_until_complete(builds())
+        finally:
+            loop.close()
+        assert 70.0 <= meter.total(36, 'cpu_thread') < 200.0
 
 
 # ============================================================================
@@ -368,13 +581,68 @@ class TestPools:
         scope.define_pool('w', create=_Thing, max_items=2)
         idle, out = scope.get('w'), scope.get('w')
         scope.put('w', idle)
-        pool = scope._pools['w']
         scope.close()
         assert idle.closed and not out.closed
-        pool.put(out)
+        scope.put('w', out)  # through the closed scope, to the pool it came from
         assert out.closed
         with pytest.raises(KeyError):
             scope.get('w')
+
+    def test_the_with_form_gives_back_an_item_its_scope_closed_under(self, meter):
+        scope = process.PoolScope(shared=False)
+        scope.define_pool('w', create=_Thing, max_items=1)
+        with scope.pool('w') as item:
+            scope.close()
+        assert item.closed
+        # A pool defined again under the name after the close keeps its own items
+        scope.define_pool('w', create=_Thing, max_items=1)
+        fresh = scope.get('w')
+        scope.put('w', fresh)
+        assert not fresh.closed
+
+    def test_an_object_already_out_is_refused_as_a_second_item(self, meter):
+        shared = _Thing()
+        scope = process.PoolScope(shared=False)
+        scope.define_pool('w', create=lambda: shared, max_items=2)
+        assert scope.get('w') is shared
+        with pytest.raises(ValueError):
+            scope.get('w')  # create() returned the same object again
+        # The first lease is intact and the refused one's slot is free again
+        scope.put('w', shared)
+        assert scope.get('w', timeout=0.1) is shared
+        assert scope._pools['w']._count == 1
+
+    def test_a_failed_create_ends_the_processes_it_started(self, meter):
+        started = []
+
+        def create():
+            started.append(process.MeteredPopen([sys.executable, '-c', 'import time; time.sleep(30)']))
+            raise RuntimeError('setup failed')
+
+        scope = process.PoolScope(shared=False)
+        scope.define_pool('w', create=create, max_items=1)
+        try:
+            with pytest.raises(RuntimeError, match='setup failed'):
+                scope.get('w')
+            assert started[0].poll() is not None
+            assert scope._pools['w']._count == 0
+        finally:
+            for proc in started:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+
+    def test_a_worker_of_the_metered_pool_can_take_a_cold_item(self, meter, monkeypatch):
+        # One worker: an item made on the metered pool would wait for the worker waiting for it
+        executor = process.MeteredExecutor(max_workers=1)
+        monkeypatch.setattr(process, 'METERED_EXECUTOR', executor)
+        scope = process.PoolScope(shared=False)
+        scope.define_pool('w', create=_Thing, max_items=1)
+        try:
+            item = executor.submit(scope.get, 'w').result(timeout=10)
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+        assert isinstance(item, _Thing)
 
     def test_definitions(self, meter):
         node_global = process.PoolScope(shared=False)
@@ -395,6 +663,56 @@ class TestPools:
         process.HELD.request_ended(9)
         meter.request.set(None)
         assert scope.get('w', timeout=0.1) is item
+
+    def test_a_request_ending_after_its_item_moved_on_leaves_the_next_lease_alone(self, meter):
+        scope = process.PoolScope(shared=False)
+        scope.define_pool('w', create=_Thing, max_items=1)
+        pool = scope._pools['w']
+        meter.request.set(21)
+        item = scope.get('w')
+        # Request 21's end took its list of items out just as its own thread put the item back...
+        ended = process.HeldItems()
+        ended.add(21, pool, pool._out[id(item)])
+        scope.put('w', item)
+        # ... and request 22 took it next
+        meter.request.set(22)
+        assert scope.get('w') is item
+        ended.request_ended(21)
+        with pytest.raises(TimeoutError):
+            scope.get('w', timeout=0.1)  # still out to 22
+        scope.put('w', item)  # 22 gives it back itself
+
+    def test_a_pool_items_baseline_is_a_whole_read(self, meter, monkeypatch):
+        scope = process.PoolScope(shared=False)
+        scope.define_pool(
+            'w', create=lambda: process.MeteredPopen([sys.executable, '-c', 'import time; time.sleep(30)']), max_items=1
+        )
+        # The first read lost a descendant reaped mid-read; the next is whole; the give-back reads 100 ms more
+        reads = iter([None, 1000.0, 1100.0])
+        monkeypatch.setattr(process, 'subtree_cpu_ms', lambda pid, whole=False: next(reads))
+        meter.request.set(15)
+        try:
+            worker = scope.get('w')
+            scope.put('w', worker)
+            assert meter.total(15, 'cpu_child') == pytest.approx(100.0)
+            assert meter.holds == {15: 0}
+        finally:
+            scope.close()
+
+    def test_a_pool_items_process_that_cannot_be_read_is_not_charged(self, meter, monkeypatch):
+        scope = process.PoolScope(shared=False)
+        scope.define_pool(
+            'w', create=lambda: process.MeteredPopen([sys.executable, '-c', 'import time; time.sleep(30)']), max_items=1
+        )
+        monkeypatch.setattr(process, 'subtree_cpu_ms', lambda pid, whole=False: None)
+        meter.request.set(16)
+        try:
+            worker = scope.get('w')
+            assert meter.holds == {}  # no baseline, no link: nothing it used before is this request's
+            scope.put('w', worker)
+            assert meter.booked == []
+        finally:
+            scope.close()
 
     def test_a_pool_items_process_is_charged_to_the_request_holding_it(self, meter):
         scope = process.PoolScope(shared=False)
@@ -507,6 +825,32 @@ class TestNodeApi:
         with pytest.raises(KeyError):
             node_global.process.iglobal.get('w')
 
+    @pytest.mark.parametrize('own_end_global', [True, False])
+    def test_closing_the_pools_is_engine_work_too(self, meter, own_end_global):
+        seen = []
+
+        class _Costly(_Thing):
+            def close(self):
+                seen.append(process._meter.current_request())
+                _burn(0.05)
+
+        class Global(IGlobalBase):
+            if own_end_global:
+
+                def endGlobal(self):
+                    pass
+
+        node_global = Global()
+        node_global.process.iglobal.define_pool('w', create=_Costly, max_items=1)
+        node_global.process.iglobal.put('w', node_global.process.iglobal.get('w'))  # one idle item to close
+        meter.request.set(6)
+        node_global.endGlobal()
+
+        assert seen == [None]  # no request current while the pools close
+        assert meter.request.get() == 6
+        ((request, excluded_ms),) = meter.excluded  # one engine-work block, the teardown in it
+        assert request == 6 and excluded_ms >= 40
+
     def test_a_node_global_built_on_a_metered_worker_is_not_the_requests_cpu(self, meter):
         class Global(IGlobalBase):
             def beginGlobal(self):
@@ -542,14 +886,15 @@ class TestNodeApi:
         logged = []
         monkeypatch.setattr('rocketlib.engine.warning', logged.append)
         broken, healthy = MagicMock(), MagicMock()
-        broken.put.side_effect = ValueError('already put back')
+        broken.put_held.side_effect = ValueError('closing failed')
         held = process.HeldItems()
-        held.add(5, broken, SimpleNamespace(value='a'))
-        held.add(5, healthy, SimpleNamespace(value='b'))
+        first, second = SimpleNamespace(value='a'), SimpleNamespace(value='b')
+        held.add(5, broken, first)
+        held.add(5, healthy, second)
 
         held.request_ended(5)
 
-        healthy.put.assert_called_once_with('b')
+        healthy.put_held.assert_called_once_with(second, 5)
         assert any('failed' in line for line in logged)
 
     def test_engine_pool_names_are_each_node_types_own(self, monkeypatch):
@@ -596,6 +941,44 @@ class TestChildIdentity:
         table.link(5, 9)
         monkeypatch.setattr(process, '_process_state', lambda pid: (None, False))
         table.sample()
+        assert meter.holds == {9: 0}
+
+    def test_a_reap_settles_only_the_child_it_reaped(self, meter, monkeypatch):
+        table = process.ChildTable()
+        monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))
+        first = table.link(5, 9)
+        # The first child was reaped, and before its reap was booked its pid went to a child of request 10
+        second = table.link(5, 10)
+        table.reaped(5, 1000.0, first)
+        table.unlink(5, first)  # nor does a give-back naming the first
+        assert meter.holds == {9: 0, 10: 1}
+        assert meter.booked == []
+        table.reaped(5, 400.0, second)
+        assert meter.total(10, 'cpu_child') == pytest.approx(400.0)
+        assert meter.holds == {9: 0, 10: 0}
+
+    def test_a_live_reads_charge_is_on_the_request_before_a_reap_can_release_it(self, meter, monkeypatch):
+        table = process.ChildTable()
+        monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))
+        monkeypatch.setattr(process, 'subtree_cpu_ms', lambda pid, whole=False: 300.0)
+        child = table.link(5, 9)
+        held_when_booked, reapers = [], []
+        book = meter.add_time_to
+
+        def add_time_to(request, timers):
+            # The child is reaped on another thread while the live read's charge is being booked
+            if not reapers:
+                reapers.append(threading.Thread(target=table.reaped, args=(5, 500.0, child)))
+                reapers[0].start()
+                reapers[0].join(0.2)  # a reap free to run is done well within this
+                held_when_booked.append(meter.holds[9])
+            book(request, timers)
+
+        monkeypatch.setattr(meter, 'add_time_to', add_time_to)
+        table.sample()
+        reapers[0].join()
+        assert held_when_booked == [1]
+        assert meter.total(9, 'cpu_child') == pytest.approx(500.0)
         assert meter.holds == {9: 0}
 
     @pytest.mark.skipif(not process.HAS_WAIT4, reason='poll reaps through os.wait4 only where it exists')

@@ -30,12 +30,14 @@ fresh ``MetricsManager`` and a recorder, so nothing reaches stdout.
 
 import importlib
 import threading
+from types import SimpleNamespace
 
 import pytest
 
 from ai.web.metrics.metrics import MetricsManager
 
 taskhook = importlib.import_module('ai.web.metrics.taskhook')
+cpu = importlib.import_module('ai.web.metrics.cpu')
 
 
 @pytest.fixture
@@ -97,3 +99,18 @@ class TestHooks:
         assert steps == ['start']
         taskhook.taskMetricsEnd('task')
         assert steps == ['start', 'stop', ('final', {'children_cpu_ms': 1.0})]
+
+    def test_the_final_snapshot_reads_the_engine_afresh(self, hooked, monkeypatch):
+        """A snapshot within the gap reuses the last walk; the final one walks again, whatever the gap."""
+        _manager, sent, _arrived = hooked
+        children = iter([1.0, 2.0])
+        monkeypatch.setattr(cpu, 'children_cpu_ms', lambda: next(children))
+        monkeypatch.setattr(cpu, 'busy_cpu_ms', lambda: None)
+        monkeypatch.setattr(taskhook, 'EngineCpuReader', lambda: cpu.EngineCpuReader(min_gap=3600.0))
+        monkeypatch.setattr(taskhook, '_periodic', SimpleNamespace(start=lambda: None, stop=lambda: None))
+
+        taskhook.taskMetricsBegin('task')
+        taskhook.taskMetricsObjectEnd('task', 0, None)
+        taskhook.taskMetricsEnd('task')
+
+        assert [report['engine']['children_cpu_ms'] for report in sent] == [1.0, 2.0]

@@ -35,6 +35,29 @@ void burn(uint64_t ns) {
 }
 
 constexpr uint64_t CONST_BURN_NS = 60'000'000ull;  // 60 ms, beyond the Windows clock tick
+
+//-------------------------------------------------------------------------
+/// @details
+///		The test's clock: g_testNs, or a failed read while g_testFails.
+//-------------------------------------------------------------------------
+uint64_t g_testNs = 0;
+bool g_testFails = false;
+
+bool testClock(uint64_t &ns) noexcept {
+    if (g_testFails) return false;
+    ns = g_testNs;
+    return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The counter reads the test's clock while this lives, and the
+///		process's again however the section ends.
+//-------------------------------------------------------------------------
+struct TestClock {
+    TestClock() noexcept { engine::store::busy::setClock(testClock); }
+    ~TestClock() { engine::store::busy::setClock(nullptr); }
+};
 }  // namespace
 
 TEST_CASE("store::busy") {
@@ -82,6 +105,7 @@ TEST_CASE("store::busy") {
 
     SECTION("pipes out at the same time count their overlap once") {
         auto idle = engine::store::busy::busyCpuNs();
+        auto start = engine::store::busy::processCpuNs();
         auto first = endpoint->getPipe();
         REQUIRE_NO_ERROR(first);
         auto second = endpoint->getPipe();
@@ -91,14 +115,53 @@ TEST_CASE("store::busy") {
         burn(CONST_BURN_NS);
         REQUIRE_NO_ERROR(endpoint->putPipe(*second));
         auto both = engine::store::busy::busyCpuNs() - idle;
+        auto elapsed = engine::store::busy::processCpuNs() - start;
 
-        // Busy throughout both burns, once: not once per pipe
+        // Busy throughout both burns, once: never more than the process
+        // used across the whole span, as once per pipe would be (three
+        // burns' worth against the two the process used)
         REQUIRE(both >= CONST_BURN_NS);
-        REQUIRE(both < 4 * CONST_BURN_NS);
+        REQUIRE(both <= elapsed);
 
         auto after = engine::store::busy::busyCpuNs();
         burn(CONST_BURN_NS);
         REQUIRE(engine::store::busy::busyCpuNs() == after);
+    }
+
+    SECTION("a period whose clock read failed adds nothing") {
+        auto idle = engine::store::busy::busyCpuNs();
+        TestClock clock;
+
+        // The read at the end fails: the open period reads as nothing and
+        // closes as nothing, instead of wrapping below its mark
+        g_testFails = false;
+        g_testNs = 1'000'000'000ull;
+        auto failedEnd = endpoint->getPipe();
+        REQUIRE_NO_ERROR(failedEnd);
+        g_testFails = true;
+        REQUIRE(engine::store::busy::busyCpuNs() == idle);
+        REQUIRE_NO_ERROR(endpoint->putPipe(*failedEnd));
+        REQUIRE(engine::store::busy::busyCpuNs() == idle);
+
+        // The read at the start fails: a later good read charges nothing
+        // from before the pipe went out
+        auto failedStart = endpoint->getPipe();
+        REQUIRE_NO_ERROR(failedStart);
+        g_testFails = false;
+        g_testNs = 5'000'000'000ull;
+        REQUIRE(engine::store::busy::busyCpuNs() == idle);
+        REQUIRE_NO_ERROR(endpoint->putPipe(*failedStart));
+        REQUIRE(engine::store::busy::busyCpuNs() == idle);
+
+        // Both reads good: the period counts, and the total kept through
+        // the failures is where it adds
+        g_testNs = 6'000'000'000ull;
+        auto measured = endpoint->getPipe();
+        REQUIRE_NO_ERROR(measured);
+        g_testNs += 2'000'000ull;
+        REQUIRE(engine::store::busy::busyCpuNs() == idle + 2'000'000ull);
+        REQUIRE_NO_ERROR(endpoint->putPipe(*measured));
+        REQUIRE(engine::store::busy::busyCpuNs() == idle + 2'000'000ull);
     }
 
     REQUIRE_NO_ERROR(endpoint->endEndpoint());

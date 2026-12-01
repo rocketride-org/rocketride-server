@@ -106,6 +106,16 @@ class TestEngineCpuReader:
         assert reader() == {'children_cpu_ms': 2.0}
         assert len(reads) == 2
 
+    def test_the_busy_counter_is_current_within_the_gap(self, monkeypatch):
+        """Within the gap the children's walk is reused; the busy counter (one clock read) is read every time."""
+        busy = iter([10.0, 25.0])
+        monkeypatch.setattr(cpu, 'children_cpu_ms', lambda: 5.0)
+        monkeypatch.setattr(cpu, 'busy_cpu_ms', lambda: next(busy))
+        moments = iter([0.0, 0.5])
+        reader = cpu.EngineCpuReader(min_gap=1.0, clock=lambda: next(moments))
+        assert reader() == {'children_cpu_ms': 5.0, 'busy_cpu_ms': 10.0}
+        assert reader() == {'children_cpu_ms': 5.0, 'busy_cpu_ms': 25.0}
+
     def test_busy_cpu_joins_the_block_when_provided(self, monkeypatch):
         monkeypatch.setattr(cpu, 'children_cpu_ms', lambda: 5.0)
         monkeypatch.setattr(cpu, 'busy_cpu_ms', lambda: 7.0)

@@ -86,6 +86,10 @@ class CrewRunner:
             process: The node global's ``self.process``, which makes the loop and starts its thread.
         """
         self._loop: asyncio.AbstractEventLoop = process.new_event_loop()
+        # A metered pool of the runner's own for to_thread / run_in_executor:
+        # a crew called as another crew's tool holds a worker while its own
+        # kickoff needs one, so the shared pool could run dry under nesting
+        self._loop.set_default_executor(process.new_executor(thread_name_prefix='crew-kickoff'))
         self._thread = process.thread(
             self._run_loop,
             name='CrewKickoffLoop',

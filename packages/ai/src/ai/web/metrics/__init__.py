@@ -66,6 +66,10 @@ class _MetricsProcessMeter:
     def take_excluded(self) -> float:
         return metrics.take_excluded_thread_cpu()
 
+    def exclude(self, ms: float) -> None:
+        if ms > 0:
+            metrics.exclude_thread_cpu(ms)
+
 
 # rocketlib does not import ai: the process API charges through what is registered here
 set_meter(_MetricsProcessMeter())

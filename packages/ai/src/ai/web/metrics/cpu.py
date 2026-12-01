@@ -110,12 +110,15 @@ def busy_cpu_ms() -> Optional[float]:
 
 class EngineCpuReader:
     """
-    Reads the snapshot's ``engine`` block, at most once per ``CONST_ENGINE_CPU_READ_SECONDS``.
+    Reads the snapshot's ``engine`` block: the children's CPU at most once per ``CONST_ENGINE_CPU_READ_SECONDS``.
 
     Snapshots go out at every object's end; walking the process tree for each
     would cost more than the figures are worth, so a read within the gap
-    returns the previous one. Both figures are running totals, so a reused
-    read is only late, never wrong.
+    reuses the previous children's figure. It is a running total, so a reused
+    read is only late, never wrong. The busy CPU is one clock read and is read
+    every time: a request's thread CPU and the busy CPU it is split against
+    then arrive in the same snapshot, and a request's weight is never spent
+    in a report that cannot see the CPU it measured.
     """
 
     def __init__(
@@ -132,7 +135,7 @@ class EngineCpuReader:
         self._clock = clock
         self._lock = threading.Lock()
         self._last_read: Optional[float] = None
-        self._block: Dict[str, float] = {}
+        self._children: float = 0.0
 
     def __call__(self) -> Dict[str, float]:
         """
@@ -145,10 +148,10 @@ class EngineCpuReader:
         with self._lock:
             now = self._clock()
             if self._last_read is None or now - self._last_read >= self._min_gap:
-                block: Dict[str, float] = {'children_cpu_ms': children_cpu_ms()}
-                busy = busy_cpu_ms()
-                if busy is not None:
-                    block['busy_cpu_ms'] = busy
-                self._block = block
+                self._children = children_cpu_ms()
                 self._last_read = now
-            return dict(self._block)
+            block: Dict[str, float] = {'children_cpu_ms': self._children}
+            busy = busy_cpu_ms()
+            if busy is not None:
+                block['busy_cpu_ms'] = busy
+            return block

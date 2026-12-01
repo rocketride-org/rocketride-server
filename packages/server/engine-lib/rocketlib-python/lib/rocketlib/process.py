@@ -38,6 +38,12 @@ made; a call made outside any request charges none.
   the CPU the work used on that thread's own clock.
 - An event loop (``run_async``) runs on the calling thread, whose request
   step is already measured; its default executor is the metered one.
+- A loop of the node's own (``new_event_loop``) may run on a thread of its
+  own that never ends (a runner other threads hand coroutines to). Each
+  step of each of its tasks is timed on the loop's thread and booked to the
+  request current where the task was made: for ``run_coroutine_threadsafe``,
+  the submitter's. What a step books is kept off any meter around that
+  thread, so it is counted once.
 - A pool (``iglobal``, ``engine``) keeps long-lived items (a worker process,
   a client holding one) made with no request; while a request holds an item,
   the item's processes are charged to it.
@@ -53,10 +59,13 @@ import os
 import subprocess
 import threading
 import time
+from collections import deque
+from collections.abc import Coroutine
 from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as wait_all
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterator, List, Optional, Protocol
+from typing import Any, Callable, Deque, Dict, Iterator, List, Optional, Protocol, Set
 
 import psutil
 
@@ -70,6 +79,9 @@ HAS_WAIT4 = hasattr(os, 'wait4')
 
 #: Seconds a pool item's processes get to end after a terminate before they are killed
 CONST_POOL_ITEM_STOP_SECONDS = 5.0
+
+#: Reads of a pool item's process, as a request takes it, before one that is whole is given up on
+CONST_BASELINE_READS = 3
 
 
 # ============================================================================
@@ -108,6 +120,10 @@ class ProcessMeter(Protocol):
         """The engine work (ms) this thread recorded since the last call, then zero."""
         ...
 
+    def exclude(self, ms: float) -> None:
+        """Keep ``ms`` of this thread's CPU off whatever measures the thread: it is booked elsewhere."""
+        ...
+
 
 class _NoMeter:
     """The meter before the engine registers one: no request, nothing booked."""
@@ -132,6 +148,9 @@ class _NoMeter:
 
     def take_excluded(self) -> float:
         return 0.0
+
+    def exclude(self, ms: float) -> None:
+        pass
 
 
 _meter: ProcessMeter = _NoMeter()
@@ -174,15 +193,19 @@ def engine_work() -> Iterator[None]:
 # ============================================================================
 
 
-def subtree_cpu_ms(pid: int) -> Optional[float]:
+def subtree_cpu_ms(pid: int, whole: bool = False) -> Optional[float]:
     """
     The CPU a live process and its live descendants have used, including the descendants they reaped.
 
     Args:
         pid: The process.
+        whole: True to refuse a read a descendant ended in the middle of: it
+            may have been reaped by a process already read, its CPU then
+            counted nowhere in this read and in full in the next.
 
     Returns:
-        Milliseconds, or None when the process is gone or cannot be read.
+        Milliseconds, or None when the process is gone or cannot be read
+        (with ``whole``, also when a descendant ended mid-read).
     """
     # Step 1: the process and every live descendant
     try:
@@ -196,7 +219,11 @@ def subtree_cpu_ms(pid: int) -> Optional[float]:
     for process in processes:
         try:
             times = process.cpu_times()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+        except psutil.NoSuchProcess:
+            if whole:
+                return None
+            continue
+        except psutil.AccessDenied:
             continue
         total += (
             times.user + times.system + getattr(times, 'children_user', 0.0) + getattr(times, 'children_system', 0.0)
@@ -240,7 +267,7 @@ class ChildTable:
         self._lock = threading.Lock()
         self._by_pid: Dict[int, _Child] = {}
 
-    def link(self, pid: int, request: Optional[int], baseline: float = 0.0) -> None:
+    def link(self, pid: int, request: Optional[int], baseline: float = 0.0) -> Optional[_Child]:
         """
         Charge a process to a request from now on; the request stays open until it is unlinked or reaped.
 
@@ -248,46 +275,72 @@ class ChildTable:
             pid: The process.
             request: The request, or None to charge nothing.
             baseline: The process's running CPU total already used before the link.
+
+        Returns:
+            The entry made for it, which its ``unlink`` or ``reaped`` names;
+            None when nothing is charged.
         """
         if request is None:
-            return
+            return None
         started, _ = _process_state(pid)
+        child = _Child(request, baseline, started)
         with self._lock:
             replaced = self._by_pid.get(pid)
-            self._by_pid[pid] = _Child(request, baseline, started)
+            self._by_pid[pid] = child
         _meter.hold(request)
         # An entry for a process that ended unseen, whose pid this one now has
         if replaced is not None:
             _meter.release(replaced.request)
+        return child
 
-    def unlink(self, pid: int) -> None:
+    def _pop(self, pid: int, child: Optional[_Child]) -> bool:
+        """
+        Remove a process's entry, only if it is still the one named (caller holds the lock).
+
+        Its pid is free once the process is reaped: a child started in the
+        meantime may have it, linked to another request, and that entry is
+        left alone.
+
+        Args:
+            pid: The process.
+            child: The entry ``link`` made for it, or None.
+
+        Returns:
+            True when the entry was removed.
+        """
+        if child is None or self._by_pid.get(pid) is not child:
+            return False
+        del self._by_pid[pid]
+        return True
+
+    def unlink(self, pid: int, child: Optional[_Child]) -> None:
         """
         Stop charging a process (a pool item given back): book what it used since the last read.
 
         Args:
             pid: The process.
+            child: The entry ``link`` made for it.
         """
         with self._lock:
-            child = self._by_pid.pop(pid, None)
-        if child is None:
-            return
+            if not self._pop(pid, child):
+                return
         total = subtree_cpu_ms(pid)
         if total is not None and total > child.charged_ms:
             _meter.add_time_to(child.request, {'cpu_child': total - child.charged_ms})
         _meter.release(child.request)
 
-    def reaped(self, pid: int, lifetime_ms: float) -> None:
+    def reaped(self, pid: int, lifetime_ms: float, child: Optional[_Child]) -> None:
         """
         A linked process was reaped: book the rest of its lifetime CPU and release its request.
 
         Args:
             pid: The process.
             lifetime_ms: Its whole CPU, with the descendants it waited for (``os.wait4``).
+            child: The entry ``link`` made for it.
         """
         with self._lock:
-            child = self._by_pid.pop(pid, None)
-        if child is None:
-            return
+            if not self._pop(pid, child):
+                return
         if lifetime_ms > child.charged_ms:
             _meter.add_time_to(child.request, {'cpu_child': lifetime_ms - child.charged_ms})
         _meter.release(child.request)
@@ -301,6 +354,12 @@ class ChildTable:
         request can close. A pid that now names another process (the kernel
         reused it) is released without reading it.
         """
+        # Step 0: the children dropped before they were reaped: reaped here, their CPU booked
+        for _ in range(len(_DROPPED)):
+            dropped = _DROPPED.popleft()
+            if dropped.poll() is None:
+                _DROPPED.append(dropped)
+
         with self._lock:
             linked = list(self._by_pid.items())
         for pid, child in linked:
@@ -313,7 +372,9 @@ class ChildTable:
                     _meter.release(child.request)
                 continue
 
-            # Step 2: what it used since the last read
+            # Step 2: what it used since the last read, booked under the lock:
+            # a reap or unlink on another thread cannot release the request
+            # (and its snapshot deliver the tree) before the charge is on it
             total = subtree_cpu_ms(pid)
             if total is not None:
                 with self._lock:
@@ -321,8 +382,7 @@ class ChildTable:
                     delta = total - child.charged_ms if current else 0.0
                     if delta > 0:
                         child.charged_ms = total
-                if delta > 0:
-                    _meter.add_time_to(child.request, {'cpu_child': delta})
+                        _meter.add_time_to(child.request, {'cpu_child': delta})
 
             # Step 3: a zombie's total is final: release its request
             if not running:
@@ -340,6 +400,9 @@ _CAPTURE: contextvars.ContextVar[Optional[List['MeteredPopen']]] = contextvars.C
     'rr_process_capture', default=None
 )
 
+#: Linked children dropped before they were reaped: the next ``CHILDREN.sample`` reaps them
+_DROPPED: Deque['MeteredPopen'] = deque()
+
 
 class MeteredPopen(subprocess.Popen):
     """
@@ -353,6 +416,9 @@ class MeteredPopen(subprocess.Popen):
     request holds the item.
     """
 
+    #: The entry ``CHILDREN.link`` made for the child; None while it is charged to no request
+    _rr_child: Optional[_Child] = None
+
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         """Start the child exactly as ``subprocess.Popen`` does, then link it."""
         super().__init__(*args, **kwargs)
@@ -360,7 +426,21 @@ class MeteredPopen(subprocess.Popen):
         if captured is not None:
             captured.append(self)
         else:
-            CHILDREN.link(self.pid, _meter.current_request())
+            self._rr_child = CHILDREN.link(self.pid, _meter.current_request())
+
+    def __del__(self, _dropped: Deque['MeteredPopen'] = _DROPPED) -> None:
+        """
+        ``Popen.__del__``, except for a linked child still unreaped: the next sample reaps it.
+
+        The original reaps such a child later (``subprocess._cleanup``) with
+        ``os.waitpid``, which reports no CPU. A finalizer runs inside garbage
+        collection, where taking a lock could deadlock, so it only queues the
+        child; the queue keeps it alive until it is reaped.
+        """
+        if self._rr_child is not None and self.returncode is None:
+            _dropped.append(self)
+            return
+        super().__del__()
 
     def _try_wait(self, wait_flags: int):
         """The reap inside ``Popen.wait`` (subprocess 3.12 and 3.14), through ``os.wait4`` where it exists."""
@@ -370,10 +450,10 @@ class MeteredPopen(subprocess.Popen):
             pid, sts, usage = os.wait4(self.pid, wait_flags)
         except ChildProcessError:
             # The original's own handling: the child is gone and its status unknown
-            CHILDREN.reaped(self.pid, 0.0)
+            CHILDREN.reaped(self.pid, 0.0, self._rr_child)
             return self.pid, 0
         if pid == self.pid:
-            CHILDREN.reaped(self.pid, (usage.ru_utime + usage.ru_stime) * 1000.0)
+            CHILDREN.reaped(self.pid, (usage.ru_utime + usage.ru_stime) * 1000.0, self._rr_child)
         return pid, sts
 
     def poll(self) -> Optional[int]:
@@ -383,7 +463,7 @@ class MeteredPopen(subprocess.Popen):
         if not HAS_WAIT4:
             returncode = super().poll()
             if returncode is not None:
-                CHILDREN.unlink(self.pid)
+                CHILDREN.unlink(self.pid, self._rr_child)
             return returncode
         # The reap holds the Popen's own lock, as the original's does: a thread
         # inside wait() holds it, and that wait books the exit
@@ -396,11 +476,11 @@ class MeteredPopen(subprocess.Popen):
                 pid, sts, usage = os.wait4(self.pid, os.WNOHANG)
             except ChildProcessError:
                 # Reaped outside this object: status unknown, as the original reports it
-                CHILDREN.reaped(self.pid, 0.0)
+                CHILDREN.reaped(self.pid, 0.0, self._rr_child)
                 self.returncode = 0
                 return self.returncode
             if pid == self.pid:
-                CHILDREN.reaped(self.pid, (usage.ru_utime + usage.ru_stime) * 1000.0)
+                CHILDREN.reaped(self.pid, (usage.ru_utime + usage.ru_stime) * 1000.0, self._rr_child)
                 self.returncode = os.waitstatus_to_exitcode(sts)
             return self.returncode
         finally:
@@ -410,7 +490,7 @@ class MeteredPopen(subprocess.Popen):
         """``Popen.wait``; without ``os.wait4`` the reap releases the request with what the last read saw."""
         returncode = super().wait(timeout)
         if not HAS_WAIT4:
-            CHILDREN.unlink(self.pid)
+            CHILDREN.unlink(self.pid, self._rr_child)
         return returncode
 
 
@@ -466,23 +546,139 @@ class _SharedExecutor(ThreadPoolExecutor):
 
     A ``ThreadPoolExecutor`` because ``set_default_executor`` accepts nothing
     else; it never starts a thread of its own, since every submit goes to
-    the shared pool.
+    the shared pool. Its shutdown waits for the work its own loop submitted,
+    as ``asyncio.run`` expects of a loop's default executor; other loops'
+    work keeps running.
     """
 
+    def __init__(self) -> None:
+        super().__init__()
+        self._jobs_lock = threading.Lock()
+        self._jobs: Set[Future] = set()  # This loop's work not yet done
+
     def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future:
-        return METERED_EXECUTOR.submit(fn, *args, **kwargs)
+        job = METERED_EXECUTOR.submit(fn, *args, **kwargs)
+        with self._jobs_lock:
+            self._jobs.add(job)
+        job.add_done_callback(self._job_done)
+        return job
+
+    def _job_done(self, job: Future) -> None:
+        with self._jobs_lock:
+            self._jobs.discard(job)
 
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
-        pass
+        with self._jobs_lock:
+            jobs = list(self._jobs)
+        if cancel_futures:
+            for job in jobs:
+                job.cancel()
+        if wait:
+            wait_all(jobs)
 
 
 #: The node engine's one metered thread pool
 METERED_EXECUTOR = MeteredExecutor(thread_name_prefix='rr-process')
 
 
+class _MeteredCoroutine(Coroutine):
+    """
+    A task's coroutine, each step of which is booked to the request the task was made in.
+
+    The task drives it as it drives the coroutine inside: ``send``, ``throw``
+    and ``close`` pass straight through, and every other attribute is the
+    coroutine's own (its frame and name, for the task's repr and stack), so
+    the task's results, exceptions, cancellation and context are unchanged.
+    """
+
+    __slots__ = ('_coro', '_request')
+
+    def __init__(self, coro: Coroutine, request: int) -> None:
+        """
+        Args:
+            coro: The task's coroutine.
+            request: The request its steps are booked to.
+        """
+        self._coro = coro
+        self._request = request
+
+    def send(self, value: Any) -> Any:
+        return self._step(self._coro.send, value)
+
+    def throw(self, typ: Any, val: Any = None, tb: Any = None) -> Any:
+        if val is None and tb is None:
+            return self._step(self._coro.throw, typ)
+        return self._step(self._coro.throw, typ, val, tb)
+
+    def close(self) -> None:
+        self._coro.close()
+
+    def __await__(self) -> Any:
+        return self._coro.__await__()
+
+    def __getattr__(self, name: str) -> Any:
+        if name in _MeteredCoroutine.__slots__:
+            raise AttributeError(name)
+        return getattr(self._coro, name)
+
+    def _step(self, resume: Callable[..., Any], *args: Any) -> Any:
+        """
+        Run one step of the coroutine and book the CPU it used on this thread.
+
+        Engine work inside the step (a node global built there) comes off what
+        is booked. The whole step is then recorded as excluded on this thread,
+        so a meter around it (the loop thread's ``_metered``, a request step's
+        stopwatch) does not count it again.
+        """
+        # What was recorded on this thread before the step is put back with it
+        before = _meter.take_excluded()
+        started = time.thread_time()
+        try:
+            return resume(*args)
+        finally:
+            step_ms = (time.thread_time() - started) * 1000.0
+            used = step_ms - _meter.take_excluded()
+            if used > 0:
+                _meter.add_time_to(self._request, {'cpu_thread': used})
+            _meter.exclude(before + step_ms)
+
+
+def _metered_task(loop: asyncio.AbstractEventLoop, coro: Coroutine, **kwargs: Any) -> asyncio.Task:
+    """
+    The task factory of a loop made by ``new_event_loop``: each task's steps are booked to its request.
+
+    The request is the one current in the context the task runs in, as it is
+    made: for ``run_coroutine_threadsafe`` that is a copy of the submitter's
+    context, so the submitter's request. A task made with no request current
+    is a plain task, and books nothing.
+
+    Args:
+        loop: The loop.
+        coro: The task's coroutine.
+        **kwargs: What ``create_task`` passes on (``context``; from 3.13 also ``name``, ``eager_start``).
+
+    Returns:
+        The task.
+    """
+    context = kwargs.get('context')
+    request = context.run(_meter.current_request) if context is not None else _meter.current_request()
+    if request is not None:
+        coro = _MeteredCoroutine(coro, request)
+    return asyncio.Task(coro, loop=loop, **kwargs)
+
+
 def new_event_loop() -> asyncio.AbstractEventLoop:
     """
-    ``asyncio.new_event_loop``, with the metered thread pool as the loop's default executor.
+    ``asyncio.new_event_loop``, with each task's steps charged to its request and the metered thread pool as the loop's default executor.
+
+    A loop like this often runs on a thread of its own that never ends (a
+    runner other threads hand coroutines to with
+    ``run_coroutine_threadsafe``), where nothing measures the work per
+    request. So its task factory times each step of each task on the loop's
+    thread and books it as ``cpu_thread`` to the request current where the
+    task was made (the submitter's, for ``run_coroutine_threadsafe``); a task
+    made with no request books nothing. What a step books is kept off any
+    meter around the loop's thread.
 
     ``run_in_executor(None, ...)`` and ``asyncio.to_thread`` on the loop go to
     the metered pool, charged to the request of the coroutine that called
@@ -493,6 +689,7 @@ def new_event_loop() -> asyncio.AbstractEventLoop:
     """
     loop = asyncio.new_event_loop()
     loop.set_default_executor(_SharedExecutor())
+    loop.set_task_factory(_metered_task)
     return loop
 
 
@@ -552,16 +749,29 @@ class HeldItems:
             # Imported here: rocketlib's logging needs the engine
             from .engine import warning
 
-            warning(f'Pool "{pool.name}": an item was still out when its request ended; put back')
             # Each item on its own: a node thread may be putting the same item
-            # back at this moment, and the request's close must still happen
+            # back at this moment (and another request taking it next), and
+            # the request's close must still happen
             try:
-                pool.put(item.value)
+                if pool.put_held(item, request):
+                    warning(f'Pool "{pool.name}": an item was still out when its request ended; put back')
             except Exception as e:
                 warning(f'Pool "{pool.name}": putting back an item of an ended request failed: {e}')
 
 
 HELD = HeldItems()
+
+
+def _close_procs(procs: List[MeteredPopen]) -> None:
+    """End the processes a pool item's ``create()`` started: terminate each, and kill one still running after the grace period."""
+    for proc in procs:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=CONST_POOL_ITEM_STOP_SECONDS)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
 
 
 def _close_item(item: _Item) -> None:
@@ -572,14 +782,28 @@ def _close_item(item: _Item) -> None:
             close()
         except Exception:
             pass
-    for proc in item.procs:
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=CONST_POOL_ITEM_STOP_SECONDS)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+    _close_procs(item.procs)
+
+
+def _baseline_ms(pid: int) -> Optional[float]:
+    """
+    A pool item's process total as a request takes it, from a whole read.
+
+    A read that lost a descendant reaped mid-read would leave that CPU out
+    of the baseline and in the next read, charging the request for work done
+    before it took the item: such a read is taken again.
+
+    Args:
+        pid: The process.
+
+    Returns:
+        Milliseconds, or None when no read was whole (the process is gone).
+    """
+    for _ in range(CONST_BASELINE_READS):
+        total = subtree_cpu_ms(pid, whole=True)
+        if total is not None:
+            return total
+    return None
 
 
 class ProcessPool:
@@ -601,13 +825,25 @@ class ProcessPool:
     def get(self, timeout: Optional[float] = None) -> Any:
         """Take an item; its processes are charged to the current request until ``put``."""
         item = self._take(timeout)
+        with self._cond:
+            # put finds an item by its object: an object already out cannot be a second item
+            duplicate = id(item.value) in self._out
+            if duplicate:
+                self._count -= 1
+                self._cond.notify()
+            else:
+                self._out[id(item.value)] = item
+        if duplicate:
+            # Only the processes this create() started: the object is the other item's
+            _close_procs(item.procs)
+            raise ValueError(f'Pool "{self.name}": create() returned an object already out; each item must be its own')
         item.request = _meter.current_request()
         if item.request is not None:
             for proc in item.procs:
-                CHILDREN.link(proc.pid, item.request, baseline=subtree_cpu_ms(proc.pid) or 0.0)
+                baseline = _baseline_ms(proc.pid)
+                # A process with no whole read is not linked: it has ended, and what it used is not this request's
+                proc._rr_child = None if baseline is None else CHILDREN.link(proc.pid, item.request, baseline)
             HELD.add(item.request, self, item)
-        with self._cond:
-            self._out[id(item.value)] = item
         return item.value
 
     def put(self, value: Any, *, discard: bool = False) -> None:
@@ -616,9 +852,38 @@ class ProcessPool:
             item = self._out.pop(id(value), None)
         if item is None:
             raise ValueError(f'Pool "{self.name}": that item is not out of this pool')
+        self._return(item, discard)
+
+    def put_held(self, item: _Item, request: int) -> bool:
+        """
+        Give back an item that a request still held when it ended.
+
+        Args:
+            item: The item, as the request took it.
+            request: The request that ended.
+
+        Returns:
+            False when the request had already given it back: the item may
+            be out to another request by now, and stays with it.
+        """
+        with self._cond:
+            if self._out.get(id(item.value)) is not item or item.request != request:
+                return False
+            del self._out[id(item.value)]
+        self._return(item, False)
+        return True
+
+    def is_out(self, value: Any) -> bool:
+        """Whether ``value`` is an item taken from this pool and not yet given back."""
+        with self._cond:
+            return id(value) in self._out
+
+    def _return(self, item: _Item, discard: bool) -> None:
+        """Stop charging an item to the request that took it, then keep or close it."""
         if item.request is not None:
             for proc in item.procs:
-                CHILDREN.unlink(proc.pid)
+                CHILDREN.unlink(proc.pid, proc._rr_child)
+                proc._rr_child = None
             HELD.remove(item.request, self, item)
             item.request = None
         self._give_back(item, discard)
@@ -647,18 +912,37 @@ class ProcessPool:
             raise
 
     def _make(self) -> _Item:
-        """Make an item with no request: its start-up is not charged to whichever request needed it first."""
+        """
+        Make an item with no request: its start-up is not charged to whichever request needed it first.
 
-        def make() -> _Item:
+        It is made on a thread of its own, not on the metered pool: a caller
+        that is itself a worker of that pool must never wait for a free one.
+        """
+        made: Future = Future()
+
+        def make() -> None:
             procs: List[MeteredPopen] = []
             token = _CAPTURE.set(procs)
             try:
-                return _Item(self._create(), procs)
+                made.set_result(_Item(self._create(), procs))
+            except BaseException as e:
+                # A create() that failed after starting processes: nothing
+                # else holds them, so they are ended before its slot is freed
+                try:
+                    _close_procs(procs)
+                except Exception:
+                    pass
+                made.set_exception(e)
             finally:
                 _CAPTURE.reset(token)
 
+        # An empty context: no request is current while the item is made
+        maker = threading.Thread(
+            target=contextvars.Context().run, args=(make,), name=f'rr-pool-{self.name}', daemon=True
+        )
+        maker.start()
         # The caller waits for the item, which burns no CPU
-        return METERED_EXECUTOR.submit_detached(make).result()
+        return made.result()
 
     def _give_back(self, item: _Item, discard: bool) -> None:
         healthy = not discard and all(proc.poll() is None for proc in item.procs)
@@ -704,6 +988,7 @@ class PoolScope:
         """
         self._shared = shared
         self._pools: Dict[str, ProcessPool] = {}
+        self._closed: List[ProcessPool] = []  # Pools closed with items out: those still come back through put
         self._lock = threading.Lock()
 
     def define_pool(
@@ -741,8 +1026,14 @@ class PoolScope:
         return self._pools[name].get(timeout)
 
     def put(self, name: str, item: Any, *, discard: bool = False) -> None:
-        """Give an item back to the named pool; ``discard`` closes it instead."""
-        self._pools[name].put(item, discard=discard)
+        """Give an item back to the named pool, or to the pool of that name closed while it was out; ``discard`` closes it instead."""
+        with self._lock:
+            pool = self._pools.get(name)
+            if pool is None or not pool.is_out(item):
+                pool = next((p for p in self._closed if p.name == name and p.is_out(item)), pool)
+        if pool is None:
+            raise KeyError(name)
+        pool.put(item, discard=discard)
 
     @contextmanager
     def pool(self, name: str, timeout: Optional[float] = None) -> Iterator[Any]:
@@ -754,9 +1045,10 @@ class PoolScope:
             self.put(name, item)
 
     def close(self) -> None:
-        """Close every pool of the scope."""
+        """Close every pool of the scope: nothing more is taken, and the items out close as they come back."""
         with self._lock:
             pools, self._pools = list(self._pools.values()), {}
+            self._closed.extend(pools)
         for pool in pools:
             pool.close()
 
@@ -835,9 +1127,14 @@ class ProcessApi:
         **kwargs: Any,
     ) -> subprocess.CompletedProcess:
         """``subprocess.run``, with the child charged to the current request."""
+        # subprocess.run's own checks: a conflicting option is refused, never overwritten
         if input is not None:
+            if kwargs.get('stdin') is not None:
+                raise ValueError('stdin and input arguments may not both be used.')
             kwargs['stdin'] = subprocess.PIPE
         if capture_output:
+            if kwargs.get('stdout') is not None or kwargs.get('stderr') is not None:
+                raise ValueError('stdout and stderr arguments may not be used with capture_output.')
             kwargs['stdout'] = subprocess.PIPE
             kwargs['stderr'] = subprocess.PIPE
         with MeteredPopen(*popenargs, **kwargs) as process:
@@ -845,7 +1142,13 @@ class ProcessApi:
                 stdout, stderr = process.communicate(input, timeout=timeout)
             except subprocess.TimeoutExpired as exc:
                 process.kill()
-                exc.stdout, exc.stderr = process.communicate()
+                if os.name == 'nt':
+                    # Windows reads the output on threads: it is collected after the kill
+                    exc.stdout, exc.stderr = process.communicate()
+                else:
+                    # The output so far is already on the exception; a descendant
+                    # may still hold the pipe open, so only the child is waited for
+                    process.wait()
                 raise
             except BaseException:
                 process.kill()
@@ -905,12 +1208,15 @@ class ProcessApi:
 
     def new_event_loop(self) -> asyncio.AbstractEventLoop:
         """
-        ``asyncio.new_event_loop``, with the metered thread pool as the loop's default executor.
+        ``asyncio.new_event_loop``, with each task's steps charged to its request and the metered thread pool as the loop's default executor.
 
         For a long-lived loop of the node's own (a listener's connection, a
-        loop other threads hand coroutines to): its ``run_in_executor(None,
-        ...)`` and ``asyncio.to_thread`` go to the metered pool, and closing
-        the loop leaves the shared pool running.
+        loop other threads hand coroutines to): each step of each task is
+        booked to the request current where the task was made (for
+        ``run_coroutine_threadsafe``, the submitter's), even on a thread that
+        never ends; its ``run_in_executor(None, ...)`` and
+        ``asyncio.to_thread`` go to the metered pool, and closing the loop
+        leaves the shared pool running.
         """
         return new_event_loop()
 

@@ -368,10 +368,19 @@ class IFilterGlobal(IServiceGlobal, Protocol):
 
 
 def _close_pools(node_global: Any) -> None:
-    """Close the pools a node global defined on ``self.process.iglobal``, if it made any."""
+    """
+    Close the pools a node global defined on ``self.process.iglobal``, if it made any.
+
+    The pools serve every control that shares the node global, so closing
+    them is engine work (``rocketlib.process.engine_work``), never the
+    request that happened to end the node global.
+    """
     api = node_global.__dict__.get('_rr_process_api')
     if api is not None:
-        api.close()
+        from .process import engine_work
+
+        with engine_work():
+            api.close()
 
 
 #: The node globals whose beginGlobal or endGlobal is running in this context (a subclass hook's super() runs plain)
@@ -407,11 +416,14 @@ def _global_hook(fn: Callable[..., Any], closes_pools: bool) -> Callable[..., An
         token = _IN_GLOBAL_HOOK.set(running | {id(self)})
         try:
             with engine_work():
-                return fn(self, *args, **kwargs)
+                try:
+                    return fn(self, *args, **kwargs)
+                finally:
+                    # Inside the same engine work as the hook, however it ended
+                    if closes_pools:
+                        _close_pools(self)
         finally:
             _IN_GLOBAL_HOOK.reset(token)
-            if closes_pools:
-                _close_pools(self)
 
     hook.__rr_global_hook__ = True
     return hook

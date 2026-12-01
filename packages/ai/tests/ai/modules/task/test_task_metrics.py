@@ -290,6 +290,25 @@ def test_sample_cpu_memory_counts_a_child_started_since_the_last_sample(monkeypa
     assert tm._cpu_percent_raw == pytest.approx(0.0)
 
 
+def test_sample_cpu_memory_counts_a_new_child_on_a_reused_pid_as_new(monkeypatch, fake_psutil, no_gpu):
+    """A child exits and a new one takes its pid between samples: the new one's CPU is not measured against the old's."""
+    proc = MagicMock(name='proc')
+    proc.cpu_percent.return_value = 0.0
+    proc.memory_info.return_value = SimpleNamespace(rss=0)
+    old = _child(41, [(10.0, 0.0)], rss_mb=1, created=50.0)
+    new = _child(41, [(0.4, 0.0)], rss_mb=1, created=100.5)  # the same pid, started between the samples
+    proc.children.side_effect = [[old], [new]]
+    fake_psutil.Process.return_value = proc
+
+    tm, status = _make_metrics(fake_psutil)
+    _clock(monkeypatch, 100.0, 101.0)
+    tm._sample_cpu_memory()
+    tm._sample_cpu_memory()
+
+    # The new child's 0.4 s over 1 s: 40% raw, 10% across 4 cpus (not 0 against the old child's 10 s)
+    assert status.metrics.cpu_percent == pytest.approx(10.0)
+
+
 def test_sample_cpu_memory_skips_dead_children(monkeypatch, fake_psutil, no_gpu):
     """A NoSuchProcess from a child is swallowed and the rest are still summed."""
     proc = MagicMock()
@@ -1088,35 +1107,138 @@ def test_an_engine_without_the_busy_counter_keeps_the_sampled_cpu(fake_psutil, n
 
 
 def test_the_tasks_tokens_show_what_the_reports_bill(fake_psutil, no_gpu, monkeypatch):
-    """Private: the owner's engine CPU; shared: the callers' shares; no memory tokens either way."""
+    """Private: the owner's engine CPU; shared: the callers' shares; no memory tokens either way.
+
+    The report itself brings the tokens up to what it billed: the final report
+    gets no later snapshot or sample to do it.
+    """
     tm, status, _ = _engine_metrics(fake_psutil, {}, shared=False)
     tm._cpu_seconds, tm._memory_mb_seconds = 99.0, 99999.0  # the psutil sample: not billed
     tm.merge_subprocess_metrics(_snapshot(2000.0, 500.0))
     _report(tm, monkeypatch)
-    tm._update_tokens()
     assert status.tokens.cpu_utilization == pytest.approx(2.5)
     assert status.tokens.cpu_memory == 0.0
+    assert status.tokens.total == pytest.approx(2.5)
 
     tm, status, _ = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
     tm.merge_subprocess_metrics(_snapshot(3000.0, 0.0, t1=(200.0, 0.0, 0.0, False), t2=(1800.0, 0.0, 0.0, False)))
     _report(tm, monkeypatch)
-    tm._update_tokens()
     assert status.tokens.cpu_utilization == pytest.approx(3.0)
 
 
+def test_a_requests_gpu_comes_off_the_owners_gpu_lines_not_its_cpu(fake_psutil, no_gpu, monkeypatch):
+    """A request's GPU tokens come off the owner's GPU lines, never off its CPU line.
+
+    Private engine, 2.5 s of CPU, and a request whose 600 ms of GPU (3 tokens)
+    is on its own row already: the owner's CPU line keeps all 2.5 tokens and
+    its GPU line drops to zero.
+    """
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'}, shared=False)
+    snapshot = _snapshot(2000.0, 500.0)
+    snapshot['timers'] = {'gpu_compute': 600.0}
+    snapshot['traces'] = {'1': {'timers': {'gpu_compute': 600.0}, 'counters': {}, 'closed': True}}
+    tm.merge_subprocess_metrics(snapshot)
+    debit = _report(tm, monkeypatch)
+
+    assert ('a', {'tokens': 3.0}, 1) in posts  # 600 ms at 0.005 tokens/ms, on the request's row
+    lines = {call.kwargs['description']: call.kwargs['amount'] for call in debit.await_args_list}
+    assert lines == {'cpu_utilization': pytest.approx(2.5)}
+
+
 def test_an_older_snapshot_never_takes_a_requests_figures_back(fake_psutil, no_gpu, monkeypatch):
-    """Snapshots can arrive out of order: the split counts each ms of thread CPU once."""
+    """Snapshots can arrive out of order: the split counts each ms of thread CPU once.
+
+    A report runs between the older snapshot and the newer one: had the older
+    one taken A's 500 ms down to 100, that report would lower A's baseline and
+    the newer snapshot would give A a second share.
+    """
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
     tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(500.0, 0.0, 0.0, False), t2=(500.0, 0.0, 0.0, False)))
     _report(tm, monkeypatch)
     posts.clear()
 
-    # An older snapshot of tree 1 arrives late, then the engine works for B only
+    # An older snapshot of tree 1 arrives late, and a report runs before the next one
     tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(100.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == {}
+
+    # Then the engine works for B only
     tm.merge_subprocess_metrics(_snapshot(2000.0, 0.0, t1=(500.0, 0.0, 0.0, False), t2=(900.0, 0.0, 0.0, False)))
     _report(tm, monkeypatch)
 
     assert _cpu_shares(posts) == pytest.approx({'b': 1.0})
+
+
+def test_an_older_snapshot_never_takes_the_engines_cpu_back(fake_psutil, no_gpu, monkeypatch):
+    """A's 1 s arrives, then an older snapshot showing none, then a report: A pays its 1 s; B later pays only its own."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(500.0, 0.0, 0.0, False)))
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(0.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 1.0})
+    posts.clear()
+
+    tm.merge_subprocess_metrics(_snapshot(2000.0, 0.0, t1=(500.0, 0.0, 0.0, False), t2=(500.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'b': 1.0})
+
+
+def test_a_childs_cpu_charged_before_the_engines_total_shows_it_is_charged_once(fake_psutil, no_gpu, monkeypatch):
+    """A's child's 500 ms reaches A's figures before the engine's children total (read at most once a second).
+
+    A pays it once, directly, with its own 200 ms of thread CPU; when the
+    total catches up, B's share is B's 400 ms alone, not the child's again.
+    """
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
+    tm.merge_subprocess_metrics(_snapshot(200.0, 0.0, t1=(200.0, 500.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.7})
+    posts.clear()
+
+    # The engine's children total now shows the child; B ran 400 ms on its threads
+    tm.merge_subprocess_metrics(_snapshot(600.0, 500.0, t2=(400.0, 0.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'b': 0.4})
+
+
+def test_a_late_open_copy_of_a_closed_tree_never_opens_it_again(fake_psutil, no_gpu, monkeypatch):
+    """A snapshot built before tree 1 closed and sent after the closing one: A's split counts its final 500 ms once."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(500.0, 0.0, 0.0, True), t2=(500.0, 0.0, 0.0, False)))
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(300.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+
+    assert 1 not in tm.traces
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.5, 'b': 0.5})
+
+
+def test_a_closed_tree_is_forgotten_after_its_window(fake_psutil, no_gpu, monkeypatch):
+    """The closed trees are remembered for CONST_CLOSED_TREE_SECONDS, not for the engine's life."""
+    tm, _, _ = _engine_metrics(fake_psutil, {1: 'a', 2: 'a'})
+    _clock(monkeypatch, 1000.0, 1000.0 + task_metrics.CONST_CLOSED_TREE_SECONDS)  # tree 1 closes, then tree 2
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(0.0, 0.0, 0.0, True)))
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t2=(0.0, 0.0, 0.0, True)))
+
+    assert tm._closed_trees == {2}
+
+
+def test_a_report_walks_the_open_trees_once_whatever_the_number_of_controls(fake_psutil, no_gpu, monkeypatch):
+    """The open trees are summed per control in one pass, not once per control."""
+    owners = {n: f'c{n}' for n in range(1, 6)}
+    tm, _, posts = _engine_metrics(fake_psutil, owners)
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, **{f't{n}': (100.0, 0.0, 0.0, n > 3) for n in owners}))
+    walks = []
+
+    class _Traces(dict):
+        def values(self):
+            walks.append(1)
+            return super().values()
+
+    tm.traces = _Traces(tm.traces)
+    _report(tm, monkeypatch)
+
+    assert len(walks) == 1
+    assert _cpu_shares(posts) == pytest.approx({key: 0.2 for key in owners.values()})
 
 
 def test_a_dip_in_the_childrens_total_is_never_counted_twice(fake_psutil, no_gpu, monkeypatch):

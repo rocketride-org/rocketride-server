@@ -1858,6 +1858,93 @@ async def test_a_tool_call_on_an_open_pipe_books_its_cpu_to_that_request(fresh_m
 
 
 # ---------------------------------------------------------------------------
+# putPipe — the close hooks and endInstance it runs are the request's work
+# ---------------------------------------------------------------------------
+
+
+def test_a_put_back_books_its_work_to_the_request_before_the_hold(fresh_metrics, monkeypatch):
+    """The idle reap and the disconnect go through _cleanup_pipe: putPipe runs on the request's stopwatch, then the hold."""
+    monkeypatch.setattr(data_conn, 'monitorCompleted', lambda size: None)
+    monkeypatch.setattr(data_conn, 'monitorFailed', lambda size: None)
+    events = []
+    conn = _make_conn()
+
+    def put_pipe(pipe):
+        # The nodes' close hooks and endInstance, as the engine runs them
+        events.append(('put', fresh_metrics.current_trace()))
+        _busy(0.2)
+
+    conn._target.putPipe.side_effect = put_pipe
+    conn._record_hold = lambda started, bytes_in, trace_id=None: events.append(
+        ('hold', trace_id, fresh_metrics.current_trace(), fresh_metrics.trace_timer(trace_id, 'cpu_thread'))
+    )
+
+    conn._cleanup_pipe(DataConnPipe(pipe_id=4, pipe=MagicMock(), trace_id=7, hold_started=1.0, has_failed=True))
+
+    # Bound to the request while the pipe went back; the hold came after, unbound,
+    # and found the put-back's CPU already in the tree it closes
+    assert events[0] == ('put', 7)
+    assert events[1][:3] == ('hold', 7, None)
+    assert events[1][3] >= 150.0
+
+
+@pytest.mark.asyncio
+async def test_the_close_hooks_of_a_close_that_failed_are_booked_to_the_request(fresh_metrics, monkeypatch):
+    """A text body cut inside a character fails the close before its hand-off; putPipe closes the object on the request's stopwatch."""
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    conn_pipe.trace_id = 7
+    conn_pipe.hold_started = 1.0
+    at_put = []
+    at_hold = []
+
+    def put_pipe(pipe):
+        # The object is still open: its close pass, and every node's close hook, run here
+        at_put.append(fresh_metrics.trace_timer(7, 'cpu_thread'))
+        _busy(0.2)
+
+    conn._target.putPipe.side_effect = put_pipe
+    conn._record_hold = lambda started, bytes_in, trace_id=None: at_hold.append(
+        fresh_metrics.trace_timer(trace_id, 'cpu_thread')
+    )
+    await conn._write({}, {'pipeId': 1, 'data': 'ok П'.encode('utf-8')[:-1]})
+
+    with pytest.raises(UnicodeDecodeError):
+        await conn._close({}, {'pipeId': 1})
+
+    # The hold closes a tree that already holds what the close hooks used
+    assert at_hold[0] - at_put[0] >= 150.0
+
+
+@pytest.mark.asyncio
+async def test_a_borrowed_pipes_put_back_is_booked_to_its_tree_before_the_hold(fresh_metrics):
+    """The borrowed binding ends on every node in putPipe (endInstance): the call's work, booked to its tree before the hold."""
+    events = []
+
+    def invoke(param):
+        param.output = 'done'
+
+    conn, _ = _tool_conn(events, invoke)
+
+    def put_pipe(pipe):
+        events.append(('put', fresh_metrics.current_trace()))
+        _busy(0.2)
+
+    conn._server._target.putPipe.side_effect = put_pipe
+    conn._record_hold = lambda started, bytes_in, trace_id=None: events.append(
+        ('hold', trace_id, fresh_metrics.trace_timer(trace_id, 'cpu_thread'))
+    )
+    await conn._tool(
+        {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+        {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1'}},
+    )
+
+    # END, then the put-back bound to the borrowed tree, then the hold with its CPU in
+    assert events[:5] == ['BEGIN', 'ENTER', 'LEAVE', 'END', ('put', 21)]
+    assert events[5][:2] == ('hold', 21)
+    assert events[5][2] >= 150.0
+
+
+# ---------------------------------------------------------------------------
 # release — the server ends a global key's IGlobals on every node
 # ---------------------------------------------------------------------------
 

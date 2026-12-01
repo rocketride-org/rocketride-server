@@ -991,14 +991,41 @@ class DataConn(DAPConn):
         # Step 3: the binding ends counted failed (_cleanup_pipe)
         conn_pipe.has_failed = True
 
+    @staticmethod
+    def _put_back(target: 'IServiceEndpoint', pipe: Any, trace_id: Optional[int]) -> None:
+        """
+        Return a pipe to the endpoint, booking the work putPipe runs to the request the pipe served.
+
+        putPipe closes an object still open on the pipe (a close that failed
+        before its hand-off, an idle reap, a disconnect), so the nodes' close
+        hooks run there, and it ends the binding on every node
+        (``endInstance``). That is the request's own work, so it runs bound
+        to the request's tree on the step stopwatch (``_exec_request``). The
+        caller books the hold after this returns, and the hold closes the
+        tree, so the CPU lands before it does. A pipe whose tree is not known
+        goes back unbound: there is no request to book it to.
+
+        Args:
+            target: The endpoint the pipe came from.
+            pipe: The engine pipe to return.
+            trace_id: The engine's bare traceId of the tree the pipe served,
+                read before the pipe goes back (the slot may be re-stamped at
+                once), or None.
+        """
+        if trace_id is None:
+            target.putPipe(pipe)
+            return
+        DataConn._exec_request(trace_id, lambda: target.putPipe(pipe))
+
     def _cleanup_pipe(self, conn_pipe: DataConnPipe) -> None:
         """
         Execute synchronous pipe cleanup (runs in thread, no async semaphore operations).
 
         This method handles the complete cleanup of a pipe including:
         1. Monitoring metrics reporting
-        2. Returning the pipe to the endpoint (which ends the binding's
-           instances and drops its caller context) and booking its hold
+        2. Returning the pipe to the endpoint (which closes an object still
+           open, ends the binding's instances and drops its caller context),
+           its work booked to the request (``_put_back``), and booking its hold
 
         Note: Semaphore release is handled by the caller in async context.
 
@@ -1018,9 +1045,11 @@ class DataConn(DAPConn):
             else:
                 monitorCompleted(size)
 
-            # Return pipe to the endpoint for reuse; the hold ends here
+            # Return pipe to the endpoint for reuse, its close work booked to
+            # the request; the hold ends here, and its snapshot goes out
+            # outside the request's stopwatch
             if conn_pipe.pipe:
-                self._require_target().putPipe(conn_pipe.pipe)
+                self._put_back(self._require_target(), conn_pipe.pipe, conn_pipe.trace_id)
                 self.debug_message(f'Returned pipe {conn_pipe.pipe_id} to endpoint')
                 self._record_hold(conn_pipe.hold_started, conn_pipe.written, conn_pipe.trace_id)
 
@@ -1929,9 +1958,10 @@ class DataConn(DAPConn):
         try:
             return self._exec_request(pipe.traceId, lambda: self._tool_exec(pipe, call, None))
         finally:
-            # Read before putPipe: the slot may be re-stamped by another binding at once
+            # Read before putPipe: the slot may be re-stamped by another binding at once.
+            # Its endInstance pass is the call's work, booked before the hold closes the tree
             trace_id = pipe.traceId
-            self._target.putPipe(pipe)
+            self._put_back(self._target, pipe, trace_id)
             self._record_hold(hold_started, 0, trace_id)
 
     def _tool_exec(self, pipe: Any, call: ToolCall, conn_pipe: Optional[DataConnPipe]) -> Tuple[Any, int]:

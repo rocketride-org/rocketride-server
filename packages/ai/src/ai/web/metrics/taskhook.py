@@ -184,8 +184,9 @@ def taskMetricsEnd(taskId: str):
     Signal end of a task in a pipeline.
 
     Stops the periodic snapshot, then emits a final ``>MET*`` billing
-    snapshot capturing any metrics accumulated after the last report.
-    Called on the main thread by C++ rocketlib.
+    snapshot capturing any metrics accumulated after the last report, with
+    the engine's own CPU read afresh. Called on the main thread by C++
+    rocketlib.
 
     Args:
         taskId: Task identifier.
@@ -200,6 +201,10 @@ def taskMetricsEnd(taskId: str):
     ENGINE_POOLS.close()
     CHILDREN.sample()
     metrics.close_all_traces()
+    # A new reader walks the process tree at once: the final snapshot carries
+    # the children's CPU up to now, not as of the last walk (up to a second
+    # earlier), which no later snapshot could bring
+    metrics.set_engine_reader(EngineCpuReader())
     report = metrics.report()
     if report:
         monitorMetrics(report)
