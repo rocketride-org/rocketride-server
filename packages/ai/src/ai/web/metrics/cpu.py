@@ -116,7 +116,7 @@ class EngineCpuReader:
     would cost more than the figures are worth, so a read within the gap
     reuses the previous children's figure. It is a running total, so a reused
     read is only late, never wrong. Each walk books the linked children's CPU
-    to their requests just before it (``CHILDREN.sample``), so a child's CPU
+    to their requests right after it (``CHILDREN.sample``), so a child's CPU
     never reaches the total ahead of its request's figures. The busy CPU is
     one clock read and is read every time: a request's thread CPU and the
     busy CPU it is split against then arrive in the same snapshot, and a
@@ -151,12 +151,16 @@ class EngineCpuReader:
         with self._lock:
             now = self._clock()
             if self._last_read is None or now - self._last_read >= self._min_gap:
-                # The linked children's CPU is booked to their requests first,
-                # so no snapshot shows a child's CPU in the children total
-                # before its request's figures: the split would charge it to
-                # everyone in the window, and the request again when booked
-                CHILDREN.sample()
+                # The walk first, then the linked children's CPU booked to
+                # their requests: each booking is read after the walk, so a
+                # request's figures always hold at least the CPU the walk saw
+                # of its children. The other way round, CPU a child used
+                # between the two reads would reach the total ahead of its
+                # request: the split would charge it to everyone in the
+                # window, and the request again when booked. Booked ahead of
+                # the total, it is carried and the split never charges it
                 self._children = children_cpu_ms()
+                CHILDREN.sample()
                 self._last_read = now
             block: Dict[str, float] = {'children_cpu_ms': self._children}
             busy = busy_cpu_ms()

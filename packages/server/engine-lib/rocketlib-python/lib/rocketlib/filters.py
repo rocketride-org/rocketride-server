@@ -398,7 +398,9 @@ def _global_hook(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
     outermost ``endGlobal`` the node global's pools close, however it ended;
     a subclass hook calling ``super()`` into the same hook runs the base's
     hook plain. Each hook is tracked on its own, so an ``endGlobal`` called
-    inside ``beginGlobal`` (to undo a failed start) still closes the pools.
+    inside ``beginGlobal`` (to undo a failed start) still closes the pools. A
+    ``beginGlobal`` that raises closes them too: the engine drops such a node
+    global without ending it.
 
     Args:
         fn: The node's hook.
@@ -423,6 +425,13 @@ def _global_hook(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
             with engine_work():
                 try:
                     return fn(self, *args, **kwargs)
+                except BaseException:
+                    # The engine drops a node global whose beginGlobal fails without
+                    # ending it: its pools close here, as after an endGlobal (closing
+                    # them twice, after an endGlobal it called itself, is harmless)
+                    if not closes_pools:
+                        _close_pools(self)
+                    raise
                 finally:
                     # Inside the same engine work as the hook, however it ended
                     if closes_pools:

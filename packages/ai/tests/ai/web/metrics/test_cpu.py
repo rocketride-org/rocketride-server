@@ -116,17 +116,33 @@ class TestEngineCpuReader:
         assert reader() == {'children_cpu_ms': 5.0, 'busy_cpu_ms': 10.0}
         assert reader() == {'children_cpu_ms': 5.0, 'busy_cpu_ms': 25.0}
 
-    def test_each_walk_books_the_linked_children_first(self, monkeypatch):
-        """The linked children's CPU is booked to their requests just before each walk; a reused read books nothing."""
+    def test_each_walk_books_the_linked_children_right_after(self, monkeypatch):
+        """A child runs on between the two reads: its request's booking still holds all the CPU the walk saw.
+
+        A reused read within the gap walks and books nothing.
+        """
+        child = {'cpu': 100.0, 'booked': 0.0}
         steps = []
-        monkeypatch.setattr(cpu, 'CHILDREN', SimpleNamespace(sample=lambda: steps.append('sample')))
-        monkeypatch.setattr(cpu, 'children_cpu_ms', lambda: steps.append('walk') or 0.0)
+
+        def sample():
+            child['cpu'] += 5.0  # the child ran on until this read
+            child['booked'] = child['cpu']
+            steps.append('sample')
+
+        def walk():
+            child['cpu'] += 5.0
+            steps.append('walk')
+            return child['cpu']
+
+        monkeypatch.setattr(cpu, 'CHILDREN', SimpleNamespace(sample=sample))
+        monkeypatch.setattr(cpu, 'children_cpu_ms', walk)
         monkeypatch.setattr(cpu, 'busy_cpu_ms', lambda: None)
         moments = iter([0.0, 0.5, 1.0])
         reader = cpu.EngineCpuReader(min_gap=1.0, clock=lambda: next(moments))
         for _ in range(3):
-            reader()
-        assert steps == ['sample', 'walk', 'sample', 'walk']
+            block = reader()
+            assert child['booked'] >= block['children_cpu_ms']
+        assert steps == ['walk', 'sample', 'walk', 'sample']
 
     def test_busy_cpu_joins_the_block_when_provided(self, monkeypatch):
         monkeypatch.setattr(cpu, 'children_cpu_ms', lambda: 5.0)

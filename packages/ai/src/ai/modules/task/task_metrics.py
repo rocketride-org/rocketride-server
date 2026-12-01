@@ -437,13 +437,19 @@ class TaskMetrics:
         # On a shared engine: the child CPU charged to requests directly that
         # the engine's children total has not shown yet, ms
         self._children_ahead_ms: float = 0.0
-        # The child CPU (ms) of each open tree nobody has claimed yet. With
-        # the closed ones waiting in _orphans, it is a request's CPU whose
-        # payer is not known yet: held out of the split until the claim lands
-        # (then charged to that request directly) or the tree is given up
-        self._unclaimed: Dict[int, float] = {}
-        # That held CPU, as the last report counted it
+        # The child and thread CPU (ms) of each open tree nobody has claimed
+        # yet. With the closed ones waiting in _orphans, it is a request's CPU
+        # whose payer is not known yet: held out of the split until the claim
+        # lands (the child CPU then charged to that request directly, the
+        # thread CPU its weight) or the tree is given up
+        self._unclaimed: Dict[int, Dict[str, float]] = {}
+        # That held CPU, as the last report counted it: the children's, and
+        # the busy CPU the held thread CPU stands for
         self._held_children_ms: float = 0.0
+        self._held_thread_ms: float = 0.0
+        # On a shared engine: busy CPU held for unclaimed trees beyond what
+        # the engine's busy counter showed in the window, ms (released first)
+        self._busy_ahead_ms: float = 0.0
         # Per control on this engine: what its requests measured, the weights
         # of its share of a shared engine's CPU
         self._controls: Dict[str, ControlUsage] = {}
@@ -1065,13 +1071,18 @@ class TaskMetrics:
         # CPU is held out until the claim lands, when it is charged directly
         # and leaves what is held, or the tree is given up (the engine's own
         # work, split with the rest)
-        held = sum(self._unclaimed.values()) + sum(
-            float((bucket.get('timers') or {}).get('cpu_child', 0.0)) for bucket, _arrived in self._orphans.values()
-        )
-        unlinked = children - direct - (held - self._held_children_ms) - self._children_ahead_ms
-        self._held_children_ms = held
+        held_children, held_thread = self._held('cpu_child'), self._held('cpu_thread')
+        unlinked = children - direct - (held_children - self._held_children_ms) - self._children_ahead_ms
+        self._held_children_ms = held_children
         self._children_ahead_ms = max(0.0, -unlinked)
-        rest = busy + max(0.0, unlinked)
+        # The same for the busy CPU: such a tree has no weight in the split
+        # yet, so the busy CPU its threads measured is held out with it, and
+        # released into the split of the report where the claim lands (the
+        # tree's thread CPU then its weight) or the tree is given up
+        free_busy = busy - (held_thread - self._held_thread_ms) - self._busy_ahead_ms
+        self._held_thread_ms = held_thread
+        self._busy_ahead_ms = max(0.0, -free_busy)
+        rest = max(0.0, free_busy) + max(0.0, unlinked)
         weights = {key: max(0.0, delta['cpu_thread']) for key, delta in deltas.items()}
         if sum(weights.values()) <= 0:
             weights = {key: max(0.0, delta['hold_time']) for key, delta in deltas.items()}
@@ -1338,9 +1349,25 @@ class TaskMetrics:
                 self._unclaimed.pop(trace_id, None)
             elif trace_id not in self._orphans:
                 # An open one comes again with the next snapshot; its child
-                # CPU so far is held out of the split until then
-                child_ms = float((bucket.get('timers') or {}).get('cpu_child', 0.0))
-                self._unclaimed[trace_id] = max(child_ms, self._unclaimed.get(trace_id, 0.0))
+                # and thread CPU so far are held out of the split until then
+                timers = bucket.get('timers') or {}
+                held = self._unclaimed.setdefault(trace_id, {})
+                for name in ('cpu_child', 'cpu_thread'):
+                    held[name] = max(float(timers.get(name, 0.0)), held.get(name, 0.0))
+
+    def _held(self, name: str) -> float:
+        """
+        One timer of the trees nobody has claimed yet, open or closed: their request's CPU, its payer not yet known.
+
+        Args:
+            name: ``cpu_child`` or ``cpu_thread``.
+
+        Returns:
+            Milliseconds.
+        """
+        return sum(held.get(name, 0.0) for held in self._unclaimed.values()) + sum(
+            float((bucket.get('timers') or {}).get(name, 0.0)) for bucket, _arrived in self._orphans.values()
+        )
 
     def _take_bucket(self, trace_id: int, bucket: Dict[str, Any]) -> bool:
         """
@@ -1524,8 +1551,8 @@ class TaskMetrics:
             # before the owner's final report subtracts it
             self._adopt_orphans()
             # No claim can land after the final report: a tree still unclaimed
-            # is the engine's own work, and the child CPU held for it joins
-            # the rest this report splits
+            # is the engine's own work, and the child and busy CPU held for it
+            # join the rest this report splits
             self._orphans.clear()
             self._unclaimed.clear()
             await self._report_to_billing_system()

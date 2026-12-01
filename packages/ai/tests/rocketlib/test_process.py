@@ -188,18 +188,20 @@ class TestSubtreeCpu:
         fake_psutil.Process.return_value = root
         assert process.subtree_cpu_ms(10) == pytest.approx(1000.0)
 
-    def test_a_whole_read_refuses_a_descendant_that_vanished_mid_read(self, fake_psutil):
+    def test_a_whole_read_refuses_a_descendant_it_could_not_read(self, fake_psutil):
         root = MagicMock()
         root.cpu_times.return_value = _times(1.0, 0.0)  # read before its parent reaped it: not in here either
         vanished = MagicMock()
         vanished.cpu_times.side_effect = _NoSuchProcess('reaped')
         unreadable = MagicMock()
         unreadable.cpu_times.side_effect = _AccessDenied('another user')
-        root.children.return_value = [unreadable, vanished]
         fake_psutil.Process.return_value = root
+        root.children.return_value = [vanished]
         assert process.subtree_cpu_ms(10, whole=True) is None
-        root.children.return_value = [unreadable]  # never readable: every read leaves it out alike
-        assert process.subtree_cpu_ms(10, whole=True) == pytest.approx(1000.0)
+        # Its CPU reaches the parent's reaped counters once the parent waits for it
+        root.children.return_value = [unreadable]
+        assert process.subtree_cpu_ms(10, whole=True) is None
+        assert process.subtree_cpu_ms(10) == pytest.approx(1000.0)  # a periodic read stays best effort
 
     @pytest.mark.parametrize('failure', [_AccessDenied('denied'), _NoSuchProcess('gone')])
     def test_a_process_whose_own_cpu_cannot_be_read_has_no_figure(self, fake_psutil, failure):
@@ -354,17 +356,16 @@ class TestThreads:
 
     def test_run_async_waits_for_the_work_its_loop_left_running(self, meter, monkeypatch):
         release, finished = threading.Event(), threading.Event()
-        returned_before_the_work = []
-        shutdown = process._SharedExecutor.shutdown
+        jobs_waited_for = []
+        wait_all = process.wait_all
 
-        def watched_shutdown(executor, wait=True, *, cancel_futures=False):
-            # The work may end only once the runner shuts its executor down
+        def probe(jobs):
+            # The shutdown has reached its wait: only now may the work end
+            jobs_waited_for.append([job.done() for job in jobs])
             release.set()
-            shutdown(executor, wait, cancel_futures=cancel_futures)
-            if wait:
-                returned_before_the_work.append(not finished.is_set())
+            return wait_all(jobs)
 
-        monkeypatch.setattr(process._SharedExecutor, 'shutdown', watched_shutdown)
+        monkeypatch.setattr(process, 'wait_all', probe)
 
         def work():
             assert release.wait(30)
@@ -373,9 +374,12 @@ class TestThreads:
         async def main():
             asyncio.get_running_loop().run_in_executor(None, work)  # never awaited
 
-        process.ProcessApi().run_async(main())
-        # As asyncio.run does: the loop's shutdown waited for its executor's work
-        assert returned_before_the_work == [False]
+        try:
+            process.ProcessApi().run_async(main())
+        finally:
+            release.set()  # a shutdown that never waited leaves the work blocked
+        # As asyncio.run does: the loop's shutdown waited for this loop's job, still running then
+        assert jobs_waited_for == [[False]]
         assert finished.is_set()
 
     def test_a_pool_of_the_nodes_own_is_metered_and_shut_down_by_the_node(self, meter):
@@ -728,6 +732,75 @@ class TestPools:
         scope.put('w', shared)  # the first lease goes back to the pool it came from
         assert shared.closed
 
+    def test_a_scope_closing_stops_every_pool_before_any_teardown(self, meter):
+        tearing_down, finish_teardown, gate = threading.Event(), threading.Event(), threading.Event()
+        outcome = []
+
+        class _SlowToClose(_Thing):
+            def close(self):
+                tearing_down.set()
+                assert finish_teardown.wait(30)
+                super().close()
+
+        def create_b():
+            assert gate.wait(30)
+            return _Thing()
+
+        scope = process.PoolScope(shared=False)
+        scope.define_pool('a', create=_SlowToClose, max_items=1)
+        scope.define_pool('b', create=create_b, max_items=1)
+        scope.put('a', scope.get('a'))  # an idle item whose teardown takes a while
+
+        def take():
+            try:
+                outcome.append(scope.get('b'))
+            except RuntimeError as e:
+                outcome.append(e)
+
+        taker = threading.Thread(target=take)
+        taker.start()
+        deadline = time.monotonic() + 30
+        while scope._pools['b']._count == 0 and time.monotonic() < deadline:
+            time.sleep(0.01)  # until b's item is being made
+        closer = threading.Thread(target=scope.close)
+        closer.start()
+        try:
+            assert tearing_down.wait(30)  # the close is inside a's teardown
+            gate.set()  # b's item is made now
+            taker.join(30)
+            assert isinstance(outcome[0], RuntimeError)  # b stopped with a, before a's teardown
+        finally:
+            gate.set()
+            finish_teardown.set()
+            closer.join(30)
+
+    def test_an_object_given_back_to_a_closed_pool_is_refused_until_it_is_closed(self, meter):
+        closing, finish_closing = threading.Event(), threading.Event()
+
+        class _SlowToClose(_Thing):
+            def close(self):
+                closing.set()
+                assert finish_closing.wait(30)
+                super().close()
+
+        shared = _SlowToClose()
+        scope = process.PoolScope(shared=False)
+        scope.define_pool('w', create=lambda: shared, max_items=1)
+        assert scope.get('w') is shared
+        scope.close()
+        scope.define_pool('w', create=lambda: shared, max_items=1)  # its successor makes the same object
+        returner = threading.Thread(target=scope.put, args=('w', shared))  # the old lease comes back: closed
+        returner.start()
+        try:
+            assert closing.wait(30)  # no longer out of the old pool, but still being closed
+            with pytest.raises(ValueError):
+                scope.get('w')
+        finally:
+            finish_closing.set()
+            returner.join(30)
+        assert shared.closed
+        assert scope._pools['w']._count == 0
+
     def test_an_item_that_fails_to_close_leaves_the_rest_closing(self, meter, monkeypatch):
         logged = []
         monkeypatch.setattr('rocketlib.engine.warning', logged.append)
@@ -983,6 +1056,30 @@ class TestNodeApi:
         with pytest.raises(KeyError):
             node_global.process.iglobal.get('w')
 
+    @pytest.mark.parametrize('ended_first', [False, True])
+    def test_a_begin_global_that_fails_closes_its_pools(self, meter, ended_first):
+        made = []
+
+        class Global(IGlobalBase):
+            def beginGlobal(self):
+                pools = self.process.iglobal
+                pools.define_pool('w', create=_Thing, max_items=1)
+                made.append(pools.get('w'))
+                pools.put('w', made[0])  # an idle worker the engine would never end
+                if ended_first:
+                    self.endGlobal()  # its own undo first: the close after it finds nothing left
+                raise RuntimeError('cannot start')
+
+        node_global = Global()
+        meter.request.set(10)
+        with pytest.raises(RuntimeError, match='cannot start'):
+            node_global.beginGlobal()
+
+        assert made[0].closed
+        with pytest.raises(KeyError):
+            node_global.process.iglobal.get('w')
+        assert len(meter.excluded) == 1  # closed inside the hook's engine work
+
     def test_a_subclass_begin_global_calling_super_runs_the_base_plain(self, meter):
         seen = []
 
@@ -1189,6 +1286,43 @@ class TestChildIdentity:
             child.kill()
             child.wait()
 
+    def test_a_read_of_a_pid_that_changed_hands_mid_read_is_dropped(self, meter, monkeypatch):
+        table = process.ChildTable()
+        # The link, the check before the read, the check after it: reaped and reused in between
+        states = iter([(100.0, True), (100.0, True), (200.0, True)])
+        monkeypatch.setattr(process, '_process_state', lambda pid: next(states))
+        table.link(5, 9)
+        monkeypatch.setattr(process, 'subtree_cpu_ms', lambda pid, whole=False: 9999.0)  # the newcomer's CPU
+        table.sample()
+        assert meter.booked == []
+        assert meter.holds == {9: 1}  # left to its reap, or to the next sample
+
+    def test_a_worker_handed_on_during_a_blocking_reap_keeps_its_last_charge(self, meter, monkeypatch):
+        gone = []
+        monkeypatch.setattr(process, 'CHILDREN', process.ChildTable())
+        monkeypatch.setattr(process, '_DROPPED', deque())
+        monkeypatch.setattr(process, '_process_state', lambda pid: (None, False) if gone else (100.0, True))
+        monkeypatch.setattr(process, 'subtree_cpu_ms', lambda pid, whole=False: 100.0)
+        meter.request.set(21)
+        worker = process.MeteredPopen([sys.executable, '-c', 'pass'])
+
+        def wait4(pid, flags):
+            # During the wait the worker is given back by request 21 and taken by request 22
+            process.CHILDREN.unlink(pid, worker._rr_child)
+            worker._rr_child = process.CHILDREN.link(pid, 22, baseline=100.0)
+            gone.append(pid)  # then the kernel reaps it
+            process.CHILDREN.sample()  # a sample before reaped() books it
+            return pid, 0, SimpleNamespace(ru_utime=0.3, ru_stime=0.1)
+
+        with monkeypatch.context() as patched:
+            self._fake_wait4(patched, wait4)
+            assert worker.poll() == 0
+        if os.name != 'nt':
+            os.waitpid(worker.pid, 0)  # the real reap the stand-in took the place of
+        assert meter.total(21, 'cpu_child') == pytest.approx(100.0)
+        assert meter.total(22, 'cpu_child') == pytest.approx(300.0)  # 400 in all, 100 of it before 22 took it
+        assert meter.holds == {21: 0, 22: 0}
+
     def test_a_zombie_is_charged_its_final_total_and_released(self, meter, monkeypatch):
         table = process.ChildTable()
         monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))
@@ -1206,7 +1340,7 @@ class TestChildIdentity:
         table = process.ChildTable()
         monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))
         child = table.link(5, 9)
-        table.mark_reaping(child, True)
+        table.mark_reaping(5, True)
         monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, False))
         monkeypatch.setattr(process, 'subtree_cpu_ms', lambda pid, whole=False: 300.0)
         table.sample()
