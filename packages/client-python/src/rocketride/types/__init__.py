@@ -165,6 +165,15 @@ from .account import (
     TeamMemberParams,
 )
 
+# Credential types: the per-node credential picker's keyring (no secret in any).
+from .credentials import (
+    CredentialScope,
+    CredentialStatus,
+    CredentialSummary,
+    CredentialTestResult,
+    NodeCredentialState,
+)
+
 # Deploy types: teams-as-environments deployment records.
 from .deploy import (
     DeployActor,
@@ -325,6 +334,12 @@ __all__ = [
     'InvitedMember',
     'TeamAssignment',
     'TeamMemberParams',
+    # Credential types
+    'CredentialScope',
+    'CredentialStatus',
+    'CredentialSummary',
+    'CredentialTestResult',
+    'NodeCredentialState',
     # Deploy types
     'AppVerifyCheck',
     'AppVerifyReport',

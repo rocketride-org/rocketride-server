@@ -23,8 +23,9 @@
 /**
  * node:test suite for the credential line's own rules: a superseded load
  * sends no automatic pick, a line's identity covers its keyring, pipeline,
- * node and type, a failed reload stays visible beside the last answer, and a
- * disabled line keeps its dropdown closed. Run via `./builder shared:test`.
+ * node and type, a load asks for the node's state under the project id with
+ * the node's type, a failed reload stays visible beside the last answer, and
+ * a disabled line keeps its dropdown closed. Run via `./builder shared:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -41,7 +42,8 @@ import { createMemoryCredentialsApi } from './memoryApi';
 // FIXTURES
 // =============================================================================
 
-const PIPE = 'acme.docBrain';
+/** The pipeline's `.pipe` project id. */
+const PIPE = 'docBrain';
 
 const MINE: CredentialSummary = { id: 'mine-1', scope: 'user', scopeName: 'Rod', type: 'qdrant', name: 'local-qdrant', origin: 'http://localhost:6333', status: 'active' };
 const TEAM: CredentialSummary = { id: 'team-1', scope: 'team', scopeName: 'Platform', type: 'qdrant', name: 'prod-vectors', origin: 'https://qdrant.acme.io:6333', status: 'active' };
@@ -68,8 +70,8 @@ test('a superseded load sends no automatic pick; the latest one sends exactly on
 	const memory = createMemoryCredentialsApi({ credentials: [TEAM] });
 	memory.declareNode(PIPE, 'qdrant_1', 'qdrant');
 	let picks = 0;
-	const api: CredentialsApi = { ...memory, pick: async (pipelineKey, nodeId, credentialId) => { picks += 1; return memory.pick(pipelineKey, nodeId, credentialId); } };
-	const host = { api, pipelineKey: PIPE };
+	const api: CredentialsApi = { ...memory, pick: async (projectId, nodeId, credentialId) => { picks += 1; return memory.pick(projectId, nodeId, credentialId); } };
+	const host = { api, projectId: PIPE };
 
 	// A newer load started while this one waited: it stops before picking and shows nothing
 	assert.equal(await loadCredentialLine(host, 'qdrant_1', 'qdrant', { tried: { current: null }, pending: { current: null }, isCurrent: () => false }), null);
@@ -90,8 +92,8 @@ test('a load that starts while an automatic pick is in flight waits for it, and 
 	const gate = new Promise<void>((resolve) => {
 		release = resolve;
 	});
-	const api: CredentialsApi = { ...memory, pick: async (pipelineKey, nodeId, credentialId) => { await gate; return memory.pick(pipelineKey, nodeId, credentialId); } };
-	const host = { api, pipelineKey: PIPE };
+	const api: CredentialsApi = { ...memory, pick: async (projectId, nodeId, credentialId) => { await gate; return memory.pick(projectId, nodeId, credentialId); } };
+	const host = { api, projectId: PIPE };
 	const tried: { current: string | null } = { current: null };
 	const pending: { current: Promise<unknown> | null } = { current: null };
 	let latest = 1;
@@ -113,13 +115,26 @@ test('a load that starts while an automatic pick is in flight waits for it, and 
 
 test("a line's identity is its keyring, pipeline, node and type, so a change of any starts a fresh line", () => {
 	const api = createMemoryCredentialsApi();
-	const base = credentialLineKey({ api, pipelineKey: PIPE }, 'qdrant_1', 'qdrant');
-	assert.equal(credentialLineKey({ api, pipelineKey: PIPE }, 'qdrant_1', 'qdrant'), base);
-	assert.notEqual(credentialLineKey({ api, pipelineKey: 'acme.helpdesk' }, 'qdrant_1', 'qdrant'), base);
-	assert.notEqual(credentialLineKey({ api: createMemoryCredentialsApi(), pipelineKey: PIPE }, 'qdrant_1', 'qdrant'), base);
-	assert.notEqual(credentialLineKey({ api, pipelineKey: PIPE }, 'qdrant_2', 'qdrant'), base);
-	assert.notEqual(credentialLineKey({ api, pipelineKey: PIPE }, 'qdrant_1', 'google'), base);
+	const base = credentialLineKey({ api, projectId: PIPE }, 'qdrant_1', 'qdrant');
+	assert.equal(credentialLineKey({ api, projectId: PIPE }, 'qdrant_1', 'qdrant'), base);
+	assert.notEqual(credentialLineKey({ api, projectId: 'helpdesk' }, 'qdrant_1', 'qdrant'), base);
+	assert.notEqual(credentialLineKey({ api: createMemoryCredentialsApi(), projectId: PIPE }, 'qdrant_1', 'qdrant'), base);
+	assert.notEqual(credentialLineKey({ api, projectId: PIPE }, 'qdrant_2', 'qdrant'), base);
+	assert.notEqual(credentialLineKey({ api, projectId: PIPE }, 'qdrant_1', 'google'), base);
 	assert.notEqual(credentialLineKey(null, 'qdrant_1', 'qdrant'), base);
+});
+
+test("a load asks the keyring for the node's state under the project id, with the node's credential type", async () => {
+	// A seam that records what the line asked for, over the stand-in
+	const memory = createMemoryCredentialsApi({ credentials: [MINE, TEAM] });
+	const asked: Array<[string, string, string]> = [];
+	const api: CredentialsApi = { ...memory, state: async (projectId, nodeId, type) => { asked.push([projectId, nodeId, type]); return memory.state(projectId, nodeId, type); } };
+
+	// Two to choose from: no automatic pick, so the state is read once
+	const snapshot = await loadCredentialLine({ api, projectId: PIPE }, 'qdrant_1', 'qdrant', { tried: { current: null }, pending: { current: null }, isCurrent: () => true });
+	assert.deepEqual(asked, [[PIPE, 'qdrant_1', 'qdrant']]);
+	assert.equal(snapshot?.state.type, 'qdrant');
+	assert.equal(snapshot?.state.state, 'missing');
 });
 
 test('a reload that fails after an answer keeps the answer and shows the error with Retry', () => {

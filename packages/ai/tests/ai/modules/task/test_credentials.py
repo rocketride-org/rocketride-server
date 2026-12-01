@@ -60,6 +60,7 @@ from ai.modules.task.task_credentials import (
     ScopeField,
     ScopeMap,
     credential_decl,
+    dev_pipeline_key,
     node_scopes,
     pipeline_key,
     select_account,
@@ -328,8 +329,9 @@ def test_a_block_with_no_scopes_or_an_empty_list_has_none():
 
 
 def test_picks_are_kept_under_the_registry_name_of_a_publication_and_the_dev_form_of_any_other_run():
-    # A dev run: no source path reaches a control, so the dev form is its project id alone
-    assert pipeline_key(_control()) == DEV_KEY
+    # A dev run: no source path reaches a control, so the dev form is its project id alone,
+    # the key the picker's commands keep a dev pipeline's picks under
+    assert pipeline_key(_control()) == DEV_KEY == dev_pipeline_key('docBrain')
 
     # A run of a publication: its registry name, whatever its rung or version
     published = _control()

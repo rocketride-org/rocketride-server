@@ -432,6 +432,23 @@ class CredentialMissing(Exception):
         self.entry = {'node': node_id, 'type': kind, 'reason': reason}
 
 
+def dev_pipeline_key(project_id: Optional[str]) -> str:
+    """
+    The key a person's picks for a dev pipeline are kept under: :func:`pipeline_key`'s dev form.
+
+    One function for both ends: a control's run reads its picks under it,
+    and the picker's commands (``rrext_credentials_state`` and ``_pick``)
+    keep them under it, so a pick made in the editor is the one the run uses.
+
+    Args:
+        project_id: The pipeline's project id.
+
+    Returns:
+        ``dev:<project id>``.
+    """
+    return f'dev:{project_id}'
+
+
 def pipeline_key(control: 'TaskControl') -> str:
     """
     The pipeline a person's picks are kept under: the one rule.
@@ -459,7 +476,7 @@ def pipeline_key(control: 'TaskControl') -> str:
     """
     if control.run_kind == 'deploy':
         return f'{control.developer_id}.{control.project_id}'
-    return f'dev:{control.project_id}'
+    return dev_pipeline_key(control.project_id)
 
 
 def _siblings(control: 'TaskControl', node_id: str, kind: str) -> List[str]:

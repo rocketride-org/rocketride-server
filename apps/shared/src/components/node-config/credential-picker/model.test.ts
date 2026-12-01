@@ -24,9 +24,9 @@
  * node:test suite for the credential picker's model: reading the block, the
  * line's state machine (satisfied / missing / scope upgrade), the one-
  * credential auto-pick, the dropdown's grouping order, keeping a credential's
- * fields out of the node's schema and its validation, and the Add form's
- * input built from the credential's property definitions. Run via
- * `./builder shared:test`.
+ * fields out of the node's schema and its validation, the Add form's input
+ * built from the credential's property definitions, the keyring's name rule,
+ * and the origin a credential's fields name. Run via `./builder shared:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -36,7 +36,7 @@ import type { ServiceProperty } from 'rocketride';
 import { flattenLeaves } from '../model';
 import { validateConfig } from '../validate';
 import type { CredentialSummary, NodeCredentialState } from './api';
-import { autoPickCandidate, buildCreateInput, credentialFieldPaths, credentialFieldSchema, credentialLineView, credentialsDeclOf, groupCredentials, scopeLabel, signInRequired, withoutCredentialFields } from './model';
+import { autoPickCandidate, buildCreateInput, credentialFieldPaths, credentialFieldSchema, credentialLineView, credentialNameProblem, credentialOriginOf, credentialTestOutcome, credentialsDeclOf, groupCredentials, scopeLabel, signInRequired, withoutCredentialFields } from './model';
 import type { ICredentialsDecl } from './model';
 
 // =============================================================================
@@ -270,11 +270,13 @@ test('owner headings read Yours, Team <name>, Org <name>', () => {
 // THE ADD FORM'S INPUT
 // =============================================================================
 
-test('the Add form puts secret fields apart and keys every field by its path', () => {
+test('the Add form puts secret fields apart, keys every field by its path, and sends the server it names as the origin', () => {
 	const input = buildCreateInput({ type: 'qdrant', scope: 'team', name: '  prod-vectors ', properties: QDRANT_FIELDS, config: { url: 'https://qdrant.acme.io:6333', apikey: 's3cret' } });
-	assert.deepEqual(input, { type: 'qdrant', scope: 'team', name: 'prod-vectors', fields: { url: 'https://qdrant.acme.io:6333' }, secretFields: { apikey: 's3cret' } });
+	assert.deepEqual(input, { type: 'qdrant', scope: 'team', name: 'prod-vectors', fields: { url: 'https://qdrant.acme.io:6333' }, secretFields: { apikey: 's3cret' }, origin: 'https://qdrant.acme.io:6333' });
 	// An empty field is left out, not stored empty
 	assert.deepEqual(buildCreateInput({ type: 'qdrant', scope: 'user', name: 'local', properties: QDRANT_FIELDS, config: { url: 'http://localhost:6333' } }).secretFields, {});
+	// No field names a server: no origin at all, so the provider's fixed one applies
+	assert.equal('origin' in buildCreateInput({ type: 'qdrant', scope: 'user', name: 'local', properties: QDRANT_FIELDS, config: { apikey: 's3cret' } }), false);
 });
 
 test('the Add form refuses a branch that holds a sign-in, which the dialog cannot finish', () => {
@@ -296,4 +298,70 @@ test('the Add form follows the chosen branch, writes defaults, and leaves consta
 	const user = buildCreateInput({ type: 'google', scope: 'user', name: 'mine', properties: GOOGLE_FIELDS, config: { authType: 'user', service: { adminEmail: 'admin@acme.io' }, user: { userAuth: 'grant-token' } } });
 	assert.deepEqual(user.fields, { authType: 'user' });
 	assert.deepEqual(user.secretFields, { 'user.userAuth': 'grant-token' });
+});
+
+// =============================================================================
+// THE NAME RULE AND THE ORIGIN
+// =============================================================================
+
+test("the name rule is the keyring's: 1 to 64 letters, digits, - or _, judged trimmed", () => {
+	// Accepted: the rule's whole alphabet, exactly 64 characters, and spaces that trimming removes
+	assert.equal(credentialNameProblem('Prod_vectors-2'), null);
+	assert.equal(credentialNameProblem('a'.repeat(64)), null);
+	assert.equal(credentialNameProblem('  prod-vectors '), null);
+
+	// Refused, each with the words the form shows under the field
+	assert.equal(credentialNameProblem(''), 'is required');
+	assert.equal(credentialNameProblem('   '), 'is required');
+	assert.equal(credentialNameProblem('a'.repeat(65)), 'must be at most 64 characters');
+	assert.equal(credentialNameProblem('prod vectors'), 'may use only letters, digits, - and _');
+	assert.equal(credentialNameProblem('prod.vectors'), 'may use only letters, digits, - and _');
+	assert.equal(credentialNameProblem('prod/vectors'), 'may use only letters, digits, - and _');
+	assert.equal(credentialNameProblem('vectorés'), 'may use only letters, digits, - and _');
+});
+
+test('the origin is the first of url, host, server that holds text, by the last segment of its path', () => {
+	// Each name on its own, trimmed; a nested path counts by its own name
+	assert.equal(credentialOriginOf({ url: ' https://qdrant.acme.io:6333 ' }), 'https://qdrant.acme.io:6333');
+	assert.equal(credentialOriginOf({ 'cloud.host': 'https://xyz.qdrant.io' }), 'https://xyz.qdrant.io');
+	assert.equal(credentialOriginOf({ server: 'https://llm.acme.io/v1' }), 'https://llm.acme.io/v1');
+
+	// url before host before server, whatever order the fields arrived in
+	assert.equal(credentialOriginOf({ server: 'https://c.example', host: 'https://b.example', url: 'https://a.example' }), 'https://a.example');
+	assert.equal(credentialOriginOf({ server: 'https://c.example', host: 'https://b.example' }), 'https://b.example');
+
+	// An empty one is passed over for the next; none, a non-text value, or a name that only ends alike names nothing
+	assert.equal(credentialOriginOf({ url: '  ', host: 'https://b.example' }), 'https://b.example');
+	assert.equal(credentialOriginOf({}), undefined);
+	assert.equal(credentialOriginOf({ port: 6333, url: 6333 }), undefined);
+	assert.equal(credentialOriginOf({ baseurl: 'https://a.example', hostname: 'https://b.example' }), undefined);
+});
+
+test('a host and a port typed apart make one origin the proxy can use', () => {
+	// A bare host gets https:// and its sibling port
+	assert.equal(credentialOriginOf({ host: 'vectors.example', port: 6333 }), 'https://vectors.example:6333');
+	assert.equal(credentialOriginOf({ 'cloud.host': 'xyz.qdrant.io', 'cloud.port': '6334' }), 'https://xyz.qdrant.io:6334');
+	assert.equal(credentialOriginOf({ host: '[::1]', port: 6333 }), 'https://[::1]:6333');
+
+	// A port already in the text, a path, or a port field elsewhere is left alone
+	assert.equal(credentialOriginOf({ host: 'vectors.example:7000', port: 6333 }), 'https://vectors.example:7000');
+	assert.equal(credentialOriginOf({ url: 'https://llm.acme.io/v1', port: 443 }), 'https://llm.acme.io/v1');
+	assert.equal(credentialOriginOf({ 'cloud.host': 'xyz.qdrant.io', port: 6333 }), 'https://xyz.qdrant.io');
+
+	// A port that is not a port number is ignored; a scheme typed by the person is kept
+	assert.equal(credentialOriginOf({ host: 'vectors.example', port: 'abc' }), 'https://vectors.example');
+	assert.equal(credentialOriginOf({ host: 'http://127.0.0.1', port: 6333 }), 'http://127.0.0.1:6333');
+});
+
+// =============================================================================
+// THE TEST'S OUTCOME
+// =============================================================================
+
+test("a test's outcome: passed, failed, or unavailable when the type has no test (never a failure)", () => {
+	assert.equal(credentialTestOutcome({ ok: true, available: true }), 'passed');
+	assert.equal(credentialTestOutcome({ ok: false, available: true, message: 'Unauthorized' }), 'failed');
+	assert.equal(credentialTestOutcome({ ok: false, available: false, message: 'Testing is not available for qdrant yet' }), 'unavailable');
+	// A server that predates `available` is taken at its ok
+	assert.equal(credentialTestOutcome({ ok: true }), 'passed');
+	assert.equal(credentialTestOutcome({ ok: false }), 'failed');
 });

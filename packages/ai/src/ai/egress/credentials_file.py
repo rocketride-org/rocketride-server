@@ -1112,7 +1112,8 @@ class FileKeyringBackend:
         self._mutate(change)
 
     # -------------------------------------------------------------------------
-    # Management: the calls the server's DAP commands will expose
+    # Management: create is the KeyringAdmin rrext_credentials_create calls;
+    # update, delete and list have no command yet
     # -------------------------------------------------------------------------
 
     def create(
