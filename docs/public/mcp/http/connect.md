@@ -91,8 +91,11 @@ grok mcp add --transport http rocketride https://api.rocketride.ai/mcp
 
 The sign-in opens in your browser the first time a RocketRide tool runs; in
 the `/mcps` screen, `i` starts it by hand. To check, run
-`grok mcp doctor rocketride`. On a machine with no browser, use the key form
-below.
+`grok mcp doctor rocketride`. On a machine with no browser, skip this command
+and use the key form below.
+
+With the older Cursor CLI (`agent`), run `agent mcp enable rocketride` and
+`agent mcp login rocketride` after creating `~/.cursor/mcp.json`.
 
 **No browser.** Use a RocketRide API key instead. On any computer with a
 browser, create one on the **API Keys** page of your account in the RocketRide
@@ -114,6 +117,15 @@ web app. Then add a `headers` entry on the machine with no browser:
 Keep the key out of files you commit. Put it in `~/.cursor/mcp.json`, or read
 it from an environment variable with `"Bearer ${env:ROCKETRIDE_APIKEY}"`.
 Cursor reads the variable when it starts, so restart Cursor after you set it.
+The `${env:...}` form is Cursor's only. For the Grok CLI, add the server with
+the header instead, in single quotes so Grok expands the variable, not your
+shell (if you already added `rocketride` without it, run
+`grok mcp remove rocketride` first):
+
+```bash
+grok mcp add --transport http rocketride https://api.rocketride.ai/mcp \
+  --header 'Authorization: Bearer ${ROCKETRIDE_APIKEY}'
+```
 
 **Cloud agents.** Cursor's hosted cloud agents do not read
 `~/.cursor/mcp.json`. Add the server at
