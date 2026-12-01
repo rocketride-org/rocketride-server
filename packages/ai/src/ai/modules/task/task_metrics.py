@@ -437,19 +437,21 @@ class TaskMetrics:
         # On a shared engine: the child CPU charged to requests directly that
         # the engine's children total has not shown yet, ms
         self._children_ahead_ms: float = 0.0
-        # The child and thread CPU (ms) of each open tree nobody has claimed
-        # yet. With the closed ones waiting in _orphans, it is a request's CPU
-        # whose payer is not known yet: held out of the split until the claim
-        # lands (the child CPU then charged to that request directly, the
-        # thread CPU its weight) or the tree is given up
+        # The split timers (ms, the highest seen) of each open tree nobody has
+        # claimed yet. With the closed ones waiting in _orphans, they are a
+        # request's figures whose payer is not known yet: its child CPU is
+        # held out of the split until the claim lands (then charged to that
+        # request directly) or the tree is given up
         self._unclaimed: Dict[int, Dict[str, float]] = {}
-        # That held CPU, as the last report counted it: the children's, and
-        # the busy CPU the held thread CPU stands for
+        # That held child CPU, as the last report counted it
         self._held_children_ms: float = 0.0
-        self._held_thread_ms: float = 0.0
-        # On a shared engine: busy CPU held for unclaimed trees beyond what
-        # the engine's busy counter showed in the window, ms (released first)
-        self._busy_ahead_ms: float = 0.0
+        # On a shared engine, per unclaimed tree: the thread CPU and hold
+        # already weighed in a split, and the share of the split reserved for
+        # it (ms), posted to its control when the claim lands
+        self._weighed: Dict[int, Dict[str, float]] = {}
+        self._reserved: Dict[int, float] = {}
+        # Reserved shares of trees given up, ms: they join the next split
+        self._released_ms: float = 0.0
         # Per control on this engine: what its requests measured, the weights
         # of its share of a shared engine's CPU
         self._controls: Dict[str, ControlUsage] = {}
@@ -1071,27 +1073,40 @@ class TaskMetrics:
         # CPU is held out until the claim lands, when it is charged directly
         # and leaves what is held, or the tree is given up (the engine's own
         # work, split with the rest)
-        held_children, held_thread = self._held('cpu_child'), self._held('cpu_thread')
+        trees = self._unclaimed_trees()
+        held_children = sum(timers.get('cpu_child', 0.0) for timers in trees.values())
         unlinked = children - direct - (held_children - self._held_children_ms) - self._children_ahead_ms
         self._held_children_ms = held_children
         self._children_ahead_ms = max(0.0, -unlinked)
-        # The same for the busy CPU: such a tree has no weight in the split
-        # yet, so the busy CPU its threads measured is held out with it, and
-        # released into the split of the report where the claim lands (the
-        # tree's thread CPU then its weight) or the tree is given up
-        free_busy = busy - (held_thread - self._held_thread_ms) - self._busy_ahead_ms
-        self._held_thread_ms = held_thread
-        self._busy_ahead_ms = max(0.0, -free_busy)
-        rest = max(0.0, free_busy) + max(0.0, unlinked)
+        rest = busy + max(0.0, unlinked) + self._released_ms
+        self._released_ms = 0.0
+        # A tree nobody has claimed yet weighs in the split like a control,
+        # by what it measured since it was last weighed: its share is
+        # reserved, posted to its control when the claim lands
+        # (_settle_claim), or released into the next split when the tree is
+        # given up (_give_up)
+        tree_deltas: Dict[int, Dict[str, float]] = {}
+        for trace_id, timers in trees.items():
+            weighed = self._weighed.setdefault(trace_id, {})
+            tree_deltas[trace_id] = {
+                name: max(0.0, timers.get(name, 0.0) - weighed.get(name, 0.0)) for name in ('cpu_thread', 'hold_time')
+            }
+            for name in ('cpu_thread', 'hold_time'):
+                weighed[name] = max(weighed.get(name, 0.0), timers.get(name, 0.0))
         weights = {key: max(0.0, delta['cpu_thread']) for key, delta in deltas.items()}
-        if sum(weights.values()) <= 0:
+        tree_weights = {trace_id: delta['cpu_thread'] for trace_id, delta in tree_deltas.items()}
+        if sum(weights.values()) + sum(tree_weights.values()) <= 0:
             weights = {key: max(0.0, delta['hold_time']) for key, delta in deltas.items()}
-        total_weight = sum(weights.values())
+            tree_weights = {trace_id: delta['hold_time'] for trace_id, delta in tree_deltas.items()}
+        total_weight = sum(weights.values()) + sum(tree_weights.values())
         for key, delta in deltas.items():
             ms = max(0.0, delta['cpu_child']) + (rest * weights[key] / total_weight if total_weight > 0 else 0.0)
             if ms > 0 and rate > 0:
                 self._shared_cpu_tokens += ms * rate
                 self.usage_sink.post(self._controls[key].attribution, {'tokens': ms * rate}, requests=0)
+        for trace_id, weight in tree_weights.items():
+            if weight > 0 and total_weight > 0:
+                self._reserved[trace_id] = self._reserved.get(trace_id, 0.0) + rest * weight / total_weight
         return True
 
     def _less_attributed(self, totals: List[Tuple[str, str, float]]) -> List[Tuple[str, str, float]]:
@@ -1348,26 +1363,57 @@ class TaskMetrics:
                 self._orphans[trace_id] = (bucket, time.time())
                 self._unclaimed.pop(trace_id, None)
             elif trace_id not in self._orphans:
-                # An open one comes again with the next snapshot; its child
-                # and thread CPU so far are held out of the split until then
+                # An open one comes again with the next snapshot; until then
+                # its figures so far are kept, at their highest
                 timers = bucket.get('timers') or {}
                 held = self._unclaimed.setdefault(trace_id, {})
-                for name in ('cpu_child', 'cpu_thread'):
+                for name in CONST_SPLIT_TIMERS:
                     held[name] = max(float(timers.get(name, 0.0)), held.get(name, 0.0))
 
-    def _held(self, name: str) -> float:
+    def _unclaimed_trees(self) -> Dict[int, Dict[str, float]]:
         """
-        One timer of the trees nobody has claimed yet, open or closed: their request's CPU, its payer not yet known.
-
-        Args:
-            name: ``cpu_child`` or ``cpu_thread``.
+        The split timers of the trees nobody has claimed yet, open or closed: a request's figures, its payer not yet known.
 
         Returns:
-            Milliseconds.
+            ``{traceId: {timer: ms}}``.
         """
-        return sum(held.get(name, 0.0) for held in self._unclaimed.values()) + sum(
-            float((bucket.get('timers') or {}).get(name, 0.0)) for bucket, _arrived in self._orphans.values()
-        )
+        trees = {trace_id: dict(held) for trace_id, held in self._unclaimed.items()}
+        for trace_id, (bucket, _arrived) in self._orphans.items():
+            timers = bucket.get('timers') or {}
+            trees[trace_id] = {name: float(timers.get(name, 0.0)) for name in CONST_SPLIT_TIMERS}
+        return trees
+
+    def _settle_claim(self, trace_id: int, control: ControlUsage) -> None:
+        """
+        A tree's claim landed: post its reserved share to its control, and never weigh what was weighed again.
+
+        Args:
+            trace_id: The engine's bare traceId.
+            control: The control that claimed it.
+        """
+        # Its totals now count with its control's: what earlier splits
+        # already weighed for it is counted as seen, so it is not weighed twice
+        for name, ms in (self._weighed.pop(trace_id, None) or {}).items():
+            control.seen[name] = control.seen.get(name, 0.0) + ms
+        reserved = self._reserved.pop(trace_id, 0.0)
+        if reserved <= 0:
+            return
+        from ai.account import account
+
+        rate = account.get_billing_rates().get('cpu_compute', 0.0)
+        if rate > 0:
+            self._shared_cpu_tokens += reserved * rate
+            self.usage_sink.post(control.attribution, {'tokens': reserved * rate}, requests=0)
+
+    def _give_up(self, trace_id: int) -> None:
+        """
+        Nobody will claim a tree: it is the engine's own work, and the share reserved for it joins the next split.
+
+        Args:
+            trace_id: The engine's bare traceId.
+        """
+        self._released_ms += self._reserved.pop(trace_id, 0.0)
+        self._weighed.pop(trace_id, None)
 
     def _take_bucket(self, trace_id: int, bucket: Dict[str, Any]) -> bool:
         """
@@ -1388,11 +1434,19 @@ class TaskMetrics:
         if trace_id in self._closed_trees:
             return True
         usage = self.traces.get(trace_id)
-        if usage is None:
+        claimed = usage is None
+        if claimed:
             usage = self._attribute(trace_id) if self._attribute is not None else None
             if usage is None:
                 return False
             self.traces[trace_id] = usage
+            # The highest figures an unclaimed copy of it showed stay its own:
+            # a delayed copy claimed now never takes them back down
+            held = self._unclaimed.get(trace_id) or {}
+            usage.timers = {
+                **usage.timers,
+                **{name: max(ms, float(usage.timers.get(name, 0.0))) for name, ms in held.items()},
+            }
         # Running totals: snapshots can arrive out of order (several writers
         # send them), so an older one never takes a figure back down, which
         # the next report's CPU split would count again
@@ -1403,6 +1457,8 @@ class TaskMetrics:
             k: max(counters.get(k, 0), int(usage.counters.get(k, 0))) for k in {*counters, *usage.counters}
         }
         control = self._control(usage)
+        if claimed:
+            self._settle_claim(trace_id, control)
         if bucket.get('closed'):
             tokens = self.tokens_for(usage)
             self.usage_sink.post(usage, tokens)
@@ -1426,8 +1482,11 @@ class TaskMetrics:
             return
         now = time.time()
         for trace_id, (bucket, arrived) in list(self._orphans.items()):
-            if self._take_bucket(trace_id, bucket) or now - arrived > CONST_ORPHAN_BUCKET_SECONDS:
+            if self._take_bucket(trace_id, bucket):
                 self._orphans.pop(trace_id, None)
+            elif now - arrived > CONST_ORPHAN_BUCKET_SECONDS:
+                self._orphans.pop(trace_id, None)
+                self._give_up(trace_id)
 
     def tokens_for(self, usage: TraceUsage) -> Dict[str, float]:
         """
@@ -1551,8 +1610,10 @@ class TaskMetrics:
             # before the owner's final report subtracts it
             self._adopt_orphans()
             # No claim can land after the final report: a tree still unclaimed
-            # is the engine's own work, and the child and busy CPU held for it
-            # join the rest this report splits
+            # is the engine's own work, and the child CPU held and the share
+            # reserved for it join the rest this report splits
+            for trace_id in {*self._orphans, *self._unclaimed}:
+                self._give_up(trace_id)
             self._orphans.clear()
             self._unclaimed.clear()
             await self._report_to_billing_system()

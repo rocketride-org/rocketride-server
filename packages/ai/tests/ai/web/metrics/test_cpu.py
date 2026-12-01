@@ -35,7 +35,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from ai.web.metrics.metrics import MetricsManager
+
 cpu = importlib.import_module('ai.web.metrics.cpu')
+process = importlib.import_module('rocketlib.process')
 
 
 class _NoSuchProcess(Exception):
@@ -116,33 +119,50 @@ class TestEngineCpuReader:
         assert reader() == {'children_cpu_ms': 5.0, 'busy_cpu_ms': 10.0}
         assert reader() == {'children_cpu_ms': 5.0, 'busy_cpu_ms': 25.0}
 
-    def test_each_walk_books_the_linked_children_right_after(self, monkeypatch):
-        """A child runs on between the two reads: its request's booking still holds all the CPU the walk saw.
-
-        A reused read within the gap walks and books nothing.
-        """
-        child = {'cpu': 100.0, 'booked': 0.0}
+    def test_each_walk_is_followed_by_the_booking(self, monkeypatch):
+        """The walk first, then the linked children's booking; a reused read within the gap does neither."""
         steps = []
-
-        def sample():
-            child['cpu'] += 5.0  # the child ran on until this read
-            child['booked'] = child['cpu']
-            steps.append('sample')
-
-        def walk():
-            child['cpu'] += 5.0
-            steps.append('walk')
-            return child['cpu']
-
-        monkeypatch.setattr(cpu, 'CHILDREN', SimpleNamespace(sample=sample))
-        monkeypatch.setattr(cpu, 'children_cpu_ms', walk)
+        monkeypatch.setattr(cpu, 'CHILDREN', SimpleNamespace(sample=lambda: steps.append('sample')))
+        monkeypatch.setattr(cpu, 'children_cpu_ms', lambda: steps.append('walk') or 0.0)
         monkeypatch.setattr(cpu, 'busy_cpu_ms', lambda: None)
         moments = iter([0.0, 0.5, 1.0])
         reader = cpu.EngineCpuReader(min_gap=1.0, clock=lambda: next(moments))
         for _ in range(3):
-            block = reader()
-            assert child['booked'] >= block['children_cpu_ms']
+            reader()
         assert steps == ['walk', 'sample', 'walk', 'sample']
+
+    def test_a_running_childs_cpu_reaches_its_request_never_the_shared_remainder(self, monkeypatch):
+        """A real child table books into a real snapshot while the child keeps running between every read.
+
+        In each snapshot the request's booked child CPU covers the children
+        total the walk saw, so none of the child's CPU is left over as the
+        unlinked children's CPU the host splits across everyone.
+        """
+        manager = MetricsManager()
+        meter = SimpleNamespace(
+            add_time_to=manager.add_time_to, hold=manager.hold_trace_open, release=manager.release_trace_hold
+        )
+        child = {'ms': 100.0}
+
+        def read(*_args, **_kwargs):
+            child['ms'] += 5.0  # the child ran on until this read
+            return child['ms']
+
+        monkeypatch.setattr(process, '_meter', meter)
+        monkeypatch.setattr(process, '_process_state', lambda pid: (1.0, True))
+        monkeypatch.setattr(process, 'subtree_cpu_ms', read)
+        table = process.ChildTable()
+        monkeypatch.setattr(cpu, 'CHILDREN', table)
+        monkeypatch.setattr(cpu, 'children_cpu_ms', read)
+        monkeypatch.setattr(cpu, 'busy_cpu_ms', lambda: None)
+        table.link(4242, 7)
+        moments = iter([0.0, 1.0, 2.0])
+        manager.set_engine_reader(cpu.EngineCpuReader(min_gap=1.0, clock=lambda: next(moments)))
+
+        for _ in range(3):
+            snapshot = manager.report()
+            booked = snapshot['traces']['7']['timers'].get('cpu_child', 0.0)
+            assert booked >= snapshot['engine']['children_cpu_ms']
 
     def test_busy_cpu_joins_the_block_when_provided(self, monkeypatch):
         monkeypatch.setattr(cpu, 'children_cpu_ms', lambda: 5.0)

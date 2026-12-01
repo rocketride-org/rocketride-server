@@ -367,20 +367,25 @@ class IFilterGlobal(IServiceGlobal, Protocol):
     physicalType: str
 
 
-def _close_pools(node_global: Any) -> None:
+def _close_pools(node_global: Any, abandon: bool = False) -> None:
     """
     Close the pools a node global defined on ``self.process.iglobal``, if it made any.
 
     The pools serve every control that shares the node global, so closing
     them is engine work (``rocketlib.process.engine_work``), never the
     request that happened to end the node global.
+
+    Args:
+        node_global: The node global.
+        abandon: Also close the items taken with no request and still out
+            (after a ``beginGlobal`` that failed, nothing will give them back).
     """
     api = node_global.__dict__.get('_rr_process_api')
     if api is not None:
         from .process import engine_work
 
         with engine_work():
-            api.close()
+            api.close(abandon)
 
 
 #: The (node global, hook name) pairs whose beginGlobal or endGlobal is running in this
@@ -399,8 +404,8 @@ def _global_hook(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
     a subclass hook calling ``super()`` into the same hook runs the base's
     hook plain. Each hook is tracked on its own, so an ``endGlobal`` called
     inside ``beginGlobal`` (to undo a failed start) still closes the pools. A
-    ``beginGlobal`` that raises closes them too: the engine drops such a node
-    global without ending it.
+    ``beginGlobal`` that raises closes them too, with the items it took and
+    never gave back: the engine drops such a node global without ending it.
 
     Args:
         fn: The node's hook.
@@ -428,9 +433,16 @@ def _global_hook(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
                 except BaseException:
                     # The engine drops a node global whose beginGlobal fails without
                     # ending it: its pools close here, as after an endGlobal (closing
-                    # them twice, after an endGlobal it called itself, is harmless)
+                    # them twice, after an endGlobal it called itself, is harmless),
+                    # and the items it took and never gave back close with them
                     if not closes_pools:
-                        _close_pools(self)
+                        try:
+                            _close_pools(self, abandon=True)
+                        except Exception as e:
+                            # The start's own failure is the one raised
+                            from .engine import warning
+
+                            warning(f'Closing the pools of a node global whose start failed: {e}')
                     raise
                 finally:
                     # Inside the same engine work as the hook, however it ended

@@ -1281,7 +1281,49 @@ def test_the_busy_cpu_of_a_tree_not_yet_claimed_waits_for_its_claim(fake_psutil,
     tm.merge_subprocess_metrics(_snapshot(700.0, 0.0, t1=(200.0, 0.0, 0.0, False)))
     _report(tm, monkeypatch)
     assert _cpu_shares(posts) == pytest.approx({'x': 0.5})
-    assert tm._busy_ahead_ms == 0.0
+    assert tm._reserved == {} and tm._weighed == {}
+
+
+def test_an_unclaimed_tree_weighs_in_the_split_of_the_window_it_ran_in(fake_psutil, no_gpu, monkeypatch):
+    """1 s of busy CPU, 100 ms measured by A and 100 ms by X's unclaimed tree: each pays 500 ms.
+
+    X's share is reserved in the window it ran in and posted when its claim
+    lands, with no new work since: as if it had been claimed all along.
+    """
+    owners = {1: 'a'}
+    tm, _, posts = _engine_metrics(fake_psutil, owners)
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(100.0, 0.0, 0.0, False), t2=(100.0, 0.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.5})
+    posts.clear()
+
+    owners[2] = 'x'
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(100.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'x': 0.5})
+
+
+def test_a_delayed_copy_claimed_late_never_lowers_what_was_weighed(fake_psutil, no_gpu, monkeypatch):
+    """X's open tree is weighed at 500 ms unclaimed; a delayed copy showing 100 ms is the one its claim lands with.
+
+    The 500 ms stays X's: A pays its own 400 ms, and when the newer copy
+    shows X's 500 ms again it is not weighed a second time.
+    """
+    owners = {}
+    tm, _, posts = _engine_metrics(fake_psutil, owners)
+    tm.merge_subprocess_metrics(_snapshot(500.0, 0.0, t2=(500.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == {}
+
+    owners.update({1: 'a', 2: 'x'})
+    tm.merge_subprocess_metrics(_snapshot(900.0, 0.0, t1=(400.0, 0.0, 0.0, False), t2=(100.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.4, 'x': 0.5})
+    posts.clear()
+
+    tm.merge_subprocess_metrics(_snapshot(1200.0, 0.0, t1=(700.0, 0.0, 0.0, False), t2=(500.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.3})
 
 
 def test_an_open_trees_busy_cpu_waits_for_its_claim(fake_psutil, no_gpu, monkeypatch):

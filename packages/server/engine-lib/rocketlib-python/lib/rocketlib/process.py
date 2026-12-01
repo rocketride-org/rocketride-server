@@ -331,21 +331,39 @@ class ChildTable:
         del self._by_pid[pid]
         return True
 
-    def unlink(self, pid: int, child: Optional[_Child]) -> None:
+    def unlink(self, pid: int, child: Optional[_Child]) -> bool:
         """
         Stop charging a process (a pool item given back): book what it used since the last read.
 
         Args:
             pid: The process.
             child: The entry ``link`` made for it.
+
+        Returns:
+            False when the entry is left to a reap under way (``mark_reaping``),
+            which books the rest and releases the request; True otherwise.
         """
         with self._lock:
-            if not self._pop(pid, child):
-                return
+            if child is None or self._by_pid.get(pid) is not child:
+                return True
+        # Step 1: the last read, taken before the entry: a reap meanwhile still finds it.
+        # It counts only if the pid still names the linked process after it
         total = subtree_cpu_ms(pid)
-        if total is not None and total > child.charged_ms:
-            _meter.add_time_to(child.request, {'cpu_child': total - child.charged_ms})
+        linked = _is_linked_process(child, _process_state(pid)[0])
+
+        # Step 2: book and release, unless its reap settled it meanwhile, or the
+        # process is gone into a reap under way (which books the rest)
+        with self._lock:
+            if self._by_pid.get(pid) is not child:
+                return True
+            if not linked and pid in self._reaping:
+                return False
+            del self._by_pid[pid]
+            delta = total - child.charged_ms if linked and total is not None else 0.0
+            if delta > 0:
+                _meter.add_time_to(child.request, {'cpu_child': delta})
         _meter.release(child.request)
+        return True
 
     def reaped(self, pid: int, lifetime_ms: float, child: Optional[_Child]) -> None:
         """
@@ -893,7 +911,8 @@ class ProcessPool:
         self._cond = threading.Condition()
         self._idle: List[_Item] = []
         self._out: Dict[int, _Item] = {}  # id(value) -> item, for the items taken and not put back
-        self._returning: Dict[int, _Item] = {}  # id(value) -> item, for the items put back and not yet kept or closed
+        # id(value) -> item, for the items put back or retired and not yet kept or closed
+        self._returning: Dict[int, _Item] = {}
         self._count = 0  # items idle + out
         self._closed = False
 
@@ -916,11 +935,12 @@ class ProcessPool:
         """
         item = self._take(timeout)
         with self._cond:
-            # put finds an item by its object: an object already out, or still
-            # being given back (and maybe closed), cannot be a second item
+            # put finds an item by its object: an object already out, idle,
+            # or still being given back (and maybe closed) cannot be a second item
             duplicate = (
                 id(item.value) in self._out
                 or id(item.value) in self._returning
+                or any(idle.value is item.value for idle in self._idle)
                 or (out_elsewhere is not None and out_elsewhere(item.value))
             )
             # A pool closed while the item was made or taken hands nothing more out
@@ -992,8 +1012,9 @@ class ProcessPool:
         try:
             if item.request is not None:
                 for proc in item.procs:
-                    CHILDREN.unlink(proc.pid, proc._rr_child)
-                    proc._rr_child = None
+                    # An entry left to a reap under way keeps its name: that reap settles it
+                    if CHILDREN.unlink(proc.pid, proc._rr_child):
+                        proc._rr_child = None
                 HELD.remove(item.request, self, item)
                 item.request = None
             kept = self._give_back(item, discard)
@@ -1097,26 +1118,46 @@ class ProcessPool:
                 warning(f'Pool "{self.name}": closing an item failed: {e}')
         return keep
 
-    def close(self) -> None:
-        """Close the idle items now; the items out close when they are put back."""
-        self.close_idle(self.retire())
+    def close(self, abandon: bool = False) -> None:
+        """
+        Close the idle items now; the items out close when they are put back.
 
-    def retire(self) -> List[_Item]:
+        Args:
+            abandon: Also close the items taken with no request and still out
+                (see ``retire``).
+        """
+        self.close_idle(self.retire(abandon))
+
+    def retire(self, abandon: bool = False) -> List[_Item]:
         """
         Hand nothing more out: a checkout still being made is refused as it ends.
 
+        The items returned stay reserved (``is_held``) until ``close_idle`` has
+        closed them: a pool of the same name cannot hand one out meanwhile.
+
+        Args:
+            abandon: Also take the items taken with no request and still out:
+                after a ``beginGlobal`` that failed, nothing will give them back.
+                An item a request holds still closes when it is put back.
+
         Returns:
-            The idle items, for ``close_idle``.
+            The items to close, for ``close_idle``.
         """
         with self._cond:
             self._closed = True
-            idle, self._idle = self._idle, []
+            items, self._idle = self._idle, []
+            if abandon:
+                for item in [item for item in self._out.values() if item.request is None]:
+                    del self._out[id(item.value)]
+                    items.append(item)
+            for item in items:
+                self._returning[id(item.value)] = item
             self._cond.notify_all()
-        return idle
+        return items
 
     def close_idle(self, idle: List[_Item]) -> None:
         """
-        Close the idle items ``retire`` returned.
+        Close the items ``retire`` returned, then release them.
 
         Args:
             idle: The items.
@@ -1129,6 +1170,9 @@ class ProcessPool:
                 from .engine import warning
 
                 warning(f'Pool "{self.name}": closing an item failed: {e}')
+            finally:
+                with self._cond:
+                    self._returning.pop(id(item.value), None)
 
 
 class PoolScope:
@@ -1204,14 +1248,20 @@ class PoolScope:
         finally:
             self.put(name, item)
 
-    def close(self) -> None:
-        """Close every pool of the scope: nothing more is taken, and the items out close as they come back."""
+    def close(self, abandon: bool = False) -> None:
+        """
+        Close every pool of the scope: nothing more is taken, and the items out close as they come back.
+
+        Args:
+            abandon: Also close the items taken with no request and still out
+                (``ProcessPool.retire``): a ``beginGlobal`` that failed.
+        """
         with self._lock:
             pools, self._pools = list(self._pools.values()), {}
             self._closed.extend(pools)
             # Every pool stops handing out items before any item's teardown,
             # which may take a while: nothing is taken once the close has begun
-            idle = [pool.retire() for pool in pools]
+            idle = [pool.retire(abandon) for pool in pools]
         for pool, items in zip(pools, idle):
             pool.close_idle(items)
 
@@ -1383,9 +1433,15 @@ class ProcessApi:
         """
         return new_event_loop()
 
-    def close(self) -> None:
-        """Close this node global's pools."""
-        self._iglobal.close()
+    def close(self, abandon: bool = False) -> None:
+        """
+        Close this node global's pools.
+
+        Args:
+            abandon: Also close the items taken with no request and still out:
+                after a ``beginGlobal`` that failed, nothing will give them back.
+        """
+        self._iglobal.close(abandon)
 
 
 _api_lock = threading.Lock()
