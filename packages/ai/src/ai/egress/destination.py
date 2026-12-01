@@ -1,0 +1,219 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+Where open egress may connect (egress proxy plan §6.4).
+
+The proxy resolves a destination's name itself and connects to an address it
+resolved, so a name cannot be re-pointed between the check and the connection
+(DNS rebinding). Only globally routable addresses pass: loopback, private,
+link-local (the cloud metadata address 169.254.169.254 among them), carrier-
+grade NAT, multicast, reserved and unspecified addresses are always refused,
+as are the cluster's own ranges the caller passes in. An IPv6 address that
+carries an IPv4 address (mapped, NAT64, 6to4, Teredo) is judged by both.
+
+A name with any refused answer is refused as a whole: a public name never
+resolves to a private address, and mixed answers are what a rebinding attack
+looks like.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import socket
+from typing import Callable, Iterable, List, Optional, Sequence, Tuple, Union
+
+IPAddress = Union[ipaddress.IPv4Address, ipaddress.IPv6Address]
+IPNetwork = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
+
+#: ``socket.getaddrinfo``'s shape, injectable for tests.
+Resolver = Callable[..., Sequence[Tuple]]
+
+_NAT64 = ipaddress.ip_network('64:ff9b::/96')
+
+
+class DestinationRefused(Exception):
+    """A destination the proxy will not connect to, with a sentence for the user."""
+
+
+def _embedded_ipv4(address: ipaddress.IPv6Address) -> List[ipaddress.IPv4Address]:
+    """
+    The IPv4 addresses an IPv6 address carries, judged on their own as well.
+
+    Args:
+        address: The IPv6 address.
+
+    Returns:
+        The carried IPv4 addresses: mapped, NAT64, 6to4 and Teredo's server and client.
+    """
+    # Step 1: the forms the ipaddress module recognises
+    carried: List[ipaddress.IPv4Address] = []
+    if address.ipv4_mapped is not None:
+        carried.append(address.ipv4_mapped)
+    if address.sixtofour is not None:
+        carried.append(address.sixtofour)
+    if address.teredo is not None:
+        carried.extend(address.teredo)
+
+    # Step 2: NAT64's well-known prefix holds the IPv4 address in its last 32 bits
+    if address in _NAT64:
+        carried.append(ipaddress.IPv4Address(int(address) & 0xFFFFFFFF))
+    return carried
+
+
+def _refusal(address: IPAddress, extra: Sequence[IPNetwork]) -> Optional[str]:
+    """
+    Why one address is refused, or None when it may be reached.
+
+    Args:
+        address: The address.
+        extra: The cluster's own ranges, refused as well.
+
+    Returns:
+        A short reason, or None.
+    """
+    # Step 1: the caller's own ranges (the cluster's pod and service ranges)
+    for network in extra:
+        if address.version == network.version and address in network:
+            return 'a cluster address'
+
+    # Step 2: the named classes, for a reason the user can read
+    if address.is_unspecified:
+        return 'an unspecified address'
+    if address.is_loopback:
+        return 'a loopback address'
+    if address.is_link_local:
+        return 'a link-local address'
+    if address.is_multicast:
+        return 'a multicast address'
+
+    # Step 3: everything else that is not globally routable: private ranges,
+    # carrier-grade NAT, documentation and benchmarking ranges, reserved space
+    if not address.is_global:
+        return 'not a public address'
+
+    # Step 4: an IPv6 address that carries an IPv4 address answers for both
+    if isinstance(address, ipaddress.IPv6Address):
+        for carried in _embedded_ipv4(address):
+            reason = _refusal(carried, extra)
+            if reason is not None:
+                return reason
+    return None
+
+
+def _networks(extra: Iterable[Union[str, IPNetwork]]) -> List[IPNetwork]:
+    """
+    The caller's extra refused ranges, parsed once.
+
+    Args:
+        extra: CIDR strings or networks.
+
+    Returns:
+        The networks.
+    """
+    return [ipaddress.ip_network(net, strict=False) if isinstance(net, str) else net for net in extra]
+
+
+def check_address(address: str, extra_refused: Iterable[Union[str, IPNetwork]] = ()) -> IPAddress:
+    """
+    Check one literal address.
+
+    Args:
+        address: The address, IPv4 or IPv6, without brackets.
+        extra_refused: The cluster's own ranges, refused as well.
+
+    Returns:
+        The parsed address, when it may be reached.
+
+    Raises:
+        DestinationRefused: The address is not a public one, or is in a refused range.
+    """
+    # Step 1: a literal address only; a name goes through resolve_destination
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        raise DestinationRefused(f'{address!r} is not an IP address') from None
+
+    # Step 2: refused with the reason, or returned
+    reason = _refusal(parsed, _networks(extra_refused))
+    if reason is not None:
+        raise DestinationRefused(f'Open egress does not reach {parsed} ({reason})')
+    return parsed
+
+
+def resolve_destination(
+    host: str,
+    port: int,
+    *,
+    extra_refused: Iterable[Union[str, IPNetwork]] = (),
+    resolver: Resolver = socket.getaddrinfo,
+) -> List[IPAddress]:
+    """
+    Resolve a destination and check every address it resolves to.
+
+    Args:
+        host: A name or a literal address (an IPv6 literal may keep its brackets).
+        port: The port, passed to the resolver.
+        extra_refused: The cluster's own ranges, refused as well.
+        resolver: ``socket.getaddrinfo`` or a stand-in.
+
+    Returns:
+        The addresses to connect to, in the resolver's order, without repeats.
+        The proxy connects to one of these, never to the name again.
+
+    Raises:
+        DestinationRefused: The name does not resolve, or any address it
+            resolves to is refused.
+    """
+    # Step 1: a literal address is checked as it is
+    name = host[1:-1] if host.startswith('[') and host.endswith(']') else host
+    networks = _networks(extra_refused)
+    try:
+        literal = ipaddress.ip_address(name)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        reason = _refusal(literal, networks)
+        if reason is not None:
+            raise DestinationRefused(f'Open egress does not reach {literal} ({reason})')
+        return [literal]
+
+    # Step 2: resolve the name, once
+    try:
+        answers = resolver(name, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as error:
+        raise DestinationRefused(f'{name!r} does not resolve: {error}') from None
+
+    # Step 3: every answer must pass, or the whole name is refused
+    addresses: List[IPAddress] = []
+    for answer in answers:
+        sockaddr = answer[4]
+        parsed = ipaddress.ip_address(str(sockaddr[0]).split('%', 1)[0])
+        reason = _refusal(parsed, networks)
+        if reason is not None:
+            raise DestinationRefused(f'Open egress does not reach {name} ({parsed} is {reason})')
+        if parsed not in addresses:
+            addresses.append(parsed)
+    if not addresses:
+        raise DestinationRefused(f'{name!r} resolves to no address')
+    return addresses

@@ -1,0 +1,266 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+Who is calling, and what their label lets them reach (egress proxy plan §3).
+
+The proxy asks two questions of every request, through this interface:
+
+1. Which engine is calling? The engine proves itself with its per-launch
+   token (written into its task file at launch) and, under the docker and
+   Kubernetes runtimes, with the address its connection comes from.
+2. What may this engine's label reach? The label names a control, an account
+   and scopes; the answer is a :class:`Grant`: the upstream origin and the real
+   key, which never leaves the proxy.
+
+The standalone package defines the interface and a cache over it. E1 wires the
+real answers to ``TaskControl`` and the keyring (plan §15); the tests use an
+in-memory implementation. A cache in front of the real answers matters because
+the first answer for a label is a hop to the server's main loop and a keyring
+read, and every later request with the same label should cost a dictionary
+lookup.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import dataclass, field
+from typing import Callable, Dict, Optional, Protocol, Tuple
+
+from .label import Label
+
+
+class IdentityError(Exception):
+    """
+    A request the proxy refuses, with the HTTP status and an error code for the engine.
+
+    Attributes:
+        status: 401 when the caller is not known, 403 when it is known but not allowed.
+        code: A stable code the engine's rocketlib maps to a node error.
+    """
+
+    def __init__(self, status: int, code: str, message: str) -> None:
+        """
+        Args:
+            status: The HTTP status to answer with.
+            code: The error code.
+            message: A sentence for the user; never a key or a label.
+        """
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+@dataclass(frozen=True)
+class EngineRef:
+    """
+    A calling engine, as the proxy recognised it.
+
+    Attributes:
+        engine_id: The engine's id on this server.
+    """
+
+    engine_id: str
+
+
+@dataclass(frozen=True)
+class Grant:
+    """
+    What one label may reach: the upstream and the real key.
+
+    Attributes:
+        control_id: The control the label names (``=control/<hex>``).
+        account: The account's name.
+        provider: The provider the account belongs to.
+        origin: The upstream origin the request goes to (``https://host[:port]``).
+        secret: The real key. It exists only inside the proxy's process.
+        scopes: The scopes granted.
+    """
+
+    control_id: str
+    account: str
+    provider: str
+    origin: str
+    secret: str = field(repr=False)
+    scopes: Tuple[str, ...] = ()
+
+
+class Identity(Protocol):
+    """The two questions the proxy asks of every request."""
+
+    async def engine_for(self, token: Optional[str], peer: Optional[str]) -> EngineRef:
+        """
+        Recognise the calling engine.
+
+        Args:
+            token: The engine's per-launch token, or None when the request carries none.
+            peer: The address the connection comes from.
+
+        Returns:
+            The engine.
+
+        Raises:
+            IdentityError: 401 when neither proves an engine of this server.
+        """
+        ...
+
+    async def grant(self, engine: EngineRef, label: Label, provider: str) -> Grant:
+        """
+        Resolve a label for a calling engine.
+
+        Args:
+            engine: The calling engine.
+            label: The label the request carries.
+            provider: The provider named in the request's path.
+
+        Returns:
+            The grant.
+
+        Raises:
+            IdentityError: 403 when the engine does not hold the label's
+                control, the account is not the control's, it belongs to
+                another provider, or a scope is outside the approval.
+        """
+        ...
+
+
+class CachedIdentity:
+    """
+    A cache in front of an :class:`Identity`: one real answer per engine and label, kept for a while.
+
+    Grants are kept for at most ``ttl`` seconds (60 by default, the plan's bound
+    on how long a decrypted key may sit in memory) and dropped at once by
+    :meth:`forget_control` and :meth:`forget_engine`, which the server calls
+    when a control releases its engine, its accounts change, or an engine ends.
+    Refusals are never cached, so a control that has just been granted an
+    account is served on the next request.
+
+    Concurrent first requests for the same label share one real answer.
+    """
+
+    def __init__(self, inner: Identity, *, ttl: float = 60.0, clock: Callable[[], float] = time.monotonic) -> None:
+        """
+        Args:
+            inner: The real answers.
+            ttl: Seconds a grant is kept.
+            clock: A monotonic clock, injectable for tests.
+        """
+        self._inner = inner
+        self._ttl = ttl
+        self._clock = clock
+        self._engines: Dict[Tuple[Optional[str], Optional[str]], Tuple[float, EngineRef]] = {}
+        self._grants: Dict[Tuple[str, str, str], Tuple[float, Grant]] = {}
+        self._pending: Dict[Tuple[str, str, str], asyncio.Future] = {}
+
+    async def engine_for(self, token: Optional[str], peer: Optional[str]) -> EngineRef:
+        """
+        Recognise the calling engine, from the cache when it can.
+
+        Args:
+            token: The engine's per-launch token, or None.
+            peer: The connection's address.
+
+        Returns:
+            The engine.
+
+        Raises:
+            IdentityError: As the inner identity raises it.
+        """
+        # Step 1: a recent answer for the same proof
+        key = (token, peer)
+        now = self._clock()
+        hit = self._engines.get(key)
+        if hit is not None and hit[0] > now:
+            return hit[1]
+
+        # Step 2: the real answer, kept
+        engine = await self._inner.engine_for(token, peer)
+        self._engines[key] = (now + self._ttl, engine)
+        return engine
+
+    async def grant(self, engine: EngineRef, label: Label, provider: str) -> Grant:
+        """
+        Resolve a label, from the cache when it can.
+
+        Args:
+            engine: The calling engine.
+            label: The label.
+            provider: The provider named in the request's path.
+
+        Returns:
+            The grant.
+
+        Raises:
+            IdentityError: As the inner identity raises it.
+        """
+        # Step 1: a recent grant for the same engine, label and provider
+        key = (engine.engine_id, str(label), provider)
+        now = self._clock()
+        hit = self._grants.get(key)
+        if hit is not None and hit[0] > now:
+            return hit[1]
+
+        # Step 2: a first request already asking: wait for its answer
+        pending = self._pending.get(key)
+        if pending is not None:
+            return await asyncio.shield(pending)
+
+        # Step 3: ask once; share the answer (or the refusal) with the waiters,
+        # and keep only a grant
+        future: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._pending[key] = future
+        try:
+            granted = await self._inner.grant(engine, label, provider)
+        except BaseException as error:
+            future.set_exception(error)
+            future.exception()  # retrieved here, so an unwaited refusal is not logged as lost
+            raise
+        else:
+            self._grants[key] = (self._clock() + self._ttl, granted)
+            future.set_result(granted)
+            return granted
+        finally:
+            self._pending.pop(key, None)
+
+    def forget_control(self, control_id: str) -> None:
+        """
+        Drop every grant of one control.
+
+        Args:
+            control_id: The control's id (``=control/<hex>``).
+        """
+        for key in [k for k, (_, g) in self._grants.items() if g.control_id == control_id]:
+            del self._grants[key]
+
+    def forget_engine(self, engine_id: str) -> None:
+        """
+        Drop an engine's recognition and every grant it was given.
+
+        Args:
+            engine_id: The engine's id.
+        """
+        for key in [k for k, (_, e) in self._engines.items() if e.engine_id == engine_id]:
+            del self._engines[key]
+        for key in [k for k in self._grants if k[0] == engine_id]:
+            del self._grants[key]

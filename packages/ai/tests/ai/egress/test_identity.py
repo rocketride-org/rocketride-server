@@ -1,0 +1,158 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""Unit tests for ai.egress.identity: the cache in front of the proxy's two questions."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
+from ai.egress.label import Label
+
+CONTROL = '0123456789abcdef0123456789abcdef'
+LABEL = Label(CONTROL, 'work')
+ENGINE = EngineRef('e1')
+GRANT = Grant(f'=control/{CONTROL}', 'work', 'openai', 'https://api.openai.com', 'sk-real')
+
+
+class _Inner:
+    """Counts the real answers; refuses what it is told to."""
+
+    def __init__(self) -> None:
+        self.engine_calls = 0
+        self.grant_calls = 0
+        self.refuse = False
+        self.gate: asyncio.Event | None = None
+
+    async def engine_for(self, token, peer):
+        self.engine_calls += 1
+        if token != 'tok':
+            raise IdentityError(401, 'unknown_engine', 'not an engine of this server')
+        return ENGINE
+
+    async def grant(self, engine, label, provider):
+        self.grant_calls += 1
+        if self.gate is not None:
+            await self.gate.wait()
+        if self.refuse:
+            raise IdentityError(403, 'not_granted', 'no such account')
+        return GRANT
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+async def test_a_grant_is_asked_once_and_then_served_from_the_cache():
+    inner = _Inner()
+    cached = CachedIdentity(inner)
+    assert await cached.grant(ENGINE, LABEL, 'openai') is GRANT
+    assert await cached.grant(ENGINE, LABEL, 'openai') is GRANT
+    assert inner.grant_calls == 1
+
+
+async def test_concurrent_first_requests_share_one_real_answer():
+    inner = _Inner()
+    inner.gate = asyncio.Event()
+    cached = CachedIdentity(inner)
+    tasks = [asyncio.create_task(cached.grant(ENGINE, LABEL, 'openai')) for _ in range(5)]
+    await asyncio.sleep(0)
+    inner.gate.set()
+    assert all(r is GRANT for r in await asyncio.gather(*tasks))
+    assert inner.grant_calls == 1
+
+
+async def test_a_refusal_is_not_cached():
+    inner = _Inner()
+    inner.refuse = True
+    cached = CachedIdentity(inner)
+    with pytest.raises(IdentityError):
+        await cached.grant(ENGINE, LABEL, 'openai')
+    inner.refuse = False
+    assert await cached.grant(ENGINE, LABEL, 'openai') is GRANT
+    assert inner.grant_calls == 2
+
+
+async def test_waiters_on_a_refused_first_request_are_refused_too():
+    inner = _Inner()
+    inner.refuse = True
+    inner.gate = asyncio.Event()
+    cached = CachedIdentity(inner)
+    tasks = [asyncio.create_task(cached.grant(ENGINE, LABEL, 'openai')) for _ in range(3)]
+    await asyncio.sleep(0)
+    inner.gate.set()
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    assert all(isinstance(r, IdentityError) for r in results)
+    assert inner.grant_calls == 1
+
+
+async def test_a_grant_expires_after_its_ttl():
+    inner, clock = _Inner(), _Clock()
+    cached = CachedIdentity(inner, ttl=60, clock=clock)
+    await cached.grant(ENGINE, LABEL, 'openai')
+    clock.now += 59
+    await cached.grant(ENGINE, LABEL, 'openai')
+    clock.now += 2
+    await cached.grant(ENGINE, LABEL, 'openai')
+    assert inner.grant_calls == 2
+
+
+async def test_forgetting_a_control_drops_its_grants():
+    inner = _Inner()
+    cached = CachedIdentity(inner)
+    await cached.grant(ENGINE, LABEL, 'openai')
+    cached.forget_control(GRANT.control_id)
+    await cached.grant(ENGINE, LABEL, 'openai')
+    assert inner.grant_calls == 2
+
+
+async def test_forgetting_an_engine_drops_its_recognition_and_grants():
+    inner = _Inner()
+    cached = CachedIdentity(inner)
+    assert await cached.engine_for('tok', '127.0.0.1') == ENGINE
+    await cached.grant(ENGINE, LABEL, 'openai')
+    cached.forget_engine('e1')
+    await cached.engine_for('tok', '127.0.0.1')
+    await cached.grant(ENGINE, LABEL, 'openai')
+    assert (inner.engine_calls, inner.grant_calls) == (2, 2)
+
+
+async def test_an_unknown_engine_is_refused_and_not_remembered():
+    inner = _Inner()
+    cached = CachedIdentity(inner)
+    for _ in range(2):
+        with pytest.raises(IdentityError) as info:
+            await cached.engine_for('wrong', '127.0.0.1')
+        assert info.value.status == 401
+    assert inner.engine_calls == 2
+
+
+def test_a_grant_never_prints_its_secret():
+    assert 'sk-real' not in repr(GRANT)
