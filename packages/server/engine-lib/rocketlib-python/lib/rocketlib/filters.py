@@ -32,7 +32,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Dict, Any, List, NamedTuple, Optional, TypedDict, Callable, Protocol
 from .types import AVI_ACTION, OPEN_MODE, ENDPOINT_MODE, SERVICE_MODE, Entry, IControl, IInvoke, IJson
 from .error import APERR, Ec
-from .config import ConfigError, ConfigView, NodeInfo, resolveConfig
+from .config import CREDENTIAL_KEY, ConfigError, ConfigView, NodeInfo, resolveConfig
 from .doors import NodeFiles, NodeState
 from .gateway import NodeServer, node_server
 
@@ -229,10 +229,10 @@ class IEndpointBase:
         Clients aimed at the egress proxy, for engine-level work such as a source's scan (plan §5).
 
         The same object as every node's ``self.server``: a client is built
-        from the account field's resolved value, which names its control, not
+        from the credential's resolved value, which names its control, not
         from anything about this endpoint::
 
-            # account: the account field's resolved value from the node's config
+            # account: the credential's resolved value from the node's config
             with self.server.http(account) as client:
                 listing = client.get('/v1/files').json()
         """
@@ -561,19 +561,26 @@ class IGlobalBase:
         """
         Clients aimed at the egress proxy, built here once per control (plan §5).
 
-        ``beginGlobal`` is where a node builds its clients: the account
-        field's resolved value in ``self.config`` names this IGlobal's
-        control, so a client built from it serves exactly that control::
+        ``beginGlobal`` is where a node builds its clients. A node whose
+        service declares ``credentials`` gets a server bound to its
+        credential's resolved value (``credential`` in its config, written by
+        the server), which names this IGlobal's control, so a client built
+        from it serves exactly that control::
 
             def beginGlobal(self):
-                cred = self.server.credential(self.config.account)
+                cred = self.server.credential()
                 self.client = OpenAI(
-                    base_url=cred.url, api_key='rr-egress', http_client=self.server.http(self.config.account)
+                    base_url=cred.url, api_key='rr-egress', http_client=self.server.http(self.server.account)
                 )
 
         The ``api_key`` is a placeholder: the proxy writes the real key in.
+        Any other node gets the shared, unbound ``node_server``.
         """
-        return node_server
+        # The server's value, read from the control's own config: the resolver
+        # skips the key, so self.config never serves it
+        conn_config = getattr(self.glb, 'connConfig', None)
+        account = conn_config.get(CREDENTIAL_KEY) if isinstance(conn_config, Mapping) else None
+        return NodeServer(account) if isinstance(account, Mapping) else node_server
 
     @property
     def process(self) -> 'ProcessApi':
@@ -1573,14 +1580,14 @@ class IInstanceBase:
         """
         Clients aimed at the egress proxy (plan §5); build them in ``beginGlobal`` and keep them there.
 
-        Unlike the storage doors it names no binding: a client is built from
-        the account field's resolved value, which names the control. A
-        client made for one call is closed with it::
+        Unlike the storage doors it names no binding: it is the IGlobal's,
+        bound to the node's credential when it has one, which names the
+        control. A client made for one call is closed with it::
 
-            with self.server.http(self.IGlobal.config.account) as client:
+            with self.server.http(self.server.account) as client:
                 answer = client.post('/v1/lookup', json={'q': text}).json()
         """
-        return node_server
+        return self.IGlobal.server if self.IGlobal is not None else node_server
 
     def _bound_correlation_id(self) -> str:
         """

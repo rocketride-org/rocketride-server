@@ -62,7 +62,7 @@ import { useFlowPreferences } from '../../context/FlowPreferencesContext';
 import { getComponentFromNode } from '../../util/graph';
 
 import { applyGrantToConfig, buildGoogleGrant, nodeIdFromState, useOAuthCallbacks } from './useOAuthCallbacks';
-import NodeConfigForm, { OAuthEnvProvider, constantMarkers, hasConfigurableSchema, validateConfig, validationProblemFromResponse } from 'shared/components/node-config';
+import NodeConfigForm, { OAuthEnvProvider, constantMarkers, credentialsDeclOf, hasConfigurableSchema, validateConfig, validationProblemFromResponse } from 'shared/components/node-config';
 import type { IConfigProblem, IConfigTree, INodeConfigExposure, INodeConfigFormHandle, INodeSchema } from 'shared/components/node-config';
 import { Banner, Button, ConfirmDialog, DetailPanel, commonStyles } from 'shell';
 
@@ -191,11 +191,13 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 	// --- Schema from the service catalog ------------------------------------
 	// The bulk catalog is summary-only: request the full definition and render
 	// the form once `properties` lands. A definition with nothing to edit
-	// renders no form at all.
+	// renders no form at all, unless it declares a credential: the form then
+	// carries only the credential line.
 	const schema = useMemo((): INodeSchema | undefined => {
 		if (isAnnotation || !service?.properties) return undefined;
-		if (!hasConfigurableSchema(service)) return undefined;
-		return { properties: service.properties, params: service.params };
+		const credentials = credentialsDeclOf(service);
+		if (!hasConfigurableSchema(service) && !credentials) return undefined;
+		return { properties: service.properties, params: service.params, ...(credentials ? { credentials } : {}) };
 	}, [service, isAnnotation]);
 	const schemaPending = !isAnnotation && Boolean(service) && !service?.properties;
 	useEffect(() => {

@@ -41,6 +41,8 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import os
+import sys
 import tempfile
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
@@ -50,8 +52,10 @@ import pytest
 from rocketride import TASK_STATE
 
 import ai.egress.service
+from ai.egress.keyring import keyring_backend, set_keyring_backend
+from ai.egress.task_identity import KeyringAccountStore
 from ai.modules.task.task_engine import TaskEngine
-from ai.modules.task.task_server import TaskServer
+from ai.modules.task.task_server import ControlRegistry, TaskServer
 
 from . import test_task_engine as engine_tests
 
@@ -106,6 +110,8 @@ def _server(service: Optional[_Service] = None, config: Optional[Dict[str, Any]]
     ts._engine_ids = itertools.count(1)
     ts._node_id = 1
     ts._egress_engines = {}
+    # The proxy's account question reads the live controls
+    ts._task_control = ControlRegistry()
     if service is not None:
         ts._egress = service
     return ts
@@ -387,6 +393,70 @@ async def test_a_proxy_that_cannot_start_leaves_the_server_running_without_it(mo
 
 
 # ---------------------------------------------------------------------------
+# The keyring: the OSS file unless one is registered
+# ---------------------------------------------------------------------------
+
+
+class _FileKeyring:
+    """A stand-in for the OSS keyring file's backend: records the path it was built on."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+
+@pytest.fixture
+def file_keyring(monkeypatch):
+    """``ai.egress.credentials_file`` replaced by the stand-in; no keyring registered after."""
+    monkeypatch.setitem(sys.modules, 'ai.egress.credentials_file', SimpleNamespace(FileKeyringBackend=_FileKeyring))
+    yield
+    set_keyring_backend(None)
+
+
+async def test_the_server_registers_the_keyring_file_beside_its_own_state_and_drops_it_on_shutdown(
+    monkeypatch, file_keyring
+):
+    """No keyring yet: credentials.json in the engine's directory, beside the .env; the proxy's store reads it."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server()
+
+    ts.start_egress()
+
+    backend = keyring_backend()
+    assert isinstance(backend, _FileKeyring)
+    assert backend.path == os.path.join(os.path.dirname(sys.executable), 'credentials.json')
+    assert isinstance(built.call_args.kwargs['accounts'], KeyringAccountStore)
+    await ts.shutdown()
+    assert keyring_backend() is None
+
+
+async def test_a_keyring_already_registered_is_kept_and_outlives_the_shutdown(monkeypatch, file_keyring):
+    """The SaaS extension's keyring is theirs: the server neither replaces it nor removes it."""
+    monkeypatch.setattr(ai.egress.service, 'EgressService', MagicMock())
+    theirs = object()
+    set_keyring_backend(theirs)
+    ts = _server()
+
+    ts.start_egress()
+    assert keyring_backend() is theirs
+    await ts.shutdown()
+    assert keyring_backend() is theirs
+
+
+async def test_a_keyring_module_that_cannot_load_is_a_server_with_no_keyring(monkeypatch):
+    """Every credential then fails closed; the proxy still starts."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    monkeypatch.setitem(sys.modules, 'ai.egress.credentials_file', None)
+    ts = _server()
+
+    ts.start_egress()
+
+    assert keyring_backend() is None and ts._egress is built.return_value
+    await ts.shutdown()
+
+
+# ---------------------------------------------------------------------------
 # The real proxy
 # ---------------------------------------------------------------------------
 
@@ -396,8 +466,9 @@ async def test_the_real_proxy_knows_a_launch_while_it_runs_and_refuses_it_after(
     The real proxy, started by the server, over loopback with a client built from the task file's block.
 
     While the launch runs: the token is recognised and the held control passes,
-    so the only refusal left is that no account store exists yet (403
-    ``no_account``); once the control releases the engine, ``not_held``. Once
+    so the only refusal left is that no live control has a credential for
+    the label's node (403 ``no_account``); once the control releases the
+    engine, ``not_held``. Once
     the run has ended, the token is unknown (401 ``unknown_engine``).
     """
     from ai.egress.client import ProxyEndpoints, credential, http_client
@@ -412,7 +483,7 @@ async def test_the_real_proxy_knows_a_launch_while_it_runs_and_refuses_it_after(
         def ask(block):
             """One request through the proxy as a node's client makes it; the refusal it gets."""
             endpoints = ProxyEndpoints.from_task_file(block)
-            value = {'account': 'work', 'control': CONTROL_ID, 'url': f'http://{endpoints.address("http")}/h/openai'}
+            value = {'node': 'work', 'control': CONTROL_ID, 'url': f'http://{endpoints.address("http")}/h/openai'}
             with http_client(credential(endpoints, value), timeout=10) as client:
                 response = client.get('/models')
             return response.status_code, response.json()['error']

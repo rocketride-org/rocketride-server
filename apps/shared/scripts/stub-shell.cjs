@@ -16,7 +16,11 @@
  * smoke test may draw (Button as a native button carrying its accessible
  * name, title and disabled state; ConfirmDialog as nothing, since a closed
  * dialog draws nothing; StatusBadge as a span carrying its variant; Modal
- * inline as its title, body and footer, since an open dialog draws them),
+ * inline as its title, body and footer, since an open dialog draws them;
+ * Banner as a status or alert div carrying its variant; StatusDot as a span
+ * carrying its variant; AnchoredPopup in place while open and nothing while
+ * closed; PopupRow as its content; InputField as a native input; ToggleGroup
+ * as its pressed-state buttons; useLatest as the shell's latest-value ref),
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
  * serves and no copy can drift), and leaves every other export undefined,
@@ -53,6 +57,39 @@ const stub = {
 	// An open dialog, drawn in place (the real one portals): title, body, footer.
 	Modal: ({ title, children, footer }) =>
 		React.createElement('div', { role: 'dialog' }, React.createElement('h2', null, title), children, footer),
+	// The callout strip: its message, with the variant a smoke test asserts on.
+	Banner: ({ variant, children }) => {
+		const role = variant === 'error' ? 'alert' : 'status';
+		return React.createElement('div', { role, 'data-variant': variant }, children);
+	},
+	// The latest-value ref, as the shell's own hook keeps it.
+	useLatest: (value) => {
+		const ref = React.useRef(value);
+		ref.current = value;
+		return ref;
+	},
+	// The state dot: an empty span carrying its variant.
+	StatusDot: ({ variant }) => React.createElement('span', { 'data-variant': variant }),
+	// The anchored popup, drawn in place while open (the real one portals); closed draws nothing.
+	AnchoredPopup: ({ open, children }) =>
+		open ? React.createElement('div', { 'data-popup': 'open' }, children) : null,
+	// A popup menu row: its content.
+	PopupRow: ({ children }) => React.createElement('div', null, children),
+	// The shell's input is a styled native input: every prop passes through.
+	InputField: (props) => React.createElement('input', props),
+	// The segmented control: one pressed-state button per option.
+	ToggleGroup: ({ options, value, disabled }) =>
+		React.createElement(
+			'div',
+			{ role: 'group' },
+			options.map((option) =>
+				React.createElement(
+					'button',
+					{ key: option.id, type: 'button', 'aria-pressed': option.id === value, disabled },
+					option.label,
+				),
+			),
+		),
 	// registerBuiltinTool contributes settings for builtins that declare a
 	// configuration; the test runner has no settings registry to receive them.
 	registerSettings: () => () => {},

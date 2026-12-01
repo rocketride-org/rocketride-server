@@ -78,6 +78,7 @@ import itertools
 import time
 import errno
 import heapq
+import os
 import socket
 import sys
 import asyncio
@@ -157,6 +158,7 @@ from .task_engine import (
 from .launcher import Launcher, create_launcher
 from ai.common.rocketride_db import DB_PROVIDERS, dsn_key
 from .types import LAUNCH_TYPE, EngineState, TaskError
+from .task_credentials import resolve_credentials
 from .pipeline import MultipleSourcesError, resolve_implied_source
 from .commands.cmd_monitor import owner_key
 from .address import (
@@ -174,6 +176,7 @@ from .address import (
 from rocketlib import debug, warning
 
 if TYPE_CHECKING:
+    from ai.egress.keyring import AccountRef, KeyringBackend
     from ai.egress.service import EgressService
 
 
@@ -718,6 +721,8 @@ class TaskServer(DAPBase):
         _egress: The egress proxy (egress proxy plan §2), or None while none runs
         _egress_engines: The engine launches the egress proxy knows, by the id
             each was registered under (``egress_admit``)
+        _default_keyring: The keyring this server registered when none was
+            (the OSS ``credentials.json``), or None
         _connection_id: Monotonic counter for connection identification
         _server: Reference to parent web server for statistics
     """
@@ -727,6 +732,10 @@ class TaskServer(DAPBase):
     # so the hold and teardown paths that consult it read None on every server
     # that never started one, a server built without __init__ included
     _egress: Optional['EgressService'] = None
+
+    # The keyring this server registered (the OSS file), so its stop removes
+    # that one and never an extension's; a class default for the same reason
+    _default_keyring: Optional['KeyringBackend'] = None
 
     def __init__(self, server: WebServer, **kwargs) -> None:
         """
@@ -3488,12 +3497,17 @@ class TaskServer(DAPBase):
 
         # Step 2: build and start it. Imported here, so its libraries load only
         # when it starts and one that is missing is a proxy that does not
-        # start, not a server that cannot import its task module
+        # start, not a server that cannot import its task module. Its account
+        # store reads the keyring at each lookup, so a keyring registered
+        # later (the SaaS extension's) is the one it uses
         try:
             from ai.egress.service import EgressService
+            from ai.egress.task_identity import KeyringAccountStore
 
+            self._register_default_keyring()
             service = EgressService(
                 holds=self._egress_holds,
+                accounts=KeyringAccountStore(self._egress_credential),
                 host=settings.get('host') or '127.0.0.1',
                 ports=settings.get('ports') or None,
             )
@@ -3508,8 +3522,12 @@ class TaskServer(DAPBase):
         debug(f'The egress proxy is listening on {service.ports}')
 
     async def _stop_egress(self) -> None:
-        """Stop the egress proxy, if one runs; every token it knows dies with it."""
-        # Step 1: nothing running
+        """Stop the egress proxy, if one runs; every token it knows dies with it, and the keyring this server registered."""
+        # Step 1: the keyring this server registered goes with it; one an
+        # extension registered stays theirs
+        self._unregister_default_keyring()
+
+        # Step 2: nothing running
         service = self._egress
         if service is None:
             return
@@ -3543,6 +3561,92 @@ class TaskServer(DAPBase):
         """
         engine = self._egress_engines.get(engine_id)
         return engine is not None and engine.holds_control(control_id)
+
+    def _egress_credential(self, control_id: str, node_id: str) -> Optional[Tuple['AccountRef', Tuple[str, ...]]]:
+        """
+        The egress proxy's account question: the keyring row and scope names a live control resolved for one node.
+
+        Runs on the proxy's own thread, so it only reads, as ``_egress_holds``
+        does: one lookup in the registry and one in the control's
+        credentials. A spec put on the control (``put_spec``) replaces that
+        map whole in one assignment and never changes a record in place, so
+        the row and the scope names come from one record of one spec. It
+        takes no lock and never waits.
+
+        Args:
+            control_id: The control the label names (its registry key).
+            node_id: The label's account part: a node of that control.
+
+        Returns:
+            ``(row, scope names)``: the names are the catalog short names the
+            node's label may carry. None when no such control is registered
+            or the node has no credential.
+        """
+        control = self._task_control.get(control_id)
+        if control is None:
+            return None
+        credential = control.credentials.get(node_id)
+        if credential is None:
+            return None
+        return credential.account, credential.scopes.names
+
+    def _credential_value_of(self) -> Optional[Callable[[str, str, str, Tuple[str, ...]], Dict[str, Any]]]:
+        """
+        What computes a credentialed node's resolved value, for this server's runtime; None with no egress proxy.
+
+        Returns:
+            ``(control_id, node_id, credential type, scopes) -> value``, the
+            egress service's ``credential_value`` for the runtime this
+            server's engines run under (``runtime`` in its config; spawn when
+            unset), or None.
+        """
+        service = self._egress
+        if service is None:
+            return None
+        runtime = self._config.get('runtime') or 'spawn'
+
+        def value_of(control_id: str, node_id: str, kind: str, scopes: Tuple[str, ...]) -> Dict[str, Any]:
+            return service.credential_value(control_id, node_id, kind, scopes, runtime)
+
+        return value_of
+
+    def _register_default_keyring(self) -> None:
+        """
+        Give a server that has no keyring the OSS one: ``credentials.json`` beside the server's own state.
+
+        The file sits in the engine's directory, beside the ``.env`` the OSS
+        account layer keeps the server's variables in; never under the task
+        data path, which every task's ``paths.base`` is. A keyring already
+        registered (the SaaS extension's database) is kept. Imported here, so
+        a module that cannot load is a server with no keyring, every
+        credential failing closed, not one that cannot start.
+        """
+        from ai.egress.keyring import keyring_backend, set_keyring_backend
+
+        # Step 1: an extension's keyring wins
+        if keyring_backend() is not None:
+            return
+
+        # Step 2: the file keyring; nothing is read or written until it is used
+        try:
+            from ai.egress.credentials_file import FileKeyringBackend
+
+            backend = FileKeyringBackend(os.path.join(os.path.dirname(sys.executable), 'credentials.json'))
+        except Exception as e:
+            warning(f'The server has no keyring, so no node can use a credential: {e!r}')
+            return
+        set_keyring_backend(backend)
+        self._default_keyring = backend
+
+    def _unregister_default_keyring(self) -> None:
+        """Remove the keyring this server registered, if it is still the registered one."""
+        backend, self._default_keyring = self._default_keyring, None
+        if backend is None:
+            return
+        from ai.egress.keyring import keyring_backend, set_keyring_backend
+
+        if keyring_backend() is backend:
+            set_keyring_backend(None)
 
     def egress_admit(self, engine: TaskEngine, runtime: str) -> Optional[Dict[str, Any]]:
         """
@@ -3602,11 +3706,12 @@ class TaskServer(DAPBase):
 
     def egress_forget_control(self, control_id: str) -> None:
         """
-        A control released an engine: the egress proxy drops what it cached for it.
+        A control released an engine, or its credentials were resolved again: the egress proxy drops what it cached for it.
 
-        Its next request through the proxy asks ``holds`` again, which a
-        control that no longer holds the calling engine fails. Called by
-        ``TaskEngine.release``, the one place a hold drops. Never raises.
+        Its next request through the proxy asks ``holds`` and the keyring
+        again, which a control that no longer holds the calling engine fails.
+        Called by ``TaskEngine.release``, the one place a hold drops, and by
+        ``_apply_spec`` for a control with credentials. Never raises.
 
         Args:
             control_id: The control's id (its registry key).
@@ -4370,8 +4475,9 @@ class TaskServer(DAPBase):
         One implementation for a start (on the new control) and a restart
         (on the control's ``identity_copy``, so a failure touches nothing).
         On ``control`` it sets the parameters map, the declared roots, the
-        environment, the stored config and its identity, the global key and
-        the approved databases, and it refuses what no start may run.
+        environment, the stored config and its identity, each node's
+        credential, the global key and the approved databases, and it
+        refuses what no start may run.
 
         Args:
             control: The control, its identity and admitted spec set (``_admit_spec``).
@@ -4389,11 +4495,16 @@ class TaskServer(DAPBase):
             engine, its default-value source.
 
         Raises:
-            TaskError: TASK_INVALID_ARGUMENT for a root the owner cannot reach
-                or an env value that does not fit its typed leaf;
-                TASK_ENGINE_START_FAILED for a spec that cannot be keyed.
+            TaskError: TASK_INVALID_ARGUMENT for a root the owner cannot reach,
+                an env value that does not fit its typed leaf or a pipeline
+                writing the server's ``credential`` key;
+                TASK_ENGINE_START_FAILED for a spec that cannot be keyed;
+                TASK_AUTH_REQUIRED naming every node no keyring row can be
+                chosen for.
             OutOfCreditsError: A dev run whose org may not spend.
-            ValueError: The hosted policy refuses the spec.
+            ValueError: The hosted policy refuses the spec, or a node's
+                credential cannot be served (no egress proxy, a type the
+                proxy does not know).
             PermissionError: A database the spec uses is denied, or a spec on
                 ``@public`` declares roots.
         """
@@ -4445,6 +4556,13 @@ class TaskServer(DAPBase):
         key, threads, content = self._engine_shape(control, launch_args)
         control.config = [dict(entry) for entry in content.stored_by_index]
         control.config_hash = config_hash(content)
+
+        # Step 5a: each node whose service declares a credential: the keyring
+        # row its caller picked, and the value its config carries under
+        # ``credential`` (egress proxy plan §4). Before the global key, which
+        # hashes that value: it names this control, so a pipeline with a
+        # credential never shares an IGlobal with another control
+        await resolve_credentials(control, self._credential_value_of())
 
         # Step 6: the config the open will carry, built once here: an env
         # value that does not fit the typed leaf its placeholder sits on is
@@ -4575,6 +4693,7 @@ class TaskServer(DAPBase):
         running = None if control.moved else control.task
         old_key = control.global_key
         old_names = control.index_map
+        had_credentials = bool(control.credentials)
 
         # Step 2: an engine change is another key, or an engine of the same key
         # that cannot serve the new spec: one that is not running (stopped,
@@ -4593,10 +4712,16 @@ class TaskServer(DAPBase):
                 moves = True
             elif self._self_driven_env_differs(spec, running):
                 moves = True
-        changes_globals = spec.global_key != old_key
 
-        # Step 3: the spec goes on the control, every cache with it
+        # Step 3: the spec goes on the control, every cache with it. The key
+        # is compared after: a submit's credential values named the call's
+        # own control until put_spec made them this one's. The proxy drops
+        # what it cached of a control whose credentials were resolved again,
+        # so a row picked or rotated since reaches its next request
         control.put_spec(spec)
+        changes_globals = control.global_key != old_key
+        if had_credentials or control.credentials:
+            self.egress_forget_control(control.control_id)
 
         # Step 4: another engine: the next request starts or joins it, and
         # the engine left keeps the hold only for the requests open there.
