@@ -34,7 +34,9 @@ the few calls it needs:
   ``ProxyEndpoints.from_task_file``);
 - :meth:`~EgressService.revoke_engine` when the engine ends, and
   :meth:`~EgressService.forget_control` when a control releases its engine or
-  its accounts change.
+  its credentials are resolved again;
+- :meth:`~EgressService.credential_value` when a control starts: the value a
+  node with a credential finds under ``credential`` in its config.
 
 The proxy it starts runs on a :class:`~ai.egress.core.ProxyCore` (its own
 thread, loop and worker pool): an HTTP listener serving the HTTP relay with
@@ -52,7 +54,7 @@ import asyncio
 import ipaddress
 import secrets
 import threading
-from typing import Any, Callable, Dict, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
 
 import httpx
 
@@ -61,6 +63,7 @@ from .connect import DefaultPolicy, connect_handler
 from .core import DEFAULT_WORKERS, ProxyCore, ProxyCoreError
 from .http_relay import Meter, create_http_app, create_upstream_client
 from .identity import CachedIdentity
+from .label import Label
 from .task_identity import AccountStore, Holds, TaskIdentity
 from .ws_relay import install_websocket_relay
 
@@ -328,6 +331,83 @@ class EgressService:
                 wired to the egress proxy yet.
             ProxyCoreError: The service is not running.
         """
+        host, ports = self._reach(runtime)
+        return {'runtime': runtime, 'host': host, 'ports': ports, 'token': token}
+
+    def credential_value(
+        self, control_id: str, node_id: str, provider: str, scopes: Iterable[str] = (), runtime: str = 'spawn'
+    ) -> Dict[str, Any]:
+        """
+        The resolved value of one node's credential: what its config carries under ``credential`` (plan §4).
+
+        Computed here, from the catalog and the address an engine of
+        ``runtime`` reaches the proxy at, so the engine needs no catalog. It
+        names the control, so a node with a credential gets an IGlobal of its
+        own control: the global key hashes it.
+
+        Args:
+            control_id: The control the node runs under (``=control/<hex>``).
+            node_id: The node's id: the label's account part.
+            provider: The credential type: a catalog provider.
+            scopes: The node's scope names, resolved from its declaration:
+                catalog short names, which its label carries. A name read
+                from the node's config (a collection's) is never one; the
+                server keeps those on the control for the approval.
+            runtime: The engine's runtime.
+
+        Returns:
+            ``{node, control, url, host, port, user, verify, scopes}``:
+            ``url`` is the proxy's ``/h/<provider>`` path with the provider's
+            client base; ``host`` and ``port`` the HTTP listener; ``user`` is
+            empty until the login lane (E6) names a database login; ``verify``
+            is None, since the hop under spawn is plain loopback (under k8s it
+            will be the CA bundle's path).
+
+        Raises:
+            LabelError: The control id, the node id or a scope name cannot be
+                part of a label.
+            ValueError: The catalog knows no such provider, or the runtime is
+                not wired to the proxy.
+            ProxyCoreError: The service is not running.
+        """
+        # Step 1: a node whose id or scopes cannot be a label's could never
+        # use what this returns; refused here, where the control can say so
+        scopes = tuple(scopes)
+        Label.for_control(control_id, node_id, scopes)
+        entry = self._catalog.get(provider)
+        if entry is None:
+            raise ValueError(f'The egress proxy knows no {provider!r} credential type')
+
+        # Step 2: where an engine of this runtime reaches the HTTP listener
+        host, ports = self._reach(runtime)
+        port = ports['http']
+        authority = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
+        return {
+            'node': node_id,
+            'control': control_id,
+            'url': f'http://{authority}/h/{provider}{entry.client_base}',
+            'host': host,
+            'port': port,
+            'user': '',
+            'verify': None,
+            'scopes': list(scopes),
+        }
+
+    def _reach(self, runtime: str) -> Tuple[str, Dict[str, int]]:
+        """
+        The address and ports an engine of one runtime reaches the proxy at.
+
+        Args:
+            runtime: The engine's runtime.
+
+        Returns:
+            ``(host, {listener: port})``.
+
+        Raises:
+            ValueError: A runtime other than spawn: docker and k8s are not
+                wired to the egress proxy yet.
+            ProxyCoreError: The service is not running.
+        """
         # Step 1: spawn only, for now
         if runtime in ('docker', 'k8s'):
             raise ValueError(f'The {runtime} runtime is not wired to the egress proxy yet; only spawn is')
@@ -336,8 +416,7 @@ class EgressService:
 
         # Step 2: a spawned engine connects on loopback, to the address bound
         # or, for a wildcard, to the loopback address of its family
-        host = self._engine_host
-        return {'runtime': runtime, 'host': host, 'ports': self.ports, 'token': token}
+        return self._engine_host, self.ports
 
     # ==== The proxy's thread ==========================================================
 

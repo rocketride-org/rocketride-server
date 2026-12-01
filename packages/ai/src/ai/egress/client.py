@@ -30,9 +30,10 @@ Everything here runs inside an engine and works without a round trip:
   engine's per-launch token, read from the ``egress`` section of the task file
   (written by the server at launch; nothing of the proxy is in the engine's
   environment except ``HTTPS_PROXY``/``HTTP_PROXY`` for open egress).
-- :func:`credential`: an account's proxy URL and label, from the account
-  field's resolved value (``{account, control, url, host, port, user, verify}``,
-  computed by the server from its catalog and runtime address).
+- :func:`credential`: a node's proxy URL and label, from its credential's
+  resolved value (``{node, control, url, host, port, user, verify, scopes}``,
+  computed by the server from its catalog and runtime address and found under
+  ``credential`` in the node's config).
 - The client hooks (:class:`EgressAuth` for httpx, :class:`EgressRequestsAuth`
   for requests, :func:`sqlalchemy_token_hook` for database drivers under spawn):
   they add the label and the engine's token to each request, so neither ever
@@ -84,7 +85,7 @@ _DEFAULT_PORTS = {'http': 80, 'https': 443}
 
 
 class EgressConfigError(ValueError):
-    """The task file's ``egress`` section, or an account field's resolved value, is not usable."""
+    """The task file's ``egress`` section, or a credential's resolved value, is not usable."""
 
 
 @dataclass(frozen=True)
@@ -214,26 +215,27 @@ def shared_ssl_context(ca: Optional[str] = None) -> ssl.SSLContext:
 
 def _label(account_value: Mapping[str, Any], scopes: Iterable[str]) -> Label:
     """
-    The label for an account field's resolved value and the scopes asked for.
+    The label for a credential's resolved value and the scopes asked for: ``<control>~<node>~<scopes>``.
 
     Raises:
-        EgressConfigError: The value lacks its control or account.
+        EgressConfigError: The value lacks its control or node.
     """
     try:
-        return Label.for_control(account_value['control'], account_value['account'], tuple(scopes))
+        return Label.for_control(account_value['control'], account_value['node'], tuple(scopes))
     except KeyError as error:
-        raise EgressConfigError(f"The account field's resolved value lacks {error}") from None
+        raise EgressConfigError(f"The credential's resolved value lacks {error}") from None
 
 
 def credential(endpoints: ProxyEndpoints, account_value: Mapping[str, Any], scopes: Iterable[str] = ()) -> Credential:
     """
-    An account's proxy URL and label, with no round trip.
+    A credential's proxy URL and label, with no round trip.
 
     Args:
         endpoints: This engine's proxy.
-        account_value: The account field's resolved value.
-        scopes: The catalog short names of the scopes asked for (none asks for
-            everything the approval holds).
+        account_value: The credential's resolved value.
+        scopes: The catalog short names of the scopes asked for. None given:
+            the names the server resolved for the node (the value's
+            ``scopes``), and with none there, everything the approval holds.
 
     Returns:
         The credential.
@@ -242,14 +244,17 @@ def credential(endpoints: ProxyEndpoints, account_value: Mapping[str, Any], scop
         EgressConfigError: The value lacks a field.
         LabelError: A part of the label is not well formed.
     """
-    # Step 1: the label from the control, the account and the scopes
-    label = _label(account_value, scopes)
+    # Step 1: the label from the control, the node and the scopes: those
+    # asked for, else the node's own names, which the server resolved from
+    # its declaration (a collection's name is never one: it is no label scope)
+    asked = tuple(scopes) or tuple(account_value.get('scopes') or ())
+    label = _label(account_value, asked)
 
     # Step 2: the URL the server computed, with the label filled in where the
     # provider's secret is the URL itself
     url = account_value.get('url')
     if not url:
-        raise EgressConfigError("The account field's resolved value names no proxy URL")
+        raise EgressConfigError("The credential's resolved value names no proxy URL")
     return Credential(
         url=url.replace(LABEL_PLACEHOLDER, str(label)),
         key=str(label),
@@ -276,7 +281,7 @@ def db_url(
 
     Args:
         endpoints: This engine's proxy.
-        account_value: The account field's resolved value; its ``host`` and
+        account_value: The credential's resolved value; its ``host`` and
             ``port`` are the proxy's listener for the account's protocol.
         database: The database to open.
         scopes: The scopes asked for (``read``, ``write``, ``ddl``).
@@ -293,7 +298,7 @@ def db_url(
     try:
         host, port = account_value['host'], int(account_value['port'])
     except (KeyError, TypeError, ValueError) as error:
-        raise EgressConfigError(f"The account field's resolved value has no usable listener: {error}") from None
+        raise EgressConfigError(f"The credential's resolved value has no usable listener: {error}") from None
 
     # Step 2: no password, ever
     host = f'[{host}]' if ':' in host else host
@@ -575,7 +580,7 @@ def _open_egress_proxy(endpoints: ProxyEndpoints, label: Optional[Label]) -> htt
 
 def _account_value(account: Any) -> Mapping[str, Any]:
     """
-    Check that a node passed an account field's resolved value, not a bare account name.
+    Check that a node passed a credential's resolved value, not a bare name.
 
     Args:
         account: What the node passed.
@@ -589,7 +594,7 @@ def _account_value(account: Any) -> Mapping[str, Any]:
     """
     if not isinstance(account, Mapping):
         raise EgressConfigError(
-            f"Pass the account field's resolved value as the node's config holds it, not a {type(account).__name__}"
+            f"Pass the credential's resolved value as the node's config holds it, not a {type(account).__name__}"
         )
     return account
 
@@ -602,9 +607,9 @@ class NodeGateway:
     ``egress`` section, and installed with ``rocketlib.setNodeGateway``;
     rocketlib never imports this package and only calls the four methods
     below. Nothing here makes a round trip: each method builds from the
-    endpoints and the account field's resolved value
-    (``{account, control, url, host, port, user, verify}``, computed by the
-    server). The engine's token stays inside this object, the
+    endpoints and the credential's resolved value
+    (``{node, control, url, host, port, user, verify, scopes}``, computed by
+    the server). The engine's token stays inside this object, the
     :class:`Credential` (hidden from its repr) and the client hooks.
 
     Every client shares the process's TLS context (:func:`shared_ssl_context`).
@@ -662,7 +667,7 @@ class NodeGateway:
             )
 
         Args:
-            account: The account field's resolved value.
+            account: The credential's resolved value.
             scopes: The catalog short names of the scopes asked for; none asks
                 for everything the approval holds.
 
@@ -691,7 +696,7 @@ class NodeGateway:
             engine = sqlalchemy.create_engine(self.server.db_url(self.config.account, 'sales', ['read']))
 
         Args:
-            account: The account field's resolved value.
+            account: The credential's resolved value.
             database: The database to open.
             scopes: The scopes asked for (``read``, ``write``, ``ddl``).
             driver: The SQLAlchemy dialect and driver.
@@ -722,7 +727,7 @@ class NodeGateway:
                 rows = client.get('/v1/items').json()
 
         Args:
-            account: The account field's resolved value, or None for open egress.
+            account: The credential's resolved value, or None for open egress.
             scopes: The scopes asked for; ignored for open egress.
             **kwargs: Further ``httpx.Client`` arguments.
 
@@ -750,7 +755,7 @@ class NodeGateway:
                 rows = (await client.get('/v1/items')).json()
 
         Args:
-            account: The account field's resolved value, or None for open egress.
+            account: The credential's resolved value, or None for open egress.
             scopes: The scopes asked for; ignored for open egress.
             **kwargs: Further ``httpx.AsyncClient`` arguments.
 

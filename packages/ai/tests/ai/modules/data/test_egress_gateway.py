@@ -48,7 +48,7 @@ from ai.modules.data.data_server import DataServer, node_gateway, task_file_path
 HEX = '0123456789abcdef0123456789abcdef'
 TOKEN = 'per-launch-token'
 SECTION = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'http': 7480, 'connect': 7489}, 'token': TOKEN}
-ACCOUNT = {'account': 'work', 'control': f'=control/{HEX}', 'url': 'http://127.0.0.1:7480/h/openai/v1'}
+ACCOUNT = {'node': 'work', 'control': f'=control/{HEX}', 'url': 'http://127.0.0.1:7480/h/openai/v1'}
 
 
 @pytest.fixture(autouse=True)

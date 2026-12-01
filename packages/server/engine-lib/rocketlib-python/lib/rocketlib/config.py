@@ -71,6 +71,14 @@ EDITOR_OWNED_KEYS = frozenset({'name'})
 # it before a node runs, so the resolver skips it rather than reporting it
 ENGINE_OWNED_KEYS = frozenset({'secureParameters'})
 
+#: Written by the server, never by a node author or a pipeline: the root key
+#: under which a node whose service declares ``credentials`` finds its
+#: credential's resolved value (egress proxy plan §4), read by ``self.server``.
+#: The resolver skips it like the engine-owned section; it is no setting, and
+#: a services.json that declares a root setting, group or branch by this name
+#: is refused, since the server's value would land in it.
+CREDENTIAL_KEY = 'credential'
+
 #: Property types whose stored value is never validated: the resolved value of
 #: a constant is always its default, and the rest are credential- or
 #: upload-shaped placeholders the Phase 2 gateway owns.
@@ -993,6 +1001,11 @@ def _flatten_conn_config(
             continue
         if path in indexed.leaves:
             out[path] = value
+        elif not prefix and key == CREDENTIAL_KEY:
+            # The server's value. The schema declares nothing of that name at
+            # the root (refused at load), so a "credential" prefix only leads
+            # to a dotted name such as "credential.v1", never to this key
+            continue
         elif path in indexed.prefixes:
             if value is None:
                 continue
@@ -1020,8 +1033,9 @@ def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeIn
         ConfigView: Defaults + stored values, validated and flattened to the active branch.
 
     Raises:
-        ConfigError: A leaf named ``node`` (the reserved identity record),
-            an unknown key, a selector value with no branch, a
+        ConfigError: A leaf named ``node`` (the reserved identity record), a
+            root setting, group or branch named ``credential`` (the server's
+            key), an unknown key, a selector value with no branch, a
             type/range/enum/required/length violation on a reachable leaf, or
             two reachable leaves sharing a short name. Every problem found is
             listed in the one message.
@@ -1031,16 +1045,30 @@ def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeIn
     indexed = _index_schema(schema)
     problems: List[str] = []
 
-    # Step 0: the reserved name. A leaf called "node" would shadow the identity
+    # Step 0: the reserved names. A leaf called "node" would shadow the identity
     # record on every view, so the services.json that declares one is refused
     # at load, whatever its stored values
+    service = schema.get('title') or schema.get('type') or 'this node'
     for path, leaf in indexed.leaves.items():
         if leaf.name == RESERVED_KEY:
-            service = schema.get('title') or schema.get('type') or 'this node'
             raise ConfigError(
                 f'"{path}" in the services.json of {service!s} declares a leaf named "{RESERVED_KEY}": '
                 f'that name is reserved for the node identity record (config.{RESERVED_KEY})'
             )
+
+    # The server's key. The server writes a credentialed node's value at the
+    # root under CREDENTIAL_KEY and refuses a pipeline that stores the key
+    # itself, so a root leaf, group or branch of that name could never hold a
+    # value of its own: it would read the server's value as a setting, and a
+    # pipeline that sets it would never start. Refused at load like "node";
+    # the same name deeper down is the node's own. The root's declared
+    # children by exact name, never the prefixes: a branch named
+    # "credential.v1" is one segment, not a "credential" block
+    if CREDENTIAL_KEY in indexed.leaves or CREDENTIAL_KEY in indexed.children.get('', ()):
+        raise ConfigError(
+            f'The services.json of {service!s} declares "{CREDENTIAL_KEY}" at the root of its settings: '
+            "that key is the server's, which puts a node's resolved credential under it"
+        )
 
     # Step 1: the stored tree, by path. Unknown keys are reported here.
     stored: Dict[str, Any] = {}

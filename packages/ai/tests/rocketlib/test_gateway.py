@@ -28,14 +28,16 @@ from __future__ import annotations
 
 import ast
 import inspect
+from types import SimpleNamespace
 
 import pytest
 import rocketlib
 from rocketlib import gateway as gateway_module
+from rocketlib.config import CREDENTIAL_KEY
 from rocketlib.filters import IEndpointBase, IGlobalBase, IInstanceBase
 from rocketlib.gateway import GatewayError, NodeServer, node_server, setNodeGateway
 
-ACCOUNT = {'account': 'work', 'control': '=control/' + '0' * 32, 'url': 'http://127.0.0.1:7480/h/openai/v1'}
+ACCOUNT = {'node': 'work', 'control': '=control/' + '0' * 32, 'url': 'http://127.0.0.1:7480/h/openai/v1'}
 
 
 class _Gateway:
@@ -131,6 +133,55 @@ def test_a_gateway_installed_after_the_node_was_built_is_the_one_used(gateway):
     setNodeGateway(later)
     server.http()
     assert later.calls and not gateway.calls
+
+
+def _credentialed(conn_config):
+    """An IGlobal whose control's config is ``conn_config``, and an instance of its binding."""
+
+    class _Global(IGlobalBase):
+        pass
+
+    node = _Global()
+    node.glb = SimpleNamespace(controlId='', logicalType='store_qdrant', connConfig=conn_config)
+    instance = _instance()
+    instance.IGlobal = node
+    return node, instance
+
+
+def test_a_node_with_a_credential_gets_a_server_bound_to_it(gateway):
+    # The server writes the value at the config root; the IGlobal and its
+    # instances get a server bound to it, so credential() needs no argument
+    node, instance = _credentialed({'score': 0.25, CREDENTIAL_KEY: ACCOUNT})
+    server = node.server
+    assert server is not node_server and server.account == ACCOUNT
+    assert instance.server.account == ACCOUNT
+
+    assert server.credential() == 'cred'
+    assert instance.server.credential(scopes=['read']) == 'cred'
+    assert server.http(server.account) == 'client'
+    assert gateway.calls == [
+        ('credential', ACCOUNT, (), {}),
+        ('credential', ACCOUNT, ('read',), {}),
+        ('http', ACCOUNT, (), {}),
+    ]
+
+
+def test_an_explicit_value_still_wins_and_http_with_none_is_still_open_egress(gateway):
+    other = dict(ACCOUNT, node='other')
+    node, _ = _credentialed({CREDENTIAL_KEY: ACCOUNT})
+    node.server.credential(other)
+    node.server.http()
+    assert gateway.calls == [('credential', other, (), {}), ('http', None, (), {})]
+
+
+@pytest.mark.parametrize('conn_config', [{}, {'score': 0.25}, {CREDENTIAL_KEY: 'not a value'}, None])
+def test_a_node_without_a_credential_keeps_the_shared_server(gateway, conn_config):
+    node, instance = _credentialed(conn_config)
+    assert node.server is instance.server is node_server
+    assert node_server.account is None
+    with pytest.raises(GatewayError, match='no credential'):
+        node.server.credential()
+    assert gateway.calls == []
 
 
 def test_rocketlib_never_imports_ai():

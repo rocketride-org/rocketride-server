@@ -125,7 +125,7 @@ def _endpoints(service: EgressService, token: str) -> ProxyEndpoints:
 def _engine_client(service: EgressService, token: str, account: str = 'work') -> httpx.Client:
     """An httpx client built as a base class builds one in the engine."""
     endpoints = _endpoints(service, token)
-    value = {'account': account, 'control': CONTROL_ID, 'url': f'http://{endpoints.address("http")}/h/openai'}
+    value = {'node': account, 'control': CONTROL_ID, 'url': f'http://{endpoints.address("http")}/h/openai'}
     return http_client(credential(endpoints, value), timeout=10)
 
 
@@ -163,7 +163,7 @@ def test_the_websocket_relay_is_installed(stack):
     endpoints = _endpoints(stack['service'], token)
     base = f'http://{endpoints.address("http")}'
     # the hooks' two headers on the handshake, as the base classes add them
-    headers = credential(endpoints, {'account': 'work', 'control': CONTROL_ID, 'url': f'{base}/ws/openai'}).headers()
+    headers = credential(endpoints, {'node': 'work', 'control': CONTROL_ID, 'url': f'{base}/ws/openai'}).headers()
     with httpx.Client() as client:
         with connect_ws(f'{base}/ws/openai/socket', client, headers=headers) as ws:
             assert ws.receive_text() == 'Bearer sk-REAL'
@@ -349,3 +349,51 @@ def test_docker_and_k8s_are_not_wired_yet(stack, runtime):
 def test_an_unknown_runtime_is_refused(stack):
     with pytest.raises(ValueError, match='Unknown'):
         stack['service'].task_file_block('token', 'vm')
+
+
+# ==== A node's credential value =======================================================
+
+
+def test_a_credentials_resolved_value_names_the_proxy_the_control_and_the_node(stack):
+    service = stack['service']
+    port = service.ports['http']
+
+    value = service.credential_value(CONTROL_ID, 'store_1', 'openai', ('read', 'chat'))
+
+    assert value == {
+        'node': 'store_1',
+        'control': CONTROL_ID,
+        'url': f'http://127.0.0.1:{port}/h/openai',
+        'host': '127.0.0.1',
+        'port': port,
+        'user': '',
+        'verify': None,
+        'scopes': ['read', 'chat'],
+    }
+    # It survives the trip into the engine's config, and the engine builds its label from it
+    endpoints = _endpoints(service, 'token')
+    assert credential(endpoints, json.loads(json.dumps(value))).key == f'{CONTROL}~store_1~chat.read'
+
+
+@pytest.mark.parametrize(
+    'arguments, error',
+    [
+        ((CONTROL_ID, 'n' * 65, 'openai'), 'An account name'),
+        ((CONTROL_ID, 'store.1', 'openai'), 'An account name'),
+        ((CONTROL_ID, 'store_1', 'openai', ('my-collection',)), 'A scope'),
+        (('control-1', 'store_1', 'openai'), 'A control id'),
+        ((CONTROL_ID, 'store_1', 'qdrant'), 'knows no'),
+        ((CONTROL_ID, 'store_1', 'openai', (), 'docker'), 'not wired'),
+    ],
+    ids=[
+        'a node id too long',
+        'a node id with a dot',
+        'a scope no label carries',
+        'no control id',
+        'an unknown type',
+        'docker',
+    ],
+)
+def test_a_value_the_proxy_could_not_serve_is_refused(stack, arguments, error):
+    with pytest.raises(ValueError, match=error):
+        stack['service'].credential_value(*arguments)
