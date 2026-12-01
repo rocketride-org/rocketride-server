@@ -258,47 +258,58 @@ def _forward_head(method: str, target: str, head: bytes) -> Tuple[str, int, byte
 
     Returns:
         ``(host, port, head to send)``: the host lowercased, the head in origin
-        form, without the proxy's own headers, with ``Connection: close``.
+        form, without the proxy's own headers, with one ``Host`` taken from
+        the target and ``Connection: close``.
 
     Raises:
         ValueError: Not an ``http://`` absolute-form target. An ``https://``
             destination goes through CONNECT, so its TLS stays end to end.
     """
-    # Step 1: http:// only, with a host and a usable port
+    # Step 1: http:// only, with a host and a usable port (an explicit :0 is
+    # refused, not read as the default)
     url = urlsplit(target)
     if url.scheme.lower() != 'http' or not url.hostname:
         raise ValueError('A proxied request names an http:// URL; https goes through CONNECT')
-    port = url.port or 80
+    port = url.port if url.port is not None else 80
     if not 0 < port < 65536:
         raise ValueError('a port is 1 to 65535')
 
-    # Step 2: the request line in origin form, the client's own HTTP version
+    # Step 2: the request line in origin form, the client's own HTTP version,
+    # and the one Host the proxy sends: the target's host (bracketed when
+    # IPv6) and its explicit port, never the URL's user information
     lines = head.decode('latin-1').split('\r\n')
     version = lines[0].rsplit(' ', 1)[1]
     path = (url.path or '/') + (f'?{url.query}' if url.query else '')
-    out = [f'{method} {path} {version}']
+    authority = f'[{url.hostname}]' if ':' in url.hostname else url.hostname
+    if url.port is not None:
+        authority += f':{url.port}'
+    out = [f'{method} {path} {version}', f'Host: {authority}']
 
-    # Step 3: the client's headers less the proxy's own; Host from the URL if absent
-    has_host = False
+    # Step 3: the client's headers less the proxy's own and every Host it
+    # sent: the policy and the destination check judged the target's host, so
+    # a Host naming another one would reach another site on the same address
+    # (RFC 9112 §3.2.2)
     for line in lines[1:]:
         name = line.split(':', 1)[0].strip().lower()
-        if name in _NOT_FORWARDED:
+        if name in _NOT_FORWARDED or name == 'host':
             continue
-        has_host = has_host or name == 'host'
         out.append(line)
-    if not has_host:
-        out.append(f'Host: {url.netloc}')
     out.append('Connection: close')
     return url.hostname.lower(), port, ('\r\n'.join(out) + '\r\n\r\n').encode('latin-1')
 
 
-async def _pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+async def _pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, source: asyncio.StreamWriter) -> None:
     """
     Copy one direction of a tunnel until it ends, then half-close the other side.
+
+    On an I/O failure (a reset, a broken pipe) both streams are closed: the
+    other direction is likely blocked reading a peer that waits on this one,
+    and closing its stream ends that read, so the tunnel ends both ways.
 
     Args:
         reader: Where bytes come from.
         writer: Where they go.
+        source: The writer of the stream ``reader`` reads, closed with ``writer`` on a failure.
     """
     try:
         while True:
@@ -310,7 +321,8 @@ async def _pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> N
         if writer.can_write_eof():
             writer.write_eof()
     except (ConnectionError, OSError):
-        pass
+        writer.close()
+        source.close()
 
 
 def connect_handler(
@@ -413,7 +425,9 @@ def connect_handler(
             if forward is None:
                 writer.write(_reply(200, 'OK'))
                 await writer.drain()
-                await asyncio.gather(_pump(reader, upstream_writer), _pump(upstream_reader, writer))
+                await asyncio.gather(
+                    _pump(reader, upstream_writer, writer), _pump(upstream_reader, writer, upstream_writer)
+                )
                 return
 
             # Step 6b: one plain-HTTP request: its rewritten head, its body, and
@@ -421,9 +435,9 @@ def connect_handler(
             # cannot reuse it for another host
             upstream_writer.write(forward)
             await upstream_writer.drain()
-            body = asyncio.ensure_future(_pump(reader, upstream_writer))
+            body = asyncio.ensure_future(_pump(reader, upstream_writer, writer))
             try:
-                await _pump(upstream_reader, writer)
+                await _pump(upstream_reader, writer, upstream_writer)
             finally:
                 body.cancel()
         finally:

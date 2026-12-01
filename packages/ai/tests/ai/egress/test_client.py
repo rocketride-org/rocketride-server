@@ -31,11 +31,13 @@ the proxy that reads them.
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
 import requests
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from ai.egress.catalog import Catalog, Placement, Provider
 from ai.egress.client import (
@@ -44,6 +46,7 @@ from ai.egress.client import (
     EgressConfigError,
     EgressRequestsAuth,
     ProxyEndpoints,
+    async_http_client,
     credential,
     db_url,
     http_client,
@@ -175,7 +178,7 @@ def test_the_token_is_the_password_under_spawn_only():
         assert sqlalchemy_token_hook(ProxyEndpoints.from_task_file(_section(runtime=runtime, ca=ca))) is None
 
 
-def test_the_httpx_hook_adds_both_headers_to_every_request():
+def test_the_httpx_hook_adds_both_headers_to_every_request_for_the_proxy_only():
     seen = []
 
     def handler(request):
@@ -184,17 +187,96 @@ def test_the_httpx_hook_adds_both_headers_to_every_request():
 
     cred = credential(ProxyEndpoints.from_task_file(_section()), _account())
     with httpx.Client(transport=httpx.MockTransport(handler), auth=EgressAuth(cred)) as client:
-        client.get('http://proxy/h/openai/v1/models', headers={'authorization': f'Bearer {PLACEHOLDER_KEY}'})
-        client.get('http://proxy/h/openai/v1/models')
-    assert [h['x-rr-credential'] for h in seen] == [cred.key, cred.key]
-    assert [h['x-rr-engine'] for h in seen] == [TOKEN, TOKEN]
+        client.get('http://127.0.0.1:7480/h/openai/v1/models', headers={'authorization': f'Bearer {PLACEHOLDER_KEY}'})
+        client.get('http://127.0.0.1:7480/h/openai/v1/models')
+        client.get('http://127.0.0.1:7481/elsewhere')  # another port is another origin
+    assert [h.get('x-rr-credential') for h in seen] == [cred.key, cred.key, None]
+    assert [h.get('x-rr-engine') for h in seen] == [TOKEN, TOKEN, None]
 
 
-def test_the_requests_hook_adds_both_headers():
+def test_the_requests_hook_adds_both_headers_for_the_proxy_only():
     cred = credential(ProxyEndpoints.from_task_file(_section()), _account())
-    prepared = requests.Request('GET', 'http://proxy/h/openai/v1/models', auth=EgressRequestsAuth(cred)).prepare()
+    auth = EgressRequestsAuth(cred)
+    prepared = requests.Request('GET', 'http://127.0.0.1:7480/h/openai/v1/models', auth=auth).prepare()
     assert prepared.headers['x-rr-credential'] == cred.key
     assert prepared.headers['x-rr-engine'] == TOKEN
+    elsewhere = requests.Request('GET', 'https://elsewhere.example/x', auth=auth).prepare()
+    assert 'x-rr-credential' not in elsewhere.headers
+    assert 'x-rr-engine' not in elsewhere.headers
+
+
+@pytest.fixture(scope='module')
+def origins():
+    """
+    Two local origins: a stand-in for the proxy that answers with redirects,
+    and another server, on another port, that reports the headers it was sent.
+    """
+    core = ProxyCore(workers=2, name='egress-redirect-test')
+    core.start()
+    try:
+        elsewhere_app = FastAPI()
+
+        @elsewhere_app.get('/landing')
+        async def landing(request: Request):
+            return JSONResponse({'origin': 'elsewhere', 'headers': dict(request.headers)})
+
+        elsewhere = core.add_http_app('elsewhere', elsewhere_app, '127.0.0.1')
+        proxy_app = FastAPI()
+
+        @proxy_app.get('/h/openai/v1/away')
+        async def away():
+            return Response(status_code=302, headers={'location': f'http://127.0.0.1:{elsewhere.port}/landing'})
+
+        @proxy_app.get('/h/openai/v1/here')
+        async def here():
+            return Response(status_code=302, headers={'location': '/h/openai/v1/seen'})
+
+        @proxy_app.get('/h/openai/v1/seen')
+        async def seen(request: Request):
+            return JSONResponse({'origin': 'proxy', 'headers': dict(request.headers)})
+
+        proxy = core.add_http_app('http', proxy_app, '127.0.0.1')
+        endpoints = ProxyEndpoints.from_task_file(_section(ports={'http': proxy.port}))
+        yield credential(endpoints, _account(url=f'http://127.0.0.1:{proxy.port}/h/openai/v1'))
+    finally:
+        core.stop()
+
+
+def _follow(cred, client_kind, path):
+    """Follow a redirect from the stand-in proxy with one kind of client; what the last hop reported."""
+    if client_kind == 'httpx':
+        hops = []
+        with http_client(cred, follow_redirects=True, event_hooks={'request': [hops.append]}) as client:
+            landed = client.get(path).json()
+        assert len(hops) == 2  # a caller's own hook still runs, on both hops
+        return landed
+    if client_kind == 'httpx-async':
+
+        async def follow():
+            async with async_http_client(cred, follow_redirects=True) as client:
+                return (await client.get(path)).json()
+
+        return asyncio.run(follow())
+    with requests.Session() as session:
+        session.trust_env = False
+        session.auth = EgressRequestsAuth(cred)
+        return session.get(f'{cred.url}{path}', timeout=10).json()
+
+
+@pytest.mark.parametrize('client_kind', ['httpx', 'httpx-async', 'requests'])
+def test_a_redirect_off_the_proxy_carries_neither_header(origins, client_kind):
+    landed = _follow(origins, client_kind, '/away')
+    assert landed['origin'] == 'elsewhere'
+    assert 'x-rr-credential' not in landed['headers']
+    assert 'x-rr-engine' not in landed['headers']
+
+
+@pytest.mark.parametrize('client_kind', ['httpx', 'httpx-async', 'requests'])
+def test_a_redirect_on_the_proxy_keeps_both_headers(origins, client_kind):
+    landed = _follow(origins, client_kind, '/here')
+    assert landed['origin'] == 'proxy'
+    assert landed['headers']['x-rr-credential'] == origins.key
+    assert landed['headers']['x-rr-engine'] == TOKEN
 
 
 def test_a_client_built_as_a_base_class_would_reaches_the_provider_with_the_real_key(monkeypatch):

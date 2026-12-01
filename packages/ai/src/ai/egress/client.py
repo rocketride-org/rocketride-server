@@ -36,7 +36,8 @@ Everything here runs inside an engine and works without a round trip:
 - The client hooks (:class:`EgressAuth` for httpx, :class:`EgressRequestsAuth`
   for requests, :func:`sqlalchemy_token_hook` for database drivers under spawn):
   they add the label and the engine's token to each request, so neither ever
-  sits in a node variable, a log line or a trace.
+  sits in a node variable, a log line or a trace. Both headers go to the
+  proxy's own origin only: a redirect elsewhere is followed without them.
 - :func:`shared_ssl_context`: one TLS context per process. A client that builds
   its own loads the CA bundle every time (measured: 808 KB and 5.4 ms per httpx
   client, against 21 KB and 0.16 ms with a shared context).
@@ -52,8 +53,8 @@ from __future__ import annotations
 import ssl
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, Mapping, Optional
-from urllib.parse import quote
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
+from urllib.parse import quote, urljoin
 
 import httpx
 
@@ -74,6 +75,9 @@ PLACEHOLDER_KEY = 'rr-egress'
 
 #: Connect, read (idle), write and pool-wait limits for clients aimed at the proxy, in seconds.
 CLIENT_TIMEOUT = httpx.Timeout(connect=10.0, read=300.0, write=300.0, pool=30.0)
+
+#: The port a URL with none uses, by scheme, so ``http://h`` and ``http://h:80`` are one origin.
+_DEFAULT_PORTS = {'http': 80, 'https': 443}
 
 
 class EgressConfigError(ValueError):
@@ -316,8 +320,35 @@ def sqlalchemy_token_hook(endpoints: ProxyEndpoints) -> Optional[Callable[..., N
     return hook
 
 
+def _origin(url: Any) -> Optional[Tuple[str, str, int]]:
+    """
+    A URL's origin: its scheme, host and port, the port filled in from the scheme.
+
+    Args:
+        url: An absolute URL, as text or an ``httpx.URL``.
+
+    Returns:
+        The origin, or None when the URL does not parse (never the proxy's).
+    """
+    try:
+        parsed = url if isinstance(url, httpx.URL) else httpx.URL(str(url))
+    except (httpx.InvalidURL, TypeError, ValueError):
+        return None
+    return parsed.scheme, parsed.host, parsed.port or _DEFAULT_PORTS.get(parsed.scheme, 0)
+
+
 class EgressAuth(httpx.Auth):
-    """An httpx hook that adds the label and the engine's token to each request, retries and redirects included."""
+    """
+    An httpx hook that adds the label and the engine's token to each request for the proxy, and to nothing else.
+
+    httpx runs an auth flow once per ``send`` and follows redirects inside it,
+    copying the first request's headers onto every hop, so a redirect off the
+    proxy would carry the engine's token with it. :meth:`on_request` is an
+    ``event_hooks['request']`` hook, which httpx runs for every hop, and strips
+    both headers from any request whose origin is not the proxy's.
+    :func:`http_client` and :func:`async_http_client` install it; a client
+    built elsewhere that follows redirects must install it too.
+    """
 
     def __init__(self, credential_: Credential) -> None:
         """
@@ -325,15 +356,54 @@ class EgressAuth(httpx.Auth):
             credential_: The account's credential.
         """
         self._headers = credential_.headers()
+        self._proxy = _origin(credential_.url)
+
+    def _for_proxy(self, url: Any) -> bool:
+        """Whether a request to this URL goes to the proxy's own origin."""
+        origin = _origin(url)
+        return origin is not None and origin == self._proxy
 
     def auth_flow(self, request: httpx.Request):
-        """Add the two headers, then send."""
-        request.headers.update(self._headers)
+        """Add the two headers when the request is for the proxy, then send."""
+        if self._for_proxy(request.url):
+            request.headers.update(self._headers)
         yield request
+
+    def on_request(self, request: httpx.Request) -> None:
+        """
+        Strip both headers from a request off the proxy's origin, redirect hops included.
+
+        Only ever strips: a chain that has left the proxy does not get them
+        back if it is sent back there, so another origin cannot steer the
+        engine's credentials to a proxy path of its choosing.
+
+        Args:
+            request: The request about to be sent.
+        """
+        if not self._for_proxy(request.url):
+            for name in self._headers:
+                request.headers.pop(name, None)
+
+    async def on_request_async(self, request: httpx.Request) -> None:
+        """
+        :meth:`on_request` for an ``httpx.AsyncClient``, which awaits its hooks.
+
+        Args:
+            request: The request about to be sent.
+        """
+        self.on_request(request)
 
 
 class EgressRequestsAuth:
-    """A requests hook (``session.auth = …``) that adds the label and the engine's token to each request."""
+    """
+    A requests hook (``session.auth = …``) that adds the label and the engine's token to each request for the proxy.
+
+    requests applies an auth once, then builds each redirect hop by copying the
+    request just answered (``Session.resolve_redirects``) with its headers. The
+    response hook this registers runs before that copy, and strips both headers
+    when the redirect leaves the proxy's origin, so neither reaches that hop or
+    any after it.
+    """
 
     def __init__(self, credential_: Credential) -> None:
         """
@@ -341,11 +411,43 @@ class EgressRequestsAuth:
             credential_: The account's credential.
         """
         self._headers = credential_.headers()
+        self._proxy = _origin(credential_.url)
+
+    def _for_proxy(self, url: Any) -> bool:
+        """Whether a request to this URL goes to the proxy's own origin."""
+        origin = _origin(url)
+        return origin is not None and origin == self._proxy
 
     def __call__(self, request: Any) -> Any:
-        """Add the two headers to a prepared request."""
-        request.headers.update(self._headers)
+        """
+        Add the two headers to a prepared request for the proxy, and watch where it is redirected.
+
+        Args:
+            request: The prepared request.
+
+        Returns:
+            The same request.
+        """
+        if self._for_proxy(request.url):
+            request.headers.update(self._headers)
+        request.register_hook('response', self._on_response)
         return request
+
+    def _on_response(self, response: Any, **kwargs: Any) -> Any:
+        """
+        Before a redirect is followed, strip both headers from the request it is copied from when it leaves the proxy.
+
+        Args:
+            response: The response just received.
+            **kwargs: What requests passes every hook (timeout, verify …).
+
+        Returns:
+            The same response.
+        """
+        if response.is_redirect and not self._for_proxy(urljoin(response.url, response.headers['location'])):
+            for name in self._headers:
+                response.request.headers.pop(name, None)
+        return response
 
 
 def http_client(credential_: Credential, **kwargs: Any) -> httpx.Client:
@@ -358,14 +460,24 @@ def http_client(credential_: Credential, **kwargs: Any) -> httpx.Client:
 
     Args:
         credential_: The account's credential.
-        **kwargs: Further ``httpx.Client`` arguments.
+        **kwargs: Further ``httpx.Client`` arguments. Request hooks in
+            ``event_hooks`` run before the one that strips the proxy's headers
+            off other origins.
 
     Returns:
         The client.
     """
+    auth = EgressAuth(credential_)
+    hooks = dict(kwargs.pop('event_hooks', None) or {})
+    hooks['request'] = [*hooks.get('request', ()), auth.on_request]
     kwargs.setdefault('timeout', CLIENT_TIMEOUT)
     return httpx.Client(
-        base_url=credential_.url, auth=EgressAuth(credential_), verify=credential_.verify, trust_env=False, **kwargs
+        base_url=credential_.url,
+        auth=auth,
+        event_hooks=hooks,
+        verify=credential_.verify,
+        trust_env=False,
+        **kwargs,
     )
 
 
@@ -375,14 +487,23 @@ def async_http_client(credential_: Credential, **kwargs: Any) -> httpx.AsyncClie
 
     Args:
         credential_: The account's credential.
-        **kwargs: Further ``httpx.AsyncClient`` arguments.
+        **kwargs: Further ``httpx.AsyncClient`` arguments, ``event_hooks`` as
+            for :func:`http_client`.
 
     Returns:
         The client.
     """
+    auth = EgressAuth(credential_)
+    hooks = dict(kwargs.pop('event_hooks', None) or {})
+    hooks['request'] = [*hooks.get('request', ()), auth.on_request_async]
     kwargs.setdefault('timeout', CLIENT_TIMEOUT)
     return httpx.AsyncClient(
-        base_url=credential_.url, auth=EgressAuth(credential_), verify=credential_.verify, trust_env=False, **kwargs
+        base_url=credential_.url,
+        auth=auth,
+        event_hooks=hooks,
+        verify=credential_.verify,
+        trust_env=False,
+        **kwargs,
     )
 
 

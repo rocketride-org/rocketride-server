@@ -40,6 +40,10 @@ swapped for the account's real key. What it guarantees:
   malformed label, an engine the proxy does not recognise, or a label its
   engine may not use is answered here with a JSON error, before anything is
   sent on.
+- **An account cannot aim the proxy inward.** In the cloud the upstream client
+  is built ``public_only``: an account's origin is reached over TLS, at a
+  public address checked as the CONNECT listener checks one, and connected to
+  at the address that passed.
 
 Redirect rewriting, the usage taps, ``stream_options.include_usage``, OAuth
 refresh and re-signing are added with E3 (plan §15).
@@ -47,17 +51,21 @@ refresh and re-signing are added with E3 (plan §15).
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import socket
 from dataclasses import dataclass
-from typing import AsyncIterator, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import anyio
+import httpcore
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from .catalog import Catalog, Provider
+from .destination import DestinationRefused, Resolver, resolve_destination
 from .identity import Grant, Identity, IdentityError
 from .label import LabelError, parse_label
 from .usage import MAX_JSON, Usage, add_stream_usage, make_tap
@@ -93,6 +101,12 @@ _BODYLESS = frozenset({'GET', 'HEAD', 'DELETE', 'OPTIONS'})
 
 #: The encodings a usage tap can read from its copy (usage.py's decoder).
 _TAP_ENCODINGS = frozenset({'gzip', 'x-gzip', 'deflate', 'identity'})
+
+#: The last path segment of the endpoints that take ``stream_options.include_usage``
+#: (``/v1/chat/completions``, ``/v1/completions``). The Responses API refuses
+#: the field (its ``stream_options`` has ``include_obfuscation`` only) and
+#: reports usage in ``response.completed`` unasked.
+_INCLUDE_USAGE_ENDPOINT = 'completions'
 
 
 @dataclass
@@ -211,12 +225,15 @@ def _upstream_query(request: Request, provider: Provider, secret: str) -> str:
     Returns:
         The encoded query string, without its ``?``.
     """
-    # Step 1: a header placement leaves the query exactly as it came
+    # Step 1: the query as the engine sent it, from the scope: ``request.url``
+    # is rebuilt from the decoded path, so a %3F in the path would move into
+    # its query. A header placement leaves it exactly as it came
+    query = (request.scope.get('query_string') or b'').decode('latin-1')
     if provider.placement.kind != 'query':
-        return request.url.query
+        return query
 
     # Step 2: a query placement replaces whatever the engine put in the slot
-    pairs = [(k, v) for k, v in parse_qsl(request.url.query, keep_blank_values=True) if k != provider.placement.name]
+    pairs = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k != provider.placement.name]
     pairs.append((provider.placement.name, secret))
     return urlencode(pairs)
 
@@ -251,6 +268,21 @@ def _tap_accept_encoding(value: Optional[str]) -> str:
     return ', '.join(kept) if kept else 'identity'
 
 
+def _takes_include_usage(upstream_path: str) -> bool:
+    """
+    Whether an upstream endpoint accepts ``stream_options.include_usage``.
+
+    Args:
+        upstream_path: The path sent upstream, without the provider's prefix.
+
+    Returns:
+        True for chat completions and completions; False for everything else,
+        the Responses API among them.
+    """
+    path = upstream_path.split('?', 1)[0].rstrip('/')
+    return path.rsplit('/', 1)[-1] == _INCLUDE_USAGE_ENDPOINT
+
+
 def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str) -> str:
     """
     Point a redirect on the account's own origin back through the proxy.
@@ -265,12 +297,16 @@ def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str) -
         proxy_base: The proxy's base URL as the engine reached it.
 
     Returns:
-        The ``Location`` to relay.
+        The ``Location`` to relay: as it came when it does not parse
+        (``http://a]b/x``, which httpx accepts and ``urlsplit`` refuses).
     """
     # Step 1: an absolute URL on the account's own origin goes through the proxy
-    parts = urlsplit(value)
-    if parts.scheme and parts.netloc:
+    try:
+        parts = urlsplit(value)
         own = urlsplit(origin)
+    except ValueError:
+        return value
+    if parts.scheme and parts.netloc:
         if (parts.scheme.lower(), parts.netloc.lower()) != (own.scheme.lower(), own.netloc.lower()):
             return value
         rest = value[len(f'{parts.scheme}://{parts.netloc}') :]
@@ -361,13 +397,15 @@ def create_http_app(
             headers = [(k, v) for k, v in headers if k.lower() != 'accept-encoding']
             headers.append(('accept-encoding', _tap_accept_encoding(request.headers.get('accept-encoding'))))
 
-        # A small streaming JSON request to an OpenAI-compatible API is asked to
-        # report its usage; any other body streams through untouched
+        # A small streaming JSON request to an OpenAI-compatible endpoint that
+        # takes the option is asked to report its usage; any other body
+        # streams through untouched
         content = None
         length = request.headers.get('content-length', '')
         if (
             provider.include_usage
             and request.method == 'POST'
+            and _takes_include_usage(upstream_path)
             and request.headers.get('content-type', '').split(';', 1)[0].strip().lower() == 'application/json'
             and length.isdigit()
             and int(length) <= MAX_JSON
@@ -391,6 +429,8 @@ def create_http_app(
         # Step 5: send; a failure to reach the upstream is the proxy's to report
         try:
             response = await client.send(upstream, stream=True)
+        except DestinationRefused as error:
+            return _error(403, 'destination_refused', str(error))
         except httpx.TimeoutException:
             return _error(504, 'upstream_timeout', f'{provider.name} did not answer in time')
         except httpx.TransportError:
@@ -400,12 +440,25 @@ def create_http_app(
         # chunk after it has been sent on; the upstream connection is released
         # and the meter told however the engine's side ends
         traffic.status = response.status_code
-        tap = make_tap(
-            provider.usage,
-            provider.name,
-            response.headers.get('content-type', ''),
-            response.headers.get('content-encoding', ''),
-        )
+        tap = None
+
+        async def release() -> None:
+            # Shielded: an engine that hangs up cancels this task, and the
+            # upstream must still be released and the traffic still metered
+            with anyio.CancelScope(shield=True):
+                await response.aclose()
+            # A tap that fails costs the usage, never the meter's bytes; the
+            # body it read is never logged
+            if tap is not None:
+                try:
+                    traffic.usage = tap.finish()
+                except Exception as error:
+                    _log.debug('The %s usage tap failed: %s', provider.name, type(error).__name__)
+            if meter is not None:
+                try:
+                    meter(grant, traffic)
+                except Exception:
+                    _log.exception('The egress meter failed for %s', provider.name)
 
         async def body() -> AsyncIterator[bytes]:
             try:
@@ -415,42 +468,185 @@ def create_http_app(
                     if tap is not None:
                         tap.feed(chunk)
             finally:
-                # Shielded: an engine that hangs up cancels this task, and the
-                # upstream must still be released and the traffic still metered
-                with anyio.CancelScope(shield=True):
-                    await response.aclose()
-                if tap is not None:
-                    traffic.usage = tap.finish()
-                if meter is not None:
-                    try:
-                        meter(grant, traffic)
-                    except Exception:
-                        _log.exception('The egress meter failed for %s', provider.name)
+                await release()
 
-        # Repeated headers (several Set-Cookie) are kept: the raw list, not a dict;
-        # a redirect on the account's own origin comes back through the proxy
-        raw = _response_headers(response.headers.raw)
-        proxy_base = str(request.base_url)
-        raw = [
-            (k, _rewrite_location(v.decode('latin-1'), grant.origin, provider.name, proxy_base).encode('latin-1'))
-            if k == b'location'
-            else (k, v)
-            for k, v in raw
-        ]
-        relayed = StreamingResponse(body(), status_code=response.status_code)
-        relayed.raw_headers = raw
+        try:
+            tap = make_tap(
+                provider.usage,
+                provider.name,
+                response.headers.get('content-type', ''),
+                response.headers.get('content-encoding', ''),
+            )
+
+            # Repeated headers (several Set-Cookie) are kept: the raw list, not a dict;
+            # a redirect on the account's own origin comes back through the proxy
+            raw = _response_headers(response.headers.raw)
+            proxy_base = str(request.base_url)
+            raw = [
+                (k, _rewrite_location(v.decode('latin-1'), grant.origin, provider.name, proxy_base).encode('latin-1'))
+                if k == b'location'
+                else (k, v)
+                for k, v in raw
+            ]
+            relayed = StreamingResponse(body(), status_code=response.status_code)
+            relayed.raw_headers = raw
+        except BaseException:
+            # The provider has answered but nothing reaches the engine: the
+            # upstream is still released and the request still metered
+            await release()
+            raise
         return relayed
 
     return app
 
 
-def create_upstream_client(*, http2: bool = True, verify: object = True) -> httpx.AsyncClient:
+class _PublicBackend(httpcore.AsyncNetworkBackend):
+    """
+    Opens upstream connections to public addresses only, and to the very address it checked.
+
+    Each name is resolved once, here, and checked as the CONNECT listener
+    checks a destination (:func:`resolve_destination`); the connection opens
+    to an address that passed, so a name cannot be re-pointed between the
+    check and the connection. TLS still names and verifies the URL's host:
+    httpcore starts it on the returned stream with that name.
+    """
+
+    def __init__(
+        self,
+        extra_refused: Iterable[str] = (),
+        *,
+        resolver: Resolver = socket.getaddrinfo,
+        inner: Optional[httpcore.AsyncNetworkBackend] = None,
+    ) -> None:
+        """
+        Args:
+            extra_refused: The cluster's pod and service ranges, refused as well.
+            resolver: ``socket.getaddrinfo`` or a stand-in.
+            inner: The backend that opens the connection; httpcore's anyio one by default.
+        """
+        self._refused = tuple(extra_refused)
+        self._resolver = resolver
+        self._inner = inner or httpcore.AnyIOBackend()
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: Optional[float] = None,
+        local_address: Optional[str] = None,
+        socket_options: Optional[Iterable[Any]] = None,
+    ) -> httpcore.AsyncNetworkStream:
+        """
+        Resolve and check the host, then connect to the first address that answers.
+
+        Args:
+            host: The upstream's host, as the URL names it.
+            port: The upstream's port.
+            timeout: The connect timeout, per address.
+            local_address: The local address to connect from.
+            socket_options: Options for the socket.
+
+        Returns:
+            The connected stream.
+
+        Raises:
+            DestinationRefused: The host does not resolve, or an address it resolves to is refused.
+            httpcore.ConnectError: No address answered.
+        """
+        # Step 1: resolve and check, on the proxy's worker pool (resolution blocks)
+        loop = asyncio.get_running_loop()
+        addresses = await loop.run_in_executor(
+            None, lambda: resolve_destination(host, port, extra_refused=self._refused, resolver=self._resolver)
+        )
+
+        # Step 2: connect to a checked address, never to the name again
+        failure: Optional[Exception] = None
+        for address in addresses:
+            try:
+                return await self._inner.connect_tcp(
+                    str(address), port, timeout=timeout, local_address=local_address, socket_options=socket_options
+                )
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as error:
+                failure = error
+        raise failure or httpcore.ConnectError(f'{host} has no address to connect to')
+
+    async def connect_unix_socket(
+        self, path: str, timeout: Optional[float] = None, socket_options: Optional[Iterable[Any]] = None
+    ) -> httpcore.AsyncNetworkStream:
+        """
+        Refused: an upstream is reached over TCP only.
+
+        Raises:
+            DestinationRefused: Always.
+        """
+        raise DestinationRefused('The proxy reaches an upstream over TCP only')
+
+    async def sleep(self, seconds: float) -> None:
+        """Wait between connection retries, as the inner backend waits."""
+        await self._inner.sleep(seconds)
+
+
+class _PublicTransport(httpx.AsyncHTTPTransport):
+    """The upstream transport when only public addresses may be reached, and only over TLS."""
+
+    def __init__(self, *, http2: bool, verify: object, limits: httpx.Limits, extra_refused: Iterable[str]) -> None:
+        """
+        Args:
+            http2: Use HTTP/2 where the provider offers it.
+            verify: TLS verification: True, or an ``ssl.SSLContext``.
+            limits: The pool's limits.
+            extra_refused: The cluster's pod and service ranges, refused as well.
+        """
+        super().__init__(verify=verify, http2=http2, limits=limits, trust_env=False)
+        # httpx's transport takes no network backend: its pool is built again,
+        # with the same settings and the checking backend
+        self._pool = httpcore.AsyncConnectionPool(
+            ssl_context=httpx.create_ssl_context(verify=verify, trust_env=False),
+            max_connections=limits.max_connections,
+            max_keepalive_connections=limits.max_keepalive_connections,
+            keepalive_expiry=limits.keepalive_expiry,
+            http1=True,
+            http2=http2,
+            network_backend=_PublicBackend(extra_refused),
+        )
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        """
+        Send a request over TLS; plain http would carry the real key in the clear.
+
+        Raises:
+            DestinationRefused: The URL is not https (or wss).
+        """
+        if request.url.scheme not in ('https', 'wss'):
+            raise DestinationRefused(
+                f'The proxy sends a key over TLS only, not to {request.url.scheme}://{request.url.host}'
+            )
+        return await super().handle_async_request(request)
+
+
+def create_upstream_client(
+    *,
+    http2: bool = True,
+    verify: object = True,
+    public_only: bool = False,
+    extra_refused: Iterable[str] = (),
+) -> httpx.AsyncClient:
     """
     The client the relay sends upstream with, one per proxy.
 
     Args:
         http2: Use HTTP/2 where the provider offers it (needs the ``h2`` package).
         verify: TLS verification: True, or an ``ssl.SSLContext`` shared by the process.
+        public_only: Reach public addresses only, over TLS. The server turns it
+            on in the cloud, where an account names its own origin and the
+            proxy's pod can reach the metadata address and the cluster's own
+            services. Each host is resolved once, checked as the CONNECT
+            listener checks one, and connected to at an address that passed;
+            a refusal reaches the engine as ``403 destination_refused``. Off,
+            an OSS or on-prem install's accounts may name a server on its own
+            network (a local model server, a Qdrant on the LAN).
+        extra_refused: With ``public_only``, the cluster's pod and service
+            ranges, refused as well.
 
     Returns:
         The client.
@@ -459,11 +655,18 @@ def create_upstream_client(*, http2: bool = True, verify: object = True) -> http
         import h2  # noqa: F401
     except ImportError:
         http2 = False
+    limits = httpx.Limits(max_connections=None, max_keepalive_connections=200, keepalive_expiry=60.0)
+    transport = (
+        _PublicTransport(http2=http2, verify=verify, limits=limits, extra_refused=extra_refused)
+        if public_only
+        else None
+    )
     return httpx.AsyncClient(
         http2=http2,
         verify=verify,
         follow_redirects=False,
         timeout=DEFAULT_TIMEOUT,
-        limits=httpx.Limits(max_connections=None, max_keepalive_connections=200, keepalive_expiry=60.0),
+        limits=limits,
         trust_env=False,
+        transport=transport,
     )

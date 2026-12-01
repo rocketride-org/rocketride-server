@@ -191,16 +191,26 @@ class _Decoder:
             self.broken = True
 
     def __call__(self, chunk: bytes) -> bytes:
-        """The decoded bytes of one chunk (``b''`` once broken)."""
+        """
+        The decoded bytes of one chunk (``b''`` once broken).
+
+        One chunk inflates to at most :data:`MAX_JSON` + 1 bytes. A chunk with
+        more in it (a compression bomb: 64 KiB of gzip can hold 64 MiB) breaks
+        the decoder, so the copy never costs more memory than the cap.
+        """
         if self.broken:
             return b''
         if self._inflate is None:
             return chunk
         try:
-            return self._inflate.decompress(chunk)
+            data = self._inflate.decompress(chunk, MAX_JSON + 1)
         except zlib.error:
             self.broken = True
             return b''
+        if self._inflate.unconsumed_tail:
+            self.broken = True
+            return b''
+        return data
 
 
 # ==== The taps =======================================================================
@@ -257,7 +267,8 @@ class JsonTap(Tap):
             return None
         try:
             body = json.loads(b''.join(self._parts))
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            # RecursionError: nesting deeper than the parser's limit ([[[[…)
             return None
         if not isinstance(body, dict):
             return None
@@ -321,7 +332,8 @@ class SseTap(Tap):
             return
         try:
             body = json.loads(data)
-        except ValueError:
+        except (ValueError, RecursionError):
+            # RecursionError: nesting deeper than the parser's limit ([[[[…)
             return
         if not isinstance(body, dict):
             return
@@ -393,12 +405,14 @@ def add_stream_usage(body: bytes) -> Optional[bytes]:
         body: A JSON request body.
 
     Returns:
-        The rewritten body, or None to send the original: not JSON, not a
-        stream, or already asking (either way).
+        The rewritten body, or None to send the original: not JSON (or nested
+        past the parser's limit), not a stream, already asking (either way), or
+        not re-encodable as UTF-8.
     """
     try:
         request = json.loads(body)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        # RecursionError: nesting deeper than the parser's limit ([[[[…)
         return None
     if not isinstance(request, dict) or request.get('stream') is not True:
         return None
@@ -408,4 +422,9 @@ def add_stream_usage(body: bytes) -> Optional[bytes]:
     if not isinstance(options, dict) or 'include_usage' in options:
         return None
     request['stream_options'] = {**options, 'include_usage': True}
-    return json.dumps(request, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+    try:
+        return json.dumps(request, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+    except UnicodeEncodeError:
+        # a lone surrogate escape ("\ud83d") parses but has no UTF-8 form; the
+        # original body goes as it is
+        return None

@@ -30,6 +30,7 @@ inside IDENTIFY.
 from __future__ import annotations
 
 import json
+import socket
 import threading
 
 import httpx
@@ -37,16 +38,18 @@ import pytest
 from fastapi import FastAPI, WebSocket
 from httpx_ws import WebSocketDisconnect, WebSocketUpgradeError, connect_ws
 from websockets.sync.client import connect as ws_connect
+from websockets.sync.server import serve as ws_serve
 
 from ai.egress.catalog import Catalog, Placement, Provider
 from ai.egress.core import ProxyCore
 from ai.egress.http_relay import create_http_app, create_upstream_client
-from ai.egress.identity import EngineRef, Grant, IdentityError
+from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
 from ai.egress.label import Label
 from ai.egress.ws_relay import install_websocket_relay, sendable_close_code
 
 HEX = '0123456789abcdef0123456789abcdef'
 OTHER = 'fedcba9876543210fedcba9876543210'
+REVOCABLE = '00112233445566778899aabbccddeeff'
 LABEL = str(Label(HEX, 'work'))
 TOKEN = 'engine-token-1'
 
@@ -76,6 +79,14 @@ def _upstream(state):
             elif message.get('bytes') is not None:
                 await ws.send_bytes(b'echo:' + message['bytes'])
 
+    @app.websocket('/raw/{rest:path}')
+    async def raw(ws: WebSocket, rest: str):
+        await ws.accept()
+        # from the scope: Starlette builds ws.url from the decoded path
+        seen = {'raw_path': ws.scope['raw_path'].decode(), 'query': ws.scope['query_string'].decode()}
+        await ws.send_text(json.dumps(seen))
+        await ws.close()
+
     @app.websocket('/gateway')
     async def gateway(ws: WebSocket):
         await ws.accept()
@@ -89,13 +100,21 @@ def _upstream(state):
     return app
 
 
+def _vanish(ws):
+    # a provider whose connection drops after the first frame, with no close frame
+    ws.recv()
+    ws.socket.shutdown(socket.SHUT_RDWR)
+
+
 @pytest.fixture(scope='module')
 def stack():
     core = ProxyCore(workers=2, name='egress-ws-test')
     core.start()
-    state = {'frames': [], 'closes': {}}
+    state = {'frames': [], 'closes': {}, 'granted': {HEX, REVOCABLE}}
     upstream = core.add_http_app('upstream', _upstream(state), '127.0.0.1')
     origin = f'http://127.0.0.1:{upstream.port}'
+    vanishing = ws_serve(_vanish, '127.0.0.1', 0)
+    threading.Thread(target=vanishing.serve_forever, daemon=True).start()
 
     class Identity:
         async def engine_for(self, token, peer):
@@ -104,7 +123,7 @@ def stack():
             return EngineRef('e1')
 
         async def grant(self, engine, label, provider):
-            if label.control != HEX or label.account != 'work':
+            if label.control not in state['granted'] or label.account != 'work':
                 raise IdentityError(403, 'not_granted', 'no')
             return Grant(label.control_id, label.account, provider, origin, 'sk-REAL')
 
@@ -112,21 +131,29 @@ def stack():
         [
             Provider('realtime', Placement('header', 'authorization', 'Bearer ')),
             Provider('gw', Placement('frame', '/d/token', when=(('/op', (2, 6)),)), origin=origin),
+            Provider(
+                'vanishing',
+                Placement('frame', '/d/token', when=(('/op', (2,)),)),
+                origin=f'http://127.0.0.1:{vanishing.socket.getsockname()[1]}',
+            ),
         ]
     )
 
     async def make_clients():
         return create_upstream_client(http2=False), create_upstream_client(http2=False)
 
+    # the WebSocket relay asks through a cache, so a forget can be seen reaching an open socket
+    cached = CachedIdentity(Identity())
     http_client, ws_client = core.call(make_clients(), 5)
     app = create_http_app(identity=Identity(), catalog=catalog, client=http_client)
-    install_websocket_relay(app, identity=Identity(), catalog=catalog, client=ws_client)
+    install_websocket_relay(app, identity=cached, catalog=catalog, client=ws_client)
     proxy = core.add_http_app('http', app, '127.0.0.1')
     try:
-        yield {'proxy': f'http://127.0.0.1:{proxy.port}', 'state': state}
+        yield {'proxy': f'http://127.0.0.1:{proxy.port}', 'state': state, 'core': core, 'identity': cached}
     finally:
         core.call(http_client.aclose(), 5)
         core.call(ws_client.aclose(), 5)
+        vanishing.shutdown()
         core.stop()
 
 
@@ -154,6 +181,23 @@ def test_a_handshake_key_is_written_into_the_upstream_handshake(stack):
     assert seen['headers']['authorization'] == 'Bearer sk-REAL'
     assert 'x-rr-credential' not in seen['headers'] and 'x-rr-engine' not in seen['headers']
     assert seen['query'] == 'model=gpt-realtime'
+
+
+def test_an_escaped_path_reaches_the_provider_as_the_engine_sent_it(stack):
+    # decoded, the %2F would become a segment break and the %3F the start of the query
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/realtime/raw/a%2Fb%3Fc?x=1', client, headers=_hooks()) as ws:
+            seen = json.loads(ws.receive_text())
+    assert seen == {'raw_path': '/raw/a%2Fb%3Fc', 'query': 'x=1'}
+
+
+def test_a_provider_that_vanishes_is_closed_to_the_engine_with_1011(stack):
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/vanishing/socket', client, headers=_hooks(label=None)) as ws:
+            ws.send_text('hello')
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_text()
+    assert closed.value.code == 1011
 
 
 def test_the_engines_close_code_reaches_the_provider(stack):
@@ -227,10 +271,24 @@ def test_a_frame_key_goes_only_into_the_frames_and_pointer_the_catalog_names(sta
     assert sent_text == 'not json'
 
 
-def test_a_frame_label_that_does_not_check_out_closes_the_socket_unsent(stack):
+def test_a_frame_nested_past_the_parsers_limit_goes_on_as_sent(stack):
     frames = stack['state']['frames']
     frames.clear()
-    bad = {'op': 2, 'd': {'token': str(Label(OTHER, 'work'))}}
+    deep = '[' * 5000 + ']' * 5000
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/gw/gateway', client, headers=_hooks(label=None)) as ws:
+            ws.send_text(deep)
+            assert ws.receive_text() == 'ack'
+    assert frames == [deep]
+
+
+# a label that is not granted, and a raw token where only a label may stand (the
+# pointer is the credential's slot, so the engine's own key is never sent on there)
+@pytest.mark.parametrize('token', [str(Label(OTHER, 'work')), 'a-raw-bot-token'])
+def test_a_frame_label_that_does_not_check_out_closes_the_socket_unsent(stack, token):
+    frames = stack['state']['frames']
+    frames.clear()
+    bad = {'op': 2, 'd': {'token': token}}
     with httpx.Client() as client:
         with connect_ws(f'{stack["proxy"]}/ws/gw/gateway', client, headers=_hooks(label=None)) as ws:
             ws.send_text(json.dumps(bad))
@@ -238,3 +296,30 @@ def test_a_frame_label_that_does_not_check_out_closes_the_socket_unsent(stack):
                 ws.receive_text()
     assert closed.value.code == 1008
     assert frames == []
+
+
+def test_a_revoked_grant_stops_the_next_identify_on_an_open_socket(stack):
+    frames = stack['state']['frames']
+    frames.clear()
+    label = Label(REVOCABLE, 'work')
+    identify = json.dumps({'op': 2, 'd': {'token': str(label)}})
+    resume = json.dumps({'op': 6, 'd': {'token': str(label), 'seq': 1}})
+
+    async def revoke():
+        # on the proxy's loop, as the server would: the store now refuses, and the cache is told
+        stack['state']['granted'].discard(REVOCABLE)
+        stack['identity'].forget_control(label.control_id)
+
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/gw/gateway', client, headers=_hooks(label=None)) as ws:
+            ws.send_text(identify)
+            assert ws.receive_text() == 'ack'
+            ws.send_text(resume)
+            assert ws.receive_text() == 'ack'
+            stack['core'].call(revoke(), 5)
+            ws.send_text(identify)
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_text()
+    assert closed.value.code == 1008
+    # both frames before the revocation carried the key; the one after it was never sent
+    assert [json.loads(frame)['d']['token'] for frame in frames] == ['sk-REAL', 'sk-REAL']

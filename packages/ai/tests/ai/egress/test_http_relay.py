@@ -35,6 +35,7 @@ import asyncio
 import json
 import socket
 
+import httpcore
 import httpx
 import pytest
 from fastapi import FastAPI, Request
@@ -42,7 +43,8 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from ai.egress.catalog import Catalog, Placement, Provider
 from ai.egress.core import ProxyCore
-from ai.egress.http_relay import create_http_app, create_upstream_client
+from ai.egress.destination import DestinationRefused
+from ai.egress.http_relay import _PublicBackend, create_http_app, create_upstream_client
 from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
 from ai.egress.label import Label
 
@@ -90,7 +92,8 @@ def _upstream(state):
             {
                 'method': request.method,
                 'raw_path': request.scope['raw_path'].decode('latin-1'),
-                'query': request.url.query,
+                # from the scope: request.url would move a %3F in the path into the query
+                'query': request.scope['query_string'].decode('latin-1'),
                 'headers': {k: v for k, v in request.headers.items()},
                 'body': body.decode('utf-8', 'replace'),
             }
@@ -231,6 +234,22 @@ def test_an_escaped_path_reaches_the_upstream_as_sent(stack):
     assert seen['raw_path'] == '/echo/objects/a%2Fb%20c'
 
 
+@pytest.mark.parametrize(
+    'provider, label, query',
+    [
+        ('openai', LABEL, {'x': '1'}),
+        ('pipe', PIPE_LABEL, {'x': '1', 'api_token': 'pd-REAL'}),
+    ],
+)
+def test_an_escaped_question_mark_stays_in_the_path(stack, provider, label, query):
+    url = f'{stack["proxy"]}/h/{provider}/echo/a%2Fb%3Fc?x=1'
+    if provider == 'pipe':
+        url += f'&api_token={label}'
+    seen = httpx.get(url, headers=_hooks(label=label), timeout=10).json()
+    assert seen['raw_path'] == '/echo/a%2Fb%3Fc'
+    assert dict(p.split('=', 1) for p in seen['query'].split('&')) == query
+
+
 def test_sse_events_arrive_as_the_provider_sends_them(stack):
     state = stack['state']
     with httpx.stream('GET', f'{stack["proxy"]}/h/openai/sse', headers=_hooks(), timeout=10) as response:
@@ -299,3 +318,81 @@ def test_an_unreachable_upstream_is_a_502_from_the_proxy():
         core.call(client.aclose(), 5)
     finally:
         core.stop()
+
+
+@pytest.mark.parametrize(
+    'scheme, reason',
+    [
+        ('https', 'loopback'),  # TLS, but an address the cloud's proxy must not reach
+        ('http', 'TLS only'),  # the key would cross the network in the clear
+    ],
+)
+def test_a_public_only_proxy_refuses_an_account_origin_aimed_inward(stack, scheme, reason):
+    # the stand-in provider listens on loopback, as a metadata or cluster
+    # service would sit on an address an account must not name
+    port = int(stack['identity'].origin.rsplit(':', 1)[1])
+    core = ProxyCore(workers=1)
+    core.start()
+    try:
+
+        async def make_client():
+            return create_upstream_client(http2=False, public_only=True)
+
+        client = core.call(make_client(), 5)
+        app = create_http_app(
+            identity=_Identity(f'{scheme}://127.0.0.1:{port}'),
+            catalog=Catalog([Provider('openai', Placement('header', 'authorization', 'Bearer '))]),
+            client=client,
+        )
+        proxy = core.add_http_app('http', app, '127.0.0.1').port
+        before = stack['state']['hits']
+        response = httpx.get(f'http://127.0.0.1:{proxy}/h/openai/echo/models', headers=_hooks(), timeout=10)
+        assert response.status_code == 403
+        assert response.json()['error'] == 'destination_refused'
+        assert reason in response.json()['message']
+        assert stack['state']['hits'] == before
+        core.call(client.aclose(), 5)
+    finally:
+        core.stop()
+
+
+class _Connections(httpcore.AsyncNetworkBackend):
+    """Records the address each connection is opened to, and opens none."""
+
+    def __init__(self) -> None:
+        self.hosts = []
+
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        self.hosts.append(host)
+        return 'stream'
+
+
+def _resolver(*answers):
+    """A resolver that answers each lookup with the next address, counting lookups."""
+    lookups = []
+
+    def resolve(host, port, type=0):
+        lookups.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (answers[len(lookups) - 1], port))]
+
+    return resolve, lookups
+
+
+def test_a_public_only_connection_opens_to_the_address_it_checked():
+    # a rebinding name answers a public address first and a private one after:
+    # the name is resolved once, and the connection goes to that address
+    resolve, lookups = _resolver('93.184.216.34', '10.0.0.5')
+    connections = _Connections()
+    backend = _PublicBackend(resolver=resolve, inner=connections)
+    assert asyncio.run(backend.connect_tcp('provider.example', 443)) == 'stream'
+    assert lookups == ['provider.example']
+    assert connections.hosts == ['93.184.216.34']
+
+
+def test_a_public_only_connection_to_a_private_answer_is_never_opened():
+    resolve, _ = _resolver('169.254.169.254')
+    connections = _Connections()
+    backend = _PublicBackend(resolver=resolve, inner=connections)
+    with pytest.raises(DestinationRefused):
+        asyncio.run(backend.connect_tcp('metadata.example', 80))
+    assert connections.hosts == []

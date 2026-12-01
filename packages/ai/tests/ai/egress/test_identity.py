@@ -144,6 +144,63 @@ async def test_forgetting_an_engine_drops_its_recognition_and_grants():
     assert (inner.engine_calls, inner.grant_calls) == (2, 2)
 
 
+async def test_a_grant_fetched_across_a_forget_serves_its_request_but_is_not_kept():
+    inner = _Inner()
+    inner.gate = asyncio.Event()
+    cached = CachedIdentity(inner)
+    task = asyncio.create_task(cached.grant(ENGINE, LABEL, 'openai'))
+    await asyncio.sleep(0)
+    # the revocation lands while the first lookup is still in flight
+    cached.forget_control(GRANT.control_id)
+    inner.gate.set()
+    assert await task is GRANT
+    await cached.grant(ENGINE, LABEL, 'openai')
+    assert inner.grant_calls == 2
+
+
+async def test_a_request_after_a_forget_does_not_join_a_lookup_from_before_it():
+    inner = _Inner()
+    inner.gate = asyncio.Event()
+    cached = CachedIdentity(inner)
+    before = asyncio.create_task(cached.grant(ENGINE, LABEL, 'openai'))
+    await asyncio.sleep(0)
+    cached.forget_control(GRANT.control_id)
+    after = asyncio.create_task(cached.grant(ENGINE, LABEL, 'openai'))
+    await asyncio.sleep(0)
+    inner.gate.set()
+    await asyncio.gather(before, after)
+    assert inner.grant_calls == 2
+
+
+async def test_a_sweep_drops_expired_entries_without_a_request_for_them():
+    inner, clock = _Inner(), _Clock()
+    cached = CachedIdentity(inner, ttl=60, clock=clock)
+    await cached.engine_for('tok', '127.0.0.1')
+    await cached.grant(ENGINE, LABEL, 'openai')
+    clock.now += 30
+    cached.sweep()
+    assert cached._grants and cached._engines
+    clock.now += 31
+    cached.sweep()
+    assert not cached._grants and not cached._engines
+
+
+async def test_a_busy_cache_sweeps_on_its_own():
+    inner, clock = _Inner(), _Clock()
+    cached = CachedIdentity(inner, ttl=60, clock=clock)
+    await cached.grant(ENGINE, Label(CONTROL, 'other'), 'openai')
+    clock.now += 61
+    # a request for a different key still clears the expired one
+    await cached.grant(ENGINE, LABEL, 'openai')
+    assert list(cached._grants) == [(ENGINE.engine_id, str(LABEL), 'openai')]
+
+
+async def test_the_engine_cache_never_holds_the_raw_token():
+    cached = CachedIdentity(_Inner())
+    await cached.engine_for('tok', '127.0.0.1')
+    assert all('tok' not in key for key in cached._engines)
+
+
 async def test_an_unknown_engine_is_refused_and_not_remembered():
     inner = _Inner()
     cached = CachedIdentity(inner)

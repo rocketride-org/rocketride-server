@@ -38,8 +38,11 @@ close code passes through. The key goes where the catalog says:
   proxy replaces the label with the key only at the catalog's JSON pointer,
   only in frames that match the catalog's condition, and only after checking
   that label. A label anywhere else, in any frame, is sent on untouched, so a
-  node cannot get a key written into a message it sends. A frame whose label
-  does not check out closes the socket (1008) and is never sent on.
+  node cannot get a key written into a message it sends. A matching frame
+  whose value at the pointer is not a label, or is one that does not check
+  out, closes the socket (1008) and is never sent on. Every matching frame is
+  checked afresh, so a grant that has expired or been revoked stops the next
+  IDENTIFY or RESUME on a socket that is already open.
 
 A refusal on the handshake rejects it before the engine's socket is accepted.
 """
@@ -48,13 +51,13 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 from urllib.parse import urlencode, parse_qsl, urlsplit
 
 import anyio
 import httpx
 from fastapi import FastAPI, WebSocket
-from httpx_ws import WebSocketDisconnect, aconnect_ws
+from httpx_ws import WebSocketDisconnect, WebSocketNetworkError, aconnect_ws
 from wsproto.events import BytesMessage, CloseConnection, TextMessage
 
 from .catalog import Catalog, Provider
@@ -235,7 +238,10 @@ def install_websocket_relay(
         # handshake, credentials and proxy proof; the key in its slot
         drop = _NOT_FORWARDED | CREDENTIAL_SHAPED | {placement.name.lower()}
         headers: List[Tuple[str, str]] = [(k, v) for k, v in websocket.headers.items() if k.lower() not in drop]
-        pairs = [(k, v) for k, v in parse_qsl(websocket.url.query, keep_blank_values=True)]
+        # the query from the scope, never from websocket.url: Starlette builds that
+        # URL from the decoded path, so a %3F in the path would shift into it
+        query = (websocket.scope.get('query_string') or b'').decode('latin-1')
+        pairs = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True)]
         if grant is not None and placement.kind == 'header':
             headers.append((placement.name, f'{placement.prefix}{grant.secret}'))
         if placement.kind == 'query':
@@ -246,7 +252,12 @@ def install_websocket_relay(
         if not origin:
             await websocket.close(code=POLICY_VIOLATION, reason='no upstream origin')
             return
-        url = f'{_ws_origin(origin)}/{path}' + (f'?{urlencode(pairs)}' if pairs else '')
+        # The path is taken raw, as the HTTP lane takes it: the decoded one would
+        # turn a %2F into a segment break and a %3F into the start of the query
+        raw_path = (websocket.scope.get('raw_path') or b'').decode('latin-1')
+        prefix = f'/ws/{provider.name}/'
+        upstream_path = raw_path[len(prefix) :] if raw_path.startswith(prefix) else path
+        url = f'{_ws_origin(origin)}/{upstream_path}' + (f'?{urlencode(pairs)}' if pairs else '')
         subprotocols = [p.strip() for p in websocket.headers.get('sec-websocket-protocol', '').split(',') if p.strip()]
 
         # Step 4: open the provider's socket, then accept the engine's with the
@@ -282,9 +293,10 @@ async def _pump(websocket: WebSocket, upstream: Any, provider: Provider, engine:
         upstream: The provider's socket (httpx-ws).
         provider: The provider's catalog entry.
         engine: The calling engine.
-        identity: Resolves labels found in frames.
+        identity: Resolves labels found in frames, for every matching frame:
+            no grant is kept on the socket, so the identity's cache decides
+            how long one lasts and a forget there reaches an open socket.
     """
-    checked: Dict[str, Grant] = {}
 
     async def engine_to_upstream() -> None:
         while True:
@@ -299,12 +311,15 @@ async def _pump(websocket: WebSocket, upstream: Any, provider: Provider, engine:
             if text is None:
                 continue
             if provider.placement.kind == 'frame':
-                text = await _substitute(text, provider, engine, identity, checked)
+                text = await _substitute(text, provider, engine, identity)
                 if text is None:
                     await websocket.close(code=POLICY_VIOLATION, reason='bad_credential')
                     await upstream.close(POLICY_VIOLATION)
                     return
             await upstream.send_text(text)
+            # a substituted frame holds the key: let it go now, not when the
+            # engine's next frame arrives, which on an idle socket may be never
+            del text
 
     async def upstream_to_engine() -> None:
         while True:
@@ -328,15 +343,18 @@ async def _pump(websocket: WebSocket, upstream: Any, provider: Provider, engine:
                 await fn()
             except (WebSocketDisconnect, RuntimeError, OSError):
                 pass
+            except WebSocketNetworkError:
+                # the provider's connection broke without a close frame (httpx-ws
+                # raises this, not an OSError): the engine hears 1011, as it does
+                # when the provider cannot be reached at all
+                await _close_quietly(websocket, 1011, 'upstream lost')
             group.cancel_scope.cancel()
 
         group.start_soon(run, engine_to_upstream)
         group.start_soon(run, upstream_to_engine)
 
 
-async def _substitute(
-    text: str, provider: Provider, engine: EngineRef, identity: Identity, checked: Dict[str, Grant]
-) -> Optional[str]:
+async def _substitute(text: str, provider: Provider, engine: EngineRef, identity: Identity) -> Optional[str]:
     """
     Put the real key into a frame the catalog names, in place of a label that checks out.
 
@@ -344,18 +362,20 @@ async def _substitute(
         text: The engine's text frame.
         provider: The provider's catalog entry (a ``frame`` placement).
         engine: The calling engine.
-        identity: Resolves the label.
-        checked: Labels already granted on this socket.
+        identity: Resolves the label, on every call: a cached identity answers
+            a repeat from its cache, within its expiry and its forgets.
 
     Returns:
-        The frame to send on (unchanged when it is not a matching frame, or its
-        value at the pointer is not a label), or None when a label there does
-        not check out.
+        The frame to send on (unchanged when it is not a matching frame, or has
+        no string at the pointer), or None when the string there is not a label
+        or is a label that does not check out.
     """
     # Step 1: only a JSON frame that matches the catalog's condition
+    # (a frame nested past the parser's limit is not one the catalog names; it
+    # goes on as sent, so at worst a label reaches the provider, never a key)
     try:
         frame = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return text
     if not _frame_matches(provider, frame):
         return text
@@ -363,20 +383,21 @@ async def _substitute(
     if not found or not isinstance(value, str):
         return text
 
-    # Step 2: the value at the pointer must be a label this engine may use
+    # Step 2: the value at the pointer must be a label this engine may use. The
+    # pointer is the provider's credential slot, so anything else there is a
+    # credential the engine should not hold, refused as the handshake and the
+    # HTTP lane refuse one. The grant is asked for every frame, never kept
+    # here, so its expiry and a revocation reach this socket
     try:
         label = parse_label(value)
     except LabelError:
         return None
-    grant = checked.get(value)
-    if grant is None:
-        try:
-            grant = await identity.grant(engine, label, provider.name)
-        except IdentityError:
-            return None
-        if grant.provider != provider.name:
-            return None
-        checked[value] = grant
+    try:
+        grant = await identity.grant(engine, label, provider.name)
+    except IdentityError:
+        return None
+    if grant.provider != provider.name:
+        return None
 
     # Step 3: the key at that pointer, nowhere else
     _pointer_set(frame, provider.placement.name, grant.secret)

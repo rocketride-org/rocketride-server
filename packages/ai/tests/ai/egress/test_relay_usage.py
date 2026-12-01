@@ -24,7 +24,7 @@
 """
 End-to-end tests of the relay's metering, over real sockets: the usage taps,
 ``include_usage``, the encodings a tap can read, redirects, and a meter that is
-told even when the engine hangs up.
+told even when the engine hangs up or the relay fails after the provider answered.
 """
 
 from __future__ import annotations
@@ -39,6 +39,7 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from ai.egress import http_relay
 from ai.egress.catalog import Catalog, Placement, Provider
 from ai.egress.core import ProxyCore
 from ai.egress.http_relay import create_http_app, create_upstream_client
@@ -79,6 +80,15 @@ def _upstream(origin_box):
             headers={'x-saw-include-usage': str(saw)},
         )
 
+    @app.post('/v1/responses')
+    async def responses(request: Request):
+        body = json.loads(await request.body())
+        return Response(
+            _sse({'type': 'response.completed'}),
+            media_type='text/event-stream',
+            headers={'x-saw-stream-options': str('stream_options' in body)},
+        )
+
     @app.get('/v1/gzip-sse')
     async def gzip_sse():
         return Response(
@@ -98,6 +108,8 @@ def _upstream(origin_box):
             'root': '/v1/root',
             'relative': 'next',
             'away': 'https://elsewhere.example/x',
+            # parsed by httpx, refused by urlsplit
+            'broken': 'http://a]b/x',
         }[kind]
         return Response(status_code=302, headers={'location': location})
 
@@ -193,6 +205,18 @@ def test_a_streaming_request_is_asked_for_its_usage_and_metered(stack):
     assert traffic.bytes_out > len(body)
 
 
+def test_a_responses_stream_is_never_asked_for_include_usage(stack):
+    # the Responses API refuses stream_options.include_usage with a 400
+    body = json.dumps({'model': 'gpt-4o-mini', 'stream': True, 'input': 'hi'})
+    response = httpx.post(
+        f'{stack["proxy"]}/h/openai/v1/responses',
+        headers={**_hooks(), 'content-type': 'application/json'},
+        content=body,
+    )
+    assert response.headers['x-saw-stream-options'] == 'False'
+    assert _last(stack).bytes_out == len(body)  # sent on as it came
+
+
 def test_a_gzip_stream_is_relayed_as_it_came_and_still_metered(stack):
     with httpx.stream('GET', f'{stack["proxy"]}/h/openai/v1/gzip-sse', headers=_hooks()) as response:
         assert response.headers['content-encoding'] == 'gzip'
@@ -218,6 +242,7 @@ def test_only_encodings_a_tap_can_read_are_asked_for(stack, sent, expected):
         ('root', '/h/openai/v1/root'),
         ('relative', 'next'),
         ('away', 'https://elsewhere.example/x'),
+        ('broken', 'http://a]b/x'),  # does not parse: relayed as it came
     ],
 )
 def test_a_redirect_on_the_accounts_origin_comes_back_through_the_proxy(stack, kind, expected):
@@ -225,6 +250,34 @@ def test_a_redirect_on_the_accounts_origin_comes_back_through_the_proxy(stack, k
     assert response.status_code == 302
     assert response.headers['location'] == expected.format(proxy=stack['proxy'])
     _last(stack)
+
+
+def test_a_failure_after_the_provider_answered_still_releases_and_meters(stack, monkeypatch):
+    def fail(headers):
+        raise RuntimeError('a header the relay cannot handle')
+
+    monkeypatch.setattr(http_relay, '_response_headers', fail)
+    response = httpx.get(f'{stack["proxy"]}/h/openai/v1/accept-encoding', headers=_hooks())
+    assert response.status_code == 500
+    # told only after the upstream response was closed
+    traffic = _last(stack)
+    assert (traffic.status, traffic.bytes_in) == (200, 0)
+
+
+def test_a_tap_that_fails_to_finish_costs_the_usage_not_the_meter(stack, monkeypatch):
+    class Tap:
+        def feed(self, chunk):
+            pass
+
+        def finish(self):
+            raise ValueError('a tap that fails')
+
+    monkeypatch.setattr(http_relay, 'make_tap', lambda *args: Tap())
+    response = httpx.get(f'{stack["proxy"]}/h/openai/v1/accept-encoding', headers=_hooks())
+    assert response.status_code == 200
+    traffic = _last(stack)
+    assert traffic.usage is None
+    assert traffic.bytes_in == len(response.content)
 
 
 def test_an_engine_that_hangs_up_is_still_metered(stack):

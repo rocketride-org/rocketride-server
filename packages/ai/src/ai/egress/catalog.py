@@ -44,6 +44,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Dict, Iterable, Mapping, Optional
+from urllib.parse import urlsplit
 
 from .usage import USAGE_KINDS
 
@@ -132,19 +133,33 @@ class Provider:
 
         Raises:
             CatalogError: A name that cannot be a path segment, an origin that
-                is not https, or a client base that does not start with ``/``.
+                is not https://host[:port] (plain http on loopback only), or a
+                client base that does not start with ``/``.
         """
         # Step 1: the name is one path segment
         if not self.name or not all(c.isalnum() or c in '-_' for c in self.name):
             raise CatalogError(f'A provider name is letters, digits, "-" or "_", not {self.name!r}')
 
-        # Step 2: a fixed origin is https and carries no path; plain http only
-        # on loopback (a local server, a test's stand-in provider)
+        # Step 2: a fixed origin is exactly scheme://host[:port]: no user
+        # information, path, query or fragment, and a port that is a port.
+        # Plain http only on loopback (a local server, a test's stand-in
+        # provider), judged by the parsed host: in
+        # http://127.0.0.1:80@api.example.com the text before "@" is user
+        # information and the host is api.example.com
         if self.origin:
-            scheme, sep, rest = self.origin.partition('://')
-            host = rest.rsplit(':', 1)[0] if not rest.startswith('[') else rest.split(']', 1)[0] + ']'
-            loopback = host in ('127.0.0.1', 'localhost', '[::1]')
-            if not sep or '/' in rest or not (scheme == 'https' or (scheme == 'http' and loopback)):
+            try:
+                url = urlsplit(self.origin)
+                port = url.port
+            except ValueError:
+                raise CatalogError(f'A provider origin is https://host[:port], not {self.origin!r}') from None
+            loopback = url.hostname in ('127.0.0.1', 'localhost', '::1')
+            if (
+                not url.hostname
+                or '@' in url.netloc
+                or port == 0
+                or self.origin != f'{url.scheme}://{url.netloc}'
+                or not (url.scheme == 'https' or (url.scheme == 'http' and loopback))
+            ):
                 raise CatalogError(f'A provider origin is https://host[:port], not {self.origin!r}')
 
         # Step 3: the client base is a path or nothing

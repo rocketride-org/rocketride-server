@@ -61,6 +61,29 @@ def test_plain_http_is_allowed_on_loopback_only(origin):
     assert Provider('local', Placement('header', 'x-api-key'), origin=origin).origin == origin
 
 
+@pytest.mark.parametrize(
+    'origin',
+    [
+        'http://127.0.0.1:80@api.example.com',  # the host is api.example.com; the rest is user information
+        'http://localhost@api.example.com',
+        'https://user:secret@api.example.com',
+        'https://api.example.com:99999',
+        'https://api.example.com:0',
+        'https://api.example.com:https',
+        'https://api.example.com?x=1',
+        'https://api.example.com#top',
+        'https://[::1',
+    ],
+)
+def test_an_origin_is_judged_by_its_parsed_host_and_port(origin):
+    with pytest.raises(CatalogError):
+        Provider('example', Placement('header', 'x-api-key'), origin=origin)
+
+
+def test_an_https_origin_may_name_a_port():
+    assert Provider('example', Placement('header', 'x-api-key'), origin='https://api.example.com:8443')
+
+
 def test_a_frame_placement_names_its_pointer_and_its_frames():
     placement = Placement('frame', '/d/token', when=(('/op', (2, 6)),))
     assert placement.when == (('/op', (2, 6)),)

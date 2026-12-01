@@ -93,7 +93,34 @@ def test_addresses_that_are_not_public_are_refused(address):
         check_address(address)
 
 
-@pytest.mark.parametrize('address', ['93.184.215.14', '1.1.1.1', '2606:4700:4700::1111', '64:ff9b::0101:0101'])
+@pytest.mark.parametrize(
+    'address, reason',
+    [
+        ('fec0::1', 'site-local'),  # is_global is True for it on Python 3.10
+        ('feff::1', 'site-local'),
+        ('4000::1', 'reserved'),  # outside 2000::/3, unallocated; is_global is True too
+        ('e000::1', 'reserved'),
+        ('::7f00:1', 'reserved'),  # IPv4-compatible ::127.0.0.1, deprecated
+    ],
+)
+def test_ipv6_site_local_and_reserved_addresses_are_refused(address, reason):
+    with pytest.raises(DestinationRefused, match=reason):
+        check_address(address)
+    with pytest.raises(DestinationRefused, match=reason):
+        resolve_destination('odd.example', 443, resolver=_answers(address))
+
+
+@pytest.mark.parametrize(
+    'address',
+    [
+        '93.184.215.14',
+        '1.1.1.1',
+        '2606:4700:4700::1111',
+        '2a00:1450:4001:81a::200e',
+        '64:ff9b::0101:0101',  # NAT64 of 1.1.1.1: in reserved ::/8, judged by the IPv4 address it carries
+        '::ffff:1.1.1.1',  # IPv4-mapped, the same
+    ],
+)
 def test_public_addresses_pass(address):
     assert check_address(address) == ipaddress.ip_address(address)
 

@@ -34,11 +34,13 @@ from __future__ import annotations
 import ipaddress
 import json
 import socket
+import struct
+import threading
 
 import pytest
 
 from ai.egress.client import ProxyEndpoints, open_egress_client
-from ai.egress.connect import DefaultPolicy, connect_handler, default_checker, host_matches
+from ai.egress.connect import DefaultPolicy, _forward_head, connect_handler, default_checker, host_matches
 from ai.egress.core import ProxyCore
 from ai.egress.destination import DestinationRefused
 from ai.egress.identity import EngineRef, IdentityError
@@ -88,6 +90,24 @@ def stack():
         writer.close()
 
     http_port = core.add_tcp_listener('http-echo', http_echo, '127.0.0.1').port
+
+    # a destination that resets the connection once a request arrives. A plain
+    # socket, because asyncio's abort() shuts the socket down (a FIN) before it
+    # closes it; SO_LINGER 0 and a bare close send the reset alone
+    reset_server = socket.create_server(('127.0.0.1', 0))
+
+    def reset_loop():
+        while True:
+            try:
+                conn, _ = reset_server.accept()
+            except OSError:
+                return
+            with conn:
+                conn.recv(65536)
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+
+    threading.Thread(target=reset_loop, name='egress-connect-test-reset', daemon=True).start()
+    reset_port = reset_server.getsockname()[1]
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
         dead_port = probe.getsockname()[1]
@@ -96,7 +116,7 @@ def stack():
 
     async def checker(host, port):
         asked.append((host, port))
-        if host in ('echo.test', 'pypi.org'):
+        if host in ('echo.test', 'reset.test', 'pypi.org'):
             return [ipaddress.ip_address('127.0.0.1')]
         raise DestinationRefused(f'{host} is not a test host')
 
@@ -109,10 +129,12 @@ def stack():
             'real_port': real_port,
             'echo': echo_port,
             'http': http_port,
+            'reset': reset_port,
             'dead': dead_port,
             'asked': asked,
         }
     finally:
+        reset_server.close()
         core.stop()
 
 
@@ -172,6 +194,21 @@ def test_a_tunnel_carries_bytes_both_ways_and_half_closes(stack):
         assert tail == b'BYE'
 
 
+def test_an_upstream_reset_ends_the_tunnel_for_the_waiting_client(stack):
+    # the client sends a request and waits; the upstream resets instead of
+    # answering, and the proxy must close the client's side rather than leave
+    # it waiting on a tunnel that has lost its other end
+    conn, reply, rest = _send(stack['port'], _connect(f'reset.test:{stack["reset"]}'))
+    with conn:
+        assert reply.startswith('HTTP/1.1 200') and rest == b''
+        conn.sendall(b'GET / HTTP/1.1\r\n\r\n')
+        conn.settimeout(5)
+        try:
+            assert conn.recv(4096) == b''
+        except ConnectionResetError:
+            pass  # closed either way; a timeout is the failure
+
+
 def test_a_request_with_no_label_reaches_only_the_platform_hosts(stack):
     before = len(stack['asked'])
     status, body = _refusal(stack['port'], _connect('example.com:443', label=None, token=None))
@@ -226,6 +263,55 @@ def test_a_plain_http_request_is_forwarded_once_without_the_proxys_headers(stack
     assert 'Connection: close' in seen
     for gone in ('Proxy-Authorization', 'x-rr-engine', 'Proxy-Connection', TOKEN, LABEL):
         assert gone not in seen
+
+
+def test_a_plain_http_request_sends_the_targets_host_not_the_clients(stack):
+    # the policy and the destination check judged echo.test; a Host naming
+    # another site would reach that site on the same address
+    head = (
+        f'GET http://echo.test:{stack["http"]}/ HTTP/1.1\r\n'
+        'Host: other.example\r\n'
+        'host: second.example\r\n'
+        f'Proxy-Authorization: Bearer {LABEL}\r\n'
+        f'x-rr-engine: {TOKEN}\r\n\r\n'
+    )
+    conn = socket.create_connection(('127.0.0.1', stack['port']), timeout=10)
+    with conn:
+        conn.sendall(head.encode())
+        data = b''
+        while True:
+            chunk = conn.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    seen = data.partition(b'\r\n\r\n')[2].decode()
+    hosts = [line for line in seen.split('\r\n') if line.lower().startswith('host:')]
+    assert hosts == [f'Host: echo.test:{stack["http"]}']
+
+
+@pytest.mark.parametrize(
+    'target, host, port, sent',
+    [
+        ('http://Example.COM/a?b=1', 'example.com', 80, 'Host: example.com'),
+        ('http://example.com:80/', 'example.com', 80, 'Host: example.com:80'),
+        ('http://user:secret@example.com:8080/', 'example.com', 8080, 'Host: example.com:8080'),
+        ('http://[2606:4700::1111]:8080/', '2606:4700::1111', 8080, 'Host: [2606:4700::1111]:8080'),
+        ('http://[2606:4700::1111]/', '2606:4700::1111', 80, 'Host: [2606:4700::1111]'),
+    ],
+)
+def test_the_forwarded_head_carries_one_host_from_the_target(target, host, port, sent):
+    head = f'GET {target} HTTP/1.1\r\nHost: other.example\r\nAccept: */*'.encode('latin-1')
+    got_host, got_port, out = _forward_head('GET', target, head)
+    lines = out.decode('latin-1').split('\r\n')
+    assert (got_host, got_port) == (host, port)
+    assert [line for line in lines if line.lower().startswith('host:')] == [sent]
+    assert 'secret' not in out.decode('latin-1')
+    assert 'Accept: */*' in lines
+
+
+def test_an_explicit_port_zero_is_refused_not_read_as_80():
+    with pytest.raises(ValueError):
+        _forward_head('GET', 'http://example.com:0/', b'GET http://example.com:0/ HTTP/1.1')
 
 
 def test_a_plain_http_request_with_no_label_reaches_only_the_platform_hosts(stack):

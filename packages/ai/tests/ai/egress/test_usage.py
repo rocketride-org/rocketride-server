@@ -36,7 +36,11 @@ import zlib
 
 import pytest
 
-from ai.egress.usage import MAX_JSON, JsonTap, SseTap, Usage, add_stream_usage, make_tap
+from ai.egress import usage as usage_module
+from ai.egress.usage import MAX_JSON, JsonTap, SseTap, Usage, _Decoder, add_stream_usage, make_tap
+
+#: Nesting deeper than json's parser allows: json.loads raises RecursionError, not ValueError.
+DEEP = b'[' * 200_000 + b']' * 200_000
 
 
 def _sse(*events):
@@ -219,6 +223,41 @@ def test_a_json_body_over_the_cap_reports_none():
     assert tap.finish() is None
 
 
+@pytest.mark.parametrize('encoding, compress', [('gzip', gzip.compress), ('deflate', zlib.compress)])
+def test_a_chunk_that_inflates_past_the_cap_breaks_the_decoder_instead_of_inflating_whole(
+    monkeypatch, encoding, compress
+):
+    # a compression bomb in one chunk: the decoder stops at the cap
+    monkeypatch.setattr(usage_module, 'MAX_JSON', 1024)
+    bomb = compress(b'a' * 100_000)
+    decode = _Decoder(encoding)
+    assert decode(bomb) == b''
+    assert decode.broken
+    assert decode(b'more') == b''
+
+
+@pytest.mark.parametrize('tap_class', [JsonTap, SseTap])
+def test_a_tap_fed_a_compression_bomb_reports_none(monkeypatch, tap_class):
+    monkeypatch.setattr(usage_module, 'MAX_JSON', 1024)
+    assert _run(tap_class('openai', 'openai', 'gzip'), gzip.compress(b'a' * 100_000)) is None
+
+
+def test_a_chunk_that_inflates_to_the_cap_is_still_decoded(monkeypatch):
+    monkeypatch.setattr(usage_module, 'MAX_JSON', 1024)
+    decode = _Decoder('gzip')
+    assert decode(gzip.compress(b'a' * 1024)) == b'a' * 1024
+    assert not decode.broken
+
+
+def test_a_json_body_nested_past_the_parsers_limit_reports_none():
+    assert _run(JsonTap('openai', 'openai', ''), DEEP) is None
+
+
+def test_an_sse_event_nested_past_the_parsers_limit_is_skipped():
+    stream = b'data: ' + DEEP + b'\n\n' + OPENAI_STREAM
+    assert _run(SseTap('openai', 'openai', ''), stream).output == 2
+
+
 @pytest.mark.parametrize('body', [b'not json', b'[1, 2]', b'{"usage": "nope"}', b''])
 def test_a_body_without_readable_usage_reports_none(body):
     assert _run(JsonTap('openai', 'openai', ''), body) is None
@@ -267,3 +306,12 @@ def test_include_usage_is_left_alone_when_not_a_stream_or_already_decided(body):
 
 def test_include_usage_leaves_a_body_that_is_not_json():
     assert add_stream_usage(b'\xff\xfe not json') is None
+
+
+def test_include_usage_leaves_a_body_nested_past_the_parsers_limit():
+    assert add_stream_usage(b'{"stream": true, "x": ' + DEEP + b'}') is None
+
+
+def test_include_usage_leaves_a_body_with_a_lone_surrogate():
+    # it parses, but has no UTF-8 form to send; the original goes as it is
+    assert add_stream_usage(b'{"stream": true, "messages": [{"content": "\\ud83d"}]}') is None

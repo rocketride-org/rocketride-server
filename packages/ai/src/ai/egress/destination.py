@@ -28,9 +28,10 @@ The proxy resolves a destination's name itself and connects to an address it
 resolved, so a name cannot be re-pointed between the check and the connection
 (DNS rebinding). Only globally routable addresses pass: loopback, private,
 link-local (the cloud metadata address 169.254.169.254 among them), carrier-
-grade NAT, multicast, reserved and unspecified addresses are always refused,
-as are the cluster's own ranges the caller passes in. An IPv6 address that
-carries an IPv4 address (mapped, NAT64, 6to4, Teredo) is judged by both.
+grade NAT, multicast, IPv6 site-local, reserved and unspecified addresses are
+always refused, as are the cluster's own ranges the caller passes in. An IPv6
+address that carries an IPv4 address (mapped, NAT64, 6to4, Teredo) is judged
+by both.
 
 A name with any refused answer is refused as a whole: a public name never
 resolves to a private address, and mixed answers are what a rebinding attack
@@ -112,9 +113,19 @@ def _refusal(address: IPAddress, extra: Sequence[IPNetwork]) -> Optional[str]:
     if not address.is_global:
         return 'not a public address'
 
-    # Step 4: an IPv6 address that carries an IPv4 address answers for both
     if isinstance(address, ipaddress.IPv6Address):
-        for carried in _embedded_ipv4(address):
+        # Step 4: is_global leaves IPv6 site-local (fec0::/10) and the space
+        # outside 2000::/3 that IANA has not allocated (4000::1, ::7f00:1) in.
+        # The mapped and NAT64 forms sit in that reserved space too; they carry
+        # an IPv4 address and are judged by it below
+        carried_v4 = _embedded_ipv4(address)
+        if address.is_site_local:
+            return 'a site-local address'
+        if address.is_reserved and not carried_v4:
+            return 'a reserved address'
+
+        # Step 5: an IPv6 address that carries an IPv4 address answers for both
+        for carried in carried_v4:
             reason = _refusal(carried, extra)
             if reason is not None:
                 return reason

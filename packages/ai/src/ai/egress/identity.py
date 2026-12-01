@@ -44,6 +44,7 @@ lookup.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Optional, Protocol, Tuple
@@ -156,7 +157,13 @@ class CachedIdentity:
     Refusals are never cached, so a control that has just been granted an
     account is served on the next request.
 
-    Concurrent first requests for the same label share one real answer.
+    Concurrent first requests for the same label share one real answer. An
+    answer still being fetched when a forget arrives serves the requests that
+    asked for it, but is not kept: otherwise a revocation could be undone by a
+    lookup that started before it.
+
+    The engine cache is keyed on the token's SHA-256, so the raw token is never
+    held here beyond the request that carried it.
     """
 
     def __init__(self, inner: Identity, *, ttl: float = 60.0, clock: Callable[[], float] = time.monotonic) -> None:
@@ -172,6 +179,36 @@ class CachedIdentity:
         self._engines: Dict[Tuple[Optional[str], Optional[str]], Tuple[float, EngineRef]] = {}
         self._grants: Dict[Tuple[str, str, str], Tuple[float, Grant]] = {}
         self._pending: Dict[Tuple[str, str, str], asyncio.Future] = {}
+        # Advanced by every forget: an answer fetched across a forget is not kept
+        self._epoch = 0
+        # Expired entries are dropped by a sweep, not only when their key is
+        # asked again, so a decrypted key leaves memory near its expiry
+        self._next_sweep = clock() + ttl
+
+    def sweep(self) -> None:
+        """Drop every expired grant and engine recognition."""
+        now = self._clock()
+        self._next_sweep = now + self._ttl
+        for key in [k for k, (expires, _) in self._grants.items() if expires <= now]:
+            del self._grants[key]
+        for key in [k for k, (expires, _) in self._engines.items() if expires <= now]:
+            del self._engines[key]
+
+    async def sweep_forever(self, interval: Optional[float] = None) -> None:
+        """
+        Sweep on a timer, for a proxy that may sit idle; run it as a task on the proxy's loop.
+
+        Args:
+            interval: Seconds between sweeps; a quarter of the TTL by default.
+        """
+        while True:
+            await asyncio.sleep(interval if interval is not None else self._ttl / 4)
+            self.sweep()
+
+    def _sweep_if_due(self) -> None:
+        """Sweep when a TTL has passed since the last sweep: the busy path's share of the work."""
+        if self._clock() >= self._next_sweep:
+            self.sweep()
 
     async def engine_for(self, token: Optional[str], peer: Optional[str]) -> EngineRef:
         """
@@ -187,16 +224,20 @@ class CachedIdentity:
         Raises:
             IdentityError: As the inner identity raises it.
         """
-        # Step 1: a recent answer for the same proof
-        key = (token, peer)
+        # Step 1: a recent answer for the same proof, found by the token's digest
+        self._sweep_if_due()
+        digest = hashlib.sha256(token.encode('utf-8')).hexdigest() if token is not None else None
+        key = (digest, peer)
         now = self._clock()
         hit = self._engines.get(key)
         if hit is not None and hit[0] > now:
             return hit[1]
 
-        # Step 2: the real answer, kept
+        # Step 2: the real answer, kept unless a forget arrived meanwhile
+        epoch = self._epoch
         engine = await self._inner.engine_for(token, peer)
-        self._engines[key] = (now + self._ttl, engine)
+        if epoch == self._epoch:
+            self._engines[key] = (now + self._ttl, engine)
         return engine
 
     async def grant(self, engine: EngineRef, label: Label, provider: str) -> Grant:
@@ -215,6 +256,7 @@ class CachedIdentity:
             IdentityError: As the inner identity raises it.
         """
         # Step 1: a recent grant for the same engine, label and provider
+        self._sweep_if_due()
         key = (engine.engine_id, str(label), provider)
         now = self._clock()
         hit = self._grants.get(key)
@@ -230,6 +272,7 @@ class CachedIdentity:
         # and keep only a grant
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self._pending[key] = future
+        epoch = self._epoch
         try:
             granted = await self._inner.grant(engine, label, provider)
         except BaseException as error:
@@ -237,11 +280,17 @@ class CachedIdentity:
             future.exception()  # retrieved here, so an unwaited refusal is not logged as lost
             raise
         else:
-            self._grants[key] = (self._clock() + self._ttl, granted)
+            # A forget during the lookup may have revoked what it found: serve
+            # the requests that asked, keep nothing
+            if epoch == self._epoch:
+                self._grants[key] = (self._clock() + self._ttl, granted)
             future.set_result(granted)
             return granted
         finally:
-            self._pending.pop(key, None)
+            # Only this lookup's own entry: a forget may have dropped it, and a
+            # newer lookup for the same key may have taken its place
+            if self._pending.get(key) is future:
+                del self._pending[key]
 
     def forget_control(self, control_id: str) -> None:
         """
@@ -250,6 +299,10 @@ class CachedIdentity:
         Args:
             control_id: The control's id (``=control/<hex>``).
         """
+        # Lookups in flight serve the requests already waiting on them; a
+        # request from now on starts its own, so none joins a stale answer
+        self._epoch += 1
+        self._pending.clear()
         for key in [k for k, (_, g) in self._grants.items() if g.control_id == control_id]:
             del self._grants[key]
 
@@ -260,6 +313,8 @@ class CachedIdentity:
         Args:
             engine_id: The engine's id.
         """
+        self._epoch += 1
+        self._pending.clear()
         for key in [k for k, (_, e) in self._engines.items() if e.engine_id == engine_id]:
             del self._engines[key]
         for key in [k for k in self._grants if k[0] == engine_id]:
