@@ -83,3 +83,31 @@ def test_an_internal_custom_service_is_listed_only_when_asked_for():
 def test_a_custom_service_is_seen_by_its_own_call_only():
     _listed([_custom('listing_internal', ('internal',))], True)
     assert 'listing_internal' not in _listed([], True)
+
+
+def test_a_credentials_block_is_listed_with_its_fields_resolved_like_the_properties():
+    """The node config form renders the Add credential form from the listing: each field with its `path`."""
+    declared = _custom('listing_cred')
+    declared['propertyDefinitions'] = {
+        'listing_cred.host': {'type': 'string', 'title': 'Host'},
+        'listing_cred.url': {'base': 'listing_cred.host', 'title': 'Server'},
+        'listing_cred.apikey': {'type': 'string', 'title': 'API key', 'secret': True},
+        'listing_cred.collection': {'type': 'string', 'title': 'Collection'},
+    }
+    declared['properties'] = ['listing_cred.collection']
+    declared['credentials'] = {
+        'type': 'qdrant',
+        'properties': ['listing_cred.url', 'listing_cred.apikey'],
+        'scopes': [{'field': 'collection'}],
+    }
+
+    listed = _listed([declared, _custom('listing_plain')])
+
+    block = listed['listing_cred']['credentials']
+    assert block['type'] == 'qdrant' and block['scopes'] == [{'field': 'collection'}]
+    url, apikey = block['properties']
+    assert (url['name'], url['path'], url['type'], url['title']) == ('url', 'url', 'string', 'Server')
+    assert (apikey['path'], apikey['secret']) == ('apikey', True)
+    # The node's own properties hold only its own field
+    assert [prop['path'] for prop in listed['listing_cred']['properties']] == ['collection']
+    assert 'credentials' not in listed['listing_plain']

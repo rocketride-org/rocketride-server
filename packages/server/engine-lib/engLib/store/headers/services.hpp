@@ -252,8 +252,9 @@ public:
     ///		Expands one service definition's "properties" into its
     ///		fully-resolved schema (def.serviceSchema): every leaf
     ///		carries its "path", "params" lists the flat descriptors of
-    ///		the "param"-flagged properties, and "capabilities" is the
-    ///		node's PROTOCOL_CAPS bitmask. Public so a
+    ///		the "param"-flagged properties, "capabilities" is the
+    ///		node's PROTOCOL_CAPS bitmask, and a "credentials" block
+    ///		carries its fields resolved the same way. Public so a
     ///		fixture definition can be resolved without being loaded.
     ///		total, when given, accumulates the JSON values expanded by
     ///		every definition of one call (custom services). A
@@ -322,6 +323,12 @@ private:
         // here, because they share the level's namespace with its
         // sibling leaves
         std::vector<Text> *levelNames{};
+
+        // Set while a "credentials" block's fields expand. They are typed
+        // in the Add credential form and kept in the keyring, never in
+        // the node's config: none is registered for the config's
+        // encrypt/decrypt, and none may be a parameter
+        bool credential = false;
     };
 
     //-------------------------------------------------------------
