@@ -1,0 +1,107 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""
+Keyring credential type definitions for the RocketRide Python SDK.
+
+A node that reaches an outside service declares a credential type; each
+person picks one keyring credential per node of a pipeline, and the ``.pipe``
+names none. These are the shapes the ``rrext_credentials_*`` commands answer
+with, and they mirror the TypeScript SDK's ``types/credentials.ts``. No shape
+here ever carries a secret.
+
+Types Defined:
+    CredentialScope: Whose credential it is.
+    CredentialStatus: Whether a credential can be used now.
+    CredentialSummary: A credential as a person may see it.
+    NodeCredentialState: One node's credential for the calling person.
+    CredentialTestResult: The result of a credential's test.
+"""
+
+from typing import Literal, TypedDict
+
+from typing_extensions import NotRequired
+
+#: Whose credential it is: the person's own, their home team's, or the org's.
+CredentialScope = Literal['user', 'team', 'org']
+
+#: Whether a credential can be used now: an OAuth credential may need a new sign-in.
+CredentialStatus = Literal['active', 'disabled', 'auth_required']
+
+
+class CredentialSummary(TypedDict):
+    """
+    A keyring credential as a person may see it: everything but its fields and secret.
+
+    Attributes:
+        id: The keyring row id; picks point at it, so a rename changes nothing.
+        scope: Whose credential it is.
+        scopeName: The owner's display name (the person, the team or the
+            org), or its id when the server has no name for it.
+        type: The credential type (a provider of the egress catalog, such as ``qdrant``).
+        name: The name its owner gave it.
+        origin: The upstream origin it names, or '' when the provider's fixed origin applies.
+        status: Whether it can be used now.
+    """
+
+    id: str
+    scope: CredentialScope
+    scopeName: str
+    type: str
+    name: str
+    origin: str
+    status: CredentialStatus
+
+
+class NodeCredentialState(TypedDict):
+    """
+    One node's credential for the calling person, as the server resolves it.
+
+    Attributes:
+        nodeId: The node's component id in the ``.pipe``.
+        type: The credential type the node declares.
+        pickId: The credential the person picked for this node, when they
+            picked one (``state`` says whether it is usable).
+        scopes: The scopes the node asks for, resolved from its config (empty
+            until approvals arrive).
+        state: ``satisfied`` (picked and usable), ``missing`` (nothing usable
+            picked) or ``scope_upgrade`` (picked with scopes beyond the approval).
+    """
+
+    nodeId: str
+    type: str
+    pickId: NotRequired[str]
+    scopes: list[str]
+    state: Literal['satisfied', 'missing', 'scope_upgrade']
+
+
+class CredentialTestResult(TypedDict):
+    """
+    The result of a credential's test: one cheap request the keyring runs against the provider.
+
+    Attributes:
+        ok: Whether the provider accepted the credential.
+        message: What the test found or why it failed, in words a person reads.
+    """
+
+    ok: bool
+    message: NotRequired[str]

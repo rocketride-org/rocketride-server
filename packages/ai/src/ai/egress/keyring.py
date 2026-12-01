@@ -35,6 +35,10 @@ engine. This module is the one door between the server and that store:
   one (``ai.egress.credentials_file.FileKeyringBackend``) unless one is
   already registered. With none registered, no node can have a credential:
   every one fails closed.
+- :class:`KeyringAdmin`: what a store implements beside :class:`KeyringBackend`
+  so a person can add a credential to it (the picker's Add credential form,
+  ``rrext_credentials_create``). Optional: a registered backend that does not
+  implement it serves every other command, and adding a credential is refused.
 - :func:`set_keyring_backend` and :func:`keyring_backend`: registration. The
   backend may be registered after the server starts, so every caller reads it
   at the moment it needs it.
@@ -54,7 +58,7 @@ import json
 import threading
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Protocol, Tuple, runtime_checkable
 
 
 @dataclass(frozen=True)
@@ -176,6 +180,63 @@ class KeyringBackend(Protocol):
 
         Raises:
             KeyError: No such row (deleted meanwhile): the caller selects again.
+        """
+        ...
+
+
+class CreatedRow(Protocol):
+    """What :meth:`KeyringAdmin.create` answers with: at least the new row's id, which :meth:`KeyringBackend.get` reads."""
+
+    @property
+    def id(self) -> str:
+        """The new row's id."""
+        ...
+
+
+@runtime_checkable
+class KeyringAdmin(Protocol):
+    """
+    A keyring a person can add a credential to: implemented beside :class:`KeyringBackend` by the same store.
+
+    The server calls it with keyword arguments only, off its event loop, once
+    it has checked that the caller may add a credential at that scope (their
+    own, their home team's or their org's); the store checks the arguments'
+    form and refuses a name already taken. Its errors never quote the secret.
+    """
+
+    def create(
+        self,
+        org_id: str,
+        scope_kind: str,
+        scope_id: str,
+        provider: str,
+        name: str,
+        secret: str,
+        origin: str = '',
+        fields: Optional[Mapping[str, Any]] = None,
+        scopes: Iterable[str] = (),
+    ) -> CreatedRow:
+        """
+        Add a row, active, with its secret sealed.
+
+        Args:
+            org_id: The org it lives in, whatever its scope.
+            scope_kind: ``user``, ``team`` or ``org``.
+            scope_id: The user's, team's or org's id (an org row's is ``org_id``).
+            provider: The credential type.
+            name: The name its owner gives it, unique for that scope and type.
+            secret: Every secret field of the credential as one JSON
+                object's text: the form :func:`secret_fields` reads.
+            origin: The upstream origin it names, or ``''`` for the provider
+                catalog's fixed one.
+            fields: Its non-secret fields.
+            scopes: The scopes it holds.
+
+        Returns:
+            The new row (its ``id`` at least).
+
+        Raises:
+            ValueError: An argument is not well formed, or the name is taken.
         """
         ...
 

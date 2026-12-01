@@ -46,6 +46,7 @@ from functools import cached_property
 from .core import DAPClient, CommandException, RocketRideException, CONST_DEFAULT_WEB_CLOUD
 from .account import AccountApi
 from .billing import BillingApi
+from .credentials import CredentialsApi
 from .database import DatabaseApi
 from .deploy import DeployApi
 from .log import LogApi
@@ -432,6 +433,11 @@ class RocketRideClient(
     def billing(self) -> BillingApi:
         """Billing and subscription operations (plans, checkout, credits)."""
         return BillingApi(self)
+
+    @cached_property
+    def credentials(self) -> CredentialsApi:
+        """The per-node credential picker's keyring, for the signed-in person (usable, state, pick, create, test)."""
+        return CredentialsApi(self)
 
     @cached_property
     def database(self) -> DatabaseApi:

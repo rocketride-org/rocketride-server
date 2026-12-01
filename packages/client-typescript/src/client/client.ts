@@ -33,6 +33,7 @@ import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_
 import { Question } from './schema/Question.js';
 import { AccountApi } from './account.js';
 import { BillingApi } from './billing.js';
+import { CredentialsApi } from './credentials.js';
 import { DatabaseApi } from './database.js';
 import { DeployApi } from './deploy.js';
 import { LogApi } from './log.js';
@@ -574,6 +575,9 @@ export class RocketRideClient extends DAPClient {
 
 	/** Lazily-created billing API namespace. */
 	private _billing?: BillingApi;
+
+	/** Lazily-created credentials API namespace. */
+	private _credentials?: CredentialsApi;
 
 	/** Lazily-created database API namespace. */
 	private _database?: DatabaseApi;
@@ -3957,6 +3961,23 @@ export class RocketRideClient extends DAPClient {
 			this._billing = new BillingApi(this);
 		}
 		return this._billing;
+	}
+
+	/**
+	 * Lazily-initialised credentials API namespace: the per-node credential
+	 * picker's keyring, for the signed-in person.
+	 *
+	 * @example
+	 * ```typescript
+	 * const usable = await client.credentials.usable('qdrant');
+	 * await client.credentials.pick(projectId, 'qdrant_1', usable[0].id);
+	 * ```
+	 */
+	get credentials(): CredentialsApi {
+		if (!this._credentials) {
+			this._credentials = new CredentialsApi(this);
+		}
+		return this._credentials;
 	}
 
 	/**

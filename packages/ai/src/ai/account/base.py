@@ -274,6 +274,45 @@ class AccountBase(ABC):
         """
         return None
 
+    async def credential_scope_refusal(self, conn, scope_kind: str, scope_id: str) -> Optional[str]:
+        """
+        Why the caller may not add a keyring credential at a scope; None when they may.
+
+        ``rrext_credentials_create`` asks this before a credential is added
+        for the caller's home team or org: every member's runs may use such a
+        credential, as they use the team's or org's environment, so the same
+        roles write both. A person's own credential needs no role.
+
+        This default reads the session's roles: ``org.admin`` for the org
+        (``resolve_org_permissions``), ``team.admin`` on the team
+        (``resolve_team_permissions``, which an org admin holds on every team).
+        The SaaS edition overrides it with the live checks its environment
+        writes use, which also refuse a credential that may not act as an
+        admin (a delegated OAuth token, a key pinned elsewhere).
+
+        Args:
+            conn: The ``TaskConn`` of the request (``_account_info`` is the caller).
+            scope_kind: ``user``, ``team`` or ``org``.
+            scope_id: The user's, team's or org's id.
+
+        Returns:
+            The refusal, a sentence for the caller, or None to allow.
+        """
+        from .models import resolve_org_permissions, resolve_team_permissions
+
+        info = getattr(conn, '_account_info', None)
+        if info is None:
+            return 'Not authenticated'
+        if scope_kind == 'org':
+            return None if resolve_org_permissions(info) else 'Only an org admin adds a credential for the whole org'
+        if scope_kind == 'team':
+            try:
+                permissions = resolve_team_permissions(info, scope_id)
+            except PermissionError:
+                permissions = []
+            return None if 'team.admin' in permissions else 'Only a team admin adds a credential for the team'
+        return None
+
     # =========================================================================
     # CONCRETE DEFAULTS — no-op in OSS; SaaS overrides all three
     # =========================================================================

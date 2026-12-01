@@ -75,6 +75,7 @@ from .commands.cmd_misc import MiscCommands
 from .commands.cmd_cprofile import CProfileCommands
 from .commands.cmd_account import AccountCommands
 from .commands.cmd_app import AppCommands
+from .commands.cmd_credentials import CredentialsCommands
 from .commands.cmd_public import PublicCommands
 from .commands.cmd_deploy import DeployCommands
 from .commands.cmd_pipe import DeployPipeCommands
@@ -174,6 +175,7 @@ class TaskConn(
     CProfileCommands,
     AccountCommands,
     AppCommands,
+    CredentialsCommands,
     PublicCommands,
     DeployCommands,
     DeployPipeCommands,
@@ -213,6 +215,7 @@ class TaskConn(
     - CProfileCommands: cProfile process profiling (start, stop, status, report)
     - AccountCommands: Account management (profile, keys, organizations, teams, billing)
     - AppCommands: App marketplace (developer, submission, catalog, admin, pricing)
+    - CredentialsCommands: The per-node credential picker's keyring (usable, state, pick, create, test)
     - DAPConn: Base DAP protocol implementation and transport handling
 
     Attributes:
@@ -266,6 +269,7 @@ class TaskConn(
         CProfileCommands.__init__(self, connection_id, server, transport, **kwargs)
         AccountCommands.__init__(self, connection_id, server, transport, **kwargs)
         AppCommands.__init__(self, connection_id, server, transport, **kwargs)
+        CredentialsCommands.__init__(self, connection_id, server, transport, **kwargs)
         DeployCommands.__init__(self, connection_id, server, transport, **kwargs)
         DeployPipeCommands.__init__(self, connection_id, server, transport, **kwargs)
         LogCommands.__init__(self, connection_id, server, transport, **kwargs)
