@@ -119,6 +119,23 @@ test("the Add dialog renders the credential's fields with the form's widgets, th
 	assert.match(markup, />Save</);
 });
 
+test('an Add dialog open on a line that becomes disabled starts no new save', () => {
+	/**
+	 * Draws the dialog over a line in the given state.
+	 *
+	 * @param disabled - Whether the line is disabled.
+	 * @returns The markup.
+	 */
+	const draw = (disabled: boolean): string =>
+		renderToStaticMarkup(
+			<CredentialsProvider api={createMemoryCredentialsApi()} pipelineKey="acme.docBrain">
+				<AddCredentialDialog type="qdrant" fields={FIELDS} disabled={disabled} onCreated={noop} onClose={noop} />
+			</CredentialsProvider>
+		);
+	assert.match(draw(false), /<button type="button">Save<\/button>/);
+	assert.match(draw(true), /<button type="button" disabled="">Save<\/button>/);
+});
+
 test('the Add dialog says so when the fields are not resolved, and cannot save', () => {
 	const markup = renderToStaticMarkup(
 		<CredentialsProvider api={createMemoryCredentialsApi()} pipelineKey="acme.docBrain">

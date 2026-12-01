@@ -117,6 +117,8 @@ export interface IAddCredentialDialogProps {
 	type: string;
 	/** The credential's resolved fields, or null when the engine has not resolved them. */
 	fields: ServiceProperty[] | null;
+	/** The line is disabled (the panel is saving, the canvas is locked): no new save starts. */
+	disabled?: boolean;
 	/** Called with the new credential as soon as it is saved (the line picks it). */
 	onCreated: (credential: CredentialSummary) => void | Promise<void>;
 	/** Closes the dialog. */
@@ -136,7 +138,7 @@ type Phase = 'editing' | 'saving' | 'testing' | 'tested';
  * @param props - {@link IAddCredentialDialogProps}.
  * @returns The dialog.
  */
-export default function AddCredentialDialog({ type, fields, onCreated, onClose }: IAddCredentialDialogProps): ReactElement {
+export default function AddCredentialDialog({ type, fields, disabled = false, onCreated, onClose }: IAddCredentialDialogProps): ReactElement {
 	const host = useCredentialsHost();
 	const formRef = useRef<INodeConfigFormHandle | null>(null);
 	const typeLabel = credentialTypeLabel(type);
@@ -187,8 +189,9 @@ export default function AddCredentialDialog({ type, fields, onCreated, onClose }
 	 * @param values - The fields' config tree, validated by the form.
 	 */
 	const persist = async (values: IConfigTree): Promise<void> => {
-		// The name is checked here too (the form validates only the fields), and a sign-in branch is never saved without its grant
-		if (!host || !fields || name.trim().length === 0 || signInRequired(fields, values)) return;
+		// The name is checked here too (the form validates only the fields), a sign-in branch is never
+		// saved without its grant, and a disabled line starts no save
+		if (!host || !fields || disabled || name.trim().length === 0 || signInRequired(fields, values)) return;
 		setPhase('saving');
 		setError(null);
 
@@ -238,7 +241,7 @@ export default function AddCredentialDialog({ type, fields, onCreated, onClose }
 				<Button variant="ghost" small disabled={busy} onClick={handleClose}>
 					Cancel
 				</Button>
-				<Button variant="primary" small disabled={busy || !fields || !host || needsSignIn} onClick={handleSave}>
+				<Button variant="primary" small disabled={busy || disabled || !fields || !host || needsSignIn} onClick={handleSave}>
 					{phase === 'saving' ? 'Saving…' : phase === 'testing' ? 'Testing…' : 'Save'}
 				</Button>
 			</>

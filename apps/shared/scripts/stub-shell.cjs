@@ -20,7 +20,7 @@
  * Banner as a status or alert div carrying its variant; StatusDot as a span
  * carrying its variant; AnchoredPopup in place while open and nothing while
  * closed; PopupRow as its content; InputField as a native input; ToggleGroup
- * as its pressed-state buttons),
+ * as its pressed-state buttons; useLatest as the shell's latest-value ref),
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
  * serves and no copy can drift), and leaves every other export undefined,
@@ -61,6 +61,12 @@ const stub = {
 	Banner: ({ variant, children }) => {
 		const role = variant === 'error' ? 'alert' : 'status';
 		return React.createElement('div', { role, 'data-variant': variant }, children);
+	},
+	// The latest-value ref, as the shell's own hook keeps it.
+	useLatest: (value) => {
+		const ref = React.useRef(value);
+		ref.current = value;
+		return ref;
 	},
 	// The state dot: an empty span carrying its variant.
 	StatusDot: ({ variant }) => React.createElement('span', { 'data-variant': variant }),

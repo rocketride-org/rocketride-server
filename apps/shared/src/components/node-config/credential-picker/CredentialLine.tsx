@@ -40,7 +40,7 @@
 
 import { CSSProperties, KeyboardEvent, ReactElement, RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
-import { AnchoredPopup, Banner, Button, PopupRow, StatusDot, commonStyles } from 'shell';
+import { AnchoredPopup, Banner, Button, PopupRow, StatusDot, commonStyles, useLatest } from 'shell';
 
 import { fieldStyles } from '../widgets/PropertyField';
 import type { CredentialSummary, CredentialsApi, NodeCredentialState } from './api';
@@ -200,7 +200,7 @@ export interface ICredentialLineViewProps {
 	loadError: string | null;
 	/** Why the latest pick failed, if it did. */
 	actionError: string | null;
-	/** No action may start: the panel is saving, the canvas is locked, or a pick is in flight. */
+	/** No action, Retry included, may start: the panel is saving, the canvas is locked, or a pick or load is in flight. */
 	inert: boolean;
 	/** Whether the person opened the dropdown. */
 	menuOpen: boolean;
@@ -222,6 +222,8 @@ export interface ICredentialLineViewProps {
 export interface ILoadGuard {
 	/** The credential the automatic pick was already tried with, so it is tried once. */
 	tried: { current: string | null };
+	/** The automatic pick still in flight, which a later load waits for before it reads the state. */
+	pending: { current: Promise<unknown> | null };
 	/** Whether this load is still the line's latest. */
 	isCurrent: () => boolean;
 }
@@ -285,7 +287,9 @@ export function credentialLineKey(host: ICredentialsHost | null, nodeId: string 
  * Loads one line: the node's state and the usable credentials, picking the
  * only usable credential when nothing is picked. A load that is no longer the
  * line's latest stops before it picks anything and returns nothing, so an
- * older load never sends a pick after a newer one has shown its answer.
+ * older load never sends a pick after a newer one has shown its answer. A
+ * load that starts while an automatic pick is in flight waits for it, so it
+ * never shows "nothing picked" for a pick the server is about to record.
  *
  * @param host - The keyring and pipeline.
  * @param nodeId - The node's component id.
@@ -294,21 +298,31 @@ export function credentialLineKey(host: ICredentialsHost | null, nodeId: string 
  * @returns The snapshot to show, or null when the load was superseded.
  */
 export async function loadCredentialLine(host: ICredentialsHost, nodeId: string, type: string, guard: ILoadGuard): Promise<ILineSnapshot | null> {
-	// Step 1: the server's state for this person and node, and what they may pick
+	// Step 1: an automatic pick another load sent is waited for (its failure is that load's to report)
+	if (guard.pending.current) await guard.pending.current.catch(() => undefined);
+
+	// Step 2: the server's state for this person and node, and what they may pick
 	const [first, usable] = await Promise.all([host.api.state(host.pipelineKey, nodeId), host.api.usable(type)]);
 	if (!guard.isCurrent()) return null;
 	let state = first;
 
-	// Step 2: exactly one usable credential and nothing picked: it is picked, once, and
+	// Step 3: exactly one usable credential and nothing picked: it is picked, once, and
 	// the server is asked again, since the pick is what it records
 	const single = autoPickCandidate(state, usable);
 	if (single && guard.tried.current !== single.id) {
 		guard.tried.current = single.id;
-		await host.api.pick(host.pipelineKey, nodeId, single.id);
+		const sent = host.api.pick(host.pipelineKey, nodeId, single.id);
+		guard.pending.current = sent;
+		try {
+			await sent;
+		} finally {
+			// Only this load's own pick is cleared: a later one may have replaced it
+			if (guard.pending.current === sent) guard.pending.current = null;
+		}
 		state = await host.api.state(host.pipelineKey, nodeId);
 	}
 
-	// Step 3: the answer, unless a newer load started meanwhile
+	// Step 4: the answer, unless a newer load started meanwhile
 	return guard.isCurrent() ? { state, usable } : null;
 }
 
@@ -345,28 +359,38 @@ function LineState({ host, decl, nodeId, disabled = false }: ILineStateProps): R
 	const [loadError, setLoadError] = useState<string | null>(null);
 	const [actionError, setActionError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
+	const [loading, setLoading] = useState(false);
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [adding, setAdding] = useState(false);
+	// The disabled state as it is now, for a pick that resolves after the render that started it
+	const disabledNow = useLatest(disabled);
 
 	// The latest load wins: an older one (a Retry pressed twice, an unmount) neither picks nor shows
 	const generation = useRef(0);
 	// The automatic pick is tried once per credential, so a server that still
 	// reports nothing picked shows Choose… rather than picking in a loop
 	const autoPicked = useRef<string | null>(null);
+	// The automatic pick in flight, which a later load waits for
+	const pendingPick = useRef<Promise<unknown> | null>(null);
 
 	/** Loads the node's state and the usable credentials, picking the only one when nothing is picked. */
 	const load = useCallback(async (): Promise<void> => {
 		if (!host || !nodeId) return;
 		const ticket = ++generation.current;
 		const isCurrent = (): boolean => ticket === generation.current;
+		// While a load runs the line is inert: no Retry, pick or Add starts beside it
+		setLoading(true);
 		try {
 			// A superseded load comes back empty: it neither picked nor shows anything
-			const snapshot = await loadCredentialLine(host, nodeId, decl.type, { tried: autoPicked, isCurrent });
+			const snapshot = await loadCredentialLine(host, nodeId, decl.type, { tried: autoPicked, pending: pendingPick, isCurrent });
 			if (!snapshot) return;
 			setLoaded(snapshot);
 			setLoadError(null);
 		} catch (caught) {
 			if (isCurrent()) setLoadError(errorMessage(caught));
+		} finally {
+			// The latest load ends the inert spell; a superseded one leaves it to the newer
+			if (isCurrent()) setLoading(false);
 		}
 	}, [host, nodeId, decl.type]);
 
@@ -386,7 +410,8 @@ function LineState({ host, decl, nodeId, disabled = false }: ILineStateProps): R
 	 */
 	const choose = useCallback(
 		async (credentialId: string): Promise<void> => {
-			if (!host || !nodeId) return;
+			// A disabled line picks nothing, even for a credential its Add dialog just saved
+			if (!host || !nodeId || disabledNow.current) return;
 			setMenuOpen(false);
 			setBusy(true);
 			setActionError(null);
@@ -400,7 +425,7 @@ function LineState({ host, decl, nodeId, disabled = false }: ILineStateProps): R
 				setBusy(false);
 			}
 		},
-		[host, nodeId, load]
+		[host, nodeId, load, disabledNow]
 	);
 
 	/** Opens the Add dialog from the dropdown. */
@@ -420,7 +445,8 @@ function LineState({ host, decl, nodeId, disabled = false }: ILineStateProps): R
 	}
 
 	// --- The line, and the Add dialog over it ------------------------------------
-	const inert = disabled || busy;
+	// Nothing starts while the line is disabled, a pick is in flight, or a load is
+	const inert = disabled || busy || loading;
 	return (
 		<>
 			<CredentialLineView
@@ -432,7 +458,10 @@ function LineState({ host, decl, nodeId, disabled = false }: ILineStateProps): R
 				inert={inert}
 				menuOpen={menuOpen}
 				anchorRef={anchorRef}
-				onRetry={() => void load()}
+				onRetry={() => {
+					// An inert line does not reload: a reload may pick the only credential
+					if (!inert) void load();
+				}}
 				onToggleMenu={() => setMenuOpen((open) => !open)}
 				onCloseMenu={() => setMenuOpen(false)}
 				onChoose={(credentialId) => {
@@ -441,7 +470,7 @@ function LineState({ host, decl, nodeId, disabled = false }: ILineStateProps): R
 				}}
 				onAdd={openAdd}
 			/>
-			{adding && <AddCredentialDialog type={decl.type} fields={credentialFieldSchema(decl)} onCreated={(credential) => choose(credential.id)} onClose={() => setAdding(false)} />}
+			{adding && <AddCredentialDialog type={decl.type} fields={credentialFieldSchema(decl)} disabled={disabled} onCreated={(credential) => choose(credential.id)} onClose={() => setAdding(false)} />}
 		</>
 	);
 }
@@ -449,8 +478,8 @@ function LineState({ host, decl, nodeId, disabled = false }: ILineStateProps): R
 /**
  * Draws the line from what was loaded: the first load's progress or failure,
  * then the line by its view with the dropdown. A later load that fails keeps
- * the last answer on show with the error and Retry under it; a disabled line
- * keeps its dropdown closed.
+ * the last answer on show with the error and Retry under it; an inert line
+ * keeps its dropdown closed and its Retry disabled.
  *
  * @param props - {@link ICredentialLineViewProps}.
  * @returns The line.
@@ -465,7 +494,7 @@ export function CredentialLineView({ typeLabel, labelId, snapshot, loadError, ac
 					<Banner variant="error">
 						<div style={styles.bannerRow}>
 							<span style={styles.bannerText}>Could not read your {typeLabel} credentials: {loadError}</span>
-							<Button variant="secondary" small onClick={onRetry}>
+							<Button variant="secondary" small disabled={inert} onClick={onRetry}>
 								Retry
 							</Button>
 						</div>
@@ -563,7 +592,7 @@ export function CredentialLineView({ typeLabel, labelId, snapshot, loadError, ac
 					<Banner variant="error">
 						<div style={styles.bannerRow}>
 							<span style={styles.bannerText}>Could not refresh your {typeLabel} credentials: {loadError}</span>
-							<Button variant="secondary" small onClick={onRetry}>
+							<Button variant="secondary" small disabled={inert} onClick={onRetry}>
 								Retry
 							</Button>
 						</div>
