@@ -92,10 +92,11 @@ Then ask "Which RocketRide components can I use?" Claude should call
 If you added RocketRide in claude.ai and Claude Code is signed in with the same
 claude.ai account, it is already there. Run `/mcp` and look for RocketRide in
 the claude.ai list. In an organization, use that one, so your owner's tool
-settings apply. If you added RocketRide in Claude Code earlier, remove that copy
-with `claude mcp remove rocketride`: it hides the connector.
+settings apply. A RocketRide server you added in Claude Code earlier hides that
+connector: find its name with `claude mcp list` and run
+`claude mcp remove <name>` in each project where you added it.
 
-Otherwise, add it in Claude Code:
+Only if you cannot use a claude.ai connector, add it in Claude Code:
 
 ```bash
 claude mcp add --transport http rocketride --scope user \
