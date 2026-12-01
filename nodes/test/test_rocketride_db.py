@@ -36,6 +36,7 @@ loaded from disk with ``rocketlib`` and heavy drivers stubbed, mirroring
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
 import json
 import sys
@@ -396,25 +397,37 @@ class TestRocketrideSqlConnection:
         assert len(warnings) == 1 and 'the org scope takes no target' in warnings[0]
 
 
-class TestSqlEnginePoolSize:
-    """PgBouncer pools the cloud node's connections, so its engine stays small."""
+class TestSqlEnginePoolsNothing:
+    """The cloud node keeps no pool: each pipe opens its own connection and closes it when the pipe ends."""
 
-    def test_rocketride_sql_keeps_a_two_plus_two_pool(self, monkeypatch):
+    def test_rocketride_sql_builds_an_engine_without_a_pool(self, monkeypatch):
+        """The engine is the DSN and the dialect; PgBouncer in front of the tenant database does the pooling."""
         glb = _sql_iglobal()
         _deliver(monkeypatch)
         db_global = sys.modules['ai.common.database.db_global_base']
         calls = []
-        monkeypatch.setattr(db_global, 'create_engine', lambda url, **kw: calls.append(kw) or types.SimpleNamespace())
-        tx_registry = types.ModuleType('ai.common.database.tx_registry')
-        tx_registry.TransactionRegistry = lambda *a, **kw: None
-        monkeypatch.setitem(sys.modules, 'ai.common.database.tx_registry', tx_registry)
-        monkeypatch.setattr(type(glb), '_getDatabaseSchema', lambda self: {})
-        monkeypatch.setattr(type(glb), '_getTableSchema', lambda self, table: {})
+
+        @contextlib.contextmanager
+        def connect():
+            """The one connection beginGlobal opens to reflect the schema."""
+            yield types.SimpleNamespace()
+
+        # The engine is recorded rather than connected; the reflection reads nothing. It names its
+        # dialect as a real engine does, since the base reads it to decide the SQLite transaction setup
+        dialect = types.SimpleNamespace(name='postgresql')
+        monkeypatch.setattr(
+            db_global,
+            'create_engine',
+            lambda url, **kw: calls.append(kw) or types.SimpleNamespace(connect=connect, dialect=dialect),
+        )
+        monkeypatch.setattr(type(glb), '_getDatabaseSchema', lambda self, conn: {})
+        monkeypatch.setattr(type(glb), '_getTableSchema', lambda self, conn, table: [])
         glb.glb = types.SimpleNamespace(logicalType='rocketride_sql', connConfig={'table': 'widgets'})
         glb.beginGlobal()
+
         assert len(calls) == 1
-        assert calls[0]['pool_size'] == 2
-        assert calls[0]['max_overflow'] == 2
+        assert calls[0] == {'poolclass': db_global.NullPool}
+        assert not hasattr(type(glb), 'POOL_SIZE') and not hasattr(type(glb), 'MAX_OVERFLOW')
 
 
 # ---------------------------------------------------------------------------

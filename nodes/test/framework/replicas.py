@@ -40,14 +40,21 @@ harness builds the closest thing in one process:
   the node doors (``ai.modules.task.node_doors``) over one ``StateStore`` and
   one file store of its own (a fresh root per server), dispatched through the
   real channel handler. A request carries only its binding's
-  ``correlationId``; the server names the owning control from the bindings it
-  admitted, exactly as EaaS does before it forwards a binding's first frame.
+  ``correlationId``; the server names the owning control AND the binding's
+  caller from the bindings it admitted, exactly as EaaS records them before
+  it forwards a binding's first frame (``TaskEngine.admit_binding``).
+
+Whose data a door reaches is the server's own resolver
+(``door_scope.resolve_door_scope``), so the harness resolves exactly as the
+server does: a call with a caller (the default: the control's own user, or a
+``Caller`` the call names) reaches that caller's scopes, and a callerless call
+(a listener or a scan) the rung its control was started from.
 
 ``run`` plays a list of ``Call``s on the given replicas in turn; a test plays
 the same list alternately on two replicas and on one reference replica of a
 fresh server, and asserts the answers are identical (the balancer test) and
-that no owner's answers move when another owner's calls are interleaved (the
-leak test).
+that no caller's answers move when another caller's calls are interleaved
+(the leak test).
 """
 
 from __future__ import annotations
@@ -62,15 +69,16 @@ import tempfile
 import threading
 import types
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import rocketlib
 from rocketlib import APERR, Ec, IGlobalBase
 
-from ai.account.audience import compose_owner
+from ai.account.models import AccountInfo, home_team
 from ai.account.state_store import MemoryStateStore, install_state_store
 from ai.account.store import Store
 from ai.account.store_providers.filesystem import FilesystemStore
@@ -87,18 +95,63 @@ NODES_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes'
 
 
 @dataclass(frozen=True)
+class Caller:
+    """
+    The account of a request's caller, as the server records it with the binding (``TaskEngine.binding_caller``).
+
+    Attributes:
+        userId: The caller.
+        orgId: The caller's organization: every scope of the caller is in it.
+        teams: The caller's teams as ``(id, name)``, the default (home) team
+            first; empty for a caller with no team.
+        devTeam: The caller's development team (``AccountInfo.devTeam``),
+            '' for none: the team a run's environment falls back to when the
+            caller has no home team.
+    """
+
+    userId: str
+    orgId: str
+    teams: Tuple[Tuple[str, str], ...] = (('team-1', 'team-1'),)
+    devTeam: str = ''
+
+    def account(self) -> AccountInfo:
+        """
+        The account the server resolves the caller's scopes from.
+
+        Returns:
+            An ``AccountInfo`` naming the user, the org and its team
+            membership, the team order putting the first team first (so it is
+            the caller's default team, ``models.home_team``), and the
+            development team.
+        """
+        # Step 1: the membership a named team resolves inside, by the session's own shape
+        teams = [{'id': ident, 'name': name, 'permissions': []} for ident, name in self.teams]
+
+        # Step 2: the account; the stored team order makes the first team the default
+        return AccountInfo(
+            userId=self.userId,
+            organization={'id': self.orgId, 'name': self.orgId, 'permissions': [], 'teams': teams},
+            teamOrder=[ident for ident, _ in self.teams],
+            devTeam=self.devTeam,
+        )
+
+
+@dataclass(frozen=True)
 class Owner:
     """
-    A control as the server's record carries it: everything the node doors read.
+    A control as the server's record carries it: everything the node doors read of it.
 
     Attributes:
         orgId: The control's organization.
-        userId: The control's user.
-        teamId: The control's team.
+        userId: The control's user (and, by default, the caller of its calls).
+        teamId: The control's team (and, by default, its caller's default team).
         address: The pipe address (``developerId.pipelineId.source``).
         rung: The rung that answered.
-        owner_kind: ``'user'`` or ``'team'``.
-        project_id: The pipeline's short id.
+        owner_kind: ``'user'`` (a person's run), ``'team'`` (a team
+            deployment) or ``'org'`` (an org deployment).
+        env_team: The run's team layer (the server's TaskControl.env_team):
+            what ``@team`` reaches in a callerless run of a person's control;
+            the control's team when left empty.
         ttl: The control's idle ttl (0 = no idle limit; its state values then live the longest ttl).
         config: The node's stored config for this control.
         control_id: The control's transient id.
@@ -110,51 +163,79 @@ class Owner:
     address: str = 'acme.monitor.webhook'
     rung: str = 'spec'
     owner_kind: str = 'user'
-    project_id: str = 'monitor'
+    env_team: str = ''
     ttl: int = 0
     config: Tuple[Tuple[str, Any], ...] = ()
     control_id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
+    def __post_init__(self) -> None:
+        """A control with no team layer named takes its own team as its layer, as a person's Play does."""
+        # Frozen: the default is set through object.__setattr__, once, at construction
+        if not self.env_team:
+            object.__setattr__(self, 'env_team', self.teamId)
+
     @property
     def owner_type(self) -> str:
-        """``'team'`` or ``'user'`` (the server's TaskControl.owner_type)."""
+        """``'user'``, ``'team'`` or ``'org'`` (the server's TaskControl.owner_type)."""
         return self.owner_kind
 
     @property
     def owner_id(self) -> str:
-        """The owning user or team (the server's TaskControl.owner_id)."""
-        return self.teamId if self.owner_kind == 'team' else self.userId
-
-    @property
-    def owner(self) -> str:
-        """The kind-qualified owner the state doors key by (the server's TaskControl.owner)."""
-        return compose_owner(self.owner_type, self.owner_id) if self.owner_id else ''
+        """The owning user, team or org (the server's TaskControl.owner_id)."""
+        return {'team': self.teamId, 'org': self.orgId}.get(self.owner_kind, self.userId)
 
     @property
     def key(self) -> str:
         """The control's registry key, its control id (the server's TaskControl.key): file handles are owned by it."""
         return self.control_id
 
-    @property
-    def roots(self) -> Tuple[Any, ...]:
-        """The roots the pipeline declared (the server's TaskControl.roots): a harness control declares none."""
-        return ()
+    def caller(self) -> Caller:
+        """The caller of this control's calls when a call names none: its own user, in its org, of its team."""
+        return Caller(userId=self.userId, orgId=self.orgId, teams=((self.teamId, self.teamId),))
 
 
 @dataclass
 class Call:
     """
-    One request: who calls, with which per-call params, and what reaches the node.
+    One request: which control serves it, who calls, with which per-call params, and what reaches the node.
 
     Attributes:
-        owner: The calling control.
+        owner: The control that serves the call.
         invoke: ``(instance) -> None``: drives the node (``writeText``, ...).
         params: The admitted params of the node, by leaf path.
+        caller: The request's caller; None for the control's own user (``Owner.caller``).
+        callerless: True for a run with no caller (a listener or a scan): the
+            binding is admitted with no caller, so its doors resolve through
+            the control's rung.
     """
 
     owner: Owner
     invoke: Callable[[Any], None]
     params: Dict[str, Any] = field(default_factory=dict)
+    caller: Optional[Caller] = None
+    callerless: bool = False
+
+    def account(self) -> Optional[AccountInfo]:
+        """The account the server records as the binding's caller: None for a callerless run."""
+        return _account(self.owner, self.caller, self.callerless)
+
+
+def _account(owner: Owner, caller: Optional[Caller], callerless: bool) -> Optional[AccountInfo]:
+    """
+    The caller account a binding is admitted with.
+
+    Args:
+        owner: The control serving the binding.
+        caller: The caller the binding names; None for the control's own user.
+        callerless: True for a run with no caller.
+
+    Returns:
+        None for a callerless run, else the caller's account.
+    """
+    # A callerless run has no account; a request's is the one it names, else the control's own user
+    if callerless:
+        return None
+    return (caller or owner.caller()).account()
 
 
 # ==== The server both replicas reach =============================================
@@ -195,6 +276,10 @@ class ReplicaEngine:
         """The control that owns a binding of this engine: admitted bindings only, as on a shared engine."""
         return self._server.owner_of(self.engine_id, correlation_id)
 
+    def binding_caller(self, correlation_id: Any) -> Optional[AccountInfo]:
+        """The caller recorded with a binding of this engine; None for one admitted with no caller, or unknown."""
+        return self._server.caller_of(self.engine_id, correlation_id)
+
 
 class ReplicaServer:
     """
@@ -208,8 +293,11 @@ class ReplicaServer:
 
     def __init__(self) -> None:
         """Start with an empty store and no bindings."""
+        # The state store, and per (engine, binding) the control and the caller it was admitted with
         self.state = MemoryStateStore()
         self._owners: Dict[Tuple[int, str], Owner] = {}
+        self._callers: Dict[Tuple[int, str], Optional[AccountInfo]] = {}
+        # Engine launch ids, the engine serving the current request, and the file store set up on entry
         self._engines = itertools.count(1)
         self._current: contextvars.ContextVar = contextvars.ContextVar('replica_engine')
         self._files_root: Optional[str] = None
@@ -242,17 +330,93 @@ class ReplicaServer:
         """A new engine launch of this server."""
         return ReplicaEngine(self, next(self._engines))
 
-    def admit(self, engine: ReplicaEngine, correlation_id: str, owner: Owner) -> None:
-        """Record that a binding belongs to a control (what EaaS does before the binding's first frame)."""
+    def node_storage(self, kind: str, ident: str) -> Path:
+        """
+        Where one scope's ``.node-storage`` folder lies on this server's disk.
+
+        Args:
+            kind: ``'user'``, ``'team'`` or ``'org'``.
+            ident: The user, team or org id.
+
+        Returns:
+            ``<root>/users|teams|orgs/<id>/files/.node-storage`` (it may not exist yet).
+        """
+        # The physical layout of the filesystem store (file_store.node_storage_root)
+        top = {'user': 'users', 'team': 'teams', 'org': 'orgs'}[kind]
+        return Path(self._files_root) / top / ident / 'files' / '.node-storage'
+
+    def files_on_disk(self) -> List[Path]:
+        """
+        Every file this server's store holds, relative to its root, sorted: what a leak test scans.
+
+        The filesystem store's own bookkeeping beside a file (its ``.<name>.lock``
+        lock file, a ``.<name>.*.new`` write in progress) is left out: no node names it.
+        """
+        # Every regular file under the root, less the store's lock and temporary files
+        root = Path(self._files_root)
+        found = [path for path in root.rglob('*') if path.is_file()]
+        own = [path for path in found if not (path.name.startswith('.') and path.name.endswith(('.lock', '.new')))]
+        return sorted(path.relative_to(root) for path in own)
+
+    def admit(self, engine: ReplicaEngine, correlation_id: str, owner: Owner, caller: Optional[AccountInfo]) -> None:
+        """
+        Record a binding's control and caller (what EaaS does before the binding's first frame).
+
+        Args:
+            engine: The engine the binding is sent to.
+            correlation_id: The binding's request id.
+            owner: The control the binding runs under.
+            caller: The account of the request that opens it; None for a run with no caller.
+        """
+        # Both from one admission, as TaskEngine.admit_binding records them
         self._owners[(engine.engine_id, correlation_id)] = owner
+        self._callers[(engine.engine_id, correlation_id)] = caller
 
     def end(self, engine: ReplicaEngine, correlation_id: str) -> None:
-        """Forget a binding that ended."""
+        """Forget a binding that ended: its control and its caller."""
         self._owners.pop((engine.engine_id, correlation_id), None)
+        self._callers.pop((engine.engine_id, correlation_id), None)
 
     def owner_of(self, engine_id: int, correlation_id: Any) -> Optional[Owner]:
         """The control owning a binding, or None."""
         return self._owners.get((engine_id, correlation_id)) if isinstance(correlation_id, str) else None
+
+    def caller_of(self, engine_id: int, correlation_id: Any) -> Optional[AccountInfo]:
+        """The caller recorded with a binding, or None (no caller, or no such binding)."""
+        return self._callers.get((engine_id, correlation_id)) if isinstance(correlation_id, str) else None
+
+    @contextmanager
+    def binding(
+        self,
+        owner: Owner,
+        caller: Optional[Caller] = None,
+        callerless: bool = False,
+        engine: Optional[ReplicaEngine] = None,
+    ) -> Iterator[str]:
+        """
+        One admitted binding whose requests this server serves for the duration of the block.
+
+        Args:
+            owner: The control the binding runs under.
+            caller: The request's caller; None for the control's own user.
+            callerless: True for a run with no caller.
+            engine: The engine the binding is sent to; a new launch when None.
+
+        Yields:
+            The binding's ``correlationId``: what a node's door built over it carries.
+        """
+        # Step 1: the binding admitted with its control and caller, and its engine marked as serving
+        engine = engine or self.engine()
+        correlation_id = uuid.uuid4().hex
+        self.admit(engine, correlation_id, owner, _account(owner, caller, callerless))
+        token = self.serving(engine)
+
+        # Step 2: the block runs; every exit unmarks the engine and ends the binding
+        try:
+            yield correlation_id
+        finally:
+            self.done(token)
+            self.end(engine, correlation_id)
 
     def serving(self, engine: ReplicaEngine) -> contextvars.Token:
         """Mark the engine whose node is making requests now."""
@@ -415,12 +579,23 @@ class Replica:
         Returns:
             What the node forwarded downstream, in order.
         """
+        # Step 1: the binding, admitted with its control and the caller the server records
         trace_id = next(self._traces)
         correlation_id = uuid.uuid4().hex
         owner = call.owner
-        self.server.admit(self.engine, correlation_id, owner)
-        # From the admit on, every exit ends the binding; the serving mark is
-        # undone only when this call set it
+        account = call.account()
+        self.server.admit(self.engine, correlation_id, owner, account)
+
+        # Step 2: the identity the caller context names: the caller's, or the control's on a callerless run.
+        # The team is the run's team layer, as the server stamps it (control.env_team): the caller's home
+        # team, else their development team, else none; for a run with no caller, the control's layer
+        organization = (account.organization or {}) if account is not None else {}
+        user_id = account.userId if account is not None else owner.userId
+        org_id = str(organization.get('id') or owner.orgId)
+        team_id = (home_team(account) or account.devTeam or '') if account is not None else owner.env_team
+
+        # Step 3: the call; from the admit on, every exit ends the binding, and
+        # the serving mark is undone only when this call set it
         token = None
         try:
             instance = self._instance_class()
@@ -430,9 +605,9 @@ class Replica:
             # The engine's one write: the server-set caller context of this binding
             instance._caller = {
                 'controlId': owner.control_id,
-                'userId': owner.userId,
-                'teamId': owner.teamId,
-                'orgId': owner.orgId,
+                'userId': user_id,
+                'teamId': team_id,
+                'orgId': org_id,
                 'address': owner.address,
                 'rung': owner.rung,
                 'params': {self.node_id: dict(call.params)},
@@ -440,6 +615,8 @@ class Replica:
                 'traceLevel': 'none',
                 'correlationId': correlation_id,
             }
+            # The engine's order: the engine marked as serving, beginInstance, the
+            # lane call (a preventDefault is a normal return), endInstance
             token = self.server.serving(self.engine)
             if hasattr(instance, 'beginInstance'):
                 instance.beginInstance()

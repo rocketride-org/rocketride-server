@@ -58,6 +58,7 @@ import ConditionalRender from '../../ConditionalRender';
 import { INodeData, IService, IServiceCatalog, IServiceLane, INodeLayout, IServiceCapabilities, ITaskState } from '../../../types';
 import { openToolNotesFor } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import { pipelineExampleParams } from 'shared/tools/pipelines/panels/params/callExamples';
+import { sourceInputLanes } from 'shared/tools/pipelines/panels/params/callBody';
 
 import NodeTop from './top';
 import NodeHeader from './header';
@@ -222,6 +223,13 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 	);
 
 	/**
+	 * A source's endpoint modal: the lanes it accepts, which decide the HTTP
+	 * example's body: its service's declared lanes, narrowed to the ones a
+	 * node on the canvas reads from it.
+	 */
+	const endpointLanes = useMemo(() => (isSourceNode ? sourceInputLanes(service, id, nodes.map((node) => ({ input: node.data.input }))) : undefined), [isSourceNode, service, id, nodes]);
+
+	/**
 	 * How work reaches this source, as its service declares it in the catalog
 	 * summary (the SDK's `ServiceSummary.sourceKind`). The shell's `IService`
 	 * does not name the field; the raw catalog entry carries it, and
@@ -266,7 +274,7 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 
 			{/* Pipeline execution status — persists after completion for source nodes */}
 			<ConditionalRender condition={hasStatus}>
-				<NodeStatus componentProvider={id} isSourceNode={isSourceNode} taskStatus={taskStatus} componentPipeCounts={componentPipeCounts} totalPipes={totalPipes} onOpenStatus={onOpenStatus} onOpenLink={onOpenLink} serverHost={serverHost} onOpenTool={onOpenTool} openTools={openTools} onCreateEndpointKey={onCreateEndpointKey} displayName={displayTitle} params={endpointParams} startTool={startTool.button} onStartTool={startTool.onStart} startToolBusy={startTool.busy} waitText={startTool.waitText} />
+				<NodeStatus componentProvider={id} isSourceNode={isSourceNode} taskStatus={taskStatus} componentPipeCounts={componentPipeCounts} totalPipes={totalPipes} onOpenStatus={onOpenStatus} onOpenLink={onOpenLink} serverHost={serverHost} onOpenTool={onOpenTool} openTools={openTools} onCreateEndpointKey={onCreateEndpointKey} displayName={displayTitle} params={endpointParams} lanes={endpointLanes} startTool={startTool.button} onStartTool={startTool.onStart} startToolBusy={startTool.busy} waitText={startTool.waitText} />
 			</ConditionalRender>
 
 			{/* Spacer to reserve vertical space for invoke source labels */}

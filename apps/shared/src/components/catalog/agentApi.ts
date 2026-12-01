@@ -32,6 +32,8 @@ export type InterfacesAnswer = {
 	interfaces?: Record<string, Record<string, ReadonlyArray<InterfaceNode> | null | undefined> | null | undefined> | null;
 	/** The per-call parameters, as a caller sees them. */
 	parameters?: ReadonlyArray<ParameterAnswer> | null;
+	/** What each source is, by its address: the lanes its service declares among it. */
+	sources?: Record<string, { lanes?: unknown } | null | undefined> | null;
 };
 
 /** One row of an agent's API: a source a run starts at, or a node a call names. */
@@ -44,6 +46,8 @@ export type ApiRow = {
 	name: string;
 	/** The interfaces the node carries, in the answer's order, without `source`. */
 	interfaces: string[];
+	/** A source's declared input lanes (they decide its call examples' HTTP body); absent when the answer does not say. */
+	lanes?: string[];
 };
 
 /** An agent's API as the panel shows it. */
@@ -122,6 +126,7 @@ function sampleValue(parameter: { type?: unknown; enum?: unknown; minimum?: unkn
  * @returns The API, or null when the answer lists no node and no parameter (the agent has no API to show).
  */
 export function agentApi(answer: InterfacesAnswer | null | undefined, address: string): AgentApi | null {
+	// Step 1: one row per node, gathering the classTypes it is listed under
 	const rows = new Map<string, ApiRow & { source: boolean }>();
 	for (const [nodeAddress, byClass] of Object.entries(answer?.interfaces ?? {})) {
 		for (const [classType, nodes] of Object.entries(byClass ?? {})) {
@@ -140,6 +145,7 @@ export function agentApi(answer: InterfacesAnswer | null | undefined, address: s
 			}
 		}
 	}
+	// Step 2: the per-call parameters, each with the value a call example passes
 	const parameters: ApiParameter[] = [];
 	for (const parameter of Array.isArray(answer?.parameters) ? answer.parameters : []) {
 		if (typeof parameter?.name !== 'string' || !parameter.name) continue;
@@ -152,9 +158,17 @@ export function agentApi(answer: InterfacesAnswer | null | undefined, address: s
 	}
 	if (rows.size === 0 && parameters.length === 0) return null;
 
+	// Step 3: the sources apart from the other nodes; a source carries the
+	// lanes its service declares, when the answer says them
 	const sources: ApiRow[] = [];
 	const nodes: ApiRow[] = [];
-	for (const { source, ...row } of rows.values()) (source ? sources : nodes).push(row);
+	for (const { source, ...row } of rows.values()) {
+		const lanes = source ? answer?.sources?.[row.address]?.lanes : undefined;
+		if (Array.isArray(lanes)) row.lanes = lanes.filter((lane): lane is string => typeof lane === 'string' && lane !== '');
+		(source ? sources : nodes).push(row);
+	}
+
+	// Step 4: the agent's own address, as the answer names it
 	const own = typeof answer?.address === 'string' && answer.address ? answer.address : address;
 	return { address: own, sources, nodes, parameters };
 }

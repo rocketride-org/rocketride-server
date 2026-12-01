@@ -4,9 +4,12 @@
 // =============================================================================
 
 /**
- * Shared fold of `apaevt_task` lifecycle events into the sidebar's task
- * state — used by BOTH hosts (rocket-ui SidebarProvider and the VS Code
- * SidebarWebview) so the dev-view classification exists exactly once.
+ * Shared fold of `apaevt_task` lifecycle events, and of the
+ * `apaevt_status_update` bodies that reach the same lane, into the sidebar's
+ * task state — used by BOTH hosts (rocket-ui SidebarProvider and the VS Code
+ * SidebarWebview) so the dev-view classification exists exactly once. An
+ * `end` ends a run whatever its `reason`, the `'restart'` that announces a
+ * control a restart moved off its engine included.
  *
  * The classification rule: DEPLOY runs are not dev tasks. They belong to
  * their team's deployment (opened from the pipeline's DEPLOY page) and
@@ -16,6 +19,7 @@
  * deploy events whenever a team-scoped subscription is open.
  */
 
+import { TASK_STATE } from '../types';
 import type { ActiveTaskState, UnknownTask } from './types';
 
 // =============================================================================
@@ -36,8 +40,35 @@ export interface TaskLifecycleEvent {
 	runKind?: string;
 	/** Owning team of a deploy run (the stamped body carries the OWNER). */
 	teamId?: string;
+	/**
+	 * Why an `end` ended the run, when the server says: `'restart'` when a
+	 * restart moved the control off its engine (its next request starts it
+	 * again, with a `begin`), else the engine's stop reason (`'user'`, `'ttl'`).
+	 * Every `end` ends the entry alike; the reason is carried for the reader.
+	 */
+	reason?: string;
 	/** Bulk `running` snapshot rows (each row carries its own stamps). */
 	tasks?: Array<{ projectId: string; source: string; name?: string; runKind?: string; teamId?: string }>;
+}
+
+/** The subset of an `apaevt_status_update` body the status fold consumes. */
+export interface TaskStatusEvent {
+	/** Project identity of the run. */
+	project_id?: string;
+	/** Source component id of the run. */
+	source?: string;
+	/** Display name of the task. */
+	name?: string;
+	/** Run classification stamp: deploy runs never enter the dev lists. */
+	runKind?: string;
+	/** True once the run is over (completed, stopped, or a control a restart moved, which reads stopped). */
+	completed?: boolean;
+	/** The TASK_STATE the status reads. */
+	state?: number;
+	/** The run's errors as the status carries them. */
+	errors?: string[];
+	/** The run's warnings as the status carries them. */
+	warnings?: string[];
 }
 
 /** The fold's output: the next task state, or null when nothing changed. */
@@ -76,6 +107,7 @@ export function foldTaskEvent(
 	// Deploy runs are not dev tasks — see the module docstring.
 	if (event.runKind === 'deploy') return null;
 
+	// Fresh collections to fold into, so the inputs are never mutated
 	const key = `${projectId}.${sourceId}`;
 	const nextActive = new Map(activeTasks);
 	let nextUnknown = unknownTasks;
@@ -120,6 +152,8 @@ export function foldTaskEvent(
 			for (const [k, v] of activeTasks) {
 				if (!v.running && !nextActive.has(k)) nextActive.set(k, v);
 			}
+			// The unknown rows are the running ones with no local file, each
+			// keeping the row it already had
 			nextUnknown = rows
 				.filter((t) => !isKnownTask(t.projectId, t.source))
 				.map((t) => {
@@ -134,7 +168,11 @@ export function foldTaskEvent(
 			// (running: false) so chips keep describing the finished run until
 			// the next begin/restart resets them — the tooltip's "Last run"
 			// contract. Unknown tasks leave the view with their row, so their
-			// entry is dropped rather than retained.
+			// entry is dropped rather than retained. An end whose reason is
+			// 'restart' is a control a restart moved off its engine: the server
+			// sends it on the task channel this list always listens to, so the
+			// pipeline leaves the running list here even when no editor
+			// monitors its status; its next request sends a begin.
 			const existing = nextActive.get(key);
 			if (existing && projectId && sourceId && isKnownTask(projectId, sourceId)) {
 				nextActive.set(key, { running: false, errors: existing.errors, warnings: existing.warnings });
@@ -149,6 +187,72 @@ export function foldTaskEvent(
 			return null;
 	}
 
+	return { activeTasks: nextActive, unknownTasks: nextUnknown };
+}
+
+// =============================================================================
+// STATUS FOLD
+// =============================================================================
+
+/** The states a live run reads (the ones its Play button shows Stop for). */
+const LIVE_STATES: ReadonlySet<number> = new Set([TASK_STATE.STARTING, TASK_STATE.INITIALIZING, TASK_STATE.RUNNING]);
+
+/**
+ * Fold one `apaevt_status_update` body into the sidebar task state.
+ *
+ * The list follows the STATUS the server announces as well as the lifecycle
+ * events, and still needs both for the servers that predate two of those
+ * events. A current server sends a control whose request joins an engine
+ * already running for another holder its own `begin`, once; a server that
+ * predates it sends no begin then, only a status that reads live. And a
+ * server that predates the restart `end` announces a control a restart
+ * moved to another engine only by a status that reads stopped (a current
+ * server sends that status with `awaitingRequestAfterRestart` AND an `end`
+ * with reason `'restart'`, and the two fold to the same entry). So a status
+ * that reads over (completed, stopped) ends the entry as an `end` does, and
+ * one that reads live while the entry is not running starts it as a `begin`
+ * does. Either way the entry carries the status's own errors and warnings,
+ * as every status update always set them. Statuses reach the list only for
+ * the runs an editor monitors; lifecycle events reach it for every run.
+ *
+ * Pure function: returns fresh collections, never mutates the inputs.
+ *
+ * @param body - The apaevt_status_update body (see {@link TaskStatusEvent}).
+ * @param activeTasks - Current active-task map (keyed 'projectId.sourceId').
+ * @param unknownTasks - Current unknown-task list.
+ * @param isKnownTask - Host predicate: does projectId+sourceId match a local pipeline file.
+ * @returns The next state, or null when the body does not affect the dev view.
+ */
+export function foldTaskStatus(
+	body: TaskStatusEvent,
+	activeTasks: Map<string, ActiveTaskState>,
+	unknownTasks: UnknownTask[],
+	isKnownTask: (projectId: string, sourceId: string) => boolean,
+): TaskFoldResult | null {
+	// Step 1: a dev run with an identity, or nothing (deploy runs belong to their deployment)
+	const { project_id: projectId, source: sourceId } = body;
+	if (!projectId || !sourceId || body.runKind === 'deploy') return null;
+	const key = `${projectId}.${sourceId}`;
+	const diagnostics = { errors: body.errors ?? [], warnings: body.warnings ?? [] };
+
+	// Step 2: where the run is, as the status reads it
+	const ended = body.completed === true || body.state === TASK_STATE.COMPLETED || body.state === TASK_STATE.CANCELLED;
+	const live = !ended && body.state !== undefined && LIVE_STATES.has(body.state);
+	const wasRunning = activeTasks.get(key)?.running === true;
+
+	// Step 3: a status that reads over ends the entry, and one that reads live
+	// starts a stopped one, by the lifecycle fold's own rules
+	const lifecycle = ended ? 'end' : live && !wasRunning ? 'begin' : null;
+	const folded = lifecycle ? foldTaskEvent({ action: lifecycle, projectId, source: sourceId, ...(body.name ? { name: body.name } : {}) }, activeTasks, unknownTasks, isKnownTask) : null;
+	const nextActive = new Map(folded?.activeTasks ?? activeTasks);
+	const nextUnknown = folded?.unknownTasks ?? unknownTasks;
+
+	// Step 4: the entry carries the status's diagnostics (a local pipeline's
+	// chips describe its last run); an ended unknown task has left the view
+	// with its row, so it gets no entry back
+	const existing = nextActive.get(key);
+	if (existing) nextActive.set(key, { ...existing, ...diagnostics });
+	else if (!ended || isKnownTask(projectId, sourceId)) nextActive.set(key, { running: false, ...diagnostics });
 	return { activeTasks: nextActive, unknownTasks: nextUnknown };
 }
 

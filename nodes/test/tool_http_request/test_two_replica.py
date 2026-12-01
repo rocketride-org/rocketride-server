@@ -7,10 +7,10 @@
 The two-replica test of tool_http_request's rate limits (plan 4.3, 5.7, section 12).
 
 A limiter held per process let every replica send the full limit, so the
-limit was never the limit. The counters now live in the control's state:
+limit was never the limit. The counters now live in the caller's state:
 the calls of one control alternate between two replicas, each with its own
 import of the node, and the limit refuses the same call it refuses on one
-replica. Another owner counts against limits of its own. The clock is frozen
+replica. Another caller counts against limits of its own. The clock is frozen
 so every call falls in one window.
 """
 

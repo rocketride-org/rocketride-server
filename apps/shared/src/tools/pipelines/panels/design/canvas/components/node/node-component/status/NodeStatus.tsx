@@ -13,6 +13,8 @@
  *   - Completed (success): "✓ X done · Ys" + green accent bar — persists
  *   - Completed (errors): counts + orange accent bar + persists
  *   - Startup error: "✕ Failed to start" + error message inline + red accent bar
+ *   - Waiting for its next request (a restart moved the control; nothing of
+ *     it has run yet): "Stopped" + what starts it
  *
  * A **request source** that is not live (stopped, completed, failed) shows its
  * start button (W1): Open in Playground, which presses Play and opens the
@@ -27,6 +29,7 @@ import type { EndpointKeyMinter } from 'shared/tools/pipelines/components/pipeli
 import type { OpenToolHandler } from 'shared/tools/pipelines/components/pipeline-actions/PipelineActions';
 import type { IOpenToolNote } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import type { IStartToolButton } from 'shared/tools/pipelines/components/pipeline-actions/openWhenReady';
+import { isAwaitingNextRequest } from 'shared/tools/pipelines/components/pipeline-actions/openWhenReady';
 import type { ICallExampleParam } from 'shared/tools/pipelines/panels/params/callExamples';
 
 import { ITaskStatus, ITaskState } from '../../../../types';
@@ -91,6 +94,8 @@ interface INodeStatusProps {
 	displayName?: string;
 	/** The pipeline's public parameters with their example values, for the source's endpoint modal. */
 	params?: ICallExampleParam[];
+	/** The lanes the source accepts, which decide the endpoint modal's HTTP example body. */
+	lanes?: readonly string[];
 	/** A request source's button while its run is not live (W1); null or absent = none. */
 	startTool?: IStartToolButton | null;
 	/** Presses Play for {@link startTool} and records that its front end is wanted. */
@@ -109,7 +114,7 @@ interface INodeStatusProps {
  * @param props - {@link INodeStatusProps}.
  * @returns The footer, or null when there is nothing to show.
  */
-export default function NodeStatus({ componentProvider, isSourceNode, taskStatus, componentPipeCounts, totalPipes, onOpenStatus, onOpenLink, onOpenTool, openTools, serverHost, onCreateEndpointKey, displayName, params, startTool, onStartTool, startToolBusy = false, waitText }: INodeStatusProps): ReactElement | null {
+export default function NodeStatus({ componentProvider, isSourceNode, taskStatus, componentPipeCounts, totalPipes, onOpenStatus, onOpenLink, onOpenTool, openTools, serverHost, onCreateEndpointKey, displayName, params, lanes, startTool, onStartTool, startToolBusy = false, waitText }: INodeStatusProps): ReactElement | null {
 	// A request source that is not live: its start button, drawn alone, disabled while its press is out
 	const startActions = startTool && onStartTool ? <PipelineActions startTool={startTool} onStartTool={onStartTool} disabled={startToolBusy} displayName={displayName} /> : null;
 
@@ -153,8 +158,8 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 			</a>
 		) : null;
 
-		// The source's action strip; its endpoint modal shows the pipeline's parameters
-		const pipelineActions = <PipelineActions notes={taskStatus.notes} tools={openTools} sourceId={componentProvider} host={serverHost} onOpenLink={onOpenLink} onOpenTool={onOpenTool} onCreateEndpointKey={onCreateEndpointKey} displayName={displayName} params={params} />;
+		// The source's action strip; its endpoint modal shows the pipeline's parameters and the body the source accepts
+		const pipelineActions = <PipelineActions notes={taskStatus.notes} tools={openTools} sourceId={componentProvider} host={serverHost} onOpenLink={onOpenLink} onOpenTool={onOpenTool} onCreateEndpointKey={onCreateEndpointKey} displayName={displayName} params={params} lanes={lanes} />;
 
 		// ── Starting / Initializing ──────────────────────────────────────
 		if (isRunning && (taskStatus.state === ITaskState.STARTING || taskStatus.state === ITaskState.INITIALIZING)) {
@@ -200,6 +205,26 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 						</span>
 					)}
 					{pipelineActions}
+				</div>
+			);
+		}
+
+		// ── Stopped, waiting for its next request ────────────────────────
+		// A restart moved the control to another engine: nothing of it has
+		// run yet, so its status is not a completed run with zero counts; it
+		// reads stopped and says what starts it
+		if (isAwaitingNextRequest(taskStatus)) {
+			const waitingText = waitText ?? 'Restarted. The next request or Play starts it.';
+			return (
+				<div style={styles.footer}>
+					<div style={styles.sourceFooterMain}>
+						<span style={styles.footerText}>{taskStatus.status || 'Stopped'}</span>
+						{statusLink}
+					</div>
+					<span style={styles.statusMessage} title={waitingText}>
+						{waitingText}
+					</span>
+					{startActions ?? pipelineActions}
 				</div>
 			);
 		}

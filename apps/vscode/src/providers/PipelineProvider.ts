@@ -42,6 +42,9 @@ import { openToolDocKey, openToolTitle } from 'shared/tools/pipelines/components
 import { isSubscribed } from '../shared/util/subscriptionGate';
 import { isDeployRunBody } from 'shared/tools/pipelines/runKind';
 import { handleMissingEnvVars } from '../shared/util/envVarCheck';
+import { offerRestartOnEnvChanged } from '../shared/util/envChangedRestart';
+import { NOTHING_TO_RESTART, restartSource } from 'shared/tools/pipelines/envChanged';
+import type { IRestartClient } from 'shared/tools/pipelines/envChanged';
 import { isCloudConnectionConfigured as hasCloudConnectionConfigured } from '../shared/util/connectionModeAuth';
 import { savePipelineDocument } from '../shared/util/pipelineSave';
 import { openExternalLink } from './pipeline/externalLink';
@@ -633,19 +636,26 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	 * Run/restart with the host's policy: subscription gate (pushes
 	 * checkout:required to the panel), save-first (untitled documents drive
 	 * the OS Save dialog; cancelling cancels the run), and the save-for-run
-	 * suppression window pipelineFiles.isSaveForRun reads.
+	 * suppression window pipelineFiles.isSaveForRun reads. A Run is Play
+	 * (`use()`); a Restart puts the saved pipeline on the running control in
+	 * place (`restart()`), as the sidebar's restart does.
 	 *
-	 * @returns Whether a run was started: false when the connection, the
-	 *   subscription gate, the save (cancelled or failed) or the start stopped
-	 *   it. The canvas's Open in Playground stops waiting on a false.
+	 * @returns Whether the action went through: a run started, or a restart
+	 *   reached a running control. False when the connection, the
+	 *   subscription gate, the save (cancelled or failed), the start or the
+	 *   restart stopped it. The canvas's Open in Playground stops waiting on a
+	 *   false.
 	 */
-	private async runFromRealm(editorState: EditorState, _action: 'run' | 'restart', source?: string): Promise<boolean> {
+	private async runFromRealm(editorState: EditorState, action: 'run' | 'restart', source?: string): Promise<boolean> {
+		// Step 1: the connection both a run and a restart go through
 		const { document, webviewPanel } = editorState;
 		const runClient = this.connectionManager.getClient();
 		if (!runClient) {
 			vscode.window.showErrorMessage('Not connected to server');
 			return false;
 		}
+
+		// Step 2: the subscription gate, for a run and a restart alike
 		const sub = isSubscribed(runClient, PIPE_BUILDER_APP_ID);
 		if (!sub) {
 			// A one-shot "open the Subscribe overlay" — a SIGNAL, not state:
@@ -653,6 +663,9 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			this.busHost.retained.signal(`pipeline:doc:${document.uri.toString()}:checkout`, { required: true });
 			return false;
 		}
+
+		// Step 3: the save this action makes must not prompt the sidebar's
+		// restart-on-save, so the document's URI is marked for the window
 		const uriKey = document.uri.toString();
 		let savedKey: string | undefined;
 		let started = false;
@@ -681,12 +694,17 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 				const savedText = document.isUntitled ? Buffer.from(await vscode.workspace.fs.readFile(runTarget)).toString('utf8') : text;
 				const parsed = JSON.parse(savedText);
 				const pipeName = path.basename(runTarget.fsPath, '.pipe');
-				started = await this.runPipeline({ pipeline: { ...parsed, source: source ?? parsed.source } }, pipeName);
+				const pipeline = { ...parsed, source: source ?? parsed.source };
+				// A Restart goes on the running control (restart()); only a Run is Play (use())
+				started = action === 'restart' ? await this.restartFromRealm(runClient, pipeline) : await this.runPipeline({ pipeline }, pipeName);
 			}
 		} catch (error: unknown) {
+			// Step 4: a failed save, parse or restart is said in the action's own words
 			const message = error instanceof Error ? error.message : String(error);
-			vscode.window.showErrorMessage(`Failed to run pipeline: ${message}`);
+			vscode.window.showErrorMessage(`Failed to ${action} pipeline: ${message}`);
 		}
+
+		// Step 5: the save's file events have landed by now; the marks go
 		setTimeout(() => {
 			this.savesForRun.delete(uriKey);
 			if (savedKey) this.savesForRun.delete(savedKey);
@@ -1071,17 +1089,21 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 	 * @returns Whether the server started it; a refusal is shown here and answers false.
 	 */
 	private async runPipeline(document: { pipeline: PipelineConfig }, name?: string): Promise<boolean> {
+		// Step 1: the connection; without one there is nothing to start
+		const client = this.connectionManager.getClient();
+		if (!client) {
+			vscode.window.showErrorMessage('Failed to run pipeline: Not connected to server');
+			return false;
+		}
+		const project = document.pipeline;
+
 		try {
-			const client = this.connectionManager.getClient();
-			if (!client) throw new Error('Not connected to server');
-
-			const project = document.pipeline;
-
-			// TTL, trace level, task arguments, and debug output are workspace
-			// settings; the host reads them here and passes them per task to the
-			// engine. There is no per-pipeline override.
+			// Step 2: TTL, trace level, task arguments, and debug output are
+			// workspace settings; the host reads them here and passes them per
+			// task to the engine. There is no per-pipeline override.
 			const cfg = ConfigManager.getInstance().getConfig();
 
+			// Step 3: Play
 			await client.use({
 				pipeline: project,
 				source: project.source,
@@ -1093,10 +1115,38 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 			});
 			return true;
 		} catch (error: unknown) {
+			// Step 4: a Play refused because the live control runs with other
+			// environment values offers the restart that applies them; it
+			// starts nothing, so the run still did not start
+			const target = { projectId: project.project_id ?? '', source: project.source ?? '', pipeline: project as unknown as Record<string, unknown>, name: name ?? '' };
+			if (await offerRestartOnEnvChanged(client, error, target)) return false;
+
+			// Step 5: any other refusal is reported as it always was
 			const message = error instanceof Error ? error.message : String(error);
 			vscode.window.showErrorMessage(`Failed to run pipeline: ${message}`);
 			return false;
 		}
+	}
+
+	/**
+	 * The canvas's Restart: the saved pipeline goes on the source's running
+	 * control in place (`restart()`), the same call the sidebar's restart
+	 * makes. Nothing is started: the control's next request starts its engine.
+	 *
+	 * @param client - The connection's client.
+	 * @param pipeline - The pipeline as saved, its `source` the source restarted.
+	 * @returns True when a running control took the pipeline; false when none
+	 *   runs (the user is told) or the restart was refused (shown by the caller).
+	 */
+	private async restartFromRealm(client: IRestartClient, pipeline: Record<string, unknown>): Promise<boolean> {
+		// Step 1: the control the restart goes on is the source's own
+		const projectId = typeof pipeline.project_id === 'string' ? pipeline.project_id : '';
+		const source = typeof pipeline.source === 'string' ? pipeline.source : '';
+
+		// Step 2: put the pipeline on it; with none running, Play is the way on
+		const restarted = await restartSource(client, projectId, source, pipeline);
+		if (!restarted) void vscode.window.showInformationMessage(NOTHING_TO_RESTART);
+		return restarted;
 	}
 
 	private async stopPipeline(componentId: string, document: vscode.TextDocument): Promise<void> {

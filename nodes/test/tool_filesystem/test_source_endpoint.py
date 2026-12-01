@@ -203,8 +203,9 @@ def test_render_sends_tag_stream_sequence(monkeypatch):
 
 
 def test_render_strips_engine_root_slash(monkeypatch):
+    """An entry name with a leading slash is read relative to the node storage folder."""
     # DIRECT mode builds the object path as '/' / name; the store read must
-    # still resolve relative to the account root.
+    # still resolve relative to the node storage folder.
     mod = _load_endpoint_module()
     ep = _endpoint(mod, {'inbox/a.txt': b'A'}, monkeypatch=monkeypatch)
     inst = _FakeInstance()

@@ -103,6 +103,53 @@ export function appendCatalogPage<T extends { id: string }>(held: readonly T[], 
 	return [...held, ...page.filter((entry) => !ids.has(entry.id))];
 }
 
+/** The read's state flags a retry sets (the hook's own state carries more). */
+export interface ICatalogReadState {
+	/** True until the first page of the read lands (the placeholder shows). */
+	loading: boolean;
+	/** True while pages after the first are being read (the held entries stay). */
+	loadingMore: boolean;
+	/** True once the first read waited too long. */
+	timedOut: boolean;
+	/** True once a request failed. */
+	failed: boolean;
+}
+
+/**
+ * The state a Retry starts its read in. The read starts again from the
+ * first page either way, and its first page replaces what is held; while it
+ * runs, the entries already held stay on screen as "loading the rest" (a
+ * partial load), and an empty picker shows its placeholder (a total failure).
+ *
+ * @param held - How many entries are held now.
+ * @returns The flags to set before the read starts.
+ */
+export function retryReadState(held: number): ICatalogReadState {
+	return held > 0 ? { loading: false, loadingMore: true, timedOut: false, failed: false } : { loading: true, loadingMore: false, timedOut: false, failed: false };
+}
+
+/**
+ * The state a read is left in when its first page has not landed in time.
+ *
+ * A read still showing its placeholder times out. A Retry over held entries
+ * that has not had its first page either (whether or not its request was
+ * sent) ends its "loading the rest" and brings the failure notice and its
+ * Retry back. A read whose first page landed is left alone: its later pages
+ * may take as long as they take.
+ *
+ * @param state - The read's state now.
+ * @param firstPageLanded - Whether this read's first page has landed.
+ * @returns The state to show; `state` itself when nothing changes.
+ */
+export function firstPageTimeoutState<S extends ICatalogReadState>(state: S, firstPageLanded: boolean): S {
+	// Step 1: the placeholder is still up: the read timed out
+	if (state.loading) return { ...state, loading: false, timedOut: true };
+
+	// Step 2: a Retry over held entries still waiting for its first page: the notice comes back
+	if (!firstPageLanded && state.loadingMore) return { ...state, loadingMore: false, failed: true };
+	return state;
+}
+
 /**
  * Read the whole catalog, page by page, handing each page to the holder.
  *

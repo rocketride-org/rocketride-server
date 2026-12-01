@@ -25,7 +25,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from nodes.memory_persistent.IGlobal import IGlobal
-from nodes.memory_persistent.IInstance import IInstance
+from nodes.memory_persistent.IInstance import REDIS_NAMESPACE_PATH, IInstance
 from nodes.memory_persistent.memory_store import (
     MAX_STATE_SESSIONS,
     StateBackend,
@@ -39,6 +39,7 @@ from nodes.memory_persistent.memory_store import (
 from test.mocks.redis_fake import FakeRedis
 
 from ..framework.controls import control_config
+from ..framework.replicas import Owner, ReplicaServer
 
 
 # =============================================================================
@@ -765,7 +766,7 @@ class TestPersistentMemoryStoreFacade:
 
 
 class TestStateBounds:
-    """The state backend keeps within the node's 16 state keys: fifteen sessions and the index."""
+    """The state backend keeps to its share of the scope's 64-key pool: fifteen sessions and the index."""
 
     def test_max_sessions_enforced(self, state):
         backend = StateBackend(state)
@@ -833,6 +834,47 @@ class TestRedisNamespace:
     def test_a_view_needs_a_namespace(self):
         with pytest.raises(ValueError, match='namespace is required'):
             self._pool().for_namespace('')
+
+    @staticmethod
+    def _bound(owner: Owner, binding: str) -> IInstance:
+        """An instance with its binding's caller bound, as the engine binds it: its files door names that binding."""
+        # The engine's one write of the server-set caller context
+        instance = IInstance()
+        instance._caller = {
+            'controlId': owner.control_id,
+            'userId': owner.userId,
+            'teamId': owner.teamId,
+            'orgId': owner.orgId,
+            'address': owner.address,
+            'rung': owner.rung,
+            'params': {},
+            'env': {},
+            'traceLevel': 'none',
+            'correlationId': binding,
+        }
+        return instance
+
+    def test_a_call_that_found_no_namespace_uses_the_one_another_pipeline_created(self, monkeypatch):
+        """Racing first calls of two pipelines: the store creates one namespace, and the later call uses it."""
+        # 1. The real server side (node-door handlers over a file store of their own): one caller's
+        #    two bindings, through two pipelines' controls, both reaching the caller's own scope
+        first_pipe = Owner(orgId='org-a', userId='alice', address='acme.chat.webhook')
+        second_pipe = Owner(orgId='org-a', userId='alice', address='acme.support.webhook')
+        with ReplicaServer() as server:
+            engine = server.engine()
+            with server.binding(first_pipe, engine=engine) as one, server.binding(second_pipe, engine=engine) as two:
+                # 2. The first pipeline's call creates the caller's namespace
+                created = self._bound(first_pipe, one)._redis_namespace()
+
+                # 3. The second's stat ran before that create landed and saw no file: the store refuses
+                #    its create, and it uses the namespace created
+                second = self._bound(second_pipe, two)
+                monkeypatch.setattr(second.files, 'stat', lambda path: {'exists': False})
+                assert second._redis_namespace() == created
+                assert second.files.get_json(REDIS_NAMESPACE_PATH) == {'namespace': created}
+
+            # 4. The file is the provider's own, inside the caller's .node-storage
+            assert (server.node_storage('user', 'alice') / REDIS_NAMESPACE_PATH).is_file()
 
 
 # =============================================================================

@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import json
+import sys
 from unittest.mock import MagicMock
 
 import pytest
@@ -185,21 +187,21 @@ def test_open_discards_stream_the_previous_object_left_unfinished():
     inst.instance.writeJson.assert_not_called()
 
 
-def test_closing_discards_a_stream_no_later_object_would_sweep():
-    """The last object of a run gets no following open(), so closing() is the only sweep."""
+def test_close_discards_a_stream_no_later_object_would_sweep():
+    """The last object of a run gets no following open(), so close() is the only sweep; it runs on cancel too."""
     fs = _fs()
     inst = _sink_instance(fs, name='track.wav', object_id='a9')
     from rocketlib import AVI_ACTION
 
     inst.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', b'')
     inst.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'RIFF')  # cut off: no END
-    inst.closing()
+    inst.close()
     fs.close_write.assert_called_once()
     fs.delete.assert_called_once_with('output/track.wav')
     inst.instance.writeJson.assert_not_called()  # nothing was completed, so nothing is claimed
 
 
-def test_closing_removes_the_staging_file_not_the_operators_own():
+def test_close_removes_the_staging_file_not_the_operators_own():
     """Under overwrite the destination must survive a run that ended mid-stream."""
     fs = _fs()
     inst = _sink_instance(fs, has_name=False, object_id='o9', on_conflict='overwrite')
@@ -207,17 +209,131 @@ def test_closing_removes_the_staging_file_not_the_operators_own():
 
     inst.writeImage(AVI_ACTION.BEGIN, 'image/png', b'')
     inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'\x89PNG')
-    inst.closing()
+    inst.close()
     # once, and with the staging path: the destination is never a delete target
     fs.delete.assert_called_once_with('output/o9.png.part-o9')
 
 
-def test_closing_without_any_stream_is_a_noop():
+def test_close_without_any_stream_is_a_noop():
+    """Nothing in flight: close closes and deletes nothing."""
     fs = _fs()
     inst = _sink_instance(fs, name='a.txt')
-    inst.closing()
+    inst.close()
     fs.close_write.assert_not_called()
     fs.delete.assert_not_called()
+
+
+def test_flush_releases_nothing_however_often_it_runs():
+    """A flush mid-stream, twice, keeps the stream: it ends afterwards and is committed once."""
+    fs = _fs()
+    inst = _sink_instance(fs, has_name=False, object_id='f1')
+    from rocketlib import AVI_ACTION
+
+    # Two flushes while the stream is still arriving: its handle stays open and nothing is deleted
+    inst.writeImage(AVI_ACTION.BEGIN, 'image/png', b'')
+    inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'\x89PNG')
+    if hasattr(inst, 'flush'):
+        inst.flush()
+        inst.flush()
+    fs.close_write.assert_not_called()
+    fs.delete.assert_not_called()
+
+    # The rest of the stream lands in the same handle, which END commits once
+    inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'rest')
+    inst.writeImage(AVI_ACTION.END, 'image/png', b'')
+    fs.close_write.assert_called_once()
+    ((_handle, stream),) = fs.streams.items()
+    assert b''.join(stream['chunks']) == b'\x89PNGrest'
+    assert [c.args[0] for c in inst.instance.writeJson.call_args_list] == [{'path': 'output/f1.png'}]
+
+
+@pytest.fixture
+def on_engine_base(monkeypatch):
+    """The node class built on the engine's own base, which settles a stream before the node's close body.
+
+    The package import can give a class built on a bare stub base: another
+    module of this suite imports the node at collection time under one and the
+    module stays cached. This loads the node's source again, under its own
+    module name, against the engine's ``rocketlib``; the module is dropped after
+    the test.
+    """
+    import importlib.util
+    from pathlib import Path
+
+    from test_sink_naming import _install_iinstance_stubs
+
+    # The engine's base is the one with the settle; without it there is nothing to test here
+    import rocketlib
+
+    if not hasattr(getattr(rocketlib, 'IInstanceBase', None), '_avi_settle_lanes'):
+        pytest.skip('the engine rocketlib is not importable in this process')
+
+    # Load IInstance.py inside the node package (its relative imports resolve there)
+    _install_iinstance_stubs()
+    source = Path(__file__).parents[2] / 'src' / 'nodes' / 'tool_filesystem' / 'IInstance.py'
+    spec = importlib.util.spec_from_file_location('tool_filesystem._on_engine_base', source)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    return module.IInstance
+
+
+def _declared(size: int) -> bytes:
+    """An image BEGIN payload declaring the stream's byte count, as the engine's descriptor does."""
+    return json.dumps({'type': 'ImageStream', 'metadata': {'size': size}}).encode()
+
+
+def test_a_complete_stream_without_its_end_is_committed_at_close_not_deleted(on_engine_base):
+    """Every declared byte arrived but no END: close settles it (commit and reference), then sweeps nothing."""
+    fs = _fs()
+    inst = _sink_instance(fs, has_name=False, object_id='c1', instance_class=on_engine_base)
+    from rocketlib import AVI_ACTION
+
+    # The whole declared stream arrives; the producer never sends END
+    inst.writeImage(AVI_ACTION.BEGIN, 'image/png', _declared(4))
+    inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'\x89PNG')
+
+    # The base settles before the node's own close body: the file is committed, never deleted
+    inst.instance.currentObject.objectFailed = False
+    inst.close()
+    fs.close_write.assert_called_once()
+    fs.delete.assert_not_called()
+    assert [c.args[0] for c in inst.instance.writeJson.call_args_list] == [{'path': 'output/c1.png'}]
+
+
+def test_a_failed_objects_stream_is_deleted_not_committed(on_engine_base):
+    """A failed or cancelled object settles nothing: close deletes the partial file and claims nothing."""
+    fs = _fs()
+    inst = _sink_instance(fs, has_name=False, object_id='c2', instance_class=on_engine_base)
+    from rocketlib import AVI_ACTION
+
+    # The whole declared stream arrives, but the object failed
+    inst.writeImage(AVI_ACTION.BEGIN, 'image/png', _declared(4))
+    inst.writeImage(AVI_ACTION.WRITE, 'image/png', b'\x89PNG')
+    inst.instance.currentObject.objectFailed = True
+    inst.close()
+    fs.delete.assert_called_once_with('output/c2.png')
+    inst.instance.writeJson.assert_not_called()
+
+
+def test_close_logs_a_handle_that_will_not_close_and_still_deletes(monkeypatch):
+    """A failed handle close in close is logged, and the partial file is still deleted; close does not raise."""
+    fs = _fs()
+    inst = _sink_instance(fs, name='track.wav', object_id='h1')
+    from rocketlib import AVI_ACTION
+
+    import tool_filesystem.IInstance as instance_module
+
+    warned = []
+    monkeypatch.setattr(instance_module, 'warning', lambda message: warned.append(message))
+    fs.close_write.side_effect = OSError('handle stuck')
+
+    # A stream cut off mid-way, whose handle refuses to close
+    inst.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', b'')
+    inst.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'RIFF')
+    inst.close()
+    assert any('handle stuck' in message for message in warned)
+    fs.delete.assert_called_once_with('output/track.wav')
 
 
 def test_open_does_not_leak_state_between_objects():

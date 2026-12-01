@@ -29,6 +29,8 @@ import { ConfirmDialog } from 'shell';
 import { DetailPanel } from 'shell';
 import { DeploymentView } from './DeploymentView';
 import type { IDeploymentViewProps } from './DeploymentView';
+import { takesRunNow } from './sourceKind';
+import type { SourceKind } from './sourceKind';
 
 // =============================================================================
 // CONSTANTS
@@ -59,6 +61,12 @@ const S = {
 	} as CSSProperties,
 	footerError: {
 		color: 'var(--rr-color-error)',
+		fontSize: 12.5,
+		alignSelf: 'center',
+	} as CSSProperties,
+	/** Why a verb is not offered (a request source's run-now), in the verbs' place. */
+	footerNote: {
+		color: 'var(--rr-text-secondary)',
 		fontSize: 12.5,
 		alignSelf: 'center',
 	} as CSSProperties,
@@ -99,6 +107,10 @@ export interface IDeploymentRecordData extends Omit<IDeploymentViewProps, 'docum
 	onSetSchedulePaused?: (paused: boolean) => Promise<void>;
 	/** Start the FOCUSED source now (footer verb; the smoke-test path). */
 	onRunSource?: (sourceId: string) => Promise<void>;
+	/** How work reaches the focused source: a request source takes no run-now
+	    (its callers start it), so the footer says why instead of offering Run.
+	    Absent = unknown, the verb stays. */
+	sourceKind?: SourceKind;
 	/** Stop the focused source's live run (footer verb, confirm-guarded). */
 	onStopSource?: (sourceId: string) => Promise<void>;
 }
@@ -204,8 +216,10 @@ export const DeploymentRecordPanel: React.FC<IDeploymentRecordPanelProps> = ({ o
 
 	// teamName and runningSources are DRAWER inputs (title + footer verbs), so
 	// they are peeled off here — what remains is exactly the view's prop set.
-	const { teamName, runningSources, sourcePaused, onSetSchedulePaused, sourceConfig, onSetSourceConfig, onRunSource, onStopSource, ...viewProps } = data;
+	const { teamName, runningSources, sourcePaused, onSetSchedulePaused, sourceConfig, onSetSourceConfig, onRunSource, onStopSource, sourceKind, ...viewProps } = data;
 	const sourceRunning = Boolean(runningSources?.[viewProps.sourceId]);
+	// A request source's callers start it: no Run, and the footer says why
+	const runNow = takesRunNow(sourceKind);
 	// Effective Execution settings = staged edits over server truth; dirty
 	// only when they actually differ (re-selecting the same values is a
 	// no-op, so Save/Cancel stay hidden).
@@ -228,11 +242,12 @@ export const DeploymentRecordPanel: React.FC<IDeploymentRecordPanelProps> = ({ o
 						{sourcePaused ? 'Resume' : 'Pause'}
 					</Button>
 				)}
-				{onRunSource && !sourceRunning && deployment.state === 'enabled' && (
+				{onRunSource && !sourceRunning && deployment.state === 'enabled' && runNow && (
 					<Button variant="danger" small disabled={busy} onClick={() => void run(() => onRunSource(viewProps.sourceId))}>
 						Run
 					</Button>
 				)}
+				{onRunSource && !runNow && <span style={S.footerNote}>No Run: a request source is started by its callers.</span>}
 				{onStopSource && sourceRunning && (
 					<Button variant="danger" small disabled={busy} onClick={() => setStopOpen(true)}>
 						Stop

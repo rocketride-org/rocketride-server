@@ -161,7 +161,7 @@ def test_text_answer_that_looks_like_json_stays_text():
     inst, captured = _build_instance(_CFG)
     inst.open(types.SimpleNamespace())
     inst.writeAnswers(_text_answer('{"amount": 10, "currency": "EUR"}'))
-    inst.closing()
+    inst.flush()
     inst.close()
     assert len(captured.answers) == 1
     out = captured.answers[0]
@@ -176,9 +176,48 @@ def test_json_fact_is_still_converted():
     inst, captured = _build_instance(_CFG)
     inst.open(types.SimpleNamespace())
     inst.writeAnswers(_json_answer({'amount': 10, 'currency': 'EUR'}))
-    inst.closing()
+    inst.flush()
     inst.close()
     out = captured.answers[0]
     assert out.isJson() is True
     payload = out.getJson()
     assert 'converted' in payload
+
+
+def test_each_answer_goes_out_once_however_often_the_node_is_flushed():
+    """Two flushes in a row emit the collected answers once; a third emits only what arrived after them."""
+    inst, captured = _build_instance(_CFG)
+    inst.open(types.SimpleNamespace())
+
+    # The first flush emits the answer; the second has nothing new and emits nothing
+    inst.writeAnswers(_json_answer({'amount': 10, 'currency': 'EUR'}))
+    inst.flush()
+    inst.flush()
+    assert len(captured.answers) == 1
+
+    # The node is ready for more: a later answer goes out alone on the next flush
+    inst.writeAnswers(_text_answer('later'))
+    inst.flush()
+    assert [answer.getText() for answer in captured.answers[1:]] == ['later']
+    inst.close()
+
+
+def test_close_drops_what_no_flush_emitted():
+    """A cancelled request skips the flush: close still drops the collected answers, and none goes out."""
+    inst, captured = _build_instance(_CFG)
+    inst.open(types.SimpleNamespace())
+    inst.writeAnswers(_text_answer('never flushed'))
+
+    # No flush ran; close releases the batch
+    inst.close()
+    assert inst.pending is None
+    assert captured.answers == []
+
+
+def test_flush_leaves_the_batch_ready_for_more_input():
+    """Flush releases nothing: the node keeps an empty batch to collect into."""
+    inst, _ = _build_instance(_CFG)
+    inst.open(types.SimpleNamespace())
+    inst.writeAnswers(_text_answer('one'))
+    inst.flush()
+    assert inst.pending == []

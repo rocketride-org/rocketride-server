@@ -11,6 +11,7 @@ bypassing the engine entirely. ``twelvelabs_driver.process_video`` is
 monkeypatched so the test never calls the real TwelveLabs API.
 """
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -88,8 +89,8 @@ def test_video_is_streamed_to_disk_not_buffered_in_a_list(monkeypatch):
         assert inst.instance.texts == ['fake response']
     finally:
         # A failed assertion above would otherwise leave the 2 MB temp file on
-        # disk - closing() is a safe no-op once END has already cleaned up.
-        inst.closing()
+        # disk - close() is a safe no-op once END has already cleaned up.
+        inst.close()
 
 
 def test_memory_stays_bounded_across_many_chunks(monkeypatch):
@@ -126,7 +127,7 @@ def test_memory_stays_bounded_across_many_chunks(monkeypatch):
         if not was_tracing:
             tracemalloc.stop()
         # A failed assertion above would otherwise leave the 50 MB temp file on disk.
-        inst.closing()
+        inst.close()
 
 
 def test_temp_file_is_deleted_after_submission(monkeypatch):
@@ -180,8 +181,8 @@ def test_a_fresh_begin_discards_a_dangling_stream(monkeypatch):
     assert inst.driver_calls[0]['data'] == b'second-stream'
 
 
-def test_closing_releases_a_stream_that_never_got_an_end(monkeypatch):
-    """``closing()`` is the last chance to release a held resource (IInstanceBase contract)."""
+def test_close_releases_a_stream_that_never_got_an_end(monkeypatch):
+    """``close()`` releases a held resource, and runs even for a cancelled request that skipped the flush."""
     inst = _instance(monkeypatch)
 
     inst.writeVideo(AVI_ACTION.BEGIN, 'video/mp4', b'')
@@ -189,10 +190,80 @@ def test_closing_releases_a_stream_that_never_got_an_end(monkeypatch):
     tmp_path = inst._tmp_path
     assert os.path.exists(tmp_path)
 
-    inst.closing()
+    inst.close()
 
     assert not os.path.exists(tmp_path)
     assert inst.driver_calls == []  # never submitted
+
+
+def test_flush_releases_nothing_however_often_it_runs(monkeypatch):
+    """A flush mid-stream, twice, keeps the stream: it ends afterwards and is submitted once."""
+    # The node defines no flush of its own: the hook is the engine base's, which a bare stub base lacks
+    inst = _instance(monkeypatch)
+    if not hasattr(type(inst), 'flush'):
+        pytest.skip('flush is the engine base; another suite installed a bare stub in this worker')
+
+    # Two flushes while the stream is still arriving: the temp file stays open and in place
+    inst.writeVideo(AVI_ACTION.BEGIN, 'video/mp4', b'')
+    inst.writeVideo(AVI_ACTION.WRITE, 'video/mp4', b'first-half-')
+    inst.flush()
+    inst.flush()
+    assert os.path.exists(inst._tmp_path) and inst._tmp_file is not None
+    assert inst.driver_calls == [] and inst.instance.texts == []
+
+    # The rest of the stream still lands in the same file, which END submits once
+    inst.writeVideo(AVI_ACTION.WRITE, 'video/mp4', b'second-half')
+    inst.writeVideo(AVI_ACTION.END, 'video/mp4', b'')
+    assert [call['data'] for call in inst.driver_calls] == [b'first-half-second-half']
+    assert inst.instance.texts == ['fake response']
+
+
+def _declared(size: int) -> bytes:
+    """A video BEGIN payload declaring the stream's byte count, as the engine's descriptor does."""
+    return json.dumps({'type': 'VideoStream', 'metadata': {'size': size}}).encode()
+
+
+def _current(inst, *, failed: bool) -> None:
+    """Give the instance a current object, completed or failed, as the engine has one through close.
+
+    Skips when the node was built on a bare stub base from another suite in this
+    worker: the close-time settle under test belongs to the engine base.
+    """
+    if not hasattr(type(inst), '_avi_settle_lanes'):
+        pytest.skip('the close-time settle is the engine base; another suite installed a bare stub in this worker')
+    inst.instance.currentObject = SimpleNamespace(objectFailed=failed, hasName=True, name='clip.mp4', objectId='o1')
+
+
+def test_a_complete_stream_without_its_end_is_submitted_at_close_not_deleted(monkeypatch):
+    """Every declared byte arrived but no END: close settles it (submit), and only then releases."""
+    inst = _instance(monkeypatch)
+    _current(inst, failed=False)
+
+    # The whole declared stream arrives; the producer never sends END
+    inst.writeVideo(AVI_ACTION.BEGIN, 'video/mp4', _declared(5))
+    inst.writeVideo(AVI_ACTION.WRITE, 'video/mp4', b'12345')
+    tmp_path = inst._tmp_path
+
+    # The base settles before the node's own close body, so the video is submitted, then cleaned up
+    inst.close()
+    assert [call['data'] for call in inst.driver_calls] == [b'12345']
+    assert inst.instance.texts == ['fake response']
+    assert not os.path.exists(tmp_path)
+
+
+def test_a_failed_objects_stream_is_deleted_not_submitted(monkeypatch):
+    """A failed or cancelled object settles nothing: close deletes the stream without submitting it."""
+    inst = _instance(monkeypatch)
+    _current(inst, failed=True)
+
+    # The whole declared stream arrives, but the object failed
+    inst.writeVideo(AVI_ACTION.BEGIN, 'video/mp4', _declared(5))
+    inst.writeVideo(AVI_ACTION.WRITE, 'video/mp4', b'12345')
+    tmp_path = inst._tmp_path
+
+    inst.close()
+    assert inst.driver_calls == []
+    assert not os.path.exists(tmp_path)
 
 
 def test_a_driver_error_propagates_and_still_deletes_the_temp_file(monkeypatch):

@@ -9,8 +9,10 @@
 // These are the ONE dev/deploy classification both hosts (rocket-ui and the
 // VS Code webviews) delegate to — a regression here breaks both UIs at once.
 // Pinned: deploy filtering on every foldTaskEvent path (top-level event AND
-// each bulk-snapshot row), errors/warnings surviving the bulk rebuild, and
-// the team/project scoping of the two deploy-run folds.
+// each bulk-snapshot row), errors/warnings surviving the bulk rebuild, the
+// end a restart sends for a control it moved, the begin a control that joined
+// a running engine gets while already listed, and the team/project scoping of
+// the two deploy-run folds.
 //
 // Run via `shared:test` (node --import tsx --test), matching the package
 // convention.
@@ -19,8 +21,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { foldTaskEvent, foldDeployRunState, foldProjectDeployRuns } from './taskFold';
-import type { TaskLifecycleEvent } from './taskFold';
+import { foldTaskEvent, foldTaskStatus, foldDeployRunState, foldProjectDeployRuns } from './taskFold';
+import type { TaskLifecycleEvent, TaskStatusEvent } from './taskFold';
+import { TASK_STATE } from '../types';
 import type { ActiveTaskState, UnknownTask } from './types';
 
 // --- Fixtures ---------------------------------------------------------------
@@ -131,6 +134,137 @@ test('foldTaskEvent: end keeps a KNOWN task\'s last-run diagnostics until the ne
 
 test('foldTaskEvent: unrelated actions change nothing', () => {
 	assert.equal(foldTaskEvent({ action: 'status_update' }, new Map(), NO_UNKNOWN, isKnown), null);
+});
+
+// --- foldTaskEvent: the end a restart sends for a control it moved ----------
+
+/** The task-channel end the server sends when a restart moves a control off its engine. */
+const MOVED_END: TaskLifecycleEvent = { action: 'end', name: 'Doc Brain', projectId: 'proj-1', source: 'src-1', reason: 'restart', runKind: 'dev' };
+
+test('foldTaskEvent: a restart end takes a KNOWN pipeline off the running list, keeping its last-run chips', () => {
+	// Pinned: no editor monitors the run, so this end is the only word the list gets
+	const result = foldTaskEvent(MOVED_END, tracked(), NO_UNKNOWN, isKnown);
+	assert.ok(result);
+	assert.deepEqual(result.activeTasks.get('proj-1.src-1'), { running: false, errors: ['boom'], warnings: ['careful'] });
+});
+
+test('foldTaskEvent: a restart end drops an UNKNOWN pipeline and its row', () => {
+	const active = new Map([['proj-9.src-9', { running: true, errors: [], warnings: [] }]]);
+	const unknown: UnknownTask[] = [{ projectId: 'proj-9', sourceId: 'src-9', displayName: 'Other', projectLabel: 'proj-9' }];
+	const result = foldTaskEvent({ ...MOVED_END, projectId: 'proj-9', source: 'src-9' }, active, unknown, isKnown);
+	assert.ok(result);
+	assert.equal(result.activeTasks.has('proj-9.src-9'), false);
+	assert.deepEqual(result.unknownTasks, []);
+});
+
+test('foldTaskEvent: the begin of the moved control\'s next request lists it again as a new run', () => {
+	const ended = foldTaskEvent(MOVED_END, tracked(), NO_UNKNOWN, isKnown);
+	assert.ok(ended);
+	const begun = foldTaskEvent({ action: 'begin', projectId: 'proj-1', source: 'src-1' }, ended.activeTasks, ended.unknownTasks, isKnown);
+	assert.deepEqual(begun?.activeTasks.get('proj-1.src-1'), { running: true, errors: [], warnings: [] });
+});
+
+test('foldTaskEvent: the begin of a control that joined a running engine, already listed, keeps one entry and one row', () => {
+	// Pinned: the server sends a control whose request joins a running engine
+	// its own begin, and its live status may have listed it first: the begin
+	// lands on the same entry (a new run, so its chips reset) and adds no row
+	const known = foldTaskStatus({ project_id: 'proj-1', source: 'src-1', completed: false, state: TASK_STATE.RUNNING }, new Map(), NO_UNKNOWN, isKnown);
+	assert.ok(known);
+	const knownBegun = foldTaskEvent({ action: 'begin', projectId: 'proj-1', source: 'src-1' }, known.activeTasks, known.unknownTasks, isKnown);
+	assert.ok(knownBegun);
+	assert.equal(knownBegun.activeTasks.size, 1);
+	assert.deepEqual(knownBegun.activeTasks.get('proj-1.src-1'), { running: true, errors: [], warnings: [] });
+	assert.deepEqual(knownBegun.unknownTasks, []);
+
+	// The same for a pipeline with no local file: one entry, and the row it already had
+	const unknown = foldTaskStatus({ project_id: 'proj-9', source: 'src-9', name: 'Other', completed: false, state: TASK_STATE.RUNNING }, new Map(), NO_UNKNOWN, isKnown);
+	assert.ok(unknown);
+	const unknownBegun = foldTaskEvent({ action: 'begin', projectId: 'proj-9', source: 'src-9', name: 'Other' }, unknown.activeTasks, unknown.unknownTasks, isKnown);
+	assert.ok(unknownBegun);
+	assert.equal(unknownBegun.activeTasks.size, 1);
+	assert.equal(unknownBegun.activeTasks.get('proj-9.src-9')?.running, true);
+	assert.deepEqual(unknownBegun.unknownTasks, [{ projectId: 'proj-9', sourceId: 'src-9', displayName: 'Other', projectLabel: 'proj-9' }]);
+});
+
+test('foldTaskEvent: the moved status and the restart end fold to the same entry, in either order', () => {
+	// A current server sends both when an editor monitors the run: the status, then the end
+	const moved: TaskStatusEvent = { project_id: 'proj-1', source: 'src-1', completed: true, state: TASK_STATE.CANCELLED, errors: [], warnings: [] };
+	const statusFirst = foldTaskStatus(moved, tracked(), NO_UNKNOWN, isKnown);
+	assert.ok(statusFirst);
+	const thenEnd = foldTaskEvent(MOVED_END, statusFirst.activeTasks, statusFirst.unknownTasks, isKnown);
+	const endFirst = foldTaskEvent(MOVED_END, tracked(), NO_UNKNOWN, isKnown);
+	assert.ok(endFirst);
+	const thenStatus = foldTaskStatus(moved, endFirst.activeTasks, endFirst.unknownTasks, isKnown);
+	assert.deepEqual(thenEnd?.activeTasks.get('proj-1.src-1'), { running: false, errors: [], warnings: [] });
+	assert.deepEqual(thenStatus?.activeTasks.get('proj-1.src-1'), { running: false, errors: [], warnings: [] });
+});
+
+test('foldTaskEvent: a deploy run\'s restart end stays out of the dev lists and flips its deployment', () => {
+	const deployEnd: TaskLifecycleEvent = { ...MOVED_END, runKind: 'deploy', teamId: 'team-1' };
+	assert.equal(foldTaskEvent(deployEnd, tracked(), NO_UNKNOWN, isKnown), null);
+	assert.deepEqual(foldDeployRunState(deployEnd, { 'src-1': true }, 'team-1', 'proj-1'), {});
+});
+
+// --- foldTaskStatus: the list follows the announced status ------------------
+
+/** The status a control a restart moved announces: stopped, completed, nothing run. */
+const MOVED: TaskStatusEvent = { project_id: 'proj-1', source: 'src-1', completed: true, state: TASK_STATE.CANCELLED, errors: [], warnings: [] };
+
+test('foldTaskStatus: a moved control\'s stopped status ends a running entry (a server that predates the restart end sends only this)', () => {
+	const result = foldTaskStatus(MOVED, tracked(), NO_UNKNOWN, isKnown);
+	assert.ok(result);
+	assert.deepEqual(result.activeTasks.get('proj-1.src-1'), { running: false, errors: [], warnings: [] });
+});
+
+test('foldTaskStatus: a stopped status of an UNKNOWN task drops its entry and its row', () => {
+	const active = new Map([['proj-9.src-9', { running: true, errors: [], warnings: [] }]]);
+	const unknown: UnknownTask[] = [{ projectId: 'proj-9', sourceId: 'src-9', displayName: 'x', projectLabel: 'proj-9' }];
+	const result = foldTaskStatus({ ...MOVED, project_id: 'proj-9', source: 'src-9' }, active, unknown, isKnown);
+	assert.ok(result);
+	assert.equal(result.activeTasks.has('proj-9.src-9'), false);
+	assert.deepEqual(result.unknownTasks, []);
+});
+
+test('foldTaskStatus: a completed status with errors keeps them as the last run\'s chips', () => {
+	const body: TaskStatusEvent = { project_id: 'proj-1', source: 'src-1', completed: true, state: TASK_STATE.COMPLETED, errors: ['late'], warnings: [] };
+	const result = foldTaskStatus(body, tracked(), NO_UNKNOWN, isKnown);
+	assert.deepEqual(result?.activeTasks.get('proj-1.src-1'), { running: false, errors: ['late'], warnings: [] });
+});
+
+test('foldTaskStatus: a running status starts a stopped entry (all a server that predates the joined begin sends when a request joins a running engine)', () => {
+	const active = new Map([['proj-1.src-1', { running: false, errors: ['old'], warnings: [] }]]);
+	const body: TaskStatusEvent = { project_id: 'proj-1', source: 'src-1', completed: false, state: TASK_STATE.RUNNING, errors: [], warnings: ['new'] };
+	const result = foldTaskStatus(body, active, NO_UNKNOWN, isKnown);
+	assert.deepEqual(result?.activeTasks.get('proj-1.src-1'), { running: true, errors: [], warnings: ['new'] });
+});
+
+test('foldTaskStatus: a running status of an unknown task lists it, named', () => {
+	const body: TaskStatusEvent = { project_id: 'proj-9', source: 'src-9', name: 'Other', completed: false, state: TASK_STATE.RUNNING };
+	const result = foldTaskStatus(body, new Map(), NO_UNKNOWN, isKnown);
+	assert.equal(result?.activeTasks.get('proj-9.src-9')?.running, true);
+	assert.deepEqual(result?.unknownTasks, [{ projectId: 'proj-9', sourceId: 'src-9', displayName: 'Other', projectLabel: 'proj-9' }]);
+});
+
+test('foldTaskStatus: a running status on a running entry only refreshes its diagnostics', () => {
+	const body: TaskStatusEvent = { project_id: 'proj-1', source: 'src-1', completed: false, state: TASK_STATE.RUNNING, errors: ['e2'], warnings: [] };
+	const result = foldTaskStatus(body, tracked(), NO_UNKNOWN, isKnown);
+	assert.deepEqual(result?.activeTasks.get('proj-1.src-1'), { running: true, errors: ['e2'], warnings: [] });
+});
+
+test('foldTaskStatus: a stopped status of a known task never tracked still records its chips', () => {
+	const result = foldTaskStatus({ ...MOVED, errors: ['x'] }, new Map(), NO_UNKNOWN, isKnown);
+	assert.deepEqual(result?.activeTasks.get('proj-1.src-1'), { running: false, errors: ['x'], warnings: [] });
+});
+
+test('foldTaskStatus: deploy runs and bodies without an identity change nothing', () => {
+	assert.equal(foldTaskStatus({ ...MOVED, runKind: 'deploy' }, tracked(), NO_UNKNOWN, isKnown), null);
+	assert.equal(foldTaskStatus({ completed: true }, tracked(), NO_UNKNOWN, isKnown), null);
+});
+
+test('foldTaskStatus: never mutates its inputs', () => {
+	const active = tracked();
+	foldTaskStatus(MOVED, active, NO_UNKNOWN, isKnown);
+	assert.deepEqual(active.get('proj-1.src-1'), { running: true, errors: ['boom'], warnings: ['careful'] });
 });
 
 // --- foldDeployRunState: one team deployment's running map ------------------

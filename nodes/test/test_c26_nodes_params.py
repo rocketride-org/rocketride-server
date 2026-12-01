@@ -136,7 +136,7 @@ def test_normalize_facts_applies_each_calls_rules():
         instance.preventDefault = lambda: None
         instance.open(None)
         instance.writeAnswers(_JsonAnswer(dict(fact)))
-        instance.closing()
+        instance.flush()
 
     first, second = (answer.getJson()['normalized'] for answer in emitted)
     assert (first['currency'], first['metric']) == ('', 'weird line xyz')
@@ -158,7 +158,7 @@ def test_schema_validate_checks_each_call_by_its_own_rules():
         instance.preventDefault = lambda: None
         instance.open(None)
         instance.writeAnswers(_JsonAnswer(dict(fact)))
-        instance.closing()
+        instance.flush()
         flagged.append({flag['code'] for flag in emitted[0].getJson()['validation']['flags']})
 
     assert {'missing_amount', 'missing_provenance'} <= flagged[0]
@@ -287,7 +287,7 @@ def test_anonymize_redacts_each_call_by_its_own_settings():
         instance.preventDefault = lambda: None
         instance.open(None)
         instance.writeText('Mail ann@example.com')
-        instance.closing()
+        instance.flush()
 
     (default_labels, default_style, default_char), second = recognizer.calls
     assert (default_style, default_char) == ('mask', '\u2588')

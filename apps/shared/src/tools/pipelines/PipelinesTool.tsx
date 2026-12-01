@@ -39,8 +39,8 @@ import { useToolHost } from '../core/ToolContext';
 import { PipelinesSidebarPanel } from './sidebar/PipelinesSidebarPanel';
 import { startPipelineDiscovery } from './sidebar/discovery';
 import type { IPipelineDiscovery } from './sidebar/discovery';
-import { foldTaskEvent } from './sidebar/taskFold';
-import type { TaskLifecycleEvent } from './sidebar/taskFold';
+import { foldTaskEvent, foldTaskStatus } from './sidebar/taskFold';
+import type { TaskLifecycleEvent, TaskStatusEvent } from './sidebar/taskFold';
 import type { ActiveTaskState, ProjectEntry, UnknownTask } from './sidebar/types';
 import type { ServiceClassInfo } from './utils/parse';
 import { onSourceDiagnostics } from './diagnostics';
@@ -123,6 +123,19 @@ export const PipelinesTool: React.FC<DevToolProps> = () => {
 		}
 	}, [isKnownTask]);
 
+	/** Folds one apaevt_status_update body (the shared fold: a status that reads over ends the run). */
+	const handleTaskStatus = useCallback((body: TaskStatusEvent) => {
+		// Step 1: the shared fold decides; null = not a dev run
+		const folded = foldTaskStatus(body, activeTasksRef.current, unknownTasksRef.current, isKnownTask);
+		if (!folded) return;
+
+		// Step 2: the refs first (events burst faster than renders), then the render state
+		activeTasksRef.current = folded.activeTasks;
+		unknownTasksRef.current = folded.unknownTasks;
+		setActiveTasks(folded.activeTasks);
+		setUnknownTasks(folded.unknownTasks);
+	}, [isKnownTask]);
+
 	/** Seeds active + unknown tasks from a dashboard snapshot. */
 	const seedFromDashboard = useCallback((tasks: DashboardTaskDTO[]): void => {
 		const taskMap = new Map<string, ActiveTaskState>();
@@ -168,17 +181,15 @@ export const PipelinesTool: React.FC<DevToolProps> = () => {
 				return;
 			}
 			if (e?.event === 'apaevt_status_update' && e.body) {
-				// Incremental per-source status straight off the engine feed.
-				// Deploy runs never touch the dev lists (same classification
-				// as the fold).
-				const body = e.body as { project_id?: string; source?: string; runKind?: string; errors?: string[]; warnings?: string[] };
-				if (!body.project_id || !body.source || body.runKind === 'deploy') return;
-				const key = `${body.project_id}.${body.source}`;
-				const next = new Map(activeTasksRef.current);
-				const existing = next.get(key) ?? { running: false, errors: [], warnings: [] };
-				next.set(key, { ...existing, errors: body.errors ?? [], warnings: body.warnings ?? [] });
-				activeTasksRef.current = next;
-				setActiveTasks(next);
+				// Incremental per-source status straight off the engine feed:
+				// the list follows the status the server announces as well as
+				// the lifecycle events, for the servers that predate two of
+				// them: one that sends no begin when a request joins a running
+				// engine (a current server sends the control its own), and one
+				// that announces a moved control only by its stopped status
+				// (a current server also sends the restart end). Deploy runs
+				// never touch the dev lists (same classification as the fold).
+				handleTaskStatus(e.body as TaskStatusEvent);
 			}
 		});
 		const offDisconnected = cm.on('shell:disconnected', () => {
@@ -194,7 +205,7 @@ export const PipelinesTool: React.FC<DevToolProps> = () => {
 			offConnected();
 			offDisconnected();
 		};
-	}, [handleTaskEvent, seedFromDashboard]);
+	}, [handleTaskEvent, handleTaskStatus, seedFromDashboard]);
 
 	// Host-pushed per-source diagnostics (the canvas editor's cache).
 	useEffect(() => {

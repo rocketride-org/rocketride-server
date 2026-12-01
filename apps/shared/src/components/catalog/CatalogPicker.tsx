@@ -21,7 +21,7 @@
 // it records of the viewer's actions (`onEvent`).
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { EmptyState, formatCategory, getShellApi } from 'shell';
+import { Button, EmptyState, formatCategory, getShellApi } from 'shell';
 import type { AppManifestEntry } from 'shell';
 import { AppDetailPanel } from './AppDetailPanel';
 import { AppListRowSkeleton } from './AppListRowSkeleton';
@@ -102,7 +102,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 	// host's shell filter (the one filter the server applies)
 	const t = palette ?? SHELL_PALETTE;
 	const query = useMemo(() => (shell ? { shell } : undefined), [shell]);
-	const { apps: catalogApps, loading, loadingMore, timedOut, failed, patchApp } = useCatalogApps(query);
+	const { apps: catalogApps, loading, loadingMore, timedOut, failed, patchApp, retry } = useCatalogApps(query);
 	const cm = ConnectionManager.getInstance();
 
 	const [activeCategory, setActiveCategory] = useState('all');
@@ -311,9 +311,17 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 					</div>
 				) : null
 			) : filteredApps.length === 0 && !loadingMore ? (
-				<p style={{ padding: '40px 0', color: t.textMuted, fontSize: 14, textAlign: 'center' }}>
-					{(timedOut || failed) && catalogApps.length === 0 ? "Couldn't load the catalog." : activeCategory !== 'all' ? 'Nothing in this category.' : 'Nothing in the catalog yet.'}
-				</p>
+				(timedOut || failed) && catalogApps.length === 0 ? (
+					// Nothing loaded: say so, and Retry reads the catalog again from the first page
+					<div style={{ padding: '40px 0', textAlign: 'center' }}>
+						<p style={{ margin: '0 0 12px', color: t.textMuted, fontSize: 14 }}>Couldn't load the catalog. Check your connection, then retry.</p>
+						<Button variant="secondary" small onClick={retry}>
+							Retry
+						</Button>
+					</div>
+				) : (
+					<p style={{ padding: '40px 0', color: t.textMuted, fontSize: 14, textAlign: 'center' }}>{activeCategory !== 'all' ? 'Nothing in this category.' : 'Nothing in the catalog yet.'}</p>
+				)
 			) : (
 				<CatalogBody apps={filteredApps} t={t} view={view} onOpen={handleAppClick} getCtaLabel={getCtaLabel} onCta={handleCta} />
 			)}
@@ -326,7 +334,15 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 			)}
 			{!isInitialLoad && !loadingMore && failed && catalogApps.length > 0 && (
 				<div style={{ marginTop: 24 }}>
-					<EmptyState title="Couldn't load the rest of the catalog." description="The entries above are the ones that loaded. Open the catalog again to read the rest." />
+					<EmptyState
+						title="Couldn't load the rest of the catalog."
+						description="The entries above are the ones that loaded. Retry reads the catalog again from the start."
+						action={
+							<Button variant="secondary" small onClick={retry}>
+								Retry
+							</Button>
+						}
+					/>
 				</div>
 			)}
 

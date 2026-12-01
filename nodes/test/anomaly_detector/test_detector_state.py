@@ -151,3 +151,20 @@ def test_text_value_finds_the_first_number():
     assert AnomalyDetector.text_value(' 42.5 ') == 42.5
     assert AnomalyDetector.text_value('cpu at 97% on web-1') == 97.0
     assert AnomalyDetector.text_value('no digits') is None
+
+
+def test_flush_and_close_emit_nothing_however_often_they_run():
+    """Each write is scored and forwarded as it arrives: flushes, and a close with no flush, write nothing."""
+    from types import SimpleNamespace
+
+    from nodes.anomaly_detector.IInstance import IInstance
+
+    inst = IInstance()
+    writes = []
+    inst.instance = SimpleNamespace(writeText=writes.append, writeDocuments=writes.append)
+
+    # Two flushes in a row, then a close as a cancelled request runs it: nothing goes downstream
+    inst.flush()
+    inst.flush()
+    inst.close()
+    assert writes == []
