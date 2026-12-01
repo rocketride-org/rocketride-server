@@ -76,7 +76,7 @@ _Drop pipelines into any Python or TypeScript app with a few lines of code, no i
 claude mcp add --transport http rocketride https://api.rocketride.ai/mcp
 ```
 
-For Cursor, Codex, a self-hosted engine, or an API key instead of sign-in, follow the [coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents/).
+For Cursor, a self-hosted engine, or an API key instead of sign-in, follow the [coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents/).
 
 ## Features
 
