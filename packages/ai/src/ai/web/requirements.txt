@@ -5,6 +5,9 @@ uvicorn
 python-multipart
 aiofiles
 websockets
+# The egress proxy's WebSocket lane (ai/egress): its upstream sockets and the
+# engine-side client, both on httpx so they share its TLS context and hooks.
+httpx-ws
 python_dotenv
 
 

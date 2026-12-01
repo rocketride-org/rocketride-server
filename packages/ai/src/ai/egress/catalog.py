@@ -47,8 +47,9 @@ from typing import Dict, Iterable, Mapping, Optional
 
 from .usage import USAGE_KINDS
 
-#: The placement kinds this module can apply.
-PLACEMENT_KINDS = ('header', 'query')
+#: The placement kinds this module can apply. ``frame`` is a WebSocket
+#: provider that takes its key inside one kind of JSON frame (Discord's IDENTIFY).
+PLACEMENT_KINDS = ('header', 'query', 'frame')
 
 
 class CatalogError(ValueError):
@@ -61,28 +62,44 @@ class Placement:
     Where a provider expects its key.
 
     Attributes:
-        kind: ``header`` or ``query``.
-        name: The header's or the query parameter's name.
+        kind: ``header``, ``query`` or ``frame``.
+        name: The header's or the query parameter's name; for ``frame``, the
+            JSON pointer (RFC 6901) of the key inside the frame, such as ``/d/token``.
         prefix: Text before the key in a header, such as ``Bearer ``.
+        when: For ``frame``, the frames the key goes into: pairs of a JSON
+            pointer and the values it may hold (Discord: ``(('/op', (2, 6)),)``,
+            IDENTIFY and RESUME). A label in any other frame, or anywhere else
+            in a matching frame, is never replaced.
     """
 
     kind: str
     name: str
     prefix: str = ''
+    when: tuple = ()
 
     def __post_init__(self) -> None:
         """
         Check the placement.
 
         Raises:
-            CatalogError: An unknown kind, or no name.
+            CatalogError: An unknown kind, no name, a prefix off a header, or a
+                frame placement that is not a JSON pointer with a condition.
         """
         if self.kind not in PLACEMENT_KINDS:
             raise CatalogError(f'A placement kind is one of {PLACEMENT_KINDS}, not {self.kind!r}')
         if not self.name:
-            raise CatalogError('A placement names its header or query parameter')
+            raise CatalogError('A placement names its header, query parameter or JSON pointer')
         if self.prefix and self.kind != 'header':
             raise CatalogError('Only a header placement takes a prefix')
+        if self.kind == 'frame':
+            if not self.name.startswith('/'):
+                raise CatalogError(f'A frame placement names a JSON pointer, not {self.name!r}')
+            if not self.when or not all(
+                isinstance(p, str) and p.startswith('/') and isinstance(v, tuple) and v for p, v in self.when
+            ):
+                raise CatalogError('A frame placement names the frames its key goes into')
+        elif self.when:
+            raise CatalogError('Only a frame placement takes a condition')
 
 
 @dataclass(frozen=True)
@@ -121,9 +138,14 @@ class Provider:
         if not self.name or not all(c.isalnum() or c in '-_' for c in self.name):
             raise CatalogError(f'A provider name is letters, digits, "-" or "_", not {self.name!r}')
 
-        # Step 2: a fixed origin is https and carries no path
-        if self.origin and (not self.origin.startswith('https://') or '/' in self.origin[len('https://') :]):
-            raise CatalogError(f'A provider origin is https://host[:port], not {self.origin!r}')
+        # Step 2: a fixed origin is https and carries no path; plain http only
+        # on loopback (a local server, a test's stand-in provider)
+        if self.origin:
+            scheme, sep, rest = self.origin.partition('://')
+            host = rest.rsplit(':', 1)[0] if not rest.startswith('[') else rest.split(']', 1)[0] + ']'
+            loopback = host in ('127.0.0.1', 'localhost', '[::1]')
+            if not sep or '/' in rest or not (scheme == 'https' or (scheme == 'http' and loopback)):
+                raise CatalogError(f'A provider origin is https://host[:port], not {self.origin!r}')
 
         # Step 3: the client base is a path or nothing
         if self.client_base and not self.client_base.startswith('/'):
@@ -170,7 +192,11 @@ class Catalog:
         providers = []
         for name, entry in entries.items():
             try:
-                placement = Placement(**entry['placement'])
+                fields = dict(entry['placement'])
+                # stored as {pointer: [values]}; held as pairs of tuples, so the entry stays hashable
+                if 'when' in fields:
+                    fields['when'] = tuple((p, tuple(v)) for p, v in dict(fields['when']).items())
+                placement = Placement(**fields)
                 providers.append(
                     Provider(
                         name=name,
@@ -267,6 +293,20 @@ DEFAULT_CATALOG = Catalog(
             name='elevenlabs',
             placement=Placement('header', 'xi-api-key'),
             origin='https://api.elevenlabs.io',
+        ),
+        # Discord: its REST API takes ``Authorization: Bot <token>``; its gateway
+        # (a WebSocket, the ws relay) takes the token inside IDENTIFY (op 2) and
+        # RESUME (op 6) as ``d.token``, and nowhere else
+        Provider(
+            name='discord',
+            placement=Placement('header', 'authorization', 'Bot '),
+            origin='https://discord.com',
+            client_base='/api/v10',
+        ),
+        Provider(
+            name='discord_gateway',
+            placement=Placement('frame', '/d/token', when=(('/op', (2, 6)),)),
+            origin='https://gateway.discord.gg',
         ),
         Provider(
             name='qdrant',

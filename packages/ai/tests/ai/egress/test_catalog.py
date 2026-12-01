@@ -56,6 +56,49 @@ def test_a_fixed_origin_is_https_with_no_path(origin):
         Provider('example', Placement('header', 'x-api-key'), origin=origin)
 
 
+@pytest.mark.parametrize('origin', ['http://127.0.0.1:11434', 'http://localhost:8000', 'http://[::1]:9000'])
+def test_plain_http_is_allowed_on_loopback_only(origin):
+    assert Provider('local', Placement('header', 'x-api-key'), origin=origin).origin == origin
+
+
+def test_a_frame_placement_names_its_pointer_and_its_frames():
+    placement = Placement('frame', '/d/token', when=(('/op', (2, 6)),))
+    assert placement.when == (('/op', (2, 6)),)
+
+
+@pytest.mark.parametrize(
+    'name, when',
+    [
+        ('d.token', (('/op', (2,)),)),  # not a JSON pointer
+        ('/d/token', ()),  # no frames named
+        ('/d/token', (('op', (2,)),)),  # a condition that is not a pointer
+        ('/d/token', (('/op', ()),)),  # a condition with no values
+    ],
+)
+def test_a_frame_placement_that_cannot_be_applied_is_refused(name, when):
+    with pytest.raises(CatalogError):
+        Placement('frame', name, when=when)
+
+
+def test_only_a_frame_placement_takes_a_condition():
+    with pytest.raises(CatalogError):
+        Placement('header', 'authorization', when=(('/op', (2,)),))
+
+
+def test_from_mapping_reads_a_frame_condition():
+    catalog = Catalog.from_mapping(
+        {
+            'gw': {
+                'placement': {'kind': 'frame', 'name': '/d/token', 'when': {'/op': [2, 6]}},
+                'origin': 'https://gw.example',
+            }
+        }
+    )
+    assert catalog.get('gw') == DEFAULT_CATALOG.get('discord_gateway').__class__(
+        'gw', Placement('frame', '/d/token', when=(('/op', (2, 6)),)), origin='https://gw.example'
+    )
+
+
 def test_a_client_base_is_a_path():
     with pytest.raises(CatalogError):
         Provider('example', Placement('header', 'x-api-key'), client_base='v1')
