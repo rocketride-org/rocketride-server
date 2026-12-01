@@ -23,7 +23,8 @@ endpoint URL. Claude Code signed in with the same claude.ai account already has
 it: run `/mcp` and look for RocketRide. In an organization, use that one, so
 your owner's tool settings apply. A RocketRide server you added in Claude Code
 earlier hides that connector: find its name with `claude mcp list` and run
-`claude mcp remove <name>` in each project where you added it. Only if you
+`claude mcp remove <name>` in each project where you added it (with
+`--scope local`, `project` or `user` for each scope it is in). Only if you
 cannot use a claude.ai connector, run
 `claude mcp add --transport http rocketride --scope user https://api.rocketride.ai/mcp`.
 [Set up Claude](/connect/mcp/http/claude) has the steps for each plan,

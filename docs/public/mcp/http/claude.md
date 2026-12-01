@@ -94,7 +94,9 @@ claude.ai account, it is already there. Run `/mcp` and look for RocketRide in
 the claude.ai list. In an organization, use that one, so your owner's tool
 settings apply. A RocketRide server you added in Claude Code earlier hides that
 connector: find its name with `claude mcp list` and run
-`claude mcp remove <name>` in each project where you added it.
+`claude mcp remove <name>` in each project where you added it. If it is in more
+than one scope, remove each one with `--scope local`, `--scope project` or
+`--scope user`.
 
 Only if you cannot use a claude.ai connector, add it in Claude Code:
 
