@@ -192,10 +192,8 @@ async def test_a_published_node_resolves_on_its_rung_and_for_nobody_else(rail, t
 
 
 @pytest.mark.asyncio
-async def test_a_node_is_not_published_to_the_store(rail, monkeypatch):
-    monkeypatch.setattr(account, 'review_ladder', False)
-
-    with pytest.raises(ValueError, match='a node is not published to the store'):
+async def test_a_draft_node_is_not_published_to_the_store(rail):
+    with pytest.raises(ValueError, match='not approved for the store'):
         await _add(_conn(), _package(), deployTo='@public')
 
     assert await account.publish_of_app('org-1', 'node', 'acme.echo') == []
@@ -686,3 +684,34 @@ async def test_the_catalogue_leaves_out_a_node_no_rung_serves_the_caller(engine,
     assert list(await engine.resolve(_caller('u1', []))) == ['acme.echo']
     with pytest.raises(PermissionError, match='acme.ghost is not published to you'):
         await engine.resolve(_caller('u1', []), {'components': [{'id': 'g', 'provider': 'acme.ghost'}]})
+
+
+@pytest.mark.asyncio
+async def test_an_approved_node_on_the_store_serves_callers_of_every_org(engine, monkeypatch):
+    from ai.account.app_deploy import handle_deploy_app
+    from ai.modules.task.commands.cmd_pipe import DeployPipeCommands
+
+    conn = _conn()
+    conn.build_error = lambda request, message: {'success': False, 'message': message}
+    await _add(conn, _package())
+    pointer = DeployPipeCommands.__new__(DeployPipeCommands)
+    pointer.__dict__.update(conn.__dict__)
+    store = {'projectId': 'acme.echo', 'version': 1, 'teamId': '@public'}
+
+    # The developer submits it for review; a version in review never goes public
+    reply = await handle_deploy_app(conn, {'arguments': {'subcommand': 'submit', 'appId': 'acme.echo', 'version': 1}})
+    assert reply.get('success', True), reply
+    with pytest.raises(ValueError, match="state 'submit'"):
+        await pointer._deploy_deploy({}, store)
+
+    # The reviewer approves it, and the store serves it
+    await account.set_artifact_state('org-1', 'acme.echo', 1, 'ready', {'userId': 'admin'})
+    await pointer._deploy_deploy({}, store)
+    member = _caller('u3', [])
+    assert list(await engine.resolve(member)) == ['acme.echo']
+    monkeypatch.setattr(account, 'get_org_of_developer_id', AsyncMock(return_value='org-1'))
+    stranger = SimpleNamespace(
+        userId='x1', organization={'id': 'org-2', 'developerId': 'zeta', 'teams': []}, endpoints=None
+    )
+    nodes = await engine.resolve(stranger, PIPELINE)
+    assert (nodes['acme.echo']['version'], nodes['acme.echo']['orgId']) == (1, 'org-1')
