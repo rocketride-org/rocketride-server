@@ -66,6 +66,9 @@ from .doors import DoorError
 from .doors import NodeFiles
 from .doors import NodeState
 from .doors import setNodeChannel
+from .gateway import GatewayError
+from .gateway import NodeServer
+from .gateway import setNodeGateway
 from .filters import BindingLogger
 from .filters import Caller
 from .filters import freeze_caller
@@ -128,6 +131,7 @@ __all__ = [
     'Filters',
     'FLAGS',
     'freeze_caller',
+    'GatewayError',
     'getObject',
     'getServiceDefinition',
     'getServiceDefinitions',
@@ -167,6 +171,7 @@ __all__ = [
     'NO_CALLER',
     'NodeFiles',
     'NodeInfo',
+    'NodeServer',
     'NodeState',
     'OPEN_MODE',
     'outputEndpointParameters',
@@ -181,6 +186,7 @@ __all__ = [
     'PROTOCOL_CAPS',
     'SERVICE_MODE',
     'setNodeChannel',
+    'setNodeGateway',
     'shorten_path_component',
     'shorten_path_components',
     'TAG',

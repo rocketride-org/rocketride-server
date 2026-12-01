@@ -81,8 +81,17 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
         Task: bare instance ready for method calls.
     """
     t = TaskEngine.__new__(TaskEngine)
-    # the server hands out engine ids and records which control owns each request tree
-    t._server = SimpleNamespace(next_engine_id=lambda: 1, node_id=1, trace_owners=TraceOwners())
+    # the server hands out engine ids and records which control owns each request tree;
+    # it runs no egress proxy, so a launch gets no egress block and its end and a hold's
+    # release have nothing to tell it
+    t._server = SimpleNamespace(
+        next_engine_id=lambda: 1,
+        node_id=1,
+        trace_owners=TraceOwners(),
+        egress_admit=lambda engine, runtime: None,
+        egress_revoke=lambda engine: None,
+        egress_forget_control=lambda control_id: None,
+    )
     t.id = 'task-test'
     t.engine_key = 'enginehash:user-1'
     t.engine_id = 1
@@ -2762,6 +2771,8 @@ def _startable_task(monkeypatch):
         _config={},
         next_engine_id=lambda: 1,
         node_id=1,
+        # No egress proxy runs: the launch gets no egress block
+        egress_admit=lambda engine, runtime: None,
     )
     t._launcher = SubprocessLauncher(t._server)
     # start() creates the task data directory: one that exists, not the one next to the interpreter

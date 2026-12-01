@@ -88,7 +88,7 @@ from contextlib import asynccontextmanager
 from typing import Deque, List
 from fastapi import WebSocket
 from dataclasses import dataclass, field
-from typing import AsyncIterator, Awaitable, Callable, Dict, Any, NamedTuple, Optional, Set, Tuple, Union
+from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Dict, Any, NamedTuple, Optional, Set, Tuple, Union
 from ai.constants import (
     CONST_CLEANUP_DELAY_TIME,
     CONST_CLEANUP_SLEEP_TIME,
@@ -172,6 +172,9 @@ from .address import (
 )
 
 from rocketlib import debug, warning
+
+if TYPE_CHECKING:
+    from ai.egress.service import EgressService
 
 
 def _apply_source_defaults(pipeline: Dict[str, Any], source: str) -> Dict[str, Any]:
@@ -712,9 +715,18 @@ class TaskServer(DAPBase):
         _release_tasks: Background work cancelled at shutdown: IGlobal releases
             (``TaskEngine.release_globals``) still on their way to an engine,
             and hold bookkeeping (``_in_background``)
+        _egress: The egress proxy (egress proxy plan §2), or None while none runs
+        _egress_engines: The engine launches the egress proxy knows, by the id
+            each was registered under (``egress_admit``)
         _connection_id: Monotonic counter for connection identification
         _server: Reference to parent web server for statistics
     """
+
+    # The egress proxy, None until start_egress() starts one and again once
+    # shutdown() stops it. A class default rather than an __init__ assignment,
+    # so the hold and teardown paths that consult it read None on every server
+    # that never started one, a server built without __init__ included
+    _egress: Optional['EgressService'] = None
 
     def __init__(self, server: WebServer, **kwargs) -> None:
         """
@@ -793,6 +805,12 @@ class TaskServer(DAPBase):
 
         # The runtime every Task of this process starts with (see launcher())
         self._launcher: Optional[Launcher] = None
+
+        # The engine launches the egress proxy knows (start_egress() starts the
+        # proxy): its holds question names an engine by the id it was
+        # registered under, and an engine that has left the pool may still be
+        # running, so the pool cannot answer it
+        self._egress_engines: Dict[str, TaskEngine] = {}
 
         # Initialize DAP base class with server identification
         super().__init__('SERVER', **kwargs)
@@ -1077,7 +1095,7 @@ class TaskServer(DAPBase):
         return popped
 
     async def shutdown(self) -> None:
-        """Cancel all background tasks, pending listener restarts and IGlobal releases included."""
+        """Cancel all background tasks, pending listener restarts and IGlobal releases included, then stop the egress proxy."""
         bg_tasks = (
             getattr(self, '_bg_tasks', [])
             + list(getattr(self, '_restart_tasks', ()))
@@ -1087,6 +1105,7 @@ class TaskServer(DAPBase):
             if not task.done():
                 task.cancel()
         await asyncio.gather(*bg_tasks, return_exceptions=True)
+        await self._stop_egress()
 
     def release_unauthed_slot(self, ip: str) -> None:
         """
@@ -3444,6 +3463,161 @@ class TaskServer(DAPBase):
     def node_id(self) -> int:
         """This server's node id (plan 7.4): the first segment of every wire traceId, taken once at startup."""
         return self._node_id
+
+    # ==== The egress proxy (egress proxy plan §2, §3) =============================
+
+    def start_egress(self) -> None:
+        """
+        Start the egress proxy with the server: on its own thread, loop and listeners.
+
+        Configured by the optional ``egress`` section of the server config
+        (``{"enabled": bool, "host": str, "ports": {...}}``): on by default,
+        bound to 127.0.0.1, every listener on a port the system picks. A proxy
+        that cannot start is logged with its error and the server runs
+        without it, as with ``enabled`` false: its engines get no egress
+        block in their task files.
+        """
+        # Step 1: the operator's settings; turned off, there is nothing to start
+        settings = self._config.get('egress') or {}
+        if not isinstance(settings, dict):
+            warning(f'The egress proxy did not start: the "egress" setting must be an object, not {settings!r}')
+            return
+        if not settings.get('enabled', True):
+            debug('The egress proxy is turned off by the server config')
+            return
+
+        # Step 2: build and start it. Imported here, so its libraries load only
+        # when it starts and one that is missing is a proxy that does not
+        # start, not a server that cannot import its task module
+        try:
+            from ai.egress.service import EgressService
+
+            service = EgressService(
+                holds=self._egress_holds,
+                host=settings.get('host') or '127.0.0.1',
+                ports=settings.get('ports') or None,
+            )
+            service.start()
+        except Exception as e:
+            warning(f'The egress proxy did not start, so engines run without it: {e!r}')
+            return
+
+        # Step 3: set only once it runs: task_file_block and register_engine
+        # assume a started service
+        self._egress = service
+        debug(f'The egress proxy is listening on {service.ports}')
+
+    async def _stop_egress(self) -> None:
+        """Stop the egress proxy, if one runs; every token it knows dies with it."""
+        # Step 1: nothing running
+        service = self._egress
+        if service is None:
+            return
+
+        # Step 2: no launch may register on a proxy that is stopping
+        self._egress = None
+        self._egress_engines.clear()
+
+        # Step 3: stop blocks until its listeners have closed, so off the loop
+        try:
+            await asyncio.to_thread(service.stop)
+        except Exception as e:
+            warning(f'The egress proxy did not stop cleanly: {e!r}')
+
+    def _egress_holds(self, engine_id: str, control_id: str) -> bool:
+        """
+        The egress proxy's question: whether the engine launch ``engine_id`` holds the control ``control_id`` now.
+
+        Runs on the proxy's own thread, never on the server's loop, so it
+        only reads: one lookup in the launches the proxy knows and one in the
+        engine's holds, each a single dictionary read the server's loop
+        cannot tear. It takes no lock and never waits.
+
+        Args:
+            engine_id: The id the launch was registered under (``egress_admit``).
+            control_id: The control the label names (``=control/<32 hex>``),
+                which is its registry key and so its key in the engine's holds.
+
+        Returns:
+            True while that launch runs and the control holds its engine.
+        """
+        engine = self._egress_engines.get(engine_id)
+        return engine is not None and engine.holds_control(control_id)
+
+    def egress_admit(self, engine: TaskEngine, runtime: str) -> Optional[Dict[str, Any]]:
+        """
+        Register an engine launch with the egress proxy: the ``egress`` block of its task file.
+
+        The proxy mints the launch's token and keeps only its hash; the token
+        goes into the block and from there into the task file alone. The
+        launch is known by its engine id (``next_engine_id``), minted at every
+        start and never reused while the server runs, so the end of one launch
+        can never revoke the next launch of the same engine key.
+
+        Args:
+            engine: The engine being launched; its ``engine_id`` is this launch's.
+            runtime: The runtime launching it (``Launcher.name``).
+
+        Returns:
+            The block, or None with no proxy running or under a runtime the
+            proxy is not wired for yet (docker and k8s, which also need the
+            address map and, under k8s, TLS: egress proxy plan §2, §3).
+        """
+        # Step 1: no proxy, or a runtime it does not serve yet: no block
+        service = self._egress
+        if service is None or runtime != 'spawn':
+            return None
+
+        # Step 2: known before the token exists, so the proxy's first question
+        # about this launch has its answer; egress_revoke forgets it
+        engine_id = str(engine.engine_id)
+        self._egress_engines[engine_id] = engine
+
+        # Step 3: the token, and the block that carries it with the addresses
+        token = service.register_engine(engine_id)
+        return service.task_file_block(token, runtime)
+
+    def egress_revoke(self, engine: TaskEngine) -> None:
+        """
+        The engine launch ended: the egress proxy refuses its token from now on.
+
+        Called once per run by the engine's own end (``TaskEngine._terminated``),
+        however it ended. Never raises, so the end it is part of always runs.
+
+        Args:
+            engine: The engine whose launch ended.
+        """
+        # Step 1: a launch the proxy never registered has nothing to revoke
+        service = self._egress
+        engine_id = str(engine.engine_id)
+        if service is None or self._egress_engines.get(engine_id) is not engine:
+            return
+
+        # Step 2: forgotten here, then refused there
+        del self._egress_engines[engine_id]
+        try:
+            service.revoke_engine(engine_id)
+        except Exception as e:
+            warning(f'The egress proxy did not revoke engine {engine_id}: {e!r}')
+
+    def egress_forget_control(self, control_id: str) -> None:
+        """
+        A control released an engine: the egress proxy drops what it cached for it.
+
+        Its next request through the proxy asks ``holds`` again, which a
+        control that no longer holds the calling engine fails. Called by
+        ``TaskEngine.release``, the one place a hold drops. Never raises.
+
+        Args:
+            control_id: The control's id (its registry key).
+        """
+        service = self._egress
+        if service is None:
+            return
+        try:
+            service.forget_control(control_id)
+        except Exception as e:
+            warning(f'The egress proxy did not forget control {control_id}: {e!r}')
 
     def _note_launch_owner(self, control: TaskControl, conn: Any) -> None:
         """Record that ``conn`` launched ``control`` (auto-terminated when it disconnects)."""

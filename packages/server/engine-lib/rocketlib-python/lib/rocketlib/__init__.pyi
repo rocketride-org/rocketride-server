@@ -708,6 +708,10 @@ class IEndpointBase:
     def files(self) -> NodeFiles:
         """The .node-storage folder for engine-level work (a source's scan): the rung's scope, on an engine one control holds."""
         ...
+    @property
+    def server(self) -> NodeServer:
+        """Clients aimed at the egress proxy, for engine-level work (the same object as every node's self.server)."""
+        ...
     def beginEndpoint(self) -> None: ...
     def getConfigSubKey(self) -> str: ...
     def validateConfig(self, syntaxOnly: bool) -> None: ...
@@ -777,6 +781,37 @@ class NodeFiles:
     def rename(self, old_path: str, new_path: str, overwrite: bool = False) -> None: ...
     def get_url(self, path: str, expires_in: Optional[int] = None, download_name: Optional[str] = None) -> str: ...
 
+# ---- gateway.py ----
+
+class GatewayError(RuntimeError):
+    """This engine has no egress proxy, so self.server has nothing to build clients from."""
+
+def setNodeGateway(gateway: Optional[Any]) -> None:
+    """Install what self.server builds clients with (the task's data server does this, from the task file)."""
+    ...
+
+class NodeServer:
+    """
+    self.server: clients aimed at the egress proxy, built with no round trip (egress proxy plan §5).
+
+    Each method takes the account field's resolved value as the node's config
+    holds it. Hand an SDK the client ``http`` returns: its hook adds the label
+    and the engine's token, so neither sits in a node variable.
+    """
+
+    def credential(self, account: Mapping[str, Any], scopes: Iterable[str] = ()) -> Any:
+        """The account's proxy URL (``url``), label (``key``) and TLS context (``verify``)."""
+        ...
+    def db_url(self, account: Mapping[str, Any], database: str, scopes: Iterable[str] = (), **kwargs: Any) -> str:
+        """A SQLAlchemy URL to the proxy's database listener: the label as the user, no password."""
+        ...
+    def http(self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = (), **kwargs: Any) -> Any:
+        """An httpx.Client aimed at the proxy for the account; with none, open egress to the platform hosts."""
+        ...
+    def async_http(self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = (), **kwargs: Any) -> Any:
+        """The asyncio form of http: an httpx.AsyncClient."""
+        ...
+
 # ---- config.py ----
 
 class ConfigError(ValueError):
@@ -835,6 +870,10 @@ class IGlobalBase:
 
     @property
     def config(self) -> ConfigView: ...
+    @property
+    def server(self) -> NodeServer:
+        """Clients aimed at the egress proxy; build them in beginGlobal from the account field's resolved value."""
+        ...
     def preventDefault(self) -> None: ...
     def beginGlobal(self) -> None: ...
     def endGlobal(self) -> None: ...
@@ -899,6 +938,10 @@ class IInstanceBase:
     def state(self) -> NodeState: ...
     @property
     def files(self) -> NodeFiles: ...
+    @property
+    def server(self) -> NodeServer:
+        """Clients aimed at the egress proxy (plan §5); build them in beginGlobal and keep them there."""
+        ...
     @property
     def traceId(self) -> int: ...
     def getPipe(self, traceLevel: Optional[str] = None) -> IServiceFilterPipe:
