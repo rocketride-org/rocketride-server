@@ -29,12 +29,16 @@ the IGlobal created. As a pipeline step, each text record runs the call's action
 the node renders it, waits, downloads the finished file, streams it on the
 matching media lane with its byte count declared on BEGIN, and writes a JSON
 receipt on ``text``. Downloading keeps the output once Masky's signed URL
-expires.
+expires. The live action sends records into the configured Conversation, or,
+with none configured, into the caller's own conversation, kept in the caller's
+node state so all of a caller's requests share it.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import threading
 from typing import Any, Dict
 
 from rocketlib import IInstanceBase, warning
@@ -42,6 +46,10 @@ from rocketlib import IInstanceBase, warning
 from .IGlobal import IGlobal, read_settings
 from .masky_driver import MaskyDriver
 from .masky_core import LIMITS, MaskyError, check_budget, estimate_turn, media_details, speech_over_limit, split_turns
+
+#: Seconds a caller's live conversation stays saved after its last use: the
+#: longest node state keeps a value, and every request that uses it writes it again
+_CONVERSATION_TTL = 7 * 24 * 3600
 
 _EXTENSIONS = {
     'audio/mpeg': 'mp3',
@@ -52,13 +60,19 @@ _EXTENSIONS = {
     'image/gif': 'gif',
 }
 
+# Held while a call builds its view of the driver, so two threads of one call
+# (parallel tool calls) end up with one view and one set of registries
+_VIEW_LOCK = threading.Lock()
+
 
 class IInstance(IInstanceBase):
     IGlobal: IGlobal
 
-    # This call's settings and its view of the control's driver, built on first use
+    # This call's settings and its view of the IGlobal's driver, built on first use
     _settings_map: Dict[str, Any] | None = None
     _call_driver: MaskyDriver | None = None
+    # The live action's conversation for this request, once found or created
+    _conversation: Dict[str, Any] | None = None
 
     def _call_settings(self) -> Dict[str, Any]:
         """
@@ -75,11 +89,26 @@ class IInstance(IInstanceBase):
         return self._settings_map
 
     def _driver(self) -> MaskyDriver | None:
-        """This call's view of the control's driver (its settings), or None before the control began."""
+        """
+        This call's view of the IGlobal's driver, or None before the IGlobal began.
+
+        The view carries the call's settings and the call's own registries (its
+        images, jobs and conversations), so it is built once per call and kept:
+        the IGlobal's driver is shared with every caller of the same configuration
+        and is never written by a call.
+
+        Returns:
+            The call's ``MaskyDriver`` view, or None when the IGlobal has no driver.
+        """
+        # Step 1: a call that already has its view keeps using it
         if self._call_driver is None:
-            driver = getattr(self.IGlobal, 'driver', None)
-            if driver is not None:
-                self._call_driver = driver.for_call(self._call_settings())
+            # Step 2: build it under the lock and check again inside, so parallel
+            # tool calls of one call share one view instead of each keeping their
+            # own registries and losing the others' images and jobs
+            with _VIEW_LOCK:
+                driver = getattr(self.IGlobal, 'driver', None)
+                if self._call_driver is None and driver is not None:
+                    self._call_driver = driver.for_call(self._call_settings())
         return self._call_driver
 
     def invoke(self, param: Any) -> Any:  # noqa: ANN401
@@ -196,20 +225,26 @@ class IInstance(IInstanceBase):
 
     def _live(self, text: str) -> None:
         """Send the record as one or more turns of a live conversation; write one receipt on text."""
+        # Step 1: the record cut into turns Masky accepts, in the call's turn mode and output
         driver = self._driver()
         settings = self._call_settings()
         chunks = split_turns(text)
         mode, output = settings.get('turn_mode', 'chat'), settings.get('turn_output', 'audio')
-        # The cap applies to the whole record: one long record must not slip past
-        # it as many turns that are each under the cap.
+
+        # Step 2: the cap applies to the whole record: one long record must not
+        # slip past it as many turns that are each under the cap.
         total = sum(estimate_turn(chunk, mode=mode, output=output)['credits'] for chunk in chunks)
         check_budget(
             {'credits': round(total, 3), 'basis': f'{len(chunks)} live turn(s) for this record'},
             settings.get('max_credits_per_call', 1.0),
         )
-        conversation = driver.live_conversation(settings.get('conversation', ''))
+
+        # Step 3: the conversation the turns go to, found only once the budget allows them
+        conversation = self._live_conversation(driver, settings)
         wait = bool(settings.get('wait_for_turn', True))
         turn_ids, statuses, estimated, charged, warnings = [], [], 0.0, None, []
+
+        # Step 4: each turn in order; a failure names the turns already sent, since they may be charged
         for index, chunk in enumerate(chunks, 1):
             try:
                 turn = driver.turn_job(
@@ -228,12 +263,17 @@ class IInstance(IInstanceBase):
                 error = type(e)(f'{e} Turns sent from this record before the failure: {sent}.')
                 error.status, error.credit_detail = e.status, e.credit_detail
                 raise error from None
+
+            # Step 5: the turn's id, status and cost, added to the record's running totals
             turn_ids.append(turn.get('turn_id'))
             statuses.append(turn.get('status'))
             estimated += turn.get('estimated_credits') or 0
             if turn.get('credits_charged') is not None:
                 charged = (charged or 0.0) + turn['credits_charged']
             sent = ', '.join(str(x) for x in turn_ids)
+
+            # Step 6: a failed turn ends the record; an unconfirmed one is
+            # recorded as sent; a turn still rendering past the wait ends it too
             if turn.get('status') == 'failed':
                 raise MaskyError(
                     f'Live turn {turn.get("turn_id")} failed in conversation {conversation["conversation_slug"]}. '
@@ -253,6 +293,8 @@ class IInstance(IInstanceBase):
                     f'Still rendering after {timeout:g} s (turn {turn.get("turn_id")}). Turns sent from this record so far: {sent}. '
                     'Raise the Render Timeout or turn off Wait for Each Turn.'
                 )
+
+        # Step 7: one receipt for the record on text, with its links, turns, statuses and cost
         receipt = {
             'conversation_slug': conversation['conversation_slug'],
             'share_url': conversation.get('share_url'),
@@ -263,6 +305,7 @@ class IInstance(IInstanceBase):
             'estimated_credits': round(estimated, 3),
             'credits_charged': None if charged is None else round(charged, 4),
         }
+        # Step 8: say where the charge can be read when Masky did not report it, and log each warning
         if charged is None:
             receipt['credits_note'] = (
                 'Masky charges each rendered turn, but its turn record does not report the charge yet; '
@@ -273,6 +316,66 @@ class IInstance(IInstanceBase):
             for message in warnings:
                 warning(f'Masky ({conversation["conversation_slug"]}): {message}')
         self.instance.writeText(json.dumps(receipt))
+
+    def _live_conversation(self, driver: MaskyDriver, settings: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        The conversation the live action sends to: the configured one, else the caller's own.
+
+        With the Conversation setting blank, the caller's conversation is kept
+        in the caller's node state, so every request of the caller goes to the
+        same one. The read, the check that Masky still has it, the create of a
+        new one and the save run under the state's lock, so two requests of a
+        caller starting together make one conversation.
+
+        Args:
+            driver: The call's view of the driver.
+            settings: The call's settings.
+
+        Returns:
+            The conversation: ``conversation_slug``, ``conversation_id``, ``share_url``, ``live_url``.
+        """
+        # Step 1: a configured Conversation wins: every record goes to it
+        configured = settings.get('conversation', '')
+        if configured:
+            return driver.live_conversation(configured)
+
+        # Step 2: once per request: the caller's saved conversation, found again by its slug
+        if self._conversation is None:
+            key = self._conversation_key(settings)
+            with self.state.lock(key):
+                saved = self.state.get(key)
+                conversation = self._saved_conversation(driver, saved) if saved else None
+
+                # Step 3: none saved, or Masky no longer has it: a new one, saved
+                # again either way so it stays while the caller uses it
+                if conversation is None:
+                    conversation = driver.live_conversation('')
+                record = {'slug': conversation['conversation_slug'], 'id': conversation['conversation_id']}
+                self.state.put(key, record, ttl=_CONVERSATION_TTL)
+            self._conversation = conversation
+        return self._conversation
+
+    def _conversation_key(self, settings: Dict[str, Any]) -> str:
+        """The caller's state key for the live conversation of this account, avatar and look."""
+        # Step 1: a conversation shows one avatar and look, so a call with
+        # others gets a conversation of its own; hashed, so no setting appears in state
+        shape = [self.IGlobal.account, settings.get('default_avatar', ''), settings.get('default_look', '')]
+        digest = hashlib.sha256(json.dumps(shape).encode('utf-8')).hexdigest()[:16]
+        return f'tool_masky.conversation.{digest}'
+
+    @staticmethod
+    def _saved_conversation(driver: MaskyDriver, saved: Any) -> Dict[str, Any] | None:  # noqa: ANN401
+        """The saved conversation when Masky still has it, else None (it was deleted)."""
+        # Step 1: looking it up by slug confirms it exists and brings its links
+        slug = saved.get('slug') if isinstance(saved, dict) else None
+        if not slug:
+            return None
+        try:
+            return driver.live_conversation(slug)
+        except MaskyError as e:
+            if e.status == 404:
+                return None
+            raise
 
     def _deliver(self, receipt: Dict[str, Any]) -> None:
         job = receipt.get('generation_id')

@@ -50,6 +50,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -107,7 +108,6 @@ class McpStreamableHttpClient:
         self._headers.setdefault('Accept', 'application/json, text/event-stream')
         self._headers.setdefault('User-Agent', f'{client_name}/{client_version}')
 
-        self._next_id = 1
         self._session_id: str | None = None
         self._started = False
 
@@ -136,6 +136,25 @@ class McpStreamableHttpClient:
 
         # notifications/initialized (a notification only; expect 202 if accepted).
         self._notify('notifications/initialized', None)
+        self._started = True
+
+    @property
+    def session_id(self) -> str | None:
+        """The ``Mcp-Session-Id`` the server gave at initialize, or None for a server that keeps no session."""
+        return self._session_id
+
+    def attach(self, session_id: str) -> None:
+        """Rejoin a session an earlier client started, by its ``Mcp-Session-Id``, without initializing again.
+
+        The server answers 404 to a request on a session it no longer has;
+        the caller then starts a new session with a new client.
+        """
+        # Step 1: one session per client: attaching is instead of starting
+        if self._started:
+            raise RuntimeError('MCP streamable-http client already started')
+
+        # Step 2: every request from now on names the session
+        self._session_id = session_id
         self._started = True
 
     def stop(self) -> None:
@@ -207,12 +226,22 @@ class McpStreamableHttpClient:
         return result
 
     def _request_with_headers(self, method: str, params: Any) -> tuple[Any, Dict[str, str]]:  # noqa: ANN401
-        req_id = self._next_id
-        self._next_id += 1
+        """Send one JSON-RPC request and wait for its response and the response's headers.
+
+        Every request gets an id of its own: a random string, never a
+        counter. A session is used by many clients in turn (each request of
+        the caller attaches a new one to the session it rejoins), and the
+        protocol forbids reusing a request id within a session; a counter
+        would start again at 1 on each of them, and is not safe across the
+        parallel calls of one client either.
+        """
+        # Step 1: the request, under an id no other request of the session has
+        req_id = uuid.uuid4().hex
         msg: Dict[str, Any] = {'jsonrpc': '2.0', 'id': req_id, 'method': method}
         if params is not None:
             msg['params'] = params
 
+        # Step 2: post it and wait for the response that names the same id
         return self._post_request_and_wait(req_id=req_id, payload=msg)
 
     def _post_notification(self, payload: Dict[str, Any]) -> None:
@@ -238,7 +267,7 @@ class McpStreamableHttpClient:
         except urllib.error.HTTPError as e:
             raise McpHttpStatusError(status=int(e.code), body=_safe_read_http_error(e), url=self._endpoint) from e
 
-    def _post_request_and_wait(self, *, req_id: int, payload: Dict[str, Any]) -> tuple[Any, Dict[str, str]]:  # noqa: ANN401
+    def _post_request_and_wait(self, *, req_id: str, payload: Dict[str, Any]) -> tuple[Any, Dict[str, str]]:  # noqa: ANN401
         data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
         headers = self._build_headers()
         headers['Content-Type'] = 'application/json'
@@ -265,7 +294,7 @@ class McpStreamableHttpClient:
         except urllib.error.HTTPError as e:
             raise McpHttpStatusError(status=int(e.code), body=_safe_read_http_error(e), url=self._endpoint) from e
 
-    def _read_sse_until_response(self, resp, *, req_id: int) -> Any:  # noqa: ANN401
+    def _read_sse_until_response(self, resp, *, req_id: str) -> Any:  # noqa: ANN401
         deadline = time.time() + self._timeout_s
 
         event_data_lines: List[str] = []
@@ -323,7 +352,7 @@ def _get_header(headers: Dict[str, str], name: str) -> str | None:
     return None
 
 
-def _parse_jsonrpc_response_body(*, body: bytes, req_id: int) -> Any:  # noqa: ANN401
+def _parse_jsonrpc_response_body(*, body: bytes, req_id: str) -> Any:  # noqa: ANN401
     if not body:
         raise McpProtocolError('Empty response body for JSON-RPC request')
     try:
@@ -359,7 +388,7 @@ def _iter_jsonrpc_messages_from_sse_data(data: str) -> Iterable[dict]:
         yield msg
 
 
-def _match_jsonrpc_id(msg: dict, *, req_id: int) -> Any | None:  # noqa: ANN401
+def _match_jsonrpc_id(msg: dict, *, req_id: str) -> Any | None:  # noqa: ANN401
     if not isinstance(msg, dict):
         return None
     if msg.get('id') != req_id:

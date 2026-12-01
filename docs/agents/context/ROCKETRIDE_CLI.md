@@ -341,8 +341,8 @@ rocketride deploy versions <projectId>                              # registry v
 rocketride deploy artifact <projectId> <version>                    # fetch one registry version's artifact JSON
 rocketride deploy interfaces <address>                              # the callable nodes of the publication that answers the address (a rooted one, @<team>/..., reads one rung), by classType (no engine started)
 rocketride deploy history <projectId>                               # deploy/publish audit trail
-rocketride deploy run <projectId> <sourceId> --team <team>        # run now; no run window: ends when the pipeline finishes or is terminated
-rocketride deploy schedule set <projectId> <sourceId> "0 9 * * 1-5" --team <team> --ttl 32400
+rocketride deploy run <projectId> <sourceId> --team <team>        # run now; no run window: ends when the pipeline finishes or is terminated; a request source (webhook, chat, dropper, tools) is refused
+rocketride deploy schedule set <projectId> <sourceId> "0 9 * * 1-5" --team <team> --ttl 32400   # a request source is refused; a listener (telegram, discord) needs --ttl
 rocketride deploy schedule pause <projectId> <sourceId> --team <team>
 rocketride deploy schedule resume <projectId> <sourceId> --team <team>
 rocketride deploy schedule preview "0 9 * * 1-5"                    # validate a cron + next firings

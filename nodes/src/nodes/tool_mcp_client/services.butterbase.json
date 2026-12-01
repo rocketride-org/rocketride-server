@@ -45,9 +45,17 @@
 			"tool": false,
 			"default": "butterbase",
 			"minLength": 1
+		},
+		"butterbase.sessionKeepMinutes": {
+			"type": "integer",
+			"title": "Keep session (minutes)",
+			"description": "How long a caller's Butterbase MCP session stays theirs after their last request: their next request rejoins it by its Mcp-Session-Id. The server may end it sooner, and then the next request starts a new one. 0 ends the session with each request.",
+			"default": 30,
+			"minimum": 0,
+			"maximum": 10080
 		}
 	},
-	"properties": ["type", "butterbase.transport", "butterbase.bearer", "butterbase.endpoint", "butterbase.serverName"],
+	"properties": ["type", "butterbase.transport", "butterbase.bearer", "butterbase.endpoint", "butterbase.serverName", "butterbase.sessionKeepMinutes"],
 	"legacy": {
 		"selector": "profile",
 		"default": "butterbase",

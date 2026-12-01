@@ -22,13 +22,19 @@ record and the configuration (`report`); `self.state` (`state.get`,
 `files.delete`, `files.url`); the binding's logger (`sse`); sub-pipes of the
 binding (`subpipe` runs a nested script and returns its report, `recurse`
 nests until the engine's depth guard refuses); and the NAMES of the engine
-process's environment variables, never their values (`processEnv`). The rest
-step outside on purpose: a door kept past its call (`stash`, then `stale.*`),
-a door built over a binding of the node's choosing (`forge.*`), another node
-id on the node's own binding (`otherNode.*`), a forged caller on a sub-pipe
+process's environment variables, never their values (`processEnv`). Every
+`state.*` and `files.*` operation may name a `scope` word, which it reaches
+through `self.state.at(scope)` or `self.files.at(scope)` as a node chooses a
+scope: `@team`, `@org`, `@<team name>`, or a word the test expects refused.
+The rest step outside on purpose: a door kept past its call (`stash`, then
+`stale.*`), a door built over a binding of the node's choosing, the empty
+one of engine-level work included (`forge.*`), a forged caller on a sub-pipe
 (`subpipe` with `caller`), and every write into the caller and the read-only
-views (`mutate`). The node decides nothing about what should be refused; the
-tests own the expectations. This node is experimental and internal.
+views (`mutate`). A script that names `reportTo` also leaves its report in
+that file of the unscoped `self.files`, for a run with no caller (a scan)
+that has nobody to return it to. The node decides nothing about what should
+be refused; the tests own the expectations. This node is experimental and
+internal.
 
 ## Lanes
 

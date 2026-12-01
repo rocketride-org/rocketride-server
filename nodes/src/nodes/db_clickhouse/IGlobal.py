@@ -34,6 +34,9 @@ from depends import depends
 # never runs while a user is merely opening the node's settings panel.
 depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+
 from ai.common.database import DatabaseGlobalBase
 
 # clickhouse-driver inlines bind values client-side, so wherever ClickHouse repeats the statement or its
@@ -83,19 +86,57 @@ def _server_exception(exc: Exception) -> Optional[BaseException]:
     return None
 
 
+def _disconnect_driver(dbapi_connection: Any, connection_record: Any) -> None:
+    """Close the TCP connection behind a DBAPI connection SQLAlchemy is closing.
+
+    clickhouse-sqlalchemy's native DBAPI connection does nothing on ``close()``, and clickhouse-driver's client has
+    no finalizer, so without this the socket of a pipe that ended would stay open until the garbage collector freed
+    the client. SQLAlchemy fires the pool ``close`` event for every connection it closes, an invalidated one too.
+
+    Args:
+        dbapi_connection: The clickhouse-sqlalchemy connection, whose ``transport`` is the driver's client.
+        connection_record: SQLAlchemy's record of it; not used.
+    """
+    # Step 1: the driver's client, when the connection carries one (a connect that failed half-way may not)
+    transport = getattr(dbapi_connection, 'transport', None)
+    if transport is None:
+        return
+    # Step 2: disconnect it; a socket the server already dropped is no failure of the close
+    try:
+        transport.disconnect()
+    except Exception:
+        pass
+
+
 class IGlobal(DatabaseGlobalBase):
     """ClickHouse-specific global state.
 
     Implements the two abstract methods that carry ClickHouse knowledge:
     how to read connection params from the node config, and how to build a
     clickhouse-sqlalchemy DSN from those params.  Everything else (schema
-    reflection, type inference, session lifecycle) lives in the base.
+    reflection, type inference, each pipe's connection) lives in the base;
+    ``_create_engine`` adds only the driver disconnect ClickHouse needs.
 
     The DSN uses the native TCP interface (``clickhouse+native://``, default
     port 9000) via the ``clickhouse-driver`` backend.  ClickHouse has no
     foreign keys; ``clickhouse-sqlalchemy`` reflects an empty FK list and a
     best-effort primary key, so the dialect-agnostic base works unchanged.
     """
+
+    def _create_engine(self, url: str, **kwargs: Any) -> Engine:
+        """Return the base's engine, made to disconnect the driver whenever SQLAlchemy closes a connection.
+
+        Args:
+            url: The SQLAlchemy DSN.
+            **kwargs: Further ``create_engine`` arguments.
+
+        Returns:
+            The engine.
+        """
+        # The base pools nothing; the listener makes "closed" mean the socket is closed for this driver too
+        engine = super()._create_engine(url, **kwargs)
+        event.listen(engine, 'close', _disconnect_driver)
+        return engine
 
     def _connection_params(self, config: Dict[str, Any]) -> Dict[str, str]:
         """Map the resolved node config to a flat ClickHouse connection-params dict.

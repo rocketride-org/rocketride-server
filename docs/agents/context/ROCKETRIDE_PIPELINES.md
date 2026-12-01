@@ -67,7 +67,7 @@ bottom. This is the canonical layout the editor tooling expects and every shippe
 | `source` | optional | — | ID of the entry-point component; see Source Nodes |
 | `name`, `description` | optional | — | Display name (the registry's `pipelineName`; the file stem when absent) and store description |
 | `store` | optional | — | The store listing block; a pipe deployed without one gets the default block (see below) |
-| `roots` | optional | — | Storage roots beyond the run's own anchor that its nodes' `self.files` may reach (see below) |
+| `roots` | optional | — | Team or org storage places the run's owner must be able to reach for the run to start (see below); a node's `self.files` never reaches them |
 
 **`project_id`** is the permanent identity of the pipeline (runtime events and deploy history
 key on it): a literal GUID, unique per file, generated with `uuidgen` /
@@ -79,27 +79,56 @@ key on it): a literal GUID, unique per file, generated with `uuidgen` /
 **Wrapper note:** some existing files wrap the pipeline as `{ "pipeline": { ... } }`; the
 client unwraps this on load. Author the flat form.
 
-### The `roots` list (files outside the run's anchor)
+### Where a node's state and files live
 
-A node's `self.files` writes plain paths into its run's storage anchor: the
-caller's own tree for a run the caller owns (`@spec`, `@me`, a caller's
-`@public` run), `tasks/<project_id>` inside the team's tree for a team-owned
-run, inside the org's tree for an org-owned one. A pipeline that must read or
-write a team's or the org's files lists those places, and only those:
+A node keeps what must survive a call behind two doors the server answers,
+`self.state` (small JSON values) and `self.files` (files). Neither is keyed by
+the pipeline: whose data a door reaches is decided by the server for every
+request, never across an organization.
+
+- **A request with a caller** (a webhook, a chat, a tool call), on every rung
+  (`@spec`, `@me`, a team, `@org`, `@public`): the default door is the
+  **caller's own**; `@team` is the caller's default team; `@org` the caller's
+  organization; `@<team name>` that team of the caller's organization, for a
+  member only. Two people calling one team deployment never see each other's
+  state or files, and a caller from another organization reaches that
+  organization's data, never the publisher's.
+- **A run with no caller** (a listener, a scan): the rung it was started from
+  (a person's run that person, a team deployment the team, an org deployment
+  the organization); `@team` and `@org` where the rung has them, `@me` only on
+  a person's, never a team name.
+
+A node chooses another scope with `self.state.at('@team')` or
+`self.files.at('@org')`; a files path may also begin with the word
+(`@team/reports/q3.txt`).
+
+- **State** is one pool per scope: up to 64 keys shared by every node of
+  every pipeline that reaches the scope, with no pipeline address and no node
+  id in a key. A node names its keys `<provider>.<key>` (the node lint checks
+  it); the write that would add a 65th key is refused, naming the key prefixes
+  holding the most. Every value expires within 7 days of its last write.
+- **Files** live in one reserved folder of the scope's file space,
+  `.node-storage`, beside `.projects` and `.agents`. A node reaches anything
+  inside it and nothing outside it; the folder is shared by every node that
+  reaches the scope, so nodes name their files and folders after their
+  provider (`tool_gcs/...`). To hand a node files (skills for `tool_skills`,
+  documents for the File Store Source), put them in `.node-storage` of the
+  right file space with the file browser or the SDK's `fs_*` methods.
+
+### The `roots` list
 
 ```json
 "roots": ["@Development/kb", "@org/shared"]
 ```
 
-- Each entry is a team root (`@<team>/...` by name, `=team/<tid>/...` by id)
-  or the org root (`@org/...`), with an optional path under it. A node path
-  is admitted only under a declared entry; every other `@`/`=` path is
-  refused, and `@me/` and `=user/` are never declarable.
-- When the run's control starts, every entry is resolved through the run's
-  OWNER: a user reaches the teams where they hold `task.store` and the org
-  with `org.admin`; a team reaches its own tree; the org the org tree. An
-  entry the owner could not reach refuses the start, naming it.
-- A pipeline that declares roots cannot be published to `@public`.
+`roots` names team or org storage places (`@<team>/...` by name,
+`=team/<tid>/...` by id, `@org/...`) that the run's owner must be able to
+reach: when the run's control starts, every entry is resolved through the
+run's OWNER (a user reaches the teams where they hold `task.store` and the org
+with `org.admin`; a team its own tree; the org the org tree), and an entry the
+owner could not reach refuses the start, naming it. A pipeline that declares
+roots cannot be published to `@public`. A node's `self.files` does not reach a
+declared root: node files live in `.node-storage` only.
 
 ### The `store` block (store listing)
 
@@ -537,11 +566,11 @@ Each pipeline component runs its lifecycle exactly once per object, in dependenc
 
 - A component is **opened before any upstream component may emit to it** (including data
   emitted during an upstream's own open).
-- A component is **flushed (`closing`) only after ALL of its upstream inputs have flushed**,
+- A component is **flushed (`flush`; the engine's `closing` lane) only after ALL of its upstream inputs have flushed**,
   and closed after they close.
 
 This matters for a **merging (join)** component that buffers its inputs and emits on flush
-(for example an embedder or chunker that accumulates and writes on `closing`): it is
+(for example an embedder or chunker that accumulates and writes on `flush`): it is
 guaranteed to receive every upstream branch's flush-time output before it flushes itself, so
 no branch is dropped regardless of the order components were added on the canvas.
 

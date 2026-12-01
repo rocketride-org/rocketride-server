@@ -10,8 +10,8 @@
 	"icon": "hotdata.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/db_hotdata",
 	"description": [
-		"Creates one ephemeral Hotdata database for each pipeline run, or attaches to an existing one so agents in separate runs can share it.",
-		"Lets agents inspect its live schema and execute read-only SQL; a database this node created is destroyed at teardown, an attached one is left in place."
+		"Gives each caller a scratch Hotdata database of their own, kept across their requests until shortly before its lifetime ends, or attaches to an existing one every caller shares.",
+		"Lets agents inspect its live schema and execute read-only SQL; Hotdata deletes a scratch database when its lifetime ends, and an attached one is left in place."
 	],
 	"tile": [],
 	"lanes": {
@@ -49,7 +49,7 @@
 		"hotdata.database_id": {
 			"type": "string",
 			"title": "Existing database ID",
-			"description": "Leave empty to create a fresh ephemeral database per run (the default). Set an existing database ID so agents in separate pipeline runs share one database. An attached database is never deleted by this node, and indexes cannot be built on one.",
+			"description": "Leave empty to give each caller a scratch database of their own (the default). Set an existing database ID so every caller and run shares one database. An attached database is never deleted by this node, and indexes cannot be built on one.",
 			"default": "",
 			"env": "ROCKETRIDE_DB_HOTDATA_DATABASE_ID"
 		},
@@ -63,7 +63,7 @@
 		"hotdata.ttl": {
 			"type": "string",
 			"title": "Database lifetime",
-			"description": "Crash-safety expiry for a database this node creates. Ignored when an existing database ID is set, since that database's lifetime belongs to whoever created it.",
+			"description": "How long a caller's scratch database lives, counted from its creation. The caller's later requests reuse it until ten minutes before then, so none starts on a database about to be deleted; a request after that gets a new, empty one, and Hotdata deletes the old one with its data when its lifetime ends. Ignored when an existing database ID is set, since that database's lifetime belongs to whoever created it.",
 			"default": "24h",
 			"enum": [
 				["1h", "1 hour"],

@@ -24,12 +24,15 @@
 """
 File Store source endpoint.
 
-Streams files from the account-scoped RocketRide file store into the pipeline
-as raw objects. The configured ``path`` (relative to the owner's storage
-anchor) may be a single file or a folder; with ``recursive`` on, subfolders are
-descended as well. The store is ``self.files`` (plan 5.7): the server roots it
-at the owner of the control running this source and refuses the scan where it
-cannot name one.
+Streams files from a ``.node-storage`` folder into the pipeline as raw
+objects. The configured ``path`` (relative to that folder) may be a single
+file or a folder; with ``recursive`` on, subfolders are descended as well.
+The store is the endpoint's ``self.files`` (plan 5.7): a scan is work with no
+caller, so the server resolves it to the ``.node-storage`` of the rung the run
+was started from (a person's run that person's, a team deployment the team's,
+an org deployment the org's), and answers it only on an engine exactly one
+control holds; elsewhere the scan is refused with the server's reason. Each
+scanned file is then read with the rendering binding's ``self.files``.
 
 Delivery uses the engine's DIRECT pipeline mode contract (see
 ``engine-lib/task/pipe/Pipeline.cpp``: "Connect the scanObjects function to the
@@ -67,12 +70,14 @@ def _collect(files: NodeFiles, rel: str, recursive: bool) -> list[tuple[str, int
     A file path yields itself; a folder yields its files (breadth-first into
     subfolders when ``recursive``). Raises if the path does not exist.
     """
+    # A path that is not in the folder fails the scan; a file is the whole scan
     st = files.stat(rel)
     if not st.get('exists'):
-        raise ValueError(f'File Store Source: path {rel!r} does not exist in the account file store')
+        raise ValueError(f'File Store Source: path {rel!r} does not exist in the node storage folder (.node-storage)')
     if st.get('type') == 'file':
         return [(rel, int(st.get('size', 0)))]
 
+    # A folder: walked breadth-first, its files listed, subfolders queued only when recursive
     out: list[tuple[str, int]] = []
     folders = deque([rel])
     walked = 0
@@ -87,6 +92,7 @@ def _collect(files: NodeFiles, rel: str, recursive: bool) -> list[tuple[str, int
                 f'File Store Source: scan exceeded {_MAX_SCAN_FOLDERS} folders under {rel!r}; '
                 'aborting (possible directory cycle in the store backend)'
             )
+        # This folder's entries: a file is reported, a folder walked next when recursive
         listing = files.list_dir(folder)
         for entry in listing.get('entries', []):
             child = f'{folder}/{entry["name"]}' if folder else entry['name']
@@ -99,7 +105,7 @@ def _collect(files: NodeFiles, rel: str, recursive: bool) -> list[tuple[str, int
 
 
 class IEndpoint(IEndpointBase):
-    """Finite source endpoint over the account FileStore."""
+    """Finite source endpoint over the run's ``.node-storage`` folder."""
 
     def _params(self) -> Dict[str, Any]:
         try:

@@ -69,8 +69,8 @@
 	//		own stored values. Every key the detector reads per value is a
 	//		per-call parameter (an alias inherits the flag): the detector
 	//		builds nothing from them, and each series' window lives in the
-	//		node's state, not on the IGlobal. The series field picks how
-	//		values split into series, so it stays the control's.
+	//		caller's state, named by the series (never by the node), not on
+	//		the IGlobal.
 	//
 	"propertyDefinitions": {
 		"anomaly_detector.sensitivity": {
@@ -119,7 +119,7 @@
 		"anomaly_detector.series": {
 			"type": "string",
 			"title": "Series",
-			"description": "The series values belong to when no series field names one: text input, and documents without the field",
+			"description": "The name of the history values are scored against; detectors naming the same series share it. Text input and documents without the series field use it; with a series field, each of the field's values is a history inside it",
 			"default": "default",
 			"minLength": 1,
 			"maxLength": 128,

@@ -165,8 +165,8 @@ def _flag_refusal(op: str, flag: str) -> str:
     return f'{op} is gated by {flag!r}, which is off by default. Enable {flag!r} in the node config to allow it.'
 
 
-# Bound on the run-scoped job and image caches, so a long-lived pipeline
-# (fed by a webhook, say) does not grow them without limit.
+# Bound on a call's job and image caches, so a long call (an agent rendering
+# in a loop, say) does not grow them without limit.
 CACHE_LIMIT = 500
 
 
@@ -273,7 +273,7 @@ def _bool_arg(args: Dict[str, Any], *names: str) -> None:
 class MaskyDriver(ToolsBase):
     """Tool driver that exposes the Masky API to agents."""
 
-    def __init__(  # noqa: D107
+    def __init__(
         self,
         *,
         server_name: str,
@@ -282,19 +282,27 @@ class MaskyDriver(ToolsBase):
         settings: Optional[Dict[str, Any]] = None,
         is_cancelled: Optional[Callable[[], bool]] = None,
     ) -> None:
+        """
+        Build the driver for one configuration: its client, its tool table and empty registries.
+
+        Args:
+            server_name: The tool namespace (``masky`` when blank).
+            client: The Masky client built from the configuration's key and base URL.
+            include_media_urls: Whether tool results keep signed media URLs (a call view takes the call's).
+            settings: The default settings (a call view takes the call's ``read_settings``).
+            is_cancelled: Tells a wait that the pipeline was cancelled.
+        """
+        # The configuration's tool namespace, client and cancellation check, and
+        # the defaults a call view replaces with the call's own settings
         self._server_name = (server_name or '').strip() or 'masky'
         self._client = client
         self._include_media_urls = include_media_urls
         self._settings = settings or {}
         self._is_cancelled = is_cancelled
-        # Run-scoped state: image receipts (Masky has no image lookup), render
-        # metadata for jobs this node started, and conversations it created.
-        self._images: Dict[str, Dict[str, Any]] = {}
-        self._jobs: Dict[str, Dict[str, Any]] = {}
-        self._conversations: Dict[str, Dict[str, Any]] = {}
-        self._owners: Dict[str, str] = {}
-        self._pipeline_conversation: Optional[Dict[str, Any]] = None
-        self._lock = threading.Lock()
+        # What one call makes and looks up: for_call gives every view fresh ones,
+        # so the driver an IGlobal keeps never holds a call's registries
+        self._begin_call_state()
+        # Masky's public, unauthenticated pricing, read once and the same for every caller
         self._pricing_lock = threading.Lock()
         self._live_rates: Optional[Dict[str, Any]] = None
         self._pricing_loaded = False
@@ -742,12 +750,35 @@ class MaskyDriver(ToolsBase):
             },
         }
 
-    def for_call(self, settings: Dict[str, Any]) -> 'MaskyDriver':
-        """This driver for one call: the same client, run registries and pricing cache, the call's settings.
+    def _begin_call_state(self) -> None:
+        """Give this driver empty registries of its own: what one call makes and looks up.
 
-        A shallow copy, so the registries (images, jobs, conversations, owners) and the
-        locks are the control's, shared by every call; only the settings and the media
-        URL switch are the call's.
+        ``__init__`` calls it, and ``for_call`` calls it on every view, so a call
+        never sees another call's registries and never writes the driver an
+        IGlobal keeps, which every caller of the same configuration shares.
+        """
+        # Image receipts (Masky has no image lookup), render details of the jobs
+        # the call started, the conversations it created or looked up and the
+        # avatar owners it resolved: each lives as long as the call's view
+        self._images: Dict[str, Dict[str, Any]] = {}
+        self._jobs: Dict[str, Dict[str, Any]] = {}
+        self._conversations: Dict[str, Dict[str, Any]] = {}
+        self._owners: Dict[str, str] = {}
+        # The live action's conversation and the lock that creates it once: the
+        # call's own, so a caller creating a conversation never waits on another
+        self._pipeline_conversation: Optional[Dict[str, Any]] = None
+        self._lock = threading.Lock()
+
+    def for_call(self, settings: Dict[str, Any]) -> 'MaskyDriver':
+        """This driver for one call: the same client and pricing cache, the call's settings and registries.
+
+        The driver on the IGlobal serves every caller whose resolved configuration
+        is identical, possibly in different organizations. It holds only what that
+        configuration determines (the client built from its key and base URL) and
+        Masky's public pricing, the same for each of them. Everything a call makes
+        (its images, jobs, conversations, the avatar owners it resolved, the live
+        action's conversation) lives on the view this returns, never on the shared
+        driver, so no caller sees another's.
 
         Args:
             settings: The call's ``read_settings`` mapping.
@@ -755,10 +786,18 @@ class MaskyDriver(ToolsBase):
         Returns:
             The call's view of the driver.
         """
+        # Step 1: a shallow copy shares the client, the cancellation check and the pricing cache
         view = copy.copy(self)
+
+        # Step 2: the call's settings and media URL switch
         view._settings = settings
         view._include_media_urls = settings['include_media_urls']
-        # The tool table holds bound methods: rebind each to the view, so a tool runs with the call's settings
+
+        # Step 3: registries of the call's own; the copy's would still be the shared driver's dicts
+        view._begin_call_state()
+
+        # Step 4: the tool table holds bound methods: rebind each to the view, so a tool runs with the
+        # call's settings and writes the call's registries
         view._tools = {name: {**spec, 'run': getattr(view, spec['run'].__name__)} for name, spec in self._tools.items()}
         return view
 
@@ -1725,7 +1764,7 @@ class MaskyDriver(ToolsBase):
         }
 
     def live_conversation(self, slug: str = '') -> Dict[str, Any]:
-        """The pipeline's conversation: the configured slug, or one created on first use and reused for the run."""
+        """This view's live conversation: the one ``slug`` names, or one created on first use; kept for the view."""
         with self._lock:
             if self._pipeline_conversation is None:
                 if slug:

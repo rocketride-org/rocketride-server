@@ -18,13 +18,36 @@ SDK memory primitive as a shared, durable store for agents.
 streams with memory/context/state SDKs on top. This node wraps the Laser SDK's `memory` primitive.
 Every `remember` appends to a durable memory topic (an auditable event stream), `recall` folds the
 topic back into the current items, `improve` records a ranking feedback signal, and `forget`
-appends a tombstone. Memory survives pipeline restarts and is shared by every agent pointing at
-the same deployment and namespace.
+appends a tombstone. Memory survives pipeline restarts and is shared by every agent of one caller
+pointing at the same deployment, stream and namespace; nodes with different streams never share a
+memory.
 
 Memory is grouped by **namespace** (e.g. `customer:42`). By default the agent may pass a
 namespace per call, falling back to the one configured on the node; turn
 `allow_namespace_override` off to lock all calls to the configured namespace. A `conversation` id
 can additionally scope items to one session.
+
+The namespace is the caller's. The node stores it in LaserData under a prefix created once in the
+caller's node storage (`.node-storage/tool_laserdata_memory/namespace.json` in the caller's
+files), so two callers naming the same namespace on one deployment never read or overwrite each
+other's memory: each person calling a team's deployment has a memory of their own. A run with no
+caller (a listener or a scan) uses the prefix of the rung it was started from: the person, the
+team or the organization. Answers carry the namespace as the call named it, without the prefix.
+
+The caller's very first call creates the prefix, and every pipeline of the caller then uses that
+one value. A call that finds no prefix proposes a random id with the file store's atomic
+create-if-absent (`self.files.create_json`): of first calls racing on any pipelines and replicas,
+exactly one proposal is stored, and every other call reads and uses the stored one. Later calls
+read the stored prefix.
+
+**Upgrading from a version without the prefix.** Earlier versions stored memory under the
+namespace exactly as named, one memory for every caller of a deployment. This version keeps each
+caller's memory under `<prefix>:<namespace>`, so memory written before the upgrade is not returned
+by `recall` and cannot be targeted by `improve` or `forget` through this node. It is not deleted:
+it stays in the LaserData deployment under the bare namespace name, where LaserData's own API and
+tools reach it, for example to copy what a caller should keep into their prefixed namespace. The
+node never reads the bare namespace back, because it was every caller's, and reading it would hand
+one caller's memory to another.
 
 ## As a tool
 
@@ -104,8 +127,11 @@ Shared by both modes:
 - `allow_namespace_override`: permit per-call namespaces. Defaults to `true`.
 - `folded`: overridable per the mode notes above.
 - `recall_limit`: default recall result limit, 1–200. Defaults to 10.
-- `op_timeout`: per-operation timeout (including first connect), 5–600 seconds.
-  Defaults to 30.
+- `op_timeout`: per-operation timeout, 5–600 seconds, counted from the start of the call: it
+  covers resolving the caller's namespace (its file requests), the first connect and the operation.
+  A namespace file request is not started once the time is spent, but one already under way
+  finishes first (the data channel bounds it, not this timeout), so a call can run past
+  `op_timeout` by that request. Defaults to 30.
 
 ## Notes
 
@@ -133,7 +159,7 @@ provider rather than an event-stream source.
 | `laserdata.folded` | `boolean` | **Folded recall**<br/>When on (default), 'recall' folds the durable memory topic in-process — works against plain Apache Iggy and LaserData Cloud alike (verified live). Turn off only to read a managed KV view on a deployment that serves one. | `true` |
 | `laserdata.local.connection_string` | `string` | **Connection string**<br/>Apache Iggy connection string in the form <code>user:password@host:port</code>, e.g. <code>iggy:iggy@localhost:8090</code>. The server must be a VSR-enabled Iggy build — use <a href='https://github.com/laserdata/laser-stack' target='_blank'>laser-stack</a> (its <code>./scripts/up</code> prints a ready connection string); stock pre-VSR Iggy images cannot talk to this SDK. A containerized engine needs an address reachable from the container, e.g. <code>host.docker.internal</code>. Falls back to the LASER_CONNECTION_STRING environment variable when blank. | `""` |
 | `laserdata.namespace` | `string` | **Namespace**<br/>The memory scope every call reads and writes, e.g. <code>customer:42</code>. The agent can pass a namespace per call; a namespace is required on the call or here. | `""` |
-| `laserdata.op_timeout` | `integer` | **Operation timeout (s)**<br/>Max seconds any single memory operation (including the first connect) may take before it fails. | `30` |
+| `laserdata.op_timeout` | `integer` | **Operation timeout (s)**<br/>Max seconds any single memory operation may take before it fails, counted from the start of the call: resolving the caller's namespace, the first connect and the operation itself. A namespace file request is not started once the time is spent, but one already under way finishes first (the data channel bounds it, not this timeout), so a call can run past it by that request. | `30` |
 | `laserdata.profile` | `string` | **LaserData deployment**<br/>Connect to... | `"local"` |
 | `laserdata.recall_limit` | `integer` | **Recall limit**<br/>Maximum number of memory items to retrieve per recall. | `10` |
 | `laserdata.show_advanced` | `boolean` | **Advanced settings**<br/>Show advanced options. The defaults work for most cases, leave off for a simple setup. | `false` |

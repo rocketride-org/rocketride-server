@@ -313,9 +313,9 @@ const result = await client.use({ pipeline });
 
 ### `use(options): Promise<Record<string, unknown> & { token: string }>`
 
-Start a RocketRide pipeline. Returns the server response body; `token` is the CONTROL ID — an opaque transient handle, valid for the life of the control, that every subsequent per-task call (`send`, `pipe`, `terminate`, `getTaskStatus`, the monitor verbs) takes. Never persist it: it dies with the control and a restart mints a new one. The task address `developerId.pipelineId[.source]` rides beside it as `address`.
+Start a RocketRide pipeline. Returns the server response body; `token` is the CONTROL ID — an opaque transient handle, valid for the life of the control, that every subsequent per-task call (`send`, `pipe`, `terminate`, `getTaskStatus`, the monitor verbs) takes. Never persist it: it dies with the control; a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`.
 
-A spec call addresses your own `@spec` rung: the server reuses your live control with the same `project_id` and the same resolved configuration (the same `token` comes back) or creates one. A spec whose configuration differs under the same `project_id` is a NEW control on the same engine; the earlier one lives until it is stopped or its idle ttl ends. There is no change policy to pass: Play in the IDEs is this same spec call, so a changed configuration starts a new control beside the earlier one; replacing a control is the IDEs' Restart action, `restart()`.
+A spec call addresses your own `@spec` rung: the server reuses your live control with the same `project_id` and the same resolved configuration (the same `token` comes back) or creates one. A spec whose configuration differs under the same `project_id` is a NEW control on the same engine; the earlier one lives until it is stopped or its idle ttl ends. There is no change policy to pass: Play in the IDEs is this same spec call, so a changed configuration starts a new control beside the earlier one; putting a new configuration on a running control is the IDEs' Restart action, `restart()`. The same spec resolving other `ROCKETRIDE_*` values than your live control runs with (a different `env`, or a changed saved setting) is never served with the old ones in silence: `use()` rejects with `TASK_ENV_CHANGED`, naming the variables that differ (never their values) in its message and, as a list, in the exception's `names` (`['ROCKETRIDE_TONE']`); `restart()` the task to apply them, or pass `useExisting: true` to attach as it runs (the result's `ignored` then lists `env`, and `pipeline` when the running spec differs). `submit()` applies them in place on the same control.
 
 **Options (all optional, but one of `pipeline`/`filepath` is required):**
 
@@ -330,6 +330,8 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
 - `pipelineTraceLevel?: 'none' | 'metadata' | 'summary' | 'full'` — when set, captures every lane write and invoke call in the response under `_trace`
 - `name?: string` — display name for the task (shown in dashboards); derived from the filename when `filepath` is used
 - `env?: Record<string, string>` — per-call substitution values merged over the client's filtered `ROCKETRIDE_*` environment (per-call values are not filtered)
+
+`use()` resolves once the run has started. A source that runs by itself (its service declares `sourceKind` `scan` or `listener`, or none, which is a scan) counts as started when its run already completed cleanly before it was seen running, as a scan of a small folder does: `use()` resolves as for any start. A request source whose run completed before it could take data rejects with code `TASK_COMPLETED`, and a run that failed rejects with its own failure.
 
 ```typescript
 // From a .pipe file / from a flat config / reusing an existing pipeline:
@@ -361,13 +363,15 @@ const { token } = await client.use({ pipeline, args: ['--trace=debugOut'] });
 
 ### `restart(options): Promise<void>`
 
-Restart a running pipeline with a new configuration: the server terminates the control `token` names and creates its successor in one round trip. **A restart mints a new control id**: the id you held is dead afterwards; read the replacement with `getTaskToken()` (or the next `use()`) before sending again, and resubscribe monitors keyed on the old id. Read it right after the restart: the lookup answers the most recently touched of your controls under that project/source, which the successor is at that moment (several live controls can share one `project_id`, one per configuration). The IDEs' Restart action is this call (Play is `use()`). Options: `token` (the existing control id; optional in the type, as it was in SDK 1.x, and required to run: a call without one throws before anything is sent, so resolve it with `getTaskToken()` first when you hold only project/source), `projectId`, `source`, `pipeline` (required); `teamId?` (address the team's DEPLOY run; omit for your own dev run). A foreign `token` rejects with `permission_denied`.
+Restart a running pipeline with a new configuration: the server puts it on the control `token` names IN PLACE, in one round trip. **A restart keeps the control and its id**: keep sending to the id you hold and keep your monitors. Nothing is started by the restart: when the new configuration needs another engine, the control's next request starts it, or joins it when another holder already runs it (until then the control reads stopped), and requests already open finish on what they opened on. A control the restart moves off its engine says so twice: its status reads stopped with `awaitingRequestAfterRestart: true` (see `getTaskStatus()`), and listeners of the `task` event class get an `apaevt_task` `end` with `reason: 'restart'`; its next request sends `begin`: the engine's own when it starts the engine, and one the server sends for the control, once, when it joins an engine already running (that one carries no `beginSeq`). A restart that is refused leaves the control as it was. The IDEs' Restart action is this call (Play is `use()`). Options: `token` (the existing control id; optional in the type, as it was in SDK 1.x, and required to run: a call without one throws before anything is sent, so resolve it with `getTaskToken()` first when you hold only project/source), `projectId`, `source`, `pipeline` (required); `teamId?` (address the team's DEPLOY run; omit for your own dev run); `env?` (`ROCKETRIDE_*` overrides, as `use()` takes them). A foreign `token` rejects with `permission_denied`.
+
+Your own dev run restarts with the environment `use()` sends: the client's `ROCKETRIDE_*` values with `env` laid over them, the top layer of its environment chain. Only this call's `env` is laid over them: a one-off value passed to an earlier `use()` or `submit()` is not kept, so pass it in the restart's `env` again (where it keeps its precedence over the client's values); otherwise the restarted run takes that variable from the rest of its chain (the client's own value, else the account's layers), or has none. A team's deployed run takes no caller environment: the client's values are not sent for it, and an `env` passed is forwarded as given and not applied. Resolves to nothing: the control keeps its id.
 
 ```typescript
 const token = await client.getTaskToken({ projectId: 'proj-123', source: 'webhook_1' });
 if (token) {
 	await client.restart({ token, projectId: 'proj-123', source: 'webhook_1', pipeline });
-	const successor = await client.getTaskToken({ projectId: 'proj-123', source: 'webhook_1' }); // the old id is dead
+	await client.send(token, 'next request'); // the same id; this request starts the new engine if one is needed
 }
 ```
 
@@ -376,7 +380,7 @@ if (token) {
 One request through a named or inline pipeline: `use()` plus one `send()`, sharing one resolver. Options: exactly one of `name`, `pipeline` or `filepath` (Node only), plus `source?`, `params?`, `data?`, `objinfo?`, `mimetype?`, `onSSE?`, `threads?`, `args?`, `ttl?`, `env?`, `pipelineTraceLevel?`.
 
 - **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) parses and is permission-checked but is refused as not yet supported, and `@org/...` is refused the same way until the org rung serves. The per-call `team` option is retired: write the root instead. A published rung starts from its artifact when nothing is live. `threads`/`args`/`env`/`ttl` are ignored on a name call and listed in `ignored`.
-- **`pipeline` / `filepath`** address your own `@spec` rung. `project_id` is REQUIRED (`invalid_argument`, `field: 'project_id'`). The control with the same `project_id` and the same resolved configuration is reused (`converged: 'none'`); otherwise one is created (`converged: 'started'`). A different configuration under the same `project_id` is a new control on the same engine; nothing is stopped for anyone.
+- **`pipeline` / `filepath`** address your own `@spec` rung. `project_id` is REQUIRED (`invalid_argument`, `field: 'project_id'`). The control with the same `project_id` and the same resolved configuration is reused (`converged: 'none'`); otherwise one is created (`converged: 'started'`). A different configuration under the same `project_id` is a new control on the same engine; nothing is stopped for anyone. When the reused control runs with other `ROCKETRIDE_*` values than this call resolves (its `env`, or a changed saved setting), they are put on it in place, as a restart would, and the request runs with them under the same `token`.
 - Data up to `SUBMIT_INLINE_MAX` (1 MiB) travels inline in the one request; larger data, and every call with `onSSE`, streams through a pipe on the control the server answered with. Same result either way.
 - No timeout of its own, on either side: the request runs until the pipeline answers or fails (a request timeout configured on the client still applies, as your own bound). To stop a request, stream it through your own `pipe()` and call `cancel()` on it. The pipeline stays up afterwards and expires on its idle ttl.
 - **Paid pipes (SaaS).** On the hosted deployment, a published pipe whose store listing is `subscription` or `paywall` serves another org only while that org holds an active (or trialing) subscription to it; an OSS server has no store billing and serves every publication to every org. Without one, `submit` and a pipe's `open()` (from `send` or `pipe`) reject with a `PipeException` whose `code` is `SUBSCRIPTION_REQUIRED`, and a standalone `tool` call reject with an error whose message names the subscription, before anything runs; the HTTP door (`/webhook`, `/task/data`) answers per object instead, with the code at `data.objects.<name>.error.code`; the message names the plan and the catalog URL to subscribe at. The publisher's own org and your own `@spec`/`@me` rungs are never asked; a `free` pipe never is. A key scoped to endpoints is refused on every pipe that is not free (`permission_denied`, the message names the account key it needs): call a paid pipe with your own account key.
@@ -399,17 +403,23 @@ Terminate a running pipeline. `token` is the control id; the control is removed 
 
 Get the current status of a running pipeline. `token` is the control id; the body carries `controlId` beside the status fields. The call is bounded to **15 seconds by default** so callers do not hang if the engine stops responding; pass `{ timeout: false }` to fall back to the client-level request timeout only, or a number of milliseconds to override.
 
+A control a `restart()` moved off its engine reads stopped until its next request: `state` CANCELLED, `completed` true, `status` `'Stopped'`, `engine.availability` `'stopped'`, and `awaitingRequestAfterRestart: true` (`TASK_STATUS.awaitingRequestAfterRestart?: boolean`), which tells it apart from a run that ended. The field is absent from every other status. The same body reaches `summary` monitors as an `apaevt_status_update` when the restart moves the control.
+
 ```typescript
 // status.state is a TASK_STATE number (3 = RUNNING, 5 = COMPLETED, ...)
-// Prefer status.completed — it flips true once the task finishes.
-while (!(await client.getTaskStatus(token)).completed) {
+// Prefer status.completed — it flips true once the task finishes. A control a
+// restart() moved reads completed before its next run has started, so keep
+// polling while awaitingRequestAfterRestart is set.
+for (;;) {
+	const status = await client.getTaskStatus(token);
+	if (status.completed && !status.awaitingRequestAfterRestart) break;
 	await new Promise((resolve) => setTimeout(resolve, 1000));
 }
 ```
 
 ### `getTaskToken(options): Promise<string | undefined>`
 
-Resolve a running task's control id from its project ID and source component — the id `terminate()`, `restart()`, `send()` and the status verbs take; look it up again after a restart, which mints a new one. Returns `undefined` when no task is running for that project/source. Options: `projectId`, `source`; `teamId?` resolves the team's DEPLOYED run, omit it for your own dev run (the scope IS the kind).
+Resolve a running task's control id from its project ID and source component — the id `terminate()`, `restart()`, `send()` and the status verbs take. Use it to find a control another session started (the id `use()` or `submit()` gave you stays valid across a restart). Returns `undefined` when no task is running for that project/source. Options: `projectId`, `source`; `teamId?` resolves the team's DEPLOYED run, omit it for your own dev run (the scope IS the kind).
 
 ```typescript
 const token = await client.getTaskToken({ projectId: 'proj-123', source: 'webhook_1' });
@@ -530,8 +540,8 @@ A stream-like interface over one server-side data pipe.
 
 - `open(): Promise<DataPipe>` — open the pipe; must be called before `write()`. Throws `PipeException` when the server rejects the open (wrong token, terminated task, source not `chat`/`webhook`/`dropper`, or MIME type not matching a source lane)
 - `write(buffer: Uint8Array): Promise<void>` — write one chunk; call repeatedly to stream large datasets
-- `close(): Promise<PIPELINE_RESULT | undefined>` — close the pipe and get the processing result; a closed pipe cannot be reopened
-- `cancel(): Promise<void>` — cancel the request in flight. The pending `write()` (or `tool()`) rejects at the next node boundary with a `PipeException` whose `code` is `TASK_CANCELLED`; the pipe stays open, so call `close()` afterwards as usual. Cancellation is cooperative: a node in the middle of its step finishes it first, and a cancel that arrives while the last node runs lets that write complete. Neither the SDK nor the server adds a deadline of its own: this is how a caller stops a request
+- `close(): Promise<PIPELINE_RESULT | undefined>` — close the pipe and get the processing result; a closed pipe cannot be reopened. After an accepted `cancel()`, `close()` rejects with `PipeException` code `TASK_CANCELLED` instead of returning a result (the object counts as failed); it still releases the pipe
+- `cancel(): Promise<void>` — cancel the request in flight. The pending `write()` (or `tool()`) rejects at the next node boundary with a `PipeException` whose `code` is `TASK_CANCELLED`. The pipe stays open: call `close()` afterwards to release it. After an accepted cancel, `close()` finishes nothing (what the pipe still held is dropped, and no node's close-time work completes the object) and rejects with a `PipeException` whose `code` is `TASK_CANCELLED`. A cancel is accepted until the engine's close pass begins: while `close()` frames the end of the object and while the nodes' flush pass runs (where a text body is worked on and the nodes finish their output), it still lands. A cancel sent once the close pass has begun is refused with a `PipeException` saying it is too late, because a node may already have committed the object, and `close()` then returns the object's result as usual. Work a node finished before the cancel landed is not undone. Cancellation is cooperative: a node in the middle of its step finishes it first, and a cancel that arrives while the last node runs lets that write complete. Neither the SDK nor the server adds a deadline of its own: this is how a caller stops a request
 - `tool<T>(tool: string, nodeId?: string, input?: Record<string, unknown>): Promise<T>` — invoke a `@tool_function` on a pipeline node **through this open pipe**, reusing its pipeline instance (no pool borrow). An empty `nodeId` broadcasts to all tool-lane nodes; the first owner of the tool handles it
 - Properties: `isOpened: boolean` (true between a successful `open()` and `close()`), `pipeId: number | undefined` (the server-assigned SLOT, reused across bindings), `traceId: string | undefined` (the request tree the pipe started, `nodeId.engineId.n`; never reused, opaque; what every event of the request carries)
 
@@ -791,6 +801,8 @@ stream.closeEventStream();      // dispose (stops playback, releases the monitor
 
 All server events arrive through the `onEvent` constructor callback as `DAPMessage` objects (`{ type: 'event', event: string, body: {...}, seq }`).
 
+`apaevt_task` (the `task` event class; its body is the `TaskEvent` union) carries a `running` snapshot when you subscribe, then a `begin` when a control's run begins and an `end` when it ends, each with `name`, `projectId`, `source` and `controlId`, the control it is about (the `TaskEvent` union does not declare `controlId`; read it from the body). An `end` carries `reason?: string` when the run ended for one: `'restart'` when a restart moved the control off its engine (no run of it is live until its next request, which sends `begin`) or let an engine go, otherwise the stop's reason, such as `'user'` or `'ttl'`. Key a list of running pipelines by `controlId`, since several controls of one `projectId` + `source` can run at once: add the entry on `begin` and drop the one whose `controlId` an `end` names, whatever its reason. The `running` snapshot lists each active task by `id` (the control's address) with `projectId` and `source` and no `controlId`, so its rows cannot be matched to later events: to bring a list seeded from it up to date, remove the `task` monitor and add it again, which sends a new snapshot.
+
 ### Monitor Subscriptions — THE Event API
 
 `addMonitor`/`removeMonitor` manage **reference-counted** subscriptions per monitor key. On reconnect the client automatically replays all active monitors, so subscriptions survive connection drops.
@@ -902,14 +914,14 @@ Point an audience at a published version. Promotion (Staging → Production) and
 
 **State & runs:**
 
-- `run(projectId, sourceId, teamId): Promise<{ token?: string; version?: number }>` — start one deployed source NOW. Same trusted team dispatch the scheduler uses: the run executes as the team, carries no human identity, and who fired it lands in the audit history. The deployment must be enabled. A manual run has no run window: it executes until the pipeline finishes or the returned `token` is terminated (the schedule's `ttl` applies to scheduled fires only), so a long-lived pipeline can keep running and billing until it finishes or is terminated; disabling the deployment refuses new runs but does not stop one already going
+- `run(projectId, sourceId, teamId): Promise<{ token?: string; version?: number }>` — start one deployed source NOW. Same trusted team dispatch the scheduler uses: the run executes as the team, carries no human identity, and who fired it lands in the audit history. The deployment must be enabled, and the source must not be a request source (a webhook, chat, dropper or tools source is refused: its callers start it). A scan that finishes cleanly before it is seen running (a small folder) has started and resolves the same way; a run that fails rejects with its failure. A manual run has no run window: it executes until the pipeline finishes or the returned `token` is terminated (the schedule's `ttl` applies to scheduled fires only), so a long-lived pipeline can keep running and billing until it finishes or is terminated; disabling the deployment refuses new runs but does not stop one already going
 - `disable(projectId, teamId)` / `enable(projectId, teamId): Promise<Deployment>` — the kill switch: while disabled nothing new runs (schedules stop firing, manual runs are refused); a run already in progress is not stopped, terminate it by token
 - `remove(projectId, teamId): Promise<Deployment>` — soft-remove one team's deployment: listings hide it, audit history and registry artifacts survive, re-deploying any version revives it
 - `delete(projectId, version): Promise<DeployDeleteResult>` — delete ONE deployed version from the server (apps and pipes alike, the same door). Allowed only while nothing points at it: refused by name when any rung pins it (unpublish first), when it is in review (withdraw first), or while its build is queued/running. ALL of the version's server storage goes (registry JSON, content dir, registry entry); the history keeps the deploy line and gains a `delete` line (who, when), and the version number is never reused. Needs `task.control` on one of your teams (the deploy gate). Returns `{ projectId, version, kind, sha256, deleted, orgId }`
 
 **Schedules:**
 
-- `setSchedule(projectId, sourceId, schedule, teamId, options?): Promise<Deployment>` — set (or clear) one source's schedule on any publication of the pipe: a team, `'@me'` or `'@public'`; a scheduled run is billed to the team stamped on the pointer when it was published. `schedule` is a 5-field cron expression (`null` or `'manual'` clears it); `options.ttl` is the run window in seconds (omitted = each run executes until the pipeline finishes). Editing cron/ttl preserves the paused flag — `pauseSchedule`/`resumeSchedule` own it
+- `setSchedule(projectId, sourceId, schedule, teamId, options?): Promise<Deployment>` — set (or clear) one source's schedule on any publication of the pipe: a team, `'@me'` or `'@public'`; a scheduled run is billed to the team stamped on the pointer when it was published. `schedule` is a 5-field cron expression (`null` or `'manual'` clears it); `options.ttl` is the run window in seconds (omitted = each run executes until the pipeline finishes). Editing cron/ttl preserves the paused flag — `pauseSchedule`/`resumeSchedule` own it. A request source is refused (its callers start it), and a listener's schedule needs `options.ttl`
 - `setSourceConfig(projectId, sourceId, teamId, options?): Promise<Deployment>` — per-source settings riding every deploy run: `options.traceLevel?: 'none' | 'metadata' | 'summary' | 'full' | null` (null/omitted = deploy default, full) and `options.debugOut?: boolean`. Editing the schedule never touches them
 - `pauseSchedule(projectId, sourceId, teamId)` / `resumeSchedule(...)` — pause ONE source's schedule (cron/ttl stay configured, it just stops firing) / resume it
 - `preview(schedule, count?): Promise<SchedulePreview>` — validate a cron expression and get its next occurrences (`{ valid, error?, next? }`). THE cron evaluator: render "next run" lines from it rather than parsing cron client-side, so previews never disagree with what the scheduler fires
@@ -944,24 +956,29 @@ await client.deploy.deploy('proj-123', artifact.version, '@Production');
 
 // Mon/Wed/Fri at 08:00 → cron '0 8 * * 1,3,5'
 // Stop by 15:00 → ttl = 7 hours = 7 * 3600 = 25200 seconds
-await client.deploy.setSchedule('proj-123', 'webhook_1', '0 8 * * 1,3,5', '@Production', { ttl: 25200 });
+// The scheduled source is a scan source (here 'files_1'): a webhook takes no schedule
+await client.deploy.setSchedule('proj-123', 'files_1', '0 8 * * 1,3,5', '@Production', { ttl: 25200 });
 
 // Sanity-check what the scheduler will fire:
 const preview = await client.deploy.preview('0 8 * * 1,3,5', 3);
 console.log(preview.valid, preview.next); // next three occurrences (epoch seconds)
 
 // Pause over a holiday week without losing the cron/ttl, then resume:
-await client.deploy.pauseSchedule('proj-123', 'webhook_1', '@Production');
-await client.deploy.resumeSchedule('proj-123', 'webhook_1', '@Production');
+await client.deploy.pauseSchedule('proj-123', 'files_1', '@Production');
+await client.deploy.resumeSchedule('proj-123', 'files_1', '@Production');
 ```
 
 Without the `ttl` the run would start at 08:00 and simply run until the pipeline finishes — the cron alone cannot express the 15:00 boundary.
+
+Only a source that drives itself takes a schedule or a run-now. A request source (`webhook`, `chat`, `dropper`, `tools`) is started by its callers, so `setSchedule`, `resumeSchedule` and `deploy.run` refuse it with `"<name>" is a request source: its callers start it, so it takes no schedule or run-now` (clearing or pausing a stored schedule is still allowed). A listener (`telegram`, `discord`) never ends by itself, so its schedule needs a `ttl` (without one it is refused with `"<name>" is a listener source: it runs until its run window closes, so its schedule needs a run window`); its run-now runs until terminated. A scan source (`filesys`, object stores, …) and a provider that declares no kind take both. A scheduled fire or run-now of a scan that completes cleanly before it is seen running counts as a run that started, not a failure.
 
 ---
 
 ## 10. Apps — Publish Automation
 
 The automation layer under the App Builder UI: the same scaffold, version rail, review flow, and audience bindings, scriptable. Scaffold a new app with `client.deploy.createApp(slug, { template, displayName, ... })` (Node.js) — the wizard's exact templates, written under `./apps/<slug>-ui`, platform packages vendored from this client's own server, workspace install included. The files carry the slug alone, exactly as the wizard and `rocketride app create` write them: the organization that deploys the app attaches its developer id. The `developerId` option of SDK 1.x is still accepted, deprecated and ignored. Deploy an app version with `client.deploy.addApp(appFolder, { comment, onProgress? })` (Node.js) — it packs the source exactly as the App Builder does (workspace-rooted layout, `appManifest.include` honored, gitignore + baseline filtering, the 50MB zipped / 512MB uncompressed caps) and ships it through the registry rail, narrating each step through `onProgress` when given; `client.deploy.add({ kind: 'app', data })` (section 9) remains the raw door when you packed the zip yourself. Pre-check everything first with `client.deploy.verifyApp(appFolder)` — a purely local dry run (no server call) returning `{ ok, checks: [{ id, ok, note }], fileCount, uncompressedBytes }` covering the manifest shape, id grammar, declared assets, include entries, and pack size. In CI the same ship is two commands: `rocketride app verify ./apps/reports-ui && rocketride app deploy ./apps/reports-ui --comment 'v1.4'` — both read the `ROCKETRIDE_DEPLOY_*` pair, and deploy refuses to run without a configured deployment target. The methods below manage the deployed versions. For building apps themselves, see ROCKETRIDE_APPS.md.
+
+**Manifest check at deploy and publish.** The `appManifest` fields every caller's app entry carries (`name`, `description`, `icon`, `readme`, `categories`, `shells`, `mode`, `requiredPermissions`, `authenticated`, `public`, and `configuration`, read from `contributes.configuration` when the manifest has a `contributes` block) are held to their declared types, strictly: a list of strings is a JSON list of strings, a flag is `true` or `false`, and `mode` is `free`, `paywall` or `subscription`. A field set to `null` counts as left out. `deploy.addApp` / `deploy.add({ kind: 'app' })` is refused with `package.json appManifest cannot be deployed: appManifest.<field>: <why>; ...`, and `publishApp` of a version deployed before the check with `Version <n> of <appId> cannot be published: ...`, each naming every field that does not fit. A malformed entry already stored is left out of the sign-in of the users it reaches, with a server warning naming the app, instead of failing their sign-in: publish a corrected version.
 
 - `listDeployments(appId): Promise<Array<{ registryVersion, appVersion, sha256, publishedAt, author, message, state, buildStatus, buildPhase, buildEndedAt?, rungs }>>` — the app's version rail, newest first. The developer org sees its FULL rail (published or not); other callers see only versions serving on rows visible to them. `buildStatus: 'ok'` means servable bytes exist; `buildPhase` is the build phase the version reached and `buildEndedAt` when its build finished (epoch seconds; `null` until it does); `rungs` names the audiences serving each version
 - `submitApp(appId, registryVersion): Promise<{ artifact }>` — submit a deployed version for store review: flips the deployment's state `'private'` → `'submit'` (it enters the review queue). Developer-org gated
@@ -1056,14 +1073,24 @@ Typed wrapper for subscriptions, Stripe checkout, credit wallets, and usage.
 
 Direct SQL/Cypher execution against a database pipeline node, bypassing the LLM translation layer that `chat()` uses (and its safety checks — you own the statements you send).
 
-- `query(options): Promise<{ rows: Record<string, unknown>[]; affected_rows: number; truncated?: boolean }>` (`rows: unknown[][]` when `rowMode: 'array'`) — execute a raw SQL or Cypher statement. Options: `token` and `sql` (required, non-empty); `nodeId?` (empty broadcasts to all tool-lane nodes — the first database node handles it); `sessionId?` (run within a transaction session); `params?: unknown[] | Record<string, unknown>` (an array of positional parameters for SQL nodes, e.g. `[1, 'foo']` for `$1`, `$2`; an object keyed by placeholder name for the graph nodes `rocketride_graph`, `graph_neo4j` and `graph_falkordb`, e.g. `{ rows: [...] }` for `UNWIND $rows` — bound values need no escaping and do not count toward `rocketride_graph`'s query-length limit); `rowMode?: 'object' | 'array'` (`'array'` returns positional `unknown[][]` rows, which is what ORM drivers need — duplicate column names in joins survive). When `graph_falkordb` saves a write but cuts its rows, at `max_execute_rows` or at the server's `RESULTSET_SIZE`, the result also carries `truncated: true`
-- `beginTransaction(options: { token: string; nodeId?: string }): Promise<{ session_id: string }>` — begin a transaction; thread the returned `session_id` through subsequent `query`/`commit`/`rollback` calls
-- `commit(options: { token: string; sessionId: string; nodeId?: string }): Promise<{ ok: boolean }>` / `rollback(...)` — same shape
+A `query` is a standalone tool call: one statement, committed when it succeeds. A transaction belongs to one pipe: `transaction()` opens a pipe on the control, sends `begin` on it, runs each statement as a tool call on that pipe, and ends with `commit` or `rollback` and the pipe's close. There is no session id: the server refuses `session_id`, and so does the SDK, client-side.
+
+- `query(options): Promise<{ rows: Record<string, unknown>[]; affected_rows: number; truncated?: boolean }>` (`rows: unknown[][]` when `rowMode: 'array'`) — execute a raw SQL or Cypher statement. Options: `token` and `sql` (required, non-empty); `nodeId?` (empty broadcasts to all tool-lane nodes — the first database node handles it); `sessionId?` (removed: a non-empty value throws, naming `transaction()`; kept because the frozen contract requires it); `params?: unknown[] | Record<string, unknown>` (an array of positional parameters for SQL nodes, e.g. `[1, 'foo']` for `$1`, `$2`; an object keyed by placeholder name for the graph nodes `rocketride_graph`, `graph_neo4j` and `graph_falkordb`, e.g. `{ rows: [...] }` for `UNWIND $rows` — bound values need no escaping and do not count toward `rocketride_graph`'s query-length limit); `rowMode?: 'object' | 'array'` (`'array'` returns positional `unknown[][]` rows, which is what ORM drivers need — duplicate column names in joins survive). When `graph_falkordb` saves a write but cuts its rows, at `max_execute_rows` or at the server's `RESULTSET_SIZE`, the result also carries `truncated: true`
+- `transaction(options: { token: string; nodeId?: string }): Promise<DatabaseTransaction>` — begin a transaction on a pipe of its own. A refused `begin` (e.g. `allow_execute` off) closes the pipe and rejects with `PipeException`. With `nodeId` empty, `begin` broadcasts to the pipe's tool-lane nodes and the first database node takes it; `begin`'s answer names that node (`nodeId`), and the transaction's later calls go to it instead of being broadcast, so no other node with an `execute` tool runs a statement outside the transaction. A server whose `begin` names no node leaves them broadcast: pin `nodeId` then when the pipeline has more than one node with an `execute` tool. The `DatabaseTransaction` handle:
+  - `query({ sql, params?, rowMode? })` — run a statement inside the transaction (same options and result as `client.database.query`, without `token`/`nodeId`). A failed statement leaves the transaction open, as the node does: roll back, or `ROLLBACK TO SAVEPOINT <name>` after a `SAVEPOINT <name>`, before sending more (PostgreSQL refuses the commit until then)
+  - `commit(): Promise<{ ok }>` — commit and close the pipe, whatever the commit answers; rejects once the transaction has ended. A refused commit rejects with a `PipeException` whose `code` is `TRANSACTION_NOT_COMMITTED` only when nothing was written in the transaction (a savepoint statement aside), and then nothing was committed. Every other failure, an answer that never came (the connection lost, a request timeout) included, leaves the outcome unknown: once any statement or insert-lane batch was sent in the transaction, whatever its SQL, some of it may be in the database, so neither a transaction of plain inserts lost with its connection nor, on PostgreSQL, a commit refused after a failed statement carries the code
+  - `rollback(): Promise<{ ok }>` — roll back and close the pipe. Once the transaction has ended it never rejects (so a rollback in a `catch` never replaces the error it handles): `ok: true` only when it certainly ended without a commit (rolled back, closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`); `ok: false` when it committed or when a commit's outcome is unknown (any other commit failure, the database refusing the COMMIT itself included, or an answer that never came or has not come yet) — the server may have applied it, so do not repeat its work on `ok: false`. A rollback undoes only what the database itself can roll back, though it answers `ok: true`: not work a statement commits by itself (MySQL DDL, which commits the transaction's earlier work too), and not writes to a table engine without transactions (MySQL's MyISAM) or to a database without them (ClickHouse)
+  - `close(): Promise<void>` — close the pipe; an uncommitted transaction is rolled back by the server. Never rejects; idempotent
+  - `isOpen` — whether it still takes statements
+- `transaction(options, fn: (tx) => Promise<T>): Promise<T>` — the callback form: commits when `fn` resolves, rolls back when it rejects (a failing rollback never replaces `fn`'s error), closes the pipe either way, and returns `fn`'s result
+- **Idle reap:** the server reaps a pipe that receives no call for 60 seconds and rolls its transaction back; like `rollback()`, that undoes only what the database itself can roll back. The SDK sends no keepalive: keep a transaction's statements together and never hold one open across a wait for a person. After a reap the next call fails with the server's error
+- **The insert lanes join it; a generated query is refused.** Nothing on the pipe waits for the transaction to end: the node's insert lanes run inside the open transaction and see its uncommitted writes, each batch in a savepoint released when the whole batch succeeds and rolled back to when it fails, which undoes what the database itself can roll back (as for `rollback()`). The node's generated-query tools (`get_data`, `get_sql`) and its questions lane are refused while the transaction is open, on every database, before the LLM is asked: send the transaction's SQL with `tx.query()`, or commit or roll back first. After a failed statement has aborted the transaction, nothing more runs in it until you roll back
+- `beginTransaction(...)`, `commit({ token, sessionId, ... })`, `rollback({ token, sessionId, ... })` — **removed**: kept because the frozen contract requires the members; each rejects naming `transaction()`, `tx.commit()` and `tx.rollback()`, and sends nothing
 - `dialect(options: { token: string; nodeId?: string }): Promise<DatabaseDialect>` — discover the underlying engine (`DatabaseDialect.POSTGRES | MYSQL | NEO4J`); branch on SQL syntax differences or detect a graph DB
 
 ##### `drizzle(options): PgDatabase` (from `rocketride/drizzle`)
 
-**The ORM to use.** Build a [Drizzle ORM](https://orm.drizzle.team/) instance whose Postgres driver transports SQL over the RocketRide pipe instead of a TCP socket — every query rides the node's `execute` tool function, and `db.transaction()` (with isolation config and nested savepoints) rides `begin`/`commit`/`rollback`. It lives in its own package export so apps that never use it pay nothing, and `drizzle-orm` (`0.45.x`) is an optional peer dependency with no Node built-ins, so it is browser-bundle safe. Options: `client` (pass `client.database`), `token`, `nodeId?` (pin to one database node), plus Drizzle's own `schema?`, `logger?`, `casing?`, `cache?`.
+**The ORM to use.** Build a [Drizzle ORM](https://orm.drizzle.team/) instance whose Postgres driver transports SQL over the RocketRide pipe instead of a TCP socket — every query rides the node's `execute` tool function, and each `db.transaction()` (with isolation config and nested savepoints, which the node maps onto nested transactions) runs on a pipe of its own through `client.database.transaction()`, subject to the 60-second idle reap above. It lives in its own package export so apps that never use it pay nothing, and `drizzle-orm` (`0.45.x`) is an optional peer dependency with no Node built-ins, so it is browser-bundle safe. Options: `client` (pass `client.database`), `token`, `nodeId?` (pin to one database node), plus Drizzle's own `schema?`, `logger?`, `casing?`, `cache?`.
 
 ```typescript
 import { drizzle } from 'rocketride/drizzle';
@@ -1094,16 +1121,24 @@ const db = client.database.sequelize({ Sequelize, token, nodeId: 'db_postgres_1'
 // define models / run queries as usual — traffic rides the RocketRide connection
 ```
 
-**Transaction example:**
+A Sequelize transaction (`sequelize.transaction(...)`) runs on a pipe of its own: `START TRANSACTION` opens it through `client.database.transaction()`, and its nested transactions are savepoints the node maps onto nested transactions.
+
+**Transaction example** (no ORM):
 
 ```typescript
-const { session_id } = await client.database.beginTransaction({ token, nodeId: 'db_postgres_1' });
+await client.database.transaction({ token, nodeId: 'db_postgres_1' }, async (tx) => {
+	await tx.query({ sql: 'INSERT INTO items (name) VALUES ($1)', params: ['widget'] });
+	await tx.query({ sql: 'UPDATE totals SET n = n + 1' });
+});
+// committed when the callback resolved; rolled back if it threw; the pipe is closed either way
+
+// Or by hand: close() in a finally releases the pipe on every path
+const tx = await client.database.transaction({ token, nodeId: 'db_postgres_1' });
 try {
-	await client.database.query({ token, sql: 'INSERT INTO items (name) VALUES ($1)', params: ['widget'], sessionId: session_id });
-	await client.database.commit({ token, sessionId: session_id });
-} catch (err) {
-	await client.database.rollback({ token, sessionId: session_id });
-	throw err;
+	await tx.query({ sql: 'INSERT INTO items (name) VALUES ($1)', params: ['gadget'] });
+	await tx.commit();
+} finally {
+	await tx.close();
 }
 ```
 
@@ -1118,7 +1153,7 @@ await client.database.query({ ...graph, sql: 'UNWIND $rows AS row MERGE (:Item {
 await client.database.query({ ...graph, sql: 'UNWIND $rows AS row MATCH (n:Item {id: row.id}) SET n.name = row.name', params: { rows } });
 ```
 
-Pin `nodeId` on every call of a transaction when the pipeline has more than one database node — broadcasts may land on different nodes.
+A transaction opened without `nodeId` is pinned to the node that answered its `begin` (named in `begin`'s answer), so its later calls never land on another node. Pin `nodeId` when a particular database node must hold the transaction, or on a server whose `begin` names no node, where every call of the transaction would be broadcast.
 
 ---
 
@@ -1246,9 +1281,12 @@ interface TASK_STATUS {
 	pipeflow: { totalPipes: number; byPipe: Record<number, string[]> };
 	metrics: TASK_METRICS;     // cpu_percent, cpu_memory_mb, gpu_memory_mb + peaks/averages
 	tokens: TASK_TOKENS;       // cumulative billing tokens (cpu/memory/gpu/custom/total)
+	awaitingRequestAfterRestart?: boolean; // true only on a control a restart moved off its engine
 	// plus size counters, run analytics (componentStats, slowestDocs, ...) when tracing is on
 }
 ```
+
+`awaitingRequestAfterRestart` is present (`true`) only on a control a `restart()` moved off its engine: it reads stopped (`completed`, CANCELLED, `'Stopped'`) until its next request starts or joins the engine of its new pipeline, and the flag tells it apart from a run that ended.
 
 ### MIME Types
 
@@ -1311,6 +1349,24 @@ DAPException                      // base — wraps any DAP error response (.dap
    └─ ValidationException         // invalid pipeline configuration
 
 LoginAttemptCancelledError        // extends Error directly — control flow, not a server failure
+```
+
+Every `DAPException` also exposes the packet's structured fields, so a caller classifies a failure without matching the message (written for people, and reworded at will):
+
+- `code?: string` — the server's machine-readable code (`TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_ENV_CHANGED`, `NODE_NOT_ENTITLED`, ...).
+- `hint?: string` — troubleshooting text the SDK attached for a developer.
+- `names?: readonly string[]` — the names the error carries; the constructor always sets it, to an empty array when the packet has none (optional in the type only so the frozen contract floors stay assignable). `TASK_ENV_CHANGED` carries the `ROCKETRIDE_*` variables whose values differ (never a value), so a UI can list them.
+
+```typescript
+import { CommandException } from 'rocketride';
+
+try {
+	await client.use({ pipeline });
+} catch (err) {
+	if (err instanceof CommandException && err.code === 'TASK_ENV_CHANGED') {
+		console.log('Changed:', err.names?.length ? err.names.join(', ') : err.message); // an older server sends no names
+	} else throw err;
+}
 ```
 
 **Which methods throw what:**

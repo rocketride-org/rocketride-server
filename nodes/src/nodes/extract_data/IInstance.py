@@ -59,6 +59,11 @@ class IInstance(IInstanceBase):
     chunkId: int = 0
     table: List
 
+    # True while the object holds input no flush has answered. open() sets it, so
+    # an object's first flush emits its table even when no input arrived, as the
+    # node always did
+    _unflushed: bool = True
+
     def _field_definitions(self) -> List[dict]:
         """This call's well-formed field definitions, read from its settings once per binding."""
         fields = self.__dict__.get('_fields')
@@ -165,6 +170,7 @@ class IInstance(IInstanceBase):
         """
         self.chunkId = 0  # Reset the chunk ID counter
         self.table = []  # Reset the table to an empty list
+        self._unflushed = True  # The object's first flush emits its table
 
     def writeText(self, text: str):
         """
@@ -195,20 +201,36 @@ class IInstance(IInstanceBase):
         self._extractData(documents)
 
     def writeAnswers(self, answer: Answer):
-        # Save the new table
+        """Keep the LLM's latest table as the working table; the next flush emits it."""
+        # Save the new table, and owe a flush for it
         self.table = answer.getJson()
+        self._unflushed = True
 
         # The answer was for me, so don't pass it on
         self.preventDefault()
 
-    def closing(self):
+    def flush(self):
         """
-        Clean up the instance before closing.
+        Emit the table built since the last flush on the lanes that listen, then start a new one.
+
+        A flush may run more than once per object: one with no new input since
+        the previous flush emits nothing, and the next table is built from the
+        input that arrives after this one. Chunk ids run on across the flushes
+        of an object.
         """
+        # Nothing arrived since the last flush: its table was already emitted
+        if not self._unflushed:
+            return
+
+        # Take the table and start the next one empty, so a later flush emits only
+        # what is extracted after this one
+        table, self.table = self.table, []
+        self._unflushed = False
+
         if self.instance.hasListener('answers'):
             # Write the table as an answer
             answer = Answer(expectJson=True)
-            answer.setAnswer(self.table)
+            answer.setAnswer(table)
 
             # Send it
             self.instance.writeAnswers(answer)
@@ -218,7 +240,7 @@ class IInstance(IInstanceBase):
             documents: List[Doc] = []
 
             # For each defintion
-            for item in self.table:
+            for item in table:
                 # Prepare metadata for the table being processed.
                 metadata = DocMetadata(
                     self,

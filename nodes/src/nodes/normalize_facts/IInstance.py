@@ -30,9 +30,9 @@ from .normalize import build_mapping, dedupe_facts, normalize_payload
 class IInstance(IInstanceBase):
     """Normalize fact answers by this call's rules; the control holds nothing (no IGlobal)."""
 
-    # Normalized payloads collected during the object, emitted at closing.
+    # Normalized payloads collected since the last flush, emitted by flush.
     # Each entry is (kind, data): kind == 'json' for dict/list payloads,
-    # kind == 'text' for pass-through text. See writeAnswers/closing.
+    # kind == 'text' for pass-through text. See writeAnswers/flush.
     pending: list = None
 
     # This call's normalisation rules, built from its settings on first use
@@ -65,11 +65,11 @@ class IInstance(IInstanceBase):
         self.pending = []
 
     def writeAnswers(self, answer: Answer):
-        """Collect and normalize an incoming answer; emission happens in ``closing``.
+        """Collect and normalize an incoming answer; emission happens in ``flush``.
 
         Dedupe is cross-record, so — unlike a per-record filter — this node takes
         ownership of the ``answers`` lane via ``preventDefault`` and re-emits the
-        whole batch itself in ``closing`` after de-duplicating. Fact dicts are
+        whole batch itself in ``flush`` after de-duplicating. Fact dicts are
         enriched with a ``normalized`` block plus provenance; plain text and
         non-fact JSON pass through unchanged. Records are never dropped except as
         exact duplicates.
@@ -88,23 +88,29 @@ class IInstance(IInstanceBase):
             # Plain text / scalar JSON carries no fact — pass through verbatim.
             self.pending.append(('text', answer.getText() if answer is not None else ''))
 
-        # Suppress the engine's default forward; we emit in closing().
+        # Suppress the engine's default forward; we emit in flush().
         self.preventDefault()
 
-    def closing(self):
-        """Partition queued items into deduplicated facts and ordered extras, then emit.
+    def flush(self):
+        """Partition the items queued since the last flush into deduplicated facts and ordered extras, then emit.
 
         Fact dicts are batch-deduplicated via ``dedupe_facts`` and re-emitted as
         one list answer — so N incoming dict answers can collapse into a single
         list payload (a lone bare dict keeps its shape). Non-fact items are
-        emitted verbatim, in arrival order, after the facts.
+        emitted verbatim, in arrival order, after the facts. A flush may run more
+        than once per object: each one dedupes and emits only its own batch, and
+        a second one in a row has nothing queued and emits nothing.
         """
+        # Take the batch and start the next one empty before emitting, so each
+        # item goes out exactly once whatever a later flush does
+        pending, self.pending = self.pending, []
+
         # Separate normalized fact dicts (deduped as a batch) from everything
         # else (emitted verbatim, in order, after the facts).
         facts = []
         extras = []
         saw_list = False
-        for kind, data in self.pending:
+        for kind, data in pending:
             if kind == 'json' and isinstance(data, dict):
                 facts.append(data)
             elif kind == 'json' and isinstance(data, list):
@@ -114,6 +120,7 @@ class IInstance(IInstanceBase):
             else:
                 extras.append(data)
 
+        # Drop exact duplicates across this batch's facts, keyed on the call's label field
         deduped = dedupe_facts(facts, self.normalization_rules().get('label_field') or 'label')
 
         if deduped:
@@ -123,6 +130,7 @@ class IInstance(IInstanceBase):
             else:
                 self._emit(deduped)
 
+        # Everything that is not a fact follows, verbatim and in arrival order
         for item in extras:
             self._emit(item)
 

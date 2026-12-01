@@ -9,7 +9,7 @@
 	"prefix": "mcp",
 	"icon": "mcp.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_mcp_client",
-	"description": ["Connects to an external MCP server and exposes its tools for agent tool-calling.", "Transports: STDIO (local subprocess), Streamable HTTP (modern), and legacy HTTP+SSE."],
+	"description": ["Connects to an external MCP server and exposes its tools for agent tool-calling.", "Transports: STDIO (local subprocess), Streamable HTTP (modern), and legacy HTTP+SSE.", "The MCP session is the caller's: a Streamable HTTP session is kept for the caller's later requests for the configured time; a STDIO server process or an SSE session lasts one request."],
 	"tile": ["Transport: ${parameters.mcp_client.transport}"],
 	"lanes": {},
 	//
@@ -86,6 +86,14 @@
 			"optional": true,
 			"secret": true,
 			"env": "ROCKETRIDE_MCP_CLIENT_BEARER"
+		},
+		"mcp_client.sessionKeepMinutes": {
+			"type": "integer",
+			"title": "Keep session (minutes)",
+			"description": "How long a caller's MCP session, with whatever the server keeps in it, stays theirs after their last request: their next request rejoins it by its Mcp-Session-Id. The server may end it sooner, and then the next request starts a new one. 0 ends the session with each request.",
+			"default": 30,
+			"minimum": 0,
+			"maximum": 10080
 		}
 	},
 	"properties": [
@@ -104,7 +112,7 @@
 				},
 				"streamable-http": {
 					"title": "HTTP (Streamable HTTP)",
-					"properties": ["mcp_client.endpoint", "mcp_client.headers", "mcp_client.bearer"]
+					"properties": ["mcp_client.endpoint", "mcp_client.headers", "mcp_client.bearer", "mcp_client.sessionKeepMinutes"]
 				},
 				"sse": {
 					"title": "Legacy HTTP+SSE",

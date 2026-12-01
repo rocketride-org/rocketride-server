@@ -28,8 +28,8 @@ from .convert import convert_payload
 
 
 class IInstance(IInstanceBase):
-    # Converted payloads collected during the object, emitted at closing.
-    # Each entry is (expectJson: bool, payload) — see writeAnswers/closing.
+    # Converted payloads collected since the last flush, emitted by flush.
+    # Each entry is (expectJson: bool, payload) — see writeAnswers/flush.
     pending: list = None
 
     def open(self, object: Entry):
@@ -68,11 +68,11 @@ class IInstance(IInstanceBase):
         return conversion
 
     def writeAnswers(self, answer: Answer):
-        """Collect and convert an incoming answer; emit happens in ``closing``.
+        """Collect and convert an incoming answer; emit happens in ``flush``.
 
         We take ownership of the ``answers`` lane by calling ``preventDefault``
         (mirrors the ``anonymize`` node): the engine's default pass-through is
-        suppressed and this node re-emits every record itself in ``closing``, so
+        suppressed and this node re-emits every record itself in ``flush``, so
         each answer appears exactly once. Source-currency fact records are
         enriched with a ``converted`` value plus provenance; everything else
         (plain text, non-fact JSON, non-matching currencies) is forwarded
@@ -98,11 +98,21 @@ class IInstance(IInstanceBase):
             # Plain text / scalar JSON carries no currency — pass through verbatim.
             self.pending.append((False, answer.getText() if answer is not None else ''))
 
-        # Suppress the engine's default forward; we emit in closing().
+        # Suppress the engine's default forward; we emit in flush().
         self.preventDefault()
 
-    def closing(self):
-        for expect_json, data in self.pending:
+    def flush(self):
+        """Emit the answers converted since the last flush, each once, and start a new batch.
+
+        A flush may run more than once per object: a second one in a row has
+        nothing collected and emits nothing.
+        """
+        # Take the batch and start the next one empty before writing, so each
+        # answer goes out exactly once whatever a later flush does
+        pending, self.pending = self.pending, []
+
+        # Re-emit each answer on the lane it arrived on: JSON stays JSON, text stays text
+        for expect_json, data in pending:
             out = Answer(expectJson=expect_json)
             out.setAnswer(data)
             self.instance.writeAnswers(out)

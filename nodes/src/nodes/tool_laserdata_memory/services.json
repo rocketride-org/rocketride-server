@@ -86,7 +86,7 @@
 			"tool": false,
 			"type": "integer",
 			"title": "Operation timeout (s)",
-			"description": "Max seconds any single memory operation (including the first connect) may take before it fails.",
+			"description": "Max seconds any single memory operation may take before it fails, counted from the start of the call: resolving the caller's namespace, the first connect and the operation itself. A namespace file request is not started once the time is spent, but one already under way finishes first (the data channel bounds it, not this timeout), so a call can run past it by that request.",
 			"default": 30,
 			"minimum": 5,
 			"maximum": 600

@@ -14,8 +14,8 @@ sidebar_position: 13
 ORM instance whose Postgres dialect transports SQL over a RocketRide pipeline
 instead of a TCP socket. No pg connection is opened — every `findAll`, `create`,
 `update`, `destroy`, and raw query is forwarded through the pipeline's `execute`
-tool function, and transactions ride the `begin`/`commit`/`rollback` tool
-functions.
+tool function, and each transaction runs on a pipe of its own (`begin`, its
+statements, then `commit` or `rollback` as tool calls on that pipe).
 
 This lets browser and Node.js apps use familiar Sequelize model semantics
 (`Model.findAll`, `Model.create`, `sequelize.transaction`) while the actual SQL
@@ -26,8 +26,7 @@ runs inside the pipeline on the server side.
 > (`begin`/`commit`/`rollback`) — no additional configuration is needed.
 
 > **TypeScript-only.** The Python SDK has the same raw database surface
-> (`client.database` with `query`/`begin_transaction`/`commit`/`rollback`) but no
-> ORM binding.
+> (`client.database` with `query` and `transaction`) but no ORM binding.
 
 ## Method signature
 
@@ -99,9 +98,16 @@ await client.disconnect();
 
 ## Transactions
 
-Transactions are forwarded through the pipeline's `begin`/`commit`/`rollback` tool
-functions. Use `sequelize.transaction()` exactly as you would with a normal
-Sequelize instance:
+Each Sequelize transaction runs on a pipe of its own: `START TRANSACTION` opens
+one through `client.database.transaction()`, its statements run on that pipe,
+and `COMMIT` or `ROLLBACK` ends the transaction and closes the pipe (a connection
+released with a transaction still open closes the pipe, which rolls it back).
+Nested transactions are savepoints on the same pipe: Sequelize quotes their
+names, and the binding rewrites them to the unquoted form the database node runs
+as nested transactions. The server reaps a pipe that receives no call for 60
+seconds and rolls its transaction back; nothing sends a keepalive, so keep a
+transaction's statements together. Use `sequelize.transaction()` exactly as you
+would with a normal Sequelize instance:
 
 ```typescript
 const sequelize = client.database.sequelize({ Sequelize, token, nodeId: 'my-postgres-node' });
@@ -149,6 +155,6 @@ options object separately.
 
 - `client.database.query()` — raw SQL without the ORM layer
   ([reference](/clients/typescript/reference#database)).
-- `client.database.beginTransaction()` — manual transaction management.
+- `client.database.transaction()` — manual transaction management on a pipe of its own.
 - [`use()`](/clients/typescript/pipelines) — start the pipeline that carries the
   SQL.

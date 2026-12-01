@@ -66,6 +66,11 @@ class IInstance(IInstanceBase):
     #: Sessions this request has started against ``maxSessions``
     _sessions_started: int = 0
 
+    #: True while the object holds lane input no flush has answered. open() sets it,
+    #: so an object's first flush checks the agent setting even when no input arrived,
+    #: as the node always did
+    _unflushed: bool = True
+
     def _max_sessions(self) -> int:
         """The per-request cap: the call's settings (a caller may raise it per call)."""
         return int(self.settings.maxSessions)
@@ -290,8 +295,10 @@ class IInstance(IInstanceBase):
 
     def open(self, obj: Entry):
         """Reset the per-object input accumulators."""
+        # Nothing collected yet for the new object, and its first flush is owed
         self._text_parts = []
         self._documents = []
+        self._unflushed = True
 
     # The engine forwards a handler's raw input unless preventDefault() raises, so each handler ends with it.
 
@@ -301,8 +308,10 @@ class IInstance(IInstanceBase):
         Args:
             text: A chunk of text from the text lane.
         """
+        # Keep non-empty text for the next flush, which owes the agent a run for it
         if text:
             self._text_parts.append(text)
+            self._unflushed = True
         return self.preventDefault()
 
     def writeQuestions(self, question):
@@ -311,10 +320,12 @@ class IInstance(IInstanceBase):
         Args:
             question: The question from the questions lane.
         """
+        # The question's prompt text is the input; non-empty text owes a flush
         getter = getattr(question, 'getPrompt', None)
         value = (getter() if callable(getter) else str(question)) or ''
         if value:
             self._text_parts.append(value)
+            self._unflushed = True
         return self.preventDefault()
 
     def writeDocuments(self, documents):
@@ -323,10 +334,12 @@ class IInstance(IInstanceBase):
         Args:
             documents: The documents from the documents lane.
         """
+        # Each document's non-empty content is input, and owes a flush
         for doc in documents or []:
             content = getattr(doc, 'page_content', '') or ''
             if content:
                 self._documents.append(content)
+                self._unflushed = True
         return self.preventDefault()
 
     def _build_input(self) -> str:
@@ -338,13 +351,28 @@ class IInstance(IInstanceBase):
         """
         return '\n'.join(self._text_parts + self._documents)
 
-    def closing(self):
-        """Run the configured Guild agent with the accumulated input and emit its answer."""
+    def flush(self):
+        """Run the configured Guild agent with the input accumulated since the last flush and emit its answer.
+
+        A flush may run more than once per object: each one sends only what
+        arrived after the previous one, and one with nothing new starts no
+        session (each session is billed) and emits nothing.
+        """
+        # Nothing arrived since the last flush: the agent already answered it
+        if not self._unflushed:
+            return
+
+        # Take the input and start the next batch empty, so the same input never
+        # starts a second billed session whatever this flush does
+        text = self._build_input()
+        self._text_parts, self._documents = [], []
+        self._unflushed = False
+
+        # A pipeline step without an agent is misconfigured, input or not
         agent = str(self.settings.agent or '').strip()  # this call's agent
         if not agent:
             raise ValueError('tool_guild pipeline step: no agent configured — set the Agent field.')
 
-        text = self._build_input()
         if not text:
             # Nothing arrived on any lane; starting a billed session with empty
             # input helps nobody.
@@ -355,6 +383,7 @@ class IInstance(IInstanceBase):
         result = self._run_agent(text, agent, wait=True)
         output = result.get('output') or ''
 
+        # The answer goes to each connected lane, in its shape
         if self.instance.hasListener('text'):
             self.instance.writeText(output)
         if self.instance.hasListener('answers'):

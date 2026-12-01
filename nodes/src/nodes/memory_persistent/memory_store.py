@@ -7,9 +7,10 @@
 Persistent cross-session memory store with pluggable backends.
 
 Two backends: the binding's ``self.state`` (the default: small JSON values the
-server keeps per owner, so any replica serves the next call) and the owner's
-own Redis. The facade carries one call's knobs (history cap, summarization,
-session time to live). Every operation returns copies, never live values.
+server keeps in the caller's scope, so any replica serves the next call) and
+a Redis the control points at, inside the caller's own namespace. The facade
+carries one call's knobs (history cap, summarization, session time to live).
+Every operation returns copies, never live values.
 """
 
 from __future__ import annotations
@@ -118,12 +119,13 @@ class MemoryBackend(ABC):
 # State backend (the binding's self.state)
 # ---------------------------------------------------------------------------
 
-#: The most sessions one owner keeps on one node. A node holds at most 16 live
-#: state keys per owner and address (plan 5.7): one per session and the index.
+#: The most sessions the state backend keeps in one scope. One scope holds at
+#: most 64 state keys, shared by every node of every pipeline that reaches it,
+#: and this node takes a quarter of them at most: one per session and the index.
 MAX_STATE_SESSIONS = 15
 
 #: The state key of the session index: ``{session_id: expires_at or None}``.
-_INDEX_KEY = 'sessions'
+_INDEX_KEY = 'memory_persistent.sessions'
 
 #: Seconds the index lives after its last write: the state store's ceiling.
 _INDEX_TTL = float(CONST_STATE_MAX_TTL_SECONDS)
@@ -140,16 +142,19 @@ _RECORD_MAX_TTL = _INDEX_TTL - _INDEX_MARGIN
 
 
 def _session_key(session_id: str) -> str:
-    """The state key of one session's record (its data, history and expiry)."""
-    return f'session:{session_id}'
+    """The state key of one session's record (its data, history and expiry), named by the provider."""
+    return f'memory_persistent.session:{session_id}'
 
 
 class StateBackend(MemoryBackend):
     """
-    Sessions in ``self.state``: one record per session plus one index, owned by the binding's control.
+    Sessions in ``self.state``: one record per session plus one index, in the scope the binding resolves to.
 
-    The server keys every value by the control's organization, owner, address
-    and node id, so another owner's sessions are out of reach by construction.
+    The server keys every value by the scope it resolves (by default the
+    caller's own) and the key as the node names it, so another caller's
+    sessions are out of reach by construction. Every memory node of every
+    pipeline reaching the scope shares the one index and its sessions: a
+    session id names one conversation of the caller wherever it is used.
     A record is ``{'data': {key: value}, 'history': [...], 'created_at',
     'ttl_seconds', 'expires_at', 'index_until'}``. Every value is written with
     an explicit time to live within the state store's seven-day ceiling: a
@@ -398,11 +403,11 @@ class RedisBackend(MemoryBackend):
     """Redis-backed persistent memory store.
 
     The control holds one connection pool; each call reaches it through
-    ``for_namespace``, a view whose every key lies in the owner's namespace,
-    so two owners whose controls point at one Redis and name one session id
-    never read or overwrite each other's session (plan 12 B). The namespace
-    is the owner's opaque id (the instance keeps it in the owner's files),
-    never a caller identity.
+    ``for_namespace``, a view whose every key lies in the caller's namespace,
+    so two callers whose calls reach one Redis and name one session id never
+    read or overwrite each other's session (plan 12 B). The namespace is an
+    opaque id the instance keeps in the caller's ``.node-storage``, never a
+    caller identity.
 
     Key layout, ``{ns}`` being ``rr:memory:@{namespace}`` for a namespace's
     view (the namespace percent-escaped) and ``rr:memory`` for the pool itself
@@ -432,10 +437,10 @@ class RedisBackend(MemoryBackend):
 
     def for_namespace(self, namespace: str) -> RedisBackend:
         """
-        This pool's view of one owner's sessions.
+        This pool's view of one caller's sessions.
 
         Args:
-            namespace: The owner's namespace id (non-empty).
+            namespace: The caller's namespace id (non-empty).
 
         Returns:
             A backend sharing this connection pool and its lock whose every key
@@ -444,8 +449,11 @@ class RedisBackend(MemoryBackend):
         Raises:
             ValueError: ``namespace`` is empty.
         """
+        # A view without a namespace would reach every caller's sessions
         if not namespace:
             raise ValueError('memory_persistent: a Redis namespace is required')
+
+        # The pool shared, every key under the namespace (escaped, so it cannot spell another's)
         view = copy.copy(self)
         view._prefix = f'{_REDIS_PREFIX}:@{quote(namespace, safe="")}'
         return view

@@ -36,26 +36,43 @@ node's state.
 | `memory` *(default)* | The node's state | Up to seven days after the last write. |
 | `redis` | Redis at `localhost:6379` | 24 hours. |
 
-Start with `memory`, then select `redis` when fifteen sessions per owner are
+Start with `memory`, then select `redis` when fifteen sessions per caller are
 not enough; change its host and port to reach a Redis instance other than
 the default `localhost:6379`.
 
 ## Configuration
 
 Choose a backend first. The default keeps sessions in the node's state, which
-the server stores per owner, so any engine replica serves the next call; it
-holds at most 15 sessions per owner and keeps a session at most seven days after
-its last write. A Redis deployment needs its connection values and a retention
-policy. The history cap, auto-summarization and session TTL are per-call
-parameters. The generated schema below is the complete field reference.
+the server stores for the caller, so any engine replica serves the next call;
+it holds at most 15 sessions per caller and keeps a session at most seven days
+after its last write. A Redis deployment needs its connection values and a
+retention policy. The history cap, auto-summarization and session TTL are
+per-call parameters. The generated schema below is the complete field
+reference.
 
 ### Backend
 
 `backend` accepts `memory` or `redis` and defaults to `memory`. The memory
 backend keeps each session as one value of the node's state, plus one index
-of the sessions: a node holds at most 16 state keys, so it keeps at most 15
-sessions per owner, and the server, not the engine process, holds them.
-Switch to `redis` for more sessions or for a retention policy of your own.
+of the sessions, under the keys `memory_persistent.session:<id>` and
+`memory_persistent.sessions`. A scope holds at most 64 state keys, shared by
+every node of every pipeline that reaches it, so this node keeps at most 15
+sessions per caller (a quarter of them), and the server, not the engine
+process, holds them. Switch to `redis` for more sessions or for a retention
+policy of your own.
+
+### Whose sessions
+
+A session is one caller's conversation. A call with a caller (a chat, a
+webhook) keeps its sessions in that caller's own scope, whichever rung
+answered it: two people calling one team deployment with the same
+`session_id` have two separate sessions. A run with no caller (a listener or
+a scan) keeps them in the scope of the rung it was started from. The memory
+nodes of one caller's pipelines share the caller's sessions when they use the
+same backend: the same `session_id` sent to two pipelines continues one
+conversation when both nodes use `memory`, or both use `redis` and reach the
+same Redis server. A `memory` node and a `redis` node keep separate stores,
+so the same `session_id` names two conversations there.
 
 ### Redis connection
 
@@ -115,15 +132,21 @@ use Redis `INCRBY` with the Redis backend.
 ### Backend behavior
 
 Both backends return deep copies for stored values and history entries. Redis
-serializes stored values as JSON under the owner's key prefix,
+serializes stored values as JSON under the caller's key prefix,
 `rr:memory:@<namespace>`: the namespace is a random id the node creates on the
-owner's first call and keeps in the owner's file store
-(`.memory_persistent/redis-namespace.json`), so two owners whose controls point
-at the same Redis and name the same session ID keep separate sessions. Deleting
-that file starts a new namespace, and the sessions stored under the old one are
-no longer reachable. The state backend stores JSON in the node's state, which
-the server keys by owner. The Redis connection is opened once per control and
-closed when the control ends.
+caller's first call and keeps in the caller's node storage, at
+`.node-storage/memory_persistent/redis-namespace.json` in the caller's files,
+so two callers whose calls reach the same Redis and name the same session ID
+keep separate sessions. Deleting that file starts a new namespace, and the
+sessions stored under the old one are no longer reachable. Versions before
+the namespace kept Redis sessions under `rr:memory:<session id>`, one space
+for every caller of the Redis server; after the upgrade each caller starts in
+a namespace of their own, so those sessions are not continued. They stay in
+Redis until their own TTL ends, and the node never reads them back: they were
+every caller's, and reading them would hand one caller's conversation to
+another. The state backend
+stores JSON in the node's state, which the server keys by caller. The Redis
+connection is opened once per control and closed when the control ends.
 
 ## Upstream docs
 

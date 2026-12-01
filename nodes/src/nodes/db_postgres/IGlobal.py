@@ -42,7 +42,8 @@ class IGlobal(DatabaseGlobalBase):
     Implements the two abstract methods that carry PostgreSQL knowledge:
     how to read connection params from the node config, and how to
     build a psycopg2 DSN from those params.  Everything else (schema
-    reflection, type inference, session lifecycle) lives in the base.
+    reflection, type inference, each pipe's connection and its
+    transactions) lives in the base.
     """
 
     def _connection_params(self, config: Dict[str, Any]) -> Dict[str, str]:

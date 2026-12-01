@@ -39,7 +39,7 @@ from rocketlib import IInstanceBase, tool_function
 
 from .http_client import _build_final_url, execute_request
 from .IGlobal import IGlobal, _CREDENTIAL_HEADERS
-from .rate_limiter import StateRateLimiter
+from .rate_limiter import StateRateLimiter, limiter_id
 
 
 class IInstance(IInstanceBase):
@@ -200,14 +200,20 @@ class IInstance(IInstanceBase):
 
     def _limiter(self):
         """
-        This call's rate limiter over the control's state, or None when rate limiting is off.
+        This call's rate limiter over the caller's state, or None when rate limiting is off.
 
-        The counters live in ``self.state``, so every replica serving the control
-        counts against the same limits.
+        The counters live in ``self.state``, so every replica serving the caller
+        counts against the same limits, under the limiter named by the URL
+        whitelist this call may reach (``limiter_id``): every http node of the
+        caller with that whitelist shares them.
         """
+        # Built once per binding: the call's guardrails name its limits and the URLs they protect
         if '_http_limiter' not in self.__dict__:
-            limits = self._guardrails().limits
-            self.__dict__['_http_limiter'] = StateRateLimiter(self.state, limits) if limits else None
+            guardrails = self._guardrails()
+            limiter = limiter_id(pattern.pattern for pattern in guardrails.url_patterns or [])
+            self.__dict__['_http_limiter'] = (
+                StateRateLimiter(self.state, guardrails.limits, limiter) if guardrails.limits else None
+            )
         return self.__dict__['_http_limiter']
 
     def _validate_guardrails(self, args, enabled_methods=None, url_patterns=None):

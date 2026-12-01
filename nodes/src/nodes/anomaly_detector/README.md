@@ -17,13 +17,20 @@ Values belong to series: one series by default, or one per value of a
 metadata field you name. Each series keeps its own fixed-size history in the
 node's state, outside the engine, so it survives from one call to the next
 and every replica that serves the pipeline scores the series from the same
-history. A history belongs to one detector node: two detectors in one
-pipeline never share one, even for the same series name. A history nobody
-adds to expires with the pipeline's idle timeout, and after 7 days at most;
-each new value keeps it alive. One detector keeps at most 16 series at a
-time: a value for a 17th series is refused until an older series expires.
-Each value is evaluated against the existing history and only then added to
-it. This node is experimental.
+history. A history is named by its **Series**, never by the node: detectors
+that name the same Series share its history, in one pipeline or in several,
+and a detector keeps a history of its own by naming a Series of its own. A
+history nobody adds to expires with the pipeline's idle timeout, and after 7
+days at most; each new value keeps it alive. Each value is evaluated against
+the existing history and only then added to it. This node is experimental.
+
+The state belongs to the caller: each person calling a deployment has
+histories of their own, and a run with no caller (a listener or a scan) keeps
+them in the scope of the rung it was started from. Every node of every
+pipeline that reaches one scope shares a pool of 64 state keys, so this node
+keeps at most 15 histories per scope, plus one index listing them: a value
+for a 16th history is refused, naming the limit, until one of the others
+expires.
 
 ## Lanes
 
@@ -61,9 +68,13 @@ watched with z-score and IQR alike.
 Leave **Series field** empty to keep every value in one series named by
 **Series** (`default` unless a call or the configuration names another). Set
 it to a metadata key, such as `host`, to give each value of that key its own
-history: documents from `web-1` and `web-2` are then scored against their own
-past, never each other's. Text input, and documents without the key, use the
-**Series** value.
+history inside the Series: with Series `cpu`, documents from `web-1` and
+`web-2` are scored against the histories `cpu/web-1` and `cpu/web-2`, never
+each other's. Text input, and documents without the key, use the **Series**
+history itself. Name the Series after what the pipeline watches (`cpu`,
+`checkout-latency`): two pipelines that leave it at `default` share one
+history, and every value of a series field counts toward the 15 histories a
+scope keeps.
 
 ### Detection method and sensitivity
 

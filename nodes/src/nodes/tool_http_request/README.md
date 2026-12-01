@@ -111,6 +111,17 @@ The windows and the concurrency limit reject immediately rather than queue, so a
 must retry later after a limit error. Set all three values explicitly to zero to disable
 limiting; otherwise each configured value is clamped to at least one.
 
+The counts are kept in the node's state, which belongs to the caller: each person
+calling a deployment has limits of their own, on whichever engine replica serves them,
+and a run with no caller counts in the scope of the rung it was started from. A limiter
+is named by what it limits, the **URL whitelist**: every `tool_http_request` node of one
+caller with the same whitelist, in one pipeline or several, counts against one set of
+counters, each refusing by its own configured limits, so two nodes calling one API share
+its budget; a node with a different whitelist counts apart. An empty whitelist is its own
+limiter. A limiter holds up to seven of the caller's 64 state keys at a time (the pool
+every node shares); when the pool is full the request fails with the pool's refusal
+rather than a rate-limit error.
+
 ## Authentication
 
 The node needs whatever the target API accepts: a bearer token (for GitHub, a fine-grained

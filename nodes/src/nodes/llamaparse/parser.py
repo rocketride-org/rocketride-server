@@ -28,10 +28,17 @@ from depends import depends  # type: ignore
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
+import copy
 import json
 from typing import Any, Dict, Mapping, Optional
 from ai.web.metrics import metrics
 from rocketlib import debug
+
+#: A file larger than this many MiB is parsed with the longer timeouts below, for its own request only.
+LARGE_FILE_MB = 50
+
+#: The least job and poll timeout, in seconds, a large file's request runs with.
+LARGE_FILE_TIMEOUT_SECONDS = 600
 
 
 def llama_parse_args(settings: Mapping[str, Any], api_key: str) -> Dict[str, Any]:
@@ -84,6 +91,61 @@ def llama_parse_args(settings: Mapping[str, Any], api_key: str) -> Dict[str, Any
     if settings.get('spreadsheet_extract_sub_tables'):
         parser_args['spreadsheet_extract_sub_tables'] = True
     return parser_args
+
+
+def request_client(client: Any, overrides: Dict[str, Any]) -> Any:
+    """
+    The LlamaParse client one request runs with: the cached client, or a copy carrying the request's own values.
+
+    The IGlobal's cached client serves every later call with the same parse
+    configuration, and the IGlobal every caller with the same resolved
+    configuration, so a value only one request needs (longer timeouts for its
+    large file, no page limit for its retry) goes on a copy, never on it.
+
+    Args:
+        client: The client the request would otherwise run with.
+        overrides: Attribute name to the value this request needs; empty for none.
+
+    Returns:
+        ``client`` itself when there is nothing to change, else a shallow copy with ``overrides`` set.
+    """
+    # Step 1: a request that changes nothing runs on the client as it is
+    if not overrides:
+        return client
+
+    # Step 2: LlamaParse is a pydantic model: its own copy has a field dict of
+    # its own with the request's values in it, and the cached client's fields
+    # are left as they were. (A plain copy.copy of a pydantic v1 model would
+    # share that dict, so setting a field on it would change the cached client.)
+    model_copy = getattr(client, 'model_copy', None)
+    if callable(model_copy):
+        return model_copy(update=dict(overrides))
+
+    # Step 3: any other client: a shallow copy shares its configuration and
+    # connection objects but gets attributes of its own, so setting them
+    # changes this request alone
+    copied = copy.copy(client)
+    for name, value in overrides.items():
+        setattr(copied, name, value)
+    return copied
+
+
+def large_file_timeouts(client: Any) -> Dict[str, Any]:
+    """
+    The timeouts a large file's request raises: each one the client has, to at least ``LARGE_FILE_TIMEOUT_SECONDS``.
+
+    Args:
+        client: The client the request would otherwise run with.
+
+    Returns:
+        Attribute name to the raised value, for ``job_timeout_in_seconds`` and ``max_timeout`` where present.
+    """
+    # Only the timeouts this client version defines are raised, and one already longer is kept
+    return {
+        name: max(LARGE_FILE_TIMEOUT_SECONDS, getattr(client, name))
+        for name in ('job_timeout_in_seconds', 'max_timeout')
+        if hasattr(client, name)
+    }
 
 
 class Parser:
@@ -196,6 +258,11 @@ class Parser:
                 # when called from main thread - _safe_load_data isolates it in its own thread
                 debug(f'Using safe_load_data for file_data: {len(file_data)} bytes, extra_info: {extra_info}')
                 parsed_document = self._safe_load_data(parser, file_data, extra_info)
+
+                # A worker that timed out or answered nothing returns its own empty
+                # result, its error in parsing_metadata: that is this parse's result
+                if isinstance(parsed_document, dict):
+                    return parsed_document
                 debug('LlamaParse load_data completed successfully')
             except Exception as e:
                 debug(f'LlamaParse load_data error: {str(e)}')
@@ -406,6 +473,7 @@ class Parser:
         Returns:
             Parsed document result.
         """
+        # The isolation's tools: its own event loop, its worker thread and the queues it answers on
         import asyncio
         import threading
         import queue
@@ -437,20 +505,18 @@ class Parser:
                     debug(f'File data type: {type(file_data)}, size: {len(file_data)} bytes')
                     debug(f'Extra info: {extra_info}')
 
-                    # Configure parser for large files if needed
+                    # This request's client: the cached one, or for a large file a copy
+                    # with timeouts of at least 10 minutes. The cached client is shared
+                    # by every later call (and every caller of the IGlobal), so a value
+                    # this file needs must never be set on it
+                    client = parser
                     file_size_mb = len(file_data) / (1024 * 1024)
-                    if file_size_mb > 50:  # For files larger than 50MB
-                        debug(f'Large file detected ({file_size_mb:.1f}MB), adjusting parser settings')
-                        # Increase timeout for large files
-                        if hasattr(parser, 'job_timeout_in_seconds'):
-                            parser.job_timeout_in_seconds = max(
-                                600, parser.job_timeout_in_seconds
-                            )  # At least 10 minutes
-                        if hasattr(parser, 'max_timeout'):
-                            parser.max_timeout = max(600, parser.max_timeout)
+                    if file_size_mb > LARGE_FILE_MB:
+                        debug(f'Large file detected ({file_size_mb:.1f}MB), raising the timeouts for this request')
+                        client = request_client(client, large_file_timeouts(client))
 
                     # Run the LlamaParse call
-                    result = parser.load_data(file_data, extra_info=extra_info)
+                    result = client.load_data(file_data, extra_info=extra_info)
                     debug(
                         f'LlamaParse returned: {type(result)}, length: {len(result) if hasattr(result, "__len__") else "N/A"}'
                     )
@@ -460,13 +526,14 @@ class Parser:
                         # Try with different configuration
                         try:
                             debug('Attempting alternative parsing with different settings')
-                            # Reset some settings that might be causing issues
-                            if hasattr(parser, 'max_pages') and parser.max_pages is not None:
-                                debug(f'Removing max_pages limit (was {parser.max_pages})')
-                                parser.max_pages = None
+                            # Retry without the page limit, on this request's client only:
+                            # one empty result must not lift the limit for later calls
+                            if hasattr(client, 'max_pages') and client.max_pages is not None:
+                                debug(f'Removing max_pages limit (was {client.max_pages}) for this request')
+                                client = request_client(client, {'max_pages': None})
 
                             # Try parsing again
-                            result = parser.load_data(file_data, extra_info=extra_info)
+                            result = client.load_data(file_data, extra_info=extra_info)
                             debug(
                                 f'Alternative parsing returned: {type(result)}, length: {len(result) if hasattr(result, "__len__") else "N/A"}'
                             )
