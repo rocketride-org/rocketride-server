@@ -946,7 +946,7 @@ class TaskMetrics:
         control_key: str,
         timers: Optional[Dict[str, float]] = None,
         counters: Optional[Dict[str, float]] = None,
-    ) -> None:
+    ) -> bool:
         """
         Add usage that does not arrive in the node engine's snapshot to a control (the egress proxy's).
 
@@ -960,15 +960,19 @@ class TaskMetrics:
             control_key: The control's registry key.
             timers: Milliseconds (or GB-s) per metric name.
             counters: Counts per metric name.
+
+        Returns:
+            True when booked; False when dropped (no request of the control yet).
         """
         control = self._controls.get(control_key)
         if control is None:
             debug(f'[TaskMetrics] Usage for control {control_key} dropped: no request of it on this engine yet')
-            return
+            return False
         for name, value in (timers or {}).items():
             control.timers[name] = control.timers.get(name, 0.0) + float(value)
         for name, value in (counters or {}).items():
             control.counters[name] = control.counters.get(name, 0.0) + float(value)
+        return True
 
     def _control(self, usage: TraceUsage) -> ControlUsage:
         """The control a tree belongs to, recorded with the tree's attribution on its first tree."""

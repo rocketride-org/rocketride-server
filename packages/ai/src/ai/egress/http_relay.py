@@ -53,8 +53,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import socket
+import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
@@ -109,18 +112,73 @@ _TAP_ENCODINGS = frozenset({'gzip', 'x-gzip', 'deflate', 'identity'})
 #: reports usage in ``response.completed`` unasked.
 _INCLUDE_USAGE_ENDPOINT = 'completions'
 
+#: A label as it may sit in a path the engine sent, plain or with its ``~``
+#: escaped; masked in the audit line (label.py's three parts).
+_LABEL_SHAPED = re.compile(r'[0-9a-f]{32}(?:~|%7e)[A-Za-z0-9_-]{1,64}(?:~|%7e)[a-z0-9_.]*', re.IGNORECASE)
+
+#: The longest text one audit field keeps.
+_AUDIT_FIELD_MAX = 1024
+
+
+def _printable(text: str) -> str:
+    """
+    Text an audit field can carry: one token, on one line, of bounded length.
+
+    Args:
+        text: The text, which may come from the engine or the provider.
+
+    Returns:
+        The text cut to :data:`_AUDIT_FIELD_MAX`, every space or control character made ``_``.
+    """
+    return ''.join(c if c.isprintable() and not c.isspace() else '_' for c in text[:_AUDIT_FIELD_MAX])
+
+
+def _audit_target(url: str) -> Tuple[str, str]:
+    """
+    The origin and path an audit line names for the URL a request went to.
+
+    Args:
+        url: The upstream URL, which carries the key when the provider takes
+            it in the query.
+
+    Returns:
+        ``(scheme://host[:port], path)``: the origin without any user info, the
+        path without its query, a label-shaped part of it masked; both empty
+        when the URL does not parse.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return '', ''
+    host = parts.netloc.rpartition('@')[2]
+    origin = f'{parts.scheme}://{host}' if host else ''
+    return _printable(origin), _printable(_LABEL_SHAPED.sub('<label>', parts.path))
+
 
 @dataclass
 class Traffic:
     """
     What one relayed request moved, handed to the meter when its response ends.
 
+    It carries what the server needs to book the request on its control and
+    to write its audit line, and nothing that could open the account: no key,
+    no label, no header and no body.
+
     Attributes:
         provider: The provider's catalog name.
-        status: The upstream's status.
+        status: The status the engine got: the upstream's, or the proxy's own
+            when the upstream was not reached.
         bytes_out: Request body bytes sent upstream.
         bytes_in: Response body bytes relayed back, as they travelled (encoded).
         usage: The provider's own token counts, when a tap could read them.
+        engine_id: The calling engine launch, as the identity recognised it.
+        control_id: The control the label names (``=control/<hex>``), from the grant.
+        node_id: The node whose credential was used: the label's account part.
+        method: The request's method.
+        origin: The upstream's ``scheme://host[:port]``, without any user info.
+        path: The upstream path, without its query; a label-shaped part masked.
+        started: When the relay took the request, in seconds since the epoch.
+        duration: Seconds from then until the response ended.
     """
 
     provider: str
@@ -128,6 +186,48 @@ class Traffic:
     bytes_out: int = 0
     bytes_in: int = 0
     usage: Optional[Usage] = None
+    engine_id: str = ''
+    control_id: str = ''
+    node_id: str = ''
+    method: str = ''
+    origin: str = ''
+    path: str = ''
+    started: float = 0.0
+    duration: float = 0.0
+
+    def audit(self) -> str:
+        """
+        The request's audit line (plan §11, "Audit").
+
+        Returns:
+            ``name=value`` fields on one line: time, control, node, engine,
+            provider, method, origin, path, status, bytes, duration and usage.
+            Never a body, a header, a key or a label.
+        """
+        when = datetime.fromtimestamp(self.started, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z'
+        usage = 'none'
+        if self.usage is not None:
+            u = self.usage
+            usage = (
+                f'{_printable(u.model) or "unknown"}'
+                f'/in:{u.input}/out:{u.output}/cache_read:{u.cache_read}/cache_write:{u.cache_write}'
+            )
+        fields = (
+            ('time', when),
+            ('control', self.control_id),
+            ('node', self.node_id),
+            ('engine', self.engine_id),
+            ('provider', self.provider),
+            ('method', self.method),
+            ('origin', self.origin),
+            ('path', self.path),
+            ('status', self.status),
+            ('bytes_out', self.bytes_out),
+            ('bytes_in', self.bytes_in),
+            ('duration_ms', round(self.duration * 1000)),
+            ('usage', usage),
+        )
+        return ' '.join(f'{name}={value}' for name, value in fields)
 
     def counters(self) -> Dict[str, int]:
         """
@@ -145,7 +245,8 @@ class Traffic:
         return counts
 
 
-#: Called once per relayed request, when its response ends: (the grant, the traffic).
+#: Called once per request sent on, when its response ends or the upstream could
+#: not be reached: (the grant, the traffic).
 Meter = Callable[[Grant, Traffic], None]
 
 #: Connect, read (no byte for this long), write and pool-wait limits, in seconds (plan §6.1).
@@ -379,9 +480,11 @@ def create_http_app(
             ``follow_redirects=False`` and no automatic decompression in play,
             since bodies are relayed raw.
         peer_of: The address a request's connection comes from.
-        meter: Called once per relayed request when its response ends, with
-            the grant and what moved. It runs on the proxy's loop and must
-            not block; an error in it is logged and never reaches the engine.
+        meter: Called once per request sent on, when its response ends or
+            the upstream could not be reached (with the proxy's own status),
+            with the grant and what moved. It runs on the proxy's loop and
+            must not block; an error in it is logged and never reaches the
+            engine.
 
     Returns:
         The app, to serve on the proxy's own listener.
@@ -393,7 +496,8 @@ def create_http_app(
     )
     async def relay(provider_name: str, path: str, request: Request) -> Response:
         """Relay one request to its provider with the real key."""
-        # Step 1: the provider
+        # Step 1: the provider; the request's time and duration start here
+        started, clock = time.time(), time.perf_counter()
         provider = catalog.get(provider_name)
         if provider is None:
             return _error(404, 'unknown_provider', f'The proxy knows no provider named {provider_name!r}')
@@ -430,7 +534,36 @@ def create_http_app(
             or 'transfer-encoding' in request.headers
         )
         headers = _upstream_headers(request, provider, grant.secret)
-        traffic = Traffic(provider.name, 0)
+        # What the meter books and the audit line names: the control and node
+        # from the grant, the target without its query (a query slot holds the key)
+        origin, audit_path = _audit_target(url)
+        traffic = Traffic(
+            provider.name,
+            0,
+            engine_id=engine.engine_id,
+            control_id=grant.control_id,
+            node_id=grant.account,
+            method=request.method,
+            origin=origin,
+            path=audit_path,
+            started=started,
+        )
+
+        def tell() -> None:
+            # Once per request, from its end or from a failure to reach the
+            # upstream; a meter that fails never reaches the engine
+            traffic.duration = time.perf_counter() - clock
+            if meter is not None:
+                try:
+                    meter(grant, traffic)
+                except Exception:
+                    _log.exception('The egress meter failed for %s', provider.name)
+
+        def unreached(answer: JSONResponse) -> JSONResponse:
+            # The proxy's own answer is the status the engine got
+            traffic.status = answer.status_code
+            tell()
+            return answer
 
         # A tap can read only what it can decode: ask for nothing else
         if provider.usage:
@@ -442,6 +575,7 @@ def create_http_app(
         # streams through untouched
         content = None
         length = request.headers.get('content-length', '')
+        prepared_length = 0
         if (
             provider.include_usage
             and request.method == 'POST'
@@ -454,7 +588,9 @@ def create_http_app(
             content = add_stream_usage(original) or original
             headers = [(k, v) for k, v in headers if k.lower() != 'content-length']
             headers.append(('content-length', str(len(content))))
-            traffic.bytes_out = len(content)
+            # Counted once the provider has it (below): a request refused or
+            # unreachable before sending sent none of this body
+            prepared_length = len(content)
         elif has_body:
 
             async def counted() -> AsyncIterator[bytes]:
@@ -466,15 +602,18 @@ def create_http_app(
 
         upstream = client.build_request(request.method, url, headers=headers, content=content)
 
-        # Step 5: send; a failure to reach the upstream is the proxy's to report
+        # Step 5: send; a failure to reach the upstream is the proxy's to report,
+        # and still metered and audited: part of the body may have gone out
         try:
             response = await client.send(upstream, stream=True)
+            # A prepared body is all on the wire once the provider answers
+            traffic.bytes_out += prepared_length
         except DestinationRefused as error:
-            return _error(403, 'destination_refused', str(error))
+            return unreached(_error(403, 'destination_refused', str(error)))
         except httpx.TimeoutException:
-            return _error(504, 'upstream_timeout', f'{provider.name} did not answer in time')
+            return unreached(_error(504, 'upstream_timeout', f'{provider.name} did not answer in time'))
         except httpx.TransportError:
-            return _error(502, 'upstream_unreachable', f'{provider.name} could not be reached')
+            return unreached(_error(502, 'upstream_unreachable', f'{provider.name} could not be reached'))
 
         # Step 6: the response, relayed raw as it arrives. The tap reads each
         # chunk before it is sent on; the upstream connection is released
@@ -501,11 +640,7 @@ def create_http_app(
                     traffic.usage = tap.finish()
                 except Exception as error:
                     _log.debug('The %s usage tap failed: %s', provider.name, type(error).__name__)
-            if meter is not None:
-                try:
-                    meter(grant, traffic)
-                except Exception:
-                    _log.exception('The egress meter failed for %s', provider.name)
+            tell()
 
         async def body() -> AsyncIterator[bytes]:
             try:

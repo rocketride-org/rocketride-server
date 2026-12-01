@@ -176,6 +176,8 @@ from .address import (
 from rocketlib import debug, warning
 
 if TYPE_CHECKING:
+    from ai.egress.http_relay import Traffic
+    from ai.egress.identity import Grant
     from ai.egress.keyring import AccountRef, KeyringBackend
     from ai.egress.service import EgressService
 
@@ -719,6 +721,7 @@ class TaskServer(DAPBase):
             (``TaskEngine.release_globals``) still on their way to an engine,
             and hold bookkeeping (``_in_background``)
         _egress: The egress proxy (egress proxy plan §2), or None while none runs
+        _egress_loop: The server's loop, where the proxy's meter books usage
         _egress_engines: The engine launches the egress proxy knows, by the id
             each was registered under (``egress_admit``)
         _default_keyring: The keyring this server registered when none was
@@ -732,6 +735,10 @@ class TaskServer(DAPBase):
     # so the hold and teardown paths that consult it read None on every server
     # that never started one, a server built without __init__ included
     _egress: Optional['EgressService'] = None
+
+    # The server's loop, where the egress proxy's meter books usage: taken by
+    # start_egress(), which runs on it. A class default for the same reason
+    _egress_loop: Optional[asyncio.AbstractEventLoop] = None
 
     # The keyring this server registered (the OSS file), so its stop removes
     # that one and never an extension's; a class default for the same reason
@@ -3499,17 +3506,20 @@ class TaskServer(DAPBase):
         # when it starts and one that is missing is a proxy that does not
         # start, not a server that cannot import its task module. Its account
         # store reads the keyring at each lookup, so a keyring registered
-        # later (the SaaS extension's) is the one it uses
+        # later (the SaaS extension's) is the one it uses. Its meter books on
+        # this loop, the one the server starts it from (plan §11)
         try:
             from ai.egress.service import EgressService
             from ai.egress.task_identity import KeyringAccountStore
 
+            self._egress_loop = asyncio.get_running_loop()
             self._register_default_keyring()
             service = EgressService(
                 holds=self._egress_holds,
                 accounts=KeyringAccountStore(self._egress_credential),
                 host=settings.get('host') or '127.0.0.1',
                 ports=settings.get('ports') or None,
+                meter=self._egress_meter,
             )
             service.start()
         except Exception as e:
@@ -3561,6 +3571,65 @@ class TaskServer(DAPBase):
         """
         engine = self._egress_engines.get(engine_id)
         return engine is not None and engine.holds_control(control_id)
+
+    def _egress_meter(self, grant: 'Grant', traffic: 'Traffic') -> None:
+        """
+        The egress proxy's meter: one request it sent on, handed to the server's loop to be booked (plan §11).
+
+        Runs on the proxy's own thread, once per request, so it never touches
+        an engine or its ``TaskMetrics`` here and never waits: it schedules
+        ``_egress_book`` on the server's loop and returns. Only the traffic
+        crosses; the grant, which holds the real key, stays on the proxy.
+
+        Args:
+            grant: What the request's label reached; not used.
+            traffic: What the request moved, with its control, node and calling engine.
+        """
+        loop = self._egress_loop
+        if loop is None:
+            return
+        try:
+            loop.call_soon_threadsafe(self._egress_book, traffic)
+        except RuntimeError:
+            # The server's loop has closed: the server is stopping, and there
+            # is no report left to post the usage in
+            pass
+
+    def _egress_book(self, traffic: 'Traffic') -> None:
+        """
+        Write a request's audit line, and book what it moved on its control, on the engine that made it.
+
+        Runs on the server's loop (``_egress_meter`` schedules it). The engine
+        is the calling launch, found as ``_egress_holds`` finds it; a launch
+        that has ended, or whose control no longer holds it, gets nothing
+        booked. Its ``TaskMetrics`` converts the counters at their rates in
+        its next report; with no rate row (none is seeded for these names),
+        they convert to nothing, and a control with no request on that engine
+        yet has them dropped there.
+
+        Args:
+            traffic: What the request moved.
+        """
+        # Step 1: the audit line, whatever is booked: never a body, a header,
+        # a key or a label
+        debug(f'[egress] {traffic.audit()}')
+
+        # Step 2: the calling engine, while its control still holds it
+        engine = self._egress_engines.get(traffic.engine_id)
+        if engine is None or not engine.holds_control(traffic.control_id):
+            debug(
+                f'[egress] Usage for control {traffic.control_id} dropped: '
+                f'it no longer holds engine launch {traffic.engine_id}'
+            )
+            return
+
+        # Step 3: the quantities, on that engine's metrics
+        counters = traffic.counters()
+        if counters and not engine.add_control_usage(traffic.control_id, counters=counters):
+            debug(
+                f'[egress] Usage for control {traffic.control_id} dropped: '
+                f'engine launch {traffic.engine_id} has no metrics'
+            )
 
     def _egress_credential(self, control_id: str, node_id: str) -> Optional[Tuple['AccountRef', Tuple[str, ...]]]:
         """
