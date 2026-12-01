@@ -3288,3 +3288,23 @@ async def test_a_request_that_restarts_a_dormant_engine_during_a_restart_keeps_i
     assert replacement.holds == {dev.key} and stopped.holds == frozenset()
     await ts.stop_task(dev.key)
     assert (replacement, 'user') in engines
+
+
+@pytest.mark.asyncio
+async def test_two_versions_of_a_published_node_run_on_two_engines(catalog, engines, monkeypatch):
+    """Each control's spec resolves its callers' version of a published node: one version shares, two do not."""
+    versions = iter(['sha-1', 'sha-2', 'sha-1'])
+
+    async def resolve(account_info, pipeline):
+        return {'acme.echo': {'sha256': next(versions), 'module': 'acme__echo'}}
+
+    monkeypatch.setattr(task_server.node_store, 'resolve', resolve)
+    ts = _server()
+    a = await _publish(ts, _pipeline(), user='user-a', org='org-a')
+    b = await _publish(ts, _pipeline(), user='user-b', org='org-b')
+    c = await _publish(ts, _pipeline(), user='user-c', org='org-c')
+
+    assert a.task is not b.task and a.task is c.task
+    assert a.nodes['acme.echo']['sha256'] == 'sha-1' and b.nodes['acme.echo']['sha256'] == 'sha-2'
+    # The engine unpacks the version its key names
+    assert a.task.nodes == a.nodes and b.task.nodes == b.nodes

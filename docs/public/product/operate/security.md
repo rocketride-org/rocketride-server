@@ -56,6 +56,12 @@ inherit the engine's full environment, only an allowlist:
 Pipeline code can read everything on that list. Any other engine setting stays
 in the engine.
 
+A task that runs a node someone published (see
+[Publishing a node](https://github.com/rocketride-org/rocketride-server/tree/develop/docs/development/nodes#publishing-a-node)) gets only the
+exact names on that list: no prefix passes, the `RR_SUBPROCESS_ENV` ones
+included, because a prefix such as `HF_` or `UV_` also passes credentials
+(`HF_TOKEN`, `UV_INDEX_<NAME>_PASSWORD`).
+
 An engine started with a retired `ROCKETRIDE_` spelling of one of its own
 settings refuses to start and names the replacement (`ROCKETRIDE_MOCK` is now
 `RR_MOCK`; the data-core provisioner's `ROCKETRIDE_DB_BROKER_URL` and

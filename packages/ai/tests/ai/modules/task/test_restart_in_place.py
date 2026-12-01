@@ -2365,3 +2365,24 @@ async def test_a_flow_event_from_the_drained_engine_names_components_as_its_requ
     assert from_old['component'] == 'prompt_1'
     own = control.author_flow({'op': 'enter', 'component': str(index)})
     assert own['component'] == control.index_map.to_id(index)
+
+
+@pytest.mark.asyncio
+async def test_a_restart_that_resolves_another_version_of_a_published_node_moves_to_its_engine(
+    catalog, engines, serving, monkeypatch
+):
+    """The version a restart resolves is the control's from then on; its next request starts that version's engine."""
+    versions = iter(['sha-1', 'sha-2'])
+
+    async def resolve(account_info, pipeline):
+        return {'acme.echo': {'sha256': next(versions), 'module': 'acme__echo'}}
+
+    monkeypatch.setattr(task_server_module.node_store, 'resolve', resolve)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+
+    await _restart(ts, control, _pipeline())
+
+    assert control.nodes['acme.echo']['sha256'] == 'sha-2' and control.moved
+    new = await ts.ensure_engine(control)
+    assert new.nodes == control.nodes
