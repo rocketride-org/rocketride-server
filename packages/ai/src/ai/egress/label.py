@@ -1,0 +1,168 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+The label a node holds in place of a credential (egress proxy plan §3).
+
+A label names the caller's control, an account and the scopes asked for::
+
+    <control>~<account>~<scope>.<scope>
+
+It is not a secret. The proxy honours a label only together with the calling
+engine's proof (its per-launch token, and under docker and k8s its address),
+so a copy that lands in a log, a trace or an error message is worthless
+anywhere else.
+
+Every character in a label is URL-unreserved (``A-Z a-z 0-9 - . _ ~``),
+because a label is carried in header values, URL path segments, the AWS
+``Credential=`` field, Basic auth and connection URLs. That is why the control
+part is the control id's 32 hex digits without its ``=control/`` prefix
+(``TaskControl`` ids are ``=control/<uuid4 hex>``): ``=`` and ``/`` are not
+unreserved.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Iterable, Tuple
+
+#: The prefix every control id carries (``task_control.CONTROL_ID_PREFIX``).
+#: Repeated here, not imported, so this package stays standalone until it is
+#: wired to the task module.
+CONTROL_ID_PREFIX = '=control/'
+
+#: Between the three parts of a label.
+PART_SEPARATOR = '~'
+
+#: Between the scopes of a label.
+SCOPE_SEPARATOR = '.'
+
+_CONTROL = re.compile(r'[0-9a-f]{32}')
+_ACCOUNT = re.compile(r'[A-Za-z0-9_-]{1,64}')
+_SCOPE = re.compile(r'[a-z0-9_]{1,64}')
+
+
+class LabelError(ValueError):
+    """A label, or one of its parts, is not well formed."""
+
+
+@dataclass(frozen=True)
+class Label:
+    """
+    One control's claim on one account, with the scopes it asks for.
+
+    Attributes:
+        control: The control id's 32 lowercase hex digits, without the
+            ``=control/`` prefix.
+        account: The account's name, resolved by the proxy through the
+            caller's own accounts, then their home team's, then the org's.
+        scopes: The catalog short names of the scopes asked for, sorted and
+            without repeats; empty asks for everything the approval holds.
+    """
+
+    control: str
+    account: str
+    scopes: Tuple[str, ...] = field(default=())
+
+    def __post_init__(self) -> None:
+        """
+        Check every part and put the scopes in their one canonical order.
+
+        Raises:
+            LabelError: A part holds a character it may not, or is empty.
+        """
+        # Step 1: the control part, as hex digits only
+        if not isinstance(self.control, str) or not _CONTROL.fullmatch(self.control):
+            raise LabelError(f'A label names a control by its 32 hex digits, not {self.control!r}')
+
+        # Step 2: the account name
+        if not isinstance(self.account, str) or not _ACCOUNT.fullmatch(self.account):
+            raise LabelError(f'An account name is 1 to 64 letters, digits, "-" or "_", not {self.account!r}')
+
+        # Step 3: the scopes, checked one by one, then sorted without repeats
+        # so that two labels asking for the same thing are the same string
+        scopes = tuple(self.scopes)
+        for scope in scopes:
+            if not isinstance(scope, str) or not _SCOPE.fullmatch(scope):
+                raise LabelError(f'A scope is 1 to 64 lowercase letters, digits or "_", not {scope!r}')
+        object.__setattr__(self, 'scopes', tuple(sorted(set(scopes))))
+
+    @classmethod
+    def for_control(cls, control_id: str, account: str, scopes: Iterable[str] = ()) -> 'Label':
+        """
+        Build a label from a full control id.
+
+        Args:
+            control_id: The control's id as ``TaskControl`` holds it
+                (``=control/<hex>``).
+            account: The account's name.
+            scopes: The scopes asked for.
+
+        Returns:
+            The label.
+
+        Raises:
+            LabelError: The control id lacks its prefix, or a part is not
+                well formed.
+        """
+        # Step 1: only a control id in its one spelling is accepted
+        if not isinstance(control_id, str) or not control_id.startswith(CONTROL_ID_PREFIX):
+            raise LabelError(f'A control id starts with {CONTROL_ID_PREFIX!r}, not {control_id!r}')
+
+        # Step 2: the hex digits after the prefix are the label's control part
+        return cls(control_id[len(CONTROL_ID_PREFIX) :], account, tuple(scopes))
+
+    @property
+    def control_id(self) -> str:
+        """The full control id, as ``TaskControl`` holds it."""
+        return f'{CONTROL_ID_PREFIX}{self.control}'
+
+    def __str__(self) -> str:
+        """The label as it travels: ``<control>~<account>~<scope>.<scope>``."""
+        return PART_SEPARATOR.join((self.control, self.account, SCOPE_SEPARATOR.join(self.scopes)))
+
+
+def parse_label(text: str) -> Label:
+    """
+    Read a label as it arrives in a request.
+
+    Args:
+        text: The label's text.
+
+    Returns:
+        The label.
+
+    Raises:
+        LabelError: The text is not three parts, or a part is not well formed.
+    """
+    # Step 1: exactly three parts
+    if not isinstance(text, str):
+        raise LabelError('A label is text')
+    parts = text.split(PART_SEPARATOR)
+    if len(parts) != 3:
+        raise LabelError(f'A label has three parts separated by {PART_SEPARATOR!r}')
+    control, account, scopes = parts
+
+    # Step 2: an empty scope part asks for everything the approval holds
+    return Label(control, account, tuple(scopes.split(SCOPE_SEPARATOR)) if scopes else ())

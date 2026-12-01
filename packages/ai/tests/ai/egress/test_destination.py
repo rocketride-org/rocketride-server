@@ -1,0 +1,188 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+Unit tests for ai.egress.destination: where open egress may connect.
+
+No test touches the network: names resolve through a stand-in resolver that
+answers in ``socket.getaddrinfo``'s shape.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import socket
+
+import pytest
+
+from ai.egress.destination import DestinationRefused, check_address, resolve_destination
+
+
+def _answers(*addresses):
+    """A resolver that answers with these addresses, in getaddrinfo's shape."""
+
+    def resolve(host, port, **_kwargs):
+        out = []
+        for address in addresses:
+            if ':' in address:
+                out.append((socket.AF_INET6, socket.SOCK_STREAM, 6, '', (address, port, 0, 0)))
+            else:
+                out.append((socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, port)))
+        return out
+
+    return resolve
+
+
+def _fails(host, port, **_kwargs):
+    raise socket.gaierror(socket.EAI_NONAME, 'Name or service not known')
+
+
+@pytest.mark.parametrize(
+    'address',
+    [
+        '0.0.0.0',
+        '127.0.0.1',
+        '127.8.8.8',
+        '10.0.0.1',
+        '172.16.5.4',
+        '192.168.1.1',
+        '169.254.169.254',  # the cloud metadata address
+        '100.64.0.1',  # carrier-grade NAT
+        '192.0.2.10',  # documentation
+        '198.18.0.1',  # benchmarking
+        '224.0.0.1',
+        '239.255.255.250',
+        '240.0.0.1',
+        '255.255.255.255',
+        '::',
+        '::1',
+        'fe80::1',
+        'fc00::1',
+        'fd12:3456::1',
+        'ff02::1',
+        '2001:db8::1',  # documentation
+        '::ffff:10.0.0.1',  # IPv4-mapped private
+        '::ffff:127.0.0.1',
+        '64:ff9b::a9fe:a9fe',  # NAT64 of 169.254.169.254
+        '64:ff9b::0a00:0001',  # NAT64 of 10.0.0.1
+        '2002:0a00:0001::1',  # 6to4 of 10.0.0.1
+    ],
+)
+def test_addresses_that_are_not_public_are_refused(address):
+    with pytest.raises(DestinationRefused):
+        check_address(address)
+
+
+@pytest.mark.parametrize(
+    'address, reason',
+    [
+        ('fec0::1', 'site-local'),  # is_global is True for it on Python 3.10
+        ('feff::1', 'site-local'),
+        ('4000::1', 'reserved'),  # outside 2000::/3, unallocated; is_global is True too
+        ('e000::1', 'reserved'),
+        ('::7f00:1', 'reserved'),  # IPv4-compatible ::127.0.0.1, deprecated
+    ],
+)
+def test_ipv6_site_local_and_reserved_addresses_are_refused(address, reason):
+    with pytest.raises(DestinationRefused, match=reason):
+        check_address(address)
+    with pytest.raises(DestinationRefused, match=reason):
+        resolve_destination('odd.example', 443, resolver=_answers(address))
+
+
+@pytest.mark.parametrize(
+    'address',
+    [
+        '93.184.215.14',
+        '1.1.1.1',
+        '2606:4700:4700::1111',
+        '2a00:1450:4001:81a::200e',
+        '64:ff9b::0101:0101',  # NAT64 of 1.1.1.1: in reserved ::/8, judged by the IPv4 address it carries
+        '::ffff:1.1.1.1',  # IPv4-mapped, the same
+    ],
+)
+def test_public_addresses_pass(address):
+    assert check_address(address) == ipaddress.ip_address(address)
+
+
+def test_the_cluster_ranges_the_caller_names_are_refused():
+    with pytest.raises(DestinationRefused, match='cluster'):
+        check_address('34.118.224.5', extra_refused=['34.118.224.0/20'])
+    assert check_address('34.118.240.5', extra_refused=['34.118.224.0/20'])
+
+
+def test_a_name_is_not_a_literal_address():
+    with pytest.raises(DestinationRefused):
+        check_address('example.com')
+
+
+def test_a_name_resolving_to_public_addresses_returns_them_without_repeats():
+    resolver = _answers('93.184.215.14', '93.184.215.14', '2606:2800:21f:cb07:6820:80da:af6b:8b2c')
+    got = resolve_destination('example.com', 443, resolver=resolver)
+    assert got == [
+        ipaddress.ip_address('93.184.215.14'),
+        ipaddress.ip_address('2606:2800:21f:cb07:6820:80da:af6b:8b2c'),
+    ]
+
+
+def test_a_name_resolving_to_a_private_address_is_refused():
+    with pytest.raises(DestinationRefused, match='internal.example'):
+        resolve_destination('internal.example', 80, resolver=_answers('10.1.2.3'))
+
+
+def test_a_name_with_any_refused_answer_is_refused_as_a_whole():
+    # mixed answers are what a rebinding attack looks like
+    with pytest.raises(DestinationRefused):
+        resolve_destination('rebind.example', 80, resolver=_answers('93.184.215.14', '127.0.0.1'))
+
+
+def test_localhost_is_refused_by_what_it_resolves_to():
+    with pytest.raises(DestinationRefused):
+        resolve_destination('localhost', 80, resolver=_answers('127.0.0.1', '::1'))
+
+
+def test_a_name_that_does_not_resolve_is_refused():
+    with pytest.raises(DestinationRefused, match='does not resolve'):
+        resolve_destination('nowhere.invalid', 80, resolver=_fails)
+
+
+def test_a_name_with_no_answer_is_refused():
+    with pytest.raises(DestinationRefused, match='no address'):
+        resolve_destination('empty.example', 80, resolver=_answers())
+
+
+def test_a_literal_address_is_checked_without_resolving():
+    def never(*_a, **_k):
+        raise AssertionError('a literal address must not be resolved')
+
+    assert resolve_destination('1.1.1.1', 443, resolver=never) == [ipaddress.ip_address('1.1.1.1')]
+    assert resolve_destination('[2606:4700:4700::1111]', 443, resolver=never) == [
+        ipaddress.ip_address('2606:4700:4700::1111')
+    ]
+    with pytest.raises(DestinationRefused):
+        resolve_destination('[::1]', 443, resolver=never)
+
+
+def test_a_scoped_link_local_answer_is_refused():
+    with pytest.raises(DestinationRefused):
+        resolve_destination('printer.local', 80, resolver=_answers('fe80::1%eth0'))

@@ -1,0 +1,331 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+End-to-end tests of the WebSocket relay over real sockets: a realtime-style API
+that takes its key on the handshake, and a Discord-style gateway that takes it
+inside IDENTIFY.
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+import threading
+
+import httpx
+import pytest
+from fastapi import FastAPI, WebSocket
+from httpx_ws import WebSocketDisconnect, WebSocketUpgradeError, connect_ws
+from websockets.sync.client import connect as ws_connect
+from websockets.sync.server import serve as ws_serve
+
+from ai.egress.catalog import Catalog, Placement, Provider
+from ai.egress.core import ProxyCore
+from ai.egress.http_relay import create_http_app, create_upstream_client
+from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
+from ai.egress.label import Label
+from ai.egress.ws_relay import install_websocket_relay, sendable_close_code
+
+HEX = '0123456789abcdef0123456789abcdef'
+OTHER = 'fedcba9876543210fedcba9876543210'
+REVOCABLE = '00112233445566778899aabbccddeeff'
+LABEL = str(Label(HEX, 'work'))
+TOKEN = 'engine-token-1'
+
+
+def _upstream(state):
+    app = FastAPI()
+
+    @app.websocket('/v1/realtime')
+    async def realtime(ws: WebSocket):
+        offered = ws.scope.get('subprotocols') or []
+        await ws.accept(subprotocol=offered[0] if offered else None)
+        await ws.send_text(json.dumps({'headers': dict(ws.headers), 'query': ws.url.query}))
+        while True:
+            message = await ws.receive()
+            if message['type'] == 'websocket.disconnect':
+                # recorded per connection (?tag=…), so a late close from another test cannot stand in
+                tag = ws.query_params.get('tag')
+                if tag in state['closes']:
+                    state['closes'][tag]['code'] = message.get('code')
+                    state['closes'][tag]['event'].set()
+                return
+            if message.get('text') is not None:
+                if message['text'] == 'close-4004':
+                    await ws.close(code=4004)
+                    return
+                await ws.send_text('echo:' + message['text'])
+            elif message.get('bytes') is not None:
+                await ws.send_bytes(b'echo:' + message['bytes'])
+
+    @app.websocket('/raw/{rest:path}')
+    async def raw(ws: WebSocket, rest: str):
+        await ws.accept()
+        # from the scope: Starlette builds ws.url from the decoded path
+        seen = {'raw_path': ws.scope['raw_path'].decode(), 'query': ws.scope['query_string'].decode()}
+        await ws.send_text(json.dumps(seen))
+        await ws.close()
+
+    @app.websocket('/gateway')
+    async def gateway(ws: WebSocket):
+        await ws.accept()
+        while True:
+            message = await ws.receive()
+            if message['type'] == 'websocket.disconnect':
+                return
+            state['frames'].append(message.get('text'))
+            await ws.send_text('ack')
+
+    return app
+
+
+def _vanish(ws):
+    # a provider whose connection drops after the first frame, with no close frame
+    ws.recv()
+    ws.socket.shutdown(socket.SHUT_RDWR)
+
+
+@pytest.fixture(scope='module')
+def stack():
+    core = ProxyCore(workers=2, name='egress-ws-test')
+    core.start()
+    state = {'frames': [], 'closes': {}, 'granted': {HEX, REVOCABLE}}
+    upstream = core.add_http_app('upstream', _upstream(state), '127.0.0.1')
+    origin = f'http://127.0.0.1:{upstream.port}'
+    vanishing = ws_serve(_vanish, '127.0.0.1', 0)
+    threading.Thread(target=vanishing.serve_forever, daemon=True).start()
+
+    class Identity:
+        async def engine_for(self, token, peer):
+            if token != TOKEN:
+                raise IdentityError(401, 'unknown_engine', 'no')
+            return EngineRef('e1')
+
+        async def grant(self, engine, label, provider):
+            if label.control not in state['granted'] or label.account not in ('work', 'elsewhere'):
+                raise IdentityError(403, 'not_granted', 'no')
+            # 'elsewhere' is an account that names its own origin
+            where = 'https://elsewhere.example' if label.account == 'elsewhere' else origin
+            return Grant(label.control_id, label.account, provider, where, 'sk-REAL')
+
+    catalog = Catalog(
+        [
+            Provider('realtime', Placement('header', 'authorization', 'Bearer ')),
+            Provider('gw', Placement('frame', '/d/token', when=(('/op', (2, 6)),)), origin=origin),
+            Provider(
+                'vanishing',
+                Placement('frame', '/d/token', when=(('/op', (2,)),)),
+                origin=f'http://127.0.0.1:{vanishing.socket.getsockname()[1]}',
+            ),
+        ]
+    )
+
+    async def make_clients():
+        return create_upstream_client(http2=False), create_upstream_client(http2=False)
+
+    # the WebSocket relay asks through a cache, so a forget can be seen reaching an open socket
+    cached = CachedIdentity(Identity())
+    http_client, ws_client = core.call(make_clients(), 5)
+    app = create_http_app(identity=Identity(), catalog=catalog, client=http_client)
+    install_websocket_relay(app, identity=cached, catalog=catalog, client=ws_client)
+    proxy = core.add_http_app('http', app, '127.0.0.1')
+    try:
+        yield {'proxy': f'http://127.0.0.1:{proxy.port}', 'state': state, 'core': core, 'identity': cached}
+    finally:
+        core.call(http_client.aclose(), 5)
+        core.call(ws_client.aclose(), 5)
+        vanishing.shutdown()
+        core.stop()
+
+
+def _hooks(label=LABEL, token=TOKEN):
+    headers = {'x-rr-engine': token}
+    if label is not None:
+        headers['x-rr-credential'] = label
+    return headers
+
+
+def test_a_handshake_key_is_written_into_the_upstream_handshake(stack):
+    with httpx.Client() as client:
+        with connect_ws(
+            f'{stack["proxy"]}/ws/realtime/v1/realtime?model=gpt-realtime',
+            client,
+            headers={**_hooks(), 'authorization': 'Bearer placeholder'},
+            subprotocols=['realtime'],
+        ) as ws:
+            seen = json.loads(ws.receive_text())
+            assert ws.subprotocol == 'realtime'
+            ws.send_text('hello')
+            assert ws.receive_text() == 'echo:hello'
+            ws.send_bytes(b'\x00\x01')
+            assert ws.receive_bytes() == b'echo:\x00\x01'
+    assert seen['headers']['authorization'] == 'Bearer sk-REAL'
+    assert 'x-rr-credential' not in seen['headers'] and 'x-rr-engine' not in seen['headers']
+    assert seen['query'] == 'model=gpt-realtime'
+
+
+def test_an_escaped_path_reaches_the_provider_as_the_engine_sent_it(stack):
+    # decoded, the %2F would become a segment break and the %3F the start of the query
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/realtime/raw/a%2Fb%3Fc?x=1', client, headers=_hooks()) as ws:
+            seen = json.loads(ws.receive_text())
+    assert seen == {'raw_path': '/raw/a%2Fb%3Fc', 'query': 'x=1'}
+
+
+def test_a_provider_that_vanishes_is_closed_to_the_engine_with_1011(stack):
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/vanishing/socket', client, headers=_hooks(label=None)) as ws:
+            ws.send_text('hello')
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_text()
+    assert closed.value.code == 1011
+
+
+def test_the_engines_close_code_reaches_the_provider(stack):
+    # websockets' client completes the closing handshake before it drops the
+    # connection, so the proxy reads the engine's own code every time
+    close = stack['state']['closes']['engine-close'] = {'event': threading.Event(), 'code': None}
+    url = stack['proxy'].replace('http://', 'ws://') + '/ws/realtime/v1/realtime?tag=engine-close'
+    with ws_connect(url, additional_headers=_hooks()) as ws:
+        ws.recv(timeout=10)
+        ws.close(code=4001)
+    assert close['event'].wait(10)
+    assert close['code'] == 4001
+
+
+def test_an_engine_that_vanishes_is_closed_upstream_with_a_code_that_may_be_sent(stack):
+    close = stack['state']['closes']['vanish'] = {'event': threading.Event(), 'code': None}
+    url = stack['proxy'].replace('http://', 'ws://') + '/ws/realtime/v1/realtime?tag=vanish'
+    ws = ws_connect(url, additional_headers=_hooks())
+    ws.recv(timeout=10)
+    ws.socket.close()  # no close frame
+    assert close['event'].wait(10)
+    # uvicorn reports the drop as 1006 (sent on as 1001) or, when it noticed the
+    # drop between two receives, as 1005 (sent on as 1000; uvicorn 0.55 does).
+    # Either way the provider gets a code that may be sent, never 1005 or 1006
+    assert close['code'] in (1000, 1001)
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [(None, 1000), (1005, 1000), (1006, 1001), (1015, 1001), (1000, 1000), (1008, 1008), (4001, 4001), (2000, 1000)],
+)
+def test_reserved_close_codes_are_never_sent_on(code, expected):
+    assert sendable_close_code(code) == expected
+
+
+def test_the_providers_close_code_reaches_the_engine(stack):
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/realtime/v1/realtime', client, headers=_hooks()) as ws:
+            ws.receive_text()
+            ws.send_text('close-4004')
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_text()
+    assert closed.value.code == 4004
+
+
+@pytest.mark.parametrize(
+    'headers', [_hooks(token='stolen'), _hooks(label=None), _hooks(label=str(Label(OTHER, 'work')))]
+)
+def test_a_handshake_that_does_not_check_out_is_refused_before_the_provider(stack, headers):
+    with httpx.Client() as client:
+        with pytest.raises((WebSocketUpgradeError, WebSocketDisconnect)):
+            with connect_ws(f'{stack["proxy"]}/ws/realtime/v1/realtime', client, headers=headers) as ws:
+                ws.receive_text()
+
+
+def test_a_frame_key_goes_only_into_the_frames_and_pointer_the_catalog_names(stack):
+    frames = stack['state']['frames']
+    frames.clear()
+    identify = {'op': 2, 'd': {'token': LABEL, 'properties': {'note': LABEL}}}
+    heartbeat = {'op': 1, 'd': {'token': LABEL}}
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/gw/gateway', client, headers=_hooks(label=None)) as ws:
+            ws.send_text(json.dumps(identify))
+            assert ws.receive_text() == 'ack'
+            ws.send_text(json.dumps(heartbeat))
+            assert ws.receive_text() == 'ack'
+            ws.send_text('not json')
+            assert ws.receive_text() == 'ack'
+    sent_identify, sent_heartbeat, sent_text = (json.loads(frames[0]), json.loads(frames[1]), frames[2])
+    assert sent_identify['d']['token'] == 'sk-REAL'
+    # the same label elsewhere in the same frame, and in a frame the catalog does not name, stays a label
+    assert sent_identify['d']['properties']['note'] == LABEL
+    assert sent_heartbeat['d']['token'] == LABEL
+    assert sent_text == 'not json'
+
+
+def test_a_frame_nested_past_the_parsers_limit_goes_on_as_sent(stack):
+    frames = stack['state']['frames']
+    frames.clear()
+    deep = '[' * 5000 + ']' * 5000
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/gw/gateway', client, headers=_hooks(label=None)) as ws:
+            ws.send_text(deep)
+            assert ws.receive_text() == 'ack'
+    assert frames == [deep]
+
+
+# a label that is not granted, a raw token where only a label may stand (the
+# pointer is the credential's slot, so the engine's own key is never sent on
+# there), and an account whose key belongs to an origin this socket is not open to
+@pytest.mark.parametrize('token', [str(Label(OTHER, 'work')), 'a-raw-bot-token', str(Label(HEX, 'elsewhere'))])
+def test_a_frame_label_that_does_not_check_out_closes_the_socket_unsent(stack, token):
+    frames = stack['state']['frames']
+    frames.clear()
+    bad = {'op': 2, 'd': {'token': token}}
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/gw/gateway', client, headers=_hooks(label=None)) as ws:
+            ws.send_text(json.dumps(bad))
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_text()
+    assert closed.value.code == 1008
+    assert frames == []
+
+
+def test_a_revoked_grant_stops_the_next_identify_on_an_open_socket(stack):
+    frames = stack['state']['frames']
+    frames.clear()
+    label = Label(REVOCABLE, 'work')
+    identify = json.dumps({'op': 2, 'd': {'token': str(label)}})
+    resume = json.dumps({'op': 6, 'd': {'token': str(label), 'seq': 1}})
+
+    async def revoke():
+        # on the proxy's loop, as the server would: the store now refuses, and the cache is told
+        stack['state']['granted'].discard(REVOCABLE)
+        stack['identity'].forget_control(label.control_id)
+
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/gw/gateway', client, headers=_hooks(label=None)) as ws:
+            ws.send_text(identify)
+            assert ws.receive_text() == 'ack'
+            ws.send_text(resume)
+            assert ws.receive_text() == 'ack'
+            stack['core'].call(revoke(), 5)
+            ws.send_text(identify)
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_text()
+    assert closed.value.code == 1008
+    # both frames before the revocation carried the key; the one after it was never sent
+    assert [json.loads(frame)['d']['token'] for frame in frames] == ['sk-REAL', 'sk-REAL']

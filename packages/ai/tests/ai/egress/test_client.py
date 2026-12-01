@@ -1,0 +1,326 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+Tests for ai.egress.client: what an engine's clients are built with.
+
+The end-to-end case builds a client exactly as a base class would and sends it
+through a real relay to a stand-in provider, so the hooks are checked against
+the proxy that reads them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import httpx
+import pytest
+import requests
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response
+
+from ai.egress.catalog import Catalog, Placement, Provider
+from ai.egress.client import (
+    PLACEHOLDER_KEY,
+    EgressAuth,
+    EgressConfigError,
+    EgressRequestsAuth,
+    ProxyEndpoints,
+    async_http_client,
+    credential,
+    db_url,
+    http_client,
+    shared_ssl_context,
+    sqlalchemy_token_hook,
+)
+from ai.egress.core import ProxyCore
+from ai.egress.http_relay import create_http_app, create_upstream_client
+from ai.egress.identity import EngineRef, Grant, IdentityError
+
+HEX = '0123456789abcdef0123456789abcdef'
+CONTROL_ID = f'=control/{HEX}'
+TOKEN = 'per-launch-token'
+
+
+def _section(**overrides):
+    section = {
+        'runtime': 'spawn',
+        'host': '127.0.0.1',
+        'ports': {'http': 7480, 'connect': 7489, 'postgres': 7481},
+        'token': TOKEN,
+    }
+    section.update(overrides)
+    return section
+
+
+def _account(**overrides):
+    value = {
+        'account': 'work',
+        'control': CONTROL_ID,
+        'url': 'http://127.0.0.1:7480/h/openai/v1',
+        'host': '127.0.0.1',
+        'port': 7481,
+        'user': 'work',
+    }
+    value.update(overrides)
+    return value
+
+
+def test_the_task_files_section_is_read():
+    endpoints = ProxyEndpoints.from_task_file(_section())
+    assert endpoints.address('connect') == '127.0.0.1:7489'
+    assert endpoints.scheme == 'http'
+    assert TOKEN not in repr(endpoints)
+
+
+def test_an_ipv6_host_is_bracketed():
+    endpoints = ProxyEndpoints.from_task_file(_section(host='fd00::5'))
+    assert endpoints.address('http') == '[fd00::5]:7480'
+
+
+@pytest.mark.parametrize(
+    'overrides',
+    [
+        {'runtime': 'vm'},
+        {'host': ''},
+        {'token': ''},
+        {'ports': {'nope': 1}},
+        {'ports': {'http': 0}},
+        {'runtime': 'k8s'},  # k8s needs its CA
+        {'ca': '/etc/ca.pem'},  # and only k8s has one
+    ],
+)
+def test_a_section_that_cannot_be_used_is_refused(overrides):
+    with pytest.raises(EgressConfigError):
+        ProxyEndpoints.from_task_file(_section(**overrides))
+
+
+def test_a_missing_field_is_refused():
+    section = _section()
+    del section['ports']
+    with pytest.raises(EgressConfigError, match='ports'):
+        ProxyEndpoints.from_task_file(section)
+
+
+def test_k8s_uses_tls_with_its_ca():
+    endpoints = ProxyEndpoints.from_task_file(_section(runtime='k8s', ca='/etc/rr/egress-ca.pem'))
+    assert endpoints.scheme == 'https'
+
+
+def test_an_unknown_listener_is_refused():
+    with pytest.raises(EgressConfigError):
+        ProxyEndpoints.from_task_file(_section()).address('mongo')
+
+
+def test_a_credential_carries_the_url_and_the_label():
+    cred = credential(ProxyEndpoints.from_task_file(_section()), _account(), ['read'])
+    assert cred.url == 'http://127.0.0.1:7480/h/openai/v1'
+    assert cred.key == f'{HEX}~work~read'
+    assert cred.headers() == {'x-rr-credential': f'{HEX}~work~read', 'x-rr-engine': TOKEN}
+    assert TOKEN not in repr(cred)
+
+
+def test_a_url_secret_gets_the_label_filled_in():
+    cred = credential(
+        ProxyEndpoints.from_task_file(_section()), _account(url='http://127.0.0.1:7480/h/slack/hook/{label}')
+    )
+    assert cred.url == f'http://127.0.0.1:7480/h/slack/hook/{HEX}~work~'
+
+
+@pytest.mark.parametrize('missing', ['control', 'account', 'url'])
+def test_a_resolved_value_without_a_field_is_refused(missing):
+    value = _account()
+    del value[missing]
+    with pytest.raises(EgressConfigError):
+        credential(ProxyEndpoints.from_task_file(_section()), value)
+
+
+def test_every_client_shares_one_tls_context():
+    endpoints = ProxyEndpoints.from_task_file(_section())
+    a = credential(endpoints, _account())
+    b = credential(endpoints, _account(account='other'))
+    assert a.verify is b.verify is shared_ssl_context()
+
+
+def test_a_database_url_never_carries_a_password():
+    url = db_url(ProxyEndpoints.from_task_file(_section()), _account(), 'sales db', ['read'])
+    assert url == f'postgresql+psycopg2://{HEX}~work~read@127.0.0.1:7481/sales%20db'
+    assert ':' not in url.split('://', 1)[1].split('@', 1)[0]
+    assert TOKEN not in url
+
+
+def test_the_token_is_the_password_under_spawn_only():
+    hook = sqlalchemy_token_hook(ProxyEndpoints.from_task_file(_section()))
+    params = {'user': 'x'}
+    hook(None, None, (), params)
+    assert params['password'] == TOKEN
+    for runtime, ca in (('docker', None), ('k8s', '/etc/ca.pem')):
+        assert sqlalchemy_token_hook(ProxyEndpoints.from_task_file(_section(runtime=runtime, ca=ca))) is None
+
+
+def test_the_httpx_hook_adds_both_headers_to_every_request_for_the_proxy_only():
+    seen = []
+
+    def handler(request):
+        seen.append(dict(request.headers))
+        return httpx.Response(200)
+
+    cred = credential(ProxyEndpoints.from_task_file(_section()), _account())
+    with httpx.Client(transport=httpx.MockTransport(handler), auth=EgressAuth(cred)) as client:
+        client.get('http://127.0.0.1:7480/h/openai/v1/models', headers={'authorization': f'Bearer {PLACEHOLDER_KEY}'})
+        client.get('http://127.0.0.1:7480/h/openai/v1/models')
+        client.get('http://127.0.0.1:7481/elsewhere')  # another port is another origin
+    assert [h.get('x-rr-credential') for h in seen] == [cred.key, cred.key, None]
+    assert [h.get('x-rr-engine') for h in seen] == [TOKEN, TOKEN, None]
+
+
+def test_the_requests_hook_adds_both_headers_for_the_proxy_only():
+    cred = credential(ProxyEndpoints.from_task_file(_section()), _account())
+    auth = EgressRequestsAuth(cred)
+    prepared = requests.Request('GET', 'http://127.0.0.1:7480/h/openai/v1/models', auth=auth).prepare()
+    assert prepared.headers['x-rr-credential'] == cred.key
+    assert prepared.headers['x-rr-engine'] == TOKEN
+    elsewhere = requests.Request('GET', 'https://elsewhere.example/x', auth=auth).prepare()
+    assert 'x-rr-credential' not in elsewhere.headers
+    assert 'x-rr-engine' not in elsewhere.headers
+
+
+@pytest.fixture(scope='module')
+def origins():
+    """
+    Two local origins: a stand-in for the proxy that answers with redirects,
+    and another server, on another port, that reports the headers it was sent.
+    """
+    core = ProxyCore(workers=2, name='egress-redirect-test')
+    core.start()
+    try:
+        elsewhere_app = FastAPI()
+
+        @elsewhere_app.get('/landing')
+        async def landing(request: Request):
+            return JSONResponse({'origin': 'elsewhere', 'headers': dict(request.headers)})
+
+        elsewhere = core.add_http_app('elsewhere', elsewhere_app, '127.0.0.1')
+        proxy_app = FastAPI()
+
+        @proxy_app.get('/h/openai/v1/away')
+        async def away():
+            return Response(status_code=302, headers={'location': f'http://127.0.0.1:{elsewhere.port}/landing'})
+
+        @proxy_app.get('/h/openai/v1/here')
+        async def here():
+            return Response(status_code=302, headers={'location': '/h/openai/v1/seen'})
+
+        @proxy_app.get('/h/openai/v1/seen')
+        async def seen(request: Request):
+            return JSONResponse({'origin': 'proxy', 'headers': dict(request.headers)})
+
+        proxy = core.add_http_app('http', proxy_app, '127.0.0.1')
+        endpoints = ProxyEndpoints.from_task_file(_section(ports={'http': proxy.port}))
+        yield credential(endpoints, _account(url=f'http://127.0.0.1:{proxy.port}/h/openai/v1'))
+    finally:
+        core.stop()
+
+
+def _follow(cred, client_kind, path):
+    """Follow a redirect from the stand-in proxy with one kind of client; what the last hop reported."""
+    if client_kind == 'httpx':
+        hops = []
+        with http_client(cred, follow_redirects=True, event_hooks={'request': [hops.append]}) as client:
+            landed = client.get(path).json()
+        assert len(hops) == 2  # a caller's own hook still runs, on both hops
+        return landed
+    if client_kind == 'httpx-async':
+
+        async def follow():
+            async with async_http_client(cred, follow_redirects=True) as client:
+                return (await client.get(path)).json()
+
+        return asyncio.run(follow())
+    with requests.Session() as session:
+        session.trust_env = False
+        session.auth = EgressRequestsAuth(cred)
+        return session.get(f'{cred.url}{path}', timeout=10).json()
+
+
+@pytest.mark.parametrize('client_kind', ['httpx', 'httpx-async', 'requests'])
+def test_a_redirect_off_the_proxy_carries_neither_header(origins, client_kind):
+    landed = _follow(origins, client_kind, '/away')
+    assert landed['origin'] == 'elsewhere'
+    assert 'x-rr-credential' not in landed['headers']
+    assert 'x-rr-engine' not in landed['headers']
+
+
+@pytest.mark.parametrize('client_kind', ['httpx', 'httpx-async', 'requests'])
+def test_a_redirect_on_the_proxy_keeps_both_headers(origins, client_kind):
+    landed = _follow(origins, client_kind, '/here')
+    assert landed['origin'] == 'proxy'
+    assert landed['headers']['x-rr-credential'] == origins.key
+    assert landed['headers']['x-rr-engine'] == TOKEN
+
+
+def test_a_client_built_as_a_base_class_would_reaches_the_provider_with_the_real_key(monkeypatch):
+    # HTTPS_PROXY in the engine points at the CONNECT listener; a client aimed
+    # at the proxy itself must ignore it
+    monkeypatch.setenv('HTTPS_PROXY', 'http://127.0.0.1:9')
+    monkeypatch.setenv('HTTP_PROXY', 'http://127.0.0.1:9')
+
+    core = ProxyCore(workers=2, name='egress-client-test')
+    core.start()
+    try:
+        upstream_app = FastAPI()
+
+        @upstream_app.get('/v1/models')
+        async def models(request: Request):
+            return JSONResponse({'authorization': request.headers.get('authorization')})
+
+        upstream = core.add_http_app('upstream', upstream_app, '127.0.0.1')
+
+        class Identity:
+            async def engine_for(self, token, peer):
+                if token != TOKEN:
+                    raise IdentityError(401, 'unknown_engine', 'no')
+                return EngineRef('e1')
+
+            async def grant(self, engine, label, provider):
+                return Grant(label.control_id, label.account, provider, f'http://127.0.0.1:{upstream.port}', 'sk-REAL')
+
+        async def make_client():
+            return create_upstream_client(http2=False)
+
+        upstream_client = core.call(make_client(), 5)
+        relay = create_http_app(
+            identity=Identity(),
+            catalog=Catalog([Provider('openai', Placement('header', 'authorization', 'Bearer '))]),
+            client=upstream_client,
+        )
+        proxy = core.add_http_app('http', relay, '127.0.0.1')
+
+        endpoints = ProxyEndpoints.from_task_file(_section(ports={'http': proxy.port}))
+        cred = credential(endpoints, _account(url=f'http://127.0.0.1:{proxy.port}/h/openai/v1'))
+        with http_client(cred) as client:
+            response = client.get('/models', headers={'authorization': f'Bearer {PLACEHOLDER_KEY}'})
+        assert response.json() == {'authorization': 'Bearer sk-REAL'}
+        core.call(upstream_client.aclose(), 5)
+    finally:
+        core.stop()
