@@ -1036,6 +1036,10 @@ def monitorMetrics(*args: Any) -> None:
     """Emit arbitrary metrics to the monitor."""
     ...
 
+def busyCpuMs() -> float:
+    """The engine's busy CPU in milliseconds: this process's CPU while at least one pipe was out (a running total)."""
+    ...
+
 def monitorOther(*args: Any) -> None:
     """Emit any other monitor information."""
     ...
