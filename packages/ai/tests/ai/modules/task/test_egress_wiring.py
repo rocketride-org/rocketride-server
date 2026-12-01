@@ -44,17 +44,23 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, create_autospec
 
 import pytest
 from rocketride import TASK_STATE
 
 import ai.egress.service
+from ai.egress.http_relay import Traffic
+from ai.egress.identity import Grant
 from ai.egress.keyring import keyring_backend, set_keyring_backend
 from ai.egress.task_identity import KeyringAccountStore
+from ai.egress.usage import Usage
 from ai.modules.task.task_engine import TaskEngine
+from ai.modules.task.task_metrics import TaskMetrics
 from ai.modules.task.task_server import ControlRegistry, TaskServer
 
 from . import test_task_engine as engine_tests
@@ -363,8 +369,10 @@ async def test_the_proxy_starts_with_the_server_and_stops_on_shutdown(monkeypatc
 
     built.assert_called_once()
     assert built.call_args.kwargs['host'] == host and built.call_args.kwargs['ports'] == ports
-    # holds answers from this server's launches
+    # holds answers from this server's launches; the meter books on the loop the server started it from
     assert built.call_args.kwargs['holds'] == ts._egress_holds
+    assert built.call_args.kwargs['meter'] == ts._egress_meter
+    assert ts._egress_loop is asyncio.get_running_loop()
     service = built.return_value
     service.start.assert_called_once_with()
     assert ts._egress is service
@@ -390,6 +398,152 @@ async def test_a_proxy_that_cannot_start_leaves_the_server_running_without_it(mo
         await TaskEngine.start_task(t)
     assert 'egress' not in json.loads(launches[0].task_file)
     await ts.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# The meter: usage booked on the calling engine's metrics, on the server's loop
+# ---------------------------------------------------------------------------
+
+GRANT = Grant(CONTROL_ID, 'work', 'openai', 'https://api.openai.com', 'sk-REAL-wiring')
+
+
+def _metered_launch(ts: TaskServer) -> TaskEngine:
+    """A running launch the proxy knows, holding CONTROL_ID, with recording metrics that note the thread they run on."""
+    t, _ = _launchable(ts)
+    t.engine_id = ts.next_engine_id()
+    ts.egress_admit(t, 'spawn')
+    metrics = create_autospec(TaskMetrics, instance=True)
+    metrics.threads = []
+    metrics.add_control_usage.side_effect = lambda *args, **kwargs: metrics.threads.append(threading.get_ident())
+    t._task_metrics = metrics
+    return t
+
+
+def _traffic(engine: TaskEngine, control_id: str = CONTROL_ID) -> Traffic:
+    """One request of ``control_id`` from ``engine``'s launch, as the relay hands it to the meter."""
+    return Traffic(
+        'openai',
+        200,
+        bytes_out=11,
+        bytes_in=22,
+        usage=Usage('openai', 'gpt-4o', input=7, output=3),
+        engine_id=str(engine.engine_id),
+        control_id=control_id,
+        node_id='work',
+        method='POST',
+        origin='https://api.openai.com',
+        path='/v1/chat/completions',
+        started=time.time(),
+        duration=0.25,
+    )
+
+
+def _from_the_proxy_thread(ts: TaskServer, traffic: Traffic) -> int:
+    """Call the server's meter as the proxy does, on a thread of its own; returns that thread's id once the call returned."""
+    thread = threading.Thread(target=ts._egress_meter, args=(GRANT, traffic))
+    thread.start()
+    thread.join(5)
+    assert not thread.is_alive()
+    return thread.ident
+
+
+async def _settle() -> None:
+    """Let the server's loop run what the proxy thread scheduled."""
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+
+async def test_the_meter_books_on_the_calling_engines_metrics_from_the_servers_loop():
+    """Two launches hold the control: the one that made the request is booked, on the loop, never on the proxy thread."""
+    ts = _server(_Service())
+    ts._egress_loop = asyncio.get_running_loop()
+    first, second = _metered_launch(ts), _metered_launch(ts)
+    traffic = _traffic(second)
+
+    proxy_thread = _from_the_proxy_thread(ts, traffic)
+
+    # The proxy's call only scheduled the booking: nothing is booked until the loop runs it
+    second._task_metrics.add_control_usage.assert_not_called()
+    await _settle()
+    second._task_metrics.add_control_usage.assert_called_once_with(CONTROL_ID, timers=None, counters=traffic.counters())
+    assert second._task_metrics.threads == [threading.get_ident()]
+    assert proxy_thread != threading.get_ident()
+    first._task_metrics.add_control_usage.assert_not_called()
+
+    # The plan's names reach the metrics as the relay counted them
+    assert traffic.counters() == {
+        'llm.input:openai:gpt-4o': 7,
+        'llm.output:openai:gpt-4o': 3,
+        'egress.bytes_out:openai': 11,
+        'egress.bytes_in:openai': 22,
+    }
+
+
+@pytest.mark.parametrize(
+    ('case', 'reason'),
+    [
+        ('released', 'no longer holds'),
+        ('another control', 'no longer holds'),
+        ('ended launch', 'no longer holds'),
+        ('no metrics', 'has no metrics'),
+    ],
+)
+async def test_usage_the_calling_engine_cannot_take_is_dropped_with_a_debug_line(monkeypatch, case, reason):
+    """A control that let go of the engine, a launch that ended, or an engine with no metrics: nothing booked, one debug line."""
+    lines: List[str] = []
+    monkeypatch.setattr('ai.modules.task.task_server.debug', lines.append)
+    ts = _server(_Service())
+    ts._egress_loop = asyncio.get_running_loop()
+    t = _metered_launch(ts)
+    metrics = t._task_metrics
+    traffic = _traffic(t, OTHER_CONTROL_ID if case == 'another control' else CONTROL_ID)
+    if case == 'released':
+        TaskEngine.release(t, CONTROL_ID)
+    elif case == 'ended launch':
+        ts.egress_revoke(t)
+    elif case == 'no metrics':
+        t._task_metrics = None
+
+    _from_the_proxy_thread(ts, traffic)
+    await _settle()
+
+    metrics.add_control_usage.assert_not_called()
+    dropped = [line for line in lines if 'dropped' in line]
+    assert len(dropped) == 1 and traffic.control_id in dropped[0] and reason in dropped[0]
+
+
+async def test_each_request_writes_one_audit_line_with_no_key(monkeypatch):
+    """The audit line is written on the server's loop, once per request, booked or not, and never holds the key."""
+    lines: List[str] = []
+    monkeypatch.setattr('ai.modules.task.task_server.debug', lines.append)
+    ts = _server(_Service())
+    ts._egress_loop = asyncio.get_running_loop()
+    t = _metered_launch(ts)
+
+    _from_the_proxy_thread(ts, _traffic(t))
+    _from_the_proxy_thread(ts, _traffic(t, OTHER_CONTROL_ID))
+    await _settle()
+
+    audit = [line for line in lines if line.startswith('[egress] time=')]
+    assert len(audit) == 2
+    assert all(GRANT.secret not in line for line in lines)
+    fields = audit[0].split(' ')
+    for field in (f'control={CONTROL_ID}', 'node=work', 'provider=openai', 'status=200', 'duration_ms=250'):
+        assert field in fields
+
+
+async def test_a_meter_with_no_loop_left_returns_quietly():
+    """Before start_egress took the loop, or once the loop has closed: the proxy thread's call returns and books nothing."""
+    ts = _server(_Service())
+    t = _metered_launch(ts)
+    ts._egress_meter(GRANT, _traffic(t))
+
+    closed = asyncio.new_event_loop()
+    closed.close()
+    ts._egress_loop = closed
+    ts._egress_meter(GRANT, _traffic(t))
+
+    t._task_metrics.add_control_usage.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

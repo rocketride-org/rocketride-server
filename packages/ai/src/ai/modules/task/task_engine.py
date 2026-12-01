@@ -3704,6 +3704,33 @@ class TaskEngine(DAPBase):
         """
         return control_key in self._holds
 
+    def add_control_usage(
+        self,
+        control_key: str,
+        timers: Optional[Dict[str, float]] = None,
+        counters: Optional[Dict[str, float]] = None,
+    ) -> bool:
+        """
+        Book usage measured outside the node engine on a control, in this launch's metrics.
+
+        The egress proxy's quantities come here (``TaskServer._egress_book``),
+        on the server's loop, where the metrics' report reads them.
+
+        Args:
+            control_key: The control's registry key (its control id).
+            timers: Milliseconds (or GB-s) per metric name.
+            counters: Counts per metric name.
+
+        Returns:
+            False when this launch has no metrics (not started yet, ended, or
+            their start failed), so nothing was booked.
+        """
+        metrics = self._task_metrics
+        if metrics is None:
+            return False
+        metrics.add_control_usage(control_key, timers=timers, counters=counters)
+        return True
+
     @property
     def ages(self) -> bool:
         """

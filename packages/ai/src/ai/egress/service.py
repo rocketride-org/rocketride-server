@@ -138,7 +138,9 @@ class EgressService:
             ports: A port per listener (``http``, ``connect``); a listener not
                 named gets one the system picks.
             workers: The proxy's worker pool size, for calls that block.
-            meter: Called once per relayed HTTP request when its response ends.
+            meter: Called once per HTTP request sent on, when its response ends
+                or the upstream could not be reached, on the proxy's thread
+                (``http_relay.Meter``).
 
         Raises:
             ValueError: ``ports`` names a listener this service does not open,
