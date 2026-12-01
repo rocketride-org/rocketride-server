@@ -127,6 +127,9 @@ grok mcp add --transport http rocketride https://api.rocketride.ai/mcp \
   --header 'Authorization: Bearer ${ROCKETRIDE_APIKEY}'
 ```
 
+Grok reads the variable each time it starts, so set `ROCKETRIDE_APIKEY` in your
+shell profile (for example `export ROCKETRIDE_APIKEY=rr_...` in `~/.zshrc`).
+
 **Cloud agents.** Cursor's hosted cloud agents do not read
 `~/.cursor/mcp.json`. Add the server at
 [cursor.com/agents](https://cursor.com/agents) and sign in there too. Cloud
