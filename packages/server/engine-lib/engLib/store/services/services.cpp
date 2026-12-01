@@ -222,6 +222,13 @@ static Error checkDepth(const json::Value &definition) noexcept {
 //			config resolver, which hands it to the node as
 //			config.node.capabilities) needs no second lookup.
 //
+//		"credentials":
+//			Only for a node that declares one: its "credentials" block
+//			(see below) as authored, with its "properties" expanded like
+//			the node's own - each a resolved field with its "path", from
+//			the credential's root and in a namespace of their own - so a
+//			UI renders the Add credential form from them.
+//
 //	Property definition file
 //	-----------------------------------
 //	A property definition file does not define a service itself; it only
@@ -321,6 +328,22 @@ static Error checkDepth(const json::Value &definition) noexcept {
 //			The ordered list of property specifiers shown in the node's
 //			config panel. Every reference within it is fully expanded
 //			(recursively) into the final schema returned to the caller.
+//
+//		"credentials": (optional)
+//			The credential the node reaches an outside service with:
+//				{
+//					"type": "qdrant",
+//					"properties": ["qdrant.url", "qdrant.apikey"],
+//					"scopes": [{"field": "collection"}]
+//				}
+//			Its "properties" name ordinary property definitions, usually
+//			in a shared services.common.*.json, and are expanded like the
+//			node's "properties". They are typed in the Add credential
+//			form and kept in the keyring, never in the node's config, so
+//			none is registered for the config's encrypt/decrypt and none
+//			may be a parameter. "type" and "scopes" pass through as
+//			authored: the server reads and checks them
+//			(ai.modules.task.task_credentials).
 //
 //	Custom services
 //	-----------------------------------
@@ -819,6 +842,12 @@ Error IServices::applyParam(ServiceContext &context, json::Value &field) {
                      context.def.definitionPath, "is not allowed inside",
                      context.nestedIn);
 
+    // A credential's field is never in the pipeline, so no caller sets it
+    if (context.credential)
+        return APERR(Ec::InvalidParam, "\"param\" on property", name, "in",
+                     context.def.definitionPath,
+                     "is not allowed on a credential's field");
+
     // A grouped subsection is not a value: its leaves are, one by one
     if (field.isMember("properties") && !field.isMember("enum"))
         return APERR(Ec::InvalidParam, "\"param\" on property", name, "in",
@@ -990,8 +1019,10 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
     // at its hoisted path; "secret" wins when both flags are set. A leaf
     // without a path (or an empty one) is never registered, and a secret
     // inside an array item is a load error: the encrypt/decrypt walk has
-    // no "[]" semantics, so such a value could never be protected
-    if (field.isMember("path")) {
+    // no "[]" semantics, so such a value could never be protected. A
+    // credential's field is kept in the keyring, not the node's config,
+    // so it is never registered
+    if (field.isMember("path") && !context.credential) {
         const auto isFlagged = [&field](const char *flag) noexcept {
             return field.isMember(flag) && field[flag].isBool() &&
                    field[flag].asBool();
@@ -1105,8 +1136,24 @@ Error IServices::buildSchema(ServiceDefinition &def, size_t *total) {
         expandProperties(context, def.serviceDefinition["properties"]);
     if (!expanded) return expanded.ccode();
 
-    // Save the schema
     json::Value schema;
+
+    // A node's credential: its fields expand like the root level, each at
+    // its path from the credential's root and in a namespace of their own;
+    // its "type" and "scopes" ride along as authored
+    if (def.serviceDefinition.isMember("credentials")) {
+        auto block = def.serviceDefinition["credentials"];
+
+        context.credential = true;
+        auto fields = expandProperties(context, block["properties"]);
+        context.credential = false;
+        if (!fields) return fields.ccode();
+
+        block["properties"] = _mv(*fields);
+        schema["credentials"] = _mv(block);
+    }
+
+    // Save the schema
     schema["properties"] = _mv(*expanded);
     schema["params"] = _mv(context.params);
 
@@ -1333,6 +1380,17 @@ static Error checkShape(const json::Value &info, const iText &protocol) {
 
     if (info.isMember("tile") && !isStrings(info["tile"]))
         return refuse("tile", "a list of strings");
+
+    // A node's credential is one object naming its fields, which are
+    // expanded like the node's own
+    if (info.isMember("credentials")) {
+        const auto &block = info["credentials"];
+        if (!block.isObject() || !block.isMember("properties") ||
+            !isStrings(block["properties"]))
+            return refuse("credentials",
+                          "one object whose \"properties\" lists property "
+                          "definition names");
+    }
 
     // How work reaches a source: one of three words (an undeclared kind is
     // read as "scan" by the server, never decided here)
@@ -1984,7 +2042,9 @@ ErrorOr<json::Value> IServices::getServiceSchemas(
                 for (const auto &member : def.serviceSchema.getMemberNames())
                     schemas[logicalType]["sections"].append(member);
             } else {
-                // Wants the whole thing
+                // Wants the whole thing: the resolved properties, params
+                // and capabilities, and a credential's block with its
+                // fields resolved
                 schemas[logicalType] = def.serviceSchema;
             }
 

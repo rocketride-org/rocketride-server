@@ -682,6 +682,112 @@ TEST_CASE("store::Services::secureParameters") {
 }
 
 //-----------------------------------------------------------------------------
+// A node's "credentials" block rides the schema with its fields expanded like
+// the node's own, each at its path from the credential's root. The fields are
+// kept in the keyring, so none is the node config's secret or a parameter
+//-----------------------------------------------------------------------------
+TEST_CASE("store::Services::credentials") {
+    const auto definitions = R"({
+        "fx.host": { "type": "string", "title": "Host", "required": true },
+        "fx.url": { "base": "fx.host", "title": "Server" },
+        "fx.auth": {
+            "type": "string",
+            "title": "Sign in with",
+            "default": "key",
+            "enum": {
+                "key": { "title": "Key", "properties": ["fx.apikey"] },
+                "user": { "title": "User", "properties": ["fx.user", "fx.password"] }
+            }
+        },
+        "fx.apikey": { "type": "string", "title": "API key", "secret": true },
+        "fx.user": { "type": "string", "title": "User" },
+        "fx.password": { "type": "string", "title": "Password", "secret": true },
+        "fx.collection": { "type": "string", "title": "Collection" },
+        "fx.token": { "type": "string", "title": "Token", "secret": true }
+    })"_json;
+
+    const auto properties = R"(["fx.collection", "fx.token"])"_json;
+
+    auto declared = fixture(definitions, properties);
+    declared["credentials"] = R"({
+        "type": "fixture",
+        "properties": ["fx.url", "fx.auth"],
+        "scopes": ["read", { "field": "collection" }]
+    })"_json;
+
+    auto def = resolveDefinition(declared);
+    REQUIRE_NO_ERROR(def);
+    const auto &schema = def->serviceSchema;
+    const auto &block = schema["credentials"];
+
+    SECTION("the block rides the schema, its type and scopes as authored") {
+        REQUIRE(block.isObject());
+        CHECK(block["type"] == "fixture");
+        CHECK(block["scopes"] == declared["credentials"]["scopes"]);
+        REQUIRE(block["properties"].size() == 2u);
+    }
+
+    SECTION("its fields resolve like the node's, from the credential's root") {
+        // The base chain is followed, overrides layered, the name shortened
+        const auto &url = block["properties"][0];
+        CHECK(url["name"] == "url");
+        CHECK(url["path"] == "url");
+        CHECK(url["type"] == "string");
+        CHECK(url["title"] == "Server");
+        CHECK(url["required"] == true);
+        CHECK_FALSE(url.isMember("base"));
+
+        // A selector is a leaf; each branch's leaves at branch + leaf
+        const auto &auth = block["properties"][1];
+        CHECK(auth["path"] == "auth");
+        const auto &apikey = auth["enum"]["key"]["properties"][0];
+        CHECK(apikey["path"] == "key.apikey");
+        CHECK(apikey["secret"] == true);
+
+        std::vector<Text> paths;
+        collectPaths(block["properties"], paths);
+        CHECK(hasPath(paths, "user.user"));
+        CHECK(hasPath(paths, "user.password"));
+    }
+
+    SECTION("the node's own properties and params are unchanged") {
+        auto plain = resolveFixture(fixture(definitions, properties));
+        REQUIRE_NO_ERROR(plain);
+        CHECK_FALSE(plain->isMember("credentials"));
+        CHECK(schema["properties"] == (*plain)["properties"]);
+        CHECK(schema["params"] == (*plain)["params"]);
+    }
+
+    SECTION("its secrets are not registered for the node's config") {
+        REQUIRE(def->secureParameters.size() == 1u);
+        CHECK(def->secureParameters.count("token") == 1u);
+    }
+
+    SECTION("a parameter among its fields is a load error") {
+        auto flagged = declared;
+        flagged["propertyDefinitions"]["fx.user"]["param"] = true;
+        auto refused = resolveFixture(flagged);
+        REQUIRE_ERROR(refused, Ec::InvalidParam, "\"param\" on property user in");
+        REQUIRE(refused.ccode().message().contains(
+            "is not allowed on a credential's field"));
+    }
+
+    SECTION("a field no definition names is a load error") {
+        auto unknown = declared;
+        unknown["credentials"]["properties"].append("fx.nosuch");
+        REQUIRE_ERROR(resolveFixture(unknown), Ec::InvalidName,
+                      "Field name fx.nosuch was not found in");
+    }
+
+    SECTION("its names are unique among themselves") {
+        auto twice = declared;
+        twice["credentials"]["properties"].append("fx.url");
+        REQUIRE_ERROR(resolveFixture(twice), Ec::InvalidParam,
+                      "Duplicate property name url in");
+    }
+}
+
+//-----------------------------------------------------------------------------
 // Alias chains resolve; alias cycles are a load error naming the alias
 //-----------------------------------------------------------------------------
 TEST_CASE("store::Services::aliasCycles") {
@@ -880,6 +986,36 @@ TEST_CASE("store::Services::custom") {
               "listener");
         CHECK_FALSE(
             (*schemas)["services"]["custom_plain"].isMember("sourceKind"));
+    }
+
+    // A node's credential rides the listing with its fields resolved, so a
+    // UI renders the Add credential form from it; a node that declares
+    // none carries none
+    SECTION("custom services: a credential rides the listing") {
+        auto declared = customNode("custom_cred");
+        declared["propertyDefinitions"] = R"({
+            "custom_cred.url": { "type": "string", "title": "Server" },
+            "custom_cred.apikey": { "type": "string", "title": "Key", "secret": true }
+        })"_json;
+        declared["credentials"] = R"({
+            "type": "fixture",
+            "properties": ["custom_cred.url", "custom_cred.apikey"]
+        })"_json;
+        auto scope = IServices::withCustomServices(
+            customList({declared, customNode("custom_nocred")}));
+        REQUIRE_NO_ERROR(scope);
+
+        auto schemas = IServices::getServiceSchemas();
+        REQUIRE_NO_ERROR(schemas);
+        const auto &block = (*schemas)["services"]["custom_cred"]["credentials"];
+        CHECK(block["type"] == "fixture");
+        REQUIRE(block["properties"].size() == 2u);
+        CHECK(block["properties"][0]["path"] == "url");
+        CHECK(block["properties"][0]["title"] == "Server");
+        CHECK(block["properties"][1]["path"] == "apikey");
+        CHECK(block["properties"][1]["secret"] == true);
+        CHECK_FALSE(
+            (*schemas)["services"]["custom_nocred"].isMember("credentials"));
     }
 
     SECTION("custom services: nest") {
@@ -1106,6 +1242,13 @@ TEST_CASE("store::Services::custom") {
         badKindWord["sourceKind"] = "remote";
         auto badKindType = customNode("custom_kt");
         badKindType["sourceKind"] = R"({})"_json;
+        // A credential is one object naming its fields
+        auto badCredentials = customNode("custom_cr");
+        badCredentials["credentials"] =
+            customList({R"({"type": "x", "properties": []})"_json});
+        auto badCredentialFields = customNode("custom_cf");
+        badCredentialFields["credentials"] =
+            R"({"type": "x", "properties": [{"name": "url"}]})"_json;
 
         // Each group lists the next one twice: no cycle, 2^16 references
         auto fanOut = customNode("custom_r");
@@ -1183,6 +1326,8 @@ TEST_CASE("store::Services::custom") {
             customList({badTile}),
             customList({badKindWord}),
             customList({badKindType}),
+            customList({badCredentials}),
+            customList({badCredentialFields}),
             customList({fanOut}),
             customList({heavy}),
             many,
@@ -1201,6 +1346,15 @@ TEST_CASE("store::Services::custom") {
         REQUIRE_FALSE(old);
         CHECK(std::string{old.ccode().message()}.find(
                   "declare \"properties\"") != std::string::npos);
+
+        // A malformed credential is named
+        for (const auto &custom :
+             {customList({badCredentials}), customList({badCredentialFields})}) {
+            auto credential = IServices::withCustomServices(custom);
+            REQUIRE_FALSE(credential);
+            CHECK(std::string{credential.ccode().message()}.find(
+                      "The credentials of") != std::string::npos);
+        }
 
         // A property inside its own expansion is named
         for (const auto &custom : {customList({loop}), customList({branchLoop})}) {
