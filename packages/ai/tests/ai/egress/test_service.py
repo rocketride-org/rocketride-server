@@ -45,6 +45,7 @@ from ai.egress.catalog import Catalog, Placement, Provider
 from ai.egress.client import PLACEHOLDER_KEY, ProxyEndpoints, credential, http_client
 from ai.egress.core import ProxyCore, ProxyCoreError
 from ai.egress.identity import Grant
+from ai.egress.label import Label
 from ai.egress.service import EgressService
 
 CONTROL = '0123456789abcdef0123456789abcdef'
@@ -225,6 +226,31 @@ def test_the_connect_listener_refuses_a_bare_library_call(stack):
             reply += chunk
     assert reply.startswith(b'HTTP/1.1 403')
     assert b'egress_refused' in reply
+
+
+def test_the_connect_listener_refuses_a_label_for_a_control_the_engine_does_not_hold(stack):
+    token = _launch(stack, 'e-connect-stranger', holds=False)
+    label = str(Label(CONTROL, 'web'))
+    with socket.create_connection(('127.0.0.1', stack['service'].ports['connect']), timeout=10) as sock:
+        sock.sendall(
+            (
+                'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n'
+                f'Proxy-Authorization: Bearer {label}\r\nx-rr-engine: {token}\r\n\r\n'
+            ).encode()
+        )
+        reply = b''
+        while chunk := sock.recv(4096):
+            reply += chunk
+    assert reply.startswith(b'HTTP/1.1 403')
+    assert b'not_held' in reply
+
+
+def test_stopping_drops_every_cached_grant(upstream):
+    service = EgressService(holds=lambda engine, control: True, catalog=CATALOG, workers=1)
+    service.start()
+    service._identity._grants[('e1', 'label', 'openai')] = (float('inf'), object())
+    service.stop()
+    assert not service._identity._grants
 
 
 def test_with_no_account_store_every_label_is_refused(upstream):

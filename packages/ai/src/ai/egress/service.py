@@ -211,6 +211,10 @@ class EgressService:
                 pass
         core.stop()
 
+        # Step 4: nothing reads the cache now; a stopped service that is still
+        # referenced must not keep a decrypted key in it
+        self._identity.clear()
+
     @property
     def ports(self) -> Dict[str, int]:
         """

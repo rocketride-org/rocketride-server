@@ -124,7 +124,7 @@ class ProxyEndpoints:
         try:
             runtime, host, token = section['runtime'], section['host'], section['token']
             ports = dict(section['ports'])
-        except (KeyError, TypeError) as error:
+        except (KeyError, TypeError, ValueError) as error:
             raise EgressConfigError(f"The task file's egress section lacks {error}") from None
         if runtime not in RUNTIMES:
             raise EgressConfigError(f'Unknown runtime {runtime!r}')

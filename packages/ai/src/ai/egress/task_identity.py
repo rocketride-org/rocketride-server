@@ -199,6 +199,24 @@ class TaskIdentity(Identity):
             raise IdentityError(401, 'unknown_engine', 'The request does not come from an engine of this server')
         return EngineRef(engine_id)
 
+    async def admits(self, engine: EngineRef, label: Label) -> None:
+        """
+        Check that the engine holds the label's control now, with no account asked for.
+
+        The CONNECT lane asks this for every labelled request, and ``grant``
+        asks it first.
+
+        Args:
+            engine: The calling engine.
+            label: The label the request carries.
+
+        Raises:
+            IdentityError: 403 ``not_held`` when the engine does not hold the
+                label's control.
+        """
+        if not self._holds(engine.engine_id, label.control_id):
+            raise IdentityError(403, 'not_held', 'The calling engine does not hold the control its label names')
+
     async def grant(self, engine: EngineRef, label: Label, provider: str) -> Grant:
         """
         Resolve a label for a calling engine.
@@ -219,8 +237,7 @@ class TaskIdentity(Identity):
         """
         # Step 1: the engine must hold the label's control now; the store is
         # never asked about a control the engine does not hold
-        if not self._holds(engine.engine_id, label.control_id):
-            raise IdentityError(403, 'not_held', 'The calling engine does not hold the control its label names')
+        await self.admits(engine, label)
 
         # Step 2: the account, as the control resolves it
         if self._accounts is None:

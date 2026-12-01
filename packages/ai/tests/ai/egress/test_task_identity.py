@@ -139,6 +139,15 @@ async def test_another_engines_control_is_refused():
     assert _refusal(info.value) == (403, 'not_held')
 
 
+async def test_admits_checks_the_hold_and_asks_no_account():
+    store = _Store()
+    await _identity(store=store).admits(EngineRef('e1'), LABEL)
+    with pytest.raises(IdentityError) as info:
+        await _identity(held=[('e2', CONTROL_ID)], store=store).admits(EngineRef('e1'), LABEL)
+    assert _refusal(info.value) == (403, 'not_held')
+    assert store.asked == []
+
+
 async def test_with_no_store_every_label_is_refused():
     with pytest.raises(IdentityError) as info:
         await _identity().grant(EngineRef('e1'), LABEL, 'openai')
