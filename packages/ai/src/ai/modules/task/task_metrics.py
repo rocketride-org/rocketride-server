@@ -400,6 +400,11 @@ class TaskMetrics:
         # Raw CPU percent (unnormalized) for billing calculations
         self._cpu_percent_raw: float = 0.0
 
+        # Each child process's running CPU total (seconds) at the previous
+        # sample, by pid, and when that sample was taken (epoch seconds)
+        self._child_cpu: Dict[int, float] = {}
+        self._last_child_sample: Optional[float] = None
+
         # GPU detection using pynvml (required for accurate per-process billing)
         self._gpu_available: bool = False
         self._gpu_count: int = 0
@@ -496,40 +501,68 @@ class TaskMetrics:
 
     def _sample_cpu_memory(self) -> None:
         """
-        Sample current CPU and memory usage for process tree.
+        Sample current CPU and memory usage for the process tree.
 
-        Uses psutil to get process CPU percentage and memory usage for the
-        main process and all its children (recursive). Updates metrics dict
-        directly with aggregated values.
+        The main process's CPU is psutil's percentage, which compares against
+        the previous call on the same ``Process`` object. A child's CPU is its
+        running total (``cpu_times``) less the total it had at the previous
+        sample: ``children()`` returns a new ``Process`` object every time, and
+        a percentage read from a new object is always 0.0. A child seen for
+        the first time counts everything it has used if it started after the
+        previous sample, and nothing otherwise (that sample is its baseline).
+        Memory is summed across the whole tree. Updates the status metrics in
+        place.
+
+        The dashboard figure includes the children. The raw figure billing
+        accumulates (``_cpu_percent_raw``) stays the main process alone, which
+        is all it has ever counted, since a child's percentage always read 0.0.
         """
         try:
-            # Start with main process
+            # Step 1: the main process
             cpu_percent = self._process.cpu_percent(interval=None)
             mem_info = self._process.memory_info()
             memory_mb = mem_info.rss / (1024 * 1024)  # Resident Set Size
 
-            # Add all child processes (recursive)
+            # Step 2: every child process (recursive), CPU as seconds used since the last sample
+            now = time.time()
+            last = self._last_child_sample
+            child_cpu_seconds = 0.0
+            seen: Dict[int, float] = {}
             try:
                 for child in self._process.children(recursive=True):
                     try:
-                        cpu_percent += child.cpu_percent(interval=None)
-                        child_mem = child.memory_info()
-                        memory_mb += child_mem.rss / (1024 * 1024)
+                        times = child.cpu_times()
+                        total = (
+                            times.user
+                            + times.system
+                            + getattr(times, 'children_user', 0.0)
+                            + getattr(times, 'children_system', 0.0)
+                        )
+                        previous = self._child_cpu.get(child.pid)
+                        if previous is not None:
+                            child_cpu_seconds += max(0.0, total - previous)
+                        elif last is not None and child.create_time() >= last:
+                            # Started since the last sample: all it has used is new
+                            child_cpu_seconds += total
+                        seen[child.pid] = total
+                        memory_mb += child.memory_info().rss / (1024 * 1024)
                     except (psutil.NoSuchProcess, psutil.AccessDenied):
                         # Child died or no access - skip it
                         continue
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 # Main process died while getting children
                 pass
+            self._child_cpu = seen
+            self._last_child_sample = now
+            child_percent = child_cpu_seconds / (now - last) * 100.0 if last is not None and now > last else 0.0
 
-            # Normalize CPU to 0-100% by dividing by number of cores
-            # (raw value can exceed 100% on multi-core systems)
-            cpu_percent_normalized = cpu_percent / self._cpu_count if self._cpu_count > 0 else cpu_percent
-
-            self._status.metrics.cpu_percent = cpu_percent_normalized
+            # Step 3: normalize to 0-100% by the core count (a raw percent can
+            # exceed 100% on a multi-core system)
+            tree_percent = cpu_percent + child_percent
+            self._status.metrics.cpu_percent = tree_percent / self._cpu_count if self._cpu_count > 0 else tree_percent
             self._status.metrics.cpu_memory_mb = memory_mb
 
-            # Store unnormalized CPU for billing (raw vCPU usage)
+            # Step 4: the raw vCPU figure billing accumulates: the main process alone
             self._cpu_percent_raw = cpu_percent
 
         except (psutil.NoSuchProcess, psutil.AccessDenied):

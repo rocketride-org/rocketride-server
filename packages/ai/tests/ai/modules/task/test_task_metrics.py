@@ -216,55 +216,100 @@ def test_init_gpu_nvml_init_failure_disables_gpu(monkeypatch, fake_psutil):
 # ---------------------------------------------------------------------------
 
 
-def test_sample_cpu_memory_aggregates_parent_and_children(fake_psutil, no_gpu):
-    """CPU% and memory are summed across the main process and all children."""
+def _child(pid, cpu_totals, rss_mb, created=0.0):
+    """
+    A mocked child process whose running CPU total steps through ``cpu_totals``.
+
+    Args:
+        pid: The child's pid.
+        cpu_totals: Successive ``(user, system)`` seconds, one per sample.
+        rss_mb: Resident memory in MB.
+        created: The child's start time (epoch seconds).
+
+    Returns:
+        MagicMock: the child, as ``Process.children()`` would return it.
+    """
+    child = MagicMock(name=f'child_{pid}')
+    child.pid = pid
+    child.cpu_times.side_effect = [
+        SimpleNamespace(user=user, system=system, children_user=0.0, children_system=0.0) for user, system in cpu_totals
+    ]
+    child.create_time.return_value = created
+    child.memory_info.return_value = SimpleNamespace(rss=rss_mb * 1024 * 1024)
+    return child
+
+
+def _clock(monkeypatch, *moments):
+    """Make ``time.time()`` in task_metrics return ``moments`` in turn."""
+    ticks = iter(moments)
+    monkeypatch.setattr(task_metrics.time, 'time', lambda: next(ticks))
+
+
+def test_sample_cpu_memory_counts_children_on_the_dashboard_only(monkeypatch, fake_psutil, no_gpu):
+    """A child's CPU since the last sample reaches the dashboard; billing's raw figure stays the main process."""
     proc = MagicMock(name='proc')
     proc.cpu_percent.return_value = 80.0
     proc.memory_info.return_value = SimpleNamespace(rss=100 * 1024 * 1024)  # 100 MB
-
-    child_a = MagicMock(name='child_a')
-    child_a.cpu_percent.return_value = 40.0
-    child_a.memory_info.return_value = SimpleNamespace(rss=50 * 1024 * 1024)
-
-    child_b = MagicMock(name='child_b')
-    child_b.cpu_percent.return_value = 20.0
-    child_b.memory_info.return_value = SimpleNamespace(rss=10 * 1024 * 1024)
-
+    child_a = _child(11, [(1.0, 0.0), (1.5, 0.1)], rss_mb=50)  # +0.6 s between samples
+    child_b = _child(12, [(2.0, 0.0), (2.2, 0.0)], rss_mb=10)  # +0.2 s between samples
     proc.children.return_value = [child_a, child_b]
     fake_psutil.Process.return_value = proc
 
     tm, status = _make_metrics(fake_psutil)
+    _clock(monkeypatch, 100.0, 102.0)  # after construction, which reads the clock too
+
+    # First sample: the children's totals are the baseline, nothing new yet
+    tm._sample_cpu_memory()
+    assert status.metrics.cpu_percent == pytest.approx(20.0)  # 80 / 4 cpus
+    assert tm._cpu_percent_raw == pytest.approx(80.0)
+    assert status.metrics.cpu_memory_mb == pytest.approx(160.0)  # 100 + 50 + 10
+
+    # Second sample, 2 s later: 0.8 s of child CPU = 40%
+    tm._sample_cpu_memory()
+    assert status.metrics.cpu_percent == pytest.approx(30.0)  # (80 + 40) / 4 cpus
+    assert tm._cpu_percent_raw == pytest.approx(80.0)
+
+
+def test_sample_cpu_memory_counts_a_child_started_since_the_last_sample(monkeypatch, fake_psutil, no_gpu):
+    """A child that started after the last sample counts in full; one that was only unseen counts from now on."""
+    proc = MagicMock(name='proc')
+    proc.cpu_percent.return_value = 0.0
+    proc.memory_info.return_value = SimpleNamespace(rss=0)
+    new = _child(21, [(0.4, 0.1)], rss_mb=1, created=100.5)  # started between the samples
+    old = _child(22, [(9.0, 1.0)], rss_mb=1, created=50.0)  # older: its total is a baseline
+    proc.children.side_effect = [[], [new, old]]
+    fake_psutil.Process.return_value = proc
+
+    tm, status = _make_metrics(fake_psutil)
+    _clock(monkeypatch, 100.0, 101.0)
+    tm._sample_cpu_memory()
     tm._sample_cpu_memory()
 
-    # Raw (unnormalised) total CPU = 80 + 40 + 20 = 140 — used for billing.
-    assert tm._cpu_percent_raw == pytest.approx(140.0)
-    # Normalised against 4 logical cpus from cpu_count.
-    assert status.metrics.cpu_percent == pytest.approx(35.0)
-    # Memory = 100 + 50 + 10 = 160 MB
-    assert status.metrics.cpu_memory_mb == pytest.approx(160.0)
+    # Only the new child's 0.5 s counts, over 1 s: 50% raw, 12.5% across 4 cpus
+    assert status.metrics.cpu_percent == pytest.approx(12.5)
+    assert tm._cpu_percent_raw == pytest.approx(0.0)
 
 
-def test_sample_cpu_memory_skips_dead_children(fake_psutil, no_gpu):
+def test_sample_cpu_memory_skips_dead_children(monkeypatch, fake_psutil, no_gpu):
     """A NoSuchProcess from a child is swallowed and the rest are still summed."""
     proc = MagicMock()
     proc.cpu_percent.return_value = 10.0
     proc.memory_info.return_value = SimpleNamespace(rss=20 * 1024 * 1024)
-
-    alive = MagicMock()
-    alive.cpu_percent.return_value = 5.0
-    alive.memory_info.return_value = SimpleNamespace(rss=5 * 1024 * 1024)
-
+    alive = _child(31, [(1.0, 0.0), (1.2, 0.0)], rss_mb=5)
     dead = MagicMock()
-    dead.cpu_percent.side_effect = _NoSuchProcess('gone')
-
+    dead.pid = 32
+    dead.cpu_times.side_effect = _NoSuchProcess('gone')
     proc.children.return_value = [alive, dead]
     fake_psutil.Process.return_value = proc
 
     tm, status = _make_metrics(fake_psutil)
+    _clock(monkeypatch, 100.0, 101.0)
+    tm._sample_cpu_memory()
     tm._sample_cpu_memory()
 
-    # Dead child contributed nothing; only parent + alive child.
-    assert tm._cpu_percent_raw == pytest.approx(15.0)
+    # The dead child contributed nothing; the parent and the live child's 0.2 s (20%) did
+    assert status.metrics.cpu_percent == pytest.approx(7.5)  # (10 + 20) / 4 cpus
+    assert tm._cpu_percent_raw == pytest.approx(10.0)
     assert status.metrics.cpu_memory_mb == pytest.approx(25.0)
 
 
