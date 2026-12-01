@@ -91,8 +91,14 @@ export interface CreateCredentialParams {
 
 /** The result of a credential's test: one cheap request the keyring runs against the provider. */
 export interface CredentialTestResult {
-	/** Whether the provider accepted the credential. */
+	/** Whether the provider accepted the credential (no verdict when `available` is false). */
 	ok: boolean;
+	/**
+	 * Whether the credential's type has a test at all: false while the catalog
+	 * names none, and `ok` then says nothing about the credential. Absent from
+	 * a server that predates it.
+	 */
+	available?: boolean;
 	/** What the test found or why it failed, in words a person reads. */
 	message?: string;
 }

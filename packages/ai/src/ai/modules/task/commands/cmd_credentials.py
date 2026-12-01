@@ -45,7 +45,8 @@ server, for the caller of the connection:
   - ``rrext_credentials_create`` ``{type, scope, name, fields, secretFields,
     origin?}``: add a credential at the caller's own, home team's or org's
     scope; its secret fields are sealed together as one JSON object;
-  - ``rrext_credentials_test`` ``{credentialId}``: run a credential's test.
+  - ``rrext_credentials_test`` ``{credentialId}``: run a credential's test,
+    answering ``available: False`` while its type has none.
 
 The org, person and home team are the session's (``_account_info``): the
 arguments name none, so a request cannot reach another org's keyring, another
@@ -506,7 +507,10 @@ class CredentialsCommands(DAPConn):
             request: ``arguments``: ``credentialId``, one the caller may use.
 
         Returns:
-            ``{ok, message}``.
+            ``{ok, available, message}``. ``available`` says whether the type
+            has a test at all: ``False`` while the catalog names none, when
+            ``ok`` is ``False`` and says nothing about the credential;
+            ``True`` on a real result, when ``ok`` is the provider's verdict.
 
         Raises:
             PermissionError: :data:`NOT_YOURS`.
@@ -517,7 +521,10 @@ class CredentialsCommands(DAPConn):
 
         # TODO(catalog): run the catalog entry's test request for the type
         # (egress proxy plan §4, "The credential test") through the proxy, and
-        # answer what the provider said. No entry names one yet
+        # answer what the provider said as {ok, available: True, message}. No
+        # entry names one yet, so the answer is that there is no test: not a
+        # failure, which a person would read as a bad credential
         return self.build_response(
-            request, body={'ok': False, 'message': f'Testing is not available for {row.provider} yet'}
+            request,
+            body={'ok': False, 'available': False, 'message': f'Testing is not available for {row.provider} yet'},
         )

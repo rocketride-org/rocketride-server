@@ -161,6 +161,7 @@ class CredentialsApi:
             credential_id: A credential the person may use.
 
         Returns:
-            Whether the provider accepted it, and why not.
+            Whether the provider accepted it, and why not; ``available`` is
+            False when its type has no test yet.
         """
         return await self._client.call('rrext_credentials_test', credentialId=credential_id)

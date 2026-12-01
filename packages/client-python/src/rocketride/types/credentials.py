@@ -99,9 +99,14 @@ class CredentialTestResult(TypedDict):
     The result of a credential's test: one cheap request the keyring runs against the provider.
 
     Attributes:
-        ok: Whether the provider accepted the credential.
+        ok: Whether the provider accepted the credential (no verdict when
+            ``available`` is False).
+        available: Whether the credential's type has a test at all: False
+            while the catalog names none, and ``ok`` then says nothing about
+            the credential. Absent from a server that predates it.
         message: What the test found or why it failed, in words a person reads.
     """
 
     ok: bool
+    available: NotRequired[bool]
     message: NotRequired[str]

@@ -25,13 +25,18 @@
  * credential's name, whose it is (yours, your team's, the org's), and its own
  * fields, then Save and the credential's test.
  *
+ * The name is held to the keyring's rule (1 to 64 letters, digits, `-` or
+ * `_`), said in its hint and checked as it is typed and again on Save, so a
+ * name the server would refuse never leaves the form.
+ *
  * The fields are the `credentials` block's property definitions, rendered by
  * the node-config form itself, so they get the same widgets, branches and
  * validation as any node field; a `secret` field is a password input. The
  * keyring's test runs on a saved credential (`CredentialsApi.test` takes its
  * id), so Save creates it, the owner's line picks it at once, and the test
- * result shows here with Test again and Done. Once saved, the typed values
- * are dropped and nothing of them is shown again.
+ * result shows here with Test again and Done. A type with no test yet is a
+ * third outcome, neither pass nor failure: a neutral note and Done. Once
+ * saved, the typed values are dropped and nothing of them is shown again.
  *
  * A sign-in (`oauth2`) field cannot finish here yet: its grant returns to the
  * host's OAuth flow, which writes it to a node, and a web sign-in reloads the
@@ -53,7 +58,7 @@ import PropertyField from '../widgets/PropertyField';
 import TextWidget from '../widgets/TextWidget';
 import type { CredentialScope, CredentialSummary, CredentialTestResult } from './api';
 import { useCredentialsHost } from './CredentialsContext';
-import { buildCreateInput, credentialTypeLabel, errorMessage, scopeLabel, signInRequired } from './model';
+import { CREDENTIAL_NAME_HINT, buildCreateInput, credentialNameProblem, credentialTestOutcome, credentialTypeLabel, errorMessage, scopeLabel, signInRequired } from './model';
 
 // =============================================================================
 // CONSTANTS
@@ -128,6 +133,14 @@ export interface IAddCredentialDialogProps {
 /** Where the dialog is: typing, saving, testing the saved credential, or showing the test. */
 type Phase = 'editing' | 'saving' | 'testing' | 'tested';
 
+/** Props for {@link CredentialTestView}. */
+export interface ICredentialTestViewProps {
+	/** The credential type's display word. */
+	typeLabel: string;
+	/** What the keyring's test returned. */
+	result: CredentialTestResult;
+}
+
 // =============================================================================
 // COMPONENT
 // =============================================================================
@@ -157,7 +170,8 @@ export default function AddCredentialDialog({ type, fields, disabled = false, on
 
 	// The fields render through the node-config form as a schema of their own
 	const schema = useMemo((): INodeSchema => ({ properties: fields ?? [] }), [fields]);
-	const nameProblem = nameTouched && name.trim().length === 0 ? 'is required' : null;
+	// The name's problem shows once something is typed (a bad character at once) or Save was pressed (an empty name)
+	const nameProblem = nameTouched || name.length > 0 ? credentialNameProblem(name) : null;
 	const busy = phase === 'saving' || phase === 'testing';
 	// A branch holding a sign-in cannot be saved from here (see the header)
 	const needsSignIn = fields ? signInRequired(fields, config) : false;
@@ -189,9 +203,9 @@ export default function AddCredentialDialog({ type, fields, disabled = false, on
 	 * @param values - The fields' config tree, validated by the form.
 	 */
 	const persist = async (values: IConfigTree): Promise<void> => {
-		// The name is checked here too (the form validates only the fields), a sign-in branch is never
-		// saved without its grant, and a disabled line starts no save
-		if (!host || !fields || disabled || name.trim().length === 0 || signInRequired(fields, values)) return;
+		// The name is checked here by the keyring's rule (the form validates only the fields), a
+		// sign-in branch is never saved without its grant, and a disabled line starts no save
+		if (!host || !fields || disabled || credentialNameProblem(name) !== null || signInRequired(fields, values)) return;
 		setPhase('saving');
 		setError(null);
 
@@ -226,12 +240,16 @@ export default function AddCredentialDialog({ type, fields, disabled = false, on
 	};
 
 	// --- Footer, by phase ------------------------------------------------------
+	// A type with no test has nothing to run again: Done alone
+	const untestable = result !== null && credentialTestOutcome(result) === 'unavailable';
 	const footer =
 		phase === 'tested' ? (
 			<>
-				<Button variant="secondary" small onClick={() => saved && void runTest(saved)}>
-					Test again
-				</Button>
+				{!untestable && (
+					<Button variant="secondary" small onClick={() => saved && void runTest(saved)}>
+						Test again
+					</Button>
+				)}
 				<Button variant="primary" small onClick={onClose}>
 					Done
 				</Button>
@@ -259,18 +277,12 @@ export default function AddCredentialDialog({ type, fields, disabled = false, on
 						<span style={styles.muted}>{[saved.origin, scopeLabel(saved)].filter(Boolean).join(' · ')}</span>
 					</div>
 					{phase === 'testing' && <div style={styles.muted}>Testing the credential…</div>}
-					{phase === 'tested' && result?.ok && (
-						<div style={styles.result} role="status">
-							<StatusDot variant="success" />
-							<span>{result.message || 'The test passed.'}</span>
-						</div>
-					)}
-					{phase === 'tested' && result && !result.ok && <Banner variant="error">{result.message ? `The test failed: ${result.message}` : 'The test failed.'}</Banner>}
+					{phase === 'tested' && result && <CredentialTestView typeLabel={typeLabel} result={result} />}
 				</>
 			) : (
 				// --- Before Save: name, owner, and the credential's own fields
 				<>
-					<PropertyField id={NAME_ID} title="Name" required error={nameProblem}>
+					<PropertyField id={NAME_ID} title="Name" description={CREDENTIAL_NAME_HINT} required error={nameProblem}>
 						<TextWidget
 							id={NAME_ID}
 							type="string"
@@ -280,7 +292,7 @@ export default function AddCredentialDialog({ type, fields, disabled = false, on
 							disabled={busy}
 							required
 							invalid={Boolean(nameProblem)}
-							describedBy={nameProblem ? `${NAME_ID}-error` : undefined}
+							describedBy={nameProblem ? `${NAME_ID}-error ${NAME_ID}-help` : `${NAME_ID}-help`}
 							autoFocus
 						/>
 					</PropertyField>
@@ -314,4 +326,35 @@ export default function AddCredentialDialog({ type, fields, disabled = false, on
 			)}
 		</Modal>
 	);
+}
+
+/**
+ * Draws what a saved credential's test came to: a pass with the provider's
+ * words, a failure as an error, or, for a type with no test yet, a neutral
+ * note that says the credential was saved (not an error: nothing was found
+ * wrong with it).
+ *
+ * @param props - {@link ICredentialTestViewProps}.
+ * @returns The outcome.
+ */
+export function CredentialTestView({ typeLabel, result }: ICredentialTestViewProps): ReactElement {
+	switch (credentialTestOutcome(result)) {
+		case 'unavailable':
+			// No test for the type: the save is what happened, in muted words
+			return (
+				<div style={styles.muted} role="status">
+					{`Saved. Testing is not available for ${typeLabel} yet.`}
+				</div>
+			);
+		case 'passed':
+			return (
+				<div style={styles.result} role="status">
+					<StatusDot variant="success" />
+					<span>{result.message || 'The test passed.'}</span>
+				</div>
+			);
+		default:
+			// The provider refused it: an error, with its words when it gave some
+			return <Banner variant="error">{result.message ? `The test failed: ${result.message}` : 'The test failed.'}</Banner>;
+	}
 }

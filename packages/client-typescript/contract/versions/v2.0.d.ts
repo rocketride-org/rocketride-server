@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 83cb4ef5d56884953cf380b62de87182f257ee2b
+// Source commit: b3e627486fa4855de9c07dc48248a044413a13f8
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -1420,8 +1420,14 @@ export interface CreateCredentialParams {
 }
 /** The result of a credential's test: one cheap request the keyring runs against the provider. */
 export interface CredentialTestResult {
-    /** Whether the provider accepted the credential. */
+    /** Whether the provider accepted the credential (no verdict when `available` is false). */
     ok: boolean;
+    /**
+     * Whether the credential's type has a test at all: false while the catalog
+     * names none, and `ok` then says nothing about the credential. Absent from
+     * a server that predates it.
+     */
+    available?: boolean;
     /** What the test found or why it failed, in words a person reads. */
     message?: string;
 }
@@ -4854,7 +4860,7 @@ declare class CredentialsApi {
      * Runs a credential's test: one cheap request to its provider.
      *
      * @param credentialId - A credential the person may use.
-     * @returns Whether the provider accepted it, and why not.
+     * @returns Whether the provider accepted it, and why not; `available: false` when its type has no test yet.
      */
     test(credentialId: string): Promise<CredentialTestResult>;
 }

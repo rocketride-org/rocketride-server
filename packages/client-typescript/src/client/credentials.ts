@@ -116,7 +116,7 @@ export class CredentialsApi {
 	 * Runs a credential's test: one cheap request to its provider.
 	 *
 	 * @param credentialId - A credential the person may use.
-	 * @returns Whether the provider accepted it, and why not.
+	 * @returns Whether the provider accepted it, and why not; `available: false` when its type has no test yet.
 	 */
 	async test(credentialId: string): Promise<CredentialTestResult> {
 		return this.client.call<CredentialTestResult>('rrext_credentials_test', { credentialId });

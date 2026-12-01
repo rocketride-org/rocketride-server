@@ -35,13 +35,14 @@
 // This module reads the block, strips its fields from the node's schema,
 // decides what the node's credential line shows (satisfied / missing / scope
 // upgrade, with the one-credential auto-pick), orders the dropdown (yours,
-// then each team's, then the org's) and builds the Add form's input.
+// then each team's, then the org's), and holds the Add form's rules: the name
+// the keyring accepts, the origin a credential names, and the input it sends.
 // =============================================================================
 
 import type { ServiceProperty } from 'rocketride';
 
 import { IConfigTree, INodeSchema, dottedNames, effectiveValue, flattenLeaves, isFlagged, isGroup, isReachable, isSelector, selectorBranches } from '../model';
-import type { CreateCredentialInput, CredentialScope, CredentialSummary, NodeCredentialState } from './api';
+import type { CreateCredentialInput, CredentialScope, CredentialSummary, CredentialTestResult, NodeCredentialState } from './api';
 
 // =============================================================================
 // TYPES
@@ -84,6 +85,9 @@ export type CredentialLineView =
 	/** Picked, but the node now asks for scopes beyond the approval. */
 	| { kind: 'scope_upgrade'; credential?: CredentialSummary; scopes: string[]; canChoose: boolean };
 
+/** What a credential's test came to: the provider accepted it, refused it, or there is no test for its type. */
+export type CredentialTestOutcome = 'passed' | 'failed' | 'unavailable';
+
 /** What the Add credential form holds when it is saved. */
 export interface ICreateFormValues {
 	/** The credential type. */
@@ -104,6 +108,18 @@ export interface ICreateFormValues {
 
 /** The order the dropdown groups owners in. */
 const GROUP_ORDER: readonly CredentialScope[] = ['user', 'team', 'org'];
+
+/** The longest credential name the server and both keyrings accept. */
+export const CREDENTIAL_NAME_MAX = 64;
+
+/** The names the server and both keyrings accept: 1 to 64 letters, digits, `-` or `_`. */
+export const CREDENTIAL_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** The Add form's hint under the name: the rule, in words. */
+export const CREDENTIAL_NAME_HINT = `Letters, digits, - and _ only, up to ${CREDENTIAL_NAME_MAX} characters.`;
+
+/** The fields, by the last segment of their path, taken to name a credential's server; the first that holds text wins. */
+const ORIGIN_FIELD_NAMES: readonly string[] = ['url', 'host', 'server'];
 
 // =============================================================================
 // THE BLOCK
@@ -335,6 +351,52 @@ export function credentialLineView(state: NodeCredentialState, usable: Credentia
 // =============================================================================
 
 /**
+ * What is wrong with a credential name, by the rule the server and both
+ * keyrings hold it to (1 to 64 letters, digits, `-` or `_`), so the Add form
+ * refuses it before Save instead of after a round trip. The name is judged as
+ * it will be sent: trimmed.
+ *
+ * @param name - The name as typed.
+ * @returns The problem, in the form's words, or null when the name is accepted.
+ */
+export function credentialNameProblem(name: string): string | null {
+	const trimmed = name.trim();
+	// Nothing typed: the one problem a person fixes by typing
+	if (trimmed.length === 0) return 'is required';
+	// Too long, said apart from a bad character so the fix is plain
+	if (trimmed.length > CREDENTIAL_NAME_MAX) return `must be at most ${CREDENTIAL_NAME_MAX} characters`;
+	// Any other character (a space, a dot, a letter outside A-Z) is refused by the keyring
+	if (!CREDENTIAL_NAME_PATTERN.test(trimmed)) return 'may use only letters, digits, - and _';
+	return null;
+}
+
+/**
+ * The upstream origin a credential's own fields name, for the proxy to send
+ * its secret to. A type with a fixed origin (OpenAI) needs none; one without
+ * (Qdrant, openai_compatible) does, and the person typed it among the fields.
+ *
+ * STOP-GAP: the field is found by its name (`url`, then `host`, then
+ * `server`, matched on the last segment of its path) and its value is sent as
+ * typed. The egress catalog should name, per credential type, the field that
+ * holds its origin (and how to build it from a host and a port); until it
+ * does, this guess lives here and nowhere else.
+ *
+ * @param fields - The credential's non-secret fields, keyed by path.
+ * @returns The trimmed value, or undefined when no such field holds text.
+ */
+export function credentialOriginOf(fields: Record<string, unknown>): string | undefined {
+	for (const wanted of ORIGIN_FIELD_NAMES) {
+		for (const [path, value] of Object.entries(fields)) {
+			// The field's own name is the last segment of its path (`cloud.host` is `host`)
+			if (path.slice(path.lastIndexOf('.') + 1) !== wanted) continue;
+			// Only text names a server; an empty one names nothing
+			if (typeof value === 'string' && value.trim().length > 0) return value.trim();
+		}
+	}
+	return undefined;
+}
+
+/**
  * Whether the branch chosen in the Add form holds a sign-in (an `oauth2`
  * field). The dialog cannot finish a sign-in yet: the grant returns to the
  * host's OAuth flow, which writes it to a node and not to the dialog, and a
@@ -352,13 +414,28 @@ export function signInRequired(properties: ServiceProperty[], config: IConfigTre
 }
 
 /**
+ * What a credential's test came to. A type with no test yet is neither a pass
+ * nor a failure: its `ok` is no verdict, and showing it as a failure would
+ * tell a person a good credential is bad. A result without `available` (a
+ * server that predates it) is taken at its `ok`.
+ *
+ * @param result - The keyring's test result.
+ * @returns The outcome the dialog shows.
+ */
+export function credentialTestOutcome(result: CredentialTestResult): CredentialTestOutcome {
+	if (result.available === false) return 'unavailable';
+	return result.ok ? 'passed' : 'failed';
+}
+
+/**
  * Builds the keyring input from what the Add form holds. Every field on the
  * chosen branches is included at its effective value (typed, else its
  * default), so the stored credential does not change if a definition's
  * default changes later; a constant belongs to the definition and is left
  * out, and so is a field left empty. A field flagged `secret`, and an OAuth
  * grant, goes into `secretFields`, which the keyring seals; every other into
- * `fields`. Both are keyed by the field's path.
+ * `fields`. Both are keyed by the field's path. A field that names the
+ * credential's server is sent as its `origin` too ({@link credentialOriginOf}).
  *
  * @param values - {@link ICreateFormValues}.
  * @returns The input for `CredentialsApi.create`.
@@ -384,5 +461,7 @@ export function buildCreateInput({ type, scope, name, properties, config }: ICre
 		else fields[entry.path] = value;
 	}
 
-	return { type, scope, name: name.trim(), fields, secretFields };
+	// The server the fields name, when one does; otherwise the provider's fixed origin applies
+	const origin = credentialOriginOf(fields);
+	return { type, scope, name: name.trim(), fields, secretFields, ...(origin !== undefined ? { origin } : {}) };
 }

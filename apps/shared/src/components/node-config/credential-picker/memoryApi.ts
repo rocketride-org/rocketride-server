@@ -24,12 +24,14 @@
 // NODE-CONFIG CREDENTIALS — the in-memory stand-in for the keyring
 // =============================================================================
 //
-// A CredentialsApi held in memory, for tests and for a host whose server has
-// no keyring commands yet. It follows the server's rules where the picker can
-// see them: picks are keyed (pipeline, node id) for the one person using it;
-// a pick approves the node's scopes as they are at that moment, so a node
-// that later asks for more reports `scope_upgrade` until it is picked again;
-// secrets are kept apart and never returned.
+// A CredentialsApi held in memory, for tests and for a host with no server.
+// It follows the server's rules where the picker can see them: picks are
+// keyed (project id, node id) for the one person using it; a node is
+// satisfied only by a pick of the credential type it asks with; a pick
+// approves the node's scopes as they are at that moment, so a node that later
+// asks for more reports `scope_upgrade` until it is picked again; a name must
+// pass the keyring's rule; the origin is the one the input names; secrets are
+// kept apart and never returned.
 //
 // It learns a node's type and scopes only through `declareNode`, which is not
 // part of the seam: the server reads them from the pipeline itself. An
@@ -37,6 +39,7 @@
 // =============================================================================
 
 import type { CreateCredentialInput, CredentialScope, CredentialSummary, CredentialTestResult, CredentialsApi, NodeCredentialState } from './api';
+import { credentialNameProblem } from './model';
 
 // =============================================================================
 // TYPES
@@ -68,12 +71,12 @@ export interface MemoryCredentialsApi extends CredentialsApi {
 	 * Declares a node's credential type and its current scopes, as the server
 	 * would resolve them from the `.pipe` and services.json.
 	 *
-	 * @param pipelineKey - The pipeline's key.
+	 * @param projectId - The pipeline's `.pipe` project id.
 	 * @param nodeId - The node's component id.
 	 * @param type - The credential type the node declares.
 	 * @param scopes - The scopes the node's config asks for now.
 	 */
-	declareNode(pipelineKey: string, nodeId: string, type: string, scopes?: string[]): void;
+	declareNode(projectId: string, nodeId: string, type: string, scopes?: string[]): void;
 	/**
 	 * The secret fields a credential was created with (tests prove they were kept apart).
 	 *
@@ -121,17 +124,17 @@ export function createMemoryCredentialsApi(options: IMemoryCredentialsOptions = 
 	const rows = new Map<string, IMemoryRow>();
 	for (const summary of options.credentials ?? []) rows.set(summary.id, { summary: { ...summary }, fields: {}, secretFields: {} });
 
-	// Picks and node declarations, both keyed (pipeline, node id)
+	// Picks and node declarations, both keyed (project id, node id)
 	const picks = new Map<string, IMemoryPick>();
 	const nodes = new Map<string, { type: string; scopes: string[] }>();
 	const owners: IMemoryOwnerNames = { ...DEFAULT_OWNERS, ...options.owners };
 	let nextId = 1;
 
-	/** The map key of one (pipeline, node id) pair; NUL cannot occur in either. */
-	const keyOf = (pipelineKey: string, nodeId: string): string => `${pipelineKey}\u0000${nodeId}`;
+	/** The map key of one (project id, node id) pair; NUL cannot occur in either. */
+	const keyOf = (projectId: string, nodeId: string): string => `${projectId}\u0000${nodeId}`;
 
 	/** The node's declared scopes, empty for a node never declared. */
-	const scopesOf = (pipelineKey: string, nodeId: string): string[] => nodes.get(keyOf(pipelineKey, nodeId))?.scopes ?? [];
+	const scopesOf = (projectId: string, nodeId: string): string[] => nodes.get(keyOf(projectId, nodeId))?.scopes ?? [];
 
 	return {
 		async usable(type) {
@@ -144,43 +147,45 @@ export function createMemoryCredentialsApi(options: IMemoryCredentialsOptions = 
 				.map((summary) => ({ ...summary }));
 		},
 
-		async state(pipelineKey, nodeId): Promise<NodeCredentialState> {
-			const declared = nodes.get(keyOf(pipelineKey, nodeId));
+		async state(projectId, nodeId, type): Promise<NodeCredentialState> {
+			// The node's declared scopes, and the credential this person picked for it
+			const declared = nodes.get(keyOf(projectId, nodeId));
 			const scopes = [...(declared?.scopes ?? [])];
-			const pick = picks.get(keyOf(pipelineKey, nodeId));
+			const pick = picks.get(keyOf(projectId, nodeId));
 			const picked = pick ? rows.get(pick.credentialId)?.summary : undefined;
 
-			// Nothing picked, or the picked credential is gone: missing
-			if (!pick || !picked) return { nodeId, type: declared?.type ?? '', scopes, state: 'missing' };
+			// Nothing picked, the picked credential is gone, or it is of another type than
+			// the node asks with: missing, as the server answers for a pick it cannot use
+			if (!pick || !picked || picked.type !== type) return { nodeId, type, scopes, state: 'missing' };
 
 			// A scope the pick did not approve is an upgrade the person must allow
 			const upgrade = scopes.some((scope) => !pick.approved.includes(scope));
-			return { nodeId, type: declared?.type ?? picked.type, pickId: picked.id, scopes, state: upgrade ? 'scope_upgrade' : 'satisfied' };
+			return { nodeId, type, pickId: picked.id, scopes, state: upgrade ? 'scope_upgrade' : 'satisfied' };
 		},
 
-		async pick(pipelineKey, nodeId, credentialId) {
+		async pick(projectId, nodeId, credentialId) {
 			// Only an existing credential of the node's type may be picked
 			const row = rows.get(credentialId);
 			if (!row) throw new Error(`No credential ${credentialId}`);
-			const declared = nodes.get(keyOf(pipelineKey, nodeId));
+			const declared = nodes.get(keyOf(projectId, nodeId));
 			if (declared && declared.type !== row.summary.type) throw new Error(`${row.summary.name} is a ${row.summary.type} credential; this node needs ${declared.type}`);
 
 			// The pick approves the node's scopes as they are now
-			picks.set(keyOf(pipelineKey, nodeId), { credentialId, approved: scopesOf(pipelineKey, nodeId) });
+			picks.set(keyOf(projectId, nodeId), { credentialId, approved: scopesOf(projectId, nodeId) });
 		},
 
 		async create(input: CreateCredentialInput) {
-			// The name people choose by must be there
+			// The name people choose by must be there, and pass the keyring's rule
 			const name = input.name.trim();
 			if (!name) throw new Error('A credential needs a name');
-
-			// The origin the summary shows: the field that names the server, when one does
-			const origin = [input.fields.url, input.fields.host, input.fields.origin].find((value): value is string => typeof value === 'string' && value.length > 0) ?? '';
+			const problem = credentialNameProblem(name);
+			if (problem) throw new Error(`The credential name ${problem}`);
 
 			// A fresh id: the next free one, so a seeded credential's id is never reused
 			let id = `mem-${nextId++}`;
 			while (rows.has(id)) id = `mem-${nextId++}`;
-			const summary: CredentialSummary = { id, scope: input.scope, scopeName: owners[input.scope], type: input.type, name, origin, status: 'active' };
+			// The origin is the one the input names, as the server stores it; none leaves it empty
+			const summary: CredentialSummary = { id, scope: input.scope, scopeName: owners[input.scope], type: input.type, name, origin: input.origin ?? '', status: 'active' };
 
 			// Fields and secrets are kept apart, and the summary returned carries neither
 			rows.set(summary.id, { summary, fields: { ...input.fields }, secretFields: { ...input.secretFields } });
@@ -188,15 +193,16 @@ export function createMemoryCredentialsApi(options: IMemoryCredentialsOptions = 
 		},
 
 		async test(credentialId) {
+			// An unknown credential fails its test; a known one runs the host's check, or passes
 			const row = rows.get(credentialId);
 			if (!row) return { ok: false, message: `No credential ${credentialId}` };
-			return options.test ? options.test({ ...row.summary }) : { ok: true, message: 'Saved. No server here to test it against.' };
+			return options.test ? options.test({ ...row.summary }) : { ok: true, available: true, message: 'Saved. No server here to test it against.' };
 		},
 
-		declareNode(pipelineKey, nodeId, type, scopes = []) {
+		declareNode(projectId, nodeId, type, scopes = []) {
 			// A node that now needs another type is another credential's node: its pick goes.
 			// Scopes alone changing keeps the pick, so the node can report scope_upgrade
-			const key = keyOf(pipelineKey, nodeId);
+			const key = keyOf(projectId, nodeId);
 			const previous = nodes.get(key);
 			if (previous && previous.type !== type) picks.delete(key);
 			nodes.set(key, { type, scopes: [...scopes] });

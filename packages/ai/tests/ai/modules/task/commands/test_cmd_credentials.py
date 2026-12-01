@@ -570,7 +570,8 @@ async def test_a_keyring_no_one_can_add_to_refuses_create_and_serves_the_rest(ke
 async def test_testing_a_usable_credential_says_it_is_not_available_yet(keyring):
     body = await _call(_conn(), 'rrext_credentials_test', credentialId='home-team')
 
-    assert body == {'ok': False, 'message': 'Testing is not available for qdrant yet'}
+    # No catalog test yet: `available` is False, so `ok` is no verdict on the credential
+    assert body == {'ok': False, 'available': False, 'message': 'Testing is not available for qdrant yet'}
 
 
 @pytest.mark.asyncio

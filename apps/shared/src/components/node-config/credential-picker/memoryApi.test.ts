@@ -23,8 +23,10 @@
 /**
  * node:test suite for the in-memory keyring behind the CredentialsApi seam:
  * the usable order, a node's state from missing through a pick to a scope
- * upgrade and back, the one-credential auto-pick end to end, and secrets kept
- * apart from every summary. Run via `./builder shared:test`.
+ * upgrade and back, a pick of another type satisfying nothing, the
+ * one-credential auto-pick end to end, the keyring's name rule, the origin
+ * taken from the input, and secrets kept apart from every summary. Run via
+ * `./builder shared:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -38,7 +40,8 @@ import { autoPickCandidate } from './model';
 // FIXTURES
 // =============================================================================
 
-const PIPE = 'acme.docBrain';
+/** The pipeline's `.pipe` project id. */
+const PIPE = 'docBrain';
 
 const SEED: CredentialSummary[] = [
 	{ id: 'org-1', scope: 'org', scopeName: 'acme', type: 'qdrant', name: 'cold-vectors', origin: 'https://qdrant-cold.acme.io', status: 'active' },
@@ -67,22 +70,33 @@ test('usable lists one type, own first, then teams, then the org', async () => {
 test('a node goes missing, satisfied on a pick, scope upgrade when it asks for more, satisfied when allowed', async () => {
 	const api = createMemoryCredentialsApi({ credentials: SEED });
 	api.declareNode(PIPE, 'qdrant_1', 'qdrant', ['tickets']);
-	assert.deepEqual(await api.state(PIPE, 'qdrant_1'), { nodeId: 'qdrant_1', type: 'qdrant', scopes: ['tickets'], state: 'missing' });
+	assert.deepEqual(await api.state(PIPE, 'qdrant_1', 'qdrant'), { nodeId: 'qdrant_1', type: 'qdrant', scopes: ['tickets'], state: 'missing' });
 
 	// The pick approves the node's scopes as they are now
 	await api.pick(PIPE, 'qdrant_1', 'team-1');
-	assert.deepEqual(await api.state(PIPE, 'qdrant_1'), { nodeId: 'qdrant_1', type: 'qdrant', pickId: 'team-1', scopes: ['tickets'], state: 'satisfied' });
+	assert.deepEqual(await api.state(PIPE, 'qdrant_1', 'qdrant'), { nodeId: 'qdrant_1', type: 'qdrant', pickId: 'team-1', scopes: ['tickets'], state: 'satisfied' });
 
 	// The node now names a second collection: beyond the approval
 	api.declareNode(PIPE, 'qdrant_1', 'qdrant', ['tickets', 'faq']);
-	assert.equal((await api.state(PIPE, 'qdrant_1')).state, 'scope_upgrade');
+	assert.equal((await api.state(PIPE, 'qdrant_1', 'qdrant')).state, 'scope_upgrade');
 
 	// Picking the same credential again approves the new scopes
 	await api.pick(PIPE, 'qdrant_1', 'team-1');
-	assert.equal((await api.state(PIPE, 'qdrant_1')).state, 'satisfied');
+	assert.equal((await api.state(PIPE, 'qdrant_1', 'qdrant')).state, 'satisfied');
 
-	// Picks are per node: a second node of the pipeline is untouched
-	assert.equal((await api.state(PIPE, 'qdrant_2')).state, 'missing');
+	// Picks are per node and per pipeline: a second node, or the same node of another pipeline, is untouched
+	assert.equal((await api.state(PIPE, 'qdrant_2', 'qdrant')).state, 'missing');
+	assert.equal((await api.state('helpdesk', 'qdrant_1', 'qdrant')).state, 'missing');
+});
+
+test('a pick satisfies only a node that asks with its type, as the server answers', async () => {
+	// An undeclared node: the stand-in has no type of its own to refuse the pick with
+	const api = createMemoryCredentialsApi({ credentials: SEED });
+	await api.pick(PIPE, 'node_1', 'team-1');
+
+	// Asked as a Qdrant node, the Qdrant pick holds; asked as a Google node it does not, and the type asked is echoed
+	assert.equal((await api.state(PIPE, 'node_1', 'qdrant')).state, 'satisfied');
+	assert.deepEqual(await api.state(PIPE, 'node_1', 'google'), { nodeId: 'node_1', type: 'google', scopes: [], state: 'missing' });
 });
 
 test('a pick of another type, or of a credential that does not exist, is refused', async () => {
@@ -97,26 +111,49 @@ test('with exactly one usable credential the auto-pick satisfies the node', asyn
 	api.declareNode(PIPE, 'gmail_1', 'google', ['gmail_send']);
 
 	// The line's own steps: read, find the one candidate, pick it, read again
-	const before = await api.state(PIPE, 'gmail_1');
+	const before = await api.state(PIPE, 'gmail_1', 'google');
 	const single = autoPickCandidate(before, await api.usable('google'));
 	assert.equal(single?.id, 'goog-1');
 	await api.pick(PIPE, 'gmail_1', single!.id);
-	assert.equal((await api.state(PIPE, 'gmail_1')).state, 'satisfied');
+	assert.equal((await api.state(PIPE, 'gmail_1', 'google')).state, 'satisfied');
 });
 
 test('create keeps secrets apart, returns none, and the new credential is usable', async () => {
 	const api = createMemoryCredentialsApi({ owners: { team: 'Platform' } });
-	const created = await api.create({ type: 'qdrant', scope: 'team', name: ' prod-vectors ', fields: { url: 'https://qdrant.acme.io:6333' }, secretFields: { apikey: 's3cret' } });
+	const created = await api.create({ type: 'qdrant', scope: 'team', name: ' prod-vectors ', fields: { url: 'https://qdrant.acme.io:6333' }, secretFields: { apikey: 's3cret' }, origin: 'https://qdrant.acme.io:6333' });
 
-	// The summary names the credential and its owner, and carries no value
+	// The summary names the credential, its owner and the origin the input named, and carries no value
 	assert.deepEqual(created, { id: created.id, scope: 'team', scopeName: 'Platform', type: 'qdrant', name: 'prod-vectors', origin: 'https://qdrant.acme.io:6333', status: 'active' });
 	assert.equal(JSON.stringify(await api.usable('qdrant')).includes('s3cret'), false);
 	assert.deepEqual(api.secretsOf(created.id), { apikey: 's3cret' });
 
-	// Ids are unique, and a name is required
-	const second = await api.create({ type: 'qdrant', scope: 'user', name: 'local', fields: {}, secretFields: {} });
+	// Ids are unique; with no origin in the input the provider's fixed one applies (''), whatever the fields hold
+	const second = await api.create({ type: 'qdrant', scope: 'user', name: 'local', fields: { url: 'http://localhost:6333' }, secretFields: {} });
 	assert.notEqual(second.id, created.id);
-	await assert.rejects(api.create({ type: 'qdrant', scope: 'user', name: '  ', fields: {}, secretFields: {} }), /needs a name/);
+	assert.equal(second.origin, '');
+});
+
+test("create holds the name to the keyring's rule: 1 to 64 letters, digits, - or _", async () => {
+	const api = createMemoryCredentialsApi();
+	/**
+	 * Adds a credential with the given name and nothing else.
+	 *
+	 * @param name - The name as typed.
+	 * @returns The new credential.
+	 */
+	const create = (name: string): Promise<CredentialSummary> => api.create({ type: 'qdrant', scope: 'user', name, fields: {}, secretFields: {} });
+
+	// Accepted: the whole alphabet of the rule, and exactly 64 characters
+	assert.equal((await create('Prod_vectors-2')).name, 'Prod_vectors-2');
+	assert.equal((await create('a'.repeat(64))).name.length, 64);
+
+	// Refused: nothing, a space, a dot, a letter outside A-Z, one character too many
+	await assert.rejects(create('  '), /needs a name/);
+	await assert.rejects(create('prod vectors'), /may use only letters, digits, - and _/);
+	await assert.rejects(create('prod.vectors'), /may use only letters, digits, - and _/);
+	await assert.rejects(create('vectorés'), /may use only letters, digits, - and _/);
+	await assert.rejects(create('a'.repeat(65)), /must be at most 64 characters/);
+	assert.equal((await api.usable('qdrant')).length, 2);
 });
 
 test("a created credential never takes a seeded credential's id", async () => {
@@ -132,7 +169,7 @@ test("a created credential never takes a seeded credential's id", async () => {
 		(await api.usable('qdrant')).map((credential) => [credential.id, credential.name]),
 		[['mem-2', 'local'], ['mem-1', 'cold-vectors']]
 	);
-	assert.equal((await api.state(PIPE, 'qdrant_1')).pickId, 'mem-1');
+	assert.equal((await api.state(PIPE, 'qdrant_1', 'qdrant')).pickId, 'mem-1');
 });
 
 test('a node declared with another type loses its pick; one with new scopes keeps it', async () => {
@@ -142,11 +179,11 @@ test('a node declared with another type loses its pick; one with new scopes keep
 
 	// Same type, more scopes: the pick stays, and the node asks for the upgrade
 	api.declareNode(PIPE, 'node_1', 'qdrant', ['tickets', 'faq']);
-	assert.equal((await api.state(PIPE, 'node_1')).state, 'scope_upgrade');
+	assert.equal((await api.state(PIPE, 'node_1', 'qdrant')).state, 'scope_upgrade');
 
 	// Another type: the Qdrant pick cannot serve it
 	api.declareNode(PIPE, 'node_1', 'google', ['tickets', 'faq']);
-	assert.deepEqual(await api.state(PIPE, 'node_1'), { nodeId: 'node_1', type: 'google', scopes: ['tickets', 'faq'], state: 'missing' });
+	assert.deepEqual(await api.state(PIPE, 'node_1', 'google'), { nodeId: 'node_1', type: 'google', scopes: ['tickets', 'faq'], state: 'missing' });
 });
 
 test("test runs the host's check, and passes by default", async () => {
@@ -154,5 +191,9 @@ test("test runs the host's check, and passes by default", async () => {
 	assert.deepEqual(await api.test('team-1'), { ok: true, message: 'Reached it' });
 	assert.deepEqual(await api.test('org-1'), { ok: false, message: 'Unauthorized' });
 	assert.equal((await api.test('missing')).ok, false);
-	assert.equal((await createMemoryCredentialsApi({ credentials: SEED }).test('team-1')).ok, true);
+
+	// With no check of the host's, the test exists and passes
+	const passed = await createMemoryCredentialsApi({ credentials: SEED }).test('team-1');
+	assert.equal(passed.ok, true);
+	assert.equal(passed.available, true);
 });

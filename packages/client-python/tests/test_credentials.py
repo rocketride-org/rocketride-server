@@ -124,7 +124,7 @@ async def test_create_sends_an_origin_only_when_one_is_given_and_empty_fields_wh
 
 @pytest.mark.asyncio
 async def test_test_sends_the_credential_and_returns_the_result():
-    result = {'ok': False, 'message': 'Testing is not available for qdrant yet'}
+    result = {'ok': False, 'available': False, 'message': 'Testing is not available for qdrant yet'}
     fake = FakeClient(result)
     assert await CredentialsApi(fake).test('row-1') == result
     assert fake.calls == [('rrext_credentials_test', {'credentialId': 'row-1'})]

@@ -71,7 +71,7 @@ describe('CredentialsApi', () => {
 	});
 
 	it('test sends the credential and returns the result', async () => {
-		const result = { ok: false, message: 'Testing is not available for qdrant yet' };
+		const result = { ok: false, available: false, message: 'Testing is not available for qdrant yet' };
 		const client = fakeClient(result);
 		expect(await new CredentialsApi(client).test('row-1')).toEqual(result);
 		expect(client.call).toHaveBeenCalledWith('rrext_credentials_test', { credentialId: 'row-1' });

@@ -33,7 +33,7 @@
  * The dropdown is the shell's AnchoredPopup, grouped Yours / Team <name> /
  * Org <name> with "+ Add credential…" last; Add opens AddCredentialDialog,
  * and the new credential is picked on Save. A pick is the person's, stored
- * by the keyring per (pipeline, node): it never touches the node's config,
+ * by the keyring per (pipeline project id, node): it never touches the node's config,
  * so it needs no Save of the panel. Everything goes through the
  * CredentialsApi seam; a host without one gets a plain note.
  */
@@ -280,7 +280,7 @@ export function credentialLineKey(host: ICredentialsHost | null, nodeId: string 
 		apiId = nextApiId++;
 		apiIds.set(host.api, apiId);
 	}
-	return [apiId, host.pipelineKey, nodeId, type].join('\u0000');
+	return [apiId, host.projectId, nodeId, type].join('\u0000');
 }
 
 /**
@@ -301,8 +301,8 @@ export async function loadCredentialLine(host: ICredentialsHost, nodeId: string,
 	// Step 1: an automatic pick another load sent is waited for (its failure is that load's to report)
 	if (guard.pending.current) await guard.pending.current.catch(() => undefined);
 
-	// Step 2: the server's state for this person and node, and what they may pick
-	const [first, usable] = await Promise.all([host.api.state(host.pipelineKey, nodeId), host.api.usable(type)]);
+	// Step 2: the server's state for this person and node (of the type the node declares), and what they may pick
+	const [first, usable] = await Promise.all([host.api.state(host.projectId, nodeId, type), host.api.usable(type)]);
 	if (!guard.isCurrent()) return null;
 	let state = first;
 
@@ -311,7 +311,7 @@ export async function loadCredentialLine(host: ICredentialsHost, nodeId: string,
 	const single = autoPickCandidate(state, usable);
 	if (single && guard.tried.current !== single.id) {
 		guard.tried.current = single.id;
-		const sent = host.api.pick(host.pipelineKey, nodeId, single.id);
+		const sent = host.api.pick(host.projectId, nodeId, single.id);
 		guard.pending.current = sent;
 		try {
 			await sent;
@@ -319,7 +319,7 @@ export async function loadCredentialLine(host: ICredentialsHost, nodeId: string,
 			// Only this load's own pick is cleared: a later one may have replaced it
 			if (guard.pending.current === sent) guard.pending.current = null;
 		}
-		state = await host.api.state(host.pipelineKey, nodeId);
+		state = await host.api.state(host.projectId, nodeId, type);
 	}
 
 	// Step 4: the answer, unless a newer load started meanwhile
@@ -417,7 +417,7 @@ function LineState({ host, decl, nodeId, disabled = false }: ILineStateProps): R
 			setActionError(null);
 			// A refused pick leaves the line as it was and says why
 			try {
-				await host.api.pick(host.pipelineKey, nodeId, credentialId);
+				await host.api.pick(host.projectId, nodeId, credentialId);
 				await load();
 			} catch (caught) {
 				setActionError(errorMessage(caught));

@@ -26,9 +26,13 @@
 //
 // The node's credential line and the Add credential dialog talk to this
 // interface and nothing else: never to the client SDK, never to a transport.
-// A host provides an implementation through CredentialsContext. The one over
-// the client SDK arrives with the server's keyring commands; until then the
-// in-memory stand-in (memoryApi.ts) serves tests and hosts without them.
+// A host provides an implementation through CredentialsContext: the one over
+// the client SDK's `client.credentials` (sdkApi.ts) where a connected client
+// is at hand, the in-memory stand-in (memoryApi.ts) in tests.
+//
+// A node is addressed as the server keeps its picks: the dev pipeline by its
+// `.pipe` `project_id`, the node by its component id, and the credential type
+// the node declares.
 //
 // No secret ever comes back through this seam: a summary carries the
 // credential's name, owner and origin only.
@@ -85,12 +89,16 @@ export interface CreateCredentialInput {
 	fields: Record<string, unknown>;
 	/** The secret fields, keyed by the field's path; sealed together by the keyring. */
 	secretFields: Record<string, string>;
+	/** The upstream origin the credential names, for a type with no fixed one; absent, the provider's fixed origin applies. */
+	origin?: string;
 }
 
 /** The result of a credential's test: one cheap request the keyring runs against the provider. */
 export interface CredentialTestResult {
-	/** Whether the provider accepted the credential. */
+	/** Whether the provider accepted the credential (no verdict when `available` is false). */
 	ok: boolean;
+	/** Whether the credential's type has a test at all: false while the catalog names none. Absent counts as available. */
+	available?: boolean;
 	/** What the test found or why it failed, in words a person reads. */
 	message?: string;
 }
@@ -99,10 +107,10 @@ export interface CredentialTestResult {
 export interface CredentialsApi {
 	/** The credentials of one type this person may pick: their own, then their teams', then the org's. */
 	usable(type: string): Promise<CredentialSummary[]>;
-	/** One node's credential state for this person. */
-	state(pipelineKey: string, nodeId: string): Promise<NodeCredentialState>;
-	/** Picks a credential for this person's use of one node (and approves the node's current scopes). */
-	pick(pipelineKey: string, nodeId: string, credentialId: string): Promise<void>;
+	/** One node's credential state for this person: the pipeline by its `.pipe` project id, the node by its component id, and the credential type the node declares. */
+	state(projectId: string, nodeId: string, type: string): Promise<NodeCredentialState>;
+	/** Picks a credential for this person's use of one node of the pipeline (and approves the node's current scopes). */
+	pick(projectId: string, nodeId: string, credentialId: string): Promise<void>;
 	/** Adds a credential; the summary returned never carries a secret. */
 	create(input: CreateCredentialInput): Promise<CredentialSummary>;
 	/** Runs a saved credential's test. */
