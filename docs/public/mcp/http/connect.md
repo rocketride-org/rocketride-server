@@ -81,16 +81,18 @@ Enterprise** below.
 
 Save the file, restart Cursor, and sign in the same way.
 
-**Cursor CLI.** The CLI reads the same `mcp.json` as the app. If you use only
-the CLI, create `~/.cursor/mcp.json` with the config above first. Then run:
+**Cursor CLI.** Cursor's CLI docs now point to the Grok Build CLI (`grok`).
+It also loads `~/.cursor/mcp.json` and a project's `.cursor/mcp.json`, so the
+config above works as it is. Without that file, add the server directly:
 
 ```bash
-agent mcp enable rocketride
-agent mcp login rocketride
+grok mcp add --transport http rocketride https://api.rocketride.ai/mcp
 ```
 
-To check, run `agent mcp list-tools rocketride`. It should list
-`list_components`. On a machine with no browser, use the key form below.
+The sign-in opens in your browser the first time a RocketRide tool runs; in
+the `/mcps` screen, `i` starts it by hand. To check, run
+`grok mcp doctor rocketride`. On a machine with no browser, use the key form
+below.
 
 **No browser.** Use a RocketRide API key instead. On any computer with a
 browser, create one on the **API Keys** page of your account in the RocketRide
