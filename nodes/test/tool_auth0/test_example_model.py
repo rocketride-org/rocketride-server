@@ -175,6 +175,20 @@ class FakeModel(BaseHTTPRequestHandler):
             self.wfile.write(raw)
 
 
+def user_prompt(request):
+    return '\n'.join(message['content'] for message in request['messages'] if message['role'] == 'user')
+
+
+def result_summary(request, tool):
+    _, marker, context = user_prompt(request).partition('Previous tool results:')
+    assert marker, 'The model request has no previous tool results'
+    results, _ = json.JSONDecoder().raw_decode(context.lstrip())
+    for result in results.values():
+        if result['tool'] == tool:
+            return result['summary']
+    pytest.fail(f'The model request has no result summary for {tool}')
+
+
 def test_synthetic_example_reaches_model(tmp_path):
     executable = os.environ.get('AUTH0_TEST_ENGINE', sys.executable)
     if not Path(executable).name.lower().startswith('engine'):
@@ -275,15 +289,18 @@ def test_synthetic_example_reaches_model(tmp_path):
         assert '/api/v2/users-by-email' in FakeAuth0.calls
         assert '/api/v2/users/auth0%7Csynthetic/logs' in FakeAuth0.calls
         assert len(FakeModel.calls) >= 3
-        prompts = json.dumps(FakeModel.calls)
-        assert EMAIL in prompts and USER_ID in prompts and 'synthetic-log' in prompts
-        assert 'Brute-force protection' in prompts
-        assert (
-            IP not in prompts
-            and SECRET not in prompts
-            and TOKEN not in prompts
-            and 'synthetic-client-id' not in prompts
-        )
+        assert EMAIL in user_prompt(FakeModel.calls[0])
+        assert USER_ID in result_summary(FakeModel.calls[1], 'tool_auth0_1.search_users')
+        log_summary = result_summary(FakeModel.calls[2], 'tool_auth0_1.get_user_logs')
+        assert 'synthetic-log' in log_summary
+        assert 'Brute-force protection' in log_summary
+
+        for request in FakeModel.calls:
+            serialized = json.dumps(request)
+            assert IP not in serialized
+            assert SECRET not in serialized
+            assert TOKEN not in serialized
+            assert 'synthetic-client-id' not in serialized
     finally:
         process.terminate()
         process.wait(timeout=30)
