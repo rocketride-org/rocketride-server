@@ -23,7 +23,7 @@ import codecs
 import json
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Optional, TYPE_CHECKING
+from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
 from starlette.websockets import WebSocketDisconnect
 from ai.constants import (
     CONST_DATA_OPEN_TARGET_WAIT,
@@ -195,6 +195,16 @@ class DataConnPipe:
     text_decoder: Any = None  # Incremental UTF-8 decoder for the text lane, created on the first write
     text_parts: Any = None  # Text-lane body decoded so far, written as one text when the pipe closes
     text_bytes: int = 0  # Text-lane bytes received so far, checked against TEXT_LANE_HOLD_BYTES
+
+
+@dataclass
+class ToolCall:
+    """One tool call: the tool, the node it targets, its input, and its name in the trace."""
+
+    name: str  # The @tool_function to invoke
+    node_id: str  # The node that owns it, or '' for the first node of the chain that does
+    input: Dict[str, Any]  # The arguments forwarded to the tool
+    label: str  # 'node.tool()' or 'tool()': the document name of the call's BEGIN/END
 
 
 class DataConn(DAPConn):
@@ -756,26 +766,31 @@ class DataConn(DAPConn):
             monitorMetrics(report)
 
     @staticmethod
-    def _in_trace(trace_id: Optional[int], work: Callable[[], Any]) -> Any:
+    def _exec_request(trace_id: Optional[int], work: Callable[[], Any]) -> Any:
         """
-        Run one frame's worker-thread function with the thread bound to the binding's request tree.
+        Run one step of a request (a write, a text flush, a close, a tool call) bound to its request tree.
 
-        Everything the frame books into ``metrics`` (hold time, model
+        Everything the step books into ``metrics`` (hold time, model
         timings, counters) lands in that tree's bucket as well as the
-        engine's totals. Pool threads are reused, so the binding is always
+        engine's totals. The step's own CPU, read from this thread's CPU
+        clock, is booked as ``cpu_thread``; the clock stands still while the
+        thread waits (on a provider, a lock, a child process), so waiting
+        books nothing. Pool threads are reused, so the binding is always
         restored.
 
         Args:
             trace_id: The engine's bare traceId of the binding's tree.
-            work: The frame's synchronous work.
+            work: The step's synchronous work.
 
         Returns:
             Whatever ``work`` returns.
         """
         previous = metrics.set_current_trace(trace_id)
+        started = time.thread_time()
         try:
             return work()
         finally:
+            metrics.add_time({'cpu_thread': (time.thread_time() - started) * 1000})
             metrics.set_current_trace(previous)
 
     def _write_text(self, conn_pipe: DataConnPipe, data: bytes) -> None:
@@ -823,7 +838,7 @@ class DataConn(DAPConn):
         limit was crossed.
 
         This write is where a text request's pipeline work happens, so the
-        caller runs it bound to the request tree (``_in_trace``) and keeps the
+        caller runs it bound to the request tree (``_exec_request``) and keeps the
         binding reachable for cancel while it runs (``_closing``).
 
         Raises:
@@ -1415,7 +1430,7 @@ class DataConn(DAPConn):
         # Execute in thread, marking pipe as in-use so the zombie detector skips it
         conn_pipe.in_use = True
         try:
-            await asyncio.to_thread(self._in_trace, conn_pipe.trace_id, write_sync)
+            await asyncio.to_thread(self._exec_request, conn_pipe.trace_id, write_sync)
         except Exception as exc:
             # A cancelled request answers with its own code; the pipe stays
             # open for the close that releases it
@@ -1598,7 +1613,7 @@ class DataConn(DAPConn):
             flush_error = None
             if conn_pipe.lane == 'text':
                 try:
-                    await asyncio.to_thread(self._in_trace, conn_pipe.trace_id, lambda: self._flush_text(conn_pipe))
+                    await asyncio.to_thread(self._exec_request, conn_pipe.trace_id, lambda: self._flush_text(conn_pipe))
                 except Exception as exc:
                     flush_error = exc
 
@@ -1609,7 +1624,9 @@ class DataConn(DAPConn):
             # and the close answers with the request's own code (bound to the
             # request tree, as the nodes' hooks book what they do there)
             if conn_pipe.cancelled:
-                await asyncio.to_thread(self._in_trace, conn_pipe.trace_id, lambda: self._close_cancelled(conn_pipe))
+                await asyncio.to_thread(
+                    self._exec_request, conn_pipe.trace_id, lambda: self._close_cancelled(conn_pipe)
+                )
                 raise RequestCancelled(f'Pipe {pipe_id}: the request was cancelled') from flush_error
 
             # A flush that failed with no cancel accepted answers with its own
@@ -1677,7 +1694,7 @@ class DataConn(DAPConn):
                 return results
 
             # Execute close operations in thread
-            results = await asyncio.to_thread(self._in_trace, conn_pipe.trace_id, close_sync)
+            results = await asyncio.to_thread(self._exec_request, conn_pipe.trace_id, close_sync)
 
             # A cancel the engine accepted before its close pass began: the
             # object was failed before any close hook ran, so the close
@@ -1823,130 +1840,13 @@ class DataConn(DAPConn):
         # 'tool()' reads naturally in the trace tree, and the DBG wire cannot
         # carry '*' in this field (it is the format's delimiter).
         call_label = f'{node_id}.{tool_name}()' if node_id else f'{tool_name}()'
-
-        def tool_sync():
-            # Use caller's open pipe if provided, otherwise borrow one
-            hold_started = None
-            if conn_pipe is not None:
-                pipe = conn_pipe.pipe
-            else:
-                # A borrowed pipe is a binding like any other: the caller is
-                # stamped on it, its gate asks about this caller's paying unit
-                # and its hold is billed (plan 5.3, 8.1, 8.3)
-                hold_started = time.perf_counter()
-                set_pending_caller(caller)
-                try:
-                    pipe = self._target.getPipe((caller or {}).get('traceLevel'))
-                finally:
-                    set_pending_caller(None)
-                pipe.caller = caller
-            # The thread works for this binding's request tree (plan 8.2)
-            previous_trace = metrics.set_current_trace(pipe.traceId)
-
-            # Open the trace for this call ON ITS REAL PIPE — a plain nested
-            # BEGIN/ENTER/LEAVE/END sequence, exactly like a document
-            # traversal (the END in the finally below closes it).
-            self._emit_tool_trace('BEGIN', pipe, call_label, {})
-
-            try:
-                # Walk the filter chain to find candidate node(s).
-                # When node_id is provided, match exactly.
-                # When empty, broadcast to all nodes — first handler wins.
-                if node_id:
-                    node = pipe
-                    while node is not None:
-                        if node.pipeType.id == node_id:
-                            break
-                        node = node.next
-                    else:
-                        raise ValueError(f'Node "{node_id}" not found in pipeline')
-                    candidates = [node]
-                else:
-                    candidates = []
-                    node = pipe
-                    while node is not None:
-                        candidates.append(node)
-                        node = node.next
-
-                # Invoke the tool on the first node that handles it.
-                for node in candidates:
-                    # A cancel that arrived while the previous candidate ran
-                    # stops the dispatch here: tool functions are invoked
-                    # directly, so the binder's own check never runs for them
-                    if conn_pipe is not None and conn_pipe.cancelled:
-                        raise RequestCancelled(f'Pipe {pipe_id}: the request was cancelled')
-                    py_instance = getattr(node, 'pyInstance', None)
-                    if py_instance is None:
-                        continue
-                    component = node.pipeType.id
-                    param = IInvokeTool.Invoke(tool_name=tool_name, input=tool_input)
-
-                    # Trace the attempt: enter the node with the tool + input,
-                    # leave with the outcome (return / skip / error) + timing.
-                    self._emit_tool_trace(
-                        'ENTER',
-                        pipe,
-                        component,
-                        {'lane': 'tool', 'data': {'tool': tool_name, 'input': _trim_tool_data(tool_input)}},
-                    )
-                    started = time.perf_counter()
-                    try:
-                        py_instance.invoke(param)
-                        self._emit_tool_trace(
-                            'LEAVE',
-                            pipe,
-                            component,
-                            {
-                                'lane': 'tool',
-                                'result': 'continue',
-                                'data': {
-                                    'durationMs': round((time.perf_counter() - started) * 1000, 1),
-                                    'output': _trim_tool_data(param.output),
-                                },
-                            },
-                        )
-                        # The result and the tree it ran in (a borrowed pipe's
-                        # traceId is otherwise unknown to EaaS)
-                        return param.output, pipe.traceId
-                    except APERR as e:
-                        if e.ec == Ec.PreventDefault:
-                            # This node does not own the tool — record the probe
-                            # and move on to the next candidate.
-                            self._emit_tool_trace('LEAVE', pipe, component, {'lane': 'tool', 'result': 'skip'})
-                            continue
-                        self._emit_tool_trace(
-                            'LEAVE',
-                            pipe,
-                            component,
-                            {
-                                'lane': 'tool',
-                                'result': 'error',
-                                'data': {
-                                    'durationMs': round((time.perf_counter() - started) * 1000, 1),
-                                    'error': str(e),
-                                },
-                            },
-                        )
-                        raise
-
-                raise ValueError(f'No handler found for tool "{tool_name}" on node "{node_id}"')
-
-            finally:
-                # Retire the synthetic document (removes it from byPipe) and
-                # return a borrowed pipe to the pool.
-                self._emit_tool_trace('END', pipe, call_label, {})
-                metrics.set_current_trace(previous_trace)
-                if borrowed:
-                    # Read before putPipe: the slot may be re-stamped by another binding at once
-                    borrowed_trace_id = pipe.traceId
-                    self._target.putPipe(pipe)
-                    self._record_hold(hold_started, 0, borrowed_trace_id)
+        call = ToolCall(name=tool_name, node_id=node_id, input=tool_input, label=call_label)
 
         # Execute in thread, marking pipe as in-use so the zombie detector skips it
         if conn_pipe is not None:
             conn_pipe.in_use = True
         try:
-            result, trace_id = await asyncio.to_thread(tool_sync)
+            result, trace_id = await asyncio.to_thread(self._tool_call, call, conn_pipe, caller)
             return self.build_response(request, body={'result': result, 'traceId': trace_id})
         except Exception as exc:
             # A tool call on a cancelled pipe answers with the request's code
@@ -1958,6 +1858,166 @@ class DataConn(DAPConn):
                 self._reset_pipe_activity(conn_pipe)
             if borrowed:
                 self._pipe_sem.release()
+
+    def _tool_call(
+        self, call: ToolCall, conn_pipe: Optional[DataConnPipe], caller: Optional[Dict[str, Any]]
+    ) -> Tuple[Any, int]:
+        """
+        Run one tool call on the caller's open pipe, or on a pipe borrowed for the call (on a worker thread).
+
+        Either way the call runs through ``_exec_request``, bound to the
+        tree of the pipe it runs on, so its CPU and everything it books land
+        on that request. A borrowed pipe is put back, and its hold booked,
+        however the call ends.
+
+        Args:
+            call: The tool, the node it targets, its input and its trace label.
+            conn_pipe: The caller's open pipe, or None to borrow one.
+            caller: The caller context stamped on a borrowed pipe.
+
+        Returns:
+            The tool's output, and the traceId of the tree it ran in.
+        """
+        # Step 1: the caller's open pipe: the call is one more step of that request
+        if conn_pipe is not None:
+            pipe = conn_pipe.pipe
+            return self._exec_request(pipe.traceId, lambda: self._tool_exec(pipe, call, conn_pipe))
+
+        # Step 2: a borrowed pipe is a binding like any other: the caller is
+        # stamped on it, its gate asks about this caller's paying unit and its
+        # hold is billed (plan 5.3, 8.1, 8.3)
+        hold_started = time.perf_counter()
+        set_pending_caller(caller)
+        try:
+            pipe = self._target.getPipe((caller or {}).get('traceLevel'))
+        finally:
+            set_pending_caller(None)
+        pipe.caller = caller
+        try:
+            return self._exec_request(pipe.traceId, lambda: self._tool_exec(pipe, call, None))
+        finally:
+            # Read before putPipe: the slot may be re-stamped by another binding at once
+            trace_id = pipe.traceId
+            self._target.putPipe(pipe)
+            self._record_hold(hold_started, 0, trace_id)
+
+    def _tool_exec(self, pipe: Any, call: ToolCall, conn_pipe: Optional[DataConnPipe]) -> Tuple[Any, int]:
+        """
+        Invoke a tool on the first node of the pipe's chain that owns it, traced as one document.
+
+        Args:
+            pipe: The pipe the call runs on.
+            call: The tool, the node it targets, its input and its trace label.
+            conn_pipe: The caller's open pipe, whose cancel stops the dispatch
+                between candidates; None for a borrowed pipe.
+
+        Returns:
+            The tool's output, and the traceId of the tree it ran in (a
+            borrowed pipe's is otherwise unknown to EaaS).
+
+        Raises:
+            ValueError: The targeted node is not in the pipeline, or no node handles the tool.
+            RequestCancelled: The caller's request was cancelled between candidates.
+        """
+        # Open the trace for this call ON ITS REAL PIPE — a plain nested
+        # BEGIN/ENTER/LEAVE/END sequence, exactly like a document traversal
+        # (the END in the finally below closes it)
+        self._emit_tool_trace('BEGIN', pipe, call.label, {})
+        try:
+            # Invoke the tool on the first node that handles it
+            for node in self._tool_candidates(pipe, call.node_id):
+                # A cancel that arrived while the previous candidate ran
+                # stops the dispatch here: tool functions are invoked
+                # directly, so the binder's own check never runs for them
+                if conn_pipe is not None and conn_pipe.cancelled:
+                    raise RequestCancelled(f'Pipe {conn_pipe.pipe_id}: the request was cancelled')
+                py_instance = getattr(node, 'pyInstance', None)
+                if py_instance is None:
+                    continue
+                component = node.pipeType.id
+                param = IInvokeTool.Invoke(tool_name=call.name, input=call.input)
+
+                # Trace the attempt: enter the node with the tool + input,
+                # leave with the outcome (return / skip / error) + timing.
+                self._emit_tool_trace(
+                    'ENTER',
+                    pipe,
+                    component,
+                    {'lane': 'tool', 'data': {'tool': call.name, 'input': _trim_tool_data(call.input)}},
+                )
+                started = time.perf_counter()
+                try:
+                    py_instance.invoke(param)
+                    self._emit_tool_trace(
+                        'LEAVE',
+                        pipe,
+                        component,
+                        {
+                            'lane': 'tool',
+                            'result': 'continue',
+                            'data': {
+                                'durationMs': round((time.perf_counter() - started) * 1000, 1),
+                                'output': _trim_tool_data(param.output),
+                            },
+                        },
+                    )
+                    # The result and the tree it ran in
+                    return param.output, pipe.traceId
+                except APERR as e:
+                    if e.ec == Ec.PreventDefault:
+                        # This node does not own the tool — record the probe
+                        # and move on to the next candidate.
+                        self._emit_tool_trace('LEAVE', pipe, component, {'lane': 'tool', 'result': 'skip'})
+                        continue
+                    self._emit_tool_trace(
+                        'LEAVE',
+                        pipe,
+                        component,
+                        {
+                            'lane': 'tool',
+                            'result': 'error',
+                            'data': {
+                                'durationMs': round((time.perf_counter() - started) * 1000, 1),
+                                'error': str(e),
+                            },
+                        },
+                    )
+                    raise
+
+            raise ValueError(f'No handler found for tool "{call.name}" on node "{call.node_id}"')
+
+        finally:
+            # Retire the synthetic document (removes it from byPipe)
+            self._emit_tool_trace('END', pipe, call.label, {})
+
+    @staticmethod
+    def _tool_candidates(pipe: Any, node_id: str) -> List[Any]:
+        """
+        The nodes of the pipe's chain that may own a tool: the one named, or every node (first handler wins).
+
+        Args:
+            pipe: The head of the chain.
+            node_id: The node to match exactly, or '' for every node.
+
+        Returns:
+            The candidates, in chain order.
+
+        Raises:
+            ValueError: ``node_id`` names no node of the chain.
+        """
+        if node_id:
+            node = pipe
+            while node is not None:
+                if node.pipeType.id == node_id:
+                    return [node]
+                node = node.next
+            raise ValueError(f'Node "{node_id}" not found in pipeline')
+        candidates = []
+        node = pipe
+        while node is not None:
+            candidates.append(node)
+            node = node.next
+        return candidates
 
     # =========================================================================
     # CPROFILE COMMANDS
