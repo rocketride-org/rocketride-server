@@ -982,14 +982,22 @@ def _owned_by(control_key):
     )
 
 
-def _engine_metrics(fake_psutil, owners, shared=True):
-    """A TaskMetrics whose trees belong to ``owners[trace_id]``, recording every usage post."""
+def _engine_metrics(fake_psutil, owners, shared=True, start=True):
+    """A TaskMetrics whose trees belong to ``owners[trace_id]``, recording every usage post.
+
+    With ``start``, the pipeline is up and the first object's starting
+    snapshot has arrived with no CPU before it, so the engine's figures count
+    from zero; without, the test brings the pipeline up itself.
+    """
     tm, status = _make_metrics(fake_psutil)
     tm.org_id, tm.user_id, tm.team_id, tm.billing_run_id = 'org-1', 'user-1', '', 'run-1'
     tm.debit_remainder = not shared
     tm._attribute = lambda trace_id: _owned_by(owners[trace_id]) if trace_id in owners else None
     posts = []
     tm.usage_sink.post = lambda usage, tokens, requests=1: posts.append((usage.control_key, dict(tokens), requests))
+    if start:
+        tm.set_service_up(True)
+        tm.merge_subprocess_metrics(_snapshot(0.0, 0.0))
     return tm, status, posts
 
 
@@ -1097,7 +1105,7 @@ def test_a_private_engines_cpu_is_its_owners_and_memory_is_not_charged(fake_psut
 
 
 def test_an_engine_without_the_busy_counter_keeps_the_sampled_cpu(fake_psutil, no_gpu, monkeypatch):
-    tm, status, _ = _engine_metrics(fake_psutil, {}, shared=False)
+    tm, status, _ = _engine_metrics(fake_psutil, {}, shared=False, start=False)
     tm.merge_subprocess_metrics({'timers': {}, 'counters': {}, 'traces': {}})
     status.tokens.cpu_utilization = 4.0  # the sampled figure (after the merge, which recomputes it)
     debit = _report(tm, monkeypatch)
@@ -1535,6 +1543,66 @@ def test_a_failed_health_line_is_logged_and_the_report_still_bills(fake_psutil, 
     assert any('health line' in line for line in logged)
     lines = {call.kwargs['description']: call.kwargs['amount'] for call in debit.await_args_list}
     assert lines['cpu_utilization'] == pytest.approx(2.0)
+
+
+# ---------------------------------------------------------------------------
+# Startup: the engine's CPU starts from the first figures once the pipeline is up
+# ---------------------------------------------------------------------------
+
+
+def test_startup_cpu_is_never_charged_to_a_private_engines_owner(fake_psutil, no_gpu, monkeypatch):
+    """5 s of children's CPU while starting up, 1 s more before the first object: the owner pays only the 2.5 s after."""
+    tm, _, _ = _engine_metrics(fake_psutil, {}, shared=False, start=False)
+    tm.merge_subprocess_metrics(_snapshot(0.0, 5000.0))  # models loading, a dependency installing
+    _report(tm, monkeypatch)  # a report while the pipeline is still starting
+    assert tm._owner_cpu_ms == 0.0
+
+    tm.set_service_up(True)
+    tm.merge_subprocess_metrics(_snapshot(0.0, 6000.0))  # the first object's starting snapshot
+    tm.merge_subprocess_metrics(_snapshot(2000.0, 6500.0))
+    debit = _report(tm, monkeypatch)
+
+    lines = {call.kwargs['description']: call.kwargs['amount'] for call in debit.await_args_list}
+    assert lines['cpu_utilization'] == pytest.approx(2.5)
+
+
+def test_startup_cpu_is_never_split_among_a_shared_engines_callers(fake_psutil, no_gpu, monkeypatch):
+    """The same on a shared engine: A's share is the 1 s the engine used after the pipeline came up."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'}, start=False)
+    tm.merge_subprocess_metrics(_snapshot(0.0, 5000.0))
+    tm.set_service_up(True)
+    tm.merge_subprocess_metrics(_snapshot(0.0, 5000.0))
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 5000.0, t1=(500.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+
+    assert _cpu_shares(posts) == pytest.approx({'a': 1.0})
+
+
+@pytest.mark.parametrize('shared', [False, True])
+def test_an_engine_whose_pipeline_never_came_up_is_charged_nothing(fake_psutil, no_gpu, monkeypatch, shared):
+    """A startup that fails: its final snapshot's CPU is all startup, charged to nobody, with no health line."""
+    tm, _, posts = _engine_metrics(fake_psutil, {}, shared=shared, start=False)
+    lines = _ops_lines(tm)
+    tm.merge_subprocess_metrics(_snapshot(300.0, 5000.0))
+    debit = _report(tm, monkeypatch)
+
+    assert tm._owner_cpu_ms == 0.0 and _cpu_shares(posts) == {} and lines == []
+    debits = {call.kwargs['description']: call.kwargs['amount'] for call in debit.await_args_list}
+    assert debits.get('cpu_utilization', 0.0) == 0.0
+
+
+def test_the_report_after_the_pipeline_went_down_charges_what_it_used_while_up(fake_psutil, no_gpu, monkeypatch):
+    """The final snapshot comes after the pipeline goes down: the CPU since the last report is still charged."""
+    tm, _, _ = _engine_metrics(fake_psutil, {}, shared=False, start=False)
+    tm.set_service_up(True)
+    tm.merge_subprocess_metrics(_snapshot(0.0, 1000.0))  # starting snapshot: 1 s of startup
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 1000.0))
+    tm.set_service_up(False)
+    tm.merge_subprocess_metrics(_snapshot(1500.0, 1200.0))  # the final snapshot
+    debit = _report(tm, monkeypatch)
+
+    lines = {call.kwargs['description']: call.kwargs['amount'] for call in debit.await_args_list}
+    assert lines['cpu_utilization'] == pytest.approx(1.7)
 
 
 # ---------------------------------------------------------------------------

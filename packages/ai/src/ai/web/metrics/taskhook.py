@@ -30,7 +30,7 @@ Their signatures must not change (they are part of the C++/Python contract).
 Lifecycle::
 
     taskMetricsBegin(taskId)                       # once per task
-        taskMetricsObjectBegin(taskId, pipe_id, obj)   # once per object per pipe
+        taskMetricsObjectBegin(taskId, pipe_id, obj)   # once per object per pipe; the first emits the starting snapshot
         ... node processes the object ...
         taskMetricsObjectEnd(taskId, pipe_id, obj)     # emits >MET* snapshot
     taskMetricsEnd(taskId)                         # emits final >MET* snapshot
@@ -43,7 +43,9 @@ Between ``taskMetricsBegin`` and ``taskMetricsEnd`` a snapshot also goes out
 every ``CONST_BILLING_REPORT_INTERVAL`` seconds while a request is open, so a
 long request (one object for minutes, a child process still running) reaches
 the parent's billing report without waiting for its object to end. Each
-snapshot carries the engine's own CPU figures (``EngineCpuReader``).
+snapshot carries the engine's own CPU figures (``EngineCpuReader``). The
+task's first object sends one before it runs: the parent's starting point
+for the engine's CPU, so startup is never charged.
 """
 
 import threading
@@ -121,6 +123,41 @@ _periodic = _PeriodicReport(CONST_BILLING_REPORT_INTERVAL)
 
 
 # ============================================================================
+# STARTING SNAPSHOT
+# ============================================================================
+
+#: Set once the task's starting snapshot has gone out (taskMetricsBegin clears it)
+_started = threading.Event()
+_start_lock = threading.Lock()
+
+
+def _send_start_snapshot() -> None:
+    """
+    Send one snapshot at the task's first object, before any request has worked.
+
+    The pipeline is up (its source is reading) and nothing has run in it
+    yet: the engine's CPU in this snapshot is all startup (node globals
+    loading models, installing dependencies, warming pools). The parent takes
+    it as the point the task's CPU starts from, so startup is never charged.
+    An object that begins meanwhile on another thread waits until it is sent.
+    """
+    if _started.is_set():
+        return
+    with _start_lock:
+        if _started.is_set():
+            return
+        try:
+            report = metrics.report()
+            if report:
+                monitorMetrics(report)
+        except Exception as e:
+            # The object runs regardless; the parent then starts from the next snapshot
+            debug(f'[metrics] Starting snapshot failed: {e}')
+        finally:
+            _started.set()
+
+
+# ============================================================================
 # TASK LIFECYCLE HOOKS
 # ============================================================================
 
@@ -139,6 +176,7 @@ def taskMetricsBegin(taskId: str):
     # Clear any leftover state from a previous task
     metrics.reset()
     metrics.set_engine_reader(EngineCpuReader())
+    _started.clear()
     _periodic.start()
 
 
@@ -146,14 +184,18 @@ def taskMetricsObjectBegin(taskId: str, pipe_id: int, obj: Entry):
     """
     Signal beginning of an object in a pipeline.
 
-    Increments the ``requests`` counter to track total objects processed.
-    Called on the pipe's instance thread by C++ rocketlib.
+    The task's first object first sends the starting snapshot (startup is
+    never charged). Increments the ``requests`` counter to track total
+    objects processed. Called on the pipe's instance thread by C++ rocketlib.
 
     Args:
         taskId: Task identifier.
         pipe_id: Pipe instance identifier.
         obj: The rocketlib Entry being processed.
     """
+    # The first object: the engine's CPU so far is startup
+    _send_start_snapshot()
+
     # Count each object entering the pipeline
     metrics.counter('requests', 1)
 

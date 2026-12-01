@@ -434,6 +434,10 @@ class TaskMetrics:
         self._engine_block: Dict[str, float] = {}
         self._seen_busy_ms: float = 0.0
         self._seen_children_ms: float = 0.0
+        # Whether the engine's CPU has its starting point: the first figures
+        # received once the pipeline was up. Until then no report charges any
+        # CPU (startup is never charged)
+        self._cpu_started: bool = False
         # On a shared engine: the child CPU charged to requests directly that
         # the engine's children total has not shown yet, ms
         self._children_ahead_ms: float = 0.0
@@ -586,6 +590,10 @@ class TaskMetrics:
 
         When the pipeline signals serviceUp, billing accumulation begins.
         Resource metrics (peaks, averages) are tracked regardless of this flag.
+        The engine's own CPU starts from the first figures received once the
+        pipeline is up (``merge_subprocess_metrics``): what it used before,
+        starting up, is never charged. A report after the pipeline went down
+        still charges what the engine used while it was up.
         """
         if value and self._billing_gated:
             debug('[TaskMetrics] Pipeline ready — billing accumulation started')
@@ -917,6 +925,15 @@ class TaskMetrics:
             for name, value in engine.items():
                 name, value = str(name), float(value)
                 self._engine_block[name] = max(value, self._engine_block.get(name, value))
+            # The first figures once the pipeline is up are where its CPU
+            # starts: all it used before was starting up (node globals loading
+            # models, installing dependencies, warming pools), never charged.
+            # The node engine sends them at its first object's begin, before
+            # any request has worked (taskMetricsObjectBegin)
+            if not self._billing_gated and not self._cpu_started:
+                self._cpu_started = True
+                self._seen_busy_ms = max(self._seen_busy_ms, self._engine_block.get('busy_cpu_ms', 0.0))
+                self._seen_children_ms = max(self._seen_children_ms, self._engine_block.get('children_cpu_ms', 0.0))
         self._update_tokens()
         self._merge_traces(metrics_dict.get('traces') or {})
 
@@ -1001,9 +1018,11 @@ class TaskMetrics:
         CPU, plus a share of the rest in proportion to its requests' thread
         CPU (their hold time when no request measured any). A control with
         no request in the window has no weight and is charged nothing; CPU
-        with nobody to split it is charged to nobody. Usage added with
-        ``add_control_usage`` is posted here too, and the health line (plan
-        4.4) is noted for the report to send.
+        with nobody to split it is charged to nobody. CPU from before the
+        pipeline came up (its starting point, ``set_service_up``) is charged
+        to nobody either. Usage added with ``add_control_usage`` is posted
+        here too, and the health line (plan 4.4) is noted for the report to
+        send.
 
         Returns:
             True when the engine's CPU was billed from its own figures; False
@@ -1037,10 +1056,13 @@ class TaskMetrics:
                     self.usage_sink.post(control.attribution, tokens, requests=0)
                 control.timers, control.counters = {}, {}
 
-        # Step 3: the engine's own CPU since the last report
+        # Step 3: the engine's own CPU since the last report; before its
+        # starting point it is startup, taken as seen and never charged
         engine = self._engine_cpu_since_report()
         if engine is None:
             return False
+        if not self._cpu_started:
+            return True
         busy, children = engine
         used = busy + children
 

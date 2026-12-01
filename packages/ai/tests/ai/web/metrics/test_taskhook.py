@@ -100,6 +100,36 @@ class TestHooks:
         taskhook.taskMetricsEnd('task')
         assert steps == ['start', 'stop', ('final', {'children_cpu_ms': 1.0})]
 
+    def test_the_first_object_sends_the_starting_snapshot_once_per_task(self, hooked, monkeypatch):
+        """The task's first object sends one snapshot before it is even counted; later objects send none."""
+        _manager, sent, _arrived = hooked
+        monkeypatch.setattr(taskhook, '_periodic', SimpleNamespace(start=lambda: None, stop=lambda: None))
+        monkeypatch.setattr(taskhook, 'EngineCpuReader', lambda: lambda: {'children_cpu_ms': 7.0, 'busy_cpu_ms': 0.0})
+
+        taskhook.taskMetricsBegin('task')
+        taskhook.taskMetricsObjectBegin('task', 0, None)
+        taskhook.taskMetricsObjectBegin('task', 1, None)
+        assert [report['engine'] for report in sent] == [{'children_cpu_ms': 7.0, 'busy_cpu_ms': 0.0}]
+        assert 'requests' not in sent[0]['counters']
+
+        # The next task starts again
+        taskhook.taskMetricsBegin('task')
+        taskhook.taskMetricsObjectBegin('task', 0, None)
+        assert len(sent) == 2
+
+    def test_a_failed_starting_snapshot_never_fails_the_object(self, hooked, monkeypatch):
+        manager, sent, _arrived = hooked
+        monkeypatch.setattr(taskhook, '_periodic', SimpleNamespace(start=lambda: None, stop=lambda: None))
+        taskhook.taskMetricsBegin('task')
+
+        def broken():
+            raise RuntimeError('stdout closed')
+
+        monkeypatch.setattr(manager, 'report', broken)
+        taskhook.taskMetricsObjectBegin('task', 0, None)
+
+        assert sent == [] and taskhook._started.is_set()
+
     def test_the_engine_pools_close_before_the_final_sample_and_snapshot(self, hooked, monkeypatch):
         """The pools' processes end first, so the final sample books their CPU and the final snapshot carries it."""
         steps = []
