@@ -70,13 +70,13 @@ _Drop pipelines into any Python or TypeScript app with a few lines of code, no i
 
 **Open source, MIT.** The whole engine is MIT-licensed and OSI-compliant. No enterprise edition, nothing behind a paywall.
 
-**Using a coding agent?** Connect Claude Code to the hosted MCP server, then run `/mcp` in Claude Code to sign in:
+**Using a coding agent?** If you added RocketRide in claude.ai, Claude Code signed in with the same account already has it: run `/mcp` in Claude Code. Otherwise, connect Claude Code to the hosted MCP server, then run `/mcp` to sign in:
 
 ```bash
-claude mcp add --transport http rocketride https://api.rocketride.ai/mcp
+claude mcp add --transport http rocketride --scope user https://api.rocketride.ai/mcp
 ```
 
-For Cursor, a self-hosted engine, or an API key instead of sign-in, follow the [coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents/).
+For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/http/connect/). For a self-hosted engine, or an API key instead of sign-in, follow the [coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents/).
 
 ## Features
 
