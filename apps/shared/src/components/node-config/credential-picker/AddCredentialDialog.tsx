@@ -32,6 +32,12 @@
  * id), so Save creates it, the owner's line picks it at once, and the test
  * result shows here with Test again and Done. Once saved, the typed values
  * are dropped and nothing of them is shown again.
+ *
+ * A sign-in (`oauth2`) field cannot finish here yet: its grant returns to the
+ * host's OAuth flow, which writes it to a node, and a web sign-in reloads the
+ * page. The fields therefore get no OAuth environment (the sign-in button
+ * renders disabled, as in any host without one), and a branch holding a
+ * sign-in says so and cannot be saved.
  */
 
 import { CSSProperties, ReactElement, useCallback, useMemo, useRef, useState } from 'react';
@@ -41,11 +47,13 @@ import { Banner, Button, Modal, StatusDot, ToggleGroup, commonStyles } from 'she
 import NodeConfigForm from '../NodeConfigForm';
 import type { INodeConfigFormHandle } from '../NodeConfigForm';
 import type { IConfigTree, INodeSchema } from '../model';
+import { OAuthEnvProvider } from '../OAuthEnvContext';
+import type { IOAuthEnv } from '../OAuthEnvContext';
 import PropertyField from '../widgets/PropertyField';
 import TextWidget from '../widgets/TextWidget';
 import type { CredentialScope, CredentialSummary, CredentialTestResult } from './api';
 import { useCredentialsHost } from './CredentialsContext';
-import { buildCreateInput, credentialTypeLabel, errorMessage, scopeLabel } from './model';
+import { buildCreateInput, credentialTypeLabel, errorMessage, scopeLabel, signInRequired } from './model';
 
 // =============================================================================
 // CONSTANTS
@@ -61,6 +69,9 @@ const SCOPE_OPTIONS: Array<{ id: CredentialScope; label: string }> = [
 /** Element ids of the dialog's own fields. */
 const NAME_ID = 'rr-credential-name';
 const SCOPE_ID = 'rr-credential-scope';
+
+/** No OAuth environment: a sign-in cannot finish in this dialog, so its button renders disabled. */
+const NO_OAUTH: IOAuthEnv = { oauth2RootUrl: '', oauthReturnUrl: '' };
 
 // =============================================================================
 // STYLES
@@ -146,6 +157,8 @@ export default function AddCredentialDialog({ type, fields, onCreated, onClose }
 	const schema = useMemo((): INodeSchema => ({ properties: fields ?? [] }), [fields]);
 	const nameProblem = nameTouched && name.trim().length === 0 ? 'is required' : null;
 	const busy = phase === 'saving' || phase === 'testing';
+	// A branch holding a sign-in cannot be saved from here (see the header)
+	const needsSignIn = fields ? signInRequired(fields, config) : false;
 
 	/**
 	 * Runs the saved credential's test and shows its outcome.
@@ -174,8 +187,8 @@ export default function AddCredentialDialog({ type, fields, onCreated, onClose }
 	 * @param values - The fields' config tree, validated by the form.
 	 */
 	const persist = async (values: IConfigTree): Promise<void> => {
-		// The name is checked here too: the form validates only the fields
-		if (!host || !fields || name.trim().length === 0) return;
+		// The name is checked here too (the form validates only the fields), and a sign-in branch is never saved without its grant
+		if (!host || !fields || name.trim().length === 0 || signInRequired(fields, values)) return;
 		setPhase('saving');
 		setError(null);
 
@@ -225,7 +238,7 @@ export default function AddCredentialDialog({ type, fields, onCreated, onClose }
 				<Button variant="ghost" small disabled={busy} onClick={handleClose}>
 					Cancel
 				</Button>
-				<Button variant="primary" small disabled={busy || !fields || !host} onClick={handleSave}>
+				<Button variant="primary" small disabled={busy || !fields || !host || needsSignIn} onClick={handleSave}>
 					{phase === 'saving' ? 'Saving…' : phase === 'testing' ? 'Testing…' : 'Save'}
 				</Button>
 			</>
@@ -276,9 +289,17 @@ export default function AddCredentialDialog({ type, fields, onCreated, onClose }
 					</PropertyField>
 
 					{fields ? (
-						<NodeConfigForm ref={formRef} schema={schema} config={config} onChange={setConfig} onSubmit={(values) => void persist(values)} nodeId={`credential-${type}`} disabled={busy} />
+						<OAuthEnvProvider value={NO_OAUTH}>
+							<NodeConfigForm ref={formRef} schema={schema} config={config} onChange={setConfig} onSubmit={(values) => void persist(values)} nodeId={`credential-${type}`} disabled={busy} />
+						</OAuthEnvProvider>
 					) : (
 						<Banner variant="warning">The fields of a {typeLabel} credential are not available here yet.</Banner>
+					)}
+
+					{needsSignIn && (
+						<div style={styles.bannerGap}>
+							<Banner variant="warning">A {typeLabel} sign-in cannot be completed in this dialog yet, so this kind of credential cannot be added here.</Banner>
+						</div>
 					)}
 
 					{error && (

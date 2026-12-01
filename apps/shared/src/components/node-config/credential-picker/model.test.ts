@@ -36,7 +36,7 @@ import type { ServiceProperty } from 'rocketride';
 import { flattenLeaves } from '../model';
 import { validateConfig } from '../validate';
 import type { CredentialSummary, NodeCredentialState } from './api';
-import { autoPickCandidate, buildCreateInput, credentialFieldPaths, credentialFieldSchema, credentialLineView, credentialsDeclOf, groupCredentials, scopeLabel, withoutCredentialFields } from './model';
+import { autoPickCandidate, buildCreateInput, credentialFieldPaths, credentialFieldSchema, credentialLineView, credentialsDeclOf, groupCredentials, scopeLabel, signInRequired, withoutCredentialFields } from './model';
 import type { ICredentialsDecl } from './model';
 
 // =============================================================================
@@ -275,6 +275,14 @@ test('the Add form puts secret fields apart and keys every field by its path', (
 	assert.deepEqual(input, { type: 'qdrant', scope: 'team', name: 'prod-vectors', fields: { url: 'https://qdrant.acme.io:6333' }, secretFields: { apikey: 's3cret' } });
 	// An empty field is left out, not stored empty
 	assert.deepEqual(buildCreateInput({ type: 'qdrant', scope: 'user', name: 'local', properties: QDRANT_FIELDS, config: { url: 'http://localhost:6333' } }).secretFields, {});
+});
+
+test('the Add form refuses a branch that holds a sign-in, which the dialog cannot finish', () => {
+	// The default branch (service account) has no sign-in; the user branch is one
+	assert.equal(signInRequired(GOOGLE_FIELDS, {}), false);
+	assert.equal(signInRequired(GOOGLE_FIELDS, { authType: 'service' }), false);
+	assert.equal(signInRequired(GOOGLE_FIELDS, { authType: 'user' }), true);
+	assert.equal(signInRequired(QDRANT_FIELDS, {}), false);
 });
 
 test('the Add form follows the chosen branch, writes defaults, and leaves constants out', () => {

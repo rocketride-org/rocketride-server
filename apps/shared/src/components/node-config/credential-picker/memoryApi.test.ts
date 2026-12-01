@@ -119,6 +119,36 @@ test('create keeps secrets apart, returns none, and the new credential is usable
 	await assert.rejects(api.create({ type: 'qdrant', scope: 'user', name: '  ', fields: {}, secretFields: {} }), /needs a name/);
 });
 
+test("a created credential never takes a seeded credential's id", async () => {
+	const seeded: CredentialSummary = { id: 'mem-1', scope: 'org', scopeName: 'acme', type: 'qdrant', name: 'cold-vectors', origin: '', status: 'active' };
+	const api = createMemoryCredentialsApi({ credentials: [seeded] });
+	api.declareNode(PIPE, 'qdrant_1', 'qdrant');
+	await api.pick(PIPE, 'qdrant_1', 'mem-1');
+
+	// The next free id is taken, and the seeded credential and its pick are untouched
+	const created = await api.create({ type: 'qdrant', scope: 'user', name: 'local', fields: {}, secretFields: {} });
+	assert.equal(created.id, 'mem-2');
+	assert.deepEqual(
+		(await api.usable('qdrant')).map((credential) => [credential.id, credential.name]),
+		[['mem-2', 'local'], ['mem-1', 'cold-vectors']]
+	);
+	assert.equal((await api.state(PIPE, 'qdrant_1')).pickId, 'mem-1');
+});
+
+test('a node declared with another type loses its pick; one with new scopes keeps it', async () => {
+	const api = createMemoryCredentialsApi({ credentials: SEED });
+	api.declareNode(PIPE, 'node_1', 'qdrant', ['tickets']);
+	await api.pick(PIPE, 'node_1', 'team-1');
+
+	// Same type, more scopes: the pick stays, and the node asks for the upgrade
+	api.declareNode(PIPE, 'node_1', 'qdrant', ['tickets', 'faq']);
+	assert.equal((await api.state(PIPE, 'node_1')).state, 'scope_upgrade');
+
+	// Another type: the Qdrant pick cannot serve it
+	api.declareNode(PIPE, 'node_1', 'google', ['tickets', 'faq']);
+	assert.deepEqual(await api.state(PIPE, 'node_1'), { nodeId: 'node_1', type: 'google', scopes: ['tickets', 'faq'], state: 'missing' });
+});
+
 test("test runs the host's check, and passes by default", async () => {
 	const api = createMemoryCredentialsApi({ credentials: SEED, test: (credential) => ({ ok: credential.scope !== 'org', message: credential.scope === 'org' ? 'Unauthorized' : 'Reached it' }) });
 	assert.deepEqual(await api.test('team-1'), { ok: true, message: 'Reached it' });

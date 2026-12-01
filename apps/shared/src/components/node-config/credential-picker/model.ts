@@ -335,6 +335,23 @@ export function credentialLineView(state: NodeCredentialState, usable: Credentia
 // =============================================================================
 
 /**
+ * Whether the branch chosen in the Add form holds a sign-in (an `oauth2`
+ * field). The dialog cannot finish a sign-in yet: the grant returns to the
+ * host's OAuth flow, which writes it to a node and not to the dialog, and a
+ * web sign-in reloads the page. Such a credential is not offered for saving.
+ *
+ * @param properties - The credential's resolved fields.
+ * @param config - The values typed so far.
+ * @returns True when a reachable field is a sign-in.
+ */
+export function signInRequired(properties: ServiceProperty[], config: IConfigTree): boolean {
+	const leaves = flattenLeaves(properties);
+	const byPath = new Map(leaves.map((entry) => [entry.path, entry]));
+	const dotted = dottedNames(properties);
+	return leaves.some((entry) => entry.property.type === 'oauth2' && isReachable(config, entry, byPath, dotted));
+}
+
+/**
  * Builds the keyring input from what the Add form holds. Every field on the
  * chosen branches is included at its effective value (typed, else its
  * default), so the stored credential does not change if a definition's

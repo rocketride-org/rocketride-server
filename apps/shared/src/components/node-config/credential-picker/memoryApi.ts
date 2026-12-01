@@ -176,7 +176,11 @@ export function createMemoryCredentialsApi(options: IMemoryCredentialsOptions = 
 
 			// The origin the summary shows: the field that names the server, when one does
 			const origin = [input.fields.url, input.fields.host, input.fields.origin].find((value): value is string => typeof value === 'string' && value.length > 0) ?? '';
-			const summary: CredentialSummary = { id: `mem-${nextId++}`, scope: input.scope, scopeName: owners[input.scope], type: input.type, name, origin, status: 'active' };
+
+			// A fresh id: the next free one, so a seeded credential's id is never reused
+			let id = `mem-${nextId++}`;
+			while (rows.has(id)) id = `mem-${nextId++}`;
+			const summary: CredentialSummary = { id, scope: input.scope, scopeName: owners[input.scope], type: input.type, name, origin, status: 'active' };
 
 			// Fields and secrets are kept apart, and the summary returned carries neither
 			rows.set(summary.id, { summary, fields: { ...input.fields }, secretFields: { ...input.secretFields } });
@@ -190,7 +194,12 @@ export function createMemoryCredentialsApi(options: IMemoryCredentialsOptions = 
 		},
 
 		declareNode(pipelineKey, nodeId, type, scopes = []) {
-			nodes.set(keyOf(pipelineKey, nodeId), { type, scopes: [...scopes] });
+			// A node that now needs another type is another credential's node: its pick goes.
+			// Scopes alone changing keeps the pick, so the node can report scope_upgrade
+			const key = keyOf(pipelineKey, nodeId);
+			const previous = nodes.get(key);
+			if (previous && previous.type !== type) picks.delete(key);
+			nodes.set(key, { type, scopes: [...scopes] });
 		},
 
 		secretsOf(credentialId) {

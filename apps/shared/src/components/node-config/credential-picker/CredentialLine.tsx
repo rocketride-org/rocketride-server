@@ -43,9 +43,10 @@ import { Check } from 'lucide-react';
 import { AnchoredPopup, Banner, Button, PopupRow, StatusDot, commonStyles } from 'shell';
 
 import { fieldStyles } from '../widgets/PropertyField';
-import type { CredentialSummary, NodeCredentialState } from './api';
+import type { CredentialSummary, CredentialsApi, NodeCredentialState } from './api';
 import AddCredentialDialog from './AddCredentialDialog';
 import { useCredentialsHost } from './CredentialsContext';
+import type { ICredentialsHost } from './CredentialsContext';
 import { autoPickCandidate, credentialFieldSchema, credentialLineView, credentialTypeLabel, errorMessage, groupCredentials, scopeLabel } from './model';
 import type { ICredentialsDecl } from './model';
 
@@ -173,10 +174,56 @@ export interface ICredentialLineProps {
 	disabled?: boolean;
 }
 
-/** What the server said, as last loaded. */
-interface ILoaded {
+/** What the server said for one line, as last loaded. */
+export interface ILineSnapshot {
+	/** The node's credential state for this person. */
 	state: NodeCredentialState;
+	/** The credentials this person may pick. */
 	usable: CredentialSummary[];
+}
+
+/** Props for the line's state holder: the line's own props and the host it reads. */
+interface ILineStateProps extends ICredentialLineProps {
+	/** The keyring and pipeline, or null where the host provides none. */
+	host: ICredentialsHost | null;
+}
+
+/** Props for {@link CredentialLineView}: what the line draws, and what each action does. */
+export interface ICredentialLineViewProps {
+	/** The credential type's display word. */
+	typeLabel: string;
+	/** The id of the line's label element. */
+	labelId: string;
+	/** What was loaded, or null before the first load answers. */
+	snapshot: ILineSnapshot | null;
+	/** Why the latest load failed, if it did. */
+	loadError: string | null;
+	/** Why the latest pick failed, if it did. */
+	actionError: string | null;
+	/** No action may start: the panel is saving, the canvas is locked, or a pick is in flight. */
+	inert: boolean;
+	/** Whether the person opened the dropdown. */
+	menuOpen: boolean;
+	/** The dropdown trigger's wrapper, which the popup anchors to. */
+	anchorRef: RefObject<HTMLSpanElement>;
+	/** Loads the line again. */
+	onRetry: () => void;
+	/** Opens or closes the dropdown. */
+	onToggleMenu: () => void;
+	/** Closes the dropdown. */
+	onCloseMenu: () => void;
+	/** Picks a credential. */
+	onChoose: (credentialId: string) => void;
+	/** Opens the Add credential dialog. */
+	onAdd: () => void;
+}
+
+/** What a load may do on the line's behalf. */
+export interface ILoadGuard {
+	/** The credential the automatic pick was already tried with, so it is tried once. */
+	tried: { current: string | null };
+	/** Whether this load is still the line's latest. */
+	isCurrent: () => boolean;
 }
 
 // =============================================================================
@@ -208,30 +255,100 @@ function detailOf(credential: CredentialSummary): string {
 	return [credential.origin, scopeLabel(credential), condition].filter(Boolean).join(' · ');
 }
 
+/** A number per keyring seam, so a line's identity can name the keyring it reads. */
+const apiIds = new WeakMap<CredentialsApi, number>();
+let nextApiId = 1;
+
+/**
+ * The identity of one credential line: its keyring, pipeline, node and
+ * credential type. The line is keyed by it, so a change of any of them
+ * starts a fresh line instead of showing the previous one's credential.
+ *
+ * @param host - The keyring and pipeline, or null.
+ * @param nodeId - The node's component id.
+ * @param type - The credential type.
+ * @returns The key.
+ */
+export function credentialLineKey(host: ICredentialsHost | null, nodeId: string | undefined, type: string): string {
+	// No keyring or no node: one identity, the plain note
+	if (!host || !nodeId) return `none\u0000${type}`;
+	// The seam object itself has no name; give each one a number the first time it is seen
+	let apiId = apiIds.get(host.api);
+	if (apiId === undefined) {
+		apiId = nextApiId++;
+		apiIds.set(host.api, apiId);
+	}
+	return [apiId, host.pipelineKey, nodeId, type].join('\u0000');
+}
+
+/**
+ * Loads one line: the node's state and the usable credentials, picking the
+ * only usable credential when nothing is picked. A load that is no longer the
+ * line's latest stops before it picks anything and returns nothing, so an
+ * older load never sends a pick after a newer one has shown its answer.
+ *
+ * @param host - The keyring and pipeline.
+ * @param nodeId - The node's component id.
+ * @param type - The credential type.
+ * @param guard - {@link ILoadGuard}.
+ * @returns The snapshot to show, or null when the load was superseded.
+ */
+export async function loadCredentialLine(host: ICredentialsHost, nodeId: string, type: string, guard: ILoadGuard): Promise<ILineSnapshot | null> {
+	// Step 1: the server's state for this person and node, and what they may pick
+	const [first, usable] = await Promise.all([host.api.state(host.pipelineKey, nodeId), host.api.usable(type)]);
+	if (!guard.isCurrent()) return null;
+	let state = first;
+
+	// Step 2: exactly one usable credential and nothing picked: it is picked, once, and
+	// the server is asked again, since the pick is what it records
+	const single = autoPickCandidate(state, usable);
+	if (single && guard.tried.current !== single.id) {
+		guard.tried.current = single.id;
+		await host.api.pick(host.pipelineKey, nodeId, single.id);
+		state = await host.api.state(host.pipelineKey, nodeId);
+	}
+
+	// Step 3: the answer, unless a newer load started meanwhile
+	return guard.isCurrent() ? { state, usable } : null;
+}
+
 // =============================================================================
 // COMPONENT
 // =============================================================================
 
 /**
- * Renders the node's credential line.
+ * Renders the node's credential line. One line is one (keyring, pipeline,
+ * node, type): when any of them changes the line starts afresh, so nothing of
+ * the previous one stays on show or can be acted on while the new one loads.
  *
  * @param props - {@link ICredentialLineProps}.
  * @returns The line.
  */
-export default function CredentialLine({ decl, nodeId, disabled = false }: ICredentialLineProps): ReactElement {
+export default function CredentialLine(props: ICredentialLineProps): ReactElement {
 	const host = useCredentialsHost();
+	return <LineState key={credentialLineKey(host, props.nodeId, props.decl.type)} host={host} {...props} />;
+}
+
+/**
+ * Holds one line's state: what was loaded, the errors, the dropdown and the
+ * Add dialog; the drawing is {@link CredentialLineView}'s.
+ *
+ * @param props - {@link ILineStateProps}.
+ * @returns The line.
+ */
+function LineState({ host, decl, nodeId, disabled = false }: ILineStateProps): ReactElement {
 	const typeLabel = credentialTypeLabel(decl.type);
 	const labelId = `rr-credential-${nodeId ?? 'node'}-label`;
 	const anchorRef = useRef<HTMLSpanElement>(null);
 
-	const [loaded, setLoaded] = useState<ILoaded | null>(null);
+	const [loaded, setLoaded] = useState<ILineSnapshot | null>(null);
 	const [loadError, setLoadError] = useState<string | null>(null);
 	const [actionError, setActionError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [adding, setAdding] = useState(false);
 
-	// The latest load wins: an older answer (another node, an unmount) is dropped
+	// The latest load wins: an older one (a Retry pressed twice, an unmount) neither picks nor shows
 	const generation = useRef(0);
 	// The automatic pick is tried once per credential, so a server that still
 	// reports nothing picked shows Choose… rather than picking in a loop
@@ -241,30 +358,20 @@ export default function CredentialLine({ decl, nodeId, disabled = false }: ICred
 	const load = useCallback(async (): Promise<void> => {
 		if (!host || !nodeId) return;
 		const ticket = ++generation.current;
+		const isCurrent = (): boolean => ticket === generation.current;
 		try {
-			// Step 1: the server's state for this person and node, and what they may pick
-			const [first, usable] = await Promise.all([host.api.state(host.pipelineKey, nodeId), host.api.usable(decl.type)]);
-			let state = first;
-
-			// Step 2: exactly one usable credential and nothing picked: it is picked, and the
-			// server is asked again, since the pick is what it records
-			const single = autoPickCandidate(state, usable);
-			if (single && autoPicked.current !== single.id) {
-				autoPicked.current = single.id;
-				await host.api.pick(host.pipelineKey, nodeId, single.id);
-				state = await host.api.state(host.pipelineKey, nodeId);
-			}
-
-			// Step 3: show it, unless a newer load started meanwhile
-			if (ticket !== generation.current) return;
-			setLoaded({ state, usable });
+			// A superseded load comes back empty: it neither picked nor shows anything
+			const snapshot = await loadCredentialLine(host, nodeId, decl.type, { tried: autoPicked, isCurrent });
+			if (!snapshot) return;
+			setLoaded(snapshot);
 			setLoadError(null);
 		} catch (caught) {
-			if (ticket === generation.current) setLoadError(errorMessage(caught));
+			if (isCurrent()) setLoadError(errorMessage(caught));
 		}
 	}, [host, nodeId, decl.type]);
 
-	// Load on mount and whenever the host, node or type changes; the cleanup makes the running load stale
+	// Load on mount (another keyring, pipeline, node or type is another line, keyed above);
+	// the cleanup makes the running load stale
 	useEffect(() => {
 		void load();
 		return () => {
@@ -312,8 +419,45 @@ export default function CredentialLine({ decl, nodeId, disabled = false }: ICred
 		);
 	}
 
-	// --- Not loaded yet, or the load failed ------------------------------------
-	if (!loaded) {
+	// --- The line, and the Add dialog over it ------------------------------------
+	const inert = disabled || busy;
+	return (
+		<>
+			<CredentialLineView
+				typeLabel={typeLabel}
+				labelId={labelId}
+				snapshot={loaded}
+				loadError={loadError}
+				actionError={actionError}
+				inert={inert}
+				menuOpen={menuOpen}
+				anchorRef={anchorRef}
+				onRetry={() => void load()}
+				onToggleMenu={() => setMenuOpen((open) => !open)}
+				onCloseMenu={() => setMenuOpen(false)}
+				onChoose={(credentialId) => {
+					// A line disabled while its dropdown was open picks nothing
+					if (!inert) void choose(credentialId);
+				}}
+				onAdd={openAdd}
+			/>
+			{adding && <AddCredentialDialog type={decl.type} fields={credentialFieldSchema(decl)} onCreated={(credential) => choose(credential.id)} onClose={() => setAdding(false)} />}
+		</>
+	);
+}
+
+/**
+ * Draws the line from what was loaded: the first load's progress or failure,
+ * then the line by its view with the dropdown. A later load that fails keeps
+ * the last answer on show with the error and Retry under it; a disabled line
+ * keeps its dropdown closed.
+ *
+ * @param props - {@link ICredentialLineViewProps}.
+ * @returns The line.
+ */
+export function CredentialLineView({ typeLabel, labelId, snapshot, loadError, actionError, inert, menuOpen, anchorRef, onRetry, onToggleMenu, onCloseMenu, onChoose, onAdd }: ICredentialLineViewProps): ReactElement {
+	// --- Not loaded yet, or the first load failed --------------------------------
+	if (!snapshot) {
 		return (
 			<div style={styles.block}>
 				<div style={styles.label}>Credential</div>
@@ -321,7 +465,7 @@ export default function CredentialLine({ decl, nodeId, disabled = false }: ICred
 					<Banner variant="error">
 						<div style={styles.bannerRow}>
 							<span style={styles.bannerText}>Could not read your {typeLabel} credentials: {loadError}</span>
-							<Button variant="secondary" small onClick={() => void load()}>
+							<Button variant="secondary" small onClick={onRetry}>
 								Retry
 							</Button>
 						</div>
@@ -333,8 +477,8 @@ export default function CredentialLine({ decl, nodeId, disabled = false }: ICred
 		);
 	}
 
-	const view = credentialLineView(loaded.state, loaded.usable);
-	const inert = disabled || busy;
+	const view = credentialLineView(snapshot.state, snapshot.usable);
+	const pickId = snapshot.state.pickId;
 
 	/**
 	 * The dropdown trigger, wrapped so the popup has an element to anchor to.
@@ -345,7 +489,7 @@ export default function CredentialLine({ decl, nodeId, disabled = false }: ICred
 	 */
 	const trigger = (label: string, variant: 'secondary' | 'ghost'): ReactElement => (
 		<span ref={anchorRef} style={styles.anchor}>
-			<Button variant={variant} small disabled={inert} ariaExpanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}>
+			<Button variant={variant} small disabled={inert} ariaExpanded={menuOpen && !inert} onClick={onToggleMenu}>
 				{label}
 			</Button>
 		</span>
@@ -372,8 +516,8 @@ export default function CredentialLine({ decl, nodeId, disabled = false }: ICred
 							{typeLabel}: needs additional access{view.scopes.length > 0 ? ` (${view.scopes.join(', ')})` : ''}
 							{view.credential ? <> for <b>{view.credential.name}</b></> : null}
 						</span>
-						{loaded.state.pickId && (
-							<Button variant="secondary" small disabled={inert} onClick={() => loaded.state.pickId && void choose(loaded.state.pickId)}>
+						{pickId && (
+							<Button variant="secondary" small disabled={inert} onClick={() => onChoose(pickId)}>
 								Allow
 							</Button>
 						)}
@@ -387,7 +531,7 @@ export default function CredentialLine({ decl, nodeId, disabled = false }: ICred
 				<Banner variant="warning">
 					<div style={styles.bannerRow}>
 						<span style={styles.bannerText}>No {typeLabel} credential yet</span>
-						<Button variant="secondary" small disabled={inert} onClick={() => setAdding(true)}>
+						<Button variant="secondary" small disabled={inert} onClick={onAdd}>
 							Add credential…
 						</Button>
 					</div>
@@ -413,15 +557,28 @@ export default function CredentialLine({ decl, nodeId, disabled = false }: ICred
 			</div>
 			{line}
 
+			{/* A reload that failed after an answer was shown: the answer stays, with why and Retry. */}
+			{loadError && (
+				<div style={styles.errorGap}>
+					<Banner variant="error">
+						<div style={styles.bannerRow}>
+							<span style={styles.bannerText}>Could not refresh your {typeLabel} credentials: {loadError}</span>
+							<Button variant="secondary" small onClick={onRetry}>
+								Retry
+							</Button>
+						</div>
+					</Banner>
+				</div>
+			)}
+
 			{actionError && (
 				<div style={styles.errorGap}>
 					<Banner variant="error">{actionError}</Banner>
 				</div>
 			)}
 
-			<CredentialMenu anchorRef={anchorRef} open={menuOpen} onClose={() => setMenuOpen(false)} typeLabel={typeLabel} usable={loaded.usable} pickId={loaded.state.pickId} onChoose={(credential) => void choose(credential.id)} onAdd={openAdd} />
-
-			{adding && <AddCredentialDialog type={decl.type} fields={credentialFieldSchema(decl)} onCreated={(credential) => choose(credential.id)} onClose={() => setAdding(false)} />}
+			{/* A disabled line keeps its dropdown closed, even one opened before. */}
+			<CredentialMenu anchorRef={anchorRef} open={menuOpen && !inert} disabled={inert} onClose={onCloseMenu} typeLabel={typeLabel} usable={snapshot.usable} pickId={pickId} onChoose={(credential) => onChoose(credential.id)} onAdd={onAdd} />
 		</div>
 	);
 }
@@ -436,6 +593,8 @@ interface ICredentialMenuProps {
 	anchorRef: RefObject<HTMLElement | null>;
 	/** Whether the dropdown is open. */
 	open: boolean;
+	/** No choice may be made: every item is inert. */
+	disabled: boolean;
 	/** Closes it (outside click, Escape, Tab). */
 	onClose: () => void;
 	/** The credential type's display word. */
@@ -459,12 +618,12 @@ interface ICredentialMenuProps {
  * @param props - {@link ICredentialMenuProps}.
  * @returns The popup (nothing while closed).
  */
-function CredentialMenu({ anchorRef, open, onClose, typeLabel, usable, pickId, onChoose, onAdd }: ICredentialMenuProps): ReactElement {
+function CredentialMenu({ anchorRef, open, disabled, onClose, typeLabel, usable, pickId, onChoose, onAdd }: ICredentialMenuProps): ReactElement {
 	const menuRef = useRef<HTMLDivElement>(null);
 	const groups = useMemo(() => groupCredentials(usable), [usable]);
 
 	/** The enabled, focusable items in order. */
-	const enabledItems = (): HTMLElement[] => Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]:not([aria-disabled="true"]), [role="menuitem"]') ?? []);
+	const enabledItems = (): HTMLElement[] => Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]:not([aria-disabled="true"]), [role="menuitem"]:not([aria-disabled="true"])') ?? []);
 
 	// Focus moves to the first item once AnchoredPopup has placed the menu, and
 	// back to the trigger when it closes, so the choice needs no pointer
@@ -533,16 +692,17 @@ function CredentialMenu({ anchorRef, open, onClose, typeLabel, usable, pickId, o
 							{group.label}
 						</div>
 						{group.items.map((credential) => {
-							// A disabled credential is listed so its absence is not a mystery, but cannot be chosen
-							const unavailable = credential.status === 'disabled';
+							// A disabled credential is listed so its absence is not a mystery, but cannot be chosen;
+							// nor can any credential while the line itself is disabled
+							const unavailable = credential.status === 'disabled' || disabled;
 							const picked = credential.id === pickId;
 							// The shell's PopupRow is neither focusable nor a menu item: this wrapper adds both, as MoreMenu does
 							return (
-								<div key={credential.id} role="menuitemradio" aria-checked={picked} aria-disabled={unavailable || undefined} tabIndex={unavailable ? -1 : 0} style={unavailable ? { ...styles.item, ...styles.inert } : styles.item} onClick={() => onChoose(credential)}>
+								<div key={credential.id} role="menuitemradio" aria-checked={picked} aria-disabled={unavailable || undefined} tabIndex={unavailable ? -1 : 0} style={unavailable ? { ...styles.item, ...styles.inert } : styles.item} onClick={() => !unavailable && onChoose(credential)}>
 									<PopupRow>
 										<span style={styles.check}>{picked ? <Check size={14} aria-hidden="true" /> : null}</span>
 										<span style={styles.itemName}>{credential.name}</span>
-										<span style={styles.itemMeta}>{unavailable ? 'disabled' : credential.origin}</span>
+										<span style={styles.itemMeta}>{credential.status === 'disabled' ? 'disabled' : credential.origin}</span>
 									</PopupRow>
 								</div>
 							);
@@ -551,7 +711,7 @@ function CredentialMenu({ anchorRef, open, onClose, typeLabel, usable, pickId, o
 				))}
 				{groups.length > 0 && <div style={styles.divider} role="separator" />}
 				{/* Focusable menu-item wrapper around the shell's PopupRow, as above. */}
-				<div role="menuitem" tabIndex={0} style={styles.item} onClick={onAdd}>
+				<div role="menuitem" aria-disabled={disabled || undefined} tabIndex={disabled ? -1 : 0} style={disabled ? { ...styles.item, ...styles.inert } : styles.item} onClick={() => !disabled && onAdd()}>
 					<PopupRow>
 						<span style={styles.check} />
 						<span>+ Add credential…</span>
