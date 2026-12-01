@@ -454,7 +454,7 @@ def dev_pipeline_key(project_id: Optional[str]) -> str:
     The key a person's picks for a dev pipeline are kept under: :func:`pipeline_key`'s dev form.
 
     One function for both ends: a control's run reads its picks under it,
-    and the picker's commands (``rrext_credentials_state`` and ``_pick``)
+    and the picker's subcommands (``rrext_credentials`` ``state`` and ``pick``)
     keep them under it, so a pick made in the editor is the one the run uses.
 
     Args:

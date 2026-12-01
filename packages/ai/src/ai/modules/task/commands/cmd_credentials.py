@@ -21,51 +21,67 @@
 # SOFTWARE.
 
 # =============================================================================
-# CMD CREDENTIALS — the keyring commands the per-node credential picker calls
+# CMD CREDENTIALS — rrext_credentials, the keyring for the caller
 #
-# Five commands, one per operation of the picker's seam (apps/shared
-# credential-picker/api.ts). Each acts for the CALLER of the connection: the
-# org, the person and their home team come from the session alone, never from
-# the arguments, so nothing crosses an org.
+# One command with subcommands: the per-node credential picker's (usable,
+# state, pick, create, test; apps/shared credential-picker/api.ts) and the
+# management of a person's credentials (list, update, delete). Each acts for
+# the CALLER of the connection: the org, the person and their home team come
+# from the session alone, never from the arguments, so nothing crosses an org.
 # =============================================================================
 
 """
-CredentialsCommands: the keyring commands of the per-node credential picker (egress proxy plan §4, E2).
+CredentialsCommands: ``rrext_credentials``, the keyring for the caller (egress proxy plan §4, E2).
 
 A person picks a keyring credential for each node of a pipeline; the ``.pipe``
-names none (credentials add-on spec §4). The picker on the canvas asks the
-server, for the caller of the connection:
+names none (credentials add-on spec §4). The picker on the canvas, and any
+page that manages credentials, send one command, ``rrext_credentials``, whose
+``subcommand`` says what to do, for the caller of the connection:
 
-  - ``rrext_credentials_usable`` ``{type}``: the credentials of a type the
-    caller may pick (their own, their home team's, the org's);
-  - ``rrext_credentials_state`` ``{projectId, nodeId, type}``: the caller's
-    pick for one node of a dev pipeline, and whether it is usable;
-  - ``rrext_credentials_pick`` ``{projectId, nodeId, credentialId}``: keep a
-    pick, only of a credential the caller may use;
-  - ``rrext_credentials_create`` ``{type, scope, name, fields, secretFields,
-    origin?}``: add a credential at the caller's own, home team's or org's
-    scope; its secret fields are sealed together as one JSON object;
-  - ``rrext_credentials_test`` ``{credentialId}``: run a credential's test,
-    answering ``available: False`` while its type has none.
+  - ``usable`` ``{type}``: the active credentials of a type the caller may
+    pick (their own, their home team's, the org's);
+  - ``state`` ``{projectId, nodeId, type}``: the caller's pick for one node of
+    a dev pipeline, and whether it is usable;
+  - ``pick`` ``{projectId, nodeId, credentialId}``: keep a pick, only of a
+    credential the caller may use;
+  - ``create`` ``{type, scope, name, fields?, secretFields, origin?}``: add a
+    credential at the caller's own, home team's or org's scope; its secret
+    fields are sealed together as one JSON object;
+  - ``test`` ``{credentialId}``: run a credential's test, answering
+    ``available: False`` while its type has none;
+  - ``list`` ``{type?, scope?, status?}``: every credential the caller can
+    see (their own, their home team's, the org's), whatever its status, with
+    whether they may change it (``canEdit``);
+  - ``update`` ``{credentialId, name?, fields?, secretFields?, origin?,
+    status?}``: rename it, seal new secret fields, change its destination, or
+    set it ``active`` or ``disabled``;
+  - ``delete`` ``{credentialId}``: remove it, and every pick of it.
 
 The org, person and home team are the session's (``_account_info``): the
 arguments name none, so a request cannot reach another org's keyring, another
-person's credentials or a team that is not the caller's home team. The picks
-of a dev pipeline are kept under ``task_credentials.dev_pipeline_key``, the
-key its run reads them under. No secret is logged, and none is returned: a
-credential's summary carries its name, owner and origin only, and no error
-quotes a value.
+person's credentials or a team that is not the caller's home team. Changing
+or deleting a credential takes what creating it at its scope takes: nothing
+for the person's own, ``team.admin`` on the home team for the team's, an org
+admin for the org's (``account.credential_scope_refusal``). A credential the
+caller cannot see, or may not change, is refused with one message whatever
+the reason, so no answer tells another org's or person's credential from
+none. The picks of a dev pipeline are kept under
+``task_credentials.dev_pipeline_key``, the key its run reads them under. No
+secret is logged, and none is returned: an answer carries a credential's
+name, owner, origin and non-secret fields only, and no error quotes a value.
 """
 
 import asyncio
+import copy
 import json
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Set
 
 from ai.account import account
 from ai.account.models import home_team
 from ai.common.dap import DAPConn, TransportBase
-from ai.egress.keyring import AccountRef, KeyringAdmin, KeyringBackend, keyring_backend, secret_fields
+from ai.egress.keyring import AccountRef, KeyringAdmin, KeyringBackend, StoredRow, keyring_backend, secret_fields
 
 from ..address import validate_segment
 from ..task_credentials import SHORT_NAME, dev_pipeline_key
@@ -74,15 +90,30 @@ from ..types import TaskError
 if TYPE_CHECKING:
     from ..task_server import TaskServer
 
-#: Who a credential belongs to, as the picker names it.
+#: Who a credential belongs to, as the picker names it, in the order its layers are listed.
 SCOPE_KINDS = ('user', 'team', 'org')
+
+#: Every status a credential may have. ``auth_required`` is the proxy's to set
+#: (an OAuth refresh refused), so a person sets only :data:`SETTABLE_STATUSES`.
+STATUSES = ('active', 'disabled', 'auth_required')
+
+#: The statuses ``update`` sets.
+SETTABLE_STATUSES = ('active', 'disabled')
 
 #: The one refusal for a credential the caller may not use: gone, disabled,
 #: another org's, another person's or another team's are not told apart.
 NOT_YOURS = 'No credential with that id is yours to use'
 
+#: The one refusal for a credential the caller may not change or delete: gone,
+#: another org's, another person's, another team's, or one they see but have
+#: not the role to change, are not told apart.
+NOT_YOURS_TO_CHANGE = 'No credential with that id is yours to change'
+
 #: The longest credential id taken from a request.
 _MAX_ID = 256
+
+#: What ``update`` may change, as the request names it.
+_UPDATABLE = ('name', 'fields', 'secretFields', 'origin', 'status')
 
 
 # =============================================================================
@@ -161,6 +192,74 @@ def _credential_id(value: Any) -> str:
     return value
 
 
+def _name(value: Any) -> str:
+    """
+    A credential's name from a request, trimmed; the keyring checks its form.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT``, not text or only blanks.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise _refuse('name', 'name is required')
+    return value.strip()
+
+
+def _fields(value: Any) -> Dict[str, Any]:
+    """
+    A credential's non-secret fields from a request.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT``, not an object.
+    """
+    if not isinstance(value, dict):
+        raise _refuse('fields', 'fields is an object of the non-secret fields')
+    return value
+
+
+def _origin(value: Any) -> str:
+    """
+    A credential's upstream origin from a request: ``''`` is the type's fixed one.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT``, not text.
+    """
+    if not isinstance(value, str):
+        raise _refuse('origin', 'origin is text')
+    return value
+
+
+def _apart(fields: Mapping[str, Any], secrets: Mapping[str, Any]) -> None:
+    """
+    Refuse a field that is both secret and not: a secret is never also stored in the clear.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` naming the fields, never a value.
+    """
+    both = sorted(set(fields) & set(secrets))
+    if both:
+        raise _refuse('fields', f'{", ".join(both)} cannot be both a secret field and a field')
+
+
+def _timestamp(value: Any) -> Optional[str]:
+    """
+    A keyring time as the answers carry it: ISO 8601 in UTC to the second.
+
+    Args:
+        value: The keyring's: ISO text (the file keyring's), a datetime (the
+            database's; naive is UTC), or None.
+
+    Returns:
+        The text, or None when the keyring does not know.
+    """
+    if value is None or value == '':
+        return None
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone(timezone.utc)
+        return value.strftime('%Y-%m-%dT%H:%M:%SZ')
+    return str(value)
+
+
 def _sealed_secret(value: Any) -> str:
     """
     A credential's secret fields as the one form every keyring keeps them in: one JSON object's text.
@@ -207,6 +306,24 @@ def _backend() -> KeyringBackend:
     backend = keyring_backend()
     if backend is None:
         raise RuntimeError('This server has no keyring, so it holds no credentials')
+    return backend
+
+
+def _admin(verb: str) -> KeyringAdmin:
+    """
+    The registered keyring, as one people can manage credentials in.
+
+    Args:
+        verb: What the request would do (``add``, ``list``, ``change``,
+            ``delete``), for the refusal.
+
+    Raises:
+        RuntimeError: The server has no keyring, or one that does not
+            implement :class:`~ai.egress.keyring.KeyringAdmin` (all four calls).
+    """
+    backend = _backend()
+    if not isinstance(backend, KeyringAdmin):
+        raise RuntimeError(f"This server's keyring cannot {verb} credentials")
     return backend
 
 
@@ -262,6 +379,74 @@ def _summary(row: AccountRef, caller: _Caller) -> Dict[str, Any]:
     }
 
 
+async def _visible(
+    backend: KeyringAdmin, caller: _Caller, *, provider: Optional[str] = None, scope_kind: Optional[str] = None
+) -> List[StoredRow]:
+    """
+    The credentials the caller can see, whatever their status: their own, their home team's, the org's.
+
+    One keyring list per layer, each filtered by the caller's org and that
+    layer's owner, read off the event loop. A row the keyring answers beyond
+    its filters is left out, so a store that over-answers shows nothing more.
+
+    Args:
+        backend: The keyring.
+        caller: Whose credentials.
+        provider: Only this credential type, or None for every type.
+        scope_kind: Only this layer, or None for all three.
+
+    Returns:
+        Their own first, then their home team's, then the org's; within each,
+        by type and then name.
+    """
+    found: List[StoredRow] = []
+    for kind, owner in zip(SCOPE_KINDS, (caller.user_id, caller.team_id, caller.org_id)):
+        if not owner or (scope_kind is not None and kind != scope_kind):
+            continue
+        rows = await asyncio.to_thread(
+            backend.list, org_id=caller.org_id, scope_kind=kind, scope_id=owner, provider=provider
+        )
+        layer = [
+            row
+            for row in rows
+            if row.org_id == caller.org_id
+            and row.scope_kind == kind
+            and row.scope_id == owner
+            and (provider is None or row.provider == provider)
+        ]
+        found.extend(sorted(layer, key=lambda row: (row.provider, row.name)))
+    return found
+
+
+def _listed(row: StoredRow, caller: _Caller, can_edit: bool) -> Dict[str, Any]:
+    """
+    A credential as ``list`` and ``update`` answer it: everything but its secret.
+
+    Args:
+        row: The keyring's row.
+        caller: Who asked, who names the row's owner.
+        can_edit: Whether the caller may change or delete it.
+
+    Returns:
+        ``{id, scope, scopeName, type, name, origin, fields, scopes, status,
+        createdAt, updatedAt, canEdit}``; the fields and scopes are copies.
+    """
+    return {
+        'id': row.id,
+        'scope': row.scope_kind,
+        'scopeName': caller.scope_name(row.scope_kind),
+        'type': row.provider,
+        'name': row.name,
+        'origin': row.origin or '',
+        'fields': copy.deepcopy(dict(row.fields or {})),
+        'scopes': list(row.scopes or ()),
+        'status': row.status,
+        'createdAt': _timestamp(row.created_at),
+        'updatedAt': _timestamp(row.updated_at),
+        'canEdit': can_edit,
+    }
+
+
 # =============================================================================
 # CREDENTIALS COMMANDS MIXIN
 # =============================================================================
@@ -269,7 +454,7 @@ def _summary(row: AccountRef, caller: _Caller) -> Dict[str, Any]:
 
 class CredentialsCommands(DAPConn):
     """
-    The ``rrext_credentials_*`` commands: the per-node credential picker's keyring, for the caller.
+    ``rrext_credentials``: the keyring for the caller, one subcommand per operation.
 
     Reads ``_account_info`` (the session) and the registered keyring
     (``ai.egress.keyring``); the role check for a team or org credential is
@@ -283,8 +468,52 @@ class CredentialsCommands(DAPConn):
         transport: TransportBase,
         **kwargs,
     ) -> None:
-        """No-op — all state lives on TaskConn via the other mixins."""
-        pass
+        """Initialise the subcommand lookup table; all other state lives on TaskConn via the other mixins."""
+        # Each subcommand's handler, in the order an unknown subcommand's refusal names them
+        self._credentials_subcommands: Dict[
+            str, Callable[[Dict[str, Any], Dict[str, Any]], Awaitable[Dict[str, Any]]]
+        ] = {
+            'usable': self._credentials_usable,
+            'state': self._credentials_state,
+            'pick': self._credentials_pick,
+            'create': self._credentials_create,
+            'test': self._credentials_test,
+            'list': self._credentials_list,
+            'update': self._credentials_update,
+            'delete': self._credentials_delete,
+        }
+
+    # =========================================================================
+    # DISPATCHER
+    # =========================================================================
+
+    async def on_rrext_credentials(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Handle ``rrext_credentials``: route ``arguments.subcommand`` to its handler.
+
+        Args:
+            request: The DAP request: ``arguments.subcommand`` and that
+                subcommand's arguments (camelCase).
+
+        Returns:
+            The subcommand's response.
+
+        Raises:
+            TaskError: ``TASK_INVALID_ARGUMENT`` (``field`` ``subcommand``) for
+                a missing or unknown subcommand, naming the valid ones.
+        """
+        args = request.get('arguments') or {}
+        subcommand = args.get('subcommand')
+        handler = self._credentials_subcommands.get(subcommand) if isinstance(subcommand, str) else None
+        if handler is None:
+            raise _refuse(
+                'subcommand', f'rrext_credentials takes a subcommand: {", ".join(self._credentials_subcommands)}'
+            )
+        return await handler(request, args)
+
+    # =========================================================================
+    # THE CALLER AND WHAT THEY MAY CHANGE
+    # =========================================================================
 
     def _credentials_caller(self) -> _Caller:
         """
@@ -314,35 +543,72 @@ class CredentialsCommands(DAPConn):
             org_name=str(org.get('name') or '') or org_id,
         )
 
-    # ── rrext_credentials_usable ────────────────────────────────────────────
-
-    async def on_rrext_credentials_usable(self, request: Dict[str, Any]) -> Dict[str, Any]:
+    async def _credentials_may_change(self, caller: _Caller, scope_kind: str) -> bool:
         """
-        The credentials of one type the caller may pick.
+        Whether the caller may add, change or delete a credential of one of their layers.
+
+        Their own needs no role; their home team's needs ``team.admin`` on it;
+        their org's an org admin: the account's rule
+        (``account.credential_scope_refusal``), the one ``create`` follows.
 
         Args:
-            request: ``arguments``: ``type``, the credential type.
+            caller: Who asks.
+            scope_kind: ``user``, ``team`` or ``org``: the layer, whose owner is the caller's.
+
+        Returns:
+            True when they may.
+        """
+        scope_id = {'user': caller.user_id, 'team': caller.team_id, 'org': caller.org_id}.get(scope_kind, '')
+        if not scope_id:
+            return False
+        return await account.credential_scope_refusal(self, scope_kind, scope_id) is None
+
+    async def _credentials_changeable(self, backend: KeyringAdmin, caller: _Caller, row_id: str) -> StoredRow:
+        """
+        A credential the caller may change or delete, by its id.
+
+        Raises:
+            PermissionError: :data:`NOT_YOURS_TO_CHANGE`, for a row that is
+                gone, another org's, another person's, a team's other than
+                their home team's, or one of theirs they have not the role to
+                change: one message for all, so none is told from another.
+        """
+        for row in await _visible(backend, caller):
+            if row.id == row_id:
+                if await self._credentials_may_change(caller, row.scope_kind):
+                    return row
+                break
+        raise PermissionError(NOT_YOURS_TO_CHANGE)
+
+    # =========================================================================
+    # PICKING: usable, state, pick, test
+    # =========================================================================
+
+    async def _credentials_usable(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        ``usable``: the active credentials of one type the caller may pick.
+
+        Args:
+            request: The DAP request.
+            args: ``type``, the credential type.
 
         Returns:
             ``{credentials: [{id, scope, scopeName, type, name, origin, status}]}``:
             their own first, then their home team's, then the org's.
         """
-        args = request.get('arguments') or {}
         caller = self._credentials_caller()
         kind = _credential_type(args.get('type'))
         rows = await _usable(_backend(), caller, kind)
         return self.build_response(request, body={'credentials': [_summary(row, caller) for row in rows]})
 
-    # ── rrext_credentials_state ─────────────────────────────────────────────
-
-    async def on_rrext_credentials_state(self, request: Dict[str, Any]) -> Dict[str, Any]:
+    async def _credentials_state(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
-        The caller's credential for one node of a dev pipeline.
+        ``state``: the caller's credential for one node of a dev pipeline.
 
         Args:
-            request: ``arguments``: ``projectId`` (the pipeline's), ``nodeId``
-                (the component's id in it) and ``type`` (the credential type
-                the node declares).
+            request: The DAP request.
+            args: ``projectId`` (the pipeline's), ``nodeId`` (the component's
+                id in it) and ``type`` (the credential type the node declares).
 
         Returns:
             ``{nodeId, type, pickId?, scopes, state}``. ``pickId`` is the
@@ -350,7 +616,6 @@ class CredentialsCommands(DAPConn):
             ``satisfied`` when it is among their usable credentials of the
             type, else ``missing``.
         """
-        args = request.get('arguments') or {}
         caller = self._credentials_caller()
         project_id = validate_segment(args.get('projectId'), 'projectId')
         node_id = validate_segment(args.get('nodeId'), 'nodeId')
@@ -383,16 +648,14 @@ class CredentialsCommands(DAPConn):
             body['pickId'] = picked
         return self.build_response(request, body=body)
 
-    # ── rrext_credentials_pick ──────────────────────────────────────────────
-
-    async def on_rrext_credentials_pick(self, request: Dict[str, Any]) -> Dict[str, Any]:
+    async def _credentials_pick(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Keep the caller's pick of a credential for one node of a dev pipeline, replacing an earlier one.
+        ``pick``: keep the caller's pick of a credential for one node of a dev pipeline, replacing an earlier one.
 
         Args:
-            request: ``arguments``: ``projectId``, ``nodeId`` and
-                ``credentialId``, which must be among the caller's usable
-                credentials.
+            request: The DAP request.
+            args: ``projectId``, ``nodeId`` and ``credentialId``, which must be
+                among the caller's usable credentials.
 
         Returns:
             ``{nodeId, pickId}``.
@@ -400,7 +663,6 @@ class CredentialsCommands(DAPConn):
         Raises:
             PermissionError: :data:`NOT_YOURS`; nothing is kept.
         """
-        args = request.get('arguments') or {}
         caller = self._credentials_caller()
         project_id = validate_segment(args.get('projectId'), 'projectId')
         node_id = validate_segment(args.get('nodeId'), 'nodeId')
@@ -424,97 +686,13 @@ class CredentialsCommands(DAPConn):
             raise PermissionError(NOT_YOURS) from None
         return self.build_response(request, body={'nodeId': node_id, 'pickId': row.row_id})
 
-    # ── rrext_credentials_create ────────────────────────────────────────────
-
-    async def on_rrext_credentials_create(self, request: Dict[str, Any]) -> Dict[str, Any]:
+    async def _credentials_test(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Add a credential at the caller's own, home team's or org's scope.
+        ``test``: run a credential's test, one cheap request to its provider.
 
         Args:
-            request: ``arguments``: ``type``; ``scope`` (``user``, ``team``
-                for the caller's home team, ``org`` for their org); ``name``;
-                ``fields`` (the non-secret fields, optional); ``secretFields``
-                (every secret field, each non-empty text, sealed together as
-                one JSON object; one field for now, the one key the proxy
-                places); ``origin`` (optional: the upstream origin,
-                when the type has no fixed one).
-
-        Returns:
-            The new credential's summary, as ``usable`` lists it.
-
-        Raises:
-            TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not
-                well formed, or a field that is both secret and not.
-            PermissionError: The caller has no home team (``team``), or may
-                not add a credential at that scope (the account's refusal).
-            RuntimeError: The keyring cannot add credentials.
-            ValueError: The keyring refuses an argument or the name is taken.
-        """
-        args = request.get('arguments') or {}
-        caller = self._credentials_caller()
-
-        # Step 1: the arguments, each checked before anything is stored
-        kind = _credential_type(args.get('type'))
-        scope_kind = args.get('scope')
-        if scope_kind not in SCOPE_KINDS:
-            raise _refuse('scope', 'scope is user, team or org')
-        name = args.get('name')
-        if not isinstance(name, str) or not name.strip():
-            raise _refuse('name', 'name is required')
-        fields = args.get('fields') or {}
-        if not isinstance(fields, dict):
-            raise _refuse('fields', 'fields is an object of the non-secret fields')
-        origin = args.get('origin') or ''
-        if not isinstance(origin, str):
-            raise _refuse('origin', 'origin is text')
-        secrets = args.get('secretFields')
-        sealed = _sealed_secret(secrets)
-
-        # Step 2: a field is secret or not, never both: a secret is never also
-        # stored in the clear. Names only: never a value
-        both = sorted(set(fields) & set(secrets))
-        if both:
-            raise _refuse('fields', f'{", ".join(both)} cannot be both a secret field and a field')
-
-        # Step 3: whose it becomes: the caller, their home team or their org
-        scope_id = {'user': caller.user_id, 'team': caller.team_id, 'org': caller.org_id}[scope_kind]
-        if not scope_id:
-            raise PermissionError('You have no home team to add a credential for')
-        refusal = await account.credential_scope_refusal(self, scope_kind, scope_id)
-        if refusal:
-            raise PermissionError(refusal)
-
-        # Step 4: add it, to a keyring a person can add to
-        backend = _backend()
-        if not isinstance(backend, KeyringAdmin):
-            raise RuntimeError("This server's keyring cannot add credentials")
-        created = await asyncio.to_thread(
-            backend.create,
-            org_id=caller.org_id,
-            scope_kind=scope_kind,
-            scope_id=scope_id,
-            provider=kind,
-            name=name.strip(),
-            secret=sealed,
-            origin=origin,
-            fields=fields,
-            scopes=(),
-        )
-
-        # Step 5: the summary, as the keyring holds the row now
-        row = await asyncio.to_thread(backend.get, created.id)
-        if row is None:
-            raise RuntimeError('The credential was added, but the keyring no longer lists it')
-        return self.build_response(request, body=_summary(row, caller))
-
-    # ── rrext_credentials_test ──────────────────────────────────────────────
-
-    async def on_rrext_credentials_test(self, request: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Run a credential's test: one cheap request to its provider.
-
-        Args:
-            request: ``arguments``: ``credentialId``, one the caller may use.
+            request: The DAP request.
+            args: ``credentialId``, one the caller may use.
 
         Returns:
             ``{ok, available, message}``. ``available`` says whether the type
@@ -525,7 +703,6 @@ class CredentialsCommands(DAPConn):
         Raises:
             PermissionError: :data:`NOT_YOURS`.
         """
-        args = request.get('arguments') or {}
         caller = self._credentials_caller()
         row = await _owned(_backend(), caller, _credential_id(args.get('credentialId')))
 
@@ -538,3 +715,209 @@ class CredentialsCommands(DAPConn):
             request,
             body={'ok': False, 'available': False, 'message': f'Testing is not available for {row.provider} yet'},
         )
+
+    # =========================================================================
+    # MANAGING: create, list, update, delete
+    # =========================================================================
+
+    async def _credentials_create(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        ``create``: add a credential at the caller's own, home team's or org's scope.
+
+        Args:
+            request: The DAP request.
+            args: ``type``; ``scope`` (``user``, ``team`` for the caller's
+                home team, ``org`` for their org); ``name``; ``fields`` (the
+                non-secret fields, optional); ``secretFields`` (every secret
+                field, each non-empty text, sealed together as one JSON
+                object; one field for now, the one key the proxy places);
+                ``origin`` (optional: the upstream origin, when the type has
+                no fixed one).
+
+        Returns:
+            The new credential's summary, as ``usable`` lists it.
+
+        Raises:
+            TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not
+                well formed, or a field that is both secret and not.
+            PermissionError: The caller has no home team (``team``), or may
+                not add a credential at that scope (the account's refusal).
+            RuntimeError: The keyring cannot manage credentials.
+            ValueError: The keyring refuses an argument or the name is taken.
+        """
+        caller = self._credentials_caller()
+
+        # Step 1: the arguments, each checked before anything is stored
+        kind = _credential_type(args.get('type'))
+        scope_kind = args.get('scope')
+        if scope_kind not in SCOPE_KINDS:
+            raise _refuse('scope', 'scope is user, team or org')
+        name = _name(args.get('name'))
+        fields = _fields(args.get('fields') or {})
+        origin = _origin(args.get('origin') or '')
+        secrets = args.get('secretFields')
+        sealed = _sealed_secret(secrets)
+
+        # Step 2: a field is secret or not, never both
+        _apart(fields, secrets)
+
+        # Step 3: whose it becomes: the caller, their home team or their org
+        scope_id = {'user': caller.user_id, 'team': caller.team_id, 'org': caller.org_id}[scope_kind]
+        if not scope_id:
+            raise PermissionError('You have no home team to add a credential for')
+        refusal = await account.credential_scope_refusal(self, scope_kind, scope_id)
+        if refusal:
+            raise PermissionError(refusal)
+
+        # Step 4: add it, to a keyring people can manage credentials in
+        backend = _admin('add')
+        created = await asyncio.to_thread(
+            backend.create,
+            org_id=caller.org_id,
+            scope_kind=scope_kind,
+            scope_id=scope_id,
+            provider=kind,
+            name=name,
+            secret=sealed,
+            origin=origin,
+            fields=fields,
+            scopes=(),
+        )
+
+        # Step 5: the summary, as the keyring holds the row now
+        row = await asyncio.to_thread(backend.get, created.id)
+        if row is None:
+            raise RuntimeError('The credential was added, but the keyring no longer lists it')
+        return self.build_response(request, body=_summary(row, caller))
+
+    async def _credentials_list(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        ``list``: every credential the caller can see, whatever its status, never a secret.
+
+        Args:
+            request: The DAP request.
+            args: Each optional: ``type`` (only this credential type),
+                ``scope`` (only ``user``, ``team`` or ``org``) and ``status``
+                (only ``active``, ``disabled`` or ``auth_required``).
+
+        Returns:
+            ``{credentials: [{id, scope, scopeName, type, name, origin,
+            fields, scopes, status, createdAt, updatedAt, canEdit}]}``: their
+            own first, then their home team's, then the org's; within each,
+            by type and then name. ``canEdit`` is whether they may change or
+            delete it, by the rule ``create`` follows.
+
+        Raises:
+            TaskError: ``TASK_INVALID_ARGUMENT`` for a filter that is not well formed.
+            RuntimeError: The keyring cannot manage credentials.
+        """
+        caller = self._credentials_caller()
+
+        # Step 1: the filters, each optional
+        kind = None if args.get('type') is None else _credential_type(args.get('type'))
+        scope_kind = args.get('scope')
+        if scope_kind is not None and scope_kind not in SCOPE_KINDS:
+            raise _refuse('scope', 'scope is user, team or org')
+        status = args.get('status')
+        if status is not None and status not in STATUSES:
+            raise _refuse('status', f'status is {", ".join(STATUSES)}')
+
+        # Step 2: the caller's layers, then the status asked for
+        rows = await _visible(_admin('list'), caller, provider=kind, scope_kind=scope_kind)
+        if status is not None:
+            rows = [row for row in rows if row.status == status]
+
+        # Step 3: whether each layer is theirs to change, asked once per layer
+        editable: Set[str] = set()
+        for layer in {row.scope_kind for row in rows}:
+            if await self._credentials_may_change(caller, layer):
+                editable.add(layer)
+        return self.build_response(
+            request, body={'credentials': [_listed(row, caller, row.scope_kind in editable) for row in rows]}
+        )
+
+    async def _credentials_update(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        ``update``: change a credential the caller may change.
+
+        Args:
+            request: The DAP request.
+            args: ``credentialId``, and at least one of: ``name`` (a new name);
+                ``fields`` (new non-secret fields, replacing the old);
+                ``secretFields`` (new secret fields, sealed as ``create``
+                seals them, replacing the old); ``origin`` (a new upstream
+                origin; ``''`` is the type's fixed one); ``status``
+                (``active`` or ``disabled``).
+
+        Returns:
+            The credential as it is now, as ``list`` shows it.
+
+        Raises:
+            TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not
+                well formed, a field both secret and not, or nothing to change.
+            PermissionError: :data:`NOT_YOURS_TO_CHANGE`; nothing changes.
+            RuntimeError: The keyring cannot manage credentials.
+            ValueError: The keyring refuses an argument or the new name is taken.
+        """
+        caller = self._credentials_caller()
+        row_id = _credential_id(args.get('credentialId'))
+
+        # Step 1: every argument given, checked before any credential is
+        # looked up, so a malformed request is refused alike for every id
+        changes: Dict[str, Any] = {}
+        if args.get('name') is not None:
+            changes['name'] = _name(args['name'])
+        if args.get('fields') is not None:
+            changes['fields'] = _fields(args['fields'])
+        if args.get('origin') is not None:
+            changes['origin'] = _origin(args['origin'])
+        if args.get('status') is not None:
+            if args['status'] not in SETTABLE_STATUSES:
+                raise _refuse('status', f'status is {" or ".join(SETTABLE_STATUSES)}')
+            changes['status'] = args['status']
+        secrets = args.get('secretFields')
+        if secrets is not None:
+            changes['secret'] = _sealed_secret(secrets)
+            _apart(changes.get('fields') or {}, secrets)
+        if not changes:
+            raise TaskError(TaskError.INVALID_ARGUMENT, f'update changes at least one of {", ".join(_UPDATABLE)}')
+
+        # Step 2: only a credential the caller may change, whatever else it is
+        backend = _admin('change')
+        row = await self._credentials_changeable(backend, caller, row_id)
+
+        # Step 3: change it in the caller's org; one deleted meanwhile is the protocol's KeyError
+        try:
+            updated = await asyncio.to_thread(backend.update, row.id, org_id=caller.org_id, **changes)
+        except KeyError:
+            raise PermissionError(NOT_YOURS_TO_CHANGE) from None
+        return self.build_response(request, body=_listed(updated, caller, True))
+
+    async def _credentials_delete(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        ``delete``: remove a credential the caller may change, and every pick of it.
+
+        Args:
+            request: The DAP request.
+            args: ``credentialId``.
+
+        Returns:
+            ``{id}``, the credential removed.
+
+        Raises:
+            PermissionError: :data:`NOT_YOURS_TO_CHANGE`; nothing is removed.
+            RuntimeError: The keyring cannot manage credentials.
+        """
+        caller = self._credentials_caller()
+        row_id = _credential_id(args.get('credentialId'))
+
+        # Step 1: only a credential the caller may change, whatever else it is
+        backend = _admin('delete')
+        row = await self._credentials_changeable(backend, caller, row_id)
+
+        # Step 2: remove it from the caller's org; its picks go with it (the keyring's rule)
+        try:
+            await asyncio.to_thread(backend.delete, row.id, org_id=caller.org_id)
+        except KeyError:
+            raise PermissionError(NOT_YOURS_TO_CHANGE) from None
+        return self.build_response(request, body={'id': row.id})

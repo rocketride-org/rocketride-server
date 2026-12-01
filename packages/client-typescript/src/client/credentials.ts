@@ -25,22 +25,23 @@
 /**
  * Credentials API namespace for the RocketRide TypeScript SDK.
  *
- * The per-node credential picker's keyring, for the signed-in person: the
- * credentials of a type they may pick, their pick for one node of a dev
- * pipeline, keeping a pick, adding a credential and testing one. Every
- * command acts for the connection's own person, org and home team; none
+ * The signed-in person's keyring: the credentials of a type they may pick,
+ * their pick for one node of a dev pipeline, keeping a pick and testing a
+ * credential; and managing their credentials: adding, listing, changing and
+ * deleting them. Every method sends one subcommand of the `rrext_credentials`
+ * command and acts for the connection's own person, org and home team; none
  * returns a secret.
  */
 
 import type { RocketRideClient } from './client.js';
-import type { CreateCredentialParams, CredentialSummary, CredentialTestResult, NodeCredentialState } from './types/credentials.js';
+import type { CreateCredentialParams, CredentialListFilter, CredentialRecord, CredentialSummary, CredentialTestResult, NodeCredentialState, UpdateCredentialParams } from './types/credentials.js';
 
 // =============================================================================
 // CREDENTIALS API CLASS
 // =============================================================================
 
 /**
- * Typed wrapper around the `rrext_credentials_*` DAP commands.
+ * Typed wrapper around the `rrext_credentials` DAP command and its subcommands.
  *
  * Accessed via `client.credentials` — not instantiated directly. All methods
  * delegate to {@link RocketRideClient.call} which handles envelope
@@ -55,13 +56,13 @@ export class CredentialsApi {
 	// =========================================================================
 
 	/**
-	 * Lists the credentials of one type the person may pick.
+	 * Lists the active credentials of one type the person may pick.
 	 *
 	 * @param type - The credential type a node declares (such as `qdrant`).
 	 * @returns Their own credentials first, then their home team's, then the org's.
 	 */
 	async usable(type: string): Promise<CredentialSummary[]> {
-		const body = await this.client.call<{ credentials?: CredentialSummary[] }>('rrext_credentials_usable', { type });
+		const body = await this.client.call<{ credentials?: CredentialSummary[] }>('rrext_credentials', { subcommand: 'usable', type });
 		return body.credentials ?? [];
 	}
 
@@ -74,7 +75,7 @@ export class CredentialsApi {
 	 * @returns The node's state: `satisfied` when a usable credential is picked, else `missing`.
 	 */
 	async state(projectId: string, nodeId: string, type: string): Promise<NodeCredentialState> {
-		return this.client.call<NodeCredentialState>('rrext_credentials_state', { projectId, nodeId, type });
+		return this.client.call<NodeCredentialState>('rrext_credentials', { subcommand: 'state', projectId, nodeId, type });
 	}
 
 	/**
@@ -86,7 +87,17 @@ export class CredentialsApi {
 	 * @param credentialId - The credential's id, from {@link usable}.
 	 */
 	async pick(projectId: string, nodeId: string, credentialId: string): Promise<void> {
-		await this.client.call('rrext_credentials_pick', { projectId, nodeId, credentialId });
+		await this.client.call('rrext_credentials', { subcommand: 'pick', projectId, nodeId, credentialId });
+	}
+
+	/**
+	 * Runs a credential's test: one cheap request to its provider.
+	 *
+	 * @param credentialId - A credential the person may use.
+	 * @returns Whether the provider accepted it, and why not; `available: false` when its type has no test yet.
+	 */
+	async test(credentialId: string): Promise<CredentialTestResult> {
+		return this.client.call<CredentialTestResult>('rrext_credentials', { subcommand: 'test', credentialId });
 	}
 
 	// =========================================================================
@@ -102,7 +113,8 @@ export class CredentialsApi {
 	 */
 	async create(params: CreateCredentialParams): Promise<CredentialSummary> {
 		const { type, scope, name, fields, secretFields, origin } = params;
-		return this.client.call<CredentialSummary>('rrext_credentials_create', {
+		return this.client.call<CredentialSummary>('rrext_credentials', {
+			subcommand: 'create',
 			type,
 			scope,
 			name,
@@ -113,12 +125,52 @@ export class CredentialsApi {
 	}
 
 	/**
-	 * Runs a credential's test: one cheap request to its provider.
+	 * Lists every credential the person can see, whatever its status: their own,
+	 * their home team's and the org's, with whether they may change each.
 	 *
-	 * @param credentialId - A credential the person may use.
-	 * @returns Whether the provider accepted it, and why not; `available: false` when its type has no test yet.
+	 * @param filter - Only this type, scope or status; each optional.
+	 * @returns Their own first, then their home team's, then the org's; none carries a secret.
 	 */
-	async test(credentialId: string): Promise<CredentialTestResult> {
-		return this.client.call<CredentialTestResult>('rrext_credentials_test', { credentialId });
+	async list(filter: CredentialListFilter = {}): Promise<CredentialRecord[]> {
+		const { type, scope, status } = filter;
+		const body = await this.client.call<{ credentials?: CredentialRecord[] }>('rrext_credentials', {
+			subcommand: 'list',
+			...(type !== undefined && { type }),
+			...(scope !== undefined && { scope }),
+			...(status !== undefined && { status }),
+		});
+		return body.credentials ?? [];
+	}
+
+	/**
+	 * Changes a credential: renames it, seals new secret fields, changes its
+	 * destination or fields, or enables or disables it. Their own needs no role,
+	 * the home team's `team.admin` on it, the org's an org admin; the server
+	 * refuses any other with one message.
+	 *
+	 * @param credentialId - The credential's id, from {@link list}.
+	 * @param changes - What changes; at least one.
+	 * @returns The credential as it now is; it never carries a secret.
+	 */
+	async update(credentialId: string, changes: UpdateCredentialParams): Promise<CredentialRecord> {
+		const { name, fields, secretFields, origin, status } = changes;
+		return this.client.call<CredentialRecord>('rrext_credentials', {
+			subcommand: 'update',
+			credentialId,
+			...(name !== undefined && { name }),
+			...(fields !== undefined && { fields }),
+			...(secretFields !== undefined && { secretFields }),
+			...(origin !== undefined && { origin }),
+			...(status !== undefined && { status }),
+		});
+	}
+
+	/**
+	 * Deletes a credential and every pick of it. The same roles as {@link update}.
+	 *
+	 * @param credentialId - The credential's id, from {@link list}.
+	 */
+	async delete(credentialId: string): Promise<void> {
+		await this.client.call('rrext_credentials', { subcommand: 'delete', credentialId });
 	}
 }

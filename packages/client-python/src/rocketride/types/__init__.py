@@ -167,6 +167,7 @@ from .account import (
 
 # Credential types: the per-node credential picker's keyring (no secret in any).
 from .credentials import (
+    CredentialRecord,
     CredentialScope,
     CredentialStatus,
     CredentialSummary,
@@ -335,6 +336,7 @@ __all__ = [
     'TeamAssignment',
     'TeamMemberParams',
     # Credential types
+    'CredentialRecord',
     'CredentialScope',
     'CredentialStatus',
     'CredentialSummary',

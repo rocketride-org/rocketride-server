@@ -1154,8 +1154,8 @@ class FileKeyringBackend:
         self._mutate(change)
 
     # -------------------------------------------------------------------------
-    # Management: create is the KeyringAdmin rrext_credentials_create calls;
-    # update, delete and list have no command yet
+    # Management: create, update, delete and list are the KeyringAdmin the
+    # rrext_credentials subcommands of the same names call (list with org_id)
     # -------------------------------------------------------------------------
 
     def create(
