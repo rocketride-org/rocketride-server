@@ -296,6 +296,20 @@ def test_the_cache_sweeper_runs_while_started_and_ends_with_the_service():
     assert sweeper.cancelled() or sweeper.done()
 
 
+@pytest.mark.parametrize('host', ['192.168.1.5', '10.0.0.1', 'proxy.example', '2001:db8::1'])
+def test_a_bind_address_engines_could_not_be_recognised_from_is_refused(host):
+    with pytest.raises(ValueError):
+        EgressService(holds=lambda engine, control: False, host=host)
+
+
+@pytest.mark.parametrize(
+    'host, engine_host',
+    [('127.0.0.1', '127.0.0.1'), ('::1', '::1'), ('localhost', 'localhost'), ('0.0.0.0', '127.0.0.1'), ('::0', '::1')],
+)
+def test_a_wildcard_is_reached_at_loopback_whatever_its_spelling(host, engine_host):
+    assert EgressService(holds=lambda engine, control: False, host=host)._engine_host == engine_host
+
+
 def test_a_configured_port_is_used_as_is():
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))

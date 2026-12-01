@@ -49,6 +49,7 @@ k8s, TLS with our CA (plan §2, §3) when they are.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import secrets
 import threading
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
@@ -73,8 +74,38 @@ IDENTITY_TTL = 60.0
 #: Seconds to wait on the proxy's loop for a client to be built or closed, or a cache to change.
 _CALL_WAIT = 10.0
 
-#: A wildcard bind address, and the loopback address of its family an engine under spawn connects to.
-_WILDCARD_TO_LOOPBACK = {'0.0.0.0': '127.0.0.1', '::': '::1'}
+
+def _engine_host(host: str) -> str:
+    """
+    The address an engine under spawn connects to, for a bind address.
+
+    Engines under spawn run on this machine and the identity refuses any
+    connection that is not from loopback, so the bind address must be a
+    loopback or an unspecified (wildcard) one; a wildcard is reached at the
+    loopback address of its family. Parsed, so every spelling of an address
+    (``::0``, ``0:0::0``) is judged alike.
+
+    Args:
+        host: The configured bind address.
+
+    Returns:
+        The address the task file names.
+
+    Raises:
+        ValueError: Any other address: engines would reach it from a
+            non-loopback address and every request would be refused.
+    """
+    if host == 'localhost':
+        return host
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        raise ValueError(f'The egress proxy binds a loopback or wildcard address under spawn, not {host!r}') from None
+    if address.is_unspecified:
+        return '127.0.0.1' if address.version == 4 else '::1'
+    if not address.is_loopback:
+        raise ValueError(f'The egress proxy binds a loopback or wildcard address under spawn, not {host!r}')
+    return host
 
 
 class EgressService:
@@ -107,7 +138,8 @@ class EgressService:
             meter: Called once per relayed HTTP request when its response ends.
 
         Raises:
-            ValueError: ``ports`` names a listener this service does not open.
+            ValueError: ``ports`` names a listener this service does not open,
+                or ``host`` is neither a loopback nor a wildcard address.
         """
         # Step 1: only the listeners this service opens may be configured
         configured = dict(ports or {})
@@ -117,6 +149,9 @@ class EgressService:
 
         self._catalog = catalog
         self._host = host
+        # Checked here, so a bad setting is a proxy that does not start (the
+        # server logs it), not one whose every engine request gets a 401
+        self._engine_host = _engine_host(host)
         self._configured = {name: int(configured.get(name, 0)) for name in LISTENERS}
         self._workers = workers
         self._meter = meter
@@ -301,7 +336,7 @@ class EgressService:
 
         # Step 2: a spawned engine connects on loopback, to the address bound
         # or, for a wildcard, to the loopback address of its family
-        host = _WILDCARD_TO_LOOPBACK.get(self._host, self._host)
+        host = self._engine_host
         return {'runtime': runtime, 'host': host, 'ports': self.ports, 'token': token}
 
     # ==== The proxy's thread ==========================================================
