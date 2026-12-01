@@ -35,30 +35,42 @@ server's egress service runs, behind a ``CachedIdentity``:
   connection from any other address is refused whatever it presents.
 - **What may its label reach?** The engine must hold the label's control right
   now (the server answers that through ``holds``), and the account store must
-  open the label's account of that provider to that control. The store is the
-  keyring, built in E2 (plan §4); until then there is none and every label is
-  refused.
+  open the label's account of that provider to that control. The store is
+  :class:`KeyringAccountStore`: the label's account part is a node id, and the
+  credential is the keyring row the control resolved for that node when it
+  started (plan §4). With no keyring registered every label is refused.
 
 Nothing here imports the task or database modules: the server hands in
-``holds`` and the store, so the package stays standalone.
+``holds`` and the control's credentials, so the package stays standalone.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import ipaddress
+import json
+import logging
 import threading
-from typing import Callable, Dict, Optional, Protocol
+from typing import Callable, Dict, Optional, Protocol, Tuple
 
+from .catalog import DEFAULT_CATALOG, Catalog
 from .identity import EngineRef, Grant, Identity, IdentityError
+from .keyring import AccountRef, KeyringBackend, keyring_backend
 from .label import Label
+
+_log = logging.getLogger(__name__)
 
 #: ``(engine_id, control_id) -> whether that engine holds that control now``.
 Holds = Callable[[str, str], bool]
 
+#: ``(control_id, node_id) -> (the row, the node's scopes)`` the live control
+#: resolved for that node, or None when the control is gone or the node has none.
+CredentialOf = Callable[[str, str], Optional[Tuple[AccountRef, Tuple[str, ...]]]]
+
 
 class AccountStore(Protocol):
-    """Where the proxy finds the account a label names: the keyring (plan §4, built in E2)."""
+    """Where the proxy finds the account a label names: the keyring (plan §4; :class:`KeyringAccountStore`)."""
 
     async def lookup(self, control_id: str, account: str, provider: str) -> Optional[Grant]:
         """
@@ -66,8 +78,8 @@ class AccountStore(Protocol):
 
         Args:
             control_id: The control the label names (``=control/<hex>``).
-            account: The account's name, resolved through the control's
-                caller's layers (their own, their home team's, the org's).
+            account: The label's account part: the id of the node whose
+                credential it names.
             provider: The provider named in the request's path.
 
         Returns:
@@ -76,6 +88,166 @@ class AccountStore(Protocol):
             control has no such account.
         """
         ...
+
+
+def _current(backend: KeyringBackend, row_id: str, provider: str) -> Optional[Tuple[str, str]]:
+    """
+    A row as it is now, and its secret: the blocking half of a lookup, run on the proxy's worker pool.
+
+    The row is read again rather than trusted from the control: a row deleted,
+    deactivated or moved to another type since the control started is refused
+    at the next request the cache does not answer.
+
+    Args:
+        backend: The keyring.
+        row_id: The row the control resolved.
+        provider: The credential type the request names.
+
+    Returns:
+        ``(origin, sealed secret)``: the secret as the keyring keeps it, a
+        JSON object of the credential's secret fields. None when the row is
+        gone, inactive or of another type.
+    """
+    current = backend.get(row_id)
+    if current is None or current.provider != provider:
+        return None
+    try:
+        return current.origin, backend.secret(row_id)
+    except KeyError:
+        # Deleted between the two reads
+        return None
+
+
+def _one_secret(sealed: str, provider: str) -> str:
+    """
+    The one key in a row's secret, which the keyring keeps as a JSON object of its secret fields.
+
+    A credential type seals every ``secret: true`` field of its credential
+    together (``{"apikey": "..."}``). The proxy places one key per request
+    for now; a type with several (a key and a signing secret) waits for E3's
+    per-placement members. No refusal quotes the text or any member of it.
+
+    Args:
+        sealed: What ``KeyringBackend.secret`` returned.
+        provider: The credential type, for the refusal.
+
+    Returns:
+        The one member's value.
+
+    Raises:
+        IdentityError: 403 ``unsupported_credential`` for a type with more
+            than one secret field, or a secret that is not one object of text.
+    """
+    # Step 1: one JSON object; a parse error's own message is never passed on
+    try:
+        members = json.loads(sealed)
+    except (TypeError, ValueError):
+        members = None
+    if not isinstance(members, dict) or not members:
+        raise IdentityError(
+            403, 'unsupported_credential', f'The {provider} credential is not stored as the proxy reads it'
+        )
+
+    # Step 2: exactly one secret field, of text
+    if len(members) > 1:
+        raise IdentityError(
+            403,
+            'unsupported_credential',
+            f'The {provider} credential has several secret fields: '
+            'multi-secret credential types are not supported by the proxy yet',
+        )
+    (secret,) = members.values()
+    if not isinstance(secret, str) or not secret:
+        raise IdentityError(
+            403, 'unsupported_credential', f'The {provider} credential is not stored as the proxy reads it'
+        )
+    return secret
+
+
+class KeyringAccountStore:
+    """
+    The real account store: a label's node, through the live control, to its keyring row and secret.
+
+    A label names ``<control>~<node id>~<scopes>``. The control resolved one
+    keyring row per node that has a credential when it started
+    (``TaskControl.credentials``); this store reads that entry through
+    ``credential_of`` and decrypts the row's secret on the proxy's worker
+    pool, never on its loop. It reads the registered keyring at every lookup,
+    so a backend registered after the server started is the one used, and with
+    none registered every label is refused.
+    """
+
+    def __init__(self, credential_of: CredentialOf, *, catalog: Catalog = DEFAULT_CATALOG) -> None:
+        """
+        Args:
+            credential_of: The live control's entry for a node. It runs on the
+                proxy's loop, so it must not block and must be safe to call
+                from the proxy's thread.
+            catalog: Where a provider's fixed origin is found when its row names none.
+        """
+        self._credential_of = credential_of
+        self._catalog = catalog
+
+    async def lookup(self, control_id: str, account: str, provider: str) -> Optional[Grant]:
+        """
+        The grant for one node's credential, as its control resolved it.
+
+        Args:
+            control_id: The control the label names (``=control/<hex>``).
+            account: The label's account part: the node's id.
+            provider: The provider (credential type) the request's path names.
+
+        Returns:
+            The grant, or None when the control is gone, the node has no
+            credential, the row is of another type, gone or inactive, no
+            keyring is registered, or there is no origin to send it to.
+
+        Raises:
+            IdentityError: 503 ``keyring_unavailable`` when the keyring failed
+                to answer: not a refusal, so the engine may try again; 403
+                ``unsupported_credential`` for a type with several secret
+                fields, which the proxy cannot place yet.
+        """
+        # Step 1: the control's entry for that node, read where the server keeps it
+        entry = self._credential_of(control_id, account)
+        if entry is None:
+            return None
+        ref, scopes = entry
+
+        # Step 2: a key goes only to the type it is: refused before anything is decrypted
+        if ref.provider != provider:
+            return None
+        backend = keyring_backend()
+        if backend is None:
+            return None
+
+        # Step 3: the row as it is now and its secret, on the worker pool (the
+        # proxy loop's default executor): a keyring read may block on a
+        # database or a file. A failure is logged by its type alone, since a
+        # message could quote what the backend was handling
+        loop = asyncio.get_running_loop()
+        try:
+            found = await loop.run_in_executor(None, _current, backend, ref.row_id, provider)
+        except Exception as error:
+            _log.warning('The keyring could not be read for a %s credential: %s', provider, type(error).__name__)
+            raise IdentityError(503, 'keyring_unavailable', 'The keyring could not be read; try again') from None
+        if found is None:
+            return None
+        origin, sealed = found
+        secret = _one_secret(sealed, provider)
+
+        # Step 4: the row's own origin, else the provider's fixed one; with
+        # neither there is nowhere to send the key
+        catalog_entry = self._catalog.get(provider)
+        origin = origin or (catalog_entry.origin if catalog_entry is not None else '')
+        if not origin:
+            return None
+
+        # TODO(E7): check the label's scopes lie within the node's names and
+        # the caller's approval for the node (the server keeps the node's
+        # names and targets on the control), and grant only their
+        # intersection with what the row holds (ref.scopes)
+        return Grant(control_id, account, provider, origin, secret, scopes)
 
 
 def _digest(token: str) -> bytes:
@@ -245,10 +417,12 @@ class TaskIdentity(Identity):
         granted = await self._accounts.lookup(label.control_id, label.account, provider)
         if granted is None:
             raise IdentityError(
-                403, 'no_account', f'No {provider} account named {label.account!r} is open to this control'
+                403, 'no_account', f'Node {label.account!r} has no {provider} credential open to this control'
             )
 
         # Step 3: a key goes only to the provider it belongs to
         if granted.provider != provider:
-            raise IdentityError(403, 'wrong_provider', f'Account {label.account!r} is not a {provider} account')
+            raise IdentityError(
+                403, 'wrong_provider', f'The credential of node {label.account!r} is not a {provider} one'
+            )
         return granted

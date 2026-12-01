@@ -166,6 +166,11 @@ class TaskError(RuntimeError):
       the error packet beside ``code`` and ``message`` (``wire_fields``).
       Restart the task to apply the new values, or pass ``useExisting`` to
       use it as it runs; a ``submit`` applies them in place instead
+    - TASK_AUTH_REQUIRED: nodes whose services declare ``credentials`` have
+      no keyring row the caller picked, and none could be picked for them
+      (egress proxy plan §4, credentials add-on spec §6); ``missing`` rides
+      the error packet, one ``{node, type, reason}`` per node, so a client
+      asks for those nodes alone, all at once
 
     Extra keyword fields (``field``, ``address``, ``sources``, …) become
     attributes so a caller can classify on more than the code. Only the ones
@@ -184,11 +189,15 @@ class TaskError(RuntimeError):
     PARAM_REJECTED = 'TASK_PARAM_REJECTED'
     VERSION_MISMATCH = 'TASK_VERSION_MISMATCH'
     ENV_CHANGED = 'TASK_ENV_CHANGED'
+    AUTH_REQUIRED = 'TASK_AUTH_REQUIRED'
 
     #: The fields an error of each code carries on its DAP error packet, beside
     #: ``code`` and ``message``, as structured values a client reads instead of
     #: the prose. A field not named here stays on the exception only.
-    WIRE_FIELDS: Dict[str, Tuple[str, ...]] = {ENV_CHANGED: ('names',)}
+    WIRE_FIELDS: Dict[str, Tuple[str, ...]] = {
+        ENV_CHANGED: ('names',),
+        AUTH_REQUIRED: ('missing',),
+    }
 
     def __init__(self, code: str, message: str, **fields: Any):
         """Keep the code beside the message, and every extra field as an attribute."""

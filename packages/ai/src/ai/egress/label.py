@@ -28,6 +28,12 @@ A label names the caller's control, an account and the scopes asked for::
 
     <control>~<account>~<scope>.<scope>
 
+The account part is the id of the node whose credential it names: the
+control resolved one keyring row per node with a credential, so the node id
+finds it (egress proxy plan §4). Node ids are address segments
+(``[A-Za-z0-9_-]``); one longer than 64 characters cannot be a label's, and
+the server refuses a credential to such a node when the control starts.
+
 It is not a secret. The proxy honours a label only together with the calling
 engine's proof (its per-launch token, and under docker and k8s its address),
 so a copy that lands in a log, a trace or an error message is worthless
@@ -75,8 +81,8 @@ class Label:
     Attributes:
         control: The control id's 32 lowercase hex digits, without the
             ``=control/`` prefix.
-        account: The account's name, resolved by the proxy through the
-            caller's own accounts, then their home team's, then the org's.
+        account: The id of the node whose credential the label names; the
+            proxy finds the keyring row its control resolved for that node.
         scopes: The catalog short names of the scopes asked for, sorted and
             without repeats; empty asks for everything the approval holds.
     """

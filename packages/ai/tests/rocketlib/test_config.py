@@ -29,7 +29,7 @@ from __future__ import annotations
 import copy
 
 import pytest
-from rocketlib.config import ConfigError, ConfigView, NodeInfo, resolveConfig
+from rocketlib.config import CREDENTIAL_KEY, ConfigError, ConfigView, NodeInfo, resolveConfig
 
 from tests.rocketlib.schemas import (
     CAP_GPU,
@@ -85,6 +85,16 @@ class TestDefaults:
         assert 'secureParameters' not in view
         with pytest.raises(ConfigError, match='unknown config key "cloud.secureParameters"'):
             resolveConfig(QDRANT, {'mode': 'cloud', 'cloud': {'secureParameters': {}}})
+
+    def test_the_servers_credential_key_is_tolerated_at_the_root_only(self):
+        # The server writes a credentialed node's resolved value at the config
+        # root (egress proxy plan §4); it is no setting, so the view never
+        # serves it, and the key anywhere else is an unknown key as before
+        credential = {'node': 'store_1', 'control': '=control/' + '0' * 32, 'url': 'http://127.0.0.1:7480/h/qdrant'}
+        view = resolveConfig(QDRANT, {'score': 0.25, CREDENTIAL_KEY: credential})
+        assert CREDENTIAL_KEY not in view and view.score == 0.25
+        with pytest.raises(ConfigError, match=f'unknown config key "cloud.{CREDENTIAL_KEY}"'):
+            resolveConfig(QDRANT, {'mode': 'cloud', 'cloud': {CREDENTIAL_KEY: credential}})
 
 
 class TestSelectors:

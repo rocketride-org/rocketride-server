@@ -1,0 +1,759 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+Unit tests for ai.egress.credentials_file: the OSS keyring in credentials.json.
+
+The file is the one place an OSS server keeps keys, so the tests hold it to
+what a key store owes: no plaintext on disk, a sealed secret that opens only
+where it was sealed, resolution through the person's own accounts, then their
+home team's, then the org's, writes that are whole or absent, and errors that
+name a file but never quote it.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import threading
+
+import pytest
+
+from ai.egress import credentials_file as cf
+from ai.egress.credentials_file import (
+    AccountExists,
+    AccountInactive,
+    AccountNotFound,
+    CredentialsFileError,
+    CredentialsInvalid,
+    FileKeyringBackend,
+    StoredAccount,
+)
+
+SECRET = (
+    'sk-live-0123456789-THIS-IS-THE-SECRET'  # gitleaks:allow (a fixture: the tests prove it never reaches the disk)
+)
+ORG = 'org-1'
+TEAM = 'team-1'
+USER = 'user-1'
+
+
+@pytest.fixture
+def path(tmp_path):
+    return str(tmp_path / 'keyring' / 'credentials.json')
+
+
+@pytest.fixture
+def ring(path):
+    return FileKeyringBackend(path)
+
+
+def _load(path):
+    with open(path, encoding='utf-8') as f:
+        return json.load(f)
+
+
+def _save(path, content):
+    # A hand edit, as another process or an operator would make it: a new file in place of the old
+    with open(path + '.edit', 'w', encoding='utf-8') as f:
+        json.dump(content, f)
+    os.replace(path + '.edit', path)
+
+
+# =============================================================================
+# Round trip and the file on disk
+# =============================================================================
+
+
+def test_a_secret_round_trips(ring):
+    stored = ring.create(
+        ORG,
+        'user',
+        USER,
+        'openai',
+        'work',
+        SECRET,
+        origin='https://api.openai.com',
+        fields={'region': 'us'},
+        scopes=['write', 'read', 'read'],
+    )
+    assert isinstance(stored, StoredAccount)
+    assert stored.status == 'active'
+    assert stored.org_id == ORG
+    assert stored.scopes == ('read', 'write')
+    assert ring.secret(stored.id) == SECRET
+
+    ref = ring.get(stored.id)
+    assert ref.row_id == stored.id
+    assert ref.scope == 'user'
+    assert (ref.provider, ref.name, ref.origin) == ('openai', 'work', 'https://api.openai.com')
+    assert dict(ref.fields) == {'region': 'us'}
+    assert ref.scopes == ('read', 'write')
+
+
+def test_another_backend_on_the_same_file_opens_the_secret(ring, path):
+    stored = ring.create(ORG, 'org', ORG, 'anthropic', 'shared', SECRET)
+    assert FileKeyringBackend(path).secret(stored.id) == SECRET
+
+
+def test_the_files_on_disk_hold_no_plaintext_secret(ring, path):
+    ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    for name in (path, ring.key_path):
+        with open(name, 'rb') as f:
+            content = f.read()
+        assert SECRET.encode() not in content
+        assert base64.b64encode(SECRET.encode()) not in content
+    account = _load(path)['accounts'][0]
+    assert set(account) == {
+        'id', 'org_id', 'scope_kind', 'scope_id', 'provider', 'name', 'origin', 'fields', 'scopes',
+        'status', 'created_at', 'updated_at', 'nonce', 'ciphertext',
+    }  # fmt: skip
+
+
+def test_the_key_file_is_32_bytes_beside_the_keyring(ring, path):
+    ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    assert ring.key_path == os.path.join(os.path.dirname(path), 'credentials.key')
+    assert os.path.getsize(ring.key_path) == 32
+
+
+def test_reading_a_missing_file_is_an_empty_keyring_and_makes_nothing(ring, path):
+    assert ring.usable(org_id=ORG, user_id=USER, team_id=TEAM, provider='openai') == []
+    assert ring.list() == []
+    assert ring.get('0' * 32) is None
+    assert ring.pick(org_id=ORG, user_id=USER, pipeline_key='p', node_id='n') is None
+    assert not os.path.exists(os.path.dirname(path))
+
+
+def test_the_backend_shows_its_file_and_never_its_key(ring):
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    with open(ring.key_path, 'rb') as f:
+        key = f.read()
+    text = repr(ring) + repr(ring.list()) + repr(ring.get(stored.id))
+    assert SECRET not in text
+    assert key.hex() not in text
+    assert repr(ring) == f'FileKeyringBackend({ring.path!r})'
+
+
+# =============================================================================
+# Seals that do not open
+# =============================================================================
+
+
+def test_a_tampered_ciphertext_does_not_open(ring, path):
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    content = _load(path)
+    sealed = bytearray(base64.b64decode(content['accounts'][0]['ciphertext']))
+    sealed[0] ^= 0x01
+    content['accounts'][0]['ciphertext'] = base64.b64encode(bytes(sealed)).decode()
+    _save(path, content)
+    with pytest.raises(CredentialsFileError) as caught:
+        ring.secret(stored.id)
+    assert path in str(caught.value)
+    assert SECRET not in str(caught.value)
+
+
+def test_a_ciphertext_moved_to_another_account_does_not_open(ring, path):
+    first = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    second = ring.create(ORG, 'user', 'user-2', 'openai', 'work', 'the-other-secret')
+    content = _load(path)
+    source, target = content['accounts']
+    target['nonce'], target['ciphertext'] = source['nonce'], source['ciphertext']
+    _save(path, content)
+    assert ring.secret(first.id) == SECRET
+    with pytest.raises(CredentialsFileError):
+        ring.secret(second.id)
+
+
+@pytest.mark.parametrize(
+    'field, value',
+    [('org_id', 'org-2'), ('scope_id', 'user-2'), ('scope_kind', 'team'), ('provider', 'anthropic'), ('name', 'other')],
+)
+def test_an_account_edited_to_another_owner_does_not_open(ring, path, field, value):
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    content = _load(path)
+    content['accounts'][0][field] = value
+    _save(path, content)
+    with pytest.raises(CredentialsFileError):
+        ring.secret(stored.id)
+
+
+# =============================================================================
+# Resolution: the person's own, then their home team's, then the org's
+# =============================================================================
+
+
+def _layers(ring):
+    return {
+        'org': ring.create(ORG, 'org', ORG, 'openai', 'shared', 'org-key').id,
+        'team': ring.create(ORG, 'team', TEAM, 'openai', 'shared', 'team-key').id,
+        'user_b': ring.create(ORG, 'user', USER, 'openai', 'b-personal', 'user-key-b').id,
+        'user_a': ring.create(ORG, 'user', USER, 'openai', 'a-personal', 'user-key-a').id,
+        'other_provider': ring.create(ORG, 'user', USER, 'anthropic', 'a-personal', 'x').id,
+        'other_user': ring.create(ORG, 'user', 'user-2', 'openai', 'mine', 'x').id,
+        'other_team': ring.create(ORG, 'team', 'team-2', 'openai', 'theirs', 'x').id,
+        'other_org': ring.create('org-2', 'org', 'org-2', 'openai', 'theirs', 'x').id,
+    }
+
+
+def test_usable_lists_own_then_team_then_org(ring):
+    ids = _layers(ring)
+    found = ring.usable(org_id=ORG, user_id=USER, team_id=TEAM, provider='openai')
+    assert [ref.row_id for ref in found] == [ids['user_a'], ids['user_b'], ids['team'], ids['org']]
+    assert [ref.scope for ref in found] == ['user', 'user', 'team', 'org']
+
+
+def test_usable_skips_the_layers_a_run_does_not_have(ring):
+    ids = _layers(ring)
+    assert [r.row_id for r in ring.usable(org_id=ORG, user_id=None, team_id=TEAM, provider='openai')] == [
+        ids['team'],
+        ids['org'],
+    ]
+    assert [r.row_id for r in ring.usable(org_id=ORG, user_id=USER, team_id=None, provider='openai')] == [
+        ids['user_a'],
+        ids['user_b'],
+        ids['org'],
+    ]
+    assert ring.usable(org_id=ORG, user_id=USER, team_id=TEAM, provider='mistral') == []
+
+
+def test_nothing_crosses_an_org(ring):
+    # A person's own account and their team's, both in org A
+    own = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
+    team = ring.create(ORG, 'team', TEAM, 'openai', 'shared', SECRET).id
+    in_b = ring.create('org-2', 'user', USER, 'openai', 'work', 'org-b-key').id
+
+    # From org B, the same person and team ids see only what lives in org B
+    found = ring.usable(org_id='org-2', user_id=USER, team_id=TEAM, provider='openai')
+    assert [ref.row_id for ref in found] == [in_b]
+
+    # and cannot pick org A's accounts there
+    for row_id in (own, team):
+        with pytest.raises(CredentialsInvalid):
+            ring.set_pick(**_pick_args(org_id='org-2'), row_id=row_id)
+    assert ring.pick(**_pick_args(org_id='org-2')) is None
+
+    # while in org A both are still theirs
+    assert {ref.row_id for ref in ring.usable(org_id=ORG, user_id=USER, team_id=TEAM, provider='openai')} == {own, team}
+
+
+def test_an_org_account_names_its_own_org(ring):
+    with pytest.raises(CredentialsInvalid) as caught:
+        ring.create(ORG, 'org', 'org-2', 'openai', 'shared', SECRET)
+    assert caught.value.field == 'scope_id'
+
+
+@pytest.mark.parametrize('status', ['disabled', 'auth_required'])
+def test_an_inactive_account_is_skipped_everywhere(ring, status):
+    ids = _layers(ring)
+    ring.update(ids['user_a'], org_id=ORG, status=status)
+    found = ring.usable(org_id=ORG, user_id=USER, team_id=TEAM, provider='openai')
+    assert ids['user_a'] not in [ref.row_id for ref in found]
+    assert len(found) == 3
+    assert ring.get(ids['user_a']) is None
+    with pytest.raises(AccountInactive):
+        ring.secret(ids['user_a'])
+    # and it is still listed for management, with its status
+    assert [a.status for a in ring.list(name='a-personal', provider='openai')] == [status]
+
+
+def test_get_and_secret_of_an_unknown_id(ring):
+    assert ring.get('f' * 32) is None
+    with pytest.raises(AccountNotFound) as caught:
+        ring.secret('f' * 32)
+    # the protocol's KeyError, with its message as written rather than quoted as a key
+    assert isinstance(caught.value, KeyError)
+    assert str(caught.value) == f'No account has the id {"f" * 32!r}'
+
+
+def test_an_inactive_accounts_secret_is_a_key_error_too(ring):
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    ring.update(stored.id, org_id=ORG, status='disabled')
+    with pytest.raises(KeyError):
+        ring.secret(stored.id)
+
+
+def test_the_backend_meets_the_keyring_protocol(ring):
+    from ai.egress.keyring import AccountRef, KeyringBackend
+
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    assert isinstance(ring.get(stored.id), AccountRef)
+    for method in ('get', 'usable', 'secret', 'pick', 'set_pick'):
+        assert callable(getattr(ring, method)), method
+        assert hasattr(KeyringBackend, method), method
+
+
+def test_the_fields_handed_out_cannot_change_the_keyring(ring):
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET, fields={'nested': {'a': 1}})
+    ref = ring.get(stored.id)
+    with pytest.raises(TypeError):
+        ref.fields['nested'] = 2
+    ref.fields['nested']['a'] = 99
+    assert ring.get(stored.id).fields['nested'] == {'a': 1}
+
+
+# =============================================================================
+# Picks
+# =============================================================================
+
+
+def _pick_args(**overrides):
+    args = {'org_id': ORG, 'user_id': USER, 'pipeline_key': 'dev.pipe-1', 'node_id': 'llm_1'}
+    args.update(overrides)
+    return args
+
+
+def test_a_pick_is_recorded_and_replaced(ring, path):
+    first = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
+    second = ring.create(ORG, 'org', ORG, 'openai', 'shared', SECRET).id
+    assert ring.pick(**_pick_args()) is None
+
+    ring.set_pick(**_pick_args(), row_id=first)
+    assert ring.pick(**_pick_args()) == first
+
+    ring.set_pick(**_pick_args(), row_id=second)
+    assert ring.pick(**_pick_args()) == second
+    assert len(_load(path)['picks']) == 1
+
+    # another backend sees it, as the server would after a restart
+    assert FileKeyringBackend(path).pick(**_pick_args()) == second
+
+
+def test_picks_are_per_person_pipeline_and_node(ring):
+    mine = ring.create(ORG, 'org', ORG, 'openai', 'shared', SECRET).id
+    ring.set_pick(**_pick_args(), row_id=mine)
+    for other in ({'user_id': 'user-2'}, {'pipeline_key': 'dev.pipe-2'}, {'node_id': 'llm_2'}, {'org_id': 'org-2'}):
+        assert ring.pick(**_pick_args(**other)) is None
+
+
+def test_a_pick_names_an_account_that_exists(ring):
+    with pytest.raises(AccountNotFound):
+        ring.set_pick(**_pick_args(), row_id='a' * 32)
+
+
+@pytest.mark.parametrize(
+    'org_id, scope_kind, scope_id',
+    [(ORG, 'user', 'user-2'), ('org-2', 'org', 'org-2'), ('org-2', 'user', USER), ('org-2', 'team', TEAM)],
+    ids=['another-person', 'another-org', 'own-in-another-org', 'team-in-another-org'],
+)
+def test_a_pick_of_another_persons_or_orgs_account_is_refused(ring, org_id, scope_kind, scope_id):
+    theirs = ring.create(org_id, scope_kind, scope_id, 'openai', 'theirs', SECRET).id
+    with pytest.raises(CredentialsInvalid):
+        ring.set_pick(**_pick_args(), row_id=theirs)
+    assert ring.pick(**_pick_args()) is None
+
+
+def test_a_run_with_no_person_has_picks_of_its_own(ring):
+    org_account = ring.create(ORG, 'org', ORG, 'openai', 'shared', SECRET).id
+    personal = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
+    ring.set_pick(**_pick_args(user_id=None), row_id=org_account)
+    assert ring.pick(**_pick_args(user_id=None)) == org_account
+    assert ring.pick(**_pick_args()) is None
+    with pytest.raises(CredentialsInvalid):
+        ring.set_pick(**_pick_args(user_id=None), row_id=personal)
+
+
+@pytest.mark.parametrize(
+    'field, value', [('org_id', ''), ('user_id', ''), ('pipeline_key', 'x' * 513), ('node_id', 'a\nb')]
+)
+def test_a_pick_with_a_malformed_key_is_refused(ring, field, value):
+    row_id = ring.create(ORG, 'org', ORG, 'openai', 'shared', SECRET).id
+    with pytest.raises(CredentialsInvalid):
+        ring.set_pick(**_pick_args(**{field: value}), row_id=row_id)
+
+
+def test_deleting_an_account_deletes_its_picks(ring, path):
+    doomed = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
+    kept = ring.create(ORG, 'org', ORG, 'openai', 'shared', SECRET).id
+    ring.set_pick(**_pick_args(node_id='a'), row_id=doomed)
+    ring.set_pick(**_pick_args(node_id='b'), row_id=doomed)
+    ring.set_pick(**_pick_args(node_id='c'), row_id=kept)
+
+    ring.delete(doomed, org_id=ORG)
+    assert ring.pick(**_pick_args(node_id='a')) is None
+    assert ring.pick(**_pick_args(node_id='b')) is None
+    assert ring.pick(**_pick_args(node_id='c')) == kept
+    assert [pick['credential_id'] for pick in _load(path)['picks']] == [kept]
+    with pytest.raises(AccountNotFound):
+        ring.delete(doomed, org_id=ORG)
+
+
+# =============================================================================
+# Management calls
+# =============================================================================
+
+
+def test_update_seals_a_new_secret_under_a_new_nonce(ring, path):
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    before = _load(path)['accounts'][0]
+    ring.update(stored.id, org_id=ORG, secret='rotated')
+    after = _load(path)['accounts'][0]
+    assert ring.secret(stored.id) == 'rotated'
+    assert after['nonce'] != before['nonce']
+    assert after['created_at'] == before['created_at']
+
+
+def test_a_rename_seals_the_secret_to_the_new_name(ring):
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    renamed = ring.update(
+        stored.id, org_id=ORG, name='personal', origin='https://example.test', fields={'a': 1}, scopes=['read']
+    )
+    assert (renamed.name, renamed.origin, dict(renamed.fields), renamed.scopes) == (
+        'personal',
+        'https://example.test',
+        {'a': 1},
+        ('read',),
+    )
+    assert ring.secret(stored.id) == SECRET
+
+
+def test_another_org_can_neither_change_nor_delete_an_account(ring):
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    with pytest.raises(AccountNotFound):
+        ring.update(stored.id, org_id='org-2', status='disabled')
+    with pytest.raises(AccountNotFound):
+        ring.delete(stored.id, org_id='org-2')
+    assert ring.get(stored.id) is not None
+    assert ring.secret(stored.id) == SECRET
+
+
+def test_update_and_delete_of_an_unknown_id(ring):
+    with pytest.raises(AccountNotFound):
+        ring.update('b' * 32, org_id=ORG, status='disabled')
+    with pytest.raises(AccountNotFound):
+        ring.delete('b' * 32, org_id=ORG)
+
+
+def test_names_are_unique_per_org_scope_and_provider(ring):
+    ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    with pytest.raises(AccountExists):
+        ring.create(ORG, 'user', USER, 'openai', 'work', 'again')
+    # the same name in another org, another scope, or of another provider, is another account
+    ring.create('org-2', 'user', USER, 'openai', 'work', SECRET)
+    ring.create(ORG, 'user', 'user-2', 'openai', 'work', SECRET)
+    ring.create(ORG, 'team', USER, 'openai', 'work', SECRET)
+    ring.create(ORG, 'user', USER, 'anthropic', 'work', SECRET)
+    other = ring.create(ORG, 'user', USER, 'openai', 'home', SECRET)
+    with pytest.raises(AccountExists):
+        ring.update(other.id, org_id=ORG, name='work')
+
+
+def test_list_filters_and_never_carries_a_secret(ring):
+    ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    ring.create(ORG, 'org', ORG, 'openai', 'shared', SECRET)
+    ring.create(ORG, 'org', ORG, 'anthropic', 'shared', SECRET)
+    ring.create('org-2', 'user', USER, 'openai', 'work', SECRET)
+    assert [a.name for a in ring.list()] == ['work', 'shared', 'shared', 'work']
+    assert [a.org_id for a in ring.list(org_id='org-2')] == ['org-2']
+    assert [a.name for a in ring.list(org_id=ORG, scope_id=USER)] == ['work']
+    assert [a.provider for a in ring.list(scope_kind='org')] == ['openai', 'anthropic']
+    assert [a.scope_id for a in ring.list(provider='openai', name='shared')] == [ORG]
+    assert ring.list(status='disabled') == []
+    for account in ring.list():
+        assert not hasattr(account, 'ciphertext')
+        assert not hasattr(account, 'secret')
+        assert SECRET not in repr(account)
+
+
+@pytest.mark.parametrize(
+    'args',
+    [
+        {'org_id': ''},
+        {'org_id': None},
+        {'scope_kind': 'group'},
+        {'scope_id': ''},
+        {'scope_id': 'a\tb'},
+        {'provider': 'OpenAI'},
+        {'provider': 'open-ai'},
+        {'provider': 'x' * 65},
+        {'name': ''},
+        {'name': 'a~b'},
+        {'name': 'a.b'},
+        {'name': 'x' * 65},
+        {'origin': 'a\nb'},
+        {'fields': ['not', 'a', 'mapping']},
+        {'fields': {1: 'x'}},
+        {'fields': {'x': object()}},
+        {'fields': {'x': float('nan')}},
+        {'scopes': 'read'},
+        {'scopes': ['Read']},
+        {'scopes': ['gmail.readonly']},
+    ],
+)
+def test_create_refuses_a_malformed_argument(ring, path, args):
+    call = {
+        'org_id': ORG,
+        'scope_kind': 'user',
+        'scope_id': USER,
+        'provider': 'openai',
+        'name': 'work',
+        'secret': SECRET,
+    }
+    call.update(args)
+    with pytest.raises(CredentialsInvalid):
+        ring.create(**call)
+    assert not os.path.exists(path)
+
+
+# Named ids: pytest puts a test's id in an environment variable, which Windows caps at 32767 characters
+@pytest.mark.parametrize('secret', ['', None, b'bytes', 'x' * 65537], ids=['empty', 'none', 'bytes', 'too-long'])
+def test_a_malformed_secret_is_refused_without_being_repeated(ring, secret):
+    with pytest.raises(CredentialsInvalid) as caught:
+        ring.create(ORG, 'user', USER, 'openai', 'work', secret)
+    assert caught.value.field == 'secret'
+    assert 'xxxxxxxx' not in str(caught.value)
+
+
+def test_update_refuses_an_unknown_status(ring):
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    with pytest.raises(CredentialsInvalid):
+        ring.update(stored.id, org_id=ORG, status='paused')
+
+
+# =============================================================================
+# Writes are whole or absent, and serialized
+# =============================================================================
+
+
+@pytest.mark.parametrize('failing', ['fsync', 'replace'])
+def test_a_failed_write_leaves_the_old_file_whole(ring, path, monkeypatch, failing):
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    with open(path, 'rb') as f:
+        before = f.read()
+
+    def boom(*args, **kwargs):
+        raise OSError('disk gone')
+
+    monkeypatch.setattr(os, failing, boom)
+    with pytest.raises(CredentialsFileError):
+        ring.create(ORG, 'user', USER, 'openai', 'second', 'another')
+    monkeypatch.undo()
+
+    with open(path, 'rb') as f:
+        assert f.read() == before
+    assert [name for name in os.listdir(os.path.dirname(path)) if name.endswith('.tmp')] == []
+    assert [a.name for a in ring.list()] == ['work']
+    assert ring.secret(stored.id) == SECRET
+
+
+def test_two_writers_lose_nothing(path):
+    # Two backends on one file stand for two processes: only the file lock serializes them
+    errors = []
+
+    def write(prefix):
+        backend = FileKeyringBackend(path)
+        try:
+            for n in range(8):
+                backend.create(ORG, 'user', USER, 'openai', f'{prefix}-{n}', f'{prefix}-secret-{n}')
+        except Exception as e:  # reported below, so a failure names itself
+            errors.append(e)
+
+    threads = [threading.Thread(target=write, args=(prefix,)) for prefix in ('a', 'b')]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    reader = FileKeyringBackend(path)
+    accounts = reader.list()
+    assert len(accounts) == 16
+    for account in accounts:
+        prefix, n = account.name.split('-')
+        assert reader.secret(account.id) == f'{prefix}-secret-{n}'
+
+
+def test_a_change_on_disk_is_seen_without_a_restart(ring, path):
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    assert ring.get(stored.id) is not None
+
+    # another process (the management API in another worker, say) writes
+    FileKeyringBackend(path).create(ORG, 'org', ORG, 'openai', 'shared', SECRET)
+    assert [a.name for a in ring.list()] == ['work', 'shared']
+
+    # and a hand edit, same size and all, is seen too
+    content = _load(path)
+    content['accounts'][0]['status'] = 'disabled'
+    _save(path, content)
+    assert ring.get(stored.id) is None
+
+
+# =============================================================================
+# Corrupt files and key files
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    'content',
+    [
+        b'not json ' + SECRET.encode(),
+        b'\xff\xfe' + SECRET.encode(),
+        json.dumps([SECRET]).encode(),
+        json.dumps({'accounts': []}).encode(),
+        json.dumps({'version': True, 'accounts': []}).encode(),
+        json.dumps({'version': 1, 'accounts': {SECRET: 1}}).encode(),
+        json.dumps({'version': 1, 'key_id': '0' * 32, 'accounts': [SECRET]}).encode(),
+        json.dumps({'version': 1, 'key_id': '0' * 32, 'accounts': [{'id': '0' * 32, 'name': SECRET}]}).encode(),
+        json.dumps({'version': 1, 'picks': [{'org_id': SECRET}]}).encode(),
+    ],
+    ids=[
+        'not-json',
+        'not-utf8',
+        'not-an-object',
+        'no-version',
+        'version-true',
+        'accounts-not-a-list',
+        'account-not-an-object',
+        'account-bad-name',
+        'pick-incomplete',
+    ],
+)
+def test_a_corrupt_file_is_an_error_naming_the_file_not_its_content(ring, path, content):
+    os.makedirs(os.path.dirname(path))
+    with open(path, 'wb') as f:
+        f.write(content)
+    with pytest.raises(CredentialsFileError) as caught:
+        ring.list()
+    message = str(caught.value)
+    assert path in message
+    assert SECRET not in message
+    # nothing chained to it either, whose message could quote the content (a UnicodeDecodeError would)
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None or caught.value.__suppress_context__
+
+
+def test_accounts_without_a_key_id_are_corrupt(ring, path):
+    ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    content = _load(path)
+    content['key_id'] = None
+    _save(path, content)
+    with pytest.raises(CredentialsFileError, match='key_id'):
+        ring.list()
+
+
+def test_a_file_from_a_newer_server_is_refused(ring, path):
+    os.makedirs(os.path.dirname(path))
+    _save(path, {'version': 2, 'accounts': []})
+    with pytest.raises(CredentialsFileError, match='newer'):
+        ring.list()
+
+
+def test_a_missing_key_file_is_an_error_and_is_never_made_again(ring, path):
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    os.remove(ring.key_path)
+    with pytest.raises(CredentialsFileError) as caught:
+        ring.secret(stored.id)
+    assert ring.key_path in str(caught.value)
+    # a new key would leave the old secrets sealed for good, so a write refuses too
+    with pytest.raises(CredentialsFileError):
+        ring.create(ORG, 'user', USER, 'openai', 'second', SECRET)
+    assert not os.path.exists(ring.key_path)
+
+
+def test_a_wrong_key_file_is_an_error_naming_it(ring):
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    with open(ring.key_path, 'wb') as f:
+        f.write(os.urandom(32))
+    with pytest.raises(CredentialsFileError, match='is not the key') as caught:
+        ring.secret(stored.id)
+    assert ring.key_path in str(caught.value)
+
+
+@pytest.mark.parametrize('size', [0, 31, 33])
+def test_a_key_file_of_the_wrong_size_is_an_error(ring, size):
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    with open(ring.key_path, 'wb') as f:
+        f.write(b'k' * size)
+    with pytest.raises(CredentialsFileError, match='32-byte') as caught:
+        ring.secret(stored.id)
+    assert 'kkkk' not in str(caught.value)
+
+
+def test_a_new_key_is_made_once_no_account_is_left(ring):
+    first = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    ring.delete(first.id, org_id=ORG)
+    os.remove(ring.key_path)
+    second = ring.create(ORG, 'user', USER, 'openai', 'work', 'fresh')
+    assert ring.secret(second.id) == 'fresh'
+
+
+def test_a_keyring_file_cannot_be_its_own_key_file(tmp_path):
+    with pytest.raises(ValueError):
+        FileKeyringBackend(str(tmp_path / 'credentials.key'))
+
+
+# =============================================================================
+# Permissions
+# =============================================================================
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX mode bits')
+def test_both_files_are_0600_on_posix(ring, path):
+    # A umask that would leave a plainly created file readable by everyone
+    old = os.umask(0o000)
+    try:
+        ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    finally:
+        os.umask(old)
+    for name in (path, ring.key_path):
+        assert os.stat(name).st_mode & 0o777 == 0o600
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows access lists')
+def test_both_files_are_this_users_alone_on_windows(ring, path):
+    win32api = pytest.importorskip('win32api')
+    win32security = pytest.importorskip('win32security')
+    ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
+    me = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+    for name in (path, ring.key_path):
+        descriptor = win32security.GetFileSecurity(name, win32security.DACL_SECURITY_INFORMATION)
+        control, _ = descriptor.GetSecurityDescriptorControl()
+        assert control & win32security.SE_DACL_PROTECTED
+        dacl = descriptor.GetSecurityDescriptorDacl()
+        assert dacl.GetAceCount() == 1
+        assert dacl.GetAce(0)[2] == me
+
+
+def test_a_permission_failure_on_windows_is_a_warning_not_an_error(ring, monkeypatch, caplog):
+    if os.name != 'nt':
+        pytest.skip('Windows access lists')
+    win32security = pytest.importorskip('win32security')
+
+    def refuse(*args, **kwargs):
+        raise RuntimeError('access list refused')
+
+    monkeypatch.setattr(win32security, 'SetNamedSecurityInfo', refuse)
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    assert ring.secret(stored.id) == SECRET
+    assert 'Could not limit' in caplog.text
+    assert SECRET not in caplog.text
+
+
+def test_the_module_logs_nothing_secret(ring, caplog):
+    caplog.set_level('DEBUG', logger=cf.__name__)
+    stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    ring.secret(stored.id)
+    ring.update(stored.id, org_id=ORG, secret='rotated-' + SECRET)
+    assert SECRET not in caplog.text

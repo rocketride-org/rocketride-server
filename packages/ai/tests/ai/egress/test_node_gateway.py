@@ -59,7 +59,7 @@ def _section(**overrides):
 
 def _account(**overrides):
     value = {
-        'account': 'work',
+        'node': 'work',
         'control': CONTROL_ID,
         'url': 'http://127.0.0.1:7480/h/openai/v1',
         'host': '127.0.0.1',

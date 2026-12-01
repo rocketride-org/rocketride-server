@@ -794,13 +794,19 @@ class NodeServer:
     """
     self.server: clients aimed at the egress proxy, built with no round trip (egress proxy plan §5).
 
-    Each method takes the account field's resolved value as the node's config
-    holds it. Hand an SDK the client ``http`` returns: its hook adds the label
-    and the engine's token, so neither sits in a node variable.
+    Each method takes a credential's resolved value; a node with a credential
+    of its own gets a server bound to it (``account``), which ``credential()``
+    uses when given none. Hand an SDK the client ``http`` returns: its hook
+    adds the label and the engine's token, so neither sits in a node variable.
     """
 
-    def credential(self, account: Mapping[str, Any], scopes: Iterable[str] = ()) -> Any:
-        """The account's proxy URL (``url``), label (``key``) and TLS context (``verify``)."""
+    def __init__(self, account: Optional[Mapping[str, Any]] = None) -> None: ...
+    @property
+    def account(self) -> Optional[Mapping[str, Any]]:
+        """The node's own credential's resolved value; None when it has none."""
+        ...
+    def credential(self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = ()) -> Any:
+        """The credential's proxy URL (``url``), label (``key``) and TLS context (``verify``); the node's own when none is given."""
         ...
     def db_url(self, account: Mapping[str, Any], database: str, scopes: Iterable[str] = (), **kwargs: Any) -> str:
         """A SQLAlchemy URL to the proxy's database listener: the label as the user, no password."""
@@ -872,7 +878,7 @@ class IGlobalBase:
     def config(self) -> ConfigView: ...
     @property
     def server(self) -> NodeServer:
-        """Clients aimed at the egress proxy; build them in beginGlobal from the account field's resolved value."""
+        """Clients aimed at the egress proxy; build them in beginGlobal from the credential's resolved value."""
         ...
     def preventDefault(self) -> None: ...
     def beginGlobal(self) -> None: ...

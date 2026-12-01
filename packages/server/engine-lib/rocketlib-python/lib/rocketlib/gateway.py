@@ -27,21 +27,23 @@ A node's way out of its engine: ``self.server`` (egress proxy plan §5).
 
 Every request a node sends outside its engine goes through the egress proxy in
 the server that launched the engine, and no credential ever enters the engine.
-A node configures an account field; the server resolves it into a value the
-node passes back here (``{account, control, url, host, port, user, verify}``)
-and gets clients aimed at the proxy, which writes the real key in on the way
-out. Nothing on ``self.server`` makes a round trip::
+A node whose service declares ``credentials`` gets, under ``credential`` in its
+config, a value the server resolved from the keyring row its caller picked
+(``{node, control, url, host, port, user, verify, scopes}``). ``self.server``
+on its IGlobal and its instances is bound to that value, and builds clients
+aimed at the proxy, which writes the real key in on the way out. Nothing on
+``self.server`` makes a round trip::
 
     # beginGlobal: one client per control, kept for the control's life
-    cred = self.server.credential(self.config.account, ['chat'])
+    cred = self.server.credential()
     self.client = OpenAI(
         base_url=cred.url,
         api_key='rr-egress',  # a placeholder: the proxy writes the real key in
-        http_client=self.server.http(self.config.account, ['chat']),
+        http_client=self.server.http(self.server.account),
     )
 
     # a customer database: the label is the user name, there is no password
-    engine = sqlalchemy.create_engine(self.server.db_url(self.config.account, 'sales', ['read']))
+    engine = sqlalchemy.create_engine(self.server.db_url(self.server.account, 'sales', ['read']))
 
     # open egress: no account, platform hosts only
     with self.server.http() as client:
@@ -129,39 +131,61 @@ class NodeServer:
     """
     ``self.server``: clients aimed at the egress proxy, built with no round trip (plan §5).
 
-    One object serves every node of the process; it holds nothing itself and
-    reads the installed gateway at each call. Build clients once per control
-    in ``beginGlobal`` and keep them: the label a client carries names the
-    control, so a client is good for that control's life.
+    It holds nothing of the proxy and reads the installed gateway at each
+    call. A node with a credential gets one bound to that credential's
+    resolved value (its config's ``credential``), so ``credential()`` needs no
+    argument there; every other node, and engine-level work, shares the one
+    unbound ``node_server``. Build clients once per control in ``beginGlobal``
+    and keep them: the label a client carries names the control, so a client
+    is good for that control's life.
     """
 
-    __slots__ = ()
+    __slots__ = ('_account',)
 
-    def credential(self, account: Mapping[str, Any], scopes: Iterable[str] = ()) -> Any:
+    def __init__(self, account: Optional[Mapping[str, Any]] = None) -> None:
         """
-        An account's proxy URL and label, for an SDK that takes a base URL and a key.
+        Args:
+            account: The node's own credential's resolved value, or None for
+                a node without one and for engine-level work.
+        """
+        self._account = account
+
+    @property
+    def account(self) -> Optional[Mapping[str, Any]]:
+        """The node's own credential's resolved value, to hand ``http`` or ``db_url``; None when it has none."""
+        return self._account
+
+    def credential(self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = ()) -> Any:
+        """
+        A credential's proxy URL and label, for an SDK that takes a base URL and a key.
 
         Example, in ``beginGlobal``::
 
-            cred = self.server.credential(self.config.account)
+            cred = self.server.credential()
             self.client = Anthropic(
-                base_url=cred.url, api_key='rr-egress', http_client=self.server.http(self.config.account)
+                base_url=cred.url, api_key='rr-egress', http_client=self.server.http(self.server.account)
             )
 
         Args:
-            account: The account field's resolved value, as ``self.config`` holds it.
+            account: A credential's resolved value; None for the node's own.
             scopes: The catalog short names of the scopes asked for; none asks
-                for everything the approval holds.
+                for the names the server resolved for the node.
 
         Returns:
             The credential: ``url`` (the provider's base URL at the proxy),
             ``key`` (the label, not a secret) and ``verify`` (the TLS context).
 
         Raises:
-            GatewayError: This engine has no egress proxy.
-            ValueError: The value is not an account field's resolved value.
+            GatewayError: This engine has no egress proxy, or no value was
+                given and the node has no credential of its own.
+            ValueError: The value is not a credential's resolved value.
         """
-        return _installed().credential(account, scopes)
+        gateway = _installed()
+        if account is None:
+            account = self._account
+            if account is None:
+                raise GatewayError('this node has no credential: its service declares none, so name the one to use')
+        return gateway.credential(account, scopes)
 
     def db_url(self, account: Mapping[str, Any], database: str, scopes: Iterable[str] = (), **kwargs: Any) -> str:
         """
@@ -169,10 +193,10 @@ class NodeServer:
 
         Example::
 
-            engine = sqlalchemy.create_engine(self.server.db_url(self.config.account, 'sales', ['read']))
+            engine = sqlalchemy.create_engine(self.server.db_url(self.server.account, 'sales', ['read']))
 
         Args:
-            account: The account field's resolved value.
+            account: The credential's resolved value.
             database: The database to open.
             scopes: The scopes asked for (``read``, ``write``, ``ddl``).
             **kwargs: ``driver``, the SQLAlchemy dialect and driver
@@ -183,7 +207,7 @@ class NodeServer:
 
         Raises:
             GatewayError: This engine has no egress proxy.
-            ValueError: The value is not an account field's resolved value.
+            ValueError: The value is not a credential's resolved value.
         """
         return _installed().db_url(account, database, scopes, **kwargs)
 
@@ -198,11 +222,11 @@ class NodeServer:
 
         Example::
 
-            with self.server.http(self.config.account) as client:
+            with self.server.http(self.server.account) as client:
                 items = client.get('/v1/items').json()
 
         Args:
-            account: The account field's resolved value, or None for open egress.
+            account: The credential's resolved value, or None for open egress.
             scopes: The scopes asked for; ignored for open egress.
             **kwargs: Further ``httpx.Client`` arguments.
 
@@ -211,7 +235,7 @@ class NodeServer:
 
         Raises:
             GatewayError: This engine has no egress proxy.
-            ValueError: The value is not an account field's resolved value.
+            ValueError: The value is not a credential's resolved value.
         """
         return _installed().http(account, scopes, **kwargs)
 
@@ -221,11 +245,11 @@ class NodeServer:
 
         Example::
 
-            async with self.server.async_http(self.config.account) as client:
+            async with self.server.async_http(self.server.account) as client:
                 items = (await client.get('/v1/items')).json()
 
         Args:
-            account: The account field's resolved value, or None for open egress.
+            account: The credential's resolved value, or None for open egress.
             scopes: The scopes asked for; ignored for open egress.
             **kwargs: Further ``httpx.AsyncClient`` arguments.
 
@@ -234,7 +258,7 @@ class NodeServer:
 
         Raises:
             GatewayError: This engine has no egress proxy.
-            ValueError: The value is not an account field's resolved value.
+            ValueError: The value is not a credential's resolved value.
         """
         return _installed().async_http(account, scopes, **kwargs)
 

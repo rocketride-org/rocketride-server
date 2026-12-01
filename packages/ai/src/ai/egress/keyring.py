@@ -1,0 +1,197 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+The server's keyring seam (egress proxy plan §4).
+
+Every credential is a row in the server's database, never a value in an
+engine. This module is the one door between the server and that store:
+
+- :class:`AccountRef`: what the server holds of a row. Not secret: a control
+  keeps one per node that has a credential (``TaskControl.credentials``), and
+  the UI renders from it.
+- :class:`KeyringBackend`: what a store implements. The SaaS extension
+  registers its database backend; on OSS the server registers a file-backed
+  one (``ai.egress.credentials_file.FileKeyringBackend``) unless one is
+  already registered. With none registered, no node can have a credential:
+  every one fails closed.
+- :func:`set_keyring_backend` and :func:`keyring_backend`: registration. The
+  backend may be registered after the server starts, so every caller reads it
+  at the moment it needs it.
+
+Every backend method is synchronous and may block on a database or a file.
+Server code calls them off its event loop (``asyncio.to_thread``), and the
+proxy off its own (its worker pool). Only :meth:`KeyringBackend.secret`
+returns plaintext, and only the proxy calls it.
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Any, List, Mapping, Optional, Protocol, Tuple
+
+
+@dataclass(frozen=True)
+class AccountRef:
+    """
+    One keyring row, as the server holds it: everything but the secret.
+
+    Attributes:
+        row_id: The row's id in the keyring.
+        scope: Whose row it is: ``user``, ``team`` or ``org``.
+        provider: The credential type (``qdrant``, ``openai``): the provider
+            catalog's name, which the proxy's path ``/h/<provider>/`` names.
+        name: The name its owner gave it, for people to choose by.
+        origin: The upstream origin the row names (``https://host[:port]``),
+            or ``''`` when the provider catalog's fixed origin applies.
+        fields: The row's other non-secret fields (host, region, tenant,
+            database user), read-only.
+        scopes: The scopes the row holds (an OAuth grant's, a key's tier).
+    """
+
+    row_id: str
+    scope: str
+    provider: str
+    name: str
+    origin: str
+    # Not hashed: a mapping is not hashable, and the row id already tells two refs apart
+    fields: Mapping[str, Any] = field(hash=False)
+    scopes: Tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        """Freeze the fields and the scopes, so a ref handed to the proxy's thread cannot change under it."""
+        object.__setattr__(self, 'fields', MappingProxyType(dict(self.fields or {})))
+        object.__setattr__(self, 'scopes', tuple(self.scopes or ()))
+
+
+class KeyringBackend(Protocol):
+    """
+    A keyring store: the server's database in the cloud, a file on OSS.
+
+    Every method is synchronous. A pick is one person's choice of a row for
+    one node of one pipeline, kept so the next run uses it without asking.
+    """
+
+    def get(self, row_id: str) -> Optional[AccountRef]:
+        """
+        One row, by its id.
+
+        Args:
+            row_id: The row's id.
+
+        Returns:
+            The row, or None when it is gone or no longer active.
+        """
+        ...
+
+    def usable(self, *, org_id: str, user_id: Optional[str], team_id: Optional[str], provider: str) -> List[AccountRef]:
+        """
+        The active rows of one credential type that a person may use.
+
+        Args:
+            org_id: The org.
+            user_id: The person, or None for a run with no person.
+            team_id: The person's home team (a run with no caller: the
+                publication's team), or None.
+            provider: The credential type.
+
+        Returns:
+            Their own rows first, then their home team's, then the org's.
+        """
+        ...
+
+    def secret(self, row_id: str) -> str:
+        """
+        A row's secret, decrypted: the only plaintext. Called by the proxy alone.
+
+        Args:
+            row_id: The row's id.
+
+        Returns:
+            Every ``secret: true`` field of the credential, sealed together,
+            as one JSON object's text (``{"apikey": "..."}``).
+
+        Raises:
+            KeyError: No such row.
+        """
+        ...
+
+    def pick(self, *, org_id: str, user_id: Optional[str], pipeline_key: str, node_id: str) -> Optional[str]:
+        """
+        The row a person picked for one node of one pipeline.
+
+        Args:
+            org_id: The org.
+            user_id: The person.
+            pipeline_key: The pipeline (``<developerId>.<pipeId>``).
+            node_id: The node's id in that pipeline.
+
+        Returns:
+            The row's id, or None when the person picked none.
+        """
+        ...
+
+    def set_pick(self, *, org_id: str, user_id: Optional[str], pipeline_key: str, node_id: str, row_id: str) -> None:
+        """
+        Keep a person's pick for one node of one pipeline, replacing an earlier one.
+
+        Args:
+            org_id: The org.
+            user_id: The person.
+            pipeline_key: The pipeline (``<developerId>.<pipeId>``).
+            node_id: The node's id in that pipeline.
+            row_id: The row picked.
+        """
+        ...
+
+
+# The one registered backend. Written by the server's start and the SaaS
+# extension's load, read from the server's loop, its worker threads and the
+# proxy's thread
+_lock = threading.Lock()
+_backend: Optional[KeyringBackend] = None
+
+
+def set_keyring_backend(backend: Optional[KeyringBackend]) -> None:
+    """
+    Register the keyring store, replacing any earlier one.
+
+    Args:
+        backend: The store, or None to remove it (every credential then fails closed).
+    """
+    global _backend
+    with _lock:
+        _backend = backend
+
+
+def keyring_backend() -> Optional[KeyringBackend]:
+    """
+    The registered keyring store.
+
+    Returns:
+        The store, or None when none is registered.
+    """
+    with _lock:
+        return _backend

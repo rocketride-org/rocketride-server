@@ -71,6 +71,12 @@ EDITOR_OWNED_KEYS = frozenset({'name'})
 # it before a node runs, so the resolver skips it rather than reporting it
 ENGINE_OWNED_KEYS = frozenset({'secureParameters'})
 
+#: Written by the server, never by a node author or a pipeline: the root key
+#: under which a node whose service declares ``credentials`` finds its
+#: credential's resolved value (egress proxy plan §4), read by ``self.server``.
+#: The resolver skips it like the engine-owned section; it is no setting.
+CREDENTIAL_KEY = 'credential'
+
 #: Property types whose stored value is never validated: the resolved value of
 #: a constant is always its default, and the rest are credential- or
 #: upload-shaped placeholders the Phase 2 gateway owns.
@@ -997,7 +1003,7 @@ def _flatten_conn_config(
             if value is None:
                 continue
             _flatten_conn_config(value, f'{path}.', indexed, out, problems)
-        elif not prefix and (key in EDITOR_OWNED_KEYS or key in ENGINE_OWNED_KEYS):
+        elif not prefix and (key in EDITOR_OWNED_KEYS or key in ENGINE_OWNED_KEYS or key == CREDENTIAL_KEY):
             continue
         else:
             problems.append(f'unknown config key "{path}"')

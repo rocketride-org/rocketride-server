@@ -75,7 +75,7 @@ def _section(**overrides):
 
 def _account(**overrides):
     value = {
-        'account': 'work',
+        'node': 'work',
         'control': CONTROL_ID,
         'url': 'http://127.0.0.1:7480/h/openai/v1',
         'host': '127.0.0.1',
@@ -148,7 +148,7 @@ def test_a_url_secret_gets_the_label_filled_in():
     assert cred.url == f'http://127.0.0.1:7480/h/slack/hook/{HEX}~work~'
 
 
-@pytest.mark.parametrize('missing', ['control', 'account', 'url'])
+@pytest.mark.parametrize('missing', ['control', 'node', 'url'])
 def test_a_resolved_value_without_a_field_is_refused(missing):
     value = _account()
     del value[missing]

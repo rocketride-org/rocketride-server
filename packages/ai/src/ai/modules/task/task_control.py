@@ -62,7 +62,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Tuple
 
 from rocketride.types.task import TASK_METRICS, TASK_STATE, TASK_STATUS, TASK_STATUS_FLOW, TASK_TOKENS
-from rocketlib.config import ENGINE_OWNED_KEYS, ConfigError, _coerce, _type_error
+from rocketlib.config import CREDENTIAL_KEY, ENGINE_OWNED_KEYS, ConfigError, _coerce, _type_error
 
 from ai.account.audience import compose_owner, parse_audience
 from ai.account.roots import KIND_ORG, KIND_PUBLIC, KIND_TEAM, KIND_USER
@@ -253,8 +253,10 @@ def expand_note(note: Any, address: str, project_id: str) -> Any:
 
 if TYPE_CHECKING:
     from ai.account.file_store import DeclaredRoot
+    from ai.egress.keyring import AccountRef
 
     from .task_conn import TaskConn
+    from .task_credentials import NodeScopes
     from .task_engine import TaskEngine
 
 
@@ -870,6 +872,19 @@ class TaskControl:
             resolve to the same values, its env filled in, shares one
             IGlobal per node, however its spec spells them. It rides every
             frame's ``_caller.globalKey``; ``refresh_global_key`` recomputes it.
+        credentials: The keyring row each node with a credential runs on, by
+            node id (egress proxy plan §4), resolved with the spec from its
+            caller's pick (``task_credentials.select_account``). Not secret;
+            the egress proxy reads it for every label of this control.
+        credential_scopes: Each such node's scopes, by node id: the catalog
+            names its label carries and the targets read from its config (a
+            collection), kept for the approval (``NodeScopes``).
+        credential_values: The resolved value of each such node's
+            credential, by node id: what that node's config carries under the
+            reserved key ``credential`` (``{node, control, url, host, port,
+            user, verify, scopes}``, ``scopes`` the catalog names). It names
+            this control, so the global key hashes a control of its own for
+            a pipeline with one.
         parameters: The pipeline's ``parameters`` admission map (plan 5.2).
         trace_level: The control's trace level (plan 7.4).
         ttl: The control's idle ttl in seconds; 0 means no idle limit.
@@ -993,6 +1008,14 @@ class TaskControl:
     # from its environment chain (plan 6.2): org, env_team, the ledger user;
     # rides _caller.env
     env: Dict[str, str] = field(default_factory=dict)
+
+    # Each credentialed node's keyring row, scopes and resolved value, by node
+    # id (egress proxy plan §4), resolved with the spec. Each map is replaced
+    # whole, never changed in place: the egress proxy reads them from its own
+    # thread
+    credentials: Dict[str, 'AccountRef'] = field(default_factory=dict, repr=False, compare=False)
+    credential_scopes: Dict[str, 'NodeScopes'] = field(default_factory=dict, repr=False, compare=False)
+    credential_values: Dict[str, Dict[str, Any]] = field(default_factory=dict, repr=False, compare=False)
 
     # The RocketRide cloud databases this control's DB nodes may open, as
     # dsn_key -> the owner the account approved FOR THIS CONTROL'S RUN
@@ -1151,10 +1174,11 @@ class TaskControl:
         The config a binding's first frame carries to the engine: ``config`` by stack index, expanded for THIS control (plan 5.3).
 
         The ``${ROCKETRIDE_*}`` placeholders are filled from the control's own
-        env (resolved once from its environment chain, least privilege), and a
+        env (resolved once from its environment chain, least privilege), a
         leaf that was one whole placeholder takes its declared scalar type
-        (``typed_caller_config``); the engine builds this control's IGlobal
-        set from it and keeps nothing it cannot rebuild from the next open.
+        (``typed_caller_config``), and a node with a credential carries its
+        resolved value under ``credential``; the engine builds this control's
+        IGlobal set from it and keeps nothing it cannot rebuild from the next open.
 
         Returns:
             A new list, one config per component in stack order.
@@ -1178,7 +1202,9 @@ class TaskControl:
             view = self.param_views[component_id]
             if view is not None:
                 typed_caller_config(stored, expanded[index], view)
-        return expanded
+
+        # The credentialed nodes' values, which the stored config never holds
+        return self._with_credentials(expanded, components)
 
     def resolved_caller_config(self) -> List[Dict[str, Any]]:
         """
@@ -1193,10 +1219,12 @@ class TaskControl:
         those values, the stored ``secureParameters`` block verbatim where
         the spec carries one: the resolver skips it, yet the engine decrypts
         it into the node's values, so two configs apart only in an encrypted
-        secret are two keys. Each view is resolved here from the stored
-        config itself, never taken from the parameters map's cache. An entry
-        that is not a config object keys as the open carries it. What an
-        open carries is still ``caller_config()``.
+        secret are two keys; and, for a node with a credential, its resolved
+        value under ``credential``, which names this control, so such a
+        pipeline never shares an IGlobal with another control. Each view is
+        resolved here from the stored config itself, never taken from the
+        parameters map's cache. An entry that is not a config object keys as
+        the open carries it. What an open carries is still ``caller_config()``.
 
         Returns:
             A new list, one entry per component in stack order.
@@ -1231,7 +1259,41 @@ class TaskControl:
             # (the encrypted secrets), as the spec stores them: the same
             # helper the control match (config_hash) puts them back with
             resolved.append(with_engine_owned(filled, stored))
-        return resolved
+
+        # Step 6: each credentialed node's value, as the open carries it: it
+        # names this control, so such a pipeline keys an IGlobal of its own
+        return self._with_credentials(resolved, components)
+
+    def _with_credentials(self, entries: List[Any], components: List[Dict[str, Any]]) -> List[Any]:
+        """
+        Put each credentialed node's resolved value under ``credential`` in its entry; take the key out of every other.
+
+        The key is the server's (``rocketlib.config.CREDENTIAL_KEY``): a start
+        refuses a pipeline that writes it, and this keeps any entry from
+        carrying one the server did not put there.
+
+        Args:
+            entries: Config entries by stack index (``caller_config``'s or
+                ``resolved_caller_config``'s own copies), changed in place.
+            components: The components in the same stack order.
+
+        Returns:
+            ``entries``.
+        """
+        for index, component in enumerate(components):
+            if index >= len(entries):
+                break
+            value = self.credential_values.get(str(component.get('id') or ''))
+            entry = entries[index]
+            if value is None:
+                if isinstance(entry, dict):
+                    entry.pop(CREDENTIAL_KEY, None)
+                continue
+            # A component stored with no config still carries its credential
+            if not isinstance(entry, dict):
+                entry = entries[index] = {}
+            entry[CREDENTIAL_KEY] = copy.deepcopy(value)
+        return entries
 
     def refresh_global_key(self) -> str:
         """
@@ -1335,10 +1397,20 @@ class TaskControl:
         self.env = dict(spec.env)
         self.global_key = spec.global_key
 
-        # Step 3: what the check resolved for the run: its declared roots and
-        # the databases the account approved for it
+        # Step 3: what the check resolved for the run: its declared roots,
+        # the databases the account approved for it and each node's
+        # credential. A submit checks its spec on the call's own control, so
+        # its credential values name that control: they are this one's from
+        # here, and the key that hashes them is computed again
         self.roots = spec.roots
         self.db_approved = dict(spec.db_approved)
+        self.credentials = dict(spec.credentials)
+        self.credential_scopes = dict(spec.credential_scopes)
+        self.credential_values = {
+            node: {**copy.deepcopy(value), 'control': self.control_id} for node, value in spec.credential_values.items()
+        }
+        if self.credential_values and spec.control_id != self.control_id:
+            self.global_key = global_key_of(self.resolved_caller_config())
 
     @property
     def moved(self) -> bool:
