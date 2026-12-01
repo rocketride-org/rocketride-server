@@ -46,12 +46,20 @@
  * CONTAINER owns the config, dirty tracking, what Save does, and — for the
  * expose chip — the pipeline's `parameters` map. Hosts without OAuth flows
  * mount it without an OAuthEnvProvider and the login buttons render disabled.
+ *
+ * A schema with a `credentials` block gets the node's credential line at the
+ * top (mockup M-3.9), and the credential's own fields are kept out of the
+ * node's properties: they belong to the credential, typed in its Add form and
+ * kept in the keyring. The line reaches the keyring through a
+ * CredentialsProvider; a host without one shows a plain note there.
  */
 
 import { CSSProperties, ReactNode, forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { ServiceParamDescriptor, ServiceProperty } from 'rocketride';
 import { Button, commonStyles } from 'shell';
 
+import CredentialLine from './credential-picker/CredentialLine';
+import { withoutCredentialFields } from './credential-picker/model';
 import { IConfigTree, INodeSchema, clearSecure, deleteAtPath, dottedNames, effectiveValue, enumOptions, getAtPath, isFlagged, isGroup, isStoredSecurely, leafKind, paramDescriptor, selectorBranches, setAtPath } from './model';
 import { IConfigProblem, validateConfig } from './validate';
 import ArrayWidget from './widgets/ArrayWidget';
@@ -135,7 +143,7 @@ export interface INodeConfigExposure {
 
 /** Props for {@link NodeConfigForm}. */
 export interface INodeConfigFormProps {
-	/** The service's resolved schema (`properties` with paths, `params`). */
+	/** The service's resolved schema (`properties` with paths, `params`, a `credentials` block). */
 	schema: INodeSchema;
 	/** The node's stored config — the container owns it. */
 	config: IConfigTree;
@@ -177,10 +185,13 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	const [submitted, setSubmitted] = useState(false);
 	const [exposingPath, setExposingPath] = useState<string | null>(null);
 
+	// The node's own schema: a credential's fields do not render here, and the
+	// validator leaves them out by the same rule
+	const ownSchema = useMemo(() => withoutCredentialFields(schema), [schema]);
 	const problems = useMemo(() => validateConfig(schema, config), [schema, config]);
 	const problemAt = useMemo(() => new Map(problems.map((problem) => [problem.path, problem.message])), [problems]);
 	// Declared names holding a dot ("gpt-5.2") segment as one key
-	const dotted = useMemo(() => dottedNames(schema.properties), [schema.properties]);
+	const dotted = useMemo(() => dottedNames(ownSchema.properties), [ownSchema.properties]);
 
 	// Edits apply to the LATEST config, not the one a callback closed over: an
 	// upload finishing after another field changed must not undo that change.
@@ -235,7 +246,7 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 
 	/** The expose-chip state of a leaf, when it is a `param` and the host owns a map. */
 	const exposeFor = (path: string): { publicName?: string; onClick: () => void } | undefined => {
-		if (!exposure || !paramDescriptor(schema, path)) return undefined;
+		if (!exposure || !paramDescriptor(ownSchema, path)) return undefined;
 		const target = `${exposure.nodeId}.${path}`;
 		const publicName = Object.entries(exposure.parameters).find(([, candidate]) => candidate === target)?.[0];
 		return { publicName, onClick: () => setExposingPath(path) };
@@ -373,11 +384,15 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	};
 
 	// --- Expose dialog -------------------------------------------------------
-	const exposing: ServiceParamDescriptor | undefined = exposingPath && exposure ? paramDescriptor(schema, exposingPath) : undefined;
+	const exposing: ServiceParamDescriptor | undefined = exposingPath && exposure ? paramDescriptor(ownSchema, exposingPath) : undefined;
 
 	return (
 		<div>
-			{render(schema.properties, '')}
+			{/* The node's credential line, first (mockup M-3.11); keyed by node so a
+			    switch to another node starts it afresh. */}
+			{schema.credentials && <CredentialLine key={nodeId ?? 'node'} decl={schema.credentials} nodeId={nodeId} disabled={disabled} />}
+
+			{render(ownSchema.properties, '')}
 
 			{/* Env-var autocomplete hint. */}
 			{envKeys.length > 0 && <div style={styles.envHint}>Type $&#123; in a field to pick from your variables</div>}

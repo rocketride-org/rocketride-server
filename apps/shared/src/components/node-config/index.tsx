@@ -53,6 +53,15 @@ export type { IConfigProblem } from './validate';
 export { PUBLIC_NAME_PATTERN, publicNameProblem, describeParam } from './widgets/ExposeNameDialog';
 export { oauthProviderOf } from './widgets/OAuthWidget';
 export type { OAuthProvider } from './widgets/OAuthWidget';
+// The per-node credential picker: the keyring seam, its context and stand-in,
+// and the block reader a container builds the form's schema with
+export { CredentialsProvider, useCredentialsHost } from './credential-picker/CredentialsContext';
+export type { ICredentialsHost, ICredentialsProviderProps } from './credential-picker/CredentialsContext';
+export type { CredentialsApi, CredentialSummary, CredentialScope, CredentialTestResult, CreateCredentialInput, NodeCredentialState } from './credential-picker/api';
+export { createMemoryCredentialsApi } from './credential-picker/memoryApi';
+export type { MemoryCredentialsApi, IMemoryCredentialsOptions, IMemoryOwnerNames } from './credential-picker/memoryApi';
+export { credentialsDeclOf, withoutCredentialFields } from './credential-picker/model';
+export type { ICredentialsDecl } from './credential-picker/model';
 
 // =============================================================================
 // Validation-response helper
