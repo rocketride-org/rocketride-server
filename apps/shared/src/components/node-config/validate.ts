@@ -35,6 +35,7 @@
 
 import type { ServiceProperty } from 'rocketride';
 
+import { credentialsDeclOf, withoutCredentialFields } from './credential-picker/model';
 import { EDITOR_OWNED_KEYS, ENGINE_OWNED_KEYS, IConfigTree, ILeafEntry, INodeSchema, UNCHECKED_TYPES, arrayItem, dottedNames, effectiveValue, enumValues, flattenLeaves, hasPlaceholder, isFlagged, isGroup, isReachable, isSelector, isStoredSecurely, splitPath } from './model';
 
 // =============================================================================
@@ -135,19 +136,25 @@ function typeMismatch(kind: string, value: unknown): string | null {
  * Validates a node's stored config against its resolved schema — the rules of
  * `rocketlib.resolveConfig`, minus the flatten (the form never needs the view).
  *
+ * Step 0: a declared credential's fields are the credential's, typed in its
+ * Add form and kept in the keyring, so they are not the node's to validate.
  * Step 1: every stored key must have a place in the schema (a leaf or a
  * group/branch prefix); root `name` and `secureParameters` are tolerated.
  * Step 2: a reachable selector must hold a declared branch.
  * Step 3: every reachable leaf validates against its descriptor. A secret
  * whose value is held encrypted by the engine satisfies its requirement.
  *
- * @param schema - The service's resolved schema.
+ * @param schema - The service's resolved schema (or the full service definition).
  * @param config - The node's stored config.
  * @returns The problems, empty when the config is valid.
  */
 export function validateConfig(schema: Partial<INodeSchema> | undefined, config: IConfigTree | undefined): IConfigProblem[] {
-	const properties = schema?.properties;
-	if (!Array.isArray(properties)) return [];
+	const declared = schema?.properties;
+	if (!schema || !Array.isArray(declared)) return [];
+
+	// Step 0: the node's own properties, without a declared credential's fields
+	const credentials = credentialsDeclOf(schema);
+	const properties = credentials ? withoutCredentialFields({ properties: declared, credentials }).properties : declared;
 	const problems: IConfigProblem[] = [];
 
 	const leaves = flattenLeaves(properties);
