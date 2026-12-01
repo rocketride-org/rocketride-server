@@ -1444,8 +1444,8 @@ def test_usage_added_for_a_control_is_posted_at_the_next_report(fake_psutil, no_
     """add_control_usage: converted at the rates, posted under the control with requests=0; an unknown control's is dropped."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
     tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(0.0, 0.0, 0.0, False)))
-    tm.add_control_usage('a', timers={'gpu_compute': 100.0})
-    tm.add_control_usage('nobody', timers={'gpu_compute': 100.0})
+    assert tm.add_control_usage('a', timers={'gpu_compute': 100.0}) is True
+    assert tm.add_control_usage('nobody', timers={'gpu_compute': 100.0}) is False  # dropped, and says so
     _report(tm, monkeypatch)
 
     assert ('a', {'tokens': 0.5}, 0) in posts  # 100 ms at 0.005 tokens/ms

@@ -575,6 +575,7 @@ def create_http_app(
         # streams through untouched
         content = None
         length = request.headers.get('content-length', '')
+        prepared_length = 0
         if (
             provider.include_usage
             and request.method == 'POST'
@@ -587,7 +588,9 @@ def create_http_app(
             content = add_stream_usage(original) or original
             headers = [(k, v) for k, v in headers if k.lower() != 'content-length']
             headers.append(('content-length', str(len(content))))
-            traffic.bytes_out = len(content)
+            # Counted once the provider has it (below): a request refused or
+            # unreachable before sending sent none of this body
+            prepared_length = len(content)
         elif has_body:
 
             async def counted() -> AsyncIterator[bytes]:
@@ -603,6 +606,8 @@ def create_http_app(
         # and still metered and audited: part of the body may have gone out
         try:
             response = await client.send(upstream, stream=True)
+            # A prepared body is all on the wire once the provider answers
+            traffic.bytes_out += prepared_length
         except DestinationRefused as error:
             return unreached(_error(403, 'destination_refused', str(error)))
         except httpx.TimeoutException:

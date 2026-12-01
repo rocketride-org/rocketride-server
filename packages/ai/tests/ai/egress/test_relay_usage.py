@@ -491,7 +491,7 @@ def test_the_usage_in_a_chunk_the_engine_hung_up_on_is_still_metered():
 SECRET = 'sk-REAL-audit'
 
 
-async def _through(provider, path, *, placement, origin, headers=None, content=None):
+async def _through(provider, path, *, placement, origin, headers=None, content=None, include_usage=False):
     """
     One POST through the relay's app, the provider a stand-in transport.
 
@@ -515,7 +515,7 @@ async def _through(provider, path, *, placement, origin, headers=None, content=N
     client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
     app = create_http_app(
         identity=Identity(),
-        catalog=Catalog([Provider('acme', placement, usage='openai')]),
+        catalog=Catalog([Provider('acme', placement, usage='openai', include_usage=include_usage)]),
         client=client,
         meter=lambda grant, traffic: metered.append(traffic),
     )
@@ -610,3 +610,29 @@ def test_an_upstream_not_reached_is_still_metered_with_the_proxys_status(failure
     assert (traffic.status, traffic.usage, traffic.bytes_in) == (status, None, 0)
     assert (traffic.control_id, traffic.node_id, traffic.engine_id) == (f'=control/{HEX}', 'work', 'e7')
     assert f'status={status}' in traffic.audit()
+
+
+def test_a_prepared_body_refused_before_sending_counts_no_bytes_out():
+    # An include_usage request's body is prepared whole; refused before the
+    # provider has it, none of it went out
+    async def provider(request):
+        raise DestinationRefused('a private address')
+
+    response, metered, _ = asyncio.run(
+        _through(
+            provider,
+            '/h/acme/v1/chat/completions',
+            placement=Placement('header', 'authorization', 'Bearer '),
+            origin='https://provider.example',
+            headers={
+                'x-rr-credential': str(Label(HEX, 'work')),
+                'x-rr-engine': TOKEN,
+                'content-type': 'application/json',
+            },
+            content=b'{"model": "gpt-4o", "stream": true, "messages": []}',
+            include_usage=True,
+        )
+    )
+    assert response.status_code == 403
+    (traffic,) = metered
+    assert traffic.bytes_out == 0

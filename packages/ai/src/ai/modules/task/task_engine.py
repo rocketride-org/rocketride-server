@@ -3722,14 +3722,15 @@ class TaskEngine(DAPBase):
             counters: Counts per metric name.
 
         Returns:
-            False when this launch has no metrics (not started yet, ended, or
-            their start failed), so nothing was booked.
+            True when booked. False when this launch has no metrics (not started
+            yet, ended, or their start failed) or the metrics dropped it (no
+            request of the control on this launch yet), so nothing was booked.
         """
         metrics = self._task_metrics
         if metrics is None:
             return False
-        metrics.add_control_usage(control_key, timers=timers, counters=counters)
-        return True
+        # The metrics drop usage for a control with no request on this launch yet
+        return metrics.add_control_usage(control_key, timers=timers, counters=counters)
 
     @property
     def ages(self) -> bool:
