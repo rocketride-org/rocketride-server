@@ -12,8 +12,9 @@ tool may be another agent, whose own run needs workers too. On the node
 engine's one shared pool, parent calls waiting on nested runs can hold every
 worker, and the nested runs never start. Each run gets a metered pool of its
 own instead (``_run_on_own_pool``). These tests run the real ``rocketlib``
-process API with the shared pool cut down to one worker, so a nested run that
-waits on it fails at once instead of hanging.
+process API with every pool cut down to one worker, the shared one and each
+run's own, so a nested run that waits on the shared pool, or on one pool every
+run reuses, fails at once instead of hanging.
 """
 
 from __future__ import annotations
@@ -40,9 +41,16 @@ def adapter():
 
 @pytest.fixture
 def one_worker(monkeypatch):
-    """The node engine's shared pool with a single worker; shut down after the test."""
+    """Every pool with a single worker: the node engine's shared one (shut down after the test) and each new_executor's."""
     shared = process.MeteredExecutor(max_workers=1)
     monkeypatch.setattr(process, 'METERED_EXECUTOR', shared)
+    monkeypatch.setattr(
+        process.ProcessApi,
+        'new_executor',
+        lambda self, max_workers=None, thread_name_prefix='rr-process': process.MeteredExecutor(
+            max_workers=1, thread_name_prefix=thread_name_prefix
+        ),
+    )
     yield shared
     shared.shutdown(wait=True)
 

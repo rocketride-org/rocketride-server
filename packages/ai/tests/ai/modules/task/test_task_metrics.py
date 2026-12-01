@@ -1201,6 +1201,85 @@ def test_a_childs_cpu_charged_before_the_engines_total_shows_it_is_charged_once(
     assert _cpu_shares(posts) == pytest.approx({'b': 0.4})
 
 
+def test_a_childs_cpu_seen_before_its_tree_is_claimed_is_charged_once_to_its_request(fake_psutil, no_gpu, monkeypatch):
+    """X's tree 3 closes with a 500 ms child before its claim lands, and the engine's total already shows the child.
+
+    The 500 ms is held out of A's share while the claim is pending, then
+    charged to X alone when it lands; nothing is left carried.
+    """
+    owners = {2: 'a'}
+    tm, _, posts = _engine_metrics(fake_psutil, owners)
+    tm.merge_subprocess_metrics(_snapshot(200.0, 500.0, t2=(200.0, 0.0, 0.0, False), t3=(0.0, 500.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.2})
+    posts.clear()
+
+    owners[3] = 'x'  # the claim lands
+    tm.merge_subprocess_metrics(_snapshot(600.0, 500.0, t2=(600.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.4, 'x': 0.5})
+    assert tm._children_ahead_ms == 0.0
+
+
+def test_an_open_trees_child_cpu_waits_for_its_claim(fake_psutil, no_gpu, monkeypatch):
+    """The same while the tree is still open: its child's 500 ms, then 800 ms, is X's alone once claimed."""
+    owners = {2: 'a'}
+    tm, _, posts = _engine_metrics(fake_psutil, owners)
+    tm.merge_subprocess_metrics(_snapshot(200.0, 500.0, t2=(200.0, 0.0, 0.0, False), t3=(0.0, 500.0, 0.0, False)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.2})
+    posts.clear()
+
+    owners[3] = 'x'
+    tm.merge_subprocess_metrics(_snapshot(600.0, 800.0, t2=(600.0, 0.0, 0.0, False), t3=(0.0, 800.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.4, 'x': 0.8})
+    assert tm._children_ahead_ms == 0.0
+
+
+def test_the_child_cpu_held_for_a_tree_given_up_joins_the_split(fake_psutil, no_gpu, monkeypatch):
+    """An orphan past its grace is the engine's own work: the 500 ms held for it is split with the rest then."""
+    tm, _, posts = _engine_metrics(fake_psutil, {2: 'a'})
+    tm.merge_subprocess_metrics(_snapshot(100.0, 500.0, t2=(100.0, 0.0, 0.0, False), t3=(0.0, 500.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.1})
+    posts.clear()
+
+    bucket, arrived = tm._orphans[3]
+    tm._orphans[3] = (bucket, arrived - task_metrics.CONST_ORPHAN_BUCKET_SECONDS - 1.0)  # its grace lapses
+    tm.merge_subprocess_metrics(_snapshot(200.0, 500.0, t2=(200.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.6})
+
+
+def test_the_final_report_splits_the_child_cpu_held_for_trees_still_unclaimed(fake_psutil, no_gpu, monkeypatch):
+    """No claim can land after the engine's last report: what is still held joins the rest it splits."""
+    tm, _, posts = _engine_metrics(fake_psutil, {2: 'a'})
+    tm.merge_subprocess_metrics(_snapshot(100.0, 500.0, t2=(100.0, 0.0, 0.0, False), t3=(0.0, 500.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    posts.clear()
+
+    tm.merge_subprocess_metrics(_snapshot(200.0, 500.0, t2=(200.0, 0.0, 0.0, True)))
+    asyncio.run(tm.stop_monitoring())
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.6})
+
+
+def test_the_tasks_shared_cpu_tokens_keep_the_rate_each_share_was_posted_at(fake_psutil, no_gpu, monkeypatch):
+    """1 s at 0.001 tokens/ms, then 1 s at 0.002: the callers were posted 3 tokens, and the task shows 3, not 4."""
+    import sys
+
+    tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(100.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+    rates = {**_TEST_BILLING_RATES, 'cpu_compute': 0.002}
+    monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', rates)
+    tm.merge_subprocess_metrics(_snapshot(2000.0, 0.0, t1=(200.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+
+    assert _cpu_shares(posts) == pytest.approx({'a': 3.0})
+    assert status.tokens.cpu_utilization == pytest.approx(3.0)
+
+
 def test_a_late_open_copy_of_a_closed_tree_never_opens_it_again(fake_psutil, no_gpu, monkeypatch):
     """A snapshot built before tree 1 closed and sent after the closing one: A's split counts its final 500 ms once."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})

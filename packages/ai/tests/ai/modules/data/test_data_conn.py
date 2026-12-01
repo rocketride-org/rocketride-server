@@ -1944,6 +1944,102 @@ async def test_a_borrowed_pipes_put_back_is_booked_to_its_tree_before_the_hold(f
     assert events[5][2] >= 150.0
 
 
+def test_a_put_back_that_fails_still_ends_the_request(monkeypatch):
+    """A node's endInstance raising inside putPipe: the hold is still booked, so the request's tree closes."""
+    monkeypatch.setattr(data_conn, 'monitorCompleted', lambda size: None)
+    monkeypatch.setattr(data_conn, 'monitorFailed', lambda size: None)
+    holds = []
+    conn = _make_conn()
+    conn._target.putPipe.side_effect = RuntimeError('endInstance failed')
+    conn._record_hold = lambda started, bytes_in, trace_id=None: holds.append((started, bytes_in, trace_id))
+
+    conn._cleanup_pipe(DataConnPipe(pipe_id=4, pipe=MagicMock(), trace_id=7, hold_started=1.0, written=12))
+
+    # The request ended, and the put-back's error was logged, not raised
+    assert holds == [(1.0, 12, 7)]
+    assert any('endInstance failed' in str(call.args) for call in conn.debug_message.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_a_borrowed_pipe_whose_put_back_fails_still_ends_the_request(fresh_metrics):
+    """A node's endInstance raising inside putPipe: the hold is still booked, then the error reaches the caller."""
+    events = []
+
+    def invoke(param):
+        param.output = 'done'
+
+    def put_pipe(pipe):
+        events.append('put')
+        raise RuntimeError('endInstance failed')
+
+    conn, _ = _tool_conn(events, invoke)
+    conn._server._target.putPipe.side_effect = put_pipe
+
+    with pytest.raises(RuntimeError, match='endInstance failed'):
+        await conn._tool(
+            {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+            {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1'}},
+        )
+    assert events == ['BEGIN', 'ENTER', 'LEAVE', 'END', 'put', ('hold', 21)]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_open_books_its_cpu_to_the_tree_before_the_hold_closes_it(fresh_metrics, monkeypatch):
+    """A node refusing the object at open: the step's CPU is in the tree when the hold closes it, not booked after."""
+    conn = _make_conn()
+    pipe = MagicMock(pipeId=7, traceId=3)
+
+    def refuse(entry):
+        _busy(0.2)
+        raise RuntimeError('the object was refused')
+
+    pipe.open.side_effect = refuse
+    target = MagicMock()
+    target.getPipe.return_value = pipe
+    conn._server._target = target
+    conn._pipe_sem = asyncio.Semaphore(2)
+    conn._thread_count = 2
+    conn._pipe_map = {}
+    conn._pipe_timeout = 60
+    conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
+    conn._determine_lane = lambda mime, p: 'raw'
+    conn._warn_on_unconsumed_lane = lambda *a: None
+    monkeypatch.setattr(data_conn, 'getObject', lambda obj: MagicMock(hasSize=False))
+    holds = []
+    conn._record_hold = lambda started, bytes_in, trace_id=None: holds.append(
+        (trace_id, fresh_metrics.trace_timer(trace_id, 'cpu_thread'))
+    )
+
+    with pytest.raises(RuntimeError, match='the object was refused'):
+        await conn._open(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+            {'object': {'name': 'x'}, 'mimeType': 'application/octet-stream', '_caller': {'userId': 'u1'}},
+        )
+
+    # The pipe went back, and the hold that closes its tree found the open's CPU already there
+    target.putPipe.assert_called_once_with(pipe)
+    assert len(holds) == 1 and holds[0][0] == 3
+    assert holds[0][1] >= 150.0
+
+
+def test_record_hold_closes_the_tree_even_when_its_pool_items_fail_to_go_back(fresh_metrics, monkeypatch):
+    """HELD.request_ended raising (a pool item that will not close) still leaves the request's tree closed."""
+    import time
+
+    held = MagicMock()
+    held.request_ended.side_effect = RuntimeError('the pool item would not close')
+    monkeypatch.setattr(data_conn, 'HELD', held)
+    monkeypatch.setattr(data_conn, 'monitorMetrics', lambda report: None)
+
+    with pytest.raises(RuntimeError, match='would not close'):
+        DataConn._record_hold(time.perf_counter() - 0.05, 0, 7)
+
+    held.request_ended.assert_called_once_with(7)
+    tree = fresh_metrics.report()['traces']['7']
+    assert tree['closed'] is True
+    assert tree['timers']['hold_time'] >= 50.0
+
+
 # ---------------------------------------------------------------------------
 # release — the server ends a global key's IGlobals on every node
 # ---------------------------------------------------------------------------

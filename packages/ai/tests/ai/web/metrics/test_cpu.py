@@ -116,6 +116,18 @@ class TestEngineCpuReader:
         assert reader() == {'children_cpu_ms': 5.0, 'busy_cpu_ms': 10.0}
         assert reader() == {'children_cpu_ms': 5.0, 'busy_cpu_ms': 25.0}
 
+    def test_each_walk_books_the_linked_children_first(self, monkeypatch):
+        """The linked children's CPU is booked to their requests just before each walk; a reused read books nothing."""
+        steps = []
+        monkeypatch.setattr(cpu, 'CHILDREN', SimpleNamespace(sample=lambda: steps.append('sample')))
+        monkeypatch.setattr(cpu, 'children_cpu_ms', lambda: steps.append('walk') or 0.0)
+        monkeypatch.setattr(cpu, 'busy_cpu_ms', lambda: None)
+        moments = iter([0.0, 0.5, 1.0])
+        reader = cpu.EngineCpuReader(min_gap=1.0, clock=lambda: next(moments))
+        for _ in range(3):
+            reader()
+        assert steps == ['sample', 'walk', 'sample', 'walk']
+
     def test_busy_cpu_joins_the_block_when_provided(self, monkeypatch):
         monkeypatch.setattr(cpu, 'children_cpu_ms', lambda: 5.0)
         monkeypatch.setattr(cpu, 'busy_cpu_ms', lambda: 7.0)

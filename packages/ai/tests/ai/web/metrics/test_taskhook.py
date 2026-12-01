@@ -100,6 +100,21 @@ class TestHooks:
         taskhook.taskMetricsEnd('task')
         assert steps == ['start', 'stop', ('final', {'children_cpu_ms': 1.0})]
 
+    def test_the_engine_pools_close_before_the_final_sample_and_snapshot(self, hooked, monkeypatch):
+        """The pools' processes end first, so the final sample books their CPU and the final snapshot carries it."""
+        steps = []
+        monkeypatch.setattr(
+            taskhook, '_periodic', SimpleNamespace(start=lambda: None, stop=lambda: steps.append('stop'))
+        )
+        monkeypatch.setattr(taskhook, 'ENGINE_POOLS', SimpleNamespace(close=lambda: steps.append('pools')))
+        monkeypatch.setattr(taskhook, 'CHILDREN', SimpleNamespace(sample=lambda: steps.append('sample')))
+        monkeypatch.setattr(taskhook, 'EngineCpuReader', lambda: lambda: {'children_cpu_ms': 0.0})
+        monkeypatch.setattr(taskhook, 'monitorMetrics', lambda report: steps.append('final'))
+
+        taskhook.taskMetricsEnd('task')
+
+        assert steps == ['stop', 'pools', 'sample', 'final']
+
     def test_the_final_snapshot_reads_the_engine_afresh(self, hooked, monkeypatch):
         """A snapshot within the gap reuses the last walk; the final one walks again, whatever the gap."""
         _manager, sent, _arrived = hooked

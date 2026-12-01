@@ -1047,11 +1047,16 @@ class DataConn(DAPConn):
 
             # Return pipe to the endpoint for reuse, its close work booked to
             # the request; the hold ends here, and its snapshot goes out
-            # outside the request's stopwatch
+            # outside the request's stopwatch. A put-back that fails (a
+            # node's endInstance raising) still ends the request: its hold
+            # is booked, its pool items go back and its tree closes
             if conn_pipe.pipe:
-                self._put_back(self._require_target(), conn_pipe.pipe, conn_pipe.trace_id)
-                self.debug_message(f'Returned pipe {conn_pipe.pipe_id} to endpoint')
-                self._record_hold(conn_pipe.hold_started, conn_pipe.written, conn_pipe.trace_id)
+                target = self._require_target()
+                try:
+                    self._put_back(target, conn_pipe.pipe, conn_pipe.trace_id)
+                    self.debug_message(f'Returned pipe {conn_pipe.pipe_id} to endpoint')
+                finally:
+                    self._record_hold(conn_pipe.hold_started, conn_pipe.written, conn_pipe.trace_id)
 
             # Release the entry
             if conn_pipe.entry:
@@ -1959,10 +1964,13 @@ class DataConn(DAPConn):
             return self._exec_request(pipe.traceId, lambda: self._tool_exec(pipe, call, None))
         finally:
             # Read before putPipe: the slot may be re-stamped by another binding at once.
-            # Its endInstance pass is the call's work, booked before the hold closes the tree
+            # Its endInstance pass is the call's work, booked before the hold closes the tree;
+            # a put-back that fails still ends the request, and its error then propagates
             trace_id = pipe.traceId
-            self._put_back(self._target, pipe, trace_id)
-            self._record_hold(hold_started, 0, trace_id)
+            try:
+                self._put_back(self._target, pipe, trace_id)
+            finally:
+                self._record_hold(hold_started, 0, trace_id)
 
     def _tool_exec(self, pipe: Any, call: ToolCall, conn_pipe: Optional[DataConnPipe]) -> Tuple[Any, int]:
         """

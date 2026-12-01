@@ -383,11 +383,12 @@ def _close_pools(node_global: Any) -> None:
             api.close()
 
 
-#: The node globals whose beginGlobal or endGlobal is running in this context (a subclass hook's super() runs plain)
+#: The (node global, hook name) pairs whose beginGlobal or endGlobal is running in this
+#: context: a subclass hook's super() into the same hook runs plain
 _IN_GLOBAL_HOOK: contextvars.ContextVar[frozenset] = contextvars.ContextVar('rr_in_global_hook', default=frozenset())
 
 
-def _global_hook(fn: Callable[..., Any], closes_pools: bool) -> Callable[..., Any]:
+def _global_hook(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
     """
     Wrap a node's ``beginGlobal`` or ``endGlobal`` to run as engine work.
 
@@ -395,25 +396,29 @@ def _global_hook(fn: Callable[..., Any], closes_pools: bool) -> Callable[..., An
     first or last, but it serves every control that shares it: the hook runs
     with no request current (``rocketlib.process.engine_work``). After the
     outermost ``endGlobal`` the node global's pools close, however it ended;
-    a subclass hook calling ``super()`` runs the base's hook plain.
+    a subclass hook calling ``super()`` into the same hook runs the base's
+    hook plain. Each hook is tracked on its own, so an ``endGlobal`` called
+    inside ``beginGlobal`` (to undo a failed start) still closes the pools.
 
     Args:
         fn: The node's hook.
-        closes_pools: True for ``endGlobal``.
+        name: The hook's name: ``beginGlobal`` or ``endGlobal``.
 
     Returns:
         The wrapped hook.
     """
+    closes_pools = name == 'endGlobal'
 
     @functools.wraps(fn)
     def hook(self, *args: Any, **kwargs: Any) -> Any:
         running = _IN_GLOBAL_HOOK.get()
-        if id(self) in running:
+        key = (id(self), name)
+        if key in running:
             return fn(self, *args, **kwargs)
 
         from .process import engine_work
 
-        token = _IN_GLOBAL_HOOK.set(running | {id(self)})
+        token = _IN_GLOBAL_HOOK.set(running | {key})
         try:
             with engine_work():
                 try:
@@ -577,10 +582,10 @@ class IGlobalBase:
     def __init_subclass__(cls, **kwargs):
         """Run the subclass's ``beginGlobal`` and ``endGlobal`` as engine work, and close its pools after ``endGlobal``."""
         super().__init_subclass__(**kwargs)
-        for name, closes_pools in (('beginGlobal', False), ('endGlobal', True)):
+        for name in ('beginGlobal', 'endGlobal'):
             fn = cls.__dict__.get(name)
             if callable(fn) and not getattr(fn, '__rr_global_hook__', False):
-                setattr(cls, name, _global_hook(fn, closes_pools))
+                setattr(cls, name, _global_hook(fn, name))
 
     # -------------------
     # These the following are all overridable by
@@ -596,9 +601,10 @@ class IGlobalBase:
         """
         Clean up global resources at the end of execution.
         """
-        # Reached through a subclass's super(): the subclass may still use its
-        # pools after this returns, and its wrapper closes them when it ends
-        if id(self) not in _IN_GLOBAL_HOOK.get():
+        # Reached through a subclass's super() from its endGlobal: the subclass
+        # may still use its pools after this returns, and its wrapper closes
+        # them when it ends
+        if (id(self), 'endGlobal') not in _IN_GLOBAL_HOOK.get():
             _close_pools(self)
 
 

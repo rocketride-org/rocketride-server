@@ -437,13 +437,21 @@ class TaskMetrics:
         # On a shared engine: the child CPU charged to requests directly that
         # the engine's children total has not shown yet, ms
         self._children_ahead_ms: float = 0.0
+        # The child CPU (ms) of each open tree nobody has claimed yet. With
+        # the closed ones waiting in _orphans, it is a request's CPU whose
+        # payer is not known yet: held out of the split until the claim lands
+        # (then charged to that request directly) or the tree is given up
+        self._unclaimed: Dict[int, float] = {}
+        # That held CPU, as the last report counted it
+        self._held_children_ms: float = 0.0
         # Per control on this engine: what its requests measured, the weights
         # of its share of a shared engine's CPU
         self._controls: Dict[str, ControlUsage] = {}
         # A private engine's CPU, all its owner's: ms so far
         self._owner_cpu_ms: float = 0.0
-        # A shared engine's CPU charged to its callers so far, ms (the task's tokens show it)
-        self._shared_cpu_ms: float = 0.0
+        # A shared engine's CPU charged to its callers so far, in tokens, each
+        # share at the rate it was posted at (the task's tokens show it)
+        self._shared_cpu_tokens: float = 0.0
         # The ops stream, and the health line the last split found (sent by the report)
         self._ops = ops
         self._health: Optional[Dict[str, float]] = None
@@ -820,16 +828,20 @@ class TaskMetrics:
         # engine reports its own CPU, the figures are what the reports bill:
         # the owner's CPU on a private engine, the callers' shares on a shared
         # one, and no memory (not charged); the psutil sample stays the
-        # dashboard's CPU percent only
+        # dashboard's CPU percent only. The owner's ms are priced at today's
+        # rate, as its cumulative debit line is; the callers' shares are the
+        # tokens they were posted as, each at its own report's rate
+        shared_tokens = 0.0
         if 'busy_cpu_ms' in self._engine_block:
-            cpu_ms = self._owner_cpu_ms + self._shared_cpu_ms
+            cpu_ms = self._owner_cpu_ms
+            shared_tokens = self._shared_cpu_tokens
             memory_gb_sec = 0.0
         else:
             cpu_ms = self._cpu_seconds * 1000.0
             memory_gb_sec = self._memory_mb_seconds / 1024.0
 
         # OS-level token charges (rate is tokens-per-unit from DB)
-        cpu_tokens = cpu_ms * rates.get('cpu_compute', 0.0)
+        cpu_tokens = cpu_ms * rates.get('cpu_compute', 0.0) + shared_tokens
         memory_tokens = memory_gb_sec * rates.get('cpu_memory', 0.0)
 
         # GPU inference tokens (subprocess-reported timer in ms)
@@ -1048,8 +1060,16 @@ class TaskMetrics:
         # before the engine's children total (read at most once a second):
         # what the requests were charged ahead of the total is carried and
         # taken off the children's CPU of the reports to come, so the split
-        # never charges it again, and never takes it off the busy CPU
-        unlinked = children - direct - self._children_ahead_ms
+        # never charges it again, and never takes it off the busy CPU. The
+        # children of a tree nobody has claimed yet are a request's too: their
+        # CPU is held out until the claim lands, when it is charged directly
+        # and leaves what is held, or the tree is given up (the engine's own
+        # work, split with the rest)
+        held = sum(self._unclaimed.values()) + sum(
+            float((bucket.get('timers') or {}).get('cpu_child', 0.0)) for bucket, _arrived in self._orphans.values()
+        )
+        unlinked = children - direct - (held - self._held_children_ms) - self._children_ahead_ms
+        self._held_children_ms = held
         self._children_ahead_ms = max(0.0, -unlinked)
         rest = busy + max(0.0, unlinked)
         weights = {key: max(0.0, delta['cpu_thread']) for key, delta in deltas.items()}
@@ -1058,9 +1078,8 @@ class TaskMetrics:
         total_weight = sum(weights.values())
         for key, delta in deltas.items():
             ms = max(0.0, delta['cpu_child']) + (rest * weights[key] / total_weight if total_weight > 0 else 0.0)
-            if ms > 0:
-                self._shared_cpu_ms += ms
             if ms > 0 and rate > 0:
+                self._shared_cpu_tokens += ms * rate
                 self.usage_sink.post(self._controls[key].attribution, {'tokens': ms * rate}, requests=0)
         return True
 
@@ -1309,12 +1328,19 @@ class TaskMetrics:
                 trace_id = int(raw_id)
             except (TypeError, ValueError):
                 continue
-            if not self._take_bucket(trace_id, bucket):
+            if self._take_bucket(trace_id, bucket):
+                self._unclaimed.pop(trace_id, None)
+            elif bucket.get('closed'):
                 # Nobody has claimed the tree yet: a closed bucket waits for
                 # the claim (a borrowed tool pipe's arrives with the tool
-                # response); an open one comes again with the next snapshot
-                if bucket.get('closed'):
-                    self._orphans[trace_id] = (bucket, time.time())
+                # response)
+                self._orphans[trace_id] = (bucket, time.time())
+                self._unclaimed.pop(trace_id, None)
+            elif trace_id not in self._orphans:
+                # An open one comes again with the next snapshot; its child
+                # CPU so far is held out of the split until then
+                child_ms = float((bucket.get('timers') or {}).get('cpu_child', 0.0))
+                self._unclaimed[trace_id] = max(child_ms, self._unclaimed.get(trace_id, 0.0))
 
     def _take_bucket(self, trace_id: int, bucket: Dict[str, Any]) -> bool:
         """
@@ -1497,6 +1523,11 @@ class TaskMetrics:
             # A closed bucket still waiting for its claim is attributed now,
             # before the owner's final report subtracts it
             self._adopt_orphans()
+            # No claim can land after the final report: a tree still unclaimed
+            # is the engine's own work, and the child CPU held for it joins
+            # the rest this report splits
+            self._orphans.clear()
+            self._unclaimed.clear()
             await self._report_to_billing_system()
             await self.usage_sink.flush()
 

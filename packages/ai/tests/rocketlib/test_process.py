@@ -40,6 +40,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -200,6 +201,18 @@ class TestSubtreeCpu:
         root.children.return_value = [unreadable]  # never readable: every read leaves it out alike
         assert process.subtree_cpu_ms(10, whole=True) == pytest.approx(1000.0)
 
+    @pytest.mark.parametrize('failure', [_AccessDenied('denied'), _NoSuchProcess('gone')])
+    def test_a_process_whose_own_cpu_cannot_be_read_has_no_figure(self, fake_psutil, failure):
+        root = MagicMock()
+        root.cpu_times.side_effect = failure
+        root.children.return_value = []
+        fake_psutil.Process.return_value = root
+        assert process.subtree_cpu_ms(10) is None  # not a measured zero
+        assert process.subtree_cpu_ms(10, whole=True) is None
+        root.cpu_times.side_effect = None
+        root.cpu_times.return_value = _times(0.0, 0.0)
+        assert process.subtree_cpu_ms(10) == 0.0  # a process that used nothing still reads zero
+
 
 # ============================================================================
 # Child processes
@@ -269,12 +282,14 @@ class TestRun:
         with pytest.raises(subprocess.TimeoutExpired):
             process.ProcessApi().run([sys.executable, '-c', 'import time; time.sleep(30)'], timeout=3)
 
-    def test_conflicting_options_are_refused_before_a_child_starts(self, meter):
+    def test_conflicting_options_are_refused_before_a_child_starts(self, meter, monkeypatch):
+        started = MagicMock(side_effect=AssertionError('a child was started'))
+        monkeypatch.setattr(process, 'MeteredPopen', started)
         with pytest.raises(ValueError):
             process.ProcessApi().run([sys.executable, '-c', 'pass'], input='x', stdin=subprocess.PIPE)
         with pytest.raises(ValueError):
             process.ProcessApi().run([sys.executable, '-c', 'pass'], capture_output=True, stderr=subprocess.STDOUT)
-        assert meter.holds == {}
+        started.assert_not_called()
 
     @pytest.mark.skipif(os.name == 'nt', reason='Windows collects the output after the kill, as subprocess.run does')
     def test_a_timeout_is_kept_when_a_descendant_holds_the_output_open(self, meter):
@@ -337,11 +352,22 @@ class TestThreads:
         # The loop's shutdown left the shared pool running
         assert process.ProcessApi().submit(lambda: 'still running').result() == 'still running'
 
-    def test_run_async_waits_for_the_work_its_loop_left_running(self, meter):
-        finished = threading.Event()
+    def test_run_async_waits_for_the_work_its_loop_left_running(self, meter, monkeypatch):
+        release, finished = threading.Event(), threading.Event()
+        returned_before_the_work = []
+        shutdown = process._SharedExecutor.shutdown
+
+        def watched_shutdown(executor, wait=True, *, cancel_futures=False):
+            # The work may end only once the runner shuts its executor down
+            release.set()
+            shutdown(executor, wait, cancel_futures=cancel_futures)
+            if wait:
+                returned_before_the_work.append(not finished.is_set())
+
+        monkeypatch.setattr(process._SharedExecutor, 'shutdown', watched_shutdown)
 
         def work():
-            time.sleep(0.3)
+            assert release.wait(30)
             finished.set()
 
         async def main():
@@ -349,6 +375,7 @@ class TestThreads:
 
         process.ProcessApi().run_async(main())
         # As asyncio.run does: the loop's shutdown waited for its executor's work
+        assert returned_before_the_work == [False]
         assert finished.is_set()
 
     def test_a_pool_of_the_nodes_own_is_metered_and_shut_down_by_the_node(self, meter):
@@ -496,6 +523,53 @@ class TestLoops:
         finally:
             self._stop(loop, runner)
 
+    def test_a_task_made_inside_its_own_context_is_metered(self, meter):
+        meter.request.set(37)
+        loop = process.ProcessApi().new_event_loop()
+
+        async def work():
+            _burn(0.05)
+            return 'done'
+
+        try:
+            context = contextvars.copy_context()
+            task = context.run(loop.create_task, work(), context=context)  # made from inside the context it runs in
+            assert loop.run_until_complete(task) == 'done'
+        finally:
+            loop.close()
+        assert meter.total(37, 'cpu_thread') >= 30.0
+
+    def test_the_engines_own_meter_counts_each_ms_once(self, meter, monkeypatch):
+        """_metered, a loop's step meter and engine work through ai.web.metrics' meter, on metrics of the test's own."""
+        import ai.web.metrics as web_metrics
+        from ai.web.metrics.metrics import MetricsManager
+
+        fresh = MetricsManager()
+        monkeypatch.setattr(web_metrics, 'metrics', fresh)
+        monkeypatch.setattr(process, '_meter', web_metrics._MetricsProcessMeter())
+        api = process.ProcessApi()
+
+        async def step():
+            _burn(0.2)
+
+        def work():
+            with process.engine_work():  # a node global built on this thread: not the request's
+                _burn(0.2)
+            loop = api.new_event_loop()
+            try:
+                loop.run_until_complete(step())  # booked by the step meter, then kept off this thread's
+            finally:
+                loop.close()
+            _burn(0.05)
+
+        previous = fresh.set_current_trace(42)
+        try:
+            api.thread(work).join()
+        finally:
+            fresh.set_current_trace(previous)
+        # 200 for the step and 50 on the thread; engine work or a step counted twice would add 200
+        assert 200.0 <= fresh.trace_timer(42, 'cpu_thread') < 380.0
+
     def test_engine_work_inside_a_step_is_not_the_requests(self, meter):
         meter.request.set(36)
         loop = process.ProcessApi().new_event_loop()
@@ -611,6 +685,68 @@ class TestPools:
         scope.put('w', shared)
         assert scope.get('w', timeout=0.1) is shared
         assert scope._pools['w']._count == 1
+
+    def test_an_item_made_while_its_pool_closed_is_not_handed_out(self, meter):
+        gate, made, outcome = threading.Event(), [], []
+
+        def create():
+            assert gate.wait(30)
+            made.append(_Thing())
+            return made[-1]
+
+        scope = process.PoolScope(shared=False)
+        scope.define_pool('w', create=create, max_items=1)
+        pool = scope._pools['w']
+
+        def take():
+            try:
+                outcome.append(scope.get('w'))
+            except RuntimeError as e:
+                outcome.append(e)
+
+        taker = threading.Thread(target=take)
+        taker.start()
+        deadline = time.monotonic() + 30
+        while pool._count == 0 and time.monotonic() < deadline:
+            time.sleep(0.01)  # until the item is being made
+        scope.close()
+        gate.set()
+        taker.join(30)
+        assert isinstance(outcome[0], RuntimeError)
+        assert made[0].closed and pool._count == 0
+
+    def test_an_object_out_of_a_closed_pool_is_refused_by_its_successor(self, meter):
+        shared = _Thing()
+        scope = process.PoolScope(shared=False)
+        scope.define_pool('w', create=lambda: shared, max_items=1)
+        assert scope.get('w') is shared
+        scope.close()
+        scope.define_pool('w', create=lambda: shared, max_items=1)  # the same name, after the close
+        with pytest.raises(ValueError):
+            scope.get('w')  # the object is still out of the closed pool
+        assert scope._pools['w']._count == 0
+        scope.put('w', shared)  # the first lease goes back to the pool it came from
+        assert shared.closed
+
+    def test_an_item_that_fails_to_close_leaves_the_rest_closing(self, meter, monkeypatch):
+        logged = []
+        monkeypatch.setattr('rocketlib.engine.warning', logged.append)
+        scope = process.PoolScope(shared=False)
+        scope.define_pool('w', create=_Thing, max_items=2)
+        first, second = scope.get('w'), scope.get('w')
+        scope.put('w', first)
+        scope.put('w', second)
+        close_item = process._close_item
+
+        def failing_once(item):
+            if item.value is first:
+                raise OSError('terminate failed')
+            close_item(item)
+
+        monkeypatch.setattr(process, '_close_item', failing_once)
+        scope.close()  # the first idle item fails; the one after it still closes
+        assert second.closed
+        assert any('closing an item failed' in line for line in logged)
 
     def test_a_failed_create_ends_the_processes_it_started(self, meter):
         started = []
@@ -826,6 +962,46 @@ class TestNodeApi:
             node_global.process.iglobal.get('w')
 
     @pytest.mark.parametrize('own_end_global', [True, False])
+    def test_an_end_global_called_inside_begin_global_closes_the_pools(self, meter, own_end_global):
+        ended = []
+
+        class Global(IGlobalBase):
+            def beginGlobal(self):
+                self.process.iglobal.define_pool('w', create=_Thing, max_items=1)
+                self.endGlobal()  # undoing a start that failed, as tool_redis does
+
+            if own_end_global:
+
+                def endGlobal(self):
+                    ended.append(process._meter.current_request())
+
+        node_global = Global()
+        meter.request.set(8)
+        node_global.beginGlobal()
+
+        assert ended == ([None] if own_end_global else [])
+        with pytest.raises(KeyError):
+            node_global.process.iglobal.get('w')
+
+    def test_a_subclass_begin_global_calling_super_runs_the_base_plain(self, meter):
+        seen = []
+
+        class Base(IGlobalBase):
+            def beginGlobal(self):
+                seen.append(('base', process._meter.current_request()))
+
+        class Sub(Base):
+            def beginGlobal(self):
+                super().beginGlobal()
+                seen.append(('sub', process._meter.current_request()))
+
+        meter.request.set(9)
+        Sub().beginGlobal()
+
+        assert seen == [('base', None), ('sub', None)]
+        assert len(meter.excluded) == 1  # one engine-work block, not one per class
+
+    @pytest.mark.parametrize('own_end_global', [True, False])
     def test_closing_the_pools_is_engine_work_too(self, meter, own_end_global):
         seen = []
 
@@ -941,6 +1117,102 @@ class TestChildIdentity:
         table.link(5, 9)
         monkeypatch.setattr(process, '_process_state', lambda pid: (None, False))
         table.sample()
+        assert meter.holds == {9: 0}
+
+    def test_a_link_holds_its_request_before_a_sample_can_release_it(self, meter, monkeypatch):
+        table = process.ChildTable()
+        monkeypatch.setattr(process, '_process_state', lambda pid: (None, False))  # the child already ended
+        hold, release = meter.hold, meter.release
+
+        def hold_while_sampling(request):
+            table.sample()  # a sample on another thread, as the link takes its hold
+            hold(request)
+
+        def release_held_only(request):
+            # As metrics.release_trace_hold: a release with no hold to drop does nothing
+            if meter.holds.get(request, 0) > 0:
+                release(request)
+
+        monkeypatch.setattr(meter, 'hold', hold_while_sampling)
+        monkeypatch.setattr(meter, 'release', release_held_only)
+        table.link(5, 9)
+        table.sample()
+        assert meter.holds == {9: 0}  # released, never left held by an entry that is gone
+
+    @staticmethod
+    def _fake_wait4(monkeypatch, wait4):
+        """Reap through ``wait4`` (any platform): os.wait4's stand-in, on a child table of the test's own."""
+        monkeypatch.setattr(process, 'HAS_WAIT4', True)
+        monkeypatch.setattr(
+            process,
+            'os',
+            SimpleNamespace(wait4=wait4, WNOHANG=1, waitstatus_to_exitcode=lambda status: status, name=os.name),
+        )
+
+    def test_a_sample_inside_a_reap_leaves_the_childs_cpu_to_the_reap(self, meter, monkeypatch):
+        gone = []
+        monkeypatch.setattr(process, 'CHILDREN', process.ChildTable())
+        monkeypatch.setattr(process, '_DROPPED', deque())
+        monkeypatch.setattr(process, '_process_state', lambda pid: (None, False) if gone else (100.0, True))
+        meter.request.set(18)
+        child = process.MeteredPopen([sys.executable, '-c', 'pass'])
+
+        def wait4(pid, flags):
+            gone.append(pid)  # the kernel reaped it: until reaped() runs, it is gone
+            process.CHILDREN.sample()  # a sample in that gap
+            return pid, 0, SimpleNamespace(ru_utime=0.3, ru_stime=0.1)
+
+        with monkeypatch.context() as patched:
+            self._fake_wait4(patched, wait4)
+            assert child.poll() == 0
+        if os.name != 'nt':
+            os.waitpid(child.pid, 0)  # the real reap the stand-in took the place of
+        assert meter.total(18, 'cpu_child') == pytest.approx(400.0)
+        assert meter.holds == {18: 0}
+
+    def test_a_poll_that_finds_the_child_running_leaves_it_to_the_next_sample(self, meter, monkeypatch):
+        gone = []
+        monkeypatch.setattr(process, 'CHILDREN', process.ChildTable())
+        monkeypatch.setattr(process, '_DROPPED', deque())
+        monkeypatch.setattr(process, '_process_state', lambda pid: (None, False) if gone else (100.0, True))
+        meter.request.set(19)
+        child = process.MeteredPopen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        try:
+            with monkeypatch.context() as patched:
+                self._fake_wait4(patched, lambda pid, flags: (0, 0, SimpleNamespace(ru_utime=0.0, ru_stime=0.0)))
+                assert child.poll() is None  # not reaped: no longer marked as inside its reap
+            gone.append(child.pid)  # then reaped elsewhere
+            process.CHILDREN.sample()
+            assert meter.holds == {19: 0}
+            assert meter.booked == []
+        finally:
+            child.kill()
+            child.wait()
+
+    def test_a_zombie_is_charged_its_final_total_and_released(self, meter, monkeypatch):
+        table = process.ChildTable()
+        monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))
+        table.link(5, 9, baseline=100.0)
+        monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, False))  # exited, not yet reaped
+        monkeypatch.setattr(process, 'subtree_cpu_ms', lambda pid, whole=False: 350.0)
+        table.sample()
+        assert meter.total(9, 'cpu_child') == pytest.approx(250.0)
+        assert meter.holds == {9: 0}
+        table.sample()  # nothing of it is left to read or release
+        assert meter.total(9, 'cpu_child') == pytest.approx(250.0)
+        assert meter.holds == {9: 0}
+
+    def test_a_zombie_inside_its_reap_is_left_to_the_reap(self, meter, monkeypatch):
+        table = process.ChildTable()
+        monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))
+        child = table.link(5, 9)
+        table.mark_reaping(child, True)
+        monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, False))
+        monkeypatch.setattr(process, 'subtree_cpu_ms', lambda pid, whole=False: 300.0)
+        table.sample()
+        assert meter.holds == {9: 1}  # still held: the reap releases it
+        table.reaped(5, 320.0, child)
+        assert meter.total(9, 'cpu_child') == pytest.approx(320.0)
         assert meter.holds == {9: 0}
 
     def test_a_reap_settles_only_the_child_it_reaped(self, meter, monkeypatch):

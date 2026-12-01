@@ -204,8 +204,9 @@ def subtree_cpu_ms(pid: int, whole: bool = False) -> Optional[float]:
             counted nowhere in this read and in full in the next.
 
     Returns:
-        Milliseconds, or None when the process is gone or cannot be read
-        (with ``whole``, also when a descendant ended mid-read).
+        Milliseconds, or None when the process is gone or cannot be read,
+        its own CPU included (with ``whole``, also when a descendant ended
+        mid-read).
     """
     # Step 1: the process and every live descendant
     try:
@@ -214,16 +215,19 @@ def subtree_cpu_ms(pid: int, whole: bool = False) -> Optional[float]:
     except (psutil.NoSuchProcess, psutil.AccessDenied):
         return None
 
-    # Step 2: each one's running total, with the descendants it has reaped
+    # Step 2: each one's running total, with the descendants it has reaped;
+    # without the process's own, what is left is no figure for it at all
     total = 0.0
     for process in processes:
         try:
             times = process.cpu_times()
         except psutil.NoSuchProcess:
-            if whole:
+            if whole or process is root:
                 return None
             continue
         except psutil.AccessDenied:
+            if process is root:
+                return None
             continue
         total += (
             times.user + times.system + getattr(times, 'children_user', 0.0) + getattr(times, 'children_system', 0.0)
@@ -258,6 +262,7 @@ class _Child:
     request: int  # The request it is charged to
     charged_ms: float  # Its running CPU total already charged (its total when linked, for a pool item)
     started: Optional[float] = None  # Its start time when linked: a pid reused by another process has another
+    reaping: bool = False  # Inside os.wait4 on it: its reap books the rest, never a sample
 
 
 class ChildTable:
@@ -284,10 +289,12 @@ class ChildTable:
             return None
         started, _ = _process_state(pid)
         child = _Child(request, baseline, started)
+        # Held before the entry is seen: a sample that finds the process gone
+        # at once releases a hold that exists
+        _meter.hold(request)
         with self._lock:
             replaced = self._by_pid.get(pid)
             self._by_pid[pid] = child
-        _meter.hold(request)
         # An entry for a process that ended unseen, whose pid this one now has
         if replaced is not None:
             _meter.release(replaced.request)
@@ -345,6 +352,23 @@ class ChildTable:
             _meter.add_time_to(child.request, {'cpu_child': lifetime_ms - child.charged_ms})
         _meter.release(child.request)
 
+    def mark_reaping(self, child: Optional[_Child], reaping: bool) -> None:
+        """
+        Mark a process as inside ``os.wait4``, or no longer.
+
+        Once ``os.wait4`` returns, the process is gone until ``reaped`` books
+        what the reap reported; a sample in that gap would release the request
+        without it. A sample leaves an entry so marked to its reap.
+
+        Args:
+            child: The entry ``link`` made for it, or None.
+            reaping: True as the wait starts; False when it reaped nothing.
+        """
+        if child is None:
+            return
+        with self._lock:
+            child.reaping = reaping
+
     def sample(self) -> None:
         """
         Book what each linked process used since the last read; release one that ended unseen.
@@ -352,7 +376,8 @@ class ChildTable:
         Called before each periodic snapshot. A process that exited and was
         reaped by someone else, or sits unreaped, is unlinked here so its
         request can close. A pid that now names another process (the kernel
-        reused it) is released without reading it.
+        reused it) is released without reading it. A process inside its reap
+        (``mark_reaping``) is left to the reap.
         """
         # Step 0: the children dropped before they were reaped: reaped here, their CPU booked
         for _ in range(len(_DROPPED)):
@@ -367,7 +392,10 @@ class ChildTable:
             started, running = _process_state(pid)
             if started is None or (child.started is not None and abs(started - child.started) > 0.01):
                 with self._lock:
-                    gone = self._by_pid.get(pid) is child and self._by_pid.pop(pid, None) is not None
+                    # Gone because it is being reaped: the reap books the rest
+                    gone = self._by_pid.get(pid) is child and not child.reaping
+                    if gone:
+                        del self._by_pid[pid]
                 if gone:
                     _meter.release(child.request)
                 continue
@@ -384,11 +412,13 @@ class ChildTable:
                         child.charged_ms = total
                         _meter.add_time_to(child.request, {'cpu_child': delta})
 
-            # Step 3: a zombie's total is final: release its request
+            # Step 3: a zombie's total is final: release its request (unless its reap is under way)
             if not running:
                 # Only the entry read above: the pid may have been linked anew since
                 with self._lock:
-                    final = self._by_pid.get(pid) is child and self._by_pid.pop(pid, None) is not None
+                    final = self._by_pid.get(pid) is child and not child.reaping
+                    if final:
+                        del self._by_pid[pid]
                 if final:
                     _meter.release(child.request)
 
@@ -442,19 +472,45 @@ class MeteredPopen(subprocess.Popen):
             return
         super().__del__()
 
+    def _wait4(self, wait_flags: int) -> tuple:
+        """
+        ``os.wait4`` on the child, booking a reap's CPU; the child table leaves the child to it meanwhile.
+
+        Args:
+            wait_flags: ``os.wait4``'s options (0, or ``os.WNOHANG``).
+
+        Returns:
+            ``(pid, status)`` as ``os.waitpid`` returns them.
+
+        Raises:
+            ChildProcessError: The child was reaped elsewhere (its request is
+                released with nothing more booked).
+        """
+        CHILDREN.mark_reaping(self._rr_child, True)
+        try:
+            pid, sts, usage = os.wait4(self.pid, wait_flags)
+        except ChildProcessError:
+            CHILDREN.reaped(self.pid, 0.0, self._rr_child)
+            raise
+        except BaseException:
+            CHILDREN.mark_reaping(self._rr_child, False)
+            raise
+        if pid == self.pid:
+            CHILDREN.reaped(self.pid, (usage.ru_utime + usage.ru_stime) * 1000.0, self._rr_child)
+        else:
+            # Still running (WNOHANG): a sample may read, or release, it again
+            CHILDREN.mark_reaping(self._rr_child, False)
+        return pid, sts
+
     def _try_wait(self, wait_flags: int):
         """The reap inside ``Popen.wait`` (subprocess 3.12 and 3.14), through ``os.wait4`` where it exists."""
         if not HAS_WAIT4:
             return super()._try_wait(wait_flags)
         try:
-            pid, sts, usage = os.wait4(self.pid, wait_flags)
+            return self._wait4(wait_flags)
         except ChildProcessError:
             # The original's own handling: the child is gone and its status unknown
-            CHILDREN.reaped(self.pid, 0.0, self._rr_child)
             return self.pid, 0
-        if pid == self.pid:
-            CHILDREN.reaped(self.pid, (usage.ru_utime + usage.ru_stime) * 1000.0, self._rr_child)
-        return pid, sts
 
     def poll(self) -> Optional[int]:
         """``Popen.poll``, reaping through ``os.wait4`` where it exists."""
@@ -473,14 +529,12 @@ class MeteredPopen(subprocess.Popen):
             if self.returncode is not None:
                 return self.returncode
             try:
-                pid, sts, usage = os.wait4(self.pid, os.WNOHANG)
+                pid, sts = self._wait4(os.WNOHANG)
             except ChildProcessError:
                 # Reaped outside this object: status unknown, as the original reports it
-                CHILDREN.reaped(self.pid, 0.0, self._rr_child)
                 self.returncode = 0
                 return self.returncode
             if pid == self.pid:
-                CHILDREN.reaped(self.pid, (usage.ru_utime + usage.ru_stime) * 1000.0, self._rr_child)
                 self.returncode = os.waitstatus_to_exitcode(sts)
             return self.returncode
         finally:
@@ -661,7 +715,8 @@ def _metered_task(loop: asyncio.AbstractEventLoop, coro: Coroutine, **kwargs: An
         The task.
     """
     context = kwargs.get('context')
-    request = context.run(_meter.current_request) if context is not None else _meter.current_request()
+    # Read from a copy: the task may be made from inside its own context, which cannot be entered twice
+    request = context.copy().run(_meter.current_request) if context is not None else _meter.current_request()
     if request is not None:
         coro = _MeteredCoroutine(coro, request)
     return asyncio.Task(coro, loop=loop, **kwargs)
@@ -822,13 +877,30 @@ class ProcessPool:
         self._count = 0  # items idle + out
         self._closed = False
 
-    def get(self, timeout: Optional[float] = None) -> Any:
-        """Take an item; its processes are charged to the current request until ``put``."""
+    def get(self, timeout: Optional[float] = None, *, out_elsewhere: Optional[Callable[[Any], bool]] = None) -> Any:
+        """
+        Take an item; its processes are charged to the current request until ``put``.
+
+        Args:
+            timeout: Seconds to wait for a free item; None waits as long as it takes.
+            out_elsewhere: Whether an object is still out of another pool of this
+                name (one its scope closed with items out).
+
+        Returns:
+            The item.
+
+        Raises:
+            TimeoutError: No item was free in time.
+            RuntimeError: The pool is closed, or closed while the item was made.
+            ValueError: ``create()`` returned an object that is already out.
+        """
         item = self._take(timeout)
         with self._cond:
             # put finds an item by its object: an object already out cannot be a second item
-            duplicate = id(item.value) in self._out
-            if duplicate:
+            duplicate = id(item.value) in self._out or (out_elsewhere is not None and out_elsewhere(item.value))
+            # A pool closed while the item was made or taken hands nothing more out
+            refused = duplicate or self._closed
+            if refused:
                 self._count -= 1
                 self._cond.notify()
             else:
@@ -837,6 +909,9 @@ class ProcessPool:
             # Only the processes this create() started: the object is the other item's
             _close_procs(item.procs)
             raise ValueError(f'Pool "{self.name}": create() returned an object already out; each item must be its own')
+        if refused:
+            _close_item(item)
+            raise RuntimeError(f'Pool "{self.name}" is closed')
         item.request = _meter.current_request()
         if item.request is not None:
             for proc in item.procs:
@@ -975,7 +1050,13 @@ class ProcessPool:
             idle, self._idle = self._idle, []
             self._cond.notify_all()
         for item in idle:
-            _close_item(item)
+            # Each item on its own: one that fails to close must not leave the rest running
+            try:
+                _close_item(item)
+            except Exception as e:
+                from .engine import warning
+
+                warning(f'Pool "{self.name}": closing an item failed: {e}')
 
 
 class PoolScope:
@@ -1023,7 +1104,13 @@ class PoolScope:
 
     def get(self, name: str, timeout: Optional[float] = None) -> Any:
         """Take an item of the named pool; its processes are charged to the current request until ``put``."""
-        return self._pools[name].get(timeout)
+        with self._lock:
+            pool = self._pools[name]
+            retired = [p for p in self._closed if p.name == name]
+        # An object still out of a closed pool of this name cannot be a new item:
+        # put could not tell the two leases apart
+        out_elsewhere = (lambda value: any(p.is_out(value) for p in retired)) if retired else None
+        return pool.get(timeout, out_elsewhere=out_elsewhere)
 
     def put(self, name: str, item: Any, *, discard: bool = False) -> None:
         """Give an item back to the named pool, or to the pool of that name closed while it was out; ``discard`` closes it instead."""
