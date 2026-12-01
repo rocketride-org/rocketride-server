@@ -86,8 +86,13 @@ def request_interval_ms(cfg: Mapping[str, Any]) -> int:
     return config_int(cfg, 'requestIntervalMs', DEFAULT_INTERVAL_MS, min_value=0, max_value=60000)
 
 
-def build_fetcher(cfg: Mapping[str, Any]) -> Fetcher:
-    """Create a Fetcher from a call's settings or a source's (prefix-stripped) parameters."""
+def build_fetcher(cfg: Mapping[str, Any], *, process: Any = None) -> Fetcher:
+    """Create a Fetcher from a call's settings or a source's (prefix-stripped) parameters.
+
+    ``process`` is the ``self.process`` (the node global's, or the source
+    endpoint's) the fetcher starts its threads on. A fetcher built only to
+    check the settings starts none and needs none.
+    """
     return Fetcher(
         resolve_url=resolve_public_addresses,
         open_session=pinned_session,
@@ -98,6 +103,7 @@ def build_fetcher(cfg: Mapping[str, Any]) -> Fetcher:
         allow_patterns=allow_patterns(cfg),
         allow_match=url_matches_pattern,
         canonicalize=canonicalize_url,
+        process=process,
     )
 
 
@@ -142,7 +148,7 @@ class IGlobal(IGlobalBase):
         fetchers, lock = self._fetchers, self._fetchers_lock
         if fetchers is None or lock is None:
             raise RuntimeError('scraper_beautifulsoup: node is not initialised')
-        built = build_fetcher(settings)
+        built = build_fetcher(settings, process=self.process)
         key = fetcher_key(built)
         with lock:
             cached = fetchers.get(key)

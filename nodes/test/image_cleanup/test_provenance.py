@@ -6,7 +6,7 @@
 """Node-behavior test: image_cleanup carries nested source provenance across the hop.
 
 Drives the real ``IInstance`` (image lane BEGIN/WRITE/END) with the real descriptor
-helpers and a mocked ``IGlobal.process``, asserting the forwarded image ``BEGIN`` nests
+helpers and a mocked ``IGlobal.cleanup``, asserting the forwarded image ``BEGIN`` nests
 the input's source chain and keeps its name. Exercises the shared
 ``forward_enriched_image`` wiring adopted by every image->image node; image_cleanup is
 used because its inference is a single mockable call.
@@ -33,7 +33,7 @@ sys.path.insert(0, str(NODES_SRC))
 
 from image_cleanup.IInstance import IInstance  # noqa: E402
 
-# image_cleanup's IGlobal.process is mocked to return these opaque "cleaned" bytes.
+# image_cleanup's IGlobal.cleanup is mocked to return these opaque "cleaned" bytes.
 _OUT_BYTES = b'cleaned-image-bytes'
 
 
@@ -48,9 +48,9 @@ class _Capture:
 
 
 class _FakeGlobal:
-    """image_cleanup calls ``IGlobal.process(mime, data) -> (mime, out_bytes)``."""
+    """image_cleanup calls ``IGlobal.cleanup(mime, data) -> (mime, out_bytes)``."""
 
-    def process(self, mime, data):
+    def cleanup(self, mime, data):
         return mime, _OUT_BYTES
 
 

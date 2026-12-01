@@ -37,9 +37,9 @@ def test_ffmpeg_timeout_is_bounded_and_reported(monkeypatch, operation):
         assert kwargs['timeout'] == 12.5
         raise subprocess.TimeoutExpired(cmd, kwargs['timeout'])
 
-    monkeypatch.setattr(module.subprocess, 'run', timeout)
+    process = SimpleNamespace(run=timeout)
     with pytest.raises(RuntimeError, match='timed out after 12.5'):
-        getattr(module, operation)([] if operation == 'run_ffmpeg' else 'input.mp4')
+        getattr(module, operation)([] if operation == 'run_ffmpeg' else 'input.mp4', process=process)
 
 
 @pytest.mark.parametrize('value', ['nan', 'inf', '-1', '0', 'bad', '86401'])
@@ -80,7 +80,7 @@ def test_silence_floor_uses_configured_minimum(monkeypatch):
             stderr='silence_start: 0\nsilence_end: 0.15\nsilence_start: 1\nsilence_end: 1.2'
         ),
     )
-    assert module.detect_silences('audio.wav', min_silence_ms=200, keep_pause_ms=0) == [(1000, 1200)]
+    assert module.detect_silences('audio.wav', min_silence_ms=200, keep_pause_ms=0, process=None) == [(1000, 1200)]
 
 
 def test_null_request_values_use_absent_field_semantics(tmp_path):

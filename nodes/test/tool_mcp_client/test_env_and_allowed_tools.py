@@ -13,6 +13,7 @@ tests launch ``stub_mcp_server.py`` over stdio.
 
 import json
 import os
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -81,6 +82,9 @@ finally:
             sys.modules[_name] = _mod
 
 STUB_SERVER = os.path.join(os.path.dirname(__file__), 'stub_mcp_server.py')
+
+#: The node's ``self.process`` as these tests need it: the stub server started as a plain child process
+_PROCESS = types.SimpleNamespace(popen=subprocess.Popen)
 
 
 def _tool(name):
@@ -312,7 +316,7 @@ def _begin(monkeypatch, cfg):
     """Run beginGlobal with ``cfg`` as the control's resolved config; return (IGlobal, warnings)."""
     warnings = []
     monkeypatch.setattr(iglobal_module, 'warning', warnings.append)
-    g = type('IGlobalUnderTest', (IGlobal,), {'config': None})()
+    g = type('IGlobalUnderTest', (IGlobal,), {'config': None, 'process': _PROCESS})()
     g.config = _ResolvedConfig(cfg)
     g.beginGlobal()
     return g, warnings

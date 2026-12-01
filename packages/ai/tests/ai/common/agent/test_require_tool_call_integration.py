@@ -25,6 +25,7 @@ import pytest
 
 from ai.common.schema import Question
 from nodes.agent_rocketride.rocketride_agent import RocketRideDriver
+from rocketlib.process import ProcessApi
 
 
 # ---------------------------------------------------------------------------
@@ -110,6 +111,7 @@ def _driver(plans: List[Dict[str, Any]]) -> RocketRideDriver:
     ``call_tool`` is left REAL so the invocation counter is genuinely exercised.
     """
     d = RocketRideDriver.__new__(RocketRideDriver)
+    d._process = ProcessApi()  # what its IGlobal passes: each wave's thread pool comes from it
     plan_iter = iter(plans)
     # Instance attribute shadows the bound method; planner calls
     # agent_base.call_llm_json(context, wave_prompt) -> returns the next plan.

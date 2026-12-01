@@ -23,6 +23,7 @@
 # =============================================================================
 
 from __future__ import annotations  # Enables forward references
+import contextvars
 import copy
 import functools
 import json
@@ -37,6 +38,7 @@ from .gateway import NodeServer, node_server
 
 if TYPE_CHECKING:
     from ai.common.schema import Doc, Question, Answer
+    from .process import ProcessApi
 
 
 # =========================================================================
@@ -236,6 +238,20 @@ class IEndpointBase:
         """
         return node_server
 
+    @property
+    def process(self) -> 'ProcessApi':
+        """
+        Processes, threads and event loops for engine-level work: a listener's connection, a source's scan.
+
+        Engine-level work belongs to no binding, so what it starts is
+        charged to no request; on its own engine (a listener's, a scan's) the
+        owner pays it with the rest of the engine. Work inside a binding uses
+        the instance's own ``self.process``.
+        """
+        from .process import process_api_of
+
+        return process_api_of(self)
+
     def beginEndpoint(self) -> None:
         """
         Begin the endpoint.
@@ -349,6 +365,94 @@ class IFilterGlobal(IServiceGlobal, Protocol):
     For python based drivers, this will be "python".
     """
     physicalType: str
+
+
+def _close_pools(node_global: Any, abandon: bool = False) -> None:
+    """
+    Close the pools a node global defined on ``self.process.iglobal``, if it made any.
+
+    The pools serve every control that shares the node global, so closing
+    them is engine work (``rocketlib.process.engine_work``), never the
+    request that happened to end the node global.
+
+    Args:
+        node_global: The node global.
+        abandon: Also close the items taken with no request and still out
+            (after a ``beginGlobal`` that failed, nothing will give them back).
+    """
+    api = node_global.__dict__.get('_rr_process_api')
+    if api is not None:
+        from .process import engine_work
+
+        with engine_work():
+            api.close(abandon)
+
+
+#: The (node global, hook name) pairs whose beginGlobal or endGlobal is running in this
+#: context: a subclass hook's super() into the same hook runs plain
+_IN_GLOBAL_HOOK: contextvars.ContextVar[frozenset] = contextvars.ContextVar('rr_in_global_hook', default=frozenset())
+
+
+def _global_hook(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
+    """
+    Wrap a node's ``beginGlobal`` or ``endGlobal`` to run as engine work.
+
+    A node global is built and ended inside whichever request touches it
+    first or last, but it serves every control that shares it: the hook runs
+    with no request current (``rocketlib.process.engine_work``). After the
+    outermost ``endGlobal`` the node global's pools close, however it ended;
+    a subclass hook calling ``super()`` into the same hook runs the base's
+    hook plain. Each hook is tracked on its own, so an ``endGlobal`` called
+    inside ``beginGlobal`` (to undo a failed start) still closes the pools. A
+    ``beginGlobal`` that raises closes them too, with the items it took and
+    never gave back: the engine drops such a node global without ending it.
+
+    Args:
+        fn: The node's hook.
+        name: The hook's name: ``beginGlobal`` or ``endGlobal``.
+
+    Returns:
+        The wrapped hook.
+    """
+    closes_pools = name == 'endGlobal'
+
+    @functools.wraps(fn)
+    def hook(self, *args: Any, **kwargs: Any) -> Any:
+        running = _IN_GLOBAL_HOOK.get()
+        key = (id(self), name)
+        if key in running:
+            return fn(self, *args, **kwargs)
+
+        from .process import engine_work
+
+        token = _IN_GLOBAL_HOOK.set(running | {key})
+        try:
+            with engine_work():
+                try:
+                    return fn(self, *args, **kwargs)
+                except BaseException:
+                    # The engine drops a node global whose beginGlobal fails without
+                    # ending it: its pools close here, as after an endGlobal (closing
+                    # them twice, after an endGlobal it called itself, is harmless),
+                    # and the items it took and never gave back close with them
+                    if not closes_pools:
+                        try:
+                            _close_pools(self, abandon=True)
+                        except Exception as e:
+                            # The start's own failure is the one raised
+                            from .engine import warning
+
+                            warning(f'Closing the pools of a node global whose start failed: {e}')
+                    raise
+                finally:
+                    # Inside the same engine work as the hook, however it ended
+                    if closes_pools:
+                        _close_pools(self)
+        finally:
+            _IN_GLOBAL_HOOK.reset(token)
+
+    hook.__rr_global_hook__ = True
+    return hook
 
 
 class IGlobalBase:
@@ -490,6 +594,27 @@ class IGlobalBase:
         account = conn_config.get(CREDENTIAL_KEY) if isinstance(conn_config, Mapping) else None
         return NodeServer(account) if isinstance(account, Mapping) else node_server
 
+    @property
+    def process(self) -> 'ProcessApi':
+        """
+        Processes, threads, event loops and pools for this node (``rocketlib.process``).
+
+        Each call charges the request current when it is made. Pools defined
+        on ``self.process.iglobal`` belong to this node global and close after
+        its ``endGlobal``.
+        """
+        from .process import process_api_of
+
+        return process_api_of(self)
+
+    def __init_subclass__(cls, **kwargs):
+        """Run the subclass's ``beginGlobal`` and ``endGlobal`` as engine work, and close its pools after ``endGlobal``."""
+        super().__init_subclass__(**kwargs)
+        for name in ('beginGlobal', 'endGlobal'):
+            fn = cls.__dict__.get(name)
+            if callable(fn) and not getattr(fn, '__rr_global_hook__', False):
+                setattr(cls, name, _global_hook(fn, name))
+
     # -------------------
     # These the following are all overridable by
     # the python implementation driver
@@ -504,7 +629,11 @@ class IGlobalBase:
         """
         Clean up global resources at the end of execution.
         """
-        pass
+        # Reached through a subclass's super() from its endGlobal: the subclass
+        # may still use its pools after this returns, and its wrapper closes
+        # them when it ends
+        if (id(self), 'endGlobal') not in _IN_GLOBAL_HOOK.get():
+            _close_pools(self)
 
 
 class IValidatorBase(IGlobalBase):
@@ -1422,6 +1551,18 @@ class IInstanceBase:
     # Whose scope each reaches the server decides from the binding; a node
     # names a scope word at most (``self.state.at('@team')``).
     # ------------------------------------------------------------------
+
+    @property
+    def process(self) -> 'ProcessApi':
+        """
+        ``self.process`` of this binding's node global: processes, threads, event loops and pools.
+
+        Each call charges the request current when it is made, which inside a
+        binding's work is this binding's request.
+        """
+        from .process import process_api_of
+
+        return process_api_of(self.IGlobal if self.IGlobal is not None else self)
 
     @property
     def state(self) -> NodeState:

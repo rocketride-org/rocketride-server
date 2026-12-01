@@ -42,7 +42,7 @@ class IGlobal(IGlobalBase):
 
         from ..crewai_runner import get_shared_runner
 
-        self._kickoff_runner = get_shared_runner()
+        self._kickoff_runner = get_shared_runner(self.process)
 
         from .manager import CrewManager
 

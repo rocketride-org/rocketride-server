@@ -14,6 +14,7 @@ Covers:
 """
 
 import os
+import subprocess
 import sys
 import threading
 import types
@@ -91,6 +92,9 @@ finally:
             sys.modules[_name] = _mod
 
 STUB_SERVER = os.path.join(os.path.dirname(__file__), 'stub_mcp_server.py')
+
+#: The node's ``self.process`` as these tests need it: the stub server started as a plain child process
+_PROCESS = types.SimpleNamespace(popen=subprocess.Popen)
 
 
 # ---------------------------------------------------------------------------
@@ -251,7 +255,7 @@ def test_invoke_preserves_real_rr_no_args_argument_before_tools_call():
 
 @pytest.fixture
 def client():
-    c = McpStdioClient(command=sys.executable, args=[STUB_SERVER], timeout_s=10.0)
+    c = McpStdioClient(command=sys.executable, args=[STUB_SERVER], timeout_s=10.0, process=_PROCESS)
     c.start()
     try:
         yield c

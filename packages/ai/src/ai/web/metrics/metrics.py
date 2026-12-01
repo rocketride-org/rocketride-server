@@ -38,6 +38,11 @@ Architecture:
     - Counters store accumulated integer values.
     - Events store structured dicts (e.g. llamaparse page counts).
     - All mutations are protected by a single threading.Lock.
+    - The request a piece of work belongs to is a context variable
+      (``set_current_trace`` / ``current_trace``): asyncio carries it into
+      tasks and callbacks, ``asyncio.to_thread`` and ``copy_context`` carry
+      it into threads, so everything booked while it is set lands in that
+      request's bucket as well as the totals.
     - ``timer()`` captures perf_counter locally; only touches shared
       state under the lock on exit — safe for concurrent pipe threads.
     - ``add_time()`` accepts a dict of timer values, used by ModelClient
@@ -86,8 +91,20 @@ Usage:
 
 import threading
 import time
+from collections import deque
 from contextlib import contextmanager
-from typing import Any, Dict, Optional
+from contextvars import ContextVar
+from typing import Any, Callable, Dict, Optional
+
+
+# ============================================================================
+# CONSTANTS
+# ============================================================================
+
+#: How many delivered request trees are remembered, so a late booking for one
+#: (a thread or child that outlived its request by many requests)
+#: is kept out of a bucket that would otherwise be created again and never close
+CONST_DELIVERED_TRACES = 65536
 
 
 # ============================================================================
@@ -127,9 +144,19 @@ class MetricsManager:
         # to the control that owns it. A bucket is marked closed at putPipe and
         # leaves with the next snapshot (one-shot delivery of its final state).
         self._traces: Dict[int, Dict[str, Any]] = {}
-        # The request tree the calling worker thread is working for (data_conn
-        # binds it around each frame of a binding); None outside a binding
-        self._current = threading.local()
+        # The request tree the current work belongs to (data_conn sets it
+        # around each step of a binding); None outside a binding. A context
+        # variable, so it follows the work into asyncio tasks and into the
+        # threads that copy the context
+        self._request: ContextVar[Optional[int]] = ContextVar(f'rr_metrics_request_{id(self)}', default=None)
+        # The trees whose final state has been delivered, oldest first
+        self._delivered: set = set()
+        self._delivered_order: deque = deque()
+        # Reads the engine's own figures for each snapshot (the task hooks set it)
+        self._engine_reader: Optional[Callable[[], Dict[str, float]]] = None
+        # Per thread: CPU (ms) a request step spent on engine work (a node
+        # global's begin or end), which that step's stopwatch leaves out
+        self._excluded = threading.local()
 
     # ========================================================================
     # RESET
@@ -147,6 +174,8 @@ class MetricsManager:
             self._counters.clear()
             self._events.clear()
             self._traces.clear()
+            self._delivered.clear()
+            self._delivered_order.clear()
 
     # ========================================================================
     # REQUEST TREES
@@ -154,33 +183,147 @@ class MetricsManager:
 
     def set_current_trace(self, trace_id: Optional[int]) -> Optional[int]:
         """
-        Bind the calling thread to a request tree; every timer and counter it
-        records until unbound is ALSO booked to that tree (plan 8.2).
+        Bind the current context to a request tree; every timer and counter
+        recorded in it until unbound is ALSO booked to that tree (plan 8.2).
 
         Args:
             trace_id: The engine's bare traceId, or None to unbind.
 
         Returns:
-            The thread's previous binding, for the caller to restore.
+            The previous binding, for the caller to restore.
         """
-        previous = getattr(self._current, 'trace_id', None)
-        self._current.trace_id = trace_id
+        previous = self._request.get()
+        self._request.set(trace_id)
         return previous
+
+    def exclude_thread_cpu(self, ms: float) -> None:
+        """
+        Keep CPU this thread spent on engine work off the current request step's stopwatch.
+
+        Args:
+            ms: Milliseconds of this thread's CPU.
+        """
+        self._excluded.ms = getattr(self._excluded, 'ms', 0.0) + ms
+
+    def take_excluded_thread_cpu(self) -> float:
+        """
+        The CPU this thread spent on engine work since the last call, in ms (then zero).
+
+        Returns:
+            Milliseconds the request step's stopwatch leaves out.
+        """
+        ms = getattr(self._excluded, 'ms', 0.0)
+        self._excluded.ms = 0.0
+        return ms
+
+    def current_trace(self) -> Optional[int]:
+        """
+        The request tree the current work belongs to.
+
+        Returns:
+            The engine's bare traceId, or None outside a binding.
+        """
+        return self._request.get()
 
     def _bucket(self, trace_id: int) -> Dict[str, Any]:
         """The tree's bucket, created on first use (caller holds the lock)."""
         bucket = self._traces.get(trace_id)
         if bucket is None:
-            bucket = self._traces[trace_id] = {'timers': {}, 'counters': {}, 'closed': False}
+            bucket = self._traces[trace_id] = {
+                'timers': {},
+                'counters': {},
+                'closed': False,
+                # Work still charging the tree (a child process it started):
+                # a close waits for the last one to be released
+                'holds': 0,
+                'close_requested': False,
+            }
         return bucket
 
-    def _book_trace(self, kind: str, name: str, value: float) -> None:
-        """Book ``value`` under ``name`` for the calling thread's tree, if bound (caller holds the lock)."""
-        trace_id = getattr(self._current, 'trace_id', None)
+    def _book_trace(self, kind: str, name: str, value: float, trace_id: Optional[int] = None) -> None:
+        """
+        Book ``value`` under ``name`` for a tree (caller holds the lock).
+
+        Args:
+            kind: ``'timers'`` or ``'counters'``.
+            name: The key.
+            value: The amount.
+            trace_id: The tree, or None for the current context's.
+        """
         if trace_id is None:
+            trace_id = self._request.get()
+        # Unbound, or the tree's final state is already delivered: totals only
+        if trace_id is None or trace_id in self._delivered:
             return
         table = self._bucket(trace_id)[kind]
         table[name] = table.get(name, 0) + value
+
+    def add_time_to(self, trace_id: int, timers: Dict[str, float]) -> None:
+        """
+        Add milliseconds to one or more timers of a named request tree, from any thread.
+
+        Booked to the engine's totals as well, like ``add_time``. Used where
+        the work being charged runs outside the request's own context (a
+        child process the request started, a thread's stopwatch).
+
+        Args:
+            trace_id: The engine's bare traceId.
+            timers: ``{name: ms, ...}``.
+        """
+        with self._lock:
+            for name, ms in timers.items():
+                self._timers[name] = self._timers.get(name, 0.0) + ms
+                self._book_trace('timers', name, ms, trace_id)
+
+    def hold_trace_open(self, trace_id: int) -> None:
+        """
+        Keep a request tree open past its close until ``release_trace_hold``.
+
+        Args:
+            trace_id: The engine's bare traceId.
+        """
+        with self._lock:
+            if trace_id in self._delivered:
+                return
+            self._bucket(trace_id)['holds'] += 1
+
+    def release_trace_hold(self, trace_id: int) -> None:
+        """
+        Drop one hold; a tree whose close was asked for closes with its last hold.
+
+        Args:
+            trace_id: The engine's bare traceId.
+        """
+        with self._lock:
+            bucket = self._traces.get(trace_id)
+            if bucket is None or bucket['holds'] <= 0:
+                return
+            bucket['holds'] -= 1
+            if bucket['holds'] == 0 and bucket['close_requested']:
+                bucket['closed'] = True
+
+    def close_all_traces(self) -> None:
+        """
+        Close every request tree, held or not: the engine is ending.
+
+        A tree held open by a child process or a thread that is still running
+        is delivered with what it has booked so far, so its request is never
+        lost with the engine.
+        """
+        with self._lock:
+            for bucket in self._traces.values():
+                bucket['holds'] = 0
+                bucket['closed'] = True
+
+    def has_open_traces(self) -> bool:
+        """
+        Whether any request tree is still open (its pipe out, or work holding it).
+
+        Returns:
+            True while a tree's bucket is not yet closed.
+        """
+        with self._lock:
+            return any(not bucket['closed'] for bucket in self._traces.values())
 
     def trace_timer(self, trace_id: int, name: str) -> float:
         """
@@ -200,13 +343,20 @@ class MetricsManager:
     def close_trace(self, trace_id: int) -> None:
         """
         The request tree ended (its last pipe was put back): its bucket is
-        final and leaves with the next snapshot.
+        final and leaves with the next snapshot. While work still holds it
+        (``hold_trace_open``), the close waits for the last hold's release.
 
         Args:
             trace_id: The engine's bare traceId.
         """
         with self._lock:
-            self._bucket(trace_id)['closed'] = True
+            if trace_id in self._delivered:
+                return
+            bucket = self._bucket(trace_id)
+            if bucket['holds'] > 0:
+                bucket['close_requested'] = True
+            else:
+                bucket['closed'] = True
 
     # ========================================================================
     # TIMERS
@@ -303,6 +453,16 @@ class MetricsManager:
     # REPORT
     # ========================================================================
 
+    def set_engine_reader(self, reader: Optional[Callable[[], Dict[str, float]]]) -> None:
+        """
+        Set what reads the engine's own figures into each snapshot.
+
+        Args:
+            reader: Returns ``{name: value, ...}`` running totals for the
+                snapshot's ``engine`` block, or None for no block.
+        """
+        self._engine_reader = reader
+
     def report(self) -> dict:
         """
         Return a cumulative snapshot for the ``>MET*`` protocol.
@@ -319,9 +479,19 @@ class MetricsManager:
               'counters': {name: int, ...},
               'events': [dict, ...],
               'traces': {traceId: {'timers': {...}, 'counters': {...}, 'closed': bool}, ...}}``
-            The per-tree buckets are cumulative like the rest; a closed tree
-            rides exactly one snapshot and is then dropped.
+            plus ``'engine': {name: value, ...}`` while an engine reader is
+            set. The per-tree buckets are cumulative like the rest; a closed
+            tree rides exactly one snapshot and is then dropped.
         """
+        # The engine's own figures are read outside the lock: the reader may
+        # walk the process tree, and a reader that fails must not cost the
+        # snapshot its timers
+        engine = None
+        if self._engine_reader is not None:
+            try:
+                engine = dict(self._engine_reader())
+            except Exception:
+                engine = None
         with self._lock:
             # Shallow-copy each collection so the snapshot is independent
             snapshot = {
@@ -337,9 +507,16 @@ class MetricsManager:
                     for trace_id, bucket in self._traces.items()
                 },
             }
-            # A closed tree has been delivered: its final state is in this snapshot
+            if engine is not None:
+                snapshot['engine'] = engine
+            # A closed tree has been delivered: its final state is in this
+            # snapshot, and a late booking for it goes to the totals only
             for trace_id in [t for t, b in self._traces.items() if b['closed']]:
                 del self._traces[trace_id]
+                self._delivered.add(trace_id)
+                self._delivered_order.append(trace_id)
+            while len(self._delivered_order) > CONST_DELIVERED_TRACES:
+                self._delivered.discard(self._delivered_order.popleft())
             return snapshot
 
 

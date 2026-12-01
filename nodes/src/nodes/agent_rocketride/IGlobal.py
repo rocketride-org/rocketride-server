@@ -50,7 +50,7 @@ class IGlobal(IGlobalBase):
 
         from .rocketride_agent import RocketRideDriver
 
-        self.agent = RocketRideDriver(self)
+        self.agent = RocketRideDriver(self, process=self.process)
 
     def endGlobal(self) -> None:
         """Release the agent driver when the pipe closes.

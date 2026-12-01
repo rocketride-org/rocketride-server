@@ -176,10 +176,10 @@ class IGlobal(IGlobalBase):
     def new_client(self) -> Any:  # noqa: ANN401
         """An MCP client of the configured transport, not started: a stdio one spawns its server on start."""
         if self.transport == 'stdio':
-            return McpStdioClient(**self._client_args)
+            return McpStdioClient(**self._client_args, process=self.process)
         if self.transport == 'sse':
             # Legacy HTTP+SSE transport
-            return McpSseClient(**self._client_args)
+            return McpSseClient(**self._client_args, process=self.process)
         return McpStreamableHttpClient(**self._client_args)
 
     # ------------------------------------------------------------------

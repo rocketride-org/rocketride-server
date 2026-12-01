@@ -65,11 +65,12 @@ def ffmpeg_timeout() -> float:
 
 
 def _run_process(
-    cmd: list[str], *, check: bool, text: bool = True, timeout: float | None = None
+    cmd: list[str], *, process, check: bool, text: bool = True, timeout: float | None = None
 ) -> subprocess.CompletedProcess:
+    """Run ``cmd`` through ``process`` (the calling node's ``self.process``), bounded by the FFmpeg timeout."""
     timeout = min(timeout, ffmpeg_timeout()) if timeout is not None else ffmpeg_timeout()
     try:
-        return subprocess.run(cmd, check=check, capture_output=True, text=text, timeout=timeout)
+        return process.run(cmd, check=check, capture_output=True, text=text, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f'ffmpeg timed out after {timeout:g} seconds\ncommand: {shlex.join(cmd)}') from exc
     except subprocess.CalledProcessError as exc:
@@ -78,9 +79,9 @@ def _run_process(
         raise RuntimeError(f'ffmpeg failed ({exc.returncode}): {" ".join(tail)}\ncommand: {shlex.join(cmd)}') from exc
 
 
-def run_ffmpeg(args: list[str]) -> subprocess.CompletedProcess:
+def run_ffmpeg(args: list[str], *, process) -> subprocess.CompletedProcess:
     """Execute FFmpeg with a bounded timeout and explicit failure reporting."""
-    return _run_process([ffmpeg_exe(), '-hide_banner', '-nostdin', *args], check=True)
+    return _run_process([ffmpeg_exe(), '-hide_banner', '-nostdin', *args], process=process, check=True)
 
 
 def stream_sar(stream) -> float:
@@ -255,14 +256,17 @@ def _colour_triple(parts: list[str]) -> list[str]:
     return ['', '', '']
 
 
-def _probe_ffmpeg(path: str | Path) -> dict:
+def _probe_ffmpeg(path: str | Path, *, process) -> dict:
     """
     The same metadata read from `ffmpeg -i` output. Only used where PyAV is not
     installed (the engine always has it — it is in requirements.txt); it keeps
     the node runnable, and testable, on a bare toolchain.
     """
     text = (
-        _run_process([ffmpeg_exe(), '-hide_banner', '-nostdin', '-i', str(path)], check=False, timeout=60).stderr or ''
+        _run_process(
+            [ffmpeg_exe(), '-hide_banner', '-nostdin', '-i', str(path)], process=process, check=False, timeout=60
+        ).stderr
+        or ''
     )
     duration_ms = 0
     match = _DURATION_RE.search(text)
@@ -320,7 +324,7 @@ def _probe_ffmpeg(path: str | Path) -> dict:
     }
 
 
-def probe(path: str | Path) -> dict:
+def probe(path: str | Path, *, process) -> dict:
     """
     Normalized media metadata via PyAV (no ffprobe in the engine).
 
@@ -333,7 +337,7 @@ def probe(path: str | Path) -> dict:
     try:
         import av
     except ImportError:
-        return _probe_ffmpeg(path)
+        return _probe_ffmpeg(path, process=process)
 
     with av.open(str(path)) as container:
         duration_ms = int(container.duration / 1000) if container.duration else 0

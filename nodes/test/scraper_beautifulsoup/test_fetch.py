@@ -44,6 +44,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 import requests
+from rocketlib.process import ProcessApi
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'scraper_beautifulsoup'))
@@ -202,11 +203,16 @@ class Validator:
         return pinned_http.resolve_addresses(url, is_allowed=lambda address: address.is_loopback)
 
 
+# What the node's self.process is: starts the fetcher's DNS-lookup and watchdog threads
+PROCESS = ProcessApi()
+
+
 def make(validator=None, **kw):
     kw.setdefault('allow_match', url_policy.url_matches_pattern)
     kw.setdefault('canonicalize', url_policy.canonicalize_url)
     kw.setdefault('timeout', 5)
     kw.setdefault('open_session', pinned_http.pinned_session)
+    kw.setdefault('process', PROCESS)
     return Fetcher(resolve_url=validator or Validator(), **kw)
 
 
@@ -231,7 +237,9 @@ def test_connects_only_to_pinned_address(server):
     """The hostname never reaches DNS again: the socket goes to the validated address."""
     port = int(server.rsplit(':', 1)[1])
     pinned = ((socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, ('127.0.0.1', port)),)
-    fetcher = Fetcher(resolve_url=lambda url: pinned, open_session=pinned_http.pinned_session, timeout=5)
+    fetcher = Fetcher(
+        resolve_url=lambda url: pinned, open_session=pinned_http.pinned_session, timeout=5, process=PROCESS
+    )
     result = fetcher.fetch(f'http://rebind.invalid:{port}/headers')
     assert result.json()['Host'] == f'rebind.invalid:{port}'
 
@@ -508,7 +516,7 @@ def test_send_names_a_transport_error_by_its_type(fired, message):
 def test_transport_error_reports_type_not_url(server):
     port = int(server.rsplit(':', 1)[1])
     dead = ((socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, ('127.0.0.1', 1)),)
-    fetcher = Fetcher(resolve_url=lambda url: dead, open_session=pinned_http.pinned_session, timeout=5)
+    fetcher = Fetcher(resolve_url=lambda url: dead, open_session=pinned_http.pinned_session, timeout=5, process=PROCESS)
     with pytest.raises(FetchError) as exc:
         fetcher.fetch(f'http://127.0.0.1:{port}/ok?token=SECRET-KEY')
     assert 'SECRET-KEY' not in str(exc.value)
@@ -570,7 +578,9 @@ def test_dns_lookup_is_bounded_by_the_timeout(server):
 
 def test_resolver_error_omits_query_string():
     # An out-of-range port passes the scheme and host checks and fails in the resolver.
-    fetcher = Fetcher(resolve_url=pinned_http.resolve_public_addresses, open_session=pinned_http.pinned_session)
+    fetcher = Fetcher(
+        resolve_url=pinned_http.resolve_public_addresses, open_session=pinned_http.pinned_session, process=PROCESS
+    )
     with pytest.raises(FetchError) as exc_info:
         fetcher.fetch('https://api.example.com:99999/v1?apiKey=SECRET')
     assert 'SECRET' not in str(exc_info.value)

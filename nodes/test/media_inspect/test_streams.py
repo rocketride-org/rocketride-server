@@ -34,6 +34,7 @@ import pytest
 import rocketlib
 from rocketlib import AVI_ACTION, APERR, Ec
 from rocketlib.config import ConfigError, resolveConfig
+from rocketlib.process import ProcessApi
 
 from media_inspect.IInstance import IInstance
 from media_inspect.IGlobal import IGlobal
@@ -41,6 +42,9 @@ from media_inspect._support.workspace import Workspace
 from media_inspect._support.media import run_ffmpeg, probe
 
 NODE = 'media_inspect'
+
+# What a node's self.process is, for the helpers the tests call directly
+PROCESS = ProcessApi()
 
 
 class Output:
@@ -168,7 +172,8 @@ def media(tmp_path_factory):
             'aac',
             '-y',
             str(path),
-        ]
+        ],
+        process=PROCESS,
     )
     return path
 
@@ -384,12 +389,12 @@ def test_operation_outputs(media, tmp_path, monkeypatch):
         for i, data in enumerate(instance.instance.files.values()):
             path = tmp_path / f'{i}.wav'
             path.write_bytes(data)
-            assert probe(path)['has_audio']
+            assert probe(path, process=PROCESS)['has_audio']
         module = importlib.import_module(NODE + '.IInstance')
 
         def align(path, *args, **kwargs):
             """Align."""
-            info = probe(Path(path))
+            info = probe(Path(path), process=PROCESS)
             assert info['audio_sample_rate'] == 16000
             return {
                 'words': [{'word': 'hello', 'start_ms': 0, 'end_ms': 200, 'probability': 1}],
@@ -434,7 +439,7 @@ def test_operation_outputs(media, tmp_path, monkeypatch):
         assert len(videos) == 1
         path = tmp_path / 'render.mp4'
         path.write_bytes(videos[0])
-        info = probe(path)
+        info = probe(path, process=PROCESS)
         assert info['has_video'] and info['has_audio'] and 1600 <= info['duration_ms'] <= 2000
 
 

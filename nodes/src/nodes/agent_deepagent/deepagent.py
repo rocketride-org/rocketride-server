@@ -265,6 +265,33 @@ def _build_deepagent_tools(
 # ────────────────────────────────────────────────────────────────────────────────
 
 
+def _run_on_own_pool(process: Any, coro: Any) -> Any:
+    """Run an agent's coroutine to completion on the calling thread, with a metered thread pool of its own.
+
+    The run's LLM and tool calls each hold a worker thread (``asyncio.to_thread``)
+    until they return, and a tool may be another agent whose run needs workers
+    too. On the node engine's one shared pool, enough parent calls waiting on
+    nested runs hold every worker, and the nested runs never start. A pool of
+    the run's own, as ``asyncio.run``'s executor was, keeps a nested run off the
+    workers its parent holds; ``new_executor`` still charges each item to the
+    request that submitted it, and ``asyncio.run`` shuts the pool down when the
+    run ends.
+
+    Args:
+        process: The node global's ``self.process``.
+        coro: The agent's coroutine.
+
+    Returns:
+        What the coroutine returns.
+    """
+
+    async def main() -> Any:
+        asyncio.get_running_loop().set_default_executor(process.new_executor())
+        return await coro
+
+    return process.run_async(main())
+
+
 class DeepAgentDriver(AgentBase):
     """
     Framework driver that executes single-agent pipelines via the ``deepagents`` library.
@@ -277,14 +304,19 @@ class DeepAgentDriver(AgentBase):
 
     FRAMEWORK = 'deepagent'
 
-    def __init__(self, iGlobal: Any) -> None:
+    def __init__(self, iGlobal: Any, *, process: Any) -> None:
         """Initialise the DeepAgents driver.
 
         ``description``, ``system_prompt`` and ``instructions`` are per-call
         parameters: the driver reads them from the invoking (or described)
         instance's settings, never from the control's config.
+
+        Args:
+            iGlobal: The node global.
+            process: The node global's ``self.process``, which runs each call's event loop.
         """
         super().__init__(iGlobal)
+        self._process = process
 
     @staticmethod
     def system_prompt_of(invoker: Any) -> str:
@@ -374,16 +406,18 @@ class DeepAgentDriver(AgentBase):
             # RocketRideToolCallingChatModel._agenerate bridge the blocking engine
             # RPCs off the event loop via asyncio.to_thread.
             #
-            # asyncio.run is safe here because the caller chain is sync:
+            # run_async (asyncio.run) is safe here because the caller chain is sync:
             # AgentBase.run_agent -> IInstance.writeQuestions (plain def, called
             # from the engine's C++ side).  If a future change makes any caller
             # async, this needs to switch to `await agent.ainvoke(...)` and _run
-            # itself must become async.
-            state = asyncio.run(
+            # itself must become async.  The run gets a pool of its own: this
+            # agent may itself be another agent's tool (_run_on_own_pool).
+            state = _run_on_own_pool(
+                self._process,
                 agent.ainvoke(
                     {'messages': [HumanMessage(content=safe_str(question.getPrompt() or ''))]},
                     config={'callbacks': [_SSECallbackHandler(_send_sse)]},
-                )
+                ),
             )
         except Exception as e:
             raise RuntimeError(f'Deep agent {stage} failed: {type(e).__name__}: {safe_str(e)}') from e

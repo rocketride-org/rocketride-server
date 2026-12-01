@@ -98,6 +98,15 @@ def monitorMetrics(*args) -> None:
 globals()['monitorMetrics'] = engLib.monitorMetrics  # noqa
 
 
+def busyCpuMs() -> float:
+    """
+    The engine's busy CPU in milliseconds: the CPU this process used while at least one pipe was out (a running total).
+    """
+
+
+globals()['busyCpuMs'] = engLib.busyCpuMs  # noqa
+
+
 def monitorOther(*args) -> None:
     """
     Output any monitor info.

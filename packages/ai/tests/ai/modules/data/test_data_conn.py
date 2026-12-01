@@ -1634,6 +1634,7 @@ async def test_a_text_body_is_written_bound_to_its_request_tree(monkeypatch):
         return previous
 
     fake_metrics.set_current_trace = set_current_trace
+    fake_metrics.take_excluded_thread_cpu.return_value = 0.0  # no engine work ran in the step
     monkeypatch.setattr(data_conn_mod, 'metrics', fake_metrics)
     seen = []
     conn_pipe.pipe.writeText.side_effect = lambda _text: seen.append(bound[0])
@@ -1705,6 +1706,338 @@ async def test_a_cancelled_pipe_refuses_a_tool_dispatch_before_any_candidate_run
             {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, 'pipeId': 1, '_caller': {'userId': 'u1'}},
         )
     pipe.pyInstance.invoke.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# _exec_request — a request step's own CPU, booked to its tree
+# ---------------------------------------------------------------------------
+
+
+def _busy(seconds):
+    """Burn CPU on the calling thread for about ``seconds`` of its own CPU time."""
+    import time
+
+    until = time.thread_time() + seconds
+    while time.thread_time() < until:
+        pass
+
+
+@pytest.fixture
+def fresh_metrics(monkeypatch):
+    """A fresh MetricsManager in place of data_conn's singleton."""
+    from ai.web.metrics.metrics import MetricsManager
+
+    manager = MetricsManager()
+    monkeypatch.setattr(data_conn, 'metrics', manager)
+    return manager
+
+
+def test_exec_request_books_the_steps_cpu_and_not_its_waiting(fresh_metrics):
+    """A step that waits books (almost) nothing; a step that computes books its CPU; the binding is restored."""
+    import time
+
+    fresh_metrics.set_current_trace(3)
+    DataConn._exec_request(5, lambda: time.sleep(0.3))
+    DataConn._exec_request(6, lambda: _busy(0.3))
+
+    assert fresh_metrics.set_current_trace(None) == 3, 'the thread is bound to its previous tree again'
+    traces = fresh_metrics.report()['traces']
+    assert traces['5']['timers']['cpu_thread'] < 50.0
+    assert traces['6']['timers']['cpu_thread'] >= 250.0
+
+
+def test_exec_request_books_even_when_the_step_raises(fresh_metrics):
+    """A step that fails still books the CPU it used."""
+
+    def fail():
+        _busy(0.1)
+        raise RuntimeError('the step failed')
+
+    with pytest.raises(RuntimeError):
+        DataConn._exec_request(8, fail)
+    assert fresh_metrics.report()['traces']['8']['timers']['cpu_thread'] >= 50.0
+
+
+def test_exec_request_leaves_out_the_engine_work_it_ran(fresh_metrics, monkeypatch):
+    """A node global built inside the step (engine work) is not the step's CPU; leftovers of an earlier step neither."""
+    from rocketlib import process
+    from ai.web.metrics import _MetricsProcessMeter
+
+    monkeypatch.setattr(process, '_meter', _MetricsProcessMeter())
+    monkeypatch.setattr('ai.web.metrics.metrics', fresh_metrics)
+    fresh_metrics.exclude_thread_cpu(5000.0)  # left on this pool thread by work outside any step
+
+    def step():
+        _busy(0.1)
+        with process.engine_work():  # beginGlobal, as rocketlib runs it
+            assert fresh_metrics.current_trace() is None
+            _busy(0.3)
+
+    DataConn._exec_request(9, step)
+
+    cpu = fresh_metrics.report()['traces']['9']['timers']['cpu_thread']
+    assert 50.0 <= cpu < 250.0
+
+
+def _tool_conn(events, invoke):
+    """A conn whose one-node chain runs ``invoke``, recording the trace, the putPipe and the hold in ``events``."""
+    conn = _make_conn()
+    pipe = MagicMock(pipeId=2, traceId=21)
+    pipe.pipeType.id = 'tool_1'
+    pipe.next = None
+    pipe.pyInstance.invoke = invoke
+    target = MagicMock()
+    target.getPipe.return_value = pipe
+    target.putPipe.side_effect = lambda p: events.append('put')
+    conn._server._target = target
+    conn._pipe_sem = asyncio.Semaphore(2)
+    conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
+    conn._emit_tool_trace = lambda op, *a, **k: events.append(op)
+    conn._record_hold = lambda started, bytes_in, trace_id=None: events.append(('hold', trace_id))
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
+    return conn, pipe
+
+
+@pytest.mark.asyncio
+async def test_a_borrowed_tool_call_books_its_cpu_to_the_borrowed_tree(fresh_metrics):
+    """The call runs through _exec_request on the borrowed pipe's tree; END comes before the pipe is put back."""
+    events = []
+
+    def invoke(param):
+        _busy(0.2)
+        param.output = 'done'
+
+    conn, _ = _tool_conn(events, invoke)
+    body = await conn._tool(
+        {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+        {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1'}},
+    )
+
+    assert body == {'result': 'done', 'traceId': 21}
+    assert fresh_metrics.report()['traces']['21']['timers']['cpu_thread'] >= 150.0
+    assert events == ['BEGIN', 'ENTER', 'LEAVE', 'END', 'put', ('hold', 21)]
+
+
+@pytest.mark.asyncio
+async def test_a_borrowed_pipe_is_put_back_and_its_hold_booked_when_the_tool_raises(fresh_metrics):
+    """A tool that fails still ends its document, returns the borrowed pipe and books its hold."""
+    events = []
+
+    def invoke(param):
+        raise ValueError('the tool failed')
+
+    conn, _ = _tool_conn(events, invoke)
+    with pytest.raises(ValueError):
+        await conn._tool(
+            {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+            {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1'}},
+        )
+    assert events == ['BEGIN', 'ENTER', 'END', 'put', ('hold', 21)]
+
+
+@pytest.mark.asyncio
+async def test_a_tool_call_on_an_open_pipe_books_its_cpu_to_that_request(fresh_metrics):
+    """On the caller's open pipe nothing is borrowed: the call is one more step of that request."""
+    events = []
+
+    def invoke(param):
+        _busy(0.2)
+        param.output = 'done'
+
+    conn, pipe = _tool_conn(events, invoke)
+    conn._pipe_map = {2: DataConnPipe(pipe_id=2, pipe=pipe, is_open=True)}
+    body = await conn._tool(
+        {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+        {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, 'pipeId': 2, '_caller': {'userId': 'u1'}},
+    )
+
+    assert body == {'result': 'done', 'traceId': 21}
+    assert fresh_metrics.report()['traces']['21']['timers']['cpu_thread'] >= 150.0
+    assert events == ['BEGIN', 'ENTER', 'LEAVE', 'END']  # nothing borrowed: no put, no hold
+    conn._server._target.getPipe.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# putPipe — the close hooks and endInstance it runs are the request's work
+# ---------------------------------------------------------------------------
+
+
+def test_a_put_back_books_its_work_to_the_request_before_the_hold(fresh_metrics, monkeypatch):
+    """The idle reap and the disconnect go through _cleanup_pipe: putPipe runs on the request's stopwatch, then the hold."""
+    monkeypatch.setattr(data_conn, 'monitorCompleted', lambda size: None)
+    monkeypatch.setattr(data_conn, 'monitorFailed', lambda size: None)
+    events = []
+    conn = _make_conn()
+
+    def put_pipe(pipe):
+        # The nodes' close hooks and endInstance, as the engine runs them
+        events.append(('put', fresh_metrics.current_trace()))
+        _busy(0.2)
+
+    conn._target.putPipe.side_effect = put_pipe
+    conn._record_hold = lambda started, bytes_in, trace_id=None: events.append(
+        ('hold', trace_id, fresh_metrics.current_trace(), fresh_metrics.trace_timer(trace_id, 'cpu_thread'))
+    )
+
+    conn._cleanup_pipe(DataConnPipe(pipe_id=4, pipe=MagicMock(), trace_id=7, hold_started=1.0, has_failed=True))
+
+    # Bound to the request while the pipe went back; the hold came after, unbound,
+    # and found the put-back's CPU already in the tree it closes
+    assert events[0] == ('put', 7)
+    assert events[1][:3] == ('hold', 7, None)
+    assert events[1][3] >= 150.0
+
+
+@pytest.mark.asyncio
+async def test_the_close_hooks_of_a_close_that_failed_are_booked_to_the_request(fresh_metrics, monkeypatch):
+    """A text body cut inside a character fails the close before its hand-off; putPipe closes the object on the request's stopwatch."""
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    conn_pipe.trace_id = 7
+    conn_pipe.hold_started = 1.0
+    at_put = []
+    at_hold = []
+
+    def put_pipe(pipe):
+        # The object is still open: its close pass, and every node's close hook, run here
+        at_put.append(fresh_metrics.trace_timer(7, 'cpu_thread'))
+        _busy(0.2)
+
+    conn._target.putPipe.side_effect = put_pipe
+    conn._record_hold = lambda started, bytes_in, trace_id=None: at_hold.append(
+        fresh_metrics.trace_timer(trace_id, 'cpu_thread')
+    )
+    await conn._write({}, {'pipeId': 1, 'data': 'ok П'.encode('utf-8')[:-1]})
+
+    with pytest.raises(UnicodeDecodeError):
+        await conn._close({}, {'pipeId': 1})
+
+    # The hold closes a tree that already holds what the close hooks used
+    assert at_hold[0] - at_put[0] >= 150.0
+
+
+@pytest.mark.asyncio
+async def test_a_borrowed_pipes_put_back_is_booked_to_its_tree_before_the_hold(fresh_metrics):
+    """The borrowed binding ends on every node in putPipe (endInstance): the call's work, booked to its tree before the hold."""
+    events = []
+
+    def invoke(param):
+        param.output = 'done'
+
+    conn, _ = _tool_conn(events, invoke)
+
+    def put_pipe(pipe):
+        events.append(('put', fresh_metrics.current_trace()))
+        _busy(0.2)
+
+    conn._server._target.putPipe.side_effect = put_pipe
+    conn._record_hold = lambda started, bytes_in, trace_id=None: events.append(
+        ('hold', trace_id, fresh_metrics.trace_timer(trace_id, 'cpu_thread'))
+    )
+    await conn._tool(
+        {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+        {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1'}},
+    )
+
+    # END, then the put-back bound to the borrowed tree, then the hold with its CPU in
+    assert events[:5] == ['BEGIN', 'ENTER', 'LEAVE', 'END', ('put', 21)]
+    assert events[5][:2] == ('hold', 21)
+    assert events[5][2] >= 150.0
+
+
+def test_a_put_back_that_fails_still_ends_the_request(monkeypatch):
+    """A node's endInstance raising inside putPipe: the hold is still booked, so the request's tree closes."""
+    monkeypatch.setattr(data_conn, 'monitorCompleted', lambda size: None)
+    monkeypatch.setattr(data_conn, 'monitorFailed', lambda size: None)
+    holds = []
+    conn = _make_conn()
+    conn._target.putPipe.side_effect = RuntimeError('endInstance failed')
+    conn._record_hold = lambda started, bytes_in, trace_id=None: holds.append((started, bytes_in, trace_id))
+
+    conn._cleanup_pipe(DataConnPipe(pipe_id=4, pipe=MagicMock(), trace_id=7, hold_started=1.0, written=12))
+
+    # The request ended, and the put-back's error was logged, not raised
+    assert holds == [(1.0, 12, 7)]
+    assert any('endInstance failed' in str(call.args) for call in conn.debug_message.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_a_borrowed_pipe_whose_put_back_fails_still_ends_the_request(fresh_metrics):
+    """A node's endInstance raising inside putPipe: the hold is still booked, then the error reaches the caller."""
+    events = []
+
+    def invoke(param):
+        param.output = 'done'
+
+    def put_pipe(pipe):
+        events.append('put')
+        raise RuntimeError('endInstance failed')
+
+    conn, _ = _tool_conn(events, invoke)
+    conn._server._target.putPipe.side_effect = put_pipe
+
+    with pytest.raises(RuntimeError, match='endInstance failed'):
+        await conn._tool(
+            {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+            {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1'}},
+        )
+    assert events == ['BEGIN', 'ENTER', 'LEAVE', 'END', 'put', ('hold', 21)]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_open_books_its_cpu_to_the_tree_before_the_hold_closes_it(fresh_metrics, monkeypatch):
+    """A node refusing the object at open: the step's CPU is in the tree when the hold closes it, not booked after."""
+    conn = _make_conn()
+    pipe = MagicMock(pipeId=7, traceId=3)
+
+    def refuse(entry):
+        _busy(0.2)
+        raise RuntimeError('the object was refused')
+
+    pipe.open.side_effect = refuse
+    target = MagicMock()
+    target.getPipe.return_value = pipe
+    conn._server._target = target
+    conn._pipe_sem = asyncio.Semaphore(2)
+    conn._thread_count = 2
+    conn._pipe_map = {}
+    conn._pipe_timeout = 60
+    conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
+    conn._determine_lane = lambda mime, p: 'raw'
+    conn._warn_on_unconsumed_lane = lambda *a: None
+    monkeypatch.setattr(data_conn, 'getObject', lambda obj: MagicMock(hasSize=False))
+    holds = []
+    conn._record_hold = lambda started, bytes_in, trace_id=None: holds.append(
+        (trace_id, fresh_metrics.trace_timer(trace_id, 'cpu_thread'))
+    )
+
+    with pytest.raises(RuntimeError, match='the object was refused'):
+        await conn._open(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+            {'object': {'name': 'x'}, 'mimeType': 'application/octet-stream', '_caller': {'userId': 'u1'}},
+        )
+
+    # The pipe went back, and the hold that closes its tree found the open's CPU already there
+    target.putPipe.assert_called_once_with(pipe)
+    assert len(holds) == 1 and holds[0][0] == 3
+    assert holds[0][1] >= 150.0
+
+
+def test_record_hold_closes_the_tree_even_when_its_pool_items_fail_to_go_back(fresh_metrics, monkeypatch):
+    """HELD.request_ended raising (a pool item that will not close) still leaves the request's tree closed."""
+    import time
+
+    held = MagicMock()
+    held.request_ended.side_effect = RuntimeError('the pool item would not close')
+    monkeypatch.setattr(data_conn, 'HELD', held)
+    monkeypatch.setattr(data_conn, 'monitorMetrics', lambda report: None)
+
+    with pytest.raises(RuntimeError, match='would not close'):
+        DataConn._record_hold(time.perf_counter() - 0.05, 0, 7)
+
+    held.request_ended.assert_called_once_with(7)
+    tree = fresh_metrics.report()['traces']['7']
+    assert tree['closed'] is True
+    assert tree['timers']['hold_time'] >= 50.0
 
 
 # ---------------------------------------------------------------------------

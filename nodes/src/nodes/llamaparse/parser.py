@@ -157,8 +157,9 @@ class Parser:
 
     # Instance variables
     _llama_parse: Any
+    _process: Any
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], llama_parse: Any):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], llama_parse: Any, process: Any):
         """
         Initialize the LlamaParse parser with the given provider, connection configuration, and client.
 
@@ -166,9 +167,13 @@ class Parser:
             provider (str): The node's provider word, for the debug trail.
             connConfig (Dict[str, Any]): The settings of the calls this parser serves (its client's configuration).
             llama_parse (Any): The ``LlamaParse`` client the IGlobal built for that configuration.
+            process (Any): The IGlobal's ``self.process``, which starts the isolated parse thread and its event loop.
         """
         # The control's client, owned and dropped by the IGlobal
         self._llama_parse = llama_parse
+
+        # The IGlobal's process API: each parse's thread and event loop are charged to its request
+        self._process = process
 
         # The config carries the API key: log the provider and the chosen
         # options below, never the raw config
@@ -473,9 +478,8 @@ class Parser:
         Returns:
             Parsed document result.
         """
-        # The isolation's tools: its own event loop, its worker thread and the queues it answers on
+        # The isolation's tools: its own event loop and the queues it answers on
         import asyncio
-        import threading
         import queue
 
         debug(f'Starting safe load_data for file size: {len(file_data)} bytes')
@@ -494,7 +498,7 @@ class Parser:
 
                 # Create a completely new event loop in this thread
                 # This ensures no conflicts with existing loops
-                loop = asyncio.new_event_loop()
+                loop = self._process.new_event_loop()
                 asyncio.set_event_loop(loop)
 
                 try:
@@ -569,9 +573,7 @@ class Parser:
                 debug(f'Error in isolated LlamaParse call: {str(e)}')
 
         # Run in a separate thread with timeout
-        thread = threading.Thread(target=isolated_llamaparse_call)
-        thread.daemon = True
-        thread.start()
+        thread = self._process.thread(isolated_llamaparse_call, daemon=True)
 
         # Calculate timeout based on file size
         file_size_mb = len(file_data) / (1024 * 1024)

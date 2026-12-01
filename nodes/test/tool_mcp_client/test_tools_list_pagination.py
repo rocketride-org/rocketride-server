@@ -10,7 +10,9 @@ Covers:
 
 import json
 import os
+import subprocess
 import sys
+import types
 
 import pytest
 
@@ -30,6 +32,9 @@ from mcp_tools_list import (  # noqa: E402
 )
 
 STUB_SERVER = os.path.join(os.path.dirname(__file__), 'stub_mcp_server.py')
+
+#: The node's ``self.process`` as these tests need it: the stub server started as a plain child process
+_PROCESS = types.SimpleNamespace(popen=subprocess.Popen)
 
 
 class _Scripted:
@@ -82,9 +87,16 @@ def clock(monkeypatch):
 
 def _transports():
     return [
-        pytest.param(mcp_stdio_client, lambda: mcp_stdio_client.McpStdioClient(command='unused', args=[]), id='stdio'),
+        # Never started (``_request`` is scripted), so nothing is started through their ``process``
         pytest.param(
-            mcp_sse_client, lambda: mcp_sse_client.McpSseClient(sse_endpoint='http://127.0.0.1:1/sse'), id='sse'
+            mcp_stdio_client,
+            lambda: mcp_stdio_client.McpStdioClient(command='unused', args=[], process=None),
+            id='stdio',
+        ),
+        pytest.param(
+            mcp_sse_client,
+            lambda: mcp_sse_client.McpSseClient(sse_endpoint='http://127.0.0.1:1/sse', process=None),
+            id='sse',
         ),
         pytest.param(
             mcp_streamable_http_client,
@@ -384,7 +396,7 @@ def paged_stub_client(tmp_path, monkeypatch):
     path.write_text(json.dumps(tools))
     monkeypatch.setenv('STUB_MCP_TOOLS_FILE', str(path))
     monkeypatch.setenv('STUB_MCP_PAGE_SIZE', '1')
-    c = mcp_stdio_client.McpStdioClient(command=sys.executable, args=[STUB_SERVER], timeout_s=10.0)
+    c = mcp_stdio_client.McpStdioClient(command=sys.executable, args=[STUB_SERVER], timeout_s=10.0, process=_PROCESS)
     c.start()
     try:
         yield c
@@ -406,7 +418,9 @@ class TestStdioStubPagination:
         path.write_text(json.dumps(tools))
         monkeypatch.setenv('STUB_MCP_TOOLS_FILE', str(path))
         monkeypatch.setenv('STUB_MCP_PAGE_SIZE', '1')
-        client = mcp_stdio_client.McpStdioClient(command=sys.executable, args=[STUB_SERVER], timeout_s=10.0)
+        client = mcp_stdio_client.McpStdioClient(
+            command=sys.executable, args=[STUB_SERVER], timeout_s=10.0, process=_PROCESS
+        )
         client.start()
         try:
             with pytest.raises(mcp_stdio_client.McpProtocolError, match="page 3 lists tool 'tool_0' again"):

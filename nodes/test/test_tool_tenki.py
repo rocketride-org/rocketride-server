@@ -77,6 +77,11 @@ def _tool_function(*, input_schema=None, description=None, output_schema=None):
 
 
 class _InstanceBase:
+    @property
+    def process(self):
+        # As the real base's: the node global's self.process, which starts the output readers
+        return self.IGlobal.process
+
     def _collect_tool_methods(self):
         cls = type(self)
         return {name: getattr(self, name) for name in dir(cls) if hasattr(getattr(cls, name), '__tool_meta__')}

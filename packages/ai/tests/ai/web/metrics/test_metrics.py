@@ -33,14 +33,25 @@ Tests cover:
 - report() — snapshot generation
 - Thread safety — concurrent access from multiple threads
 - Both paths combine — timer() and add_time() accumulate into same key
+- The request link — a context variable, carried by copied contexts
+- add_time_to() — booking to a named request tree
+- Holds — a tree's close waits for the work still holding it
+- Delivered trees — a late booking goes to the totals only
+- The engine block — the engine's own figures in each snapshot
 """
 
+import asyncio
+import contextvars
+import importlib
 import threading
 import time
 
 import pytest
 
 from ai.web.metrics.metrics import MetricsManager
+
+# The module itself (the package re-exports the singleton under the same name)
+metrics_module = importlib.import_module('ai.web.metrics.metrics')
 
 
 # ============================================================================
@@ -408,3 +419,200 @@ class TestTraces:
         m.set_current_trace(None)
         m.reset()
         assert m.report()['traces'] == {}
+
+
+# ============================================================================
+# REQUEST LINK TESTS
+# ============================================================================
+
+
+class TestRequestLink:
+    """The current request is a context variable: copied contexts carry it, a bare new thread does not."""
+
+    def test_current_trace_reads_the_binding(self, m):
+        assert m.current_trace() is None
+        assert m.set_current_trace(5) is None
+        assert m.current_trace() == 5
+        assert m.set_current_trace(None) == 5
+        assert m.current_trace() is None
+
+    def test_a_new_thread_starts_unbound(self, m):
+        m.set_current_trace(9)
+        seen = []
+        thread = threading.Thread(target=lambda: seen.append(m.current_trace()))
+        thread.start()
+        thread.join()
+        m.set_current_trace(None)
+        assert seen == [None]
+
+    def test_a_copied_context_carries_the_binding_into_a_thread(self, m):
+        m.set_current_trace(9)
+        context = contextvars.copy_context()
+        m.set_current_trace(None)
+        thread = threading.Thread(target=context.run, args=(m.add_time, {'cpu_thread': 3.0}))
+        thread.start()
+        thread.join()
+        assert m.report()['traces']['9']['timers'] == {'cpu_thread': 3.0}
+
+    def test_asyncio_to_thread_carries_the_binding(self, m):
+        async def main():
+            m.set_current_trace(11)
+            await asyncio.to_thread(m.add_time, {'cpu_thread': 2.0})
+
+        asyncio.run(main())
+        assert m.current_trace() is None  # the task's binding stayed in the task
+        assert m.report()['traces']['11']['timers'] == {'cpu_thread': 2.0}
+
+
+# ============================================================================
+# ADD_TIME_TO TESTS
+# ============================================================================
+
+
+class TestAddTimeTo:
+    """add_time_to() books to a named tree, whatever the current binding."""
+
+    def test_books_to_the_named_tree_and_the_totals(self, m):
+        m.add_time_to(3, {'cpu_child': 40.0})
+        report = m.report()
+        assert report['timers']['cpu_child'] == 40.0
+        assert report['traces']['3']['timers'] == {'cpu_child': 40.0}
+
+    def test_ignores_the_current_binding(self, m):
+        m.set_current_trace(1)
+        m.add_time_to(2, {'cpu_child': 5.0})
+        m.set_current_trace(None)
+        assert set(m.report()['traces']) == {'2'}
+
+
+# ============================================================================
+# HOLD TESTS
+# ============================================================================
+
+
+class TestTraceHolds:
+    """Work holding a tree (a child process it started) keeps its close waiting."""
+
+    def test_a_held_tree_closes_with_its_last_hold(self, m):
+        m.hold_trace_open(6)
+        m.hold_trace_open(6)
+        m.close_trace(6)
+        assert m.report()['traces']['6']['closed'] is False
+        m.release_trace_hold(6)
+        assert m.report()['traces']['6']['closed'] is False
+        m.release_trace_hold(6)
+        assert m.report()['traces']['6']['closed'] is True
+        assert m.report()['traces'] == {}
+
+    def test_a_release_before_the_close_leaves_it_open(self, m):
+        m.hold_trace_open(8)
+        m.release_trace_hold(8)
+        assert m.report()['traces']['8']['closed'] is False
+        m.close_trace(8)
+        assert m.report()['traces']['8']['closed'] is True
+
+    def test_the_hold_fields_stay_out_of_the_snapshot(self, m):
+        m.hold_trace_open(2)
+        assert m.report()['traces']['2'] == {'timers': {}, 'counters': {}, 'closed': False}
+
+    def test_has_open_traces(self, m):
+        assert m.has_open_traces() is False
+        m.hold_trace_open(4)
+        assert m.has_open_traces() is True
+        m.close_trace(4)
+        m.release_trace_hold(4)
+        assert m.has_open_traces() is False
+
+
+# ============================================================================
+# DELIVERED TREE TESTS
+# ============================================================================
+
+
+class TestDeliveredTrees:
+    """A tree whose final state was delivered is never created again by a late booking."""
+
+    def test_a_late_booking_goes_to_the_totals_only(self, m):
+        m.add_time_to(5, {'cpu_thread': 1.0})
+        m.close_trace(5)
+        m.report()  # delivers it
+        m.add_time_to(5, {'cpu_thread': 2.0})
+        m.set_current_trace(5)
+        m.counter('bytes_in', 1)
+        m.set_current_trace(None)
+        m.hold_trace_open(5)
+        m.close_trace(5)
+        report = m.report()
+        assert report['traces'] == {}
+        assert report['timers']['cpu_thread'] == 3.0
+        assert report['counters']['bytes_in'] == 1
+
+    def test_only_the_most_recent_trees_are_remembered(self, m, monkeypatch):
+        monkeypatch.setattr(metrics_module, 'CONST_DELIVERED_TRACES', 2)
+        for trace_id in (1, 2, 3):
+            m.close_trace(trace_id)
+        m.report()
+        m.add_time_to(1, {'x': 1.0})  # forgotten: it has a bucket again
+        m.add_time_to(3, {'x': 1.0})  # remembered: totals only
+        assert set(m.report()['traces']) == {'1'}
+
+    def test_reset_forgets_the_delivered_trees(self, m):
+        m.close_trace(7)
+        m.report()
+        m.reset()
+        m.add_time_to(7, {'x': 1.0})
+        assert set(m.report()['traces']) == {'7'}
+
+
+# ============================================================================
+# ENGINE BLOCK TESTS
+# ============================================================================
+
+
+class TestEngineBlock:
+    """The engine's own figures ride each snapshot while a reader is set."""
+
+    def test_no_reader_no_block(self, m):
+        assert 'engine' not in m.report()
+
+    def test_the_reader_fills_the_block(self, m):
+        m.set_engine_reader(lambda: {'children_cpu_ms': 12.0, 'busy_cpu_ms': 3.0})
+        assert m.report()['engine'] == {'children_cpu_ms': 12.0, 'busy_cpu_ms': 3.0}
+
+    def test_a_failing_reader_costs_only_the_block(self, m):
+        def broken():
+            raise RuntimeError('cannot read')
+
+        m.set_engine_reader(broken)
+        m.add_time({'gpu': 1.0})
+        report = m.report()
+        assert 'engine' not in report
+        assert report['timers'] == {'gpu': 1.0}
+
+
+class TestEngineWorkAndEngineEnd:
+    """CPU of engine work kept off a request step; every tree delivered when the engine ends."""
+
+    def test_excluded_cpu_is_taken_once_per_thread(self, m):
+        m.exclude_thread_cpu(10.0)
+        m.exclude_thread_cpu(5.0)
+        seen = []
+        worker = threading.Thread(target=lambda: seen.append(m.take_excluded_thread_cpu()))
+        worker.start()
+        worker.join()
+        assert seen == [0.0], "another thread's engine work is not this one's"
+        assert m.take_excluded_thread_cpu() == 15.0
+        assert m.take_excluded_thread_cpu() == 0.0
+
+    def test_close_all_traces_delivers_held_and_open_trees(self, m):
+        m.add_time_to(1, {'cpu_child': 3.0})
+        m.hold_trace_open(1)
+        m.close_trace(1)  # held: stays open
+        m.add_time_to(2, {'cpu_thread': 4.0})  # never closed
+        assert m.has_open_traces()
+
+        m.close_all_traces()
+
+        traces = m.report()['traces']
+        assert traces['1']['closed'] and traces['2']['closed']
+        assert not m.has_open_traces()

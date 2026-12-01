@@ -230,9 +230,16 @@ def test_two_callers_on_one_global_leave_nothing_of_theirs_on_it(shared_global):
     assert 'system_prompt_append' not in bob_client.kwargs
     assert alice_client.kwargs['api_key'] == bob_client.kwargs['api_key'] == 'shared-config-key'
 
-    # Step 4: the IGlobal holds its configuration, key, locks and client cache, and no caller's identity;
-    # the cache keys leave the API key out
-    assert set(vars(shared_global)) == {'_config_restricted', '_api_key', '_parserLock', '_cacheLock', '_parsers'}
+    # Step 4: the IGlobal holds its configuration, key, locks, client cache and process API, and no caller's
+    # identity; the cache keys leave the API key out
+    assert set(vars(shared_global)) == {
+        '_config_restricted',
+        '_api_key',
+        '_parserLock',
+        '_cacheLock',
+        '_parsers',
+        '_rr_process_api',
+    }
     kept = repr(list(shared_global._parsers))
     for private in ('user-a', 'org-a', 'user-b', 'org-b', 'shared-config-key'):
         assert private not in kept

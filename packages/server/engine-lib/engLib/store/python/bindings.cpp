@@ -397,6 +397,16 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
+    ///		The engine's busy CPU in milliseconds: the CPU this process
+    ///		used while at least one pipe was out, a running total
+    ///		(engine::store::busy). The metrics snapshot carries it.
+    ///------------------------------------------------------------
+    engLib.PYBIND_FUNCTION(busyCpuMs, []() -> double {
+        return static_cast<double>(engine::store::busy::busyCpuNs()) / 1e6;
+    });
+
+    //-------------------------------------------------------------
+    /// @details
     ///		Declares a debug output function which can accept
     ///		multiple arguments. All arguments MUST be convertable
     ///		to python strings and will be separated by spaces.

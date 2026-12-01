@@ -109,10 +109,10 @@ def split_jpegs(blob: bytes) -> list[bytes]:
     return out
 
 
-def ffmpeg_pictures(args: list[str], what: str) -> list[bytes]:
+def ffmpeg_pictures(args: list[str], what: str, *, process) -> list[bytes]:
     """One ffmpeg pass that writes JPEGs to stdout, as a list of pictures."""
     cmd = [ffmpeg_exe(), '-hide_banner', '-nostdin', '-loglevel', 'error', *args]
-    done = _run_process(cmd, check=False, text=False)
+    done = _run_process(cmd, process=process, check=False, text=False)
     if done.returncode != 0 and not done.stdout:
         tail = ' '.join((done.stderr or b'').decode('utf-8', 'replace').strip().splitlines()[-6:])
         raise RuntimeError(f'ffmpeg failed ({done.returncode}) reading {what}: {tail}')
@@ -125,7 +125,7 @@ def _fps_arg(fps) -> str:
     return f'{rate:g}' if rate >= 1 else f'1/{_round_half_up(1 / rate)}'
 
 
-def picture_pass(src, a_ms, b_ms, fps, chain, *, quality, what) -> list[bytes]:
+def picture_pass(src, a_ms, b_ms, fps, chain, *, process, quality, what) -> list[bytes]:
     """
     ONE ffmpeg pass over one range: the pictures a grid of `fps` asks for, on
     the grid `frame_grid` describes, chosen the way a VIDEO ELEMENT chooses.
@@ -178,6 +178,7 @@ def picture_pass(src, a_ms, b_ms, fps, chain, *, quality, what) -> list[bytes]:
             '-',
         ],
         what,
+        process=process,
     )
 
 
@@ -210,7 +211,7 @@ def frame_filter(media: dict | None, width: int) -> str:
 
 
 def cut_still(
-    src, t_ms, crop=None, *, media: dict | None = None, width: int = 0, quality: int = STILL_QUALITY
+    src, t_ms, crop=None, *, process, media: dict | None = None, width: int = 0, quality: int = STILL_QUALITY
 ) -> bytes:
     """
     One picture at one time, cut to `crop` (display pixels) and scaled to
@@ -227,7 +228,14 @@ def cut_still(
         out_w, out_h = scaled_size(w, h, int(width))
         chain.append(f'scale={out_w}:{out_h}')
     pictures = picture_pass(
-        src, at, at + 1, 1000.0 / STILL_LOOKBACK_MS, ','.join(chain), quality=quality, what=f'a still at {at} ms'
+        src,
+        at,
+        at + 1,
+        1000.0 / STILL_LOOKBACK_MS,
+        ','.join(chain),
+        process=process,
+        quality=quality,
+        what=f'a still at {at} ms',
     )
     if not pictures:
         raise RuntimeError(f'no frame at {at} ms')

@@ -42,6 +42,7 @@ from .engine import Lvl
 from .engine import monitorCompleted
 from .engine import monitorFailed
 from .engine import monitorMetrics
+from .engine import busyCpuMs
 from .engine import monitorOther
 from .engine import monitorSSE
 from .engine import monitorStatus
@@ -164,6 +165,7 @@ __all__ = [
     'monitorCompleted',
     'monitorFailed',
     'monitorMetrics',
+    'busyCpuMs',
     'monitorOther',
     'monitorSSE',
     'monitorStatus',

@@ -401,8 +401,9 @@ ErrorOr<ServicePipe> IServiceEndpoint::buildInstancePipe() noexcept {
         ServiceInstance &filter = instanceStack[0];
         ServicePipe &pipe = (ServicePipe &)filter;
 
-        // Mark as busy
+        // Mark as busy, and count it out (the engine's busy CPU)
         pipe->busy = true;
+        busy::pipeBusy();
 
         // Save it in the pipe stack
         m_instanceStacks.push_back(_mv(instanceStack));
@@ -528,8 +529,10 @@ ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
             // If it is busy, skip it
             if (pipe->busy) continue;
 
-            // Mark as busy and bind it before anyone else can see it busy
+            // Mark as busy and bind it before anyone else can see it busy;
+            // count it out (the engine's busy CPU)
             pipe->busy = true;
+            busy::pipeBusy();
             stamp(pipe);
 
             // Return the bound pipe
@@ -624,7 +627,9 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
         util::Guard stackGuard{[&] { m_stackLock.lock(); },
                                [&] { m_stackLock.unlock(); }};
 
-        // Mark as not busy
+        // Mark as not busy, and count it back in: every pipe returns here,
+        // one the idle reap returned or a cancelled request's included
+        if (pipe->busy) busy::pipeIdle();
         pipe->busy = false;
     }
 

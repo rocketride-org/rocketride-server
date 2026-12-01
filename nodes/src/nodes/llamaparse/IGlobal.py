@@ -132,7 +132,7 @@ class IGlobal(IGlobalBase):
             # recently used going past the bound. Nothing is shared through the
             # endpoint bag, which every IGlobal of the engine sees, and no request
             # changes the cached client (a request's own values go on a copy)
-            parser = Parser(settings.node.provider, settings, llama_parse)
+            parser = Parser(settings.node.provider, settings, llama_parse, self.process)
             self._parsers[key] = parser
             while len(self._parsers) > MAX_PARSERS:
                 self._parsers.popitem(last=False)

@@ -23,7 +23,7 @@
 
 import os
 import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from typing import Any, Dict, Mapping
 
 from rocketlib import debug, expand
@@ -38,7 +38,7 @@ from .anonymize import (
 
 
 class GliNERRecognizer:
-    def __init__(self, config: Mapping[str, Any], bag: Dict[str, Any]):
+    def __init__(self, config: Mapping[str, Any], bag: Dict[str, Any], process: Any):
         """
         Initialize the GLiNER Recognizer.
 
@@ -51,7 +51,11 @@ class GliNERRecognizer:
         Args:
             config: The control's resolved config (the selected profile's model flat).
             bag: The endpoint's shared runtime state.
+            process: The IGlobal's ``self.process``: ``predict`` runs its chunk workers on a pool from it.
         """
+        # The IGlobal's process API; the recognizer's own process() is the anonymizer
+        self._process = process
+
         self.model_name = config['model']
 
         enginePath = expand('%execPath%')
@@ -179,7 +183,7 @@ class GliNERRecognizer:
             return chunk_results
 
         all_results = []
-        with ThreadPoolExecutor(max_workers=4) as executor:
+        with self._process.new_executor(max_workers=4) as executor:
             futures = [executor.submit(process_chunk, index) for index in range(total_chunks)]
 
             completed = 0

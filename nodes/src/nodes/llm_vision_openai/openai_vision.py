@@ -23,7 +23,6 @@
 
 import os
 import time
-import threading
 from depends import depends  # type: ignore
 from typing import Any, Dict
 from ai.common.schema import Answer, Question
@@ -48,10 +47,13 @@ class Chat(ChatBase):
 
     _api_key: str = ''
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], process: Any):
         """Initialize the OpenAI Vision chat instance."""
         super().__init__(provider, connConfig, bag)
         config = self._config
+
+        # The IGlobal's self.process: each request's inference thread is started through it
+        self._process = process
 
         api_key = config.get('apikey')
 
@@ -118,7 +120,7 @@ class Chat(ChatBase):
         # ``writeQuestions``) runs under ``calling``, so the call carries it
         system_prompt = self.call.settings.get('systemPrompt') or ''
 
-        # The call's model, read on this thread: the request thread below does not see the call
+        # The call's model, read once here before the inference thread starts
         model = self.call.model
         # and its output cap, sent as max_completion_tokens (reasoning models refuse max_tokens)
         max_tokens = self.call.output_tokens
@@ -181,8 +183,7 @@ class Chat(ChatBase):
                     except Exception as e:
                         exc[0] = e
 
-                t = threading.Thread(target=_invoke, daemon=True)
-                t.start()
+                t = self._process.thread(_invoke, daemon=True)
                 t.join(timeout=hard_timeout)
                 if t.is_alive():
                     warning(

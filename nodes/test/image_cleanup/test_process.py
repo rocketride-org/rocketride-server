@@ -115,7 +115,7 @@ def test_global_process_annotation_matches_runtime_tuple(monkeypatch):
         dependencies={'process': {'process_image': process_image}},
     )
 
-    assert module.IGlobal.__annotations__['process'] == Callable[[str, bytes], tuple[str, bytes]]
+    assert module.IGlobal.__annotations__['cleanup'] == Callable[[str, bytes], tuple[str, bytes]]
 
 
 class _FakePILImage:
