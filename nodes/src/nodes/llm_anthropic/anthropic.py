@@ -33,11 +33,11 @@ client is aimed at the connection's proxy URL with a placeholder key, and the
 proxy writes the connection's own key into each request.
 """
 
-from typing import Any, Dict, Tuple
+from typing import Any, Dict
 
-import httpx2
 from ai.common.chat import ChatBase, UNBOUND_MODEL
-from ai.egress.client import PLACEHOLDER_KEY, Credential, EgressAuth
+from ai.common.egress_chat import EgressChat
+from ai.egress.client import PLACEHOLDER_KEY, Credential
 from ai.common.llm_native_stream import (
     PROMPT_CACHE_PREFIX_VAR,
     apply_prompt_cache_breakpoint,
@@ -53,63 +53,6 @@ def _estimate_token_ids(text: str) -> list:
     return [0] * max(1, (len(text) + 3) // 4)
 
 
-class _EgressAuth(httpx2.Auth):
-    """
-    The proxy's hook (``EgressAuth``) for an ``httpx2`` client.
-
-    The ``anthropic`` SDK is built on ``httpx2`` and refuses an ``httpx``
-    client, and an ``httpx2`` client takes only an ``httpx2.Auth``. This one
-    runs ``EgressAuth``'s own flow, so the label and the engine's token stay
-    inside that object, as they do for every other client.
-    """
-
-    def __init__(self, auth: EgressAuth) -> None:
-        """
-        Args:
-            auth: The proxy's hook for the node's connection.
-        """
-        self._auth = auth
-
-    def auth_flow(self, request: httpx2.Request):
-        """Add the two headers when the request is for the proxy, then send."""
-        yield from self._auth.auth_flow(request)
-
-
-def _egress_clients(credential: Credential) -> Tuple[httpx2.Client, httpx2.AsyncClient]:
-    """
-    Build the httpx2 clients that carry the node's requests to the egress proxy.
-
-    ``auth`` adds the connection's label and the engine's token to each
-    request for the proxy, the request hook strips both from any request that
-    leaves the proxy's origin (a redirect), ``verify`` is the hop's TLS
-    setting and ``trust_env`` is off, so a request already addressed to the
-    proxy is not tunnelled through the engine's ``HTTPS_PROXY``. No timeout is
-    set here: ChatAnthropic gives the SDK its own (``default_request_timeout``),
-    which the SDK sends with each request, as it did before.
-
-    Args:
-        credential: The node's connection at the proxy.
-
-    Returns:
-        ``(sync, async)``: the clients ChatAnthropic builds its SDK clients on.
-    """
-    egress = EgressAuth(credential)
-    auth = _EgressAuth(egress)
-    sync_client = httpx2.Client(
-        auth=auth,
-        event_hooks={'request': [egress.on_request]},
-        verify=credential.verify,
-        trust_env=False,
-    )
-    async_client = httpx2.AsyncClient(
-        auth=auth,
-        event_hooks={'request': [egress.on_request_async]},
-        verify=credential.verify,
-        trust_env=False,
-    )
-    return sync_client, async_client
-
-
 class _ChatAnthropic(ChatAnthropic):
     """ChatAnthropic that marks the cacheable start of the prompt, when there is one.
 
@@ -122,7 +65,7 @@ class _ChatAnthropic(ChatAnthropic):
         return apply_prompt_cache_breakpoint(payload, PROMPT_CACHE_PREFIX_VAR.get())
 
 
-class Chat(ChatBase):
+class Chat(EgressChat, ChatBase):
     """
     Create an Anthropic chat bot.
     """
@@ -152,8 +95,11 @@ class Chat(ChatBase):
         # The client sends to the proxy's URL for the connection; the SDK
         # requires a key, so it gets a placeholder, which the proxy replaces
         # with the connection's own. The native thinking stream uses the
-        # same SDK client (ChatAnthropic's _client), so it goes there too
-        self._http_client, self._http_async_client = _egress_clients(credential)
+        # same SDK client (ChatAnthropic's _client), so it goes there too.
+        # The anthropic SDK is built on httpx2 and refuses an httpx client.
+        # No timeout is set on the clients: ChatAnthropic gives the SDK its
+        # own (default_request_timeout), sent with each request
+        self._egress_begin(credential, http2=True)
 
         # One client for every call: each request binds its model and max_tokens
         self._llm = _ChatAnthropic(
@@ -164,15 +110,6 @@ class Chat(ChatBase):
             http_async_client=self._http_async_client,
             custom_get_token_ids=_estimate_token_ids,
         )
-
-    def close(self) -> None:
-        """
-        Close the sync httpx2 client, which the chat's SDK client sends through.
-
-        The async client closes only on an event loop, which ``endGlobal``
-        does not run; it is let go with the chat.
-        """
-        self._http_client.close()
 
     def thinking_kwargs(self) -> Dict[str, Any]:
         """

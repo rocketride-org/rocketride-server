@@ -30,46 +30,13 @@ client is aimed at the connection's proxy URL with a placeholder key, and the
 proxy writes the connection's own key into each request.
 """
 
-from typing import Any, Dict, Tuple
+from typing import Any, Dict
 
-import httpx
 from ai.common.chat import ChatBase, UNBOUND_MODEL
-from ai.egress.client import PLACEHOLDER_KEY, Credential, EgressAuth
+from ai.common.egress_chat import EgressChat
+from ai.egress.client import PLACEHOLDER_KEY, Credential
 from langchain_openai import ChatOpenAI
 from openai import OpenAI, APIError, AuthenticationError, RateLimitError, APIConnectionError
-
-
-def _egress_clients(credential: Credential) -> Tuple[httpx.Client, httpx.AsyncClient]:
-    """
-    Build the httpx clients that carry the node's requests to the egress proxy.
-
-    ``auth`` adds the connection's label and the engine's token to each
-    request for the proxy, the request hook strips both from any request that
-    leaves the proxy's origin (a redirect), ``verify`` is the hop's TLS
-    setting and ``trust_env`` is off, so a request already addressed to the
-    proxy is not tunnelled through the engine's ``HTTPS_PROXY``. No timeout is
-    set here: the SDK sends its own with each request, as it did before.
-
-    Args:
-        credential: The node's connection at the proxy.
-
-    Returns:
-        ``(sync, async)``: the clients, shared by every SDK client the chat builds.
-    """
-    auth = EgressAuth(credential)
-    sync_client = httpx.Client(
-        auth=auth,
-        event_hooks={'request': [auth.on_request]},
-        verify=credential.verify,
-        trust_env=False,
-    )
-    async_client = httpx.AsyncClient(
-        auth=auth,
-        event_hooks={'request': [auth.on_request_async]},
-        verify=credential.verify,
-        trust_env=False,
-    )
-    return sync_client, async_client
 
 
 class _ResponsesChatOpenAI(ChatOpenAI):
@@ -84,7 +51,7 @@ class _ResponsesChatOpenAI(ChatOpenAI):
         return super()._stream(*args, **kwargs)
 
 
-class Chat(ChatBase):
+class Chat(EgressChat, ChatBase):
     """
     Create an OpenAI chat bot.
 
@@ -117,31 +84,15 @@ class Chat(ChatBase):
         super().__init__(provider, connConfig, bag)
 
         # Every client sends to the proxy's URL for the connection, through
-        # the same two httpx clients; the SDK requires a key, so each gets a
-        # placeholder, which the proxy replaces with the connection's own
-        self._credential = credential
-        self._http_client, self._http_async_client = _egress_clients(credential)
+        # the same two httpx clients (EgressChat); the SDK requires a key, so
+        # each gets a placeholder, which the proxy replaces with the
+        # connection's own
+        self._egress_begin(credential)
 
         # Raw client for the Responses API path (reasoning models), and the
         # LangChain object every other request binds its values onto
         self._raw_client = OpenAI(base_url=credential.url, api_key=PLACEHOLDER_KEY, http_client=self._http_client)
-        self._llm = ChatOpenAI(model=UNBOUND_MODEL, **self._langchain_kwargs())
-
-    def _langchain_kwargs(self) -> Dict[str, Any]:
-        """
-        Return the connection arguments of a ``ChatOpenAI`` aimed at the proxy.
-
-        ``stream_usage`` stays on: LangChain turns it on by itself only for
-        OpenAI's own URL and its own client, and a stream reports its token
-        usage only when it is on.
-        """
-        return {
-            'base_url': self._credential.url,
-            'api_key': PLACEHOLDER_KEY,
-            'http_client': self._http_client,
-            'http_async_client': self._http_async_client,
-            'stream_usage': True,
-        }
+        self._llm = ChatOpenAI(model=UNBOUND_MODEL, **self._chat_openai_kwargs())
 
     def raw_openai_client(self) -> Any:
         """
@@ -152,15 +103,6 @@ class Chat(ChatBase):
         took that path (its LangChain object had no base URL) and still does not.
         """
         return None
-
-    def close(self) -> None:
-        """
-        Close the sync httpx client, which every SDK client of the chat sends through.
-
-        The async client closes only on an event loop, which ``endGlobal``
-        does not run; it is let go with the chat.
-        """
-        self._http_client.close()
 
     def call_kwargs(self) -> Dict[str, Any]:
         """
@@ -193,7 +135,7 @@ class Chat(ChatBase):
         def build() -> ChatOpenAI:
             return _ResponsesChatOpenAI(
                 model=UNBOUND_MODEL,
-                **self._langchain_kwargs(),
+                **self._chat_openai_kwargs(),
                 use_responses_api=True,
                 reasoning={'summary': 'auto'},
                 include=['reasoning.encrypted_content'],
