@@ -833,6 +833,8 @@ def test_a_body_signed_in_chunks_is_refused_before_it_is_sent(signer):
         'https://s3.dualstack.eu-west-1.amazonaws.com',
         'https://s3-fips.us-east-1.amazonaws.com',
         'https://s3.cn-north-1.amazonaws.com.cn',
+        # a fully qualified name's trailing dot names the same host
+        'https://s3.us-east-1.amazonaws.com.',
         MINIO,
     ],
 )
@@ -849,6 +851,8 @@ def test_a_service_endpoint_is_an_origin_the_signer_takes(origin):
         'https://s3-data.s3.us-east-1.amazonaws.com',
         'https://b.s3-us-west-2.amazonaws.com',
         'https://b.s3.dualstack.us-east-1.amazonaws.com',
+        # the same with a trailing dot, which must not pass as another store's host
+        'https://bucket-b.s3.us-east-1.amazonaws.com.',
         # a path in front of every request's bucket
         'https://s3.us-east-1.amazonaws.com/other-bucket',
         MINIO + '/base',

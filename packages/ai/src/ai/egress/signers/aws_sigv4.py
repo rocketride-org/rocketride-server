@@ -407,7 +407,8 @@ class AwsSigV4(Signer):
             SigningError: An origin with a path, or an AWS bucket host.
         """
         super().check_origin(origin, values)
-        host = (urlsplit(origin).hostname or '').lower()
+        # A fully qualified name's trailing dot names the same host: the checks read it without
+        host = (urlsplit(origin).hostname or '').lower().rstrip('.')
         labels = host.split('.')
         service = bool(_S3_LABEL.fullmatch(labels[0])) and not any(_S3_LABEL.fullmatch(label) for label in labels[1:])
         if host.endswith(_AWS_DOMAINS) and not service:
