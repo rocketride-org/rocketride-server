@@ -43,6 +43,7 @@ from typing import Any, Dict
 from rocketlib import warning
 
 from ai.constants import CONST_TASK_DATA_PATH
+from ai.modules.task.launcher import RUNTIMES
 from ai.proc_privacy import make_process_private, should_make_private
 from ai.web import WebServer
 
@@ -148,6 +149,14 @@ Examples:
         help='Base port for task data/debug allocation (default: 20000, range: base to base+9999)',
     )
 
+    # Task runtime
+    parser.add_argument(
+        '--runtime',
+        choices=RUNTIMES,
+        default=RUNTIMES[0],
+        help='How tasks run: spawn, a child process of this engine (default: spawn)',
+    )
+
     # Logging
     parser.add_argument(
         '--verbose',
@@ -191,6 +200,7 @@ async def run(config: Dict[str, Any] = None) -> None:
         config['port'] = args.port
         config['modelserver'] = args.modelserver
         config['base_port'] = args.base_port
+        config['runtime'] = args.runtime
         config['verbose'] = args.verbose
         if args.node_path is not None:
             warning("--node_path is no longer read: put a custom node in the engine's nodes/ directory")
@@ -198,6 +208,8 @@ async def run(config: Dict[str, Any] = None) -> None:
     if config.get('modelserver'):
         config['modelserver'] = _normalize_modelserver(config['modelserver'])
         print(f'  Model Server: {config["modelserver"]}')
+    if config.get('runtime') and config['runtime'] != 'spawn':
+        print(f'  Task runtime: {config["runtime"]}')
     if config.get('verbose'):
         print('  Verbose logging: enabled')
 
@@ -226,6 +238,21 @@ async def run(config: Dict[str, Any] = None) -> None:
     from ai.account import account
 
     await account.init_account(server)
+
+    # The nodes the server does not carry: their definitions now, their code on demand
+    from ai.modules.task import node_store
+
+    node_store.start()
+
+    # The public-page catch-all registers LAST, after every module and account
+    # route, so every real route wins (FastAPI matches in registration order).
+    # It then builds the first page aggregate from the published app manifests.
+    # Bounded: a slow store starts the engine on the legacy page list while the
+    # build finishes in the background; a failed build keeps the legacy list
+    # until the next platform app deploy event or the refresh backstop.
+    from ai.modules.shell import register_public_pages
+
+    await register_public_pages(server)
 
     # Start the FastAPI server loop
     await server.serve()

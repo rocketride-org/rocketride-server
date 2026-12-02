@@ -461,7 +461,7 @@ export const Welcome: React.FC = () => {
 					</div>
 
 					<ul style={{ listStyle: 'none', width: '100%', margin: '0 0 30px', padding: 0 }}>
-						{['Visual pipeline editor', 'High-performance C++ engine', '100+ pipeline nodes with AI/ML', 'Multi-agent workflows', 'Tool and model agnostic', 'TypeScript, Python & MCP SDKs'].map((feat) => (
+						{['Visual pipeline editor', 'High-performance C++ engine', 'Pipeline nodes for AI/ML', 'Multi-agent workflows', 'Tool and model agnostic', 'TypeScript, Python & MCP SDKs'].map((feat) => (
 							<li key={feat} style={styles.featureItem}>
 								<span style={styles.featureIcon}>&#9670;</span> {feat}
 							</li>
@@ -472,7 +472,7 @@ export const Welcome: React.FC = () => {
 
 					<div style={{ display: 'flex', gap: 20, marginTop: 'auto' }}>
 						{[
-							{ key: 'docs', label: 'Documentation', url: 'https://docs.rocketride.org' },
+							{ key: 'docs', label: 'Documentation', url: 'https://docs.rocketride.ai' },
 							{ key: 'discord', label: 'Discord', url: 'https://discord.gg/PMXrtenMsY' },
 						].map(({ key, label, url }) => (
 							<a

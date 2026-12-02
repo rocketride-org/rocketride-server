@@ -10,7 +10,7 @@ Key Features:
 - Isolated subprocess execution with complete lifecycle management
 - Multi-interface communication (DAP, stdio) with the task subprocess
 - Real-time status monitoring and event broadcasting
-- Resource management (ports, temporary files, cleanup)
+- Resource management through the runtime's Launcher (task file, port, cleanup)
 - Multi-client support for collaborative debugging
 - Environment-aware configuration (development/production)
 
@@ -25,35 +25,32 @@ Constants:
 
 Global Resources:
     allocated_ports: Port allocation tracking to prevent conflicts
-    copied_python_shim: Development environment optimization flag
 """
 
 import os
 import asyncio
+import inspect
 import contextlib
 import sys
 import json
-import tempfile
 import time
 import socket
 import hashlib
 import secrets
 import shlex
-import shutil
 import signal
+import uuid
 from collections import deque
-from typing import TYPE_CHECKING, Awaitable, Callable, Deque, Dict, Any, List, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Awaitable, Callable, Deque, Dict, Any, List, Mapping, Optional, Tuple, Union
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_fixed
 
 from rocketlib import debug, warning, args as startup_args
-from hosting import HOSTED_FLAG, SHARED_HOST_FLAG
 from ai.constants import (
     CONST_DEFAULT_MAX_THREADS,
     CONST_CANCEL_WAIT_TIMEOUT_SECONDS,
     CONST_STATUS_UPDATE_FREQ,
     CONST_MAX_READY_TIME,
     CONST_READY_POLL_INTERVAL,
-    CONST_SUBPROCESS_BUFFER_LIMIT,
     CONST_STATUS_UPDATE_CANCEL_TIMEOUT,
     CONST_STATUS_HISTORY_LIMIT,
     CONST_ANALYTICS_SLOWEST_DOCS,
@@ -67,9 +64,10 @@ from ai.constants import (
     CONST_CHANNEL_REDIAL_DELAY,
 )
 from ai.account.base import OutOfCreditsError
-from ai import CONST_AI_NODE_SCRIPT
 from ai.common.dap import DAPBase, DAPClient, TransportWebSocket
+from ai.common.model_gateway import GATEWAY_ENV, PASS_RENEW_INTERVAL_S, no_pass_marker, wants_hosted_openai
 from ai.common.rocketride_db import DB_PROVIDERS, db_target, dsn_key, exposes_public_endpoint
+from ai.modules.task import node_store
 from ai.modules.task.pipeflow import apply_pipeflow_event
 from ai.modules.task.run_log import RunLogWriter
 from ai.modules.task.task_channel import (
@@ -88,6 +86,7 @@ from rocketride import (
     EVENT_TYPE,
 )
 from .dbg_stdio import DbgStdio
+from .launcher import Launch, Launcher, LaunchSpec
 from .pipeline import references_env, resolve_pipeline_env
 from .types import LAUNCH_TYPE, TaskError
 from .task_conn import TaskConn
@@ -152,10 +151,6 @@ def cap_trace_payload(trace: Any) -> Any:
 
 if TYPE_CHECKING:
     from .task_server import TaskServer
-
-
-# Development environment optimization
-copied_python_shim = False
 
 
 # Environment the task subprocess inherits from the engine. The engine process
@@ -318,10 +313,27 @@ def _subprocess_env_opt_in(environ: Mapping[str, str]) -> Tuple[frozenset, Tuple
     return frozenset(names), tuple(prefixes)
 
 
+# The hosted backend's own model provider key. A task reaches hosted models
+# only through its per-run pass (ROCKETRIDE_MODEL_GATEWAY).
+CONST_MODEL_GATEWAY_KEY_ENV = 'RR_MODEL_GATEWAY_OPENAI_KEY'
+
 # Engine secrets no task subprocess ever gets, whatever RR_SUBPROCESS_ENV opts
 # in (a prefix such as 'RR_' or a bare '*' would otherwise pass them). The task
-# token key would let pipeline code mint any run's private token.
-CONST_SUBPROCESS_ENV_NEVER = frozenset({CONST_TASK_TOKEN_KEY_ENV})
+# token key would let pipeline code mint any run's private token. The datacore
+# grant key would let it mint a grant for any tenant's database, and the broker
+# token is the provisioner's bearer under the name production sets today
+# (ROCKETRIDE_DB_BROKER_TOKEN, also popped in _build_subprocess_env) and the
+# operator-only name it is moving to (RR_DB_BROKER_TOKEN). rocketride-saas #975.
+# The hosted backend's model key would let it call the models on the platform's account.
+CONST_SUBPROCESS_ENV_NEVER = frozenset(
+    {
+        CONST_TASK_TOKEN_KEY_ENV,
+        'RR_DATACORE_GRANT_KEY',
+        'RR_DB_BROKER_TOKEN',
+        'ROCKETRIDE_DB_BROKER_TOKEN',
+        CONST_MODEL_GATEWAY_KEY_ENV,
+    }
+)
 
 
 def filter_subprocess_env(environ: Mapping[str, str]) -> Dict[str, str]:
@@ -377,13 +389,6 @@ def resolve_parameter_tokens(pipeline: Dict[str, Any], environ: Mapping[str, str
 # case-insensitive.
 CONST_SAAS_BLOCKED_CAPABILITY = 'nosaas'
 CONST_MCP_CLIENT_NODE_PATH = 'nodes.tool_mcp_client'
-
-# Task subprocesses of a hosted engine get these flags on their command line
-# (see the hosting module): --hosted always, --shared-host when the task shares
-# the engine's host. Pipeline-supplied args can add flags but not remove these,
-# so the task can rely on them.
-CONST_HOSTED_CHILD_FLAG = HOSTED_FLAG
-CONST_SHARED_HOST_CHILD_FLAG = SHARED_HOST_FLAG
 
 # Signals that end a task process as a crash: the engine's crash signals and an OOM kill
 CONST_CRASH_SIGNALS = ('SIGSEGV', 'SIGBUS', 'SIGFPE', 'SIGILL', 'SIGABRT', 'SIGKILL')
@@ -442,6 +447,25 @@ def saas_pipeline_violation(
                     'Use streamable-http or sse.'
                 )
     return None
+
+
+def _accepts_credential(authorize: Callable[..., Any]) -> bool:
+    """True when ``authorize`` (an ``authorize_db_target``) takes ``credential=``.
+
+    Read from the signature rather than by calling and catching ``TypeError``:
+    a ``TypeError`` raised inside an implementation would otherwise be taken
+    for a missing keyword, retried without the credential and, on an
+    implementation that audits, recorded twice. A signature that cannot be
+    read counts as accepting, so a credential is never dropped on a guess.
+    """
+    try:
+        parameters = inspect.signature(authorize).parameters
+    except (TypeError, ValueError):
+        return True
+    named = parameters.get('credential')
+    if named is not None and named.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY):
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
 
 
 def _is_saas_engine() -> bool:
@@ -503,15 +527,20 @@ class Task(DAPBase):
         token (str): Unique task identifier
         _server (TaskServer): Central orchestration server
         _status (TASK_STATUS): Task state and statistics
-        _engine_process (Optional[Process]): Subprocess handle
+        _launch (Optional[Launch]): The running task — process, address, exit code
+        _launcher (Launcher): The runtime that starts it (shared by the process)
         _debugger (Optional[TaskConn]): Primary debugging connection
         _debug_stdio (Optional[DbgStdio]): stdio interface
         _data_client (Optional[DAPClient]): Data communication client
-        _data_port (Optional[int]): Data communication port
         _status_update_task (Optional[Task]): Background status broadcasting
         _is_terminating (bool): Termination state flag
         _termination_lock (asyncio.Lock): Atomic termination operations
     """
+
+    # The run ID this run's hosted models pass was issued for; None when it has none
+    _model_run_id: Optional[str] = None
+    # Renews that pass while the task runs; cancelled with the pass
+    _model_pass_renewal: Optional[asyncio.Task] = None
 
     class TaskDbgStdio(DbgStdio):
         """DAP client for stdio communication with subprocess."""
@@ -691,8 +720,9 @@ class Task(DAPBase):
         self._crash: Optional[str] = None
         self._process_killed = False
 
-        # Server reference
+        # Server reference, and the runtime it starts tasks with
         self._server = server
+        self._launcher: Launcher = server.launcher()
 
         # Store configuration
         self._kwargs = kwargs
@@ -709,7 +739,7 @@ class Task(DAPBase):
         self._threads = _args.get('threads', CONST_DEFAULT_MAX_THREADS)
         self._pipelineTraceLevel = _args.get('pipelineTraceLevel', None)
         self._task_name: Optional[str] = _args.get('name', None)
-        self._engine_process: Optional[asyncio.subprocess.Process] = None
+        self._launch: Optional[Launch] = None
 
         # Status tracking
         self._status = TASK_STATUS()
@@ -727,7 +757,6 @@ class Task(DAPBase):
         self._hostname = socket.gethostname()
 
         # Lifecycle state
-        self._tmpfile = None
         self._stop_requested = False
         # Bumped by every stop_task, so a restart can tell whether a stop arrived
         # while it loaded, even on a task whose last run was already stopped
@@ -746,11 +775,12 @@ class Task(DAPBase):
 
         # Data communication
         self._data_lock: asyncio.Lock = asyncio.Lock()
-        self._data_port: Optional[int] = None
         self._data_client: Optional[Task.TaskData] = None
         # Per-run credential for the child's /task/data, separate from self.token
         self._data_token: Optional[str] = None
         self._reset_channel_state()
+        self._model_run_id = None
+        self._model_pass_renewal = None
 
         # Status broadcasting
         self._status_update_task: Optional[asyncio.Task] = None
@@ -786,6 +816,15 @@ class Task(DAPBase):
         # Header `seq` is NOT this counter — seq belongs to the DAP
         # per-connection message stream; the continuum rides in `logSeq`.
         self._log_seq_next = 1
+
+        # The databases this run was authorized for, as ``_db_access`` returned
+        # them: ``(distinct (scope, target) pairs, public-endpoint flag)``. Team
+        # and user ids, never a credential or a DSN. Set at each (re)start and
+        # read back when another connection asks to reuse the running task
+        # (``authorize_reuse``). None until the first start reads it; a
+        # connection reusing a starting run waits on ``_db_seen_event``, which
+        # the ``_db_seen`` property keeps in step.
+        self._db_seen = None
 
         # Run-log writer — the per-task event continuum (created at subprocess
         # start; None if logging setup failed, which must never break the run).
@@ -899,7 +938,11 @@ class Task(DAPBase):
             if not isinstance(component, dict) or component.get('provider') not in DB_PROVIDERS:
                 continue
             try:
-                pair = db_target(Config.getNodeConfig(component['provider'], component.get('config') or {}))
+                pair = db_target(
+                    Config.getNodeConfig(
+                        component['provider'], component.get('config') or {}, node_store.served(component['provider'])
+                    )
+                )
             except ValueError as e:
                 raise ValueError(f'{component.get("id") or component["provider"]}: {e}') from e
             if pair not in targets:
@@ -931,7 +974,7 @@ class Task(DAPBase):
         }
 
     async def _authorize_db_targets(
-        self, targets: List[Tuple[str, str]], public_endpoint: bool
+        self, targets: List[Tuple[str, str]], public_endpoint: bool, *, credential: Optional[str] = None
     ) -> List[Tuple[str, str, str]]:
         """Authorize every database the pipeline's DB nodes use (SDD 4.4).
 
@@ -941,6 +984,13 @@ class Task(DAPBase):
         Args:
             targets, public_endpoint: from ``_db_access`` on the resolved
                 pipeline.
+            credential: The ``AccountInfo.auth`` of the connection that started
+                or restarted this run, handed to ``authorize_db_target`` so the
+                account layer can narrow the decision to what that credential
+                may reach. A call argument only: never stored on the task,
+                written to the task file, logged, or put in the identity.
+                ``''`` is the trusted deploy dispatch; ``None`` means there was
+                no connection identity to read.
 
         Returns:
             ``(scope, target, owner)`` per distinct node ``(scope, target)``,
@@ -954,6 +1004,18 @@ class Task(DAPBase):
 
         requested = [(scope, target, self._db_owner(scope, target)) for scope, target in targets]
         identity = self._db_identity(public_endpoint)
+        # An account implementation that predates the keyword (an older SaaS
+        # extension against this engine) gets the two-argument call it always
+        # had, instead of a TypeError that fails every DB-node start. Asked
+        # per call, not cached, so there is no module state; the warning names
+        # no credential and takes no keyword (rocketlib's log functions are
+        # positional only).
+        pass_credential = _accepts_credential(account.authorize_db_target)
+        if not pass_credential:
+            warning(
+                'the account implementation predates credential-aware authorize_db_target; '
+                'authorizing the run databases without the presenting credential'
+            )
         approved: Dict[Tuple[str, str], str] = {}
         for scope, owner in dict.fromkeys((scope, owner) for scope, _, owner in requested):
             request: Dict[str, Any] = {'scope': scope}
@@ -961,7 +1023,10 @@ class Task(DAPBase):
                 request['team_id'] = owner
             elif scope == 'user':
                 request['user_id'] = owner
-            decision = await account.authorize_db_target(identity, request)
+            if pass_credential:
+                decision = await account.authorize_db_target(identity, request, credential=credential)
+            else:
+                decision = await account.authorize_db_target(identity, request)
             if not decision.allowed:
                 named = f' {owner!r}' if owner else ''
                 raise PermissionError(
@@ -969,6 +1034,103 @@ class Task(DAPBase):
                 )
             approved[(scope, owner)] = decision.owner_id
         return [(scope, target, approved[(scope, owner)]) for scope, target, owner in requested]
+
+    @property
+    def _db_seen(self) -> Optional[Tuple[List[Tuple[str, str]], bool]]:
+        """The databases the run was authorized for at its last (re)start, or None while unknown."""
+        return self.__dict__.get('_db_seen_value')
+
+    @_db_seen.setter
+    def _db_seen(self, value: Optional[Tuple[List[Tuple[str, str]], bool]]) -> None:
+        # Set and cleared together with the event, so no writer can leave a
+        # waiter looking at a value the event does not announce.
+        self.__dict__['_db_seen_value'] = value
+        event = self.__dict__.get('_db_seen_event')
+        if event is None:
+            event = self.__dict__['_db_seen_event'] = asyncio.Event()
+        if value is None:
+            event.clear()
+        else:
+            event.set()
+
+    async def _wait_for_db_seen(self) -> Tuple[List[Tuple[str, str]], bool]:
+        """Wait until the run has read the databases it holds.
+
+        Same contract as ``wait_for_running``: a sliding timeout that resets on
+        subprocess events, and a terminal state ends the wait. A restart in
+        progress is not terminal: its stop is followed by the new start.
+
+        Raises:
+            TaskError: the run completed or was stopped first.
+            TimeoutError: no subprocess event for ``CONST_MAX_READY_TIME`` seconds,
+                counted from the later of the last event and the start of this wait.
+        """
+        event = self.__dict__.get('_db_seen_event')
+        if event is None:
+            event = self.__dict__['_db_seen_event'] = asyncio.Event()
+        # The clock starts no earlier than this wait: during a restart
+        # ``_last_event_time`` still holds the old run's last event, which can
+        # be long past on an idle run.
+        wait_started = time.time()
+        while True:
+            seen = self._db_seen
+            if seen is not None:
+                return seen
+            if not getattr(self, '_is_restarting', False):
+                state = self._status.state
+                if state == TASK_STATE.COMPLETED.value:
+                    raise TaskError(TaskError.COMPLETED, 'Task has already completed')
+                if state == TASK_STATE.CANCELLED.value:
+                    raise TaskError(TaskError.STOPPED, self._status.exitMessage or 'Task was stopped')
+            if time.time() - max(self._last_event_time, wait_started) >= CONST_MAX_READY_TIME:
+                raise TimeoutError(
+                    f'No subprocess events received for {CONST_MAX_READY_TIME} seconds. '
+                    'The task never reported its databases'
+                )
+            try:
+                await asyncio.wait_for(event.wait(), CONST_READY_POLL_INTERVAL)
+            except asyncio.TimeoutError:
+                pass
+
+    async def authorize_reuse(self, *, credential: Optional[str] = None) -> None:
+        """Authorize a connection that asks to reuse this RUNNING task.
+
+        A reuse starts nothing, but it hands the caller the live run, whose
+        subprocess already holds the DSNs it was authorized for. So the
+        requester's own credential must reach every database the run holds,
+        under the run's identity: the same ``_authorize_db_targets`` a start
+        runs, over the targets recorded at the last (re)start. Nothing is kept:
+        the credential is an argument, the targets are ids.
+
+        A run without DB nodes needs nothing. A run that is starting or
+        restarting and could hold a DB node is waited for until it has read
+        its databases (see ``_wait_for_db_seen``). An account implementation
+        without the ``credential`` keyword cannot tell callers apart, so it is
+        not asked (a reuse then behaves as it always did).
+
+        Raises:
+            PermissionError: a database the run holds is denied to this credential.
+            TaskError, TimeoutError: the run ended, or stalled, before it
+                reported its databases.
+        """
+        from ai.account import account
+
+        if not _accepts_credential(account.authorize_db_target):
+            return
+        seen = self._db_seen
+        if seen is None:
+            # Starting or restarting: the resolved pipeline has not been read
+            # yet. Only a pipeline that could hold a DB node (or whose node
+            # providers are still placeholders) has anything to wait for.
+            if not any(
+                isinstance(c, dict) and (c.get('provider') in DB_PROVIDERS or '${' in str(c.get('provider')))
+                for c in (self._pipeline or {}).get('components') or []
+            ):
+                return
+            seen = await self._wait_for_db_seen()
+        targets, public_endpoint = seen
+        if targets:
+            await self._authorize_db_targets(targets, public_endpoint, credential=credential)
 
     async def _resolve_db_dsns(self, wanted: List[Tuple[str, str, str]]) -> Dict[str, str]:
         """Resolve each authorized database once and key it for the nodes.
@@ -1003,11 +1165,24 @@ class Task(DAPBase):
                 raise RuntimeError(f'the {scope} database{named} failed to resolve: {str(e).strip() or repr(e)}') from e
         return {dsn_key(scope, target): dsns[(scope, owner)] for scope, target, owner in wanted}
 
-    async def _build_subprocess_env(self, db_access: Tuple[List[Tuple[str, str]], bool]) -> Dict[str, str]:
+    async def _build_subprocess_env(
+        self,
+        db_access: Tuple[List[Tuple[str, str]], bool],
+        wants_hosted_openai: bool = False,
+        model_run_id: str = '',
+        *,
+        credential: Optional[str] = None,
+    ) -> Dict[str, str]:
         """Build the environment for the task subprocess.
 
         ``db_access`` is ``_db_access`` of the resolved pipeline: the
         databases to authorize and resolve, and the public-endpoint flag.
+        ``credential`` is the presenting connection's ``AccountInfo.auth``,
+        passed straight to ``_authorize_db_targets`` and nowhere else: it never
+        reaches the child's environment or the task file.
+        ``wants_hosted_openai`` is ``_wants_hosted_openai`` of the same
+        pipeline, and ``model_run_id`` the ID this run's hosted models pass is
+        asked for under ('' asks for none).
 
         The child never gets a copy of the engine's environment: it runs user
         pipeline code, so it only inherits the allowlist in
@@ -1040,6 +1215,19 @@ class Task(DAPBase):
         subprocess_env.pop('ROCKETRIDE_DB_DSNS', None)
         subprocess_env.pop('ROCKETRIDE_DB_DSN', None)
         subprocess_env.pop('ROCKETRIDE_DB_RESOLVE_ERROR', None)
+        # Only a pass issued below for this run reaches the task
+        subprocess_env.pop(GATEWAY_ENV, None)
+
+        if wants_hosted_openai and model_run_id and _is_saas_engine():
+            gateway = await self._issue_model_pass(model_run_id)
+            if isinstance(gateway, dict):
+                # The backend refused this run a pass (a team deployment, for one):
+                # the task learns why, so a node with no key can say so
+                self._model_run_id = None
+                subprocess_env[GATEWAY_ENV] = json.dumps(gateway)
+            elif gateway is not None:
+                subprocess_env[GATEWAY_ENV] = gateway
+                self._model_pass_renewal = asyncio.create_task(self._renew_model_pass(model_run_id))
 
         # Authorize and resolve every database the DB nodes use, server-side
         # (the SaaS account context exists only in this process), and hand
@@ -1051,7 +1239,7 @@ class Task(DAPBase):
         # reason passed down.
         targets, public_endpoint = db_access
         if targets:
-            wanted = await self._authorize_db_targets(targets, public_endpoint)
+            wanted = await self._authorize_db_targets(targets, public_endpoint, credential=credential)
             try:
                 dsns = await self._resolve_db_dsns(wanted)
             except NotImplementedError:
@@ -1071,6 +1259,83 @@ class Task(DAPBase):
                 subprocess_env['ROCKETRIDE_DB_DSNS'] = json.dumps(dsns)
 
         return subprocess_env
+
+    def _wants_hosted_openai(self, pipeline: Dict[str, Any]) -> bool:
+        """Whether this run should get a hosted models pass: a hosted engine, and
+        an OpenAI node in ``pipeline`` (the resolved one the task runs) with no key.
+        """
+        if not _is_saas_engine():
+            return False
+        try:
+            return wants_hosted_openai(pipeline, node_store.served)
+        except Exception as e:
+            self.debug_message(f'Hosted models check failed: {type(e).__name__}')
+            return False
+
+    async def _issue_model_pass(self, model_run_id: str) -> Union[str, Dict[str, Any], None]:
+        """Ask the account for this run's hosted models pass: its JSON; or, when the
+        backend refuses with a code, ``no_pass_marker`` of that code; or None.
+
+        A refusal or a failure is not an error: the task starts without a pass,
+        and a node with no key says that hosted models are not available (or why).
+        """
+        from ai.account import account
+
+        identity = {
+            'org_id': self.org_id or '',
+            'user_id': self.client_id or '',
+            'team_id': self.team_id or '',
+            'run_id': model_run_id,
+            'task_id': self.id or '',
+        }
+        try:
+            gateway = await account.issue_model_pass(identity)
+            if isinstance(gateway, dict) and 'error' in gateway:
+                marker = no_pass_marker(gateway)
+                self.debug_message(f'No hosted models pass for this run: {marker["error"]["code"] or "refused"}')
+                return marker
+            if isinstance(gateway, dict):
+                return json.dumps(gateway)
+            self.debug_message('No hosted models pass for this run')
+        except Exception as e:
+            self.debug_message(f'Hosted models pass not issued: {type(e).__name__}')
+        return None
+
+    async def _renew_model_pass(self, run_id: str) -> None:
+        """Renew this run's pass every PASS_RENEW_INTERVAL_S while the run keeps it.
+
+        Cancelled by ``_drop_model_pass``, so renewing stops wherever the pass is revoked.
+        """
+        from ai.account import account
+
+        while True:
+            await asyncio.sleep(PASS_RENEW_INTERVAL_S)
+            if self._model_run_id != run_id:
+                return
+            try:
+                renewed = await account.renew_model_pass(run_id)
+            except Exception as e:
+                self.debug_message(f'Hosted models pass not renewed: {type(e).__name__}')
+                continue
+            if renewed is None:
+                # The pass has ended for good; a later renewal cannot bring it back
+                self.debug_message('Hosted models pass not renewed: it has ended')
+                return
+
+    async def _drop_model_pass(self) -> None:
+        """End this run's hosted models pass, if it has one. Errors are ignored."""
+        renewal, self._model_pass_renewal = self._model_pass_renewal, None
+        if renewal is not None and not renewal.done() and renewal is not asyncio.current_task():
+            renewal.cancel()
+        run_id, self._model_run_id = self._model_run_id, None
+        if not run_id:
+            return
+        try:
+            from ai.account import account
+
+            await account.revoke_model_pass(run_id)
+        except Exception as e:
+            self.debug_message(f'Hosted models pass not revoked: {type(e).__name__}')
 
     def _shares_host(self) -> bool:
         """
@@ -1108,8 +1373,12 @@ class Task(DAPBase):
             from rocketlib import getServiceDefinition
             from ai.common.config import Config
 
+            # A node EaaS serves is not in the engine's registry, and the gate must see it too
             problem = saas_pipeline_violation(
-                pipeline, getServiceDefinition, Config.getNodeConfig, shared_host=self._shares_host()
+                pipeline,
+                lambda provider: getServiceDefinition(provider) or node_store.served(provider),
+                lambda provider, config: Config.getNodeConfig(provider, config, node_store.served(provider)),
+                shared_host=self._shares_host(),
             )
             if problem:
                 raise ValueError(problem)
@@ -1130,20 +1399,20 @@ class Task(DAPBase):
             provider = source_component.get('provider', 'Unknown')
             config['type'] = provider
 
-    def _build_task(self, pipeline: Dict[str, Any]) -> Dict[str, Any]:
+    def _build_task(self, pipeline: Dict[str, Any], data_path: Optional[str] = None) -> Dict[str, Any]:
         """
         Construct complete task configuration for subprocess.
 
         Args:
             pipeline: Resolved pipeline dict (secrets already substituted). Must
-                      not be stored — caller discards it after the temp file is written.
+                      not be stored — caller discards it after the task file is built.
+            data_path: The engine data directory as the task sees it; the
+                      runtime's (``Launcher.task_data_path``), this engine's by default.
 
         Returns:
             Complete subprocess task configuration
         """
-        data_path = CONST_TASK_DATA_PATH
-
-        os.makedirs(data_path, exist_ok=True)
+        data_path = data_path or CONST_TASK_DATA_PATH
 
         config = {
             'keystore': 'kvsfile://data/keystore.json',
@@ -1213,49 +1482,23 @@ class Task(DAPBase):
             return ''
         return validate_storage_root(f'users/{self.client_id}/files')
 
-    async def _write_task_file(self, pipeline: Dict[str, Any]) -> str:
+    def _task_file_bytes(self, pipeline: Dict[str, Any], data_path: str) -> bytes:
         """
-        Write task configuration to temporary file.
+        Serialize the task configuration for the runtime.
 
-        Uses mkstemp for secure temporary file creation:
-        - Owner-only permissions (0o600) to protect API keys in pipeline config
-        - Unpredictable filename to prevent symlink attacks
-        - O_EXCL flag to prevent TOCTOU race conditions
+        The runtime decides where it goes: a ``mkstemp`` 0600 file for a
+        subprocess, a tar stream into the container for docker.
 
         Args:
             pipeline: Resolved pipeline dict (secrets already substituted). The
                       caller must not retain a reference after this returns.
+            data_path: The engine data directory as the task sees it.
 
         Returns:
-            Path to temporary task configuration file
-
-        Raises:
-            OSError: If file cannot be created or written
+            The task file, UTF-8 encoded.
         """
-        pipeline_task = self._build_task(pipeline)
-        pipeline_str = json.dumps(pipeline_task, indent=2) + '\n\n'
-
-        fd, taskpath = tempfile.mkstemp(suffix='.json', prefix=f'task-{self.id}-')
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            await asyncio.to_thread(f.write, pipeline_str)
-
-        return taskpath
-
-    def _file_checksum(self, path: str) -> str:
-        """
-        Calculate SHA256 checksum for file integrity.
-
-        Args:
-            path: File path for checksum calculation
-
-        Returns:
-            Hexadecimal SHA256 checksum
-        """
-        hash_sha256 = hashlib.sha256()
-        with open(path, 'rb') as f:
-            while chunk := f.read(8192):
-                hash_sha256.update(chunk)
-        return hash_sha256.hexdigest()
+        pipeline_task = self._build_task(pipeline, data_path)
+        return (json.dumps(pipeline_task, indent=2) + '\n\n').encode('utf-8')
 
     def _is_debugging(self) -> bool:
         """
@@ -1322,7 +1565,7 @@ class Task(DAPBase):
         Returns:
             str: The websocket URI.
         """
-        return f'ws://127.0.0.1:{self._data_port}/task/data'
+        return f'ws://{self._launch.address}/task/data'
 
     def _on_channel_signal(self, state: Optional[str], channel_id: Optional[str]) -> None:
         """React to a ``>CHN*`` line from the task.
@@ -1460,8 +1703,8 @@ class Task(DAPBase):
         )
         async def _connect_data_client():
             # Don't retry if subprocess has died
-            if self._engine_process and self._engine_process.returncode is not None:
-                raise RuntimeError(f'Subprocess exited with code {self._engine_process.returncode}')
+            if self._launch and self._launch.returncode is not None:
+                raise RuntimeError(f'Subprocess exited with code {self._launch.returncode}')
             headers = {'Authorization': f'Bearer {self._data_token}', 'X-Channel-Id': channel_id}
             transport = TransportWebSocket(uri, headers=headers)
             name = f'DATA-{self.id}'
@@ -1538,8 +1781,9 @@ class Task(DAPBase):
         # No connection yet, or the signalled dial failed: dial here
         async with self._data_lock:
             if not self._data_client:
-                # No token: the run never started or was torn down while we waited for the lock
-                if not self._data_token:
+                # No token or no launch: the run never started, the runtime is still
+                # starting it, or it was torn down while we waited for the lock
+                if not self._data_token or self._launch is None:
                     raise RuntimeError('Task is not running, cannot open the data channel')
                 self._data_client = await self._dial()
                 self._data_connected.set()
@@ -1582,14 +1826,15 @@ class Task(DAPBase):
         return response
 
     async def _process_exit_code(self) -> Optional[int]:
-        """The subprocess exit code, or None if it could not be reaped (see below).
+        """The task's exit code, or None if it could not be reaped (see below).
 
         _terminated() runs when the task's output closes, which can come a
         moment before the process is reaped. Waiting briefly means the code is
         known when it is recorded; _terminated() runs only once, so a code that
-        is unknown then is never recorded.
+        is unknown then is never recorded. The runtime supplies the code: the
+        process's own for a subprocess, ``docker wait``'s for a container.
         """
-        engine = self._engine_process
+        engine = self._launch
         if not engine:
             return 1
         if engine.returncode is None:
@@ -1739,28 +1984,17 @@ class Task(DAPBase):
             self.debug_message(f'Error cleaning up metrics: {e}')
 
         try:
-            # Clean up temporary files
-            if self._tmpfile:
-                try:
-                    os.remove(self._tmpfile)
-                    self.debug_message('Temporary file removed')
-                except OSError as e:
-                    self.debug_message(f'Could not remove temporary file: {self._tmpfile} - {e}')
-                self._tmpfile = None
+            # Give back what the launch holds: the task file and port, or the container
+            if self._launch:
+                await self._launch.cleanup()
+                self.debug_message('Launch resources released')
         except Exception as e:
-            self.debug_message(f'Error cleaning up temporary file: {e}')
-
-        try:
-            # Release ports
-            if self._data_port:
-                self._server.release_port(self._data_port)
-                self.debug_message(f'Data port {self._data_port} released')
-                self._data_port = None
-        except Exception as e:
-            self.debug_message(f'Error cleaning up data port: {e}')
+            self.debug_message(f'Error releasing launch resources: {e}')
 
         # The token dies with the run; a restart mints a new one
         self._data_token = None
+        # So does the run's hosted models pass
+        await self._drop_model_pass()
 
         try:
             # Cancel status update task
@@ -2347,9 +2581,10 @@ class Task(DAPBase):
             exit_code = body.get('exitCode', 1)
             exit_message = body.get('message', 'Task exited unexpectedly')
 
-            # Save it
-            self._status.exitCode = exit_code
-            self._status.exitMessage = exit_message
+            # Save it; a requested stop keeps its existing exit code, as without >EXIT
+            if not self._stop_requested:
+                self._status.exitCode = exit_code
+                self._status.exitMessage = exit_message
             self._exit_event_seen = True
 
             # The engine's handlers caught a crash: its >EXIT code is Crash
@@ -2718,7 +2953,7 @@ class Task(DAPBase):
         self._status.rateSize = 0
         self._status.rateCount = 0
         self._status.serviceUp = False
-        self._status.exitCode = None
+        self._status.exitCode = 0  # as a new task starts; a stop by the server keeps it
         self._status.exitMessage = ''
         self._status.endTime = 0.0
         self._status.pipeflow = TASK_STATUS_FLOW()
@@ -2744,6 +2979,8 @@ class Task(DAPBase):
         project_id: str,
         source: str,
         provider: str,
+        *,
+        credential: Optional[str] = None,
     ) -> None:
         """
         Restart the task with new pipeline configuration.
@@ -2756,6 +2993,10 @@ class Task(DAPBase):
             project_id: Project identifier (must match existing)
             source: Source identifier (must match existing)
             provider: Provider name (may be updated)
+            credential: The ``AccountInfo.auth`` of the connection that supplied
+                this new pipeline (the restarter, not the original starter),
+                used only to authorize its cloud databases. Passed on to
+                ``start_task`` as an argument; never stored.
 
         Raises:
             RuntimeError: If debugger attached or restart fails
@@ -2796,6 +3037,8 @@ class Task(DAPBase):
 
             # Update internal task configuration
             self._pipeline = pipeline
+            # The new pipeline's databases are not known until it starts
+            self._db_seen = None
             self._pipeline['source'] = source
             self._pipeline['project_id'] = project_id
             self.project_id = project_id
@@ -2821,7 +3064,7 @@ class Task(DAPBase):
             self._server.debug_message(f'Task "{self.id}" starting with new configuration...')
 
             # Start fresh (full initialization)
-            await self.start_task()
+            await self.start_task(credential=credential)
 
             self._server.debug_message(
                 f'Task "{self.id}" restarted successfully (source: {source}, provider: {provider})'
@@ -2837,7 +3080,7 @@ class Task(DAPBase):
             self._restart_env = None
             self._restart_in_progress = False
 
-    async def start_task(self) -> None:
+    async def start_task(self, *, credential: Optional[str] = None) -> None:
         """
         Launch subprocess and initialize communication interfaces.
 
@@ -2846,21 +3089,25 @@ class Task(DAPBase):
         a new channel token for the child's ``/task/data``; the child gets
         only its SHA-256.
 
+        Args:
+            credential: The ``AccountInfo.auth`` of the connection that started
+                (or, via ``restart_task``, restarted) this run. Used only to
+                authorize the run's cloud databases; never stored on the task,
+                written to the task file, or logged.
+
         Raises:
             RuntimeError: If already started or critical startup failure
             ValueError: If pipeline configuration invalid
             OSError: If subprocess creation or resource allocation fails
         """
-        global copied_python_shim
-
         # Validate not already started
         if self._status.state != TASK_STATE.NONE.value:
             raise RuntimeError('Task has already been started')
 
-        # A restart reuses this Task: drop the previous run's process so a
+        # A restart reuses this Task: drop the previous run's launch so a
         # startup failure before the new one exists is not recorded with the
         # old exit code.
-        self._engine_process = None
+        self._launch = None
 
         try:
             # Make sure some of our start is initialized in case we are restarting
@@ -2876,12 +3123,14 @@ class Task(DAPBase):
             self._stop_reason = None
             self._is_terminating = False
             self._reset_channel_state()
+            # A restart that begins before the last run's cleanup still ends its pass
+            await self._drop_model_pass()
 
             # Set our current state
             self._status.state = TASK_STATE.STARTING.value
 
             # Resolve ${...} placeholders into a local variable — never stored on self
-            # so secrets are not retained in memory beyond the temp file write.
+            # so secrets are not retained in memory beyond the launch.
             resolved = await self._resolve_pipeline(self._pipeline)
 
             # Check it - throws on error
@@ -2895,73 +3144,33 @@ class Task(DAPBase):
             # come from what runs, not self._pipeline: ${...} expansion can
             # rewrite any string, a node's provider included.
             db_access = self._db_access(resolved)
+            self._db_seen = db_access
 
             # Decode parameter tokens the subprocess has no key for
             resolved = resolve_parameter_tokens(resolved)
 
-            # Write it out, then let `resolved` go out of scope
-            self._tmpfile = await self._write_task_file(resolved)
+            # Whether an OpenAI node would run with no key, read while the
+            # resolved pipeline still exists. One boolean; the pipeline is not kept.
+            wants_hosted = self._wants_hosted_openai(resolved)
+
+            # Serialize it for the runtime, then let `resolved` go out of scope
+            task_file = self._task_file_bytes(resolved, self._launcher.task_data_path)
+
+            # The nodes it names that the server does not carry go on disk first: the run's start-up scan loads them
+            try:
+                await asyncio.to_thread(node_store.place, resolved)
+            except Exception as e:
+                raise RuntimeError(f"Refusing to run: could not get the pipeline's nodes ({e})") from e
             del resolved
 
-            # Setup the first part of the command line args
-            # --autoterm: exit when parent dies (stdin closes)
-            child_args = [CONST_AI_NODE_SCRIPT, self._tmpfile, '--autoterm', '--monitor=app']
-
-            # Configure execution environment
-            if self._is_debugging() and self._get_attach_subprocesses():
-                # VS Code subprocess debugging
-                self._debug_subprocess = False
-
-                execdir = os.path.dirname(sys.executable)
-                _, ext = os.path.splitext(sys.executable)
-                execpython = os.path.join(execdir, f'python{ext}')
-                execengine = sys.executable
-
-                if not copied_python_shim:
-                    should_copy = not os.path.exists(execpython)
-                    if not should_copy:
-                        try:
-                            should_copy = self._file_checksum(execengine) != self._file_checksum(execpython)
-                        except Exception:
-                            should_copy = True
-
-                    if should_copy:
-                        try:
-                            shutil.copy2(execengine, execpython)
-                        except Exception as e:
-                            if not os.path.exists(execpython):
-                                raise RuntimeError(f"Failed to create debug shim '{execpython}': {e}")
-
-                    copied_python_shim = True
-
-                exec_path = execpython
-            else:
-                # Production environment
-                self._debug_subprocess = True
-                exec_path = sys.executable
+            # VS Code subprocess debugging goes through the python shim (subprocess runtime)
+            debug_attach = self._is_debugging() and self._get_attach_subprocesses()
+            self._debug_subprocess = not debug_attach
 
             # Configure data communication; a fresh channel token per start, and
             # only its hash goes on argv — the token itself stays here
-            self._data_port = self._server.assign_port()
             self._data_token = secrets.token_urlsafe(32)
             token_sha256 = hashlib.sha256(self._data_token.encode('utf-8')).hexdigest()
-            child_args.extend(
-                [
-                    f'--data_port={self._data_port}',
-                    '--data_host=127.0.0.1',
-                    f'--data_token_sha256={token_sha256}',
-                ]
-            )
-            # Tell the task it runs under a hosted engine, and on its host (see CONST_HOSTED_CHILD_FLAG)
-            if _is_saas_engine():
-                child_args.append(CONST_HOSTED_CHILD_FLAG)
-            if self._shares_host():
-                child_args.append(CONST_SHARED_HOST_CHILD_FLAG)
-
-            # Pass model server address if configured
-            modelserver = self._server._config.get('modelserver')
-            if modelserver:
-                child_args.append(f'--modelserver={modelserver}')
 
             def _user_args():
                 """A pipeline's own arguments, a quoted string split as a shell would split it."""
@@ -2972,6 +3181,8 @@ class Task(DAPBase):
                         self.debug_message(f'Failed to parse engine arg {arg!r}: {e}, using as-is')
                         yield arg
 
+            # The end of the command line; the runtime puts its own part in front
+            child_args: List[str] = []
             for arg in _user_args():
                 # Crash dumps are the operator's call, so a pipeline's own --dumps is skipped
                 if arg.split('=', 1)[0].lower() != '--dumps':
@@ -2992,28 +3203,46 @@ class Task(DAPBase):
             # ROCKETRIDE_* env namespace is caller-influenced by design.
             # _build_subprocess_env additionally scrubs the RocketRide DB
             # broker credentials and injects the resolved per-tenant DSN.
-            subprocess_env = await self._build_subprocess_env(db_access)
+            # A run that wants hosted models gets a new run ID for its pass, kept
+            # on the task before the pass is asked for, so cleanup can revoke it
+            model_run_id = str(uuid.uuid4()) if wants_hosted else ''
+            self._model_run_id = model_run_id or None
+            subprocess_env = await self._build_subprocess_env(
+                db_access, wants_hosted, model_run_id, credential=credential
+            )
 
             # avoidMocks: strip ROCKETRIDE_MOCK so node.py loads real libraries
             if self._pipeline.get('avoidMocks'):
                 subprocess_env.pop('ROCKETRIDE_MOCK', None)
 
             # A stop that arrived during the awaits above (loading the
-            # placeholder values, writing the task file) found no process to
-            # end: honour it here instead of starting one
+            # placeholder values, building the environment) found no process
+            # to end: honour it here instead of starting one
             if self._stop_requested:
                 raise RuntimeError('the task was stopped before it started')
 
-            self._engine_process = await asyncio.create_subprocess_exec(
-                exec_path,
-                *child_args,
-                cwd=os.path.dirname(exec_path),
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                limit=CONST_SUBPROCESS_BUFFER_LIMIT,
-                env=subprocess_env,
+            # The one place the runtimes differ: a child process or a container
+            self._launch = await self._launcher.start(
+                LaunchSpec(
+                    task_id=self.id,
+                    task_file=task_file,
+                    token_sha256=token_sha256,
+                    env=subprocess_env,
+                    args=child_args,
+                    modelserver=self._server._config.get('modelserver'),
+                    # Tell the task it runs under a hosted engine, and on its host (see CONST_HOSTED_CHILD_FLAG)
+                    hosted=_is_saas_engine(),
+                    shared_host=self._shares_host(),
+                    debug_attach=debug_attach,
+                )
             )
+            del task_file
+
+            # A stop that arrived while the runtime started the task found
+            # nothing to end: end the task here
+            if self._stop_requested:
+                self._launch.kill()
+                raise RuntimeError('the task was stopped before it started')
 
             # Initialize stdio interface
             try:
@@ -3021,7 +3250,7 @@ class Task(DAPBase):
                     parent_task=self,
                     id=self.id,
                     token=self.token,
-                    process=self._engine_process,
+                    process=self._launch.process,
                 )
                 await self._debug_stdio.connect()
 
@@ -3087,12 +3316,17 @@ class Task(DAPBase):
                 self._run_log = None
                 self.debug_message(f'Run-log setup failed (task continues unlogged): {e}')
 
+            # The engine may end during the awaits above: its stdout reader
+            # then started _terminated(), which ends the run
+            if self._terminated_called:
+                return
+
             # Initialize metrics tracking (uses default sample_interval from constants)
             try:
                 # Resolve billing identity from task control
                 _control = self._server.get_task_control(self.token) if self.token else None
                 self._task_metrics = TaskMetrics(
-                    pid=self._engine_process.pid,
+                    **self._launch.metrics(),
                     task_status=self._status,
                     task_id=self.id,
                     client_id=self.client_id,
@@ -3104,7 +3338,7 @@ class Task(DAPBase):
                     on_update_callback=self._on_metrics_updated,
                 )
                 self._task_metrics.start_monitoring()
-                self.debug_message(f'Started metrics monitoring for PID {self._engine_process.pid}')
+                self.debug_message(f'Started metrics monitoring for PID {self._launch.pid}')
             except Exception as e:
                 self._task_metrics = None
                 self.debug_message(f'Failed to initialize metrics tracking: {e}')
@@ -3158,7 +3392,7 @@ class Task(DAPBase):
             await self._send_status_update()
 
             # And done
-            self.debug_message(f'Task started successfully with PID {self._engine_process.pid}')
+            self.debug_message(f'Task started successfully with PID {self._launch.pid}')
 
         except Exception as e:
             # A start that fails ends the run, restart or not. Left set, the
@@ -3168,6 +3402,12 @@ class Task(DAPBase):
             self._is_restarting = False
             await self._terminated()
             self.debug_message(f'Task startup failed: {e}')
+            raise
+        except asyncio.CancelledError:
+            # A cancelled start skips the handler above. Before the engine is
+            # launched nothing else ends this run's hosted models pass.
+            if self._launch is None:
+                await asyncio.shield(self._drop_model_pass())
             raise
 
     async def stop_task(self, reason: str = 'user') -> None:
@@ -3182,8 +3422,8 @@ class Task(DAPBase):
         try:
             # Prevent race conditions
             async with self._termination_lock:
-                # Get subprocess reference
-                engine = self._engine_process
+                # The running task (a process, or a container behind the docker CLI)
+                engine = self._launch
 
                 # Mark as a requested stop and block new operations.
                 self._stop_requested = True

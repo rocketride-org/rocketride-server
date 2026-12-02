@@ -1,6 +1,7 @@
 ---
 title: Tools
 sidebar_position: 2
+description: The RocketRide MCP server exposes 33 tools, 32 on a deployed engine where send_files is not offered. This page is the full tool reference.
 ---
 
 # Tools
@@ -52,6 +53,10 @@ setup).
   `wiring` (a config-path → `${ENV_VAR}` map) appears only for configured
   credentialed integrations; `note` appears when unconfigured integrations were
   omitted.
+- **Notable:** on an engine that runs `llm_openai` on RocketRide-hosted models
+  (the engine reports the `hosted-models:openai` capability), `llm_openai` is
+  listed even when you saved no key, with an empty `wiring`: leave `apikey`
+  empty. A key you saved still wires as usual.
 
 ### describe_component
 
@@ -88,13 +93,19 @@ node on the connected engine are listed.
 - **Parameters:** `name` (string, optional) — request full field detail for one
   integration.
 - **Returns (bare call):** `{ok, integrations: [{name, title, status,
-  missing_count}], note}` with status one of `configured`, `available`
+  missing_count, hosted?}], note}` with status one of `configured`, `available`
   (needs setup — no matching variables found), or `unconfirmed` (candidate
   variables found for you to confirm, or the variable read failed).
 - **Returns (with `name`):** `{ok, name, title, fields, caller_variables,
-  status, missing, candidates, wiring | setup}` — `setup` carries the
-  suggested variable names, instructions to relay to the user, and a docs
-  link.
+  status, missing, candidates, wiring | setup, hosted?, note?}` — `setup`
+  carries the suggested variable names, instructions to relay to the user, and
+  a docs link.
+- **Hosted models:** on an engine that reports the `hosted-models:openai`
+  capability, `llm_openai` with no saved key is `configured` with an empty
+  `wiring`, `hosted: true` and a one-line `note` to relay: the node runs on
+  RocketRide-hosted models when `apikey` is left empty, except in a pipeline
+  deployed to a team, which needs its own key. A saved key still wins and
+  wires as usual. No other integration changes.
 - **Notable:** only environment-variable **names** are read and reported —
   values never transit MCP. Wiring values are emitted as `${VAR}` placeholder
   strings for use in a pipeline config.
@@ -103,16 +114,20 @@ node on the connected engine are listed.
 
 ### validate_pipeline
 
-Validate an inline pipeline with the engine's own validator — the same rules
-`use()` applies — plus one client-side addition, a catalog check the engine's
-pipeline path does not cover: every component must name a provider the engine
-has a service for.
+Validate an inline pipeline with the engine's validator. It checks what `use()`
+checks, then checks a whole pipeline against the services it names: every
+provider is a service on this engine, every control entry names a class of the
+node it calls, and every input lane is one the upstream node produces and this
+node takes. A node with no lanes, such as a tool, is not checked for the lanes it
+takes, and a `"*"` in a node's lanes matches any lane. `use()` does not run
+those last checks, so a pipeline that fails them can still start.
 
 The single-component form `{version, component}` that the node editor sends is
-accepted too. It is not static: the engine instantiates the provider and runs
-its configuration probe, which for LLM nodes sends a small completion request to
-the configured endpoint and for stores connects to the configured database. Validate
-whole pipelines unless you want that probe.
+accepted too. It checks the component's provider but skips the control and lane
+checks, which need the whole pipeline. It is not static: the engine instantiates
+the provider and runs its configuration probe, which for LLM nodes sends a small
+completion request to the configured endpoint and for stores connects to the
+configured database. Validate whole pipelines unless you want that probe.
 
 - **Parameters:** `pipeline` (object, required).
 - **Returns:** `{ok, errors: [], warnings: []}` — `ok` is true only when there
@@ -332,7 +347,8 @@ Register an inline pipeline as the next version of its project.
   the version); `deploy_to` (string, optional — a team id to point at the new
   version in the same call).
 - **Returns:** `{ok, artifact}` — `artifact.version` is the new version
-  number — plus `deployment` when `deploy_to` was given.
+  number — plus `deployment` when `deploy_to` was given, and `warnings` as
+  for `deploy_to_team`.
 - **Notable:** every call registers a new version, so it is not idempotent —
   after a timeout, call `deploy_versions` before retrying.
 
@@ -376,7 +392,11 @@ are all this call. Deploying to a removed deployment revives it.
 
 - **Parameters:** `project_id` (string, required); `version` (integer,
   required); `team_id` (string, required).
-- **Returns:** `{ok, deployment}`.
+- **Returns:** `{ok, deployment}`, plus `warnings` (a list of sentences to
+  relay) when the deploy went through but the pipeline will fail on that team:
+  on an engine with RocketRide-hosted models, a team (not `"@me"`) whose
+  version has an OpenAI node with no API key, since hosted models don't cover
+  team deployments yet.
 
 ### deploy_set_schedule
 

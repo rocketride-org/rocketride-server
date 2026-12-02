@@ -5,6 +5,9 @@ import type * as Preset from '@docusaurus/preset-classic';
 import redirects, { createRedirects } from './redirects';
 import remarkStripTitle from './src/lib/remark-strip-title.mjs';
 
+// A CommonJS module, shared with the docs build scripts.
+const { describePage } = require('./scripts/lib/description.js');
+
 // Use Algolia DocSearch when credentials are present; otherwise fall back to the
 // local search index (matches the previous site).
 const algolia = process.env.ALGOLIA_APP_ID && process.env.ALGOLIA_API_KEY ? { appId: process.env.ALGOLIA_APP_ID, apiKey: process.env.ALGOLIA_API_KEY, indexName: process.env.ALGOLIA_INDEX_NAME || 'rocketride' } : null;
@@ -16,16 +19,22 @@ const algolia = process.env.ALGOLIA_APP_ID && process.env.ALGOLIA_API_KEY ? { ap
 // `pnpm build` work standalone after a gather has run.
 const contentPath = process.env.ROCKETRIDE_DOCS_CONTENT || path.resolve(__dirname, 'content');
 
+/** Whether a source file is a partial (a file or folder name starting with `_`), relative to the content tree. */
+function isPartial(filePath: unknown): boolean {
+	if (typeof filePath !== 'string') return false;
+	return path.relative(contentPath, filePath).split(/[\\/]/).some((part) => part.startsWith('_'));
+}
+
 const config: Config = {
 	title: 'RocketRide Documentation',
-	tagline: 'Build, run, and ship data + AI pipelines',
+	tagline: 'Build, test and publish durable agents that scale in production.',
 	favicon: 'img/rocketride-favicon.jpg',
 
 	future: {
 		v4: true,
 	},
 
-	url: 'https://docs.rocketride.org/',
+	url: 'https://docs.rocketride.ai/',
 	baseUrl: '/',
 
 	// GitHub Pages serves every page at its trailing-slash URL and 301s the
@@ -35,7 +44,7 @@ const config: Config = {
 
 	// Bing Webmaster site verification. Docusaurus injects this into every page's
 	// <head> at build time, which is what Bing's crawler scans. Renders only on
-	// docs.rocketride.org (this package is built and deployed by .github/workflows/
+	// docs.rocketride.ai (this package is built and deployed by .github/workflows/
 	// docs.yml to GitHub Pages; the docs subpackage is NOT bundled into any
 	// self-hosted RocketRide install, so the tag does not ride into other people's
 	// deployments).
@@ -54,19 +63,19 @@ const config: Config = {
 			},
 		},
 		// Site-wide structured data: the WebSite is this docs site, the
-		// Organization is RocketRide (marketing site as url; cloud app, GitHub and open source site as sameAs).
+		// Organization is RocketRide (marketing site as url; cloud app and GitHub as sameAs).
 		{
 			tagName: 'script',
 			attributes: { type: 'application/ld+json' },
 			innerHTML: JSON.stringify({
 				'@context': 'https://schema.org',
 				'@graph': [
-					{ '@type': 'WebSite', name: 'RocketRide', url: 'https://docs.rocketride.org/' },
+					{ '@type': 'WebSite', name: 'RocketRide', url: 'https://docs.rocketride.ai/' },
 					{
 						'@type': 'Organization',
 						name: 'RocketRide',
 						url: 'https://rocketride.ai/',
-						sameAs: ['https://cloud.rocketride.ai/', 'https://github.com/rocketride-org', 'https://rocketride.org/'],
+						sameAs: ['https://cloud.rocketride.ai/', 'https://github.com/rocketride-org'],
 					},
 				],
 			}),
@@ -85,6 +94,19 @@ const config: Config = {
 	// bare `{` in hand-written node prose.
 	markdown: {
 		format: 'detect',
+		// Docusaurus takes the first source line of the first paragraph as the meta
+		// description, which cuts hard-wrapped paragraphs mid-sentence. Pages
+		// without a `description:` get one built from their whole first paragraph.
+		// Partials (a file or folder name starting with `_`) are left alone: front
+		// matter on a partial makes the MDX loader throw in CI.
+		parseFrontMatter: async (params) => {
+			const result = await params.defaultParseFrontMatter(params);
+			if (!isPartial(params.filePath) && !result.frontMatter.description) {
+				const description = describePage(result.content);
+				if (description) result.frontMatter.description = description;
+			}
+			return result;
+		},
 	},
 
 	i18n: {

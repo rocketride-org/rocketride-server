@@ -39,7 +39,7 @@ Usage:
 
 from typing import Dict, Any, Optional
 
-from ..core import DAPClient
+from ..core import CommandException, DAPClient
 from ..types.pipeline import PipelineConfig
 from ..types.service import SERVICES_RESPONSE, SERVICE_DEFINITION, VALIDATION_RESULT
 
@@ -141,8 +141,13 @@ class ServicesMixin(DAPClient):
         """
         Validate a pipeline configuration.
 
-        Sends the pipeline to the server for structural validation, checking
-        required fields and component references.
+        Sends the pipeline to the server, which checks required fields and
+        component references, then checks the pipeline against the services
+        it names: each provider is a service on the engine, each control
+        entry sits on the node being called, and each input's lane is one
+        its upstream node produces and its node takes. A node with no lanes,
+        such as a tool, is not checked for the lanes it takes, and a ``"*"``
+        in a node's lanes matches any lane.
 
         Source resolution follows the same logic as :meth:`use`:
         1. Explicit ``source`` parameter (if provided)
@@ -159,7 +164,9 @@ class ServicesMixin(DAPClient):
             absent.
 
         Raises:
-            RuntimeError: If the server returns a validation error.
+            CommandException: If the server refuses the command (``code`` says why, when it
+                sends one); a pipeline that fails validation returns, with its problems in
+                ``errors``.
 
         Example:
             result = await client.validate(
@@ -179,5 +186,8 @@ class ServicesMixin(DAPClient):
             result.setdefault('errors', [])
             result.setdefault('warnings', [])
             return result
+        except CommandException as err:
+            # Keep the server's code with the message
+            raise CommandException({**err.dap_result, 'message': f'Pipeline validation failed: {err}'}) from err
         except Exception as err:
             raise RuntimeError(f'Pipeline validation failed: {err}') from err

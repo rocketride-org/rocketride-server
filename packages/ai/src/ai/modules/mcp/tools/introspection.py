@@ -4,8 +4,7 @@
 
 Four of these are read-only; `validate_pipeline`'s single-component form runs
 a provider probe (see its hints). None of them issues a task token or starts a
-run. `validate_pipeline` adds one client-side rule to the engine's own, that
-every component's provider exists. `describe_pipeline` has no backing
+run. `describe_pipeline` has no backing
 SDK method; it is synthesized client-side via a static parse of the pipeline
 plus a best-effort `get_service` lookup per component provider.
 """
@@ -45,6 +44,8 @@ async def _list_components(client, tasks, args: Dict[str, Any]) -> dict:
     # matching node here is irrelevant to this call.
     has_credentialed_node = any(name in catalog for name in definitions)
     env_keys = await credentials_mod.fetch_env_keys(client) if has_credentialed_node else None
+    has_hosted_node = any(name in credentials_mod.HOSTED_INTEGRATIONS for name in definitions)
+    hosted_models = await credentials_mod.fetch_hosted_models(client) if has_hosted_node else False
 
     components = []
     skipped = 0
@@ -60,7 +61,7 @@ async def _list_components(client, tasks, args: Dict[str, Any]) -> dict:
         }
         spec = catalog.get(name)
         if spec is not None:
-            state = credentials_mod.evaluate(spec, env_keys)
+            state = credentials_mod.evaluate(spec, env_keys, hosted_models)
             if state['status'] != 'configured':
                 # Not ready to use: omit rather than list a component the
                 # caller can't actually run yet (env_error included -- a
@@ -96,44 +97,12 @@ async def _describe_component(client, tasks, args: Dict[str, Any]) -> dict:
     spec = credentials_mod.load_catalog().get(name)
     if spec is not None:
         env_keys = await credentials_mod.fetch_env_keys(client)
-        state = credentials_mod.evaluate(spec, env_keys)
+        hosted_models = (
+            await credentials_mod.fetch_hosted_models(client) if name in credentials_mod.HOSTED_INTEGRATIONS else False
+        )
+        state = credentials_mod.evaluate(spec, env_keys, hosted_models)
         result['credentials'] = credentials_mod.describe_state(spec, state)
     return result
-
-
-async def _unknown_provider_errors(client, pipeline: Dict[str, Any]):
-    """Report components naming a provider the engine has no service for.
-
-    The engine validates a whole pipeline structurally. Its provider lookup lives
-    in the single-component path (`validate_pipeline.cpp`), which the pipeline path
-    never reaches, so a typed provider name validates clean and fails at run time.
-    The names come from the engine's own catalog, so this adds no client-side rule.
-
-    Args:
-        client: The engine client.
-        pipeline: The pipeline body, already unwrapped from its envelope.
-
-    Returns:
-        A ``(errors, engine_error)`` pair; ``engine_error`` is set only when the
-        catalog could not be read.
-    """
-    components = [c for c in (pipeline.get('components') or []) if isinstance(c, dict)]
-    if not components:
-        return [], None
-
-    services, err = await engine_call(client.get_services(), 'validate_pipeline')
-    if err:
-        return [], err
-
-    catalog = (services or {}).get('services') or {}
-    if not catalog:
-        return [], None
-
-    return [
-        {'component': c.get('id'), 'message': f'unknown provider {c.get("provider")!r}'}
-        for c in components
-        if c.get('provider') and c['provider'] not in catalog
-    ], None
 
 
 async def _validate_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
@@ -149,13 +118,8 @@ async def _validate_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
     if err:
         return err
     result = validated or {}
-    errors = list(result.get('errors') or [])
+    errors = result.get('errors') or []
     warnings = result.get('warnings') or []
-
-    unknown, err = await _unknown_provider_errors(client, payload['pipeline'])
-    if err:
-        return err
-    errors.extend(unknown)
     return {'ok': not errors, 'errors': errors, 'warnings': warnings}
 
 
@@ -231,8 +195,9 @@ async def _describe_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
 
 
 _VALIDATE_PIPELINE_DESCRIPTION = (
-    "Validate a pipeline with the engine's own validator plus one catalog check: every component's provider "
-    'must exist on this engine. ok is false when errors is non-empty. A whole pipeline is checked statically; '
+    "Validate a pipeline with the engine's validator, which also checks each component's provider, control "
+    "entries and lanes against this engine's services. ok is false when errors is non-empty. "
+    'A whole pipeline is checked statically; '
     "the single-component form {version, component} instead runs that provider's configuration probe, which "
     'may contact the configured provider or database.'
 )
