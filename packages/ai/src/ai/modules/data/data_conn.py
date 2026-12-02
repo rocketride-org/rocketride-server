@@ -1055,8 +1055,12 @@ class DataConn(DAPConn):
             # node's endInstance raising) still ends the request: its hold
             # is booked, its pool items go back and its tree closes
             if conn_pipe.pipe:
-                target = self._require_target()
                 try:
+                    # Inside the try: a target already gone (the endpoint torn
+                    # down) leaves no endpoint to put the pipe back into, but
+                    # the hold is still booked, the request's held-pipe count
+                    # released and its tree closed below
+                    target = self._require_target()
                     self._put_back(target, conn_pipe.pipe, conn_pipe.trace_id)
                     self.debug_message(f'Returned pipe {conn_pipe.pipe_id} to endpoint')
                 finally:

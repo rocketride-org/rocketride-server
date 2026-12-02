@@ -641,6 +641,36 @@ def test_cleanup_pipe_swallows_target_errors(monkeypatch):
     conn.debug_message.assert_called()
 
 
+def test_a_pipe_cleaned_up_after_its_endpoint_is_gone_still_books_its_hold(monkeypatch):
+    """The endpoint torn down before the pipe came back: no put-back is possible, but the hold is booked
+    (and with it the request's held-pipe count released and its tree closed), not skipped by the missing target.
+    """
+    from ai.modules.data import data_conn as data_conn_mod
+
+    monkeypatch.setattr(data_conn_mod, 'monitorCompleted', lambda s: None)
+    monkeypatch.setattr(data_conn_mod, 'monitorFailed', lambda s: None)
+
+    conn = _make_conn()
+    conn._server._target = None  # the endpoint is gone (_target is a property over the server)
+    holds = []
+    conn._record_hold = lambda started, written, trace_id: holds.append((started, written, trace_id))
+    pipe_conn = SimpleNamespace(
+        hold_started=12.5,
+        trace_id=7,
+        pipe=MagicMock(),
+        pipe_id='p-1',
+        size=None,
+        written=42,
+        has_failed=False,
+        entry=MagicMock(),
+    )
+
+    conn._cleanup_pipe(pipe_conn)  # must not raise
+
+    assert holds == [(12.5, 42, 7)]
+    conn.debug_message.assert_called()
+
+
 def test_cleanup_pipe_handles_missing_pipe_object():
     """If the conn_pipe has no actual pipe, putPipe is not called and no exception bubbles."""
     conn = _make_conn()
