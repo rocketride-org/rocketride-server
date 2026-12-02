@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 from ai.web.metrics import metrics
 from ai.common.utils.cuda_utils import model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
+from ..shared import NO_LOCK, SharedModel, acquire
 
 logger = logging.getLogger('rocketlib.models.sentence_transformers')
 
@@ -348,6 +349,10 @@ class SentenceTransformer:
         embeddings  - Same result (auto-serialized for JSON transport)
     """
 
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
+
     def __init__(
         self,
         model_name_or_path: str,
@@ -386,11 +391,15 @@ class SentenceTransformer:
             self._client = None
 
             # Use loader to load model
-            self._model, self._metadata, _ = SentenceTransformerLoader.load(
+            self._shared = acquire(
+                SentenceTransformerLoader,
                 model_name_or_path,
                 device=device if device != 'server' else None,
                 **kwargs,
+                owner=self,
             )
+            self._model, self._metadata = self._shared.model, self._shared.metadata
+            self.lock = self._shared.lock
 
     def _init_proxy(self) -> None:
         """Initialize proxy connection and load model on server."""

@@ -43,6 +43,7 @@ from ai.web.metrics import metrics
 from ai.common.utils.image_utils import image_to_bytes
 from ai.common.utils.cuda_utils import pick_torch_device, pick_torch_dtype, model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
+from ..shared import NO_LOCK, SharedModel, acquire
 
 logger = logging.getLogger('rocketlib.models.caption')
 
@@ -242,6 +243,10 @@ class CaptionerLoader(BaseLoader):
 class Captioner:
     """User-facing image captioner. Model server when --modelserver is set, else local."""
 
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
+
     def __init__(
         self,
         model_name: str = DEFAULT_MODEL,
@@ -274,9 +279,16 @@ class Captioner:
             self._metadata = self._client.metadata
         else:
             self._client = None
-            self._bundle, self._metadata, _ = CaptionerLoader.load(
-                model_name, device=device if device != 'server' else None, revision=revision, **kwargs
+            self._shared = acquire(
+                CaptionerLoader,
+                model_name,
+                device=device if device != 'server' else None,
+                revision=revision,
+                **kwargs,
+                owner=self,
             )
+            self._bundle, self._metadata = self._shared.model, self._shared.metadata
+            self.lock = self._shared.lock
 
     def caption(self, image: Any, task: Optional[str] = None) -> str:
         """Return a caption string for one image.
@@ -379,6 +391,10 @@ class Captioner:
         Returns:
             None.
         """
+        # This facade no longer uses the shared local weights
+        if self._shared is not None:
+            self._shared.release()
+            self._shared = None
         if self._client is not None:
             try:
                 self._client.disconnect()

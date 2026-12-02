@@ -17,6 +17,7 @@ from ai.web.metrics import metrics
 from ai.common.utils.image_utils import image_to_bytes
 from ai.common.utils.cuda_utils import model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
+from ..shared import NO_LOCK, SharedModel, acquire
 
 logger = logging.getLogger('rocketlib.models.vision')
 
@@ -249,6 +250,10 @@ def _extract_embedding_from_bundle(bundle: Any, image: Any, metadata: Dict) -> L
 class CLIPModel:
     """User-facing CLIP model. Uses model server when --modelserver is set, else local."""
 
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
+
     def __init__(self, bundle: Any, metadata: Dict, output_spec: List, proxy_mode: bool = False, client: Any = None):
         self._bundle = bundle
         self._metadata = metadata
@@ -278,14 +283,18 @@ class CLIPModel:
             )
             return cls(None, client.metadata, output_spec, proxy_mode=True, client=client)
 
-        bundle, metadata, _ = VisionLoader.load(
+        shared = acquire(
+            VisionLoader,
             model_name,
             variant='clip',
             output_spec=output_spec,
             device=device,
             **kwargs,
         )
-        return cls(bundle, metadata, output_spec)
+        # The facade holds its use of the shared weights, released when it is collected
+        model = cls(shared.model, shared.metadata, output_spec)
+        model._shared, model.lock = shared.bind(model), shared.lock
+        return model
 
     def get_image_features(self, image: Any) -> List[float]:
         """Expects PIL Image or image bytes. Returns normalized embedding list."""
@@ -310,6 +319,10 @@ class CLIPModel:
 
 class ViTModel:
     """User-facing ViT model. Uses model server when --modelserver is set, else local."""
+
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
 
     def __init__(self, bundle: Any, metadata: Dict, output_spec: List, proxy_mode: bool = False, client: Any = None):
         self._bundle = bundle
@@ -340,14 +353,18 @@ class ViTModel:
             )
             return cls(None, client.metadata, output_spec, proxy_mode=True, client=client)
 
-        bundle, metadata, _ = VisionLoader.load(
+        shared = acquire(
+            VisionLoader,
             model_name,
             variant='vit',
             output_spec=output_spec,
             device=device,
             **kwargs,
         )
-        return cls(bundle, metadata, output_spec)
+        # The facade holds its use of the shared weights, released when it is collected
+        model = cls(shared.model, shared.metadata, output_spec)
+        model._shared, model.lock = shared.bind(model), shared.lock
+        return model
 
     def __call__(self, image: Any) -> List[float]:
         """Expects PIL Image or image bytes. Returns normalized embedding list."""

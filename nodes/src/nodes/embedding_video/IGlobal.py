@@ -22,7 +22,6 @@
 # =============================================================================
 
 from rocketlib import IGlobalBase
-from ai.common.models.base import make_device_lock
 
 from nodes.embedding_image.embedding import Embedding
 
@@ -56,11 +55,11 @@ class IGlobal(IGlobalBase):
         # Instantiate the Embedding object for generating frame embeddings.
         self.embedding = Embedding(config.model)
 
-        # Local inference must serialize GPU access; with --modelserver this is a
-        # no-op so concurrent videos' frame requests reach the model server's
-        # workers instead of queueing here one frame at a time (the frames of one
-        # video are embedded in order either way).
-        self.device_lock = make_device_lock()
+        # Local inference serializes on the model's own lock: one copy of the weights serves every
+        # control naming it (ai.common.models.shared). With --modelserver it is a no-op, so
+        # concurrent videos' frame requests reach the model server's workers instead of queueing
+        # here one frame at a time (the frames of one video are embedded in order either way).
+        self.device_lock = self.embedding.model.lock
 
     def endGlobal(self):
         """
