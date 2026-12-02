@@ -20,7 +20,10 @@
  * Banner as a status or alert div carrying its variant; StatusDot as a span
  * carrying its variant; AnchoredPopup in place while open and nothing while
  * closed; PopupRow as its content; InputField as a native input; ToggleGroup
- * as its pressed-state buttons; useLatest as the shell's latest-value ref),
+ * as its pressed-state buttons; useLatest as the shell's latest-value ref;
+ * DetailPanel in place while open with its title, subtitle, body and footer;
+ * Card, ContentHeader and EmptyState as their text; DropZone as an empty
+ * region; the section-source registry as a no-op),
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
  * serves and no copy can drift), and leaves every other export undefined,
@@ -93,6 +96,51 @@ const stub = {
 	// registerBuiltinTool contributes settings for builtins that declare a
 	// configuration; the test runner has no settings registry to receive them.
 	registerSettings: () => () => {},
+	// Nor one for rich section sources (Agent Connections registers one).
+	registerSettingsSections: () => () => {},
+	// An open record panel, drawn in place (the real one portals and slides):
+	// its title, subtitle, body and footer; closed draws nothing.
+	DetailPanel: ({ open, title, subtitle, children, footer }) =>
+		open
+			? React.createElement(
+					'div',
+					{ role: 'dialog', 'aria-label': title },
+					React.createElement('h2', null, title),
+					subtitle ? React.createElement('p', null, subtitle) : null,
+					children,
+					footer ? React.createElement('footer', null, footer) : null,
+				)
+			: null,
+	// The stock card: its header, header actions and body.
+	Card: ({ header, headerActions, children }) =>
+		React.createElement(
+			'section',
+			null,
+			header != null ? React.createElement('header', null, header, headerActions) : null,
+			children,
+		),
+	// The page header: title, subtitle and actions.
+	ContentHeader: ({ title, subtitle, actions }) =>
+		React.createElement(
+			'div',
+			null,
+			React.createElement('h1', null, title),
+			subtitle ? React.createElement('p', null, subtitle) : null,
+			actions,
+		),
+	// The empty state: title, description and action.
+	EmptyState: ({ title, description, action }) =>
+		React.createElement(
+			'div',
+			{ 'data-empty': 'true' },
+			React.createElement('strong', null, title),
+			description ? React.createElement('p', null, description) : null,
+			action,
+		),
+	// A drop target: an empty region (the smoke tests never drop).
+	DropZone: () => React.createElement('div', { 'data-dropzone': 'true' }),
+	// A glyph: an empty span.
+	BxGridAlt: () => React.createElement('span', { 'data-icon': 'grid' }),
 	/**
 	 * The shell's own category formatter, read from its source on first use.
 	 *
