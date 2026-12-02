@@ -48,10 +48,11 @@
 // the chrome in place — app code written against it does not change.
 // =============================================================================
 
-import React, { CSSProperties, useMemo } from 'react';
+import React, { CSSProperties, useCallback, useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { useSidebarContent, useStatusBarContent } from './HostChromeContext';
 import { useStampedAppId, withAppScope } from '../../connection/appClient';
+import { useReport, withReporter } from '../../telemetry/TelemetryContext';
 import type { ShellSidebarMode, SidebarViewContainer } from '../../types/sidebarChrome';
 
 // =============================================================================
@@ -115,13 +116,16 @@ export interface AppLayoutProps {
  */
 export const AppLayout: React.FC<AppLayoutProps> = ({ sidebar, sidebarMode, sidebarViews, showStatus, status, children }) => {
 	// The shell chrome renders these nodes OUTSIDE the app's subtree, so they
-	// carry the app's scope with them: the client a sidebar or status-bar
-	// component gets stamps the app's id on its runs, as the client area's
-	// does. Memoized, because the slots dedupe registrations by identity.
+	// carry the app's scope and its reporter with them: the client a sidebar or
+	// status-bar component gets stamps the app's id on its runs, and useReport()
+	// there reports as the app, as the client area's does. Memoized, because
+	// the slots dedupe registrations by identity.
 	const appId = useStampedAppId();
-	const scopedSidebar = useMemo(() => withAppScope(sidebar ?? null, appId), [sidebar, appId]);
-	const scopedViews = useMemo(() => (appId === null ? (sidebarViews ?? null) : (sidebarViews?.map((view) => (view.content == null ? view : { ...view, content: withAppScope(view.content, appId) })) ?? null)), [sidebarViews, appId]);
-	const scopedStatus = useMemo(() => withAppScope(status ?? (showStatus ? <></> : null), appId), [status, showStatus, appId]);
+	const reporter = useReport();
+	const carry = useCallback((node: ReactNode) => withAppScope(withReporter(node, reporter), appId), [appId, reporter]);
+	const scopedSidebar = useMemo(() => carry(sidebar ?? null), [sidebar, carry]);
+	const scopedViews = useMemo(() => sidebarViews?.map((view) => (view.content == null ? view : { ...view, content: carry(view.content) })) ?? null, [sidebarViews, carry]);
+	const scopedStatus = useMemo(() => carry(status ?? (showStatus ? <></> : null)), [status, showStatus, carry]);
 
 	// Bridge the declared chrome nodes into the shell slots. A non-null
 	// status registration is what summons the bar, so a bare `showStatus`

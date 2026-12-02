@@ -1079,12 +1079,26 @@ build to import it directly:
 ```typescript
 // The rsbuild config treats .pipe as JSON, and src/global.d.ts declares the
 // module type — both scaffolded for you.
+import { useEffect, useState } from 'react';
 import summarizer from './summarizer.pipe';
 import { useShellConnection } from 'shell';
 
-// Your app's client: the run carries your app's id (appId) without you passing it
-const { client } = useShellConnection();
-const { token } = await client.use({ pipeline: summarizer });
+// Your app's client: the run carries your app's id (appId) without you passing it. The
+// client is null while the shell is still connecting, so the effect starts the run once
+// the connection is up (and again after a reconnect), and keeps the control id for the
+// calls that follow (send, pipe, terminate). Render the disconnected state meanwhile.
+const { client, isConnected } = useShellConnection();
+const [token, setToken] = useState<string | null>(null);
+useEffect(() => {
+	if (!client || !isConnected) return;
+	let cancelled = false;
+	void client.use({ pipeline: summarizer, useExisting: true }).then((started) => {
+		if (!cancelled) setToken(started.token);
+	});
+	return () => {
+		cancelled = true;
+	};
+}, [client, isConnected]);
 ```
 
 ### Your app id: `appId`
