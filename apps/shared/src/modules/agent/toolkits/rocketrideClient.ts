@@ -349,9 +349,10 @@ export class RocketRideClientToolkit extends AgentToolkit {
 /**
  * Says which runs this conversation started, so send, chat and tool reach them with no card, and
  * terminate and restart act on them without asking in Auto mode or with their grant on (approval.ts).
- * - A `use` the engine answers with `reused: false` started a run; its status is read at once and
- *   recorded (token, project_id, source, startTime, scope, conversation). A `deploy.run` is never
- *   recorded: a token and a later start time don't prove who started it.
+ * - A `use` the engine answers with `reused: false`, or a `submit` answered `resolved: '@spec'` and
+ *   `converged: 'started'`, started a run; its status is read at once and recorded (token,
+ *   project_id, source, startTime, scope, conversation). A `deploy.run`, and a submit by name, is
+ *   never recorded: a token and a later start time don't prove who started it.
  * - Right before an unasked terminate or restart, `recheck` reads the status again; start time,
  *   project_id, source and scope must match, since the engine reuses a token for a project and source.
  * Records live in the session file, so a reloaded conversation still owns its runs. The run can still
@@ -441,11 +442,11 @@ export class RunLedger implements RunOwnership {
 	}
 
 	/**
-	 * Hears a rocketride_client call that worked: a fresh `use` is recorded,
+	 * Hears a rocketride_client call that worked: a fresh `use` or `submit` is recorded,
 	 * and a restart refreshes the record of the run it named.
 	 */
 	async afterCall(method: string, params: readonly unknown[], result: unknown): Promise<void> {
-		if (method === 'use') await this.recordUse(result);
+		if (method === 'use' || method === 'submit') await this.recordStart(result);
 		else if (method === 'restart' && isJsonObject(params[0])) {
 			const o = params[0];
 			const record = this.owned({ token: text(o.token), projectId: text(o.projectId), source: text(o.source), teamId: text(o.teamId) });
@@ -453,9 +454,10 @@ export class RunLedger implements RunOwnership {
 		}
 	}
 
-	/** Records a run that `use` started fresh, from a status read. */
-	private async recordUse(result: unknown): Promise<void> {
-		if (!isJsonObject(result) || result.reused !== false || typeof result.token !== 'string') return;
+	/** Records a run that `use`, or a `submit` of a pipeline, started fresh, from a status read. */
+	private async recordStart(result: unknown): Promise<void> {
+		if (!isJsonObject(result) || typeof result.token !== 'string') return;
+		if (result.reused !== false && !(result.resolved === '@spec' && result.converged === 'started')) return;
 		const { token } = result;
 		try {
 			const status = await this.status(token);

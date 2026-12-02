@@ -1217,6 +1217,45 @@ test('submit runs a workspace file like use and refuses an inline pipeline; a su
 	);
 });
 
+test("a submit of a workspace file is free when it starts a run or lands on the conversation's own; on a live run of that pipeline the conversation didn't start, Ask shows the send card and Auto refuses", async () => {
+	const MINE = 'tk_mine0123456789';
+	const USERS = 'tk_user0123456789';
+	const live = new Map<string, { project_id: string; source: string; startTime: number; name: string }>();
+	const { client, calls } = scriptedClient({
+		submit: () => {
+			const [landed] = live.keys();
+			if (landed) return { token: landed, resolved: '@spec', converged: 'none', answers: ['ok'] };
+			live.set(MINE, { project_id: 'p1', source: 'chat_1', startTime: 1001, name: 'chat_1' });
+			return { token: MINE, resolved: '@spec', converged: 'started', answers: ['ok'] };
+		},
+		getTasks: () => [...live].map(([token, run]) => ({ token, name: run.name, source: run.source, pipeline: { project_id: run.project_id } })),
+		getTaskStatus: (token: string) => ({ ...live.get(token), completed: false, state: 2 }),
+	});
+	const ledger = new RunLedger([], { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
+	const vfs = new MemoryWorkspace({ 'pipelines/chat.pipe': JSON.stringify({ project_id: 'p1', source: 'chat_1', components: [] }) });
+	const asked = fakeAsk([]);
+	const toolIn = (mode: ApprovalPrefs['mode']) => {
+		const approvals = new Approvals({ client: () => client, vfs, ask: asked.ask, settings: fakeSettings(mode), signal: new AbortController().signal, runs: ledger });
+		return toolOf(new RocketRideClientToolkit(approvals.client, vfs, undefined, ledger), 'rocketride_client', approvals);
+	};
+	const submit = { method: 'submit', params: [{ filepath: 'pipelines/chat.pipe', data: 'hello' }] };
+	const reached = () => calls.filter(([method]) => method === 'submit').length;
+	const inAsk = toolIn('ask');
+
+	await inAsk.execute(submit);
+	await inAsk.execute(submit);
+	assert.equal(asked.cards.length, 0, 'a fresh run, then the run it started, need no card');
+	assert.equal(reached(), 2);
+
+	live.set(USERS, { project_id: 'p1', source: 'chat_1', startTime: 7, name: 'Support bot' });
+	await assert.rejects(inAsk.execute(submit), /declined/);
+	assert.equal(asked.cards.length, 1);
+	assert.match(asked.cards[0].title, /^Send data to the pipeline run Support bot \(tk_user0123…\)$/);
+	assert.match(asked.cards[0].detail ?? '', /^"hello" This conversation did not start it\.$/);
+	await assert.rejects(toolIn('auto').execute(submit), /did not start the pipeline run Support bot .*whether to send data to it/);
+	assert.equal(reached(), 2, 'nothing reached the run it did not start');
+});
+
 // =============================================================================
 // USE_APP — one page per app for the turn, refused before any card where it can't run, a view within budget,
 // its limits, a card before it acts, a native call reaching the page, a fresh copy once a page leaves the app,

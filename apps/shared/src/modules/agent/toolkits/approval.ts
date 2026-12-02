@@ -289,7 +289,8 @@ const CLIENT_POLICY: ClientPolicy = {
 	convert: FREE,
 	interfaces: FREE,
 	// rocketride_client refuses a use, submit or restart with an inline pipeline, so they run only workspace files.
-	// A submit by name runs whatever the address resolves to: a card in Ask, refused in Auto
+	// A submit by name runs whatever the address resolves to: a card in Ask, refused in Auto.
+	// A submit of a file that lands on a live run this conversation did not start is rated as that send (Approvals.foreignSend)
 	use: FREE,
 	submit: ask(async ([o], n) => ({ title: `Run the pipeline ${await n.run(submitRun([o]))}`, detail: isJsonObject(o) && o.data !== undefined ? `With ${quoted(o.data)}` : undefined }), {
 		target: submitRun,
@@ -613,16 +614,16 @@ function quoted(message: unknown): string {
 }
 
 /**
- * Resolves with a lookup's name, or with the fallback when the lookup fails,
- * takes longer than LOOKUP_LIMIT_MS, or the run is stopped.
+ * Resolves with a lookup's answer, or with the fallback when the lookup fails,
+ * answers nothing, takes longer than LOOKUP_LIMIT_MS, or the run is stopped.
  */
-function capped(lookup: () => Promise<string>, fallback: string, signal: AbortSignal): Promise<string> {
+function capped<T>(lookup: () => Promise<T>, fallback: T, signal: AbortSignal): Promise<T> {
 	if (signal.aborted) return Promise.resolve(fallback);
 	return new Promise((resolve) => {
-		const settle = (name: string): void => {
+		const settle = (answer: T): void => {
 			clearTimeout(timer);
 			signal.removeEventListener('abort', stop);
-			resolve(name || fallback);
+			resolve(answer || fallback);
 		};
 		const stop = (): void => settle(fallback);
 		const timer = setTimeout(stop, LOOKUP_LIMIT_MS);
@@ -711,6 +712,8 @@ export class Approvals {
 	 * @throws The refusal the model reads: blocked, declined, or not answered.
 	 */
 	async approve(act: ToolAct, run: () => Promise<string>): Promise<() => Promise<string>> {
+		const send = await this.foreignSend(act);
+		if (send) return this.approve(send, run);
 		const rule = rate(act.name, act.params, true, this.o.runs);
 		if (rule === FREE) return run;
 		if (rule.tier === 'never') throw new Error(blocked(act.name, rule.why));
@@ -778,6 +781,27 @@ export class Approvals {
 			if (why !== null) throw new RefusedError(noLongerOwned(name, await this.names.run(target), why));
 			return run();
 		};
+	}
+
+	/**
+	 * A submit with a pipeline sends its data to a live run of the pipeline's
+	 * project and source, and starts a run only when none is up. On a run this
+	 * conversation did not start, it is rated as that send. The engine also
+	 * matches the configuration, which the task list doesn't show, so a live
+	 * run of another configuration counts too.
+	 *
+	 * @returns That send; undefined for any other call, and for a submit that starts a run or lands on this conversation's.
+	 * @throws When the live runs can't be read in time.
+	 */
+	private async foreignSend(act: ToolAct): Promise<ToolAct | undefined> {
+		const [o] = act.params;
+		if (act.name !== 'submit' || !isJsonObject(o) || !isJsonObject(o.pipeline) || o.pipeline.project_id === undefined) return undefined;
+		const { pipeline } = o;
+		const source = o.source ?? pipeline.source;
+		const tasks = await capped(() => requireClient(this.o.client).getTasks(), null, this.o.signal);
+		if (!tasks) throw new Error("Not done: the live pipeline runs couldn't be read, so it is unknown whether submit would send to a run this conversation did not start. Try again.");
+		const foreign = tasks.find((t) => isJsonObject(t.pipeline) && t.pipeline.project_id === pipeline.project_id && (source === undefined || t.source === source) && !this.o.runs?.owned(byToken(t.token)));
+		return foreign && { name: 'send', params: [foreign.token, o.data] };
 	}
 
 	/**
