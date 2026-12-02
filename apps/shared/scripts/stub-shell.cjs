@@ -30,8 +30,10 @@
  * explorer bridge drives (`typedToolChannel` as the shell's identity cast,
  * the op client and server from the shell's pure toolOps source,
  * `PrefsProvider` and `usePrefs` from the shell's own PrefsContext source
- * (so a provider a test mounts is the one its components read), and
- * `ConnectionManager` as a realm with no connected client), and leaves every
+ * (so a provider a test mounts is the one its components read),
+ * `realmPrefsHub` and `appPartition` from their own sources, and
+ * `ConnectionManager` as a realm with no connected client whose prefs bus is
+ * the one a test installs on `globalThis.__shellTestPrefsBus`), and leaves every
  * other export undefined,
  * matching what the tests already tolerate. Loaded via `--require` before
  * tsx starts resolving test files.
@@ -57,6 +59,12 @@ const TOOL_OPS_SOURCE = path.join(__dirname, '../../../packages/shell/src/compon
 
 /** The shell's prefs context source: pure, so the stub serves the real one. */
 const PREFS_CONTEXT_SOURCE = path.join(__dirname, '../../../packages/shell/src/components/contexts/PrefsContext.tsx');
+
+/** The shell's mirrored prefs store source: pure, so the stub serves the real one. */
+const PREFS_STORE_SOURCE = path.join(__dirname, '../../../packages/shell/src/components/workspace/prefsStore.ts');
+
+/** The shell's workspace store source, for its partition-name rule. */
+const WORKSPACE_STORE_SOURCE = path.join(__dirname, '../../../packages/shell/src/workspace/workspaceStore.ts');
 
 const stub = {
 	// Any style-fragment lookup yields an empty, spreadable object.
@@ -108,13 +116,17 @@ const stub = {
 	// The connected client: the one a test installs on globalThis.__shellTestClient, none by default.
 	getClient: () => globalThis.__shellTestClient,
 	// The bus: a test's emits (file-change notices and the like) go nowhere, and
-	// the realm has no connected client (the explorer bridge reads that).
+	// the realm has no connected client (the explorer bridge reads that). Prefs
+	// topics and ops go to the bus a test installs on
+	// globalThis.__shellTestPrefsBus, none by default.
 	ConnectionManager: {
 		getInstance: () => ({
 			emit: () => {},
 			on: () => () => {},
 			getClient: () => null,
 			isConnected: () => false,
+			subscribe: (topic, cb) => globalThis.__shellTestPrefsBus?.subscribe(topic, cb) ?? (() => {}),
+			emitOp: (op, params) => globalThis.__shellTestPrefsBus?.emitOp(op, params),
 		}),
 	},
 	// registerBuiltinTool contributes settings for builtins that declare a
@@ -207,6 +219,22 @@ const stub = {
 	 */
 	get usePrefs() {
 		return require(PREFS_CONTEXT_SOURCE).usePrefs;
+	},
+	/**
+	 * The realm's prefs hub, read from its source on first use.
+	 *
+	 * @returns The real realmPrefsHub.
+	 */
+	get realmPrefsHub() {
+		return require(PREFS_STORE_SOURCE).realmPrefsHub;
+	},
+	/**
+	 * The shell's partition-name rule, read from its source on first use.
+	 *
+	 * @returns The real appPartition.
+	 */
+	get appPartition() {
+		return require(WORKSPACE_STORE_SOURCE).appPartition;
 	},
 };
 
