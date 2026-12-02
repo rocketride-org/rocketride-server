@@ -249,7 +249,7 @@ SCHEMAS = {
     'accessibility_describe': (
         ['systemPrompt', 'prompt', 'prioritizeHazards', 'spatialFormat'],
         ['systemPrompt'],
-        {'apikey': 'k1'},
+        {},
     ),
     'search_exa': (['type', 'numResults', 'includeHighlights', 'highlightChars'], [], {'apikey': 'k1'}),
     'llamaparse': (

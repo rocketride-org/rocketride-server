@@ -641,7 +641,7 @@ def test_accessibility_describe_prompts_each_call_by_its_own_settings():
             or SimpleNamespace(getText=lambda: 'a description')
         )
     )
-    glb = SimpleNamespace(config=control_config('accessibility_describe', {'apikey': 'k1'}), chat=chat)
+    glb = SimpleNamespace(config=control_config('accessibility_describe', {}), chat=chat)
     for params in ({}, {'prompt': 'Read the sign.', 'spatialFormat': 'relative', 'prioritizeHazards': 'low'}):
         instance = _call('nodes.accessibility_describe', glb, params)
         instance.instance = SimpleNamespace(writeText=lambda text: None)
