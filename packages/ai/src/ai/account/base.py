@@ -1725,6 +1725,39 @@ class AccountBase(ABC):
             key=lambda e: (str(e.get('name') or e.get('id') or '').lower(), str(e.get('id') or '')),
         )
 
+    @staticmethod
+    def catalog_filter(entries: list, args: dict) -> list:
+        """
+        The filters ``rrext_public_catalog`` documents: a category, then a search.
+
+        Both editions' ``rrext_public_catalog`` apply this to the whole list
+        before :meth:`catalog_order` and the page cut, so ``total`` counts
+        what the filters kept. Both match by Unicode case folding ('STRASSE'
+        finds 'Straße'). A blank or absent argument filters nothing.
+
+        Args:
+            entries: The catalog entries (apps and ``kind: 'pipe'`` agents).
+            args: The command's arguments: ``category`` keeps an entry that
+                lists that category; ``search`` keeps an entry whose id,
+                name, description or tagline contains the text, inside one
+                of those fields (never across the boundary of two).
+
+        Returns:
+            A new list of the entries kept, in their order; ``entries`` is
+            left as it was.
+        """
+        kept = list(entries)
+        # Step 1: one of the entry's categories
+        category = str(args.get('category') or '').strip().casefold()
+        if category:
+            kept = [e for e in kept if category in [str(c).casefold() for c in e.get('categories') or []]]
+        # Step 2: a substring of one field
+        search = str(args.get('search') or '').strip().casefold()
+        if search:
+            fields = ('id', 'name', 'description', 'tagline')
+            kept = [e for e in kept if any(search in str(e.get(f) or '').casefold() for f in fields)]
+        return kept
+
     async def handle_public(self, conn, request):
         """
         Dispatch an ``rrext_public_*`` DAP command.
@@ -1781,16 +1814,8 @@ class AccountBase(ABC):
         if shell:
             apps = [a for a in apps if a.get('shells') is None or shell in (a.get('shells') or [])]
 
-        # The filters the command documents (rrext_public_catalog): one of an
-        # entry's categories, and a substring of its id, name, description or
-        # tagline, both case-insensitive (Unicode case folding: 'STRASSE' finds 'Straße'), before the page is cut
-        category = str(args.get('category') or '').strip().casefold()
-        if category:
-            apps = [a for a in apps if category in [str(c).casefold() for c in a.get('categories') or []]]
-        search = str(args.get('search') or '').strip().casefold()
-        if search:
-            fields = ('id', 'name', 'description', 'tagline')
-            apps = [a for a in apps if any(search in str(a.get(f) or '').casefold() for f in fields)]
+        # The filters the command documents (category, search), before the page is cut
+        apps = self.catalog_filter(apps, args)
 
         # By name, then the page: a page is a slice of the sorted catalog
         apps = self.catalog_order(apps)
