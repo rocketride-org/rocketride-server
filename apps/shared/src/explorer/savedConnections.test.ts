@@ -24,26 +24,39 @@
 // SAVED CONNECTIONS — one owner realm writes the list, every realm reads it
 // =============================================================================
 //
-// The store is a module-level singleton, so every test starts from a reset
-// (which only proceeds with no listeners attached) and asserts on what
-// reached the fake server file.
+// The suite builds one store with the parameters SQL Explorer passes (its
+// file and its pre-address filter), as the app builds one per realm. Every
+// test starts from a reset (which only proceeds with no listeners attached)
+// and asserts on what reached the fake server file.
 // =============================================================================
 
 import { beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { RocketRideClient } from 'rocketride';
-import type { SavedSqlConnection } from '../src/connect';
-import {
-	applySavedConnections,
-	deleteSavedConnection,
-	getSavedConnection,
-	getSavedConnections,
-	getSavedConnectionsStatus,
-	loadSavedConnections,
-	resetSavedConnections,
-	subscribeSavedConnections,
-	upsertSavedConnection,
-} from '../src/connect';
+import { createSavedConnectionsStore } from './savedConnections';
+
+/** SQL Explorer's two record shapes. */
+type SavedSqlConnection =
+	| { id: string; name: string; mode: 'pipeline'; address: string; pipelineName: string; nodeId: string }
+	| { id: string; name: string; mode: 'direct'; provider: string; config: Record<string, unknown> };
+
+const store = createSavedConnectionsStore<SavedSqlConnection>({
+	storePath: '.workspace/rocketride.sql.json',
+	logPrefix: '[test]',
+	accept: (conn) => conn.mode !== 'pipeline' || typeof conn.address === 'string',
+});
+
+const {
+	apply: applySavedConnections,
+	remove: deleteSavedConnection,
+	get: getSavedConnection,
+	list: getSavedConnections,
+	status: getSavedConnectionsStatus,
+	load: loadSavedConnections,
+	reset: resetSavedConnections,
+	subscribe: subscribeSavedConnections,
+	upsert: upsertSavedConnection,
+} = store;
 
 // =============================================================================
 // FAKES

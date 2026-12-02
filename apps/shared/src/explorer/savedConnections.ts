@@ -1,0 +1,265 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+// =============================================================================
+
+/**
+ * Explorer saved connections — the user's connection list, one writer.
+ *
+ * Persistence: the list lives in the USER'S SERVER STORE, in one file per app
+ * (`@me/.workspace/rocketride.<app>.json`) — a connection describes a node
+ * reachable through the connected server, so its scope is per-user-per-server,
+ * and every host (the shell app, the App Builder preview, the VS Code tool
+ * mount) reads the same list. Records are stored AS-IS (no fake client-side
+ * crypto): secret fields should carry `${ROCKETRIDE_*}` env references, which
+ * the server stores encrypted.
+ *
+ * OWNERSHIP (one writer): exactly one realm loads the store with persistence
+ * — the CONTROLLER realm, i.e. whichever document renders the sidebar list
+ * (the full app, or the devToolSidebar document in VS Code). Document realms
+ * never read the server file at all: the controller publishes the list as
+ * retained ToolChannel state and they apply it as a read-only replica
+ * (`apply` — no writer installed, so any mutation attempted there is
+ * refused). Mutations always execute in the controller realm — documents hand
+ * their saves over as channel events (see bridge.ts), and a save that arrives
+ * before the controller's load finishes is queued, not dropped.
+ *
+ * Each app creates ONE store at module scope: in an in-shell host the frame
+ * and the devToolSidebar share that instance.
+ */
+
+import { useSyncExternalStore } from 'react';
+// The client type comes from the rocketride module itself (an MF shared
+// singleton beside 'shell') — the full SDK surface, no barrel indirection.
+import type { RocketRideClient } from 'rocketride';
+
+// =============================================================================
+// TYPES
+// =============================================================================
+
+/** The fields every saved connection carries. */
+export interface SavedConnectionBase {
+	/** Stable id (list identity, temp-pipeline naming). */
+	id: string;
+	/** User-visible name (sidebar row, workbench tab). */
+	name: string;
+}
+
+/** Load lifecycle of the list ('ready' = the server store has been read). */
+export type SavedConnectionsStatus = 'idle' | 'loading' | 'ready';
+
+/** What an app passes to its store. */
+export interface SavedConnectionsOptions<C extends SavedConnectionBase> {
+	/** The server-store file, e.g. `.workspace/rocketride.sql.json`; its folder is created on load. */
+	storePath: string;
+	/** Prefix of the store's log lines, e.g. `[sql-ui]`. */
+	logPrefix: string;
+	/**
+	 * Whether a stored record is still usable. A rejected record is dropped
+	 * from the loaded list; the next write leaves it out.
+	 *
+	 * @param record - One record from the file.
+	 * @returns False to drop it.
+	 */
+	accept?: (record: C) => boolean;
+}
+
+/** One app's saved-connection list. */
+export interface ISavedConnectionsStore<C extends SavedConnectionBase> {
+	/** The OWNER realm's load: read the file, install the writer. */
+	load(client: RocketRideClient): Promise<void>;
+	/** Reset on app unmount, unless another consumer still renders the list. */
+	reset(): void;
+	/** Apply the controller's published list as a read-only replica. */
+	apply(list: C[]): void;
+	/** Plain subscription to the list; returns unsubscribe. */
+	subscribe(cb: () => void): () => void;
+	/** The current list. */
+	list(): C[];
+	/** The load status. */
+	status(): SavedConnectionsStatus;
+	/** Insert or replace by id (queued until the owner load). */
+	upsert(conn: C): void;
+	/** Remove by id. */
+	remove(id: string): void;
+	/** Look a record up by id. */
+	get(id: string): C | undefined;
+	/** React hook: the current list. */
+	useList(): C[];
+	/** React hook: the load status. */
+	useStatus(): SavedConnectionsStatus;
+}
+
+// =============================================================================
+// IDS
+// =============================================================================
+
+/**
+ * Generates a collision-safe connection id. Ids are minted by whoever BUILDS
+ * the record (the editor form), so a save can open the new connection's
+ * workbench without waiting on the owner's commit.
+ *
+ * @returns A fresh connection id.
+ */
+export function newConnectionId(): string {
+	// randomUUID exists in every host document (browser / webview).
+	return typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : Math.random().toString(36).slice(2);
+}
+
+// =============================================================================
+// STORE
+// =============================================================================
+
+/**
+ * Creates one app's saved-connection store.
+ *
+ * @param options - The file, the log prefix and the record filter.
+ * @returns The store.
+ */
+export function createSavedConnectionsStore<C extends SavedConnectionBase>(options: SavedConnectionsOptions<C>): ISavedConnectionsStore<C> {
+	const { storePath, logPrefix, accept } = options;
+	const storeDir = storePath.slice(0, storePath.lastIndexOf('/'));
+
+	let status: SavedConnectionsStatus = 'idle';
+	let connections: C[] = [];
+	/** Writes the list back to the server store (installed by load). */
+	let persist: ((list: C[]) => void) | null = null;
+	const listeners = new Set<() => void>();
+	/** Upserts that arrived before this realm's owner load finished. */
+	const pendingUpserts: C[] = [];
+	/** Monotonic load counter — an outdated in-flight load never wins. */
+	let loadSeq = 0;
+
+	const notify = (): void => {
+		listeners.forEach((fn) => fn());
+	};
+
+	/** Notifies subscribers and writes the list through to the server store. */
+	const commit = (next: C[]): void => {
+		// No writer = not the owner realm, or the owner's load is still in
+		// flight. A commit here could never persist and would be overwritten by
+		// the next load — and a commit onto the empty bootstrap list would WIPE
+		// the file. Refuse; saves go through upsert (which queues), deletes
+		// only exist where the loaded list is on screen.
+		if (!persist) {
+			console.log(`${logPrefix} connection mutation ignored: this document does not own the saved-connection list`);
+			return;
+		}
+		connections = next;
+		persist(next);
+		notify();
+	};
+
+	/**
+	 * Inserts or replaces a connection by id — the ONE mutation path for
+	 * saves, running in the owner realm. An upsert landing before the owner's
+	 * load has installed the writer is queued and applied (and persisted)
+	 * when it does — a racing save is deferred, never dropped and never
+	 * committed onto the empty bootstrap list.
+	 */
+	const upsert = (conn: C): void => {
+		if (!persist) {
+			pendingUpserts.push(conn);
+			return;
+		}
+		const at = connections.findIndex((c) => c.id === conn.id);
+		commit(at < 0 ? [...connections, conn] : connections.map((c) => (c.id === conn.id ? conn : c)));
+	};
+
+	const subscribe = (cb: () => void): (() => void) => {
+		listeners.add(cb);
+		return () => { listeners.delete(cb); };
+	};
+
+	return {
+		/**
+		 * Loads the list from the connected server's user store and installs
+		 * the persistence writer — the OWNER realm's load, called only by the
+		 * realm that renders the sidebar list. Reconnects re-load against the
+		 * new server; a missing file is first run.
+		 */
+		async load(client) {
+			const seq = ++loadSeq;
+			status = 'loading';
+			notify();
+			// Ensure the app-data folder exists (idempotent; failure surfaces on write).
+			try { await client.fsMkdir(storeDir); } catch { /* already exists */ }
+			let list: C[] = [];
+			try {
+				const raw = (await client.fsReadJson(storePath)) as C[] | null | undefined;
+				if (Array.isArray(raw)) list = accept ? raw.filter(accept) : raw;
+			} catch (err) {
+				// Only a PROVEN-missing file is first run (the store raises
+				// StorageError('File not found: …')). Any other failure — transport
+				// drop, malformed JSON — must NOT install the writer: the next commit
+				// would persist an empty-based list and wipe the stored connections.
+				const absent = err instanceof Error && /file not found/i.test(err.message);
+				if (!absent) {
+					if (seq !== loadSeq) return;
+					console.log(`${logPrefix} failed to load connections`, err);
+					status = 'idle';
+					notify();
+					return;
+				}
+			}
+			if (seq !== loadSeq) return;
+			connections = list;
+			persist = (next) => {
+				client.fsWriteJson(storePath, next).catch((err: unknown) => {
+					console.log(`${logPrefix} failed to persist connections`, err);
+				});
+			};
+			status = 'ready';
+			notify();
+			// Upserts that raced the load (channel saves landing while the file was
+			// still being read) apply now, on top of the fresh list.
+			if (pendingUpserts.length > 0) {
+				const queued = pendingUpserts.splice(0);
+				for (const conn of queued) upsert(conn);
+			}
+		},
+
+		/**
+		 * Skipped while OTHER consumers still render the list: in an in-shell
+		 * host the frame and the devToolSidebar share this store, and the
+		 * frame's unmount must not wipe the list out from under the
+		 * still-mounted sidebar (seen as the connection list flashing empty).
+		 * The caller's own React children have already unsubscribed by the
+		 * time its cleanup runs, so in an isolated document (VS Code webview)
+		 * the listener set is empty here and the reset proceeds.
+		 */
+		reset() {
+			if (listeners.size > 0) return;
+			loadSeq++;
+			status = 'idle';
+			connections = [];
+			persist = null;
+			pendingUpserts.length = 0;
+			notify();
+		},
+
+		/**
+		 * No writer is installed, so a mutation attempted here is refused. An
+		 * identical list is a no-op: in-shell the controller and the documents
+		 * share this very store, and skipping the echo is what keeps
+		 * publish→apply→notify from looping.
+		 */
+		apply(list) {
+			if (status === 'ready' && JSON.stringify(list) === JSON.stringify(connections)) return;
+			connections = list;
+			status = 'ready';
+			notify();
+		},
+
+		subscribe,
+		list: () => connections,
+		status: () => status,
+		upsert,
+		remove(id) {
+			commit(connections.filter((c) => c.id !== id));
+		},
+		get: (id) => connections.find((c) => c.id === id),
+		useList: () => useSyncExternalStore(subscribe, () => connections),
+		useStatus: () => useSyncExternalStore(subscribe, () => status),
+	};
+}
