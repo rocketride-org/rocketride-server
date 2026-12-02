@@ -170,8 +170,10 @@ export interface WorkspaceSnapshot {
  * were handed out under. One handed out before a user change refuses every
  * write after it: whatever the view built from the previous user's state
  * (Documents' open tabs) is that user's, and never reaches the next user's
- * file. One handed out to the new user's view before their workspace has
- * loaded holds the write and applies it once the load lands.
+ * file. One handed out to the new user's view refuses writes until their
+ * workspace has loaded: until then the view shows the defaults (or the
+ * previous user's last app), so what it writes is built from those (a grid
+ * spreading the default layouts) and would replace the new user's saved values.
  */
 export interface ViewWriters {
 	updatePrefs: (patch: Partial<WorkspacePrefs>) => void;
@@ -235,8 +237,6 @@ export class WorkspaceStore {
 	private userEpoch = 0;
 	/** The writers handed to the view under the current user. */
 	private viewWriters: ViewWriters = this.bindViewWriters();
-	/** Writes the new user's view made before their workspace loaded. */
-	private pendingViewWrites: Array<() => void> = [];
 
 	/** ONE debounce timer PER PARTITION. A single shared timer would drop a
 	 *  write to partition A when B changed inside the same window — which the
@@ -397,7 +397,6 @@ export class WorkspaceStore {
 		this.requestedAppId = null;
 		this.loaded = false;
 		this.diskLoaded = false;
-		this.pendingViewWrites = [];
 		this.viewWriters = this.bindViewWriters();
 		// Republish so mirrored topics stop carrying the previous user's bags.
 		this.notifyPrefs(SHELL_PARTITION);
@@ -444,20 +443,14 @@ export class WorkspaceStore {
 	 */
 	private bindViewWriters(): ViewWriters {
 		const epoch = this.userEpoch;
+		// The write itself refuses until the new user's workspace has loaded.
 		const run = (write: () => void): void => {
-			if (epoch !== this.userEpoch) return;
-			if (this.awaitingUserLoad()) this.pendingViewWrites.push(write);
-			else write();
+			if (epoch === this.userEpoch) write();
 		};
 		return {
 			updatePrefs: (patch) => run(() => this.updatePrefs(patch)),
 			updateAppState: (updater) => run(() => this.updateAppState(updater)),
 		};
-	}
-
-	/** Applies the view writes held for the new user's load, in order. */
-	private drainViewWrites(): void {
-		for (const write of this.pendingViewWrites.splice(0)) write();
 	}
 
 	/**
@@ -501,7 +494,6 @@ export class WorkspaceStore {
 				this.seeded = true;
 				this.loaded = true;
 				this.commit();
-				this.drainViewWrites();
 			}
 			return;
 		}
@@ -548,7 +540,6 @@ export class WorkspaceStore {
 			this.seeded = true;
 			this.loaded = true;
 			this.commit();
-			this.drainViewWrites();
 		} catch {
 			// Best-effort: a missing or corrupt workspace must not block the shell.
 			if (epoch !== this.userEpoch) return;
@@ -557,7 +548,6 @@ export class WorkspaceStore {
 			this.seeded = true;
 			this.loaded = true;
 			this.commit();
-			this.drainViewWrites();
 		} finally {
 			if (owned && this.partitionLoads.get(owned) === reading) this.partitionLoads.delete(owned);
 			landed();
@@ -706,8 +696,7 @@ export class WorkspaceStore {
 	 * Refused between a user change and the new user's load: the view still
 	 * shows the previous user's state, so a write then (Documents' teardown
 	 * flush, an edit in the old view) carries that state into the new user's
-	 * file, or seeds defaults over it. The new user's own view writes through
-	 * {@link ViewWriters}, which hold such a write until the load lands.
+	 * file, or seeds defaults over it. The {@link ViewWriters} refuse it too.
 	 *
 	 * @param updater - Functional updater over the active slice.
 	 * @returns False when the write was refused.

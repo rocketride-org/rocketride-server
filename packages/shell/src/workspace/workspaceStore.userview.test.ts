@@ -46,7 +46,7 @@ const FILES: Record<string, Record<string, unknown>> = {
 	A: { [HOME_FILE]: { prefs: { owner: 'A' }, appState: { documents: 'A' } } },
 	B: {
 		[GLOBAL_FILE]: { version: 3, activeAppId: 'home', shellPrefs: { sidebarMode: 'B' }, settings: { 'b.key': 'B' } },
-		[HOME_FILE]: { prefs: { owner: 'B' }, appState: { documents: 'B' } },
+		[HOME_FILE]: { prefs: { owner: 'B', tableLayouts: { t1: 'B1', t2: 'B2' } }, appState: { documents: 'B' } },
 	},
 };
 
@@ -105,7 +105,7 @@ test('a writer handed to the previous user\'s view never writes the new user\'s 
 	assert.deepEqual(leaked('A-docs', 'A-prefs'), []);
 });
 
-test('the new user\'s view edits during their read are applied once it lands', async (t) => {
+test('the new user\'s view edits during their read are dropped', async (t) => {
 	t.mock.timers.enable({ apis: ['setTimeout'] });
 	const { store, state, writes, becomeUser, releaseAll } = makeStore();
 	becomeUser('A');
@@ -116,17 +116,57 @@ test('the new user\'s view edits during their read are applied once it lands', a
 	const bView = store.getSnapshot().writers;
 	bView.updatePrefs({ theme: 'B-dark' });
 	bView.updateAppState((prev) => ({ ...prev, picked: true }));
-	await settle();
-	t.mock.timers.tick(1000);
-	assert.deepEqual(writes.filter((w) => w.user === 'B' && w.path === HOME_FILE), [], 'nothing lands before the read');
 	await releaseAll();
 	t.mock.timers.tick(1000);
 	await settle();
 
-	assert.equal(store.getSnapshot().prefs.theme, 'B-dark');
+	// The view showed defaults, not B's workspace: what it wrote then is not B's.
+	assert.equal(store.getSnapshot().prefs.theme, undefined);
 	assert.equal(store.getSnapshot().prefs.owner, 'B');
-	assert.deepEqual(store.getSnapshot().appState, { documents: 'B', picked: true });
-	const home = writes.filter((w) => w.user === 'B' && w.path === HOME_FILE);
-	assert.equal(home.length, 1);
-	assert.deepEqual((home[0].body as { appState: unknown }).appState, { documents: 'B', picked: true });
+	assert.deepEqual(store.getSnapshot().appState, { documents: 'B' });
+	assert.deepEqual(writes.filter((w) => w.user === 'B' && w.path === HOME_FILE), []);
+	// Once B's workspace has loaded, the same writers write.
+	bView.updatePrefs({ theme: 'B-dark' });
+	assert.equal(store.getSnapshot().prefs.theme, 'B-dark');
+});
+
+test('a view write built from the defaults during the new user\'s read never replaces their saved values', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const { store, state, writes, becomeUser, releaseAll } = makeStore();
+	becomeUser('A');
+	await settle();
+
+	state.hold.add(HOME_FILE);
+	becomeUser('B');
+	// The grid's layout write spreads the bag the view holds: the defaults.
+	const snap = store.getSnapshot();
+	const stored = (snap.prefs.tableLayouts ?? {}) as Record<string, unknown>;
+	snap.writers.updatePrefs({ tableLayouts: { ...stored, t3: 'B3' } } as never);
+	await releaseAll();
+	t.mock.timers.tick(1000);
+	await settle();
+
+	assert.deepEqual(store.getSnapshot().prefs.tableLayouts, { t1: 'B1', t2: 'B2' });
+	assert.deepEqual(writes.filter((w) => w.user === 'B' && w.path === HOME_FILE), []);
+});
+
+test('a view write made in the previous user\'s last app never lands in the new user\'s startup app', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const { store, state, becomeUser, releaseAll, leaked } = makeStore();
+	becomeUser('A');
+	await settle();
+	await store.switchApp('other');
+	await settle();
+
+	state.hold.add(HOME_FILE);
+	becomeUser('B');
+	assert.equal(store.getSnapshot().activeAppId, 'other');
+	store.getSnapshot().writers.updateAppState((prev) => ({ ...prev, otherAppOnly: 'x' }));
+	await releaseAll();
+	t.mock.timers.tick(1000);
+	await settle();
+
+	assert.equal(store.getSnapshot().activeAppId, 'home');
+	assert.deepEqual(store.getSnapshot().appState, { documents: 'B' });
+	assert.deepEqual(leaked('otherAppOnly'), []);
 });
