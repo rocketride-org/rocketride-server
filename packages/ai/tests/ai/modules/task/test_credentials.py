@@ -220,7 +220,19 @@ class _Egress:
     """The running egress service, as far as a control reads it: each node's value, and every forget."""
 
     #: The types it serves: the tests' store's, and the LLM nodes'
-    SERVED = ('qdrant', 'openai', 'anthropic', 'gemini', 'mistral', 'xai', 'perplexity', 'deepseek')
+    SERVED = (
+        'qdrant',
+        'openai',
+        'anthropic',
+        'gemini',
+        'mistral',
+        'xai',
+        'perplexity',
+        'deepseek',
+        'dashscope',
+        'openai_compatible',
+        'nebius',
+    )
 
     def __init__(self) -> None:
         self.forgotten: List[str] = []
@@ -1620,6 +1632,9 @@ LLMS = {
     'llm_xai': 'xai',
     'llm_perplexity': 'perplexity',
     'llm_deepseek': 'deepseek',
+    'llm_qwen': 'dashscope',
+    'llm_openai_api': 'openai_compatible',
+    'llm_nebius': 'nebius',
 }
 
 
