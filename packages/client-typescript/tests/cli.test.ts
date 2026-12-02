@@ -352,30 +352,17 @@ describe('CLI stop Integration Tests', () => {
 // Every session is on a task of the test's own. One on the server process
 // would profile everything else using this shared server, and leave data
 // behind that other suites expect to be absent.
-/**
- * The echo pipeline on an engine of its own: every component id (and the source,
- * and each input's `from`) carries `nonce`.
- *
- * Component ids are part of the engine key (engine_key.py), so no other run shares
- * the engine. A profiling session lives in the engine process: a run on an engine
- * an earlier test still held could read that test's session (R233).
- *
- * @param nonce - Unique per test.
- * @returns The pipeline.
- */
-function echoPipelineOnItsOwnEngine(nonce: string): ReturnType<typeof getEchoPipeline> {
-	const pipeline = getEchoPipeline();
-	const own = (id: string) => `${id}_${nonce}`;
-	for (const component of pipeline.components) {
-		component.id = own(component.id);
-		for (const input of component.input ?? []) input.from = own(input.from);
-	}
-	pipeline.source = own(pipeline.source);
-	return pipeline;
-}
-
 describe('CLI profile Integration Tests', () => {
 	const TOKEN_BASE = 'ts-cli-profile';
+
+	// Each test runs on an engine of its own (R233). A profiling session lives in
+	// the engine process, and controls of the same shape share one engine: a run
+	// that attached to an engine an earlier test still held could read that test's
+	// session. A spec call whose thread count departs from the default (64) keys
+	// an engine of its own (task_server: properties_digest), so each test takes a
+	// count no other test or suite uses. Component ids would not do: the engine key
+	// is built on the shape hash, which ignores them.
+	let threads = 1;
 
 	let client: RocketRideClient;
 	let pipelineToken: string;
@@ -385,9 +372,8 @@ describe('CLI profile Integration Tests', () => {
 		client = new RocketRideClient({ auth: TEST_CONFIG.auth, uri: TEST_CONFIG.uri });
 		await client.connect();
 		pipelineToken = '';
-		// Each test on an engine of its own: a session an earlier test left on a shared engine would answer this one's
-		const pipeline = echoPipelineOnItsOwnEngine(randomUUID().slice(0, 8));
-		pipelineToken = (await client.use({ pipeline, token: privateToken(TOKEN_BASE) })).token;
+		threads += 1;
+		pipelineToken = (await client.use({ pipeline: getEchoPipeline(), token: privateToken(TOKEN_BASE), threads })).token;
 		tokenArgs = ['--token', pipelineToken];
 	});
 
