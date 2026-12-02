@@ -240,13 +240,13 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 		packApp: (folder) => packAppSource(client, folder, ws),
 		devSession: (appId) => {
 			if (!current()) return null;
-			const session = findDevSession(appId);
+			const session = findDevSession(appId, ws.view);
 			return session ? agentDevSession(session) : null;
 		},
 		// step: the user's attached preview when there is one, else a hidden one that lives only for the check
 		leasePreview: async (app, signal) => {
 			if (!current()) return { ok: false, why: 'the team changed while the check was starting' };
-			const open = findDevSession(app.id);
+			const open = findDevSession(app.id, ws.view);
 			if (open?.previewAttached) return { ok: true, session: agentDevSession(open), release: () => {} };
 			try {
 				const hidden = await bootHiddenPreview(client, app, { signal });

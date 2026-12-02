@@ -171,14 +171,15 @@ function releaseTsSetup(): void {
 const sessions = new Set<WebDevSession>();
 
 /**
- * The open session for an app, preferring one with a preview attached.
+ * The open session for an app in one workspace, preferring one with a preview attached.
  *
- * @returns The session, or null when no session for the app is open.
+ * @param view - The workspace's view; a session another team's workspace opened is skipped, even for the same app id.
+ * @returns The session, or null when no session for the app is open in that workspace.
  */
-export function findDevSession(appId: string): WebDevSession | null {
+export function findDevSession(appId: string, view: Workspace['view']): WebDevSession | null {
 	let first: WebDevSession | null = null;
 	for (const session of sessions) {
-		if (session.appId !== appId) continue;
+		if (session.appId !== appId || session.workspaceView !== view) continue;
 		if (session.previewAttached) return session;
 		first ??= session;
 	}
@@ -476,6 +477,11 @@ export class WebDevSession {
 	get previewAttached(): boolean {
 		// step: previewWindow is never cleared, so a removed iframe or closed debug tab shows only as .closed
 		return this.previewWindow !== null && !this.previewWindow.closed && !this.disposed;
+	}
+
+	/** The view of the workspace the session opened in, which findDevSession matches. */
+	get workspaceView(): Workspace['view'] {
+		return this.workspace.view;
 	}
 
 	/** How many code changes the preview has shown (links and hot swaps). An app page compares it around an action to tell that a file change rebuilt the app under it. */

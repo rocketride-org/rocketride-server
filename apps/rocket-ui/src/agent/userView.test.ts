@@ -25,9 +25,12 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { LayoutNode } from 'shell';
+import { ConnectionManager, type LayoutNode, type RocketRideClient } from 'shell';
 // the class itself, not the 'shell' barrel: the barrel pulls in stylesheets node cannot load
 import { Documents } from '../../../../packages/shell/src/components/docs/Documents';
+import { WebDevSession } from '../surfaces/preview/session/devSession';
+import { createWorkspace } from '../surfaces/workspace/vfs/workspace';
+import { createRocketAgentHost } from './agentHost';
 import { showBeside } from './userView';
 
 const CHAT = 'tool:agent/c1';
@@ -142,4 +145,21 @@ test("a view already open outside the chat's group is brought to the front where
 	const first = layout(again.docs);
 	await showBeside(again.docs, DAYBOOK, 'c1');
 	assert.deepEqual(layout(again.docs), first);
+});
+
+test("the agent uses only its own team's open app: a session still open in another team is skipped, even for the same app id", async (t) => {
+	const client = { fsListDir: async () => ({ entries: [] }), getAccountInfo: () => null } as unknown as RocketRideClient;
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const switchTo = (teamId: string) => createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId } });
+	const { id, folder, name } = DAYBOOK.app;
+
+	await switchTo('a');
+	const teamA = new WebDevSession(client, id, folder, name);
+	const host = createRocketAgentHost(client, await switchTo('b'), () => {});
+	assert.equal(host.devSession(id), null, "team B's run does not get team A's session");
+
+	const teamB = new WebDevSession(client, id, folder, name);
+	assert.notEqual(host.devSession(id), null, "team B's run gets team B's session");
+	teamA.dispose();
+	teamB.dispose();
 });
