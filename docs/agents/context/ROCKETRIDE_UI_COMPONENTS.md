@@ -1264,7 +1264,9 @@ import { StatusBadge, StatusDot } from 'shell';
 The page-tabs pattern: TabControl renders the strip at the very top of a
 view (above its ContentHeader); TabPanel renders the panel stack beneath it
 with every panel MOUNTED — inactive panels hide with `display: none` so
-state survives switches.
+state survives switches. `role="tablist"` holds only the tabs and their
+close buttons; a host stylesheet that restyles the strip's band selects it by
+`[data-rr-tab-strip]`.
 
 | Prop | Type | Dir | Note |
 | --- | --- | --- | --- |

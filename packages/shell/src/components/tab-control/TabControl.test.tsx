@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { TabControl, type ITabControlProps } from './TabControl';
+import { cardHeaderChrome } from '../card/Card';
 
 // TabControl measures its tabs in useLayoutEffect, which React 18 warns about on every server render.
 const reportError = console.error.bind(console);
@@ -58,6 +59,15 @@ test('without onClose or onAdd the strip has no buttons and keeps one tab stop',
 	const { html } = render({});
 	assert.doesNotMatch(html, /<button|role="presentation"|aria-keyshortcuts/);
 	assert.deepEqual(tabStops(html), ['0', '-1', '-1']);
+});
+
+test('the element painting the band carries data-rr-tab-strip, with or without buttons', () => {
+	// Host stylesheets (the VS Code sidebar flattens the band) select the strip by this attribute.
+	for (const props of [{}, { onClose: () => {}, onAdd: () => {} }]) {
+		const banded = find(render(props).element, (p) => (p.style as { background?: string } | undefined)?.background === cardHeaderChrome.header.background);
+		assert.equal(banded.length, 1);
+		assert.equal(banded[0]['data-rr-tab-strip'], '');
+	}
 });
 
 // =============================================================================

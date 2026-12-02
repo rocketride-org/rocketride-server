@@ -376,7 +376,9 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 
 	return (
 		<div style={{ position: 'relative' }}>
-		<div style={styles.strip} ref={stripRef}>
+		{/* data-rr-tab-strip marks the band for host stylesheets (the VS Code
+		    sidebar flattens it), since role="tablist" sits on the inner tabs. */}
+		<div style={styles.strip} ref={stripRef} data-rr-tab-strip="">
 			<div style={styles.tabs} role="tablist">
 			{menu.entries.map((entry, index) => {
 				// The active tab carries the brand underline + primary text colour.
