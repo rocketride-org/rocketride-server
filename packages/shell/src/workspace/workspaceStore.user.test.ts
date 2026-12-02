@@ -39,19 +39,29 @@ const settle = async (): Promise<void> => {
 };
 
 const GLOBAL = '.workspace/global.json';
+const HOME = appPartition('home');
+const HOME_FILE = '.workspace/home.workspace.json';
 const TOOL = appPartition('acme.tool');
 const TOOL_FILE = '.workspace/acme.tool.workspace.json';
 
 /** Each user's files: the server resolves the same path per account. */
 const FILES: Record<string, Record<string, unknown>> = {
-	A: { [GLOBAL]: { version: 3, activeAppId: 'test.app', shellPrefs: { theme: 'dark', owner: 'A' }, settings: { 'x.owner': 'A' } }, [TOOL_FILE]: { prefs: { owner: 'A' }, appState: {} } },
-	B: { [GLOBAL]: { version: 3, activeAppId: 'test.app', shellPrefs: { theme: 'light', owner: 'B' } } },
+	A: {
+		[GLOBAL]: { version: 3, activeAppId: 'home', shellPrefs: { owner: 'A' }, settings: { 'a.key': 'A' } },
+		[HOME_FILE]: { prefs: { owner: 'A' }, appState: { documents: 'A' } },
+		[TOOL_FILE]: { prefs: { owner: 'A' }, appState: {} },
+	},
+	B: {
+		[GLOBAL]: { version: 3, activeAppId: 'home', shellPrefs: { owner: 'B' }, settings: { 'b.key': 'B' } },
+		[HOME_FILE]: { prefs: { owner: 'B' }, appState: { documents: 'B' } },
+		[TOOL_FILE]: { prefs: { owner: 'B' }, appState: { doc: 'B' } },
+	},
 };
 
-/** A stub client whose signed-in user the test swaps; `hold` parks reads. */
-function makeClient() {
+/** A store over a stub client whose user the test swaps; reads of a path in `hold` park until released. */
+function makeStore(headless = false) {
 	const state = { user: 'A', hold: new Set<string>() };
-	const held: Array<() => void> = [];
+	let held: Array<{ user: string; resolve: () => void }> = [];
 	const reads: string[] = [];
 	const writes: Array<{ user: string; path: string; body: unknown }> = [];
 	const client = {
@@ -59,92 +69,191 @@ function makeClient() {
 		fsReadJson: async (path: string) => {
 			const user = state.user;
 			reads.push(path);
-			if (state.hold.has(path)) await new Promise<void>((resolve) => held.push(resolve));
+			if (state.hold.has(path)) await new Promise<void>((resolve) => held.push({ user, resolve }));
 			if (path in FILES[user]) return FILES[user][path];
 			throw new Error(`ENOENT ${path}`);
 		},
 		fsWriteJson: async (path: string, body: unknown) => {
 			writes.push({ user: state.user, path, body });
 		},
-	};
-	const store = new WorkspaceStore({ defaultAppId: 'test.app' });
-	const signIn = (user: string) => {
-		store.setConnection(client as unknown as RocketRideClient, false);
+	} as unknown as RocketRideClient;
+	const store = new WorkspaceStore({ defaultAppId: headless ? 'vscode' : 'home', headless });
+	// The account update re-offers the same live connection (useWorkspaceState).
+	const becomeUser = (user: string) => {
 		state.user = user;
-		store.setConnection(client as unknown as RocketRideClient, true);
+		store.setConnection(client, true);
 	};
-	return { store, state, held, reads, writes, client: client as unknown as RocketRideClient, signIn };
+	/** Lets `user`'s parked reads answer. */
+	const release = async (user: string) => {
+		await settle();
+		const parked = held.filter((h) => h.user === user);
+		held = held.filter((h) => h.user !== user);
+		for (const h of parked) h.resolve();
+		await settle();
+	};
+	/** B's writes carrying any of `values`. */
+	const leaked = (...values: string[]) => writes.filter((w) => w.user === 'B' && values.some((v) => JSON.stringify(w.body).includes(v)));
+	return { store, state, reads, writes, becomeUser, release, leaked };
 }
 
-test('after B signs in, B reads only B\'s prefs and settings', async () => {
-	const { store, signIn } = makeClient();
-	signIn('A');
+test('after B signs in, B reads only B\'s prefs, settings and attached partitions', async () => {
+	const { store, becomeUser } = makeStore();
+	becomeUser('A');
 	await settle();
 	await store.ensurePartition(TOOL);
-	assert.equal(store.prefsFor(SHELL_PARTITION).owner, 'A');
+	assert.equal(store.prefsFor(TOOL).owner, 'A');
 
-	const notified: string[] = [];
-	store.onPrefsChanged((p) => notified.push(p));
-	signIn('B');
+	becomeUser('B');
 	await settle();
 
 	assert.equal(store.getSnapshot().loaded, true);
 	assert.equal(store.prefsFor(SHELL_PARTITION).owner, 'B');
-	assert.equal(store.getSnapshot().prefs.theme, 'light');
-	assert.equal(store.getSnapshot().settings['x.owner'], undefined, 'A\'s overrides are gone');
-	assert.equal(store.prefsFor(TOOL).owner, undefined, 'A\'s partition bag is gone');
-	assert.ok(notified.includes(TOOL), 'the dropped partition is republished');
+	assert.deepEqual(store.settingsFor(SHELL_PARTITION), { 'b.key': 'B' });
+	assert.deepEqual(store.getSnapshot().appState, { documents: 'B' });
+	assert.equal(store.prefsFor(TOOL).owner, 'B', 'the attached partition is read again as B');
 });
 
-test('reads for A that answer after B signs in never land', async () => {
-	const { store, state, held, signIn } = makeClient();
+test('A\'s reads answering after B has loaded never land', async () => {
+	const { store, state, becomeUser, release } = makeStore();
 	state.hold = new Set([GLOBAL, TOOL_FILE]);
-	signIn('A');
-	const pending = store.ensurePartition(TOOL);
+	becomeUser('A');
+	const attach = store.ensurePartition(TOOL);
 	await settle();
-	assert.equal(held.length, 2, 'A\'s global and partition reads are in flight');
 
 	state.hold.clear();
-	signIn('B');
+	becomeUser('B');
 	await settle();
-	for (const release of held) release();
-	await pending;
+	await release('A');
+	await attach;
 	await settle();
 
 	assert.equal(store.prefsFor(SHELL_PARTITION).owner, 'B');
-	assert.equal(store.getSnapshot().settings['x.owner'], undefined);
-	assert.equal(store.prefsFor(TOOL).owner, undefined);
+	assert.deepEqual(store.settingsFor(SHELL_PARTITION), { 'b.key': 'B' });
+	assert.equal(store.prefsFor(TOOL).owner, 'B');
 });
 
-test('A\'s pending debounced writes are dropped, never written as B', async (t) => {
+test('A\'s teardown flush (Documents.destroy) never lands in B\'s workspace', async (t) => {
 	t.mock.timers.enable({ apis: ['setTimeout'] });
-	const { store, writes, signIn } = makeClient();
-	signIn('A');
+	const { store, state, becomeUser, release, leaked } = makeStore();
+	becomeUser('A');
 	await settle();
-	store.updatePrefs({ theme: 'a-only' });
-	store.setPref(TOOL, 'owner', 'A');
 
-	signIn('B');
-	await settle();
-	t.mock.timers.tick(1000);
+	// The change commits loaded=false; the app's cleanup then destroys
+	// Documents, whose flushPersistence writes A's live tabs and flushes.
+	state.hold.add(HOME_FILE);
+	becomeUser('B');
+	store.updateAppState((prev) => ({ ...prev, documents: 'A-live' }));
 	store.flushNow();
+	await release('B');
+	t.mock.timers.tick(1000);
 	await settle();
 
-	const leaked = writes.filter((w) => w.user === 'B' && JSON.stringify(w.body).match(/a-only|"owner":"A"/));
-	assert.deepEqual(leaked, []);
+	assert.deepEqual(store.getSnapshot().appState, { documents: 'B' });
+	assert.deepEqual(leaked('A-live'), []);
 });
 
-test('the same user signing in again does not reload or drop edits', async () => {
-	const { store, reads, client, signIn } = makeClient();
-	signIn('A');
+test('direct writes to the shell or startup partition during B\'s load never carry A\'s values', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const { store, state, becomeUser, release, leaked } = makeStore();
+	becomeUser('A');
+	await settle();
+
+	// The chrome and view still showing A's state write straight to the store.
+	state.hold.add(GLOBAL);
+	becomeUser('B');
+	store.setPref(SHELL_PARTITION, 'sidebarMode', 'A-stale');
+	store.updateSetting(SHELL_PARTITION, 'a.stale', 'A-stale');
+	store.setPref(HOME, 'x', 'A-stale');
+	store.setAppStateKey(HOME, 'documents', 'A-live');
+	await release('B');
+	t.mock.timers.tick(1000);
+	await settle();
+
+	assert.deepEqual(store.prefsFor(SHELL_PARTITION), { owner: 'B' });
+	assert.deepEqual(store.settingsFor(SHELL_PARTITION), { 'b.key': 'B' });
+	assert.deepEqual(store.prefsFor(HOME), { owner: 'B' });
+	assert.deepEqual(store.appStateFor(HOME), { documents: 'B' });
+	assert.deepEqual(leaked('A-stale', 'A-live'), []);
+});
+
+test('a writer handed to A\'s view never writes B\'s file', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const { store, becomeUser, leaked } = makeStore();
+	becomeUser('A');
+	await settle();
+	// An app that binds Documents once keeps the writers it was handed.
+	const aView = store.getSnapshot().writers;
+
+	becomeUser('B');
+	await settle();
+	aView.updateAppState((prev) => ({ ...prev, documents: 'A-docs' }));
+	aView.updatePrefs({ owner: 'A-prefs' } as never);
+	t.mock.timers.tick(1000);
+	await settle();
+
+	assert.deepEqual(store.getSnapshot().appState, { documents: 'B' });
+	assert.equal(store.getSnapshot().prefs.owner, 'B');
+	assert.deepEqual(leaked('A-docs', 'A-prefs'), []);
+});
+
+test('B\'s own edits during B\'s read land after it, over B\'s saved values', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const { store, state, writes, becomeUser, release } = makeStore();
+	becomeUser('A');
+	await settle();
+	// A's attach is still reading when B signs in, and answers first.
+	state.hold = new Set([TOOL_FILE]);
+	void store.ensurePartition(TOOL);
+	state.hold.add(GLOBAL);
+	becomeUser('B');
+	const bView = store.getSnapshot().writers;
+	await release('A');
+
+	// prefsHost awaits the partition before a realm's shell write.
+	const realm = store.ensurePartition(SHELL_PARTITION).then(() => store.setPref(SHELL_PARTITION, 'realmKey', 'B-realm'));
+	store.setPref(TOOL, 'theme', 'B-theme');
+	await release('B');
+	await realm;
+	bView.updatePrefs({ activeView: 'B-view' });
+	t.mock.timers.tick(1000);
+	await settle();
+
+	assert.deepEqual(store.prefsFor(SHELL_PARTITION), { owner: 'B', realmKey: 'B-realm' });
+	assert.deepEqual(store.prefsFor(TOOL), { owner: 'B', theme: 'B-theme' });
+	assert.equal(store.getSnapshot().prefs.activeView, 'B-view', 'the writers handed to B\'s view write once B has loaded');
+	const tool = writes.filter((w) => w.path === TOOL_FILE);
+	assert.deepEqual(tool, [{ user: 'B', path: TOOL_FILE, body: { prefs: { owner: 'B', theme: 'B-theme' }, appState: { doc: 'B' } } }]);
+});
+
+test('the same user signing in again neither reloads nor drops edits', async () => {
+	const { store, reads, becomeUser } = makeStore();
+	becomeUser('A');
 	await settle();
 	const before = reads.length;
 	store.updatePrefs({ activeView: 'kept' });
 
-	signIn('A');
-	store.setConnection(client, true);
+	becomeUser('A');
 	await settle();
 
 	assert.equal(reads.length, before, 'no re-read');
 	assert.equal(store.getSnapshot().prefs.activeView, 'kept');
+});
+
+test('a VS Code host write right after the change waits for B\'s re-read of the attached partition', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const { store, writes, becomeUser } = makeStore(true);
+	becomeUser('A');
+	await settle();
+	await store.ensurePartition(TOOL);
+
+	// The prefs mirror and view-state handler write without awaiting an attach.
+	becomeUser('B');
+	store.setPref(TOOL, 'theme', 'x');
+	store.setAppStateKey(TOOL, 'b.pipe', { zoom: 3 });
+	await settle();
+	t.mock.timers.tick(1000);
+	await settle();
+
+	const tool = writes.filter((w) => w.path === TOOL_FILE);
+	assert.deepEqual(tool, [{ user: 'B', path: TOOL_FILE, body: { prefs: { owner: 'B', theme: 'x' }, appState: { doc: 'B', 'b.pipe': { zoom: 3 } } } }]);
 });
