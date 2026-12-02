@@ -197,7 +197,10 @@ value written in one is read in the other. The host mounts your surface only
 once that partition's first snapshot has arrived, so a synchronous read at
 mount sees what is stored. A write replaces the whole key (last writer wins
 across realms); if two realms append to one key, re-read it before you write
-and merge, as the shared explorer history store does.
+and merge, as the shared explorer history store does. Known limit: prefs are
+not reloaded when the signed-in user changes. In VS Code, a frame opened after
+a different user signs in to the same window reads the earlier user's bag, and
+a write then saves that key (earlier entries included) for the new user.
 
 ---
 
