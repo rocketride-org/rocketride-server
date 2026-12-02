@@ -33,7 +33,9 @@ export interface IDropZoneProps {
 	/**
 	 * Fired with every dropped or picked file, dropped folders walked into
 	 * their files, each with its path relative to the drop. When set it
-	 * replaces `onFiles`, which is then never called.
+	 * replaces `onFiles`, which is then never called. The picker selects
+	 * files only, so a folder arrives by drop alone. A drop that yields no
+	 * file (an empty folder, or nothing the browser would read) fires nothing.
 	 */
 	onDroppedFiles?: (files: IDroppedFile[]) => void;
 	/**

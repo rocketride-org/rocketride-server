@@ -956,7 +956,10 @@ folder, not its contents). With `onDroppedFiles` set, the zone walks every
 dropped folder, nested ones included, and reports each file with its path
 relative to the drop (`docs/img/logo.png`); picked files arrive there too,
 and `onFiles` is not called. A file or folder the browser refuses to read
-is skipped.
+is skipped, and a drop that yields no file (an empty folder, or nothing
+readable) fires neither callback. The picker selects files only: a folder
+can be dropped but not picked, so keyboard and touch users add a folder's
+files by picking them.
 
 | Prop | Type | Dir | Note |
 | --- | --- | --- | --- |
