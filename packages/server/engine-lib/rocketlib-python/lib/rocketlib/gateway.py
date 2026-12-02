@@ -45,6 +45,11 @@ aimed at the proxy, which writes the real key in on the way out. Nothing on
     # a customer database: the label is the user name, there is no password
     engine = sqlalchemy.create_engine(self.server.db_url(self.server.account, 'sales', ['read']))
 
+    # a database node's own connection, through the proxy's login lane: the
+    # engine's token is the password of each connection as it opens
+    engine = self.server.db_engine('sales', poolclass=NullPool)
+    conn = self.server.db_connect(psycopg2.connect, 'sales')
+
     # open egress: no account, platform hosts only
     with self.server.http() as client:
         client.get('https://pypi.org/simple/requests/')
@@ -55,14 +60,14 @@ client's hook adds both to each request.
 
 The transport is installed by the process hosting the engine (the data server
 builds it from the task file's ``egress`` section and calls
-``setNodeGateway``); rocketlib only calls the four methods of the object it is
+``setNodeGateway``); rocketlib only calls the six methods of the object it is
 given. An engine whose task file names no proxy has none, and every
 ``self.server`` call raises ``GatewayError``.
 """
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Mapping, Optional, Protocol
+from typing import Any, Callable, Iterable, Mapping, Optional, Protocol
 
 # ==== The gateway ============================================================
 
@@ -80,6 +85,14 @@ class NodeGatewayLike(Protocol):
 
     def db_url(self, account: Mapping[str, Any], database: str, scopes: Iterable[str] = (), **kwargs: Any) -> str:
         """A SQLAlchemy URL to the proxy's database listener."""
+        ...
+
+    def db_engine(self, account: Mapping[str, Any], database: str, **kwargs: Any) -> Any:
+        """A SQLAlchemy engine on the proxy's login lane."""
+        ...
+
+    def db_connect(self, account: Mapping[str, Any], connect: Callable[..., Any], database: str, **kwargs: Any) -> Any:
+        """A raw driver connection on the proxy's login lane."""
         ...
 
     def http(self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = (), **kwargs: Any) -> Any:
@@ -181,11 +194,18 @@ class NodeServer:
             ValueError: The value is not a credential's resolved value.
         """
         gateway = _installed()
-        if account is None:
-            account = self._account
-            if account is None:
-                raise GatewayError('this node has no credential: its service declares none, so name the one to use')
-        return gateway.credential(account, scopes)
+        return gateway.credential(self._own() if account is None else account, scopes)
+
+    def _own(self) -> Mapping[str, Any]:
+        """
+        The node's own credential's resolved value.
+
+        Raises:
+            GatewayError: The node has no credential of its own.
+        """
+        if self._account is None:
+            raise GatewayError('this node has no credential: its service declares none, so name the one to use')
+        return self._account
 
     def db_url(self, account: Mapping[str, Any], database: str, scopes: Iterable[str] = (), **kwargs: Any) -> str:
         """
@@ -210,6 +230,60 @@ class NodeServer:
             ValueError: The value is not a credential's resolved value.
         """
         return _installed().db_url(account, database, scopes, **kwargs)
+
+    def db_engine(self, database: str, **kwargs: Any) -> Any:
+        """
+        A SQLAlchemy engine for the node's own database connection, through the proxy's login lane.
+
+        The node's service declares a database credential (``postgres``,
+        ``mysql``, ``mariadb``): the engine logs in at the proxy's listener as
+        the connection's login, and the proxy logs in to the database with
+        the connection's own user and password. No password is in the
+        engine's URL; under spawn the engine's token is the password of each
+        connection as it opens.
+
+        Example, in ``beginGlobal``::
+
+            self.engine = self.server.db_engine(self.config.database, poolclass=NullPool)
+
+        Args:
+            database: The database to open: the node's own field, which the connection must allow.
+            **kwargs: ``driver`` (the SQLAlchemy dialect and driver; the
+                protocol's when not given) and further ``create_engine`` arguments.
+
+        Returns:
+            The ``sqlalchemy.engine.Engine``.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no credential of its own.
+            ValueError: The credential is no database login.
+        """
+        gateway = _installed()
+        return gateway.db_engine(self._own(), database, **kwargs)
+
+    def db_connect(self, connect: Callable[..., Any], database: str, **kwargs: Any) -> Any:
+        """
+        A raw driver connection for the node's own database connection, through the proxy's login lane.
+
+        Example::
+
+            self.client = self.server.db_connect(psycopg2.connect, self.config.database)
+
+        Args:
+            connect: The driver's connect function (``psycopg2.connect``, ``pymysql.connect``).
+            database: The database to open: the node's own field, which the connection must allow.
+            **kwargs: Further ``connect`` arguments (``connect_timeout`` ...);
+                the listener, the login and the password are the lane's.
+
+        Returns:
+            The driver's connection.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no credential of its own.
+            ValueError: The credential is no database login, or ``kwargs`` names an argument the lane sets.
+        """
+        gateway = _installed()
+        return gateway.db_connect(self._own(), connect, database, **kwargs)
 
     def http(self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = (), **kwargs: Any) -> Any:
         """

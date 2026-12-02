@@ -25,28 +25,53 @@
 PostgreSQL vector store save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``), and the semantic check is a fast, read-only probe
-of the server: connect with a short timeout, ``SELECT 1`` and a pgvector type
-check. psycopg2 is imported inside the probe so this module stays import-light.
+resolver (``self.config``), then the table's name. The node holds no address,
+user or password: its service declares a ``postgres`` credential. A save has
+no connection to open (a connection is tested from the Agent Connections
+screens), so nothing is probed then; when the validator does run with the
+node's connection bound to ``self.server``, it probes through the egress
+proxy's login lane: connect with a short timeout, ``SELECT 1`` and a pgvector
+type check. psycopg2 is imported inside the probe so this module stays
+import-light.
 """
 
 import os
 import re
-from typing import Mapping
+from typing import Any, Mapping
 
 from rocketlib import IValidatorBase, warning
-
-from ai.common.config import warn_if_credential_unresolved
 
 # Valid unquoted PostgreSQL identifier: letter/underscore start, alphanumeric/underscore body, max 63 chars
 VALID_TABLE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,62}$')
 
 
-def probe_connection(config: Mapping) -> None:
+def check_table(config: Mapping) -> bool:
     """
-    Validate the PostgreSQL vector store config with fast, read-only probes.
+    Check the table's (collection's) name as the node uses it: a safe unquoted identifier.
 
-    - Enforce a safe unquoted identifier for the table (collection)
+    Reports a problem with ``warning()`` and never raises: the user is still
+    editing the node.
+
+    Args:
+        config: The resolved node config (``collection``).
+
+    Returns:
+        Whether the name is usable.
+    """
+    table = (config['collection'] or '').strip()
+    if VALID_TABLE.fullmatch(table):
+        return True
+    warning(
+        'Table name must be <=63 chars; start with letter/underscore; only letters, digits, underscore; '
+        'no spaces or special characters (- . / \\ \' " ` ( ) [ ] { } , ; : * + = | & # @ % ^ ! ? ~ $)'
+    )
+    return False
+
+
+def probe_connection(config: Mapping, server: Any) -> None:
+    """
+    Probe the node's connection with fast, read-only checks, through the egress proxy's login lane.
+
     - Connect with a short timeout; run SELECT 1
     - Verify pgvector availability via a ``NULL::vector`` cast
     - Surface raw provider errors without truncation
@@ -55,17 +80,10 @@ def probe_connection(config: Mapping) -> None:
     editing the node.
 
     Args:
-        config: The resolved node config (host, port, user, password, database, collection).
+        config: The resolved node config (``database``).
+        server: The node's ``self.server``, bound to its connection.
     """
     try:
-        table = (config['collection'] or '').strip()
-        if not VALID_TABLE.fullmatch(table):
-            warning(
-                'Table name must be <=63 chars; start with letter/underscore; only letters, digits, underscore; '
-                'no spaces or special characters (- . / \\ \' " ` ( ) [ ] { } , ; : * + = | & # @ % ^ ! ? ~ $)'
-            )
-            return
-
         from depends import depends  # type: ignore
 
         depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
@@ -74,15 +92,8 @@ def probe_connection(config: Mapping) -> None:
 
         conn = None
         try:
-            # Connect quickly; surface auth/host/db errors
-            conn = psycopg2.connect(
-                dbname=(config['database'] or 'postgres').strip(),
-                user=config['user'],
-                password=config['password'],
-                host=(config['host'] or '').strip(),
-                port=config['port'],
-                connect_timeout=3,
-            )
+            # Connect quickly on the login lane; surface login/database errors
+            conn = server.db_connect(psycopg2.connect, (config['database'] or '').strip(), connect_timeout=3)
             with conn.cursor() as cur:
                 cur.execute('SELECT 1')
                 # Explicit type check - surfaces the provider error if pgvector is not installed
@@ -119,11 +130,11 @@ def _format_error(e: Exception) -> str:
 
 
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, then the connectivity probe."""
+    """Schema check through the resolver, the table's name, then the connection's probe when one is bound."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config and, unless ``syntaxOnly``, probe the server.
+        Validate the stored config and, unless ``syntaxOnly``, probe the node's connection when it has one.
 
         Args:
             syntaxOnly (bool): True checks the shape only; no network.
@@ -131,12 +142,13 @@ class IValidator(IValidatorBase):
         Raises:
             ConfigError: The stored configuration does not fit the schema.
         """
-        # The stored values, parameters included: a save-time check reads what
-        # the form holds (the collection a call may override is one of them)
+        # Step 1: the stored values, parameters included: a save-time check
+        # reads what the form holds (the collection a call may override is one of them)
         config = self._resolved()
-        if syntaxOnly:
+        if syntaxOnly or not check_table(config):
             return
-        # An unfilled reference is reported as such; the probe must not send the placeholder as the password
-        if warn_if_credential_unresolved(self.config.node.provider, 'password', config['password']):
-            return
-        probe_connection(config)
+
+        # Step 2: a save names no connection, so there is nothing to probe; a
+        # validator run with the node's connection probes through the login lane
+        if self.server.account is not None:
+            probe_connection(config, self.server)

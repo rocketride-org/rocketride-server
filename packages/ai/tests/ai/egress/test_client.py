@@ -171,6 +171,14 @@ def test_a_database_url_never_carries_a_password():
     assert TOKEN not in url
 
 
+def test_a_login_types_url_logs_in_as_its_type_and_label():
+    """E6: a login type's value names its protocol and the login user <type>/<label>, whose "/" is escaped."""
+    login = _account(user=f'postgres/{HEX}~db~write', protocol='postgres', type='postgres', port=7483)
+    url = db_url(ProxyEndpoints.from_task_file(_section()), login, 'sales', ['write'])
+    assert url == f'postgresql+psycopg2://postgres%2F{HEX}~db~write@127.0.0.1:7483/sales'
+    assert TOKEN not in url
+
+
 def test_the_token_is_the_password_under_spawn_only():
     hook = sqlalchemy_token_hook(ProxyEndpoints.from_task_file(_section()))
     params = {'user': 'x'}
