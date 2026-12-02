@@ -605,7 +605,8 @@ README previews, and pipeline-produced rich text. Props: `content: string`
   highlighted code instead of a live frame. A ` ```chartjs ` block still
   draws: it is JSON on a canvas and cannot fetch. Links still render under
   the rules above and need a click. The shell's chat (`MessageBubble`) renders
-  every assistant message this way.
+  an assistant message's text this way; a `body` the host renders itself
+  (`renderBody`) is the host's to make safe.
 
 ```tsx
 import { MarkdownRenderer } from 'shell';

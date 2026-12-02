@@ -217,6 +217,16 @@ test('inheritText: a note keeps its own color: no inline color on the wrapper or
 	assert.doesNotMatch(html, /<(?:p|code) style="[^"]*(?:color|font-size)/);
 });
 
+test('inheritText: a table takes the note color and size too', () => {
+	const html = renderToStaticMarkup(<MarkdownRenderer untrusted inheritText content={'| a | b |\n|---|---|\n| 1 | 2 |'} />);
+	assert.match(html, /<table\b/);
+	assert.doesNotMatch(html, /<(?:table|th|td) style="[^"]*(?:color|font-size)/);
+	// Default mode keeps its own table sizes and header color
+	const own = renderToStaticMarkup(<MarkdownRenderer content={'| a | b |\n|---|---|\n| 1 | 2 |'} />);
+	assert.match(own, /<th style="[^"]*font-size:12px[^"]*color:var\(--rr-text-secondary\)/);
+	assert.match(own, /<td style="[^"]*font-size:12px/);
+});
+
 test('inheritText: a code block keeps its typeface but takes the note size', () => {
 	const html = renderToStaticMarkup(<MarkdownRenderer untrusted inheritText content={'```js\nconst a = 1;\n```'} />);
 	assert.match(html, /font-size:inherit/);

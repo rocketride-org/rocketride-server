@@ -78,11 +78,17 @@ const S = {
 		color: 'var(--rr-text-secondary)',
 	} as CSSProperties,
 
+	th: { padding: '6px 10px', borderBottom: '1px solid var(--rr-border)', textAlign: 'left', fontWeight: 600, fontSize: 12, color: 'var(--rr-text-secondary)' } as CSSProperties,
+	td: { padding: '6px 10px', borderBottom: '1px solid var(--rr-border)', fontSize: 12 } as CSSProperties,
+
 	// inheritText: the host styles its own text, so the wrapper sets none of
-	// it and paragraphs and code take color and size from the container
+	// it and paragraphs, tables and code take color and size from the container
 	wrapperInherit: {} as CSSProperties,
 	paragraph: { margin: '4px 0', color: 'var(--rr-text-primary)' } as CSSProperties,
 	paragraphInherit: { margin: '4px 0' } as CSSProperties,
+	tableInherit: { width: '100%', borderCollapse: 'collapse' as const, margin: '8px 0' } as CSSProperties,
+	thInherit: { padding: '6px 10px', borderBottom: '1px solid var(--rr-border)', textAlign: 'left', fontWeight: 600 } as CSSProperties,
+	tdInherit: { padding: '6px 10px', borderBottom: '1px solid var(--rr-border)' } as CSSProperties,
 };
 
 const HTML_WRAPPER = (body: string) => `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>body{margin:0;padding:16px;font-family:system-ui,sans-serif;}</style></head><body>${body}</body></html>`;
@@ -333,11 +339,11 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, bas
 				},
 				table: ({ children }: any) => (
 					<div style={S.tableWrapper}>
-						<table style={S.table}>{children}</table>
+						<table style={inheritText ? S.tableInherit : S.table}>{children}</table>
 					</div>
 				),
-				th: ({ children }: any) => <th style={{ padding: '6px 10px', borderBottom: '1px solid var(--rr-border)', textAlign: 'left', fontWeight: 600, fontSize: 12, color: 'var(--rr-text-secondary)' }}>{children}</th>,
-				td: ({ children }: any) => <td style={{ padding: '6px 10px', borderBottom: '1px solid var(--rr-border)', fontSize: 12 }}>{children}</td>,
+				th: ({ children }: any) => <th style={inheritText ? S.thInherit : S.th}>{children}</th>,
+				td: ({ children }: any) => <td style={inheritText ? S.tdInherit : S.td}>{children}</td>,
 				a: ({ href, children }: any) => {
 					// Only safe URL schemes, same-origin artifact paths and
 					// scheme-relative hosts — never javascript:, data:, vbscript: etc.
