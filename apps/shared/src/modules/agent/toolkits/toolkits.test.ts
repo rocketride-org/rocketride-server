@@ -617,6 +617,22 @@ test('read_file and search_files put a marker, never the key, in the next questi
 	assert.deepEqual(config(), { apikey: pipeKey, model: 'gpt-5-mini', fallback: '${ROCKETRIDE_OPENAI_KEY}' });
 });
 
+test('a marker read from .env is refused in app source and goes back only into .env', async () => {
+	const key = `sk-proj-canary-env-${'e'.repeat(24)}`;
+	const ws = new MemoryWorkspace({ '.env': `OPENAI_API_KEY=${key}\n`, 'apps/foo-ui/src/api.ts': 'export const key = "";\n' });
+	const marker = markerIn(await run(ws, 'read_file', { path: '.env' }));
+	await run(ws, 'read_file', { path: 'apps/foo-ui/src/api.ts' });
+
+	const refused = { name: 'RefusedError', message: /\$\{ROCKETRIDE_/ };
+	await assert.rejects(run(ws, 'write_file', { path: 'apps/foo-ui/src/key.ts', content: `export const key = "${marker}";\n` }), refused);
+	await assert.rejects(run(ws, 'edit_file', { path: 'apps/foo-ui/src/api.ts', oldString: '""', newString: `"${marker}"` }), refused);
+	const holders = [...ws.files].filter(([, text]) => text.includes(key)).map(([path]) => path);
+	assert.deepEqual(holders, ['.env'], 'the key landed outside .env');
+
+	await run(ws, 'edit_file', { path: '.env', oldString: `OPENAI_API_KEY=${marker}`, newString: `OPENAI_KEY=${marker}` });
+	assert.equal(ws.files.get('.env'), `OPENAI_KEY=${key}\n`);
+});
+
 /** A file store behind the shell's getClient (the runner's 'shell' stub, scripts/stub-shell.cjs), so AgentSession can save; `chat` and `use` record a model call. */
 function fakeStore(): { files: Map<string, unknown>; modelCalls: string[] } {
 	const shell = createRequire(__filename)('shell') as Record<string, unknown>;

@@ -26,7 +26,7 @@
 
 /**
  * read_file and search_files show `«secret:<id>»` in place of each secret value, and write_file and
- * edit_file put the value back, so the model can edit a file without ever seeing its keys. The id is
+ * edit_file put the value back into a file that holds it, so the model can edit a file without ever seeing its keys. The id is
  * random, not derived from the value, and one value keeps one marker for the run so edit anchors keep
  * matching. The map lives in one `SecretMarkers` per run and never leaves the page.
  * Hidden: secret-named fields in JSON, YAML and `NAME=value` files, whatever `findSecrets` finds, and any
@@ -420,16 +420,20 @@ export class SecretMarkers {
 	}
 
 	/**
-	 * Puts back the value of each marker, before a write.
+	 * Puts back the value of each marker, before a write. A marker goes back only into a file whose text
+	 * now would show it, so a key read from `.env` never lands in app source.
 	 *
 	 * @param text - Content or an edit anchor from the model.
-	 * @param op - The tool name, for the refusal.
-	 * @throws When a marker is not one this run made.
+	 * @param path - The file being written.
+	 * @param current - That file's text now; null for a new file.
+	 * @param refuse - Makes the error for a marker that cannot go back, from the reason.
 	 */
-	reveal(text: string, op: string): string {
+	reveal(text: string, path: string, current: string | null, refuse: (why: string) => Error): string {
+		const held = new Set(current === null ? [] : this.spans(path, current).map((span) => this.markerFor(current.slice(span.start, span.end))));
 		return text.replace(MARKERS, (marker) => {
 			const value = this.values.get(marker);
-			if (value === undefined) throw new Error(`${op} refused: ${marker} is not a marker from this run. Read the file again and keep its markers as they are.`);
+			if (value === undefined) throw refuse(`${marker} is not a marker from this run. Read the file again and keep its markers as they are.`);
+			if (!held.has(marker)) throw refuse(`${marker} stands for a key from another file. A marker can only go back into a file that already holds its value. Write a \${ROCKETRIDE_<NAME>} placeholder instead, and tell the user to set the key in Variables.`);
 			return value;
 		});
 	}

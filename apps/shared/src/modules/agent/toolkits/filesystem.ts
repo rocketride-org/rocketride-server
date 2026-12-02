@@ -625,12 +625,6 @@ export class FilesystemTools extends AgentToolkit {
 	 */
 	private async writeFile(rawPath: unknown, content: string): Promise<string> {
 		const path = normalizePath(rawPath);
-		// step: the model writes markers; the file gets the values they stand for
-		content = this.secrets.reveal(content, 'write_file');
-		const size = new TextEncoder().encode(content).length;
-		if (size > WRITE_MAX_BYTES) {
-			throw new Error(`write_file caps at ${WRITE_MAX_BYTES} bytes per file (got ${size}).`);
-		}
 		// step: a new file needs no read; replacing an existing one must start from what was read
 		let expect = this.vfs.version(path);
 		const existed = (await this.entryType(path)) === 'file';
@@ -638,11 +632,19 @@ export class FilesystemTools extends AgentToolkit {
 		// step: after Save mine first the file changed in this call, so a refusal still counts as a change (see refusal())
 		const saved = (await this.settleUnsaved([path], 'write_file', `change ${path}`))?.choice === 'save';
 		let before: string | null = null;
+		let text: string | null = null;
 		if (seen) {
 			const current = await this.vfs.readVersioned(path);
-			if (seen.readVersion !== current.version || seen.readHash !== (await sha256Hex(String(current.content)))) throw this.staleRefusal('write_file', path, seen.readVersion, current.version, saved);
+			text = String(current.content);
+			if (seen.readVersion !== current.version || seen.readHash !== (await sha256Hex(text))) throw this.staleRefusal('write_file', path, seen.readVersion, current.version, saved);
 			expect = current.version;
 			before = this.undoText(current.content);
+		}
+		// step: the model writes markers; the file gets the values they stand for
+		content = this.secrets.reveal(content, path, text, (why) => refusal(`write_file refused: ${why}`, saved));
+		const size = new TextEncoder().encode(content).length;
+		if (size > WRITE_MAX_BYTES) {
+			throw new Error(`write_file caps at ${WRITE_MAX_BYTES} bytes per file (got ${size}).`);
 		}
 		await this.writeAt(path, content, expect, before, 'write_file', existed, saved);
 		return `Wrote ${size} bytes to ${path}.${await this.noteAfterSave(path)}`;
@@ -664,14 +666,15 @@ export class FilesystemTools extends AgentToolkit {
 		this.vfs.assertWritable?.(path);
 		if (!oldString) throw new Error('edit_file needs a non-empty oldString anchor.');
 		if (oldString === newString) throw new Error('oldString and newString are identical — nothing to change.');
-		// step: refuse a marker this run did not make; the replacement's markers become the values they stand for
-		this.secrets.reveal(oldString, 'edit_file');
-		const replacement = this.secrets.reveal(newString, 'edit_file');
 		const seen = this.requireRead(path, 'edit_file');
 		const choice = (await this.settleUnsaved([path], 'edit_file', `change ${path}`))?.choice ?? null;
 		const saved = choice === 'save';
 		const { content, version } = await this.vfs.readVersioned(path);
 		const text = String(content);
+		// step: refuse a marker this file does not hold; the replacement's markers become the values they stand for
+		const refuse = (why: string): Error => refusal(`edit_file refused: ${why}`, saved);
+		this.secrets.reveal(oldString, path, text, refuse);
+		const replacement = this.secrets.reveal(newString, path, text, refuse);
 		const stale = seen.readVersion !== version || seen.readHash !== (await sha256Hex(text));
 
 		// step: match the anchor against the file as the model sees it, markers in place, so an anchor cannot test a guess at a hidden value
