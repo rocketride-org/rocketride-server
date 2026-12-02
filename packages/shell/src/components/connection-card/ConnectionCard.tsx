@@ -198,7 +198,37 @@ export function ConnectionCard({
 				if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHovered(false);
 			}}
 		>
-			{/* Hover-revealed edit / delete actions (also shown while focused). */}
+			{/* Content wrapper carries the button semantics: its children are
+			    genuinely presentational, so role="button" is safe here (the
+			    Edit/Delete controls below keep their own roles). Focusable and
+			    Enter / Space activate it, like a button. */}
+			<div
+				role={onClick ? 'button' : undefined}
+				tabIndex={onClick ? 0 : undefined}
+				onKeyDown={
+					onClick
+						? (e) => {
+								if (e.key === 'Enter' || e.key === ' ') {
+									e.preventDefault();
+									onClick();
+								}
+						  }
+						: undefined
+				}
+			>
+				{/* Optional source icon. */}
+				{icon && <div style={styles.icon(connected)}>{icon}</div>}
+				<div style={styles.name}>{name}</div>
+				<div style={styles.address}>{address}</div>
+				{/* Stock status pill. */}
+				<div style={styles.badge}>
+					<StatusBadge variant={status}>{statusLabel}</StatusBadge>
+				</div>
+			</div>
+			{/* Hover-revealed edit / delete actions (also shown while focused).
+			    They follow the body in the DOM so Tab reaches the card first and
+			    then its own Edit / Delete; absolute positioning keeps them in the
+			    top-right corner. */}
 			{(onEdit || onDelete) && (
 				<div style={styles.actions(hovered)}>
 					{onEdit && (
@@ -227,33 +257,6 @@ export function ConnectionCard({
 					)}
 				</div>
 			)}
-			{/* Content wrapper carries the button semantics: its children are
-			    genuinely presentational, so role="button" is safe here (the
-			    Edit/Delete controls above keep their own roles). Focusable and
-			    Enter / Space activate it, like a button. */}
-			<div
-				role={onClick ? 'button' : undefined}
-				tabIndex={onClick ? 0 : undefined}
-				onKeyDown={
-					onClick
-						? (e) => {
-								if (e.key === 'Enter' || e.key === ' ') {
-									e.preventDefault();
-									onClick();
-								}
-						  }
-						: undefined
-				}
-			>
-				{/* Optional source icon. */}
-				{icon && <div style={styles.icon(connected)}>{icon}</div>}
-				<div style={styles.name}>{name}</div>
-				<div style={styles.address}>{address}</div>
-				{/* Stock status pill. */}
-				<div style={styles.badge}>
-					<StatusBadge variant={status}>{statusLabel}</StatusBadge>
-				</div>
-			</div>
 		</div>
 	);
 }

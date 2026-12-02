@@ -42,15 +42,30 @@ const pathTo = (tree: El, label: string): El[] => {
 	return found;
 };
 
-/** Bubbles an event from the last element of the path to the root, honouring stopPropagation. */
-function dispatch(path: El[], handler: 'onClick' | 'onKeyDown', key?: string): void {
+/**
+ * Bubbles an event from the last element of the path to the root, honouring
+ * stopPropagation. Returns whether any handler called preventDefault.
+ */
+function dispatch(path: El[], handler: 'onClick' | 'onKeyDown', key?: string): boolean {
 	let stopped = false;
-	const event = { key, preventDefault: () => undefined, stopPropagation: () => (stopped = true) };
+	let prevented = false;
+	const event = { key, preventDefault: () => (prevented = true), stopPropagation: () => (stopped = true) };
 	for (const el of [...path].reverse()) {
 		(el.props[handler] as ((e: unknown) => void) | undefined)?.(event);
-		if (stopped) return;
+		if (stopped) break;
 	}
+	return prevented;
 }
+
+/** The card body: the one role="button" without an aria-label. */
+const bodyPath = (tree: El): El[] => {
+	const body = paths(tree).find((p) => {
+		const el = p[p.length - 1];
+		return el.props.role === 'button' && el.props['aria-label'] == null;
+	});
+	assert.ok(body, 'no card-body button');
+	return body;
+};
 
 function spies() {
 	const calls = { edit: 0, delete: 0, click: 0 };
@@ -89,17 +104,30 @@ test('Enter and Space on Edit or Delete call its handler without selecting the c
 test('the card body stays a focusable button that selects the card on click, Enter and Space', () => {
 	const { calls, props } = spies();
 	const tree = renderCard(props);
-	const body = paths(tree).find((p) => {
-		const el = p[p.length - 1];
-		return el.props.role === 'button' && el.props['aria-label'] == null;
-	});
-	assert.ok(body, 'no card-body button');
+	const body = bodyPath(tree);
 	assert.equal(body[body.length - 1].props.tabIndex, 0);
 	dispatch(body, 'onClick');
 	dispatch(body, 'onKeyDown', 'Enter');
 	dispatch(body, 'onKeyDown', ' ');
 	dispatch(body, 'onKeyDown', 'a');
 	assert.deepEqual(calls, { edit: 0, delete: 0, click: 3 });
+});
+
+test('with onClick set, Tab reaches the card body first, then its own Edit and Delete, and nothing else', () => {
+	// Document order is tab order. The body comes first so that a screen reader
+	// announces the card's name before the generic Edit / Delete that follow.
+	const stops = paths(renderCard(spies().props))
+		.map((p) => p[p.length - 1])
+		.filter((el) => el.props.tabIndex != null)
+		.map((el) => `${String(el.props['aria-label'] ?? (el.props.role === 'button' ? 'body' : 'unnamed'))}:${String(el.props.tabIndex)}`);
+	assert.deepEqual(stops, ['body:0', 'Edit:0', 'Delete:0']);
+});
+
+test('Enter and Space on the card body prevent the default action; other keys do not', () => {
+	const body = bodyPath(renderCard(spies().props));
+	assert.equal(dispatch(body, 'onKeyDown', 'Enter'), true);
+	assert.equal(dispatch(body, 'onKeyDown', ' '), true);
+	assert.equal(dispatch(body, 'onKeyDown', 'a'), false);
 });
 
 test('without onClick, only Edit and Delete are buttons', () => {
