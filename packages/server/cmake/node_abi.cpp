@@ -33,7 +33,7 @@
 #include <rocketride/node_api.h>
 
 #include <infra.h>
-#include <store/headers/abi.hpp>
+#include <store/core/abi.hpp>
 
 //-------------------------------------------------------------------------
 /// @details

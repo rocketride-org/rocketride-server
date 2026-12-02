@@ -57,8 +57,8 @@
 // And a refused call never leaves the pipe without a client for the next one.
 //-----------------------------------------------------------------------------
 
-#include "../test.h"
-#include "../tls_standin.hpp"
+#include "test.h"
+#include "tls_standin.hpp"
 #include "egress/credential_standin.hpp"
 #include "egress/standin.hpp"
 

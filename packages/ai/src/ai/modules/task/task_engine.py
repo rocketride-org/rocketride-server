@@ -201,7 +201,7 @@ CONST_TRACE_PAYLOAD_CAP = 1_000_000
 CONST_TRACE_PREVIEW_BYTES = CONST_TRACE_PAYLOAD_CAP - 1_024
 
 # The engine numbers the request trees it starts itself (a scan's) from here, the server its own from 1
-# (infra/src/store/headers/endpoint.hpp)
+# (infra/src/store/core/endpoint/endpoint.hpp)
 CONST_ENGINE_TRACE_BASE = 1 << 40
 
 # Characters of a failed start's error the engine's line keeps and masks: an
