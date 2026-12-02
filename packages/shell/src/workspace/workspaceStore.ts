@@ -785,6 +785,7 @@ export class WorkspaceStore {
 	 * @param value - The value, stored verbatim. `undefined` DELETES it.
 	 */
 	public setAppStateKey(partition: Partition, key: string, value: unknown): void {
+		if (this.deferWhileLoading(partition, () => this.setAppStateKey(partition, key, value))) return;
 		const current = this.partitions[partition] ?? makeDefaultAppState();
 		const appState = { ...current.appState };
 		if (value === undefined) delete appState[key];
