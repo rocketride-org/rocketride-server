@@ -1063,7 +1063,6 @@ def create_http_app(
         # through untouched
         content: Any = None
         length = request.headers.get('content-length', '')
-        prepared_length = 0
         if body is not None:
             content = body
         elif (
@@ -1086,12 +1085,20 @@ def create_http_app(
             content = counted()
 
         # A body held whole goes with its own length, which a chunked one never
-        # had; counted once the provider has it (below): a request refused or
-        # unreachable before sending sent none of this body
+        # had (httpx sends no Transfer-Encoding beside a Content-Length), and
+        # is counted when the transport takes it: a request refused or
+        # unreachable before sending sent none of it, and an upstream that
+        # reads it and then fails has it all the same
         if isinstance(content, bytes):
             headers = [(k, v) for k, v in headers if k.lower() != 'content-length']
             headers.append(('content-length', str(len(content))))
-            prepared_length = len(content)
+            whole = content
+
+            async def counted_whole() -> AsyncIterator[bytes]:
+                traffic.bytes_out += len(whole)
+                yield whole
+
+            content = counted_whole()
 
         # The headers go to httpx as bytes, each the bytes the engine sent:
         # the server read them as latin-1, and httpx writes a str value in
@@ -1104,8 +1111,6 @@ def create_http_app(
         # and still metered and audited: part of the body may have gone out
         try:
             response = await client.send(upstream, stream=True)
-            # A prepared body is all on the wire once the provider answers
-            traffic.bytes_out += prepared_length
         except DestinationRefused as error:
             return unreached(_error(403, 'destination_refused', str(error)))
         except httpx.TimeoutException:

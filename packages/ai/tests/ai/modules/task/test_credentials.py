@@ -604,6 +604,12 @@ async def test_a_key_longer_than_a_keyring_keeps_is_refused_before_any_keyring_r
     assert f'{len(pipeline_key_for(project_id))} characters' in str(refused.value)
     assert f'longer than the {MAX_PIPELINE_KEY}' in str(refused.value)
     assert keyring.calls == [] and len(ts._task_control) == 0
+    # A validation of the same pipeline says the same on its credentialed node, and reads no keyring either
+    check = await check_credentials(
+        [_node()], org_id='org-1', user_id='user-a', team_id='team-1', key=pipeline_key_for(project_id)
+    )
+    assert check.errors == [{'id': 'store_1', 'message': str(refused.value)}]
+    assert keyring.calls == []
     # A pipeline with no credentialed node needs no key, so runs with the same project id as it always did
     await ts.start_task(
         {'command': 'execute', 'arguments': {'pipeline': _pipeline(project_id=project_id)}},

@@ -90,7 +90,7 @@ def _site(origin: str) -> Optional[Tuple[str, str, int]]:
     scheme = url.scheme.lower()
     if scheme not in _DEFAULT_PORTS or not url.hostname:
         return None
-    return scheme, url.hostname.lower(), port or _DEFAULT_PORTS[scheme]
+    return scheme, url.hostname.lower(), _DEFAULT_PORTS[scheme] if port is None else port
 
 
 def effective_fields(account: SavedRow, ctype: CredentialType) -> Mapping[str, Any]:

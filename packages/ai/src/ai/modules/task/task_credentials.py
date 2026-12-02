@@ -847,6 +847,26 @@ def pipeline_key_for(project_id: Optional[str], publisher: Optional[str] = None)
     return f'{DEV_KEY_PREFIX}{project_id}'
 
 
+def overlong_key(key: str) -> Optional[str]:
+    """
+    Why no choice can be kept under a key: longer than a keyring keeps (:data:`MAX_PIPELINE_KEY`).
+
+    One text for a run's refusal and a validation's, both made before any keyring is read.
+
+    Args:
+        key: A pipeline key (:func:`pipeline_key_for`).
+
+    Returns:
+        The refusal's text, or None for a key a keyring keeps.
+    """
+    if len(key) <= MAX_PIPELINE_KEY:
+        return None
+    return (
+        f"The pipeline's project id makes a key of {len(key)} characters for its connection choices, "
+        f'longer than the {MAX_PIPELINE_KEY} a keyring keeps: use a shorter project id'
+    )
+
+
 def is_dev_key(key: Any) -> bool:
     """
     Whether a pipeline key is a dev pipeline's: one person's unpublished work.
@@ -1275,8 +1295,14 @@ async def check_credentials(
     # Step 4: the person's connection for each node, and what it allows (V4):
     # only for a person in an org, of a pipeline whose run has a key to read
     # under, and none at all when a scope field is set from the environment
-    # (rule 6 refuses the whole pipeline before any keyring is read)
+    # (rule 6 refuses the whole pipeline before any keyring is read). A key
+    # longer than a keyring keeps is the run's refusal, on each node that
+    # needs a connection, and no keyring is read under it either
     if check.from_env or not (org_id and user_id and key):
+        return check
+    overlong = overlong_key(key)
+    if overlong:
+        errors.extend({'id': node_id, 'message': overlong} for node_id, _, _ in readable)
         return check
     types = credential_types()
     found: List[Dict[str, Any]] = []
@@ -1440,13 +1466,9 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
     # the nodes of a run that cannot start are there to choose for. A key no
     # keyring keeps could hold no choice: refused first, nothing read
     key = pipeline_key(control)
-    if resolved_nodes and len(key) > MAX_PIPELINE_KEY:
-        raise TaskError(
-            TaskError.INVALID_ARGUMENT,
-            f"The pipeline's project id makes a key of {len(key)} characters for its connection choices, "
-            f'longer than the {MAX_PIPELINE_KEY} a keyring keeps: use a shorter project id',
-            field='project_id',
-        )
+    overlong = overlong_key(key)
+    if resolved_nodes and overlong:
+        raise TaskError(TaskError.INVALID_ARGUMENT, overlong, field='project_id')
     await record_requirements(control.orgId, key, needs, control.userId)
 
     for node_id, decl, scopes, value in resolved_nodes:

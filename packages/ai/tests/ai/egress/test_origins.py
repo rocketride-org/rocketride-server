@@ -84,6 +84,7 @@ def test_a_row_saved_with_none_or_its_types_own_origin_has_no_problem(saved):
         'https://x.example',
         'http://api.openai.com',  # another scheme
         'https://api.openai.com:8443',  # another port
+        'https://api.openai.com:0',  # port 0 is a port, never the default
         'https://api.openai.com.evil.example',
         'api.openai.com',  # no scheme: no address the type's can be
         'https://[::1',  # not a URL at all
