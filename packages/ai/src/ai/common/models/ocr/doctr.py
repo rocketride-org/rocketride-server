@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from ai.web.metrics import metrics
 from ai.common.utils.cuda_utils import model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
+from ..shared import NO_LOCK, SharedModel, acquire
 from ..device_budget import device_budget
 from .utils import preprocess_image_transparency, raise_on_error, with_error_field
 
@@ -246,6 +247,10 @@ class DocTRLoader(BaseLoader):
 class DocTR:
     """User-facing docTR class with automatic local/remote mode detection."""
 
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
+
     def __init__(
         self,
         detection_model: str = 'db_resnet50',
@@ -269,11 +274,15 @@ class DocTR:
 
     def _init_local(self) -> None:
         """Initialize local docTR model."""
-        self._model, self._metadata, _ = DocTRLoader.load(
+        self._shared = acquire(
+            DocTRLoader,
             detection_model=self.detection_model,
             recognition_model=self.recognition_model,
             **self._kwargs,
+            owner=self,
         )
+        self._model, self._metadata = self._shared.model, self._shared.metadata
+        self.lock = self._shared.lock
 
     def _init_proxy(self, server_addr: str) -> None:
         """Initialize proxy to model server."""

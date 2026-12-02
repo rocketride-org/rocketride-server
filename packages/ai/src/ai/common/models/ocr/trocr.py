@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from ai.web.metrics import metrics
 from ai.common.utils.cuda_utils import model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
+from ..shared import NO_LOCK, SharedModel, acquire
 from ..device_budget import device_budget
 from .utils import preprocess_image_transparency, group_words_into_lines, raise_on_error, with_error_field
 
@@ -321,6 +322,10 @@ class TrOCR:
         **kwargs: Additional arguments
     """
 
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
+
     def __init__(
         self,
         recognition_model: str = 'microsoft/trocr-base-printed',
@@ -342,10 +347,14 @@ class TrOCR:
 
     def _init_local(self) -> None:
         """Initialize local TrOCR model."""
-        self._model, self._metadata, _ = TrOCRLoader.load(
+        self._shared = acquire(
+            TrOCRLoader,
             recognition_model=self.recognition_model,
             **self._kwargs,
+            owner=self,
         )
+        self._model, self._metadata = self._shared.model, self._shared.metadata
+        self.lock = self._shared.lock
 
     def _init_proxy(self, server_addr: str) -> None:
         """Initialize proxy to model server."""
