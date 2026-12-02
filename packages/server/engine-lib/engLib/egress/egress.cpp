@@ -115,10 +115,17 @@ void maskEnvs(json::Value &value) noexcept {
     }
 }
 
-/// This process's proxy, installed once when the task starts
+/// This process's proxy, installed once when its first task starts
 Opt<Endpoints> &installed() noexcept {
     static Opt<Endpoints> endpoints;
     return endpoints;
+}
+
+/// Guards installed(): a node may read it on one thread while a nested
+/// task (an Exec job) reaches install() on another
+std::mutex &installedLock() noexcept {
+    static std::mutex lock;
+    return lock;
 }
 
 }  // namespace
@@ -194,21 +201,35 @@ ErrorOr<Endpoints> Endpoints::fromTaskFile(
 
 //-------------------------------------------------------------------------
 /// @details
-///		Install this process's proxy from the task file. Read once, when
-///		the task starts; a task with no egress section installs none, and
-///		a section this engine cannot use installs none either (the error
-///		says why, never with the token)
+///		Install this process's proxy from the task file, once per process:
+///		the server launches each engine with one task file and one token.
+///		A later task in the same process (an Exec job, run through
+///		executeTask while its outer task runs) neither clears nor replaces
+///		it. A task with no egress section installs none, and a section this
+///		engine cannot use installs none either (the error says why, never
+///		with the token); a node then fails closed
 ///	@param[in]	task
 ///		The task file's JSON
 //-------------------------------------------------------------------------
 Error install(const json::Value &task) noexcept {
-    installed().reset();
     if (!task.isObject() || !task.isMember("egress") || task["egress"].isNull())
         return {};
     auto endpoints = Endpoints::fromTaskFile(task["egress"]);
     if (!endpoints) return endpoints.ccode();
-    installed() = _mv(*endpoints);
+
+    std::lock_guard guard{installedLock()};
+    if (!installed()) installed() = _mv(*endpoints);
     return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Drop this process's proxy, so the next task installs its own. For
+///		tests: an engine process installs once and keeps it
+//-------------------------------------------------------------------------
+void uninstall() noexcept {
+    std::lock_guard guard{installedLock()};
+    installed().reset();
 }
 
 //-------------------------------------------------------------------------
@@ -217,6 +238,7 @@ Error install(const json::Value &task) noexcept {
 ///		never around the proxy
 //-------------------------------------------------------------------------
 ErrorOr<Endpoints> endpoints() noexcept {
+    std::lock_guard guard{installedLock()};
     if (!installed())
         return APERR(Ec::InvalidParam,
                      "This engine has no egress proxy: the task file named "
@@ -264,11 +286,24 @@ ErrorOr<Credential> credential(const json::Value &value,
                      "An account name is 1 to 64 letters, digits, - or _",
                      node);
 
-    // Step 3: the scopes asked for, else the node's own, sorted without repeats
+    // Step 3: the scopes asked for, else the node's own, sorted without
+    // repeats. The node's own are absent, null or a list of names; anything
+    // else is refused, never read as none (none asks for everything the
+    // approval holds)
     std::set<Text> asked{scopes.begin(), scopes.end()};
-    if (asked.empty() && value.isMember("scopes") && value["scopes"].isArray())
-        for (const auto &scope : value["scopes"])
-            if (scope.isString()) asked.insert(scope.asString());
+    if (asked.empty() && value.isMember("scopes") && !value["scopes"].isNull()) {
+        const auto &own = value["scopes"];
+        if (!own.isArray())
+            return APERR(Ec::InvalidParam,
+                         "The credential's resolved scopes are not a list");
+        for (const auto &scope : own) {
+            if (!scope.isString())
+                return APERR(Ec::InvalidParam,
+                             "The credential's resolved scopes hold a value "
+                             "that is not a name");
+            asked.insert(scope.asString());
+        }
+    }
     Text joined;
     for (const auto &scope : asked) {
         if (!isScope(scope))

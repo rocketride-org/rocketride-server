@@ -207,6 +207,10 @@ Error executeTaskManifestFile(const file::Path &path) noexcept {
     taskObject["type"] = taskOptions["taskType"];
     taskObject["config"] = taskConfig;
 
+    // The engine's egress proxy rides through, so executeTask installs it
+    if (manifestObject->isMember("egress"))
+        taskObject["egress"] = (*manifestObject)["egress"];
+
     // The app may put the traces flags in the taskOptions section.
     // Copy the traces flags from the taskOptions to the task section in this
     // case.

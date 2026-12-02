@@ -136,6 +136,8 @@ TEST_CASE("egress::Endpoints") {
 }
 
 TEST_CASE("egress::install") {
+    egress::uninstall();
+
     SECTION("the task file's section is the engine's proxy") {
         json::Value task;
         task["egress"] = spawnSection();
@@ -149,6 +151,24 @@ TEST_CASE("egress::install") {
         REQUIRE_NO_ERROR(egress::install(parse(R"({"type": "pipeline"})")));
         REQUIRE(!egress::endpoints());
     }
+
+    SECTION("a later task (an Exec job) neither clears nor replaces it") {
+        json::Value outer;
+        outer["egress"] = spawnSection();
+        REQUIRE_NO_ERROR(egress::install(outer));
+
+        // A nested job with no section, then one naming another proxy
+        REQUIRE_NO_ERROR(egress::install(parse(R"({"type": "pipeline"})")));
+        REQUIRE_NO_ERROR(egress::install(parse(
+            R"({"egress": {"runtime": "spawn", "host": "10.0.0.9", "ports": {}, "token": "other"}})")));
+
+        auto endpoints = egress::endpoints();
+        REQUIRE_NO_ERROR(endpoints);
+        REQUIRE(endpoints->host == "127.0.0.1");
+        REQUIRE(endpoints->token == Sentinel);
+    }
+
+    egress::uninstall();
 }
 
 TEST_CASE("egress::credential matches ai.egress.client.credential") {
@@ -199,6 +219,19 @@ TEST_CASE("egress::credential matches ai.egress.client.credential") {
         REQUIRE(!egress::credential(value(R"("node": "n", "url": "u")"), {"Read"}));
         REQUIRE(!egress::credential(value(R"("node": "n")")));
     }
+
+    SECTION("the node's own scopes are a list of names, or none at all") {
+        // Null or empty: none asked for
+        auto none = egress::credential(value(R"("node": "n", "url": "u", "scopes": null)"));
+        REQUIRE_NO_ERROR(none);
+        REQUIRE(none->label == _ts(Hex, "~n~"));
+        REQUIRE_NO_ERROR(egress::credential(value(R"("node": "n", "url": "u", "scopes": [])")));
+
+        // Anything else is refused, never read as none (which asks for everything)
+        REQUIRE(!egress::credential(value(R"("node": "n", "url": "u", "scopes": "read")")));
+        REQUIRE(!egress::credential(value(R"("node": "n", "url": "u", "scopes": {"read": 1})")));
+        REQUIRE(!egress::credential(value(R"("node": "n", "url": "u", "scopes": ["read", 7])")));
+    }
 }
 
 TEST_CASE("egress: no log line carries the token") {
@@ -244,7 +277,8 @@ TEST_CASE("egress: no log line carries the token") {
         REQUIRE(text.find(EnvSentinel) == Text::npos);
     }
 
-    SECTION("a .task manifest logged at the Job level") {
+    SECTION("a .task manifest logged at the Job level, its proxy installed") {
+        egress::uninstall();
         config::paths() = testPath() / "egress-run";
         auto path = testPath() / "egress-manifest.task";
         write(path, _ts(R"({"egress": )", spawnSection().stringify(false),
@@ -254,5 +288,11 @@ TEST_CASE("egress: no log line carries the token") {
         REQUIRE(text.find("Task manifest") != Text::npos);
         REQUIRE(text.find(Sentinel) == Text::npos);
         REQUIRE(text.find(EnvSentinel) == Text::npos);
+
+        // The manifest's egress section reached executeTask, which installed it
+        auto endpoints = egress::endpoints();
+        REQUIRE_NO_ERROR(endpoints);
+        REQUIRE(endpoints->token == Sentinel);
+        egress::uninstall();
     }
 }
