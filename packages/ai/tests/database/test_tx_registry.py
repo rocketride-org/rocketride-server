@@ -21,8 +21,10 @@
 # SOFTWARE.
 # =============================================================================
 
+import re
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import StaticPool
@@ -33,7 +35,7 @@ from ai.common.database.tx_registry import (
     TransactionRegistry,
     _transaction_aborted,
     shape_execute_result,
-    to_sqlalchemy_text,
+    to_driver_sql,
 )
 
 
@@ -147,53 +149,221 @@ def test_failed_statement_still_refreshes_last_used():
     reg.rollback(sid)
 
 
-def test_to_sqlalchemy_text_maps_placeholders():
-    clause, binds = to_sqlalchemy_text('INSERT INTO t (a,b) VALUES ($1,$2)', ['p', 7])
-    assert binds == {'b1': 'p', 'b2': 7}
-    assert ':b1' in str(clause) and ':b2' in str(clause)
+class _ModeConn:
+    """A connection stand-in that reports its dialect, the driver's paramstyle and the server's quoting modes."""
 
-    # Multi-digit placeholders ($1..$11) must each map to their own bind and not
-    # collapse $1 into $10/$11 (greedy \\d+ handles this — regression guard).
-    params = list(range(1, 12))  # 11 values -> $1..$11
-    cols = ', '.join(f'c{i}' for i in range(1, 12))
-    vals = ', '.join(f'${i}' for i in range(1, 12))
-    clause2, binds2 = to_sqlalchemy_text(f'INSERT INTO t ({cols}) VALUES ({vals})', params)
-    assert binds2 == {f'b{i}': i for i in range(1, 12)}
-    rendered = str(clause2)
-    for i in range(1, 12):
-        assert f':b{i}' in rendered
-    # $1 keeps value 1; $10/$11 are distinct binds, not swallowed.
-    assert binds2['b1'] == 1 and binds2['b10'] == 10 and binds2['b11'] == 11
+    def __init__(self, dialect, paramstyle='pyformat', scs='on', server_status=0, version=(8, 4, 7), mariadb=False):
+        """Report these.
+
+        Args:
+            dialect: The SQLAlchemy dialect name.
+            paramstyle: The driver's paramstyle.
+            scs: PostgreSQL's ``standard_conforming_strings`` as psycopg2 reports it, or None when the driver
+                cannot say.
+            server_status: pymysql's ``server_status`` flags, or None when the driver cannot say.
+            version: The server version the dialect reports.
+            mariadb: Whether the server is MariaDB.
+        """
+        self.dialect = SimpleNamespace(
+            name=dialect, paramstyle=paramstyle, server_version_info=version, is_mariadb=mariadb
+        )
+        info = SimpleNamespace(parameter_status={'standard_conforming_strings': scs}.get) if scs else None
+        self.connection = SimpleNamespace(dbapi_connection=SimpleNamespace(info=info, server_status=server_status))
+
+
+_PG = _ModeConn('postgresql')
+_PG_BACKSLASH = _ModeConn('postgresql', scs='off')
+_PG_UNKNOWN = _ModeConn('postgresql', scs=None)
+_MY = _ModeConn('mysql')
+_MY_NO_BACKSLASH = _ModeConn('mysql', server_status=512)
+_MARIADB = _ModeConn('mariadb', version=(11, 4, 5), mariadb=True)
+_CH = _ModeConn('clickhouse')
+E = chr(0xE9)
+NBSP = chr(0xA0)
+EMOJI = chr(0x1F600)
 
 
 @pytest.mark.parametrize(
-    'sql,params,expected_sql,expected_binds',
+    ('conn', 'sql', 'expected'),
     [
-        ('select $1', [5], 'select :b1', {'b1': 5}),
-        (
-            "update t set note = 'costs $1 per unit' where id = $1",
-            [7],
-            "update t set note = 'costs $1 per unit' where id = :b1",
-            {'b1': 7},
-        ),
-        ("select 'it''s $1' , $1", [3], "select 'it''s $1' , :b1", {'b1': 3}),
-        ('select $$body $1$$, $1', [2], 'select $$body $1$$, :b1', {'b1': 2}),
-        ('select $tag$x $1$tag$, $1', [2], 'select $tag$x $1$tag$, :b1', {'b1': 2}),
-        ('select $1 -- not $2\n', [1], 'select :b1 -- not $2\n', {'b1': 1}),
-        ('select /* $2 /* $3 */ */ $1', [1], 'select /* $2 /* $3 */ */ :b1', {'b1': 1}),
-        ('select "col$1", $1', [4], 'select "col$1", :b1', {'b1': 4}),
-        ("select E'\\' $1' , $1", [9], "select E'\\' $1' , :b1", {'b1': 9}),
+        # The three examples of issue #3099
+        (_PG, 'SELECT col$1 FROM t WHERE id = $1', 'SELECT col$1 FROM t WHERE id = %(b1)s'),
+        (_PG, f'SELECT ${E}$ costs $1 ${E}$, $1', f'SELECT ${E}$ costs $1 ${E}$, %(b1)s'),
+        (_PG, 'SELECT a$$x$, $1', 'SELECT a$$x$, %(b1)s'),
+        # PostgreSQL (scan.l): names, numbers, casts, strings, comments
+        (_PG, f'SELECT x$1, {E}$1, _$1, $1', f'SELECT x$1, {E}$1, _$1, %(b1)s'),
+        (_PG, 'SELECT 1$1, 1a$1', 'SELECT 1%(b1)s, 1a$1'),
+        (_PG, 'SELECT $1x, $1_0', 'SELECT %(b1)sx, %(b1)s_0'),
+        (_PG, 'SELECT $1::int', 'SELECT %(b1)s::int'),
+        (_PG, "SELECT ':b1', 'a :x', $1", "SELECT ':b1', 'a :x', %(b1)s"),
+        (_PG, 'SELECT $1 -- $1\r$1', 'SELECT %(b1)s -- $1\r%(b1)s'),
+        (_PG, 'SELECT $1 /* $1 /* $1 */ $1 */ $1', 'SELECT %(b1)s /* $1 /* $1 */ $1 */ %(b1)s'),
+        (_PG, "SELECT 'x\\' , $1", "SELECT 'x\\' , %(b1)s"),
+        (_PG_BACKSLASH, "SELECT 'x\\' , $1", "SELECT 'x\\' , $1"),
+        (_PG, "SELECT E'x\\' , $1'", "SELECT E'x\\' , $1'"),
+        (_PG, "SELECT time'x\\' , $1", "SELECT time'x\\' , %(b1)s"),
+        (_PG, 'SELECT "a""$1", $1', 'SELECT "a""$1", %(b1)s'),
+        (_PG, "SELECT U&\"$1\", U&'$1', B'01', X'1F', $1", "SELECT U&\"$1\", U&'$1', B'01', X'1F', %(b1)s"),
+        (_PG, "SELECT 'abc $1", "SELECT 'abc $1"),
+        (_PG, f'SELECT{NBSP}$1', f'SELECT{NBSP}$1'),
+        (_PG, "SELECT '100%', $01", "SELECT '100%%', %(b1)s"),
+        # MySQL: $1 is a name; only a name that is exactly $ and digits is a placeholder
+        (_MY, 'SELECT col$1, $1x, 1$1, $1 FROM t', 'SELECT col$1, $1x, 1$1, %(b1)s FROM t'),
+        (_MY, "SELECT 'a\\' , $1', $1", "SELECT 'a\\' , $1', %(b1)s"),
+        (_MY_NO_BACKSLASH, "SELECT 'a\\' , $1', $1", "SELECT 'a\\' , %(b1)s', $1"),
+        (_MY, 'SELECT `$1`, "$1", $1', 'SELECT `$1`, "$1", %(b1)s'),
+        (_MY, 'SELECT $1 # $1\n, $1 -- $1\n, 1--$1', 'SELECT %(b1)s # $1\n, %(b1)s -- $1\n, 1--%(b1)s'),
+        (_MY, 'SELECT /*! $1 */ 1, /* $1 */ $1', 'SELECT /*! %(b1)s */ 1, /* $1 */ %(b1)s'),
+        (_MY, 'SELECT ‘$1’, $1', 'SELECT ‘$1’, %(b1)s'),
+        # A variable's name is part of it, dots included
+        (_MY, 'SELECT @$1, @a.$1, @@b.$1, $1', 'SELECT @$1, @a.$1, @@b.$1, %(b1)s'),
+        (_MY, f'SELECT {EMOJI}$1, @{EMOJI}.$1, $1', f'SELECT {EMOJI}$1, @{EMOJI}.$1, %(b1)s'),
+        # After -- only an ASCII space or control character starts a comment
+        (_MY, f"SELECT 1 --{NBSP}' $1 '", f"SELECT 1 --{NBSP}' $1 '"),
+        (_MY, 'SELECT 1 --\x7f$1\n, $1', 'SELECT 1 --\x7f$1\n, %(b1)s'),
+        # A versioned /*! body runs only on a server at least that new; /*M! only on MariaDB
+        (_MY, 'SELECT /*!50000 $1 */ 1, /*!90000 $1 */ $1', 'SELECT /*!50000 %(b1)s */ 1, /*!90000 $1 */ %(b1)s'),
+        (_MY, 'SELECT /*M!100100 $1 */ $1', 'SELECT /*M!100100 $1 */ %(b1)s'),
+        (_MARIADB, 'SELECT /*M!100100 $1 */ $1', 'SELECT /*M!100100 %(b1)s */ %(b1)s'),
+        # MariaDB skips /*! bodies for MySQL 5.7 to 9.x, not /*M! ones; MySQL 8.4 runs those up to its own version
+        (_MARIADB, 'SELECT /*!80000 $1 */ $1', 'SELECT /*!80000 $1 */ %(b1)s'),
+        (_MARIADB, 'SELECT /*!50699 $1 */ /*M!80000 $1 */ 1', 'SELECT /*!50699 %(b1)s */ /*M!80000 %(b1)s */ 1'),
+        (_MY, 'SELECT /*!80407 $1 */ /*!080407 $1 */ 1', 'SELECT /*!80407 %(b1)s */ /*!080407 %(b1)s */ 1'),
+        (_MY, 'SELECT /*!80408 $1 */ $1', 'SELECT /*!80408 $1 */ %(b1)s'),
+        # A skipped versioned comment holds a comment one level deep, a plain one holds none, and the first */ ends
+        # every body that runs
+        (_MY, 'SELECT 1 /*!90000 a /* b */ $1 */, $1', 'SELECT 1 /*!90000 a /* b */ $1 */, %(b1)s'),
+        (_MY, 'SELECT 1 /* a /* b */, $1', 'SELECT 1 /* a /* b */, %(b1)s'),
+        (_MY, 'SELECT 1 /*! , 2 /*! , $1 */ , $1', 'SELECT 1 /*! , 2 /*! , %(b1)s */ , %(b1)s'),
+        (_MY, "SELECT 1 /*! /*! , ' */ , $1 , ' */", "SELECT 1 /*! /*! , ' */ , $1 , ' */"),
+        # ClickHouse (Lexer.cpp): bare words, heredocs, curly quotes, its comments, its whitespace
+        (_CH, 'SELECT col$1, $1x, $1$2, 1$1, $1', 'SELECT col$1, $1x, $1$2, 1%(b1)s, %(b1)s'),
+        (_CH, 'SELECT ‘$1’, “$1”, $1', 'SELECT ‘$1’, “$1”, %(b1)s'),
+        (_CH, 'SELECT $1$ x $1$, $1', 'SELECT $1$ x $1$, %(b1)s'),
+        (_CH, "SELECT 'a\\' , $1', $1", "SELECT 'a\\' , $1', %(b1)s"),
+        (_CH, 'SELECT $1 // $1\n, $1 # $1\n, $1', 'SELECT %(b1)s // $1\n, %(b1)s # $1\n, %(b1)s'),
+        (_CH, f'SELECT{NBSP}$1', f'SELECT{NBSP}%(b1)s'),
+        # A word right after a number holds no $ (5col$1 is 5col and $1); $$1 is a $ and $1
+        (_CH, 'SELECT 5col$1, 1_$1, $$1', 'SELECT 5col%(b1)s, 1_%(b1)s, $%(b1)s'),
+        # .5 after an operator is a number and _col$1 a name; after a name, x.5 reads an element and $1 follows
+        (_CH, 'SELECT +.5_col$1, x.5$1', 'SELECT +.5_col$1, x.5%(b1)s'),
     ],
 )
-def test_placeholder_rewrite_skips_quoted_regions(sql, params, expected_sql, expected_binds):
-    clause, binds = to_sqlalchemy_text(sql, params)
-    assert str(clause) == str(text(expected_sql)) or clause.text == expected_sql
-    assert binds == expected_binds
+def test_only_the_placeholders_the_database_reads_are_bound(conn, sql, expected):
+    """Each database's own lexer decides where a ``$n`` is a placeholder; one in a string, name or comment is text.
+
+    Args:
+        conn: The connection stand-in: dialect and server modes.
+        sql: The statement.
+        expected: The statement as the driver gets it, ``%`` doubled, without the separators around a marker.
+    """
+    statement, binds = to_driver_sql(conn, sql, [5])
+
+    assert re.sub(r'(?:/\*\*/| )?(%\(b1\)s)(?:/\*\*/| )', r'\1', statement) == expected
+    assert binds == ({'b1': 5} if '%(b1)s' in expected else {})
 
 
-def test_placeholder_out_of_range_raises():
-    with pytest.raises(ValueError, match=r'\$3'):
-        to_sqlalchemy_text('select $3', [1])
+@pytest.mark.parametrize(
+    ('conn', 'sql', 'expected'),
+    [
+        (_PG, 'SELECT -$1', 'SELECT -/**/%(b1)s/**/'),
+        (_PG, "SELECT E'a'\n$1", "SELECT E'a'\n/**/%(b1)s/**/"),
+        (_PG, "SELECT $1\n'a'", "SELECT /**/%(b1)s/**/\n'a'"),
+        (_MY, 'SELECT -$1', 'SELECT - %(b1)s '),
+        (_MY, "SELECT 'a'$1", "SELECT 'a' %(b1)s "),
+        (_MY, 'SELECT 5--$1, 5---$1', 'SELECT 5--%(b1)s , 5---%(b1)s '),
+        (_CH, 'SELECT -$1', 'SELECT - %(b1)s '),
+        (_CH, 'SELECT 1 #$1', 'SELECT 1 #%(b1)s '),
+    ],
+)
+def test_a_value_is_kept_apart_from_the_text_beside_it(conn, sql, expected):
+    """No value joins a token beside it, and the separator itself starts no comment.
+
+    Args:
+        conn: The connection stand-in.
+        sql: The statement.
+        expected: The statement as the driver gets it.
+    """
+    assert to_driver_sql(conn, sql, [5]) == (expected, {'b1': 5})
+
+
+def test_to_driver_sql_maps_placeholders_by_number():
+    """``$1`` .. ``$11`` each get their own value; ``$10`` and ``$11`` are not read as ``$1``."""
+    cols = ', '.join(f'c{i}' for i in range(1, 12))
+    vals = ', '.join(f'${i}' for i in range(1, 12))
+    statement, binds = to_driver_sql(_PG, f'INSERT INTO t ({cols}) VALUES ({vals}, $1)', list(range(1, 12)))
+
+    assert binds == {f'b{i}': i for i in range(1, 12)}
+    assert statement.endswith(', '.join(f'/**/%(b{i})s/**/' for i in range(1, 12)) + ', /**/%(b1)s/**/)')
+
+
+@pytest.mark.parametrize(
+    ('paramstyle', 'expected', 'values'),
+    [
+        ('qmark', "SELECT '100%',  ? ,  ? ,  ? ", (2, 1, 2)),
+        ('format', "SELECT '100%%',  %s ,  %s ,  %s ", (2, 1, 2)),
+    ],
+)
+def test_positional_paramstyles_get_the_values_in_order(paramstyle, expected, values):
+    """A positional driver gets one value per marker, in the order the markers stand.
+
+    Args:
+        paramstyle: The driver's paramstyle.
+        expected: The statement as the driver gets it.
+        values: The values it gets.
+    """
+    conn = _ModeConn('sqlite', paramstyle=paramstyle)
+
+    assert to_driver_sql(conn, "SELECT '100%', $2, $1, $2", [1, 2]) == (expected, values)
+
+
+def test_without_values_the_text_runs_as_it_is():
+    """No values: nothing is bound, ``$1`` included; only ``%`` is doubled for the driver's own ``%`` pass."""
+    assert to_driver_sql(_PG, "SELECT '100%', $1", None) == ("SELECT '100%%', $1", {})
+    assert to_driver_sql(_ModeConn('sqlite', paramstyle='qmark'), "SELECT '100%'", []) == ("SELECT '100%'", ())
+
+
+@pytest.mark.parametrize(('sql', 'missing'), [('SELECT $0', '$0'), ('SELECT $1, $3', '$3')])
+def test_a_placeholder_without_a_value_raises(sql, missing):
+    """``$0`` and a number past the values are refused, naming the placeholder.
+
+    Args:
+        sql: The statement.
+        missing: The placeholder the message names.
+    """
+    with pytest.raises(ValueError, match=re.escape(missing)):
+        to_driver_sql(_PG, sql, [1, 2])
+
+
+@pytest.mark.parametrize(
+    ('conn', 'sql', 'mode'),
+    [
+        (_MY, 'SELECT "a\\" , $1", $1', 'ANSI_QUOTES'),
+        (_ModeConn('mysql', server_status=None), "SELECT 'a\\' , $1', $1", 'NO_BACKSLASH_ESCAPES'),
+        (_PG_UNKNOWN, "SELECT 'x\\' , $1", 'standard_conforming_strings'),
+    ],
+)
+def test_a_reading_that_depends_on_an_unknown_mode_is_refused(conn, sql, mode):
+    """Where the node cannot read a mode and the placeholders move with it, it binds nothing and names the mode.
+
+    Args:
+        conn: The connection stand-in.
+        sql: The statement.
+        mode: The mode the message names.
+    """
+    with pytest.raises(ValueError, match=mode):
+        to_driver_sql(conn, sql, [1])
+
+
+def test_a_reading_that_does_not_depend_on_the_mode_binds():
+    """``ANSI_QUOTES`` is never known, but most statements read the same either way and bind as usual."""
+    assert to_driver_sql(_MY, 'SELECT "x $1", $1', [7]) == ('SELECT "x $1",  %(b1)s ', {'b1': 7})
+
+
+def test_an_unknown_paramstyle_is_refused():
+    """Only the three paramstyles of the shipped drivers and sqlite3 are spelled out."""
+    with pytest.raises(ValueError, match='named'):
+        to_driver_sql(_ModeConn('postgresql', paramstyle='named'), 'SELECT $1', [1])
 
 
 def test_begin_conn_leak_on_begin_failure():

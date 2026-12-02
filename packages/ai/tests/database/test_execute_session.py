@@ -345,13 +345,16 @@ class _FakeDriverError(Exception):
 
 
 class _FailingConnection:
-    """Connection stand-in whose execute() always raises the given exception."""
+    """Connection stand-in whose statements always raise the given exception."""
+
+    # What to_driver_sql reads to bind $n: the SQLite stand-in's dialect and its driver's paramstyle
+    dialect = types.SimpleNamespace(name='sqlite', paramstyle='qmark')
 
     def __init__(self, exc, inner=None):
         self._exc = exc
         self._inner = inner
 
-    def execute(self, *args, **kwargs):
+    def exec_driver_sql(self, *args, **kwargs):
         """Fail the way a driver fails, with the statement already bound."""
         raise self._exc
 
@@ -600,10 +603,14 @@ def test_an_exception_without_orig_is_not_treated_as_a_database_error(instance_w
 def test_params_must_be_an_array(instance_with_sqlite_registry, use_session):
     """A JSON object for `params` used to surface as the wrong error entirely.
 
-    `to_sqlalchemy_text` indexes `params[n - 1]`, so a dict raised `KeyError:
+    `to_driver_sql` indexes `params[n - 1]`, so a dict raised `KeyError:
     0` -- which the session path's `except KeyError` reported as "unknown or
     expired transaction session" while the session was in fact still open, and
     which escaped the sessionless path as a bare KeyError.
+
+    Args:
+        instance_with_sqlite_registry: The instance on a SQLite engine, from its fixture.
+        use_session: Whether the statement runs in a session.
     """
     inst = instance_with_sqlite_registry
     args = {'sql': 'SELECT * FROM t WHERE v = $1', 'params': {'v': 'x'}}
@@ -717,9 +724,13 @@ def test_sanitize_value_json_encodes_tuples():
 def test_a_dollar_number_inside_a_string_literal_is_not_a_placeholder(instance_with_sqlite_registry, use_session):
     """The rewriter is quote-aware, so no pre-pass may reject `$5` inside a literal.
 
-    `to_sqlalchemy_text` skips `$n` in string literals, quoted identifiers,
+    `to_driver_sql` skips `$n` in string literals, quoted identifiers,
     dollar-quoted bodies and comments; the placeholder pre-pass this PR used to
     run before dispatch did not, and rejected this statement on both paths.
+
+    Args:
+        instance_with_sqlite_registry: The instance on a SQLite engine, from its fixture.
+        use_session: Whether the statement runs in a session.
     """
     inst = instance_with_sqlite_registry
     args = {'sql': "SELECT '$5' AS v", 'params': ['x']}

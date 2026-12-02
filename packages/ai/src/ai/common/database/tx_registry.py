@@ -29,20 +29,25 @@ import uuid
 import threading
 from dataclasses import dataclass, field
 
-from sqlalchemy import text
-from sqlalchemy.sql.elements import TextClause
+from sqlalchemy.engine import Connection
 
+from .sql_lexer import dollar_params
+
+
+# MySQL's SERVER_STATUS_NO_BACKSLASH_ESCAPES (mysql_com.h): pymysql keeps it in server_status from every OK packet
+_NO_BACKSLASH_ESCAPES = 512
+
+# How each quoting mode is spelled to the person who runs the statement
+_MODE_NAMES = {
+    'standard_conforming_strings': 'standard_conforming_strings',
+    'no_backslash_escapes': 'NO_BACKSLASH_ESCAPES',
+    'ansi_quotes': 'ANSI_QUOTES',
+}
 
 # Quoted savepoint names (e.g. SAVEPOINT "Sp 1") don't match this pattern and
 # fall through to execute as raw SQL, bypassing the begin_nested() recovery
 # path in _handle_savepoint. Acceptable: Drizzle only ever emits simple spN
 # identifiers for its savepoints.
-# Matched at a '$' while rewriting placeholders. Compiled once and matched in
-# place (re.Pattern.match accepts a start offset) so a bulk INSERT with many
-# placeholders doesn't copy the rest of the statement at every '$'.
-_PLACEHOLDER_RE = re.compile(r'\$(\d+)')
-_DOLLAR_TAG_RE = re.compile(r'\$([A-Za-z_][\w]*)?\$')
-
 _SAVEPOINT_STMT = re.compile(
     # Postgres accepts RELEASE and ROLLBACK TO without the SAVEPOINT keyword;
     # both forms must route through begin_nested() rather than falling through
@@ -53,98 +58,130 @@ _SAVEPOINT_STMT = re.compile(
 )
 
 
-def _rewrite_placeholders(sql: str, params: list, binds: dict) -> str:
-    """Rewrite $n → :bn outside strings, identifiers, and comments."""
-    out: list[str] = []
-    i, n = 0, len(sql)
-    while i < n:
-        ch = sql[i]
-        if ch == "'":  # single-quoted string ('' doubling; E'...' backslash)
-            is_escape_string = out and out[-1] and out[-1][-1] in 'eE'
-            j = i + 1
-            while j < n:
-                if is_escape_string and sql[j] == '\\':
-                    j += 2
-                    continue
-                if sql[j] == "'":
-                    if j + 1 < n and sql[j + 1] == "'":
-                        j += 2
-                        continue
-                    j += 1
-                    break
-                j += 1
-            out.append(sql[i:j])
-            i = j
-        elif ch == '"':  # quoted identifier ("" doubling)
-            j = i + 1
-            while j < n:
-                if sql[j] == '"':
-                    if j + 1 < n and sql[j + 1] == '"':
-                        j += 2
-                        continue
-                    j += 1
-                    break
-                j += 1
-            out.append(sql[i:j])
-            i = j
-        elif ch == '-' and sql[i : i + 2] == '--':
-            j = sql.find('\n', i)
-            j = n if j == -1 else j
-            out.append(sql[i:j])
-            i = j
-        elif ch == '/' and sql[i : i + 2] == '/*':  # nested block comments
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if sql[j : j + 2] == '/*':
-                    depth += 1
-                    j += 2
-                elif sql[j : j + 2] == '*/':
-                    depth -= 1
-                    j += 2
-                else:
-                    j += 1
-            out.append(sql[i:j])
-            i = j
-        elif ch == '$':
-            m = _PLACEHOLDER_RE.match(sql, i)
-            if m:  # $<digits> is never a dollar-quote tag (tags cannot start with a digit)
-                idx = int(m.group(1))
-                if idx < 1 or idx > len(params):
-                    raise ValueError(f'placeholder ${idx} out of range for {len(params)} param(s)')
-                key = f'b{idx}'
-                binds[key] = params[idx - 1]
-                out.append(f':{key}')
-                i = m.end()
-                continue
-            tag = _DOLLAR_TAG_RE.match(sql, i)
-            if tag:  # dollar-quoted body — copy through to the closing tag
-                delim = tag.group(0)
-                end = sql.find(delim, i + len(delim))
-                j = n if end == -1 else end + len(delim)
-                out.append(sql[i:j])
-                i = j
-            else:
-                out.append(ch)
-                i += 1
-        else:
-            out.append(ch)
-            i += 1
-    return ''.join(out)
+def _quoting_modes(conn: Connection) -> list[dict]:
+    """Return the readings of the server's quoting modes under which the ``$n`` placeholders must agree.
 
+    Read from the live connection, with no query: psycopg2 keeps PostgreSQL's ``standard_conforming_strings``
+    (the server reports each change), and pymysql's ``server_status`` carries MySQL's ``NO_BACKSLASH_ESCAPES``.
+    The protocol does not report MySQL's ``ANSI_QUOTES``, so both readings of it are returned; a driver that does
+    not tell a mode also gets both.
 
-def to_sqlalchemy_text(sql: str, params: list | None) -> tuple[TextClause, dict]:
-    """Convert Postgres-style ``$1..$n`` placeholders to SQLAlchemy binds.
+    Args:
+        conn: The connection the statement runs on.
 
-    Server-side binding means we never inline/escape values into SQL — the
-    client forwards parameter values and the database driver binds them.
-    The rewrite is quote-aware: ``$n`` inside string literals, quoted
-    identifiers, dollar-quoted bodies, and comments is left untouched, and an
-    index past ``len(params)`` raises ``ValueError`` instead of corrupting.
+    Returns:
+        Keyword arguments for ``dollar_params``, one dict per reading.
     """
-    if not params:
-        return text(sql), {}
-    binds: dict = {}
-    return text(_rewrite_placeholders(sql, params, binds)), binds
+    dialect = conn.dialect.name
+    if dialect == 'postgresql':
+        status = getattr(getattr(conn.connection.dbapi_connection, 'info', None), 'parameter_status', None)
+        value = status('standard_conforming_strings') if status else None
+        readings = [value == 'on'] if value in ('on', 'off') else [True, False]
+        return [{'standard_conforming_strings': reading} for reading in readings]
+    if dialect in ('mysql', 'mariadb'):
+        flags = getattr(conn.connection.dbapi_connection, 'server_status', None)
+        backslash = [bool(flags & _NO_BACKSLASH_ESCAPES)] if isinstance(flags, int) else [False, True]
+        server = {'server_version': conn.dialect.server_version_info, 'mariadb': bool(conn.dialect.is_mariadb)}
+        return [{**server, 'no_backslash_escapes': b, 'ansi_quotes': a} for b in backslash for a in (False, True)]
+    return [{}]
+
+
+def _placeholders(conn: Connection, sql: str) -> list[tuple[int, int, int]]:
+    """Return where the database reads each ``$n`` placeholder, the same under every reading of its modes.
+
+    Args:
+        conn: The connection the statement runs on.
+        sql: The statement text.
+
+    Returns:
+        ``(start, end, number)`` for each placeholder, in order.
+
+    Raises:
+        ValueError: The readings disagree, so where a value goes depends on a mode the node cannot read.
+    """
+    readings = [(modes, dollar_params(sql, conn.dialect.name, **modes)) for modes in _quoting_modes(conn)]
+    first = readings[0][1]
+    base = readings[0][0]
+    split = sorted(
+        {
+            _MODE_NAMES[name]
+            for modes, found in readings
+            if found != first
+            for name in modes
+            if modes[name] != base[name]
+        }
+    )
+    if split:
+        raise ValueError(
+            f'Where the $n placeholders are depends on the server setting {" and ".join(split)}, which the node '
+            'cannot read; write the strings so that they read the same either way'
+        )
+    return first
+
+
+def _separators(dialect: str, before: str) -> tuple[str, str]:
+    """Return what keeps a value apart from the text on each side, so that the server reads it as a token of its own.
+
+    ``-$1`` with ``-3`` would be ``--3``, a comment on ClickHouse, and ``'a'$1`` one longer string. PostgreSQL goes on
+    with a string after a line break (``E'a'``, LF, ``'b'`` is one string with backslash escapes); a comment stops that.
+    A space starts a comment after MySQL's ``--`` (``5--$1`` is 5 minus minus the value) and ClickHouse's ``#``.
+
+    Args:
+        dialect: The SQLAlchemy dialect name.
+        before: The last two characters of the text before the placeholder.
+
+    Returns:
+        The separators before and after the value.
+    """
+    if dialect == 'postgresql':
+        return '/**/', '/**/'
+    return '' if before.endswith(('--', '#')) else ' ', ' '
+
+
+def to_driver_sql(conn: Connection, sql: str, params: list | None) -> tuple[str, dict | tuple]:
+    """Bind the ``$1..$n`` placeholders that the database itself reads as one, for ``conn.exec_driver_sql``.
+
+    A ``$1`` inside a string, a quoted name, a comment or a longer name stays text (``sql_lexer.dollar_params``).
+    Each placeholder becomes the driver's own marker: ``%(bN)s`` for ``pyformat`` (psycopg2, pymysql,
+    clickhouse-driver), ``%s`` for ``format``, ``?`` for ``qmark`` (sqlite3), and the driver fills the value in.
+    The value is kept apart from the text on both sides (``_separators``). A ``pyformat`` or ``format`` driver runs
+    Python's ``%`` over the whole text even with no values, so every other ``%`` is doubled. No ``text()``: a ``:name``
+    stays text.
+
+    Args:
+        conn: The connection the statement runs on; its dialect and live quoting modes decide the reading.
+        sql: The statement text.
+        params: The values of ``$1``, ``$2``, ...; with none, the text runs as it is (``$1`` too).
+
+    Returns:
+        The text for the driver and the values in its paramstyle's shape.
+
+    Raises:
+        ValueError: A placeholder is ``$0`` or past the end of ``params``, the reading depends on a server mode the
+            node cannot read, or the driver's paramstyle is none of the three.
+    """
+    style = conn.dialect.paramstyle
+    if style not in ('pyformat', 'format', 'qmark'):
+        raise ValueError(f'Cannot bind $n placeholders for the {style} paramstyle')
+    percent = style != 'qmark'
+    named: dict = {}
+    ordered: list = []
+    out: list[str] = []
+    pos = 0
+    for start, end, number in _placeholders(conn, sql) if params else []:
+        if not 1 <= number <= len(params):
+            raise ValueError(f'placeholder ${number} out of range for {len(params)} param(s)')
+        out.append(sql[pos:start].replace('%', '%%') if percent else sql[pos:start])
+        left, right = _separators(conn.dialect.name, sql[max(0, start - 2) : start])
+        if style == 'pyformat':
+            out.append(f'{left}%(b{number})s{right}')
+            named[f'b{number}'] = params[number - 1]
+        else:
+            out.append(f'{left}{"%s" if style == "format" else "?"}{right}')
+            ordered.append(params[number - 1])
+        pos = end
+    out.append(sql[pos:].replace('%', '%%') if percent else sql[pos:])
+    return ''.join(out), named if style == 'pyformat' else tuple(ordered)
 
 
 def shape_execute_result(result, max_rows: int, row_mode: str = 'object') -> dict | None:
@@ -251,6 +288,15 @@ class TransactionRegistry:
 
         Note: on a max_rows RuntimeError the session remains open; the caller
         should roll back the transaction before discarding the session_id.
+
+        Args:
+            session_id: The session whose connection runs the statement.
+            sql: The statement.
+            params: The values of ``$1``, ``$2``, ..., bound by ``to_driver_sql``.
+            row_mode: ``'object'`` for dict rows, ``'array'`` for lists.
+
+        Returns:
+            The shaped result, ``{'rows': [...], 'affected_rows': N}``.
         """
         held = self._require(session_id)
         # Hold only THIS session's lock across the live conn.execute(): other
@@ -268,8 +314,8 @@ class TransactionRegistry:
                 if m:
                     self._handle_savepoint(held, m)
                     return {'rows': [], 'affected_rows': 0}
-                clause, binds = to_sqlalchemy_text(sql, params)
-                result = held.conn.execute(clause, binds)
+                statement, binds = to_driver_sql(held.conn, sql, params)
+                result = held.conn.exec_driver_sql(statement, binds)
                 shaped = shape_execute_result(result, self._max_rows, row_mode)
                 if shaped is None:
                     raise RuntimeError(f'query exceeded max_rows={self._max_rows}')
