@@ -36,7 +36,9 @@ included: the MCP pagination spec makes ``''`` a valid cursor that must not be
 taken as the end of results. Only a missing or JSON ``null`` ``nextCursor`` ends
 the traversal. Some servers end their list with ``nextCursor: ""`` and answer
 ``''`` with page one again; a page asked for with ``''`` whose ``tools`` are
-exactly page one's ends the traversal there, and that repeat is not kept.
+exactly page one's ends the traversal there, and that repeat is not kept. An
+empty page one repeated ends it only when its ``nextCursor`` is missing, ``null``
+or already followed; a new cursor is followed as usual.
 
 The traversal is complete-or-raise: a malformed page, a non-string or repeated
 cursor, a tool name already listed on an earlier page, more than
@@ -83,7 +85,9 @@ def fetch_all_tool_entries(
     with the cursor forwarded untouched, ``''`` included. A missing or ``null``
     ``nextCursor`` ends the traversal, and so does a page asked for with ``''``
     that repeats page one's ``tools`` exactly (a server that ends its list with
-    ``''`` and starts it again when asked for it). A non-string cursor, a cursor seen before, a
+    ``''`` and starts it again when asked for it); when those tools are none, only
+    if its own ``nextCursor`` is missing, ``null`` or one already followed. A
+    non-string cursor, a cursor seen before, a
     tool name listed on an earlier page, a malformed page or an exceeded limit raises
     ``error_cls`` with the page number in the message (cursor values are opaque and
     are not logged). Exceptions raised by ``request`` propagate unchanged.
@@ -107,9 +111,15 @@ def fetch_all_tool_entries(
         if not isinstance(tools, list):
             raise error_cls(f'tools/list page {page} result.tools expected list, got {type(tools)}')
         # Asked for '' and handed page one again: the server ended its list with an
-        # empty cursor and restarted it, so the list is complete without the repeat
+        # empty cursor and restarted it, so the list is complete without the repeat.
+        # An empty page one repeated is a restart only when it leads nowhere new;
+        # behind a cursor not followed yet, more tools may still come
         if cursor == '' and tools == first_tools:
-            return entries
+            restart_cursor = result.get('nextCursor')
+            if restart_cursor is not None and not isinstance(restart_cursor, str):
+                raise error_cls(f'tools/list page {page} nextCursor expected string, got {type(restart_cursor)}')
+            if tools or restart_cursor is None or restart_cursor in seen_cursors:
+                return entries
         if first_tools is None:
             first_tools = tools
         if len(entries) + len(tools) > max_entries:

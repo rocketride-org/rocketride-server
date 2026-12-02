@@ -173,6 +173,32 @@ class TestFetchAllToolEntries:
         assert fetch_all_tool_entries(request) == [{'name': 'a'}, {'name': 'b'}, {'name': 'c'}]
         assert request.calls[1] == ('tools/list', {'cursor': ''})
 
+    def test_empty_page_one_repeated_behind_the_empty_cursor_follows_a_new_cursor(self):
+        request = _Scripted(
+            {
+                None: {'tools': [], 'nextCursor': ''},
+                '': {'tools': [], 'nextCursor': 'c2'},
+                'c2': {'tools': [{'name': 'b'}]},
+            }
+        )
+
+        assert fetch_all_tool_entries(request) == [{'name': 'b'}]
+        assert request.calls[2] == ('tools/list', {'cursor': 'c2'})
+
+    def test_empty_page_one_repeated_behind_the_empty_cursor_pointing_back_ends_traversal(self):
+        request = _Scripted({None: {'tools': [], 'nextCursor': ''}, '': {'tools': [], 'nextCursor': ''}})
+
+        assert fetch_all_tool_entries(request) == []
+        assert len(request.calls) == 2
+
+    def test_restart_with_a_non_string_cursor_raises(self):
+        request = _Scripted(
+            {None: {'tools': [{'name': 'a'}], 'nextCursor': ''}, '': {'tools': [{'name': 'a'}], 'nextCursor': 5}}
+        )
+
+        with pytest.raises(ValueError, match='nextCursor expected string'):
+            fetch_all_tool_entries(request, error_cls=ValueError)
+
     def test_page_one_repeated_behind_a_non_empty_cursor_still_raises(self):
         request = _Scripted({None: {'tools': [{'name': 'a'}], 'nextCursor': 'c1'}, 'c1': {'tools': [{'name': 'a'}]}})
 
