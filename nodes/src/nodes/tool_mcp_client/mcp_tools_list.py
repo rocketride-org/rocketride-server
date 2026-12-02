@@ -32,8 +32,13 @@ page size and a client must not assume one. Each transport hands its
 until the server omits it, and returns the raw entries of every page in order.
 
 Cursors are opaque strings and are forwarded byte for byte, the empty string
-included. Only a missing ``nextCursor`` (or JSON ``null``, which cannot be
-forwarded) ends the traversal.
+included: the MCP pagination spec makes ``''`` a valid cursor that must not be
+taken as the end of results. Only a missing or JSON ``null`` ``nextCursor`` ends
+the traversal. Some servers end their list with ``nextCursor: ""`` and answer
+``''`` with page one again; a page asked for with ``''`` whose ``tools`` are
+exactly page one's ends the traversal there, and that repeat is not kept. An
+empty page one repeated ends it only when its ``nextCursor`` is missing, ``null``
+or already followed; a new cursor is followed as usual.
 
 The traversal is complete-or-raise: a malformed page, a non-string or repeated
 cursor, a tool name already listed on an earlier page, more than
@@ -77,8 +82,12 @@ def fetch_all_tool_entries(
 
     ``request(method, params)`` is the transport's JSON-RPC call. The first page is
     requested with ``{}`` exactly as before; later pages send ``{'cursor': <value>}``
-    with the cursor forwarded untouched (``''`` included). A missing or ``null``
-    ``nextCursor`` ends the traversal. A non-string cursor, a cursor seen before, a
+    with the cursor forwarded untouched, ``''`` included. A missing or ``null``
+    ``nextCursor`` ends the traversal, and so does a page asked for with ``''``
+    that repeats page one's ``tools`` exactly (a server that ends its list with
+    ``''`` and starts it again when asked for it); when those tools are none, only
+    if its own ``nextCursor`` is missing, ``null`` or one already followed. A
+    non-string cursor, a cursor seen before, a
     tool name listed on an earlier page, a malformed page or an exceeded limit raises
     ``error_cls`` with the page number in the message (cursor values are opaque and
     are not logged). Exceptions raised by ``request`` propagate unchanged.
@@ -86,6 +95,7 @@ def fetch_all_tool_entries(
     entries: List[Any] = []
     seen_cursors: set = set()
     seen_names: set = set()
+    first_tools: Optional[List[Any]] = None
     cursor: Optional[str] = None
     deadline = _monotonic() + max_seconds
     for page in range(1, max_pages + 1):
@@ -100,6 +110,18 @@ def fetch_all_tool_entries(
         tools = result.get('tools', [])
         if not isinstance(tools, list):
             raise error_cls(f'tools/list page {page} result.tools expected list, got {type(tools)}')
+        # Asked for '' and handed page one again: the server ended its list with an
+        # empty cursor and restarted it, so the list is complete without the repeat.
+        # An empty page one repeated is a restart only when it leads nowhere new;
+        # behind a cursor not followed yet, more tools may still come
+        if cursor == '' and tools == first_tools:
+            restart_cursor = result.get('nextCursor')
+            if restart_cursor is not None and not isinstance(restart_cursor, str):
+                raise error_cls(f'tools/list page {page} nextCursor expected string, got {type(restart_cursor)}')
+            if tools or restart_cursor is None or restart_cursor in seen_cursors:
+                return entries
+        if first_tools is None:
+            first_tools = tools
         if len(entries) + len(tools) > max_entries:
             raise error_cls(
                 f'tools/list returned more than {max_entries} tool entries by page {page}; refusing the catalog'
