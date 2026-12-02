@@ -838,10 +838,11 @@ def test_a_validated_scope_field_whose_variable_is_not_set_is_left_out_of_the_re
     pipeline = _stored(_node('store_1', collection='${ROCKETRIDE_COLLECTION}', access='write'))
 
     unset = pipeline_requirements(pipeline, {})
-    resolved = pipeline_requirements(pipeline, {'ROCKETRIDE_COLLECTION': 'docs'})
+    # Not the schema's default collection (docs): what the variable holds, never the default in its place
+    resolved = pipeline_requirements(pipeline, {'ROCKETRIDE_COLLECTION': 'stinky'})
 
     assert unset == [{**_need(scopes=('read', 'points_read', 'points_write')), 'pipeline': 'Doc brain'}]
-    assert resolved == [{**_need(scopes=('read', 'points_read', 'points_write', 'docs')), 'pipeline': 'Doc brain'}]
+    assert resolved == [{**_need(scopes=('read', 'points_read', 'points_write', 'stinky')), 'pipeline': 'Doc brain'}]
 
 
 # =============================================================================
@@ -1097,15 +1098,20 @@ async def test_a_run_whose_scope_variable_resolves_checks_access_to_its_value(
 ):
     import ai.account
 
-    monkeypatch.setattr(ai.account.account, 'get_merged_env', AsyncMock(return_value={'ROCKETRIDE_COLLECTION': 'docs'}))
+    # Not the schema's default collection (docs): what the variable holds, never the default in its place
+    monkeypatch.setattr(
+        ai.account.account, 'get_merged_env', AsyncMock(return_value={'ROCKETRIDE_COLLECTION': 'stinky'})
+    )
 
-    # A connection that allows docs runs on docs
-    control = await _start(_proxied(), _stored(_node(collection='${ROCKETRIDE_COLLECTION}')))
-    assert control.credentials['store_1'].scopes == NodeScopes(('read', 'points_read'), ('docs',))
+    # A connection that allows stinky runs on stinky: the control's scopes, and what the proxy grants from them
+    ts = _proxied()
+    control = await _start(ts, _stored(_node(collection='${ROCKETRIDE_COLLECTION}')))
+    assert control.credentials['store_1'].scopes == NodeScopes(('read', 'points_read'), ('stinky',))
+    assert ts._egress_credential(control.control_id, 'store_1') == (ROW, ('read', 'points_read'), ('stinky',))
 
-    # One that does not is asked to allow docs, never the reference
-    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read'))
+    # One that allows the default and not stinky is asked to allow stinky, never the reference
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read', 'docs'))
     with pytest.raises(TaskError) as refused:
         await _start(_proxied(), _stored(_node(collection='${ROCKETRIDE_COLLECTION}')))
     assert refused.value.code == TaskError.AUTH_REQUIRED
-    assert refused.value.wire_fields()['missing'][0]['scopes'] == ['docs']
+    assert refused.value.wire_fields()['missing'][0]['scopes'] == ['stinky']

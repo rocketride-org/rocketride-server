@@ -32,6 +32,7 @@ reached it, so each test can check what the provider saw.
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 import socket
 import threading
@@ -82,6 +83,12 @@ LIVE_KEY = 'live-REAL-key'
 TEST_KEY = 'test-REAL-key'
 REVOKED_KEY = 'live-revoked-REAL-key'
 
+#: A short secret with a space, which a query placement writes as "ab+cd".
+TINY_KEY = 'ab cd'
+
+#: A short secret that is also an ordinary response header's value.
+GZIP_KEY = 'gzip'
+
 #: The types the stand-in identity's accounts are of, and one declared type it cannot serve.
 TYPES = CredentialTypes(
     types_of(
@@ -111,6 +118,9 @@ TYPES = CredentialTypes(
             allow=[{'url': '^/echo/', 'header': {'x-api-key': '^live-'}}],
             deny=[{'header': {'x-api-key': '^live-revoked'}}],
         ),
+        # rules on the Host the upstream is sent: the stand-in's own, and one it never is
+        hosted=bearer(allow=[{'url': '^/echo/', 'header': {'host': '^127\\.0\\.0\\.1:[0-9]+$'}}]),
+        elsewhere=bearer(allow=[{'url': '^/echo/', 'header': {'host': '^api\\.example$'}}]),
     ),
     refused={'s3': 'Credential type s3 needs the aws-sigv4 signer, which the proxy does not have yet'},
 )
@@ -149,6 +159,10 @@ class _Identity:
             'live': Grant(control, 'live', 'ruled', origin, {'apikey': LIVE_KEY}),
             'testkey': Grant(control, 'testkey', 'ruled', origin, {'apikey': TEST_KEY}),
             'revoked': Grant(control, 'revoked', 'ruled', origin, {'apikey': REVOKED_KEY}),
+            'tiny': Grant(control, 'tiny', 'pipe', origin, {'apikey': TINY_KEY}),
+            'gz': Grant(control, 'gz', 'openai', origin, {'apikey': GZIP_KEY}),
+            'hosted': Grant(control, 'hosted', 'hosted', origin, {'apikey': OPENAI_KEY}),
+            'elsewhere': Grant(control, 'elsewhere', 'elsewhere', origin, {'apikey': OPENAI_KEY}),
         }
         if label.account not in accounts:
             raise IdentityError(403, 'unknown_account', 'No such account')
@@ -221,10 +235,18 @@ def _upstream(state):
         response.raw_headers.append((b'x-query', request.scope['query_string']))
         return response
 
+    @app.get('/gzipped')
+    async def gzipped():
+        # a compressed body, unreadable without its content-encoding
+        state['hits'] += 1
+        body = gzip.compress(b'{"ok": true}')
+        return Response(body, media_type='application/json', headers={'content-encoding': 'gzip'})
+
     @app.api_route('/{rest:path}', methods=['GET', 'POST', 'DELETE'])
     async def anything(request: Request, rest: str):
         # a path with a key in it (Telegram's /bot<key>/...); a redirect on it
-        # points under the key, or at the key's root, its query kept
+        # points under the key, at the key's root (its query kept), or runs
+        # on inside the key's own segment
         state['hits'] += 1
         raw = request.scope['raw_path'].decode('latin-1')
         query = request.scope['query_string'].decode('latin-1')
@@ -233,6 +255,8 @@ def _upstream(state):
         if raw.endswith('/redirect-root'):
             root = raw[: -len('/redirect-root')] + (f'?{query}' if query else '')
             return Response(status_code=302, headers={'location': root})
+        if raw.endswith('/redirect-glued'):
+            return Response(status_code=302, headers={'location': raw[: -len('/redirect-glued')] + 'abc'})
         return JSONResponse({'raw_path': raw, 'query': query})
 
     return app
@@ -486,6 +510,21 @@ def test_a_root_relative_redirect_keeps_the_routes_slash(value, location):
     assert http_relay._rewrite_location(value, 'https://api.example', 'tele', 'http://proxy/', '/botKEY') == location
 
 
+@pytest.mark.parametrize(
+    'value', ['/botKEYabc', '/botKEYabc/x?y=1', 'https://api.example/botKEYabc', '//api.example/botKEYabc']
+)
+def test_a_redirect_that_runs_on_inside_the_keys_segment_is_dropped(value):
+    # /bot<key>abc is under no path of the proxy's: never glued onto /h/<type>
+    assert http_relay._rewrite_location(value, 'https://api.example', 'tele', 'http://proxy/', '/botKEY') is None
+
+
+def test_a_redirect_into_the_keys_own_segment_reaches_the_engine_without_its_location(stack):
+    response = httpx.get(f'{stack["proxy"]}/h/tele/redirect-glued', headers=_hooks(label=BOT_LABEL), timeout=10)
+    assert response.status_code == 302
+    assert 'location' not in response.headers
+    assert BOT_KEY not in str(response.headers)
+
+
 def test_a_response_header_echoing_the_key_never_reaches_the_engine(stack):
     response = httpx.get(f'{stack["proxy"]}/h/openai/leaky', headers=_hooks(), timeout=10)
     assert 'x-debug-auth' not in response.headers and response.headers['x-kept'] == 'plain'
@@ -498,15 +537,52 @@ def test_a_short_key_echoed_whole_or_as_a_token_never_reaches_the_engine(stack):
     response = httpx.get(f'{stack["proxy"]}/h/openai/leaky', headers=_hooks(label=label), timeout=10)
     assert 'x-debug-auth' not in response.headers and response.headers['x-kept'] == 'plain'
 
-    # whole, or a token among spaces, commas and semicolons: dropped. Inside a
-    # longer token, where a short value turns up by chance: kept
-    sent = {'whole': SHORT_KEY, 'listed': f'a, {SHORT_KEY}; b', 'inside': f'req-{SHORT_KEY}-9', 'plain': 'ok'}
+    # whole, a token among spaces, commas and semicolons, a cookie's value or
+    # a query parameter's: dropped. Inside a longer token, where a short value
+    # turns up by chance: kept
+    sent = {
+        'whole': SHORT_KEY,
+        'listed': f'a, {SHORT_KEY}; b',
+        'cookie': f'api_key={SHORT_KEY}; Path=/',
+        'param': f'/cb?state=1&token={SHORT_KEY}',
+        'inside': f'req-{SHORT_KEY}-9',
+        'plain': 'ok',
+    }
     response = httpx.get(
         f'{stack["proxy"]}/h/openai/reflect?{urlencode(sent)}', headers=_hooks(label=label), timeout=10
     )
-    assert 'x-reflect-whole' not in response.headers and 'x-reflect-listed' not in response.headers
+    for dropped in ('whole', 'listed', 'cookie', 'param'):
+        assert f'x-reflect-{dropped}' not in response.headers
     assert response.headers['x-reflect-inside'] == f'req-{SHORT_KEY}-9'
     assert response.headers['x-reflect-plain'] == 'ok'
+
+
+def test_a_short_key_echoed_as_a_query_parameter_never_reaches_the_engine(stack):
+    # the relay writes "ab cd" into the query as api_token=ab+cd; the upstream
+    # echoes its query, where the key's form is the value of a parameter
+    label = str(Label(CONTROL, 'tiny'))
+    response = httpx.get(f'{stack["proxy"]}/h/pipe/reflect?x=1', headers=_hooks(label=label), timeout=10)
+    assert response.status_code == 200
+    assert 'x-query' not in response.headers and 'x-reflect-api_token' not in response.headers
+    assert response.headers['x-reflect-x'] == '1'
+
+
+def test_a_key_in_a_header_the_body_needs_withholds_the_response(stack):
+    # a key of "gzip" is the response's content-encoding: dropping that header
+    # would relay a compressed body as if plain, so the response is withheld whole
+    before = stack['state']['hits']
+    label = str(Label(CONTROL, 'gz'))
+    response = httpx.get(f'{stack["proxy"]}/h/openai/gzipped', headers=_hooks(label=label), timeout=10)
+    assert stack['state']['hits'] == before + 1
+    assert response.status_code == 502
+    assert response.headers['x-rr-proxy'] == 'refused'
+    assert response.json()['error'] == 'response_withheld'
+    assert 'content-encoding' not in response.json()['message']
+
+    # the same response to a key that is in none of its headers is relayed as sent
+    response = httpx.get(f'{stack["proxy"]}/h/openai/gzipped', headers=_hooks(), timeout=10)
+    assert response.status_code == 200
+    assert response.headers['content-encoding'] == 'gzip' and response.json() == {'ok': True}
 
 
 def test_a_key_echoed_as_its_query_placement_wrote_it_never_reaches_the_engine(stack):
@@ -538,10 +614,15 @@ def test_a_key_echoed_as_its_query_placement_wrote_it_never_reaches_the_engine(s
         ('ab cd', 'ab+cd', True),
         ('ab cd', 'x, ab%20cd', True),
         ('ab cd', 'ab cd', True),
+        # a cookie's value and a query parameter's are tokens too
+        ('1234567', 'api_key=1234567; Path=/', True),
+        ('ab cd', 'x=ab+cd', True),
+        (SHORT_KEY, f'https://cb.example/done?state=1&token={SHORT_KEY}', True),
         # never inside a longer token
         (SHORT_KEY, f'req-{SHORT_KEY}', False),
+        (SHORT_KEY, f'req-{SHORT_KEY}-9', False),
         (SHORT_KEY, f'{SHORT_KEY}5', False),
-        ('ab cd', 'x=ab+cd', False),
+        ('1234567', 'api_key=12345678; Path=/', False),
         # an empty secret matches nothing
         ('', '', False),
         ('', 'a, , b', False),
@@ -644,6 +725,21 @@ def test_a_deny_rule_on_the_keys_header_judges_the_key_sent_not_the_engines_valu
     response = httpx.get(f'{stack["proxy"]}/h/ruled/echo/x', headers=_hooks(label=label), timeout=10)
     assert response.status_code == 403 and response.json()['error'] == 'request_not_allowed'
     assert REVOKED_KEY not in response.text
+    assert stack['state']['hits'] == before
+
+
+def test_a_host_rule_judges_the_upstreams_host_never_the_engines(stack):
+    # the engine names another host; the rule sees the stand-in's, which httpx sends
+    upstream = stack['identity'].origin.split('//', 1)[1]
+    headers = {**_hooks(label=str(Label(CONTROL, 'hosted'))), 'host': 'elsewhere.example'}
+    seen = httpx.get(f'{stack["proxy"]}/h/hosted/echo/x', headers=headers, timeout=10).json()
+    assert seen['headers']['host'] == upstream
+
+    # a rule naming a host the upstream is not sent refuses, whatever host the engine names
+    before = stack['state']['hits']
+    headers = {**_hooks(label=str(Label(CONTROL, 'elsewhere'))), 'host': 'api.example'}
+    response = httpx.get(f'{stack["proxy"]}/h/elsewhere/echo/x', headers=headers, timeout=10)
+    assert response.status_code == 403 and response.json()['error'] == 'request_not_allowed'
     assert stack['state']['hits'] == before
 
 

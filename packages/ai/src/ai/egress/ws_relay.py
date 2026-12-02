@@ -70,6 +70,7 @@ from httpx_ws import WebSocketDisconnect, WebSocketNetworkError, aconnect_ws
 from wsproto.events import BytesMessage, CloseConnection, TextMessage
 
 from .credential_types import CredentialType, CredentialTypes, FieldMissing, Placement
+from .destination import DestinationRefused
 from .http_relay import (
     CREDENTIAL_SHAPED,
     ENGINE_HEADER,
@@ -330,6 +331,16 @@ def install_websocket_relay(
         except WebSocketDisconnect as closed:
             # the provider closed: pass its code on
             await _close_quietly(websocket, sendable_close_code(closed.code), closed.reason or '')
+        except DestinationRefused as refused:
+            # the upstream client's destination check refused the origin, as
+            # the HTTP lane's 403 destination_refused: it refuses while the
+            # socket opens, so the engine's is not accepted yet and this close
+            # answers its handshake 403, as every refusal before it does (on
+            # an accepted socket it would be a 1008 close with this reason).
+            # The sentence names the type and a host or address, never the
+            # connect URL, whose query or prefix may hold the key
+            _log.info('The %s socket was refused: %s', provider.name, refused)
+            await _close_quietly(websocket, POLICY_VIOLATION, 'destination_refused')
         except (httpx.HTTPError, OSError) as error:
             _log.info('The %s socket could not be opened: %s', provider.name, error)
             await _close_quietly(websocket, 1011, 'upstream unreachable')

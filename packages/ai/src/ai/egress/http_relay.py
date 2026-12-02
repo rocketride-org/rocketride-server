@@ -139,8 +139,15 @@ _HEADER_UNSAFE = re.compile(r'[^\t\x20-\x7e]')
 #: matched only as a header's whole value or one of its tokens.
 _LEAK_MIN = 8
 
-#: What separates a response header's tokens, where a short secret is looked for.
-_HEADER_TOKENS = re.compile(r'[\s,;]+')
+#: What separates a response header's tokens, where a short secret is looked
+#: for: list and parameter separators, and the ``=``, ``&`` and ``?`` of a
+#: cookie's assignment or an echoed query, so a value assigned there is a token.
+_HEADER_TOKENS = re.compile(r'[\s,;=&?]+')
+
+#: Response headers a body cannot be read without: one that holds a secret
+#: withholds the response, rather than relaying the body without it.
+#: (``transfer-encoding`` is hop-by-hop and never relayed in any case.)
+_REPRESENTATION = frozenset({b'content-encoding', b'content-type', b'content-length', b'transfer-encoding'})
 
 #: The scheme of the request a connection is opened for, set by the public
 #: transport around each request and read where the connection is opened.
@@ -194,7 +201,7 @@ class Traffic:
     Attributes:
         provider: The credential type's name.
         status: The status the engine got: the upstream's, or the proxy's own
-            when the upstream was not reached.
+            when the upstream was not reached or its response was withheld.
         bytes_out: Request body bytes sent upstream.
         bytes_in: Response body bytes relayed back, as they travelled (encoded).
         usage: The provider's own token counts, when a tap could read them.
@@ -496,7 +503,8 @@ class SecretTexts:
         Returns:
             True when a long secret's form is anywhere in it, or a short
             one's is the whole value or one of its tokens (split on
-            whitespace, ``,`` and ``;``).
+            whitespace, ``,``, ``;``, ``=``, ``&`` and ``?``: the value of
+            ``api_key=<key>`` or of an echoed query parameter is a token).
         """
         if any(text in value for text in self.anywhere):
             return True
@@ -540,8 +548,9 @@ def _upstream_headers(request: Request, ctype: CredentialType, rendered: Rendere
     """
     The headers sent upstream: the engine's, less hop-by-hop and credential-shaped ones, plus the type's.
 
-    The type's header rules judge this list (:func:`header_values_in`), so
-    every header the relay sets is set here. The one exception is the
+    The type's header rules judge this list (:func:`header_values_in`), with
+    the upstream's ``host`` before it (httpx writes that one from the URL),
+    so every header the relay sets is set here. The one exception is the
     ``content-length`` of a body rewritten to ask for usage, set once that
     body is read, which happens only for a request the rules let through.
 
@@ -658,7 +667,7 @@ def _takes_include_usage(upstream_path: str) -> bool:
     return path.rsplit('/', 1)[-1] == _INCLUDE_USAGE_ENDPOINT
 
 
-def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str, key_prefix: str = '') -> str:
+def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str, key_prefix: str = '') -> Optional[str]:
     """
     Point a redirect on the connection's own origin back through the proxy.
 
@@ -677,12 +686,19 @@ def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str, k
     Returns:
         The ``Location`` to relay: as it came when it does not parse
         (``http://a]b/x``, which httpx accepts and ``urlsplit`` refuses).
+        None, so the header is dropped as a header holding a secret is, for
+        a path that runs on from the key's prefix inside the key's own
+        segment (``/bot<key>abc``): the proxy has no path for it.
     """
 
-    def keyless(path: str) -> str:
-        # A path under the key's prefix is the proxy's path below it
+    def keyless(path: str) -> Optional[str]:
+        # A path under the key's prefix is the proxy's path below it: the
+        # prefix alone, or followed by "/", a query or a fragment. One that
+        # runs on in the key's segment is under no proxy path: None
         if key_prefix and path.startswith(key_prefix):
             path = path[len(key_prefix) :]
+            if path[:1] not in ('', '/', '?', '#'):
+                return None
         return path
 
     # Step 1: an absolute URL on the connection's own origin goes through the
@@ -699,6 +715,8 @@ def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str, k
             return value
         lead = f'{parts.scheme}:' if parts.scheme else ''
         rest = keyless('/' + value[len(f'{lead}//{parts.netloc}') :].lstrip('/'))
+        if rest is None:
+            return None
         return f'{proxy_base.rstrip("/")}/h/{provider}/{rest.lstrip("/")}'
 
     # Step 2: a path on the upstream's root is a path under the type's prefix.
@@ -706,6 +724,8 @@ def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str, k
     # type's root, which the route takes with its slash: /h/<type>/
     if value.startswith('/') and not value.startswith('//'):
         rest = keyless(value)
+        if rest is None:
+            return None
         if rest[:1] in ('', '?', '#'):
             rest = '/' + rest
         return f'/h/{provider}{rest}'
@@ -822,17 +842,22 @@ def create_http_app(
         # a header rule judges the credential written into a placement header,
         # never the value the engine put there. So a refusal comes in this
         # order: credential_incomplete or unsupported_credential (the
-        # placements), then request_not_allowed (the rules)
+        # placements), then request_not_allowed (the rules). The Host a rule
+        # sees is the upstream's: httpx writes it from this very URL as it
+        # builds the request (url.netloc), never the engine's Host
         try:
             rendered = render_auth(provider, grant)
             headers = _upstream_headers(request, provider, rendered)
-            check_request(provider, grant.targets, request.method, node_path, header_values_in(headers))
+            query = _upstream_query(request, provider, rendered)
+            url = httpx.URL(
+                f'{grant.origin.rstrip("/")}{rendered.path_prefix}{node_path}' + (f'?{query}' if query else '')
+            )
+            judged = [('host', url.netloc.decode('ascii')), *headers]
+            check_request(provider, grant.targets, request.method, node_path, header_values_in(judged))
         except Refused as refused:
             return _error(refused.status, refused.code, str(refused))
 
         # Step 5: the upstream request; a body streams only when the engine sends one
-        query = _upstream_query(request, provider, rendered)
-        url = f'{grant.origin.rstrip("/")}{rendered.path_prefix}{node_path}' + (f'?{query}' if query else '')
         has_body = (
             request.method not in _BODYLESS
             or 'content-length' in request.headers
@@ -970,23 +995,37 @@ def create_http_app(
 
             # Repeated headers (several Set-Cookie) are kept: the raw list, not a dict;
             # a redirect on the connection's own origin comes back through the
-            # proxy, and a header that still holds a secret (an upstream echoing
-            # its key) never reaches the engine
-            raw = _response_headers(response.headers.raw)
+            # proxy (one into the key's own path segment is dropped), and a
+            # header that still holds a secret (an upstream echoing its key)
+            # never reaches the engine
             proxy_base = str(request.base_url)
-            raw = [
-                (
-                    k,
-                    _rewrite_location(
-                        v.decode('latin-1'), grant.origin, provider.name, proxy_base, rendered.path_prefix
-                    ).encode('latin-1'),
-                )
-                if k == b'location'
-                else (k, v)
-                for k, v in raw
-            ]
             leaks = secret_texts(grant)
-            raw = [(k, v) for k, v in raw if not leaks.found_in(v.decode('latin-1'))]
+            raw: List[Tuple[bytes, bytes]] = []
+            withheld = False
+            for k, v in _response_headers(response.headers.raw):
+                if k == b'location':
+                    location = _rewrite_location(
+                        v.decode('latin-1'), grant.origin, provider.name, proxy_base, rendered.path_prefix
+                    )
+                    if location is None:
+                        continue
+                    v = location.encode('latin-1')
+                if not leaks.found_in(v.decode('latin-1')):
+                    raw.append((k, v))
+                elif k in _REPRESENTATION:
+                    withheld = True
+
+            # A body cannot be read without its representation headers: when
+            # one of them held a secret, the response is withheld whole,
+            # never relayed without it. The message names no header or value
+            if withheld:
+                traffic.status = 502
+                await release()
+                return _error(
+                    502,
+                    'response_withheld',
+                    f"The {provider.name} response was withheld: a header needed to read it held the connection's key",
+                )
             relayed = _RelayedResponse(body(), release, status_code=response.status_code)
             relayed.raw_headers = raw
         except BaseException:

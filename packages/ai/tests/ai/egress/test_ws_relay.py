@@ -165,19 +165,35 @@ def stack():
     )
 
     async def make_clients():
-        return create_upstream_client(http2=False), create_upstream_client(http2=False)
+        return (
+            create_upstream_client(http2=False),
+            create_upstream_client(http2=False),
+            create_upstream_client(http2=False, public_only=True),
+        )
 
     # the WebSocket relay asks through a cache, so a forget can be seen reaching an open socket
     cached = CachedIdentity(Identity())
-    http_client, ws_client = core.call(make_clients(), 5)
+    http_client, ws_client, public_client = core.call(make_clients(), 5)
     app = create_http_app(identity=Identity(), types=types, client=http_client)
     install_websocket_relay(app, identity=cached, types=types, client=ws_client)
     proxy = core.add_http_app('http', app, '127.0.0.1')
+    # the same relay over a client that checks every destination, as the
+    # cloud's proxy runs: the stand-in provider's ws://127.0.0.1 is refused
+    public_app = FastAPI()
+    install_websocket_relay(public_app, identity=cached, types=types, client=public_client)
+    public = core.add_http_app('public', public_app, '127.0.0.1')
     try:
-        yield {'proxy': f'http://127.0.0.1:{proxy.port}', 'state': state, 'core': core, 'identity': cached}
+        yield {
+            'proxy': f'http://127.0.0.1:{proxy.port}',
+            'public': f'http://127.0.0.1:{public.port}',
+            'state': state,
+            'core': core,
+            'identity': cached,
+        }
     finally:
         core.call(http_client.aclose(), 5)
         core.call(ws_client.aclose(), 5)
+        core.call(public_client.aclose(), 5)
         vanishing.shutdown()
         core.stop()
 
@@ -290,6 +306,20 @@ def test_a_handshake_that_does_not_check_out_is_refused_before_the_provider(stac
             with connect_ws(f'{stack["proxy"]}/ws/realtime/v1/realtime', client, headers=headers) as ws:
                 ws.receive_text()
     assert refused.value.response.status_code == 403
+
+
+# a handshake type, and a frame type whose socket opens before any grant
+@pytest.mark.parametrize('path, label', [('/ws/realtime/v1/realtime', LABEL), ('/ws/gw/gateway', None)])
+def test_a_refused_destination_refuses_the_handshake_before_the_provider(stack, path, label):
+    close = stack['state']['closes']['refused'] = {'event': threading.Event(), 'code': None}
+    with httpx.Client() as client:
+        with pytest.raises(WebSocketUpgradeError) as refused:
+            with connect_ws(f'{stack["public"]}{path}?tag=refused', client, headers=_hooks(label=label)) as ws:
+                ws.receive_text()
+    # a controlled refusal (a 403, as the HTTP lane's destination_refused), never an error
+    assert refused.value.response.status_code == 403
+    # the provider never saw a socket
+    assert not close['event'].wait(0.5)
 
 
 def test_a_connect_url_the_type_allows_opens(stack):
