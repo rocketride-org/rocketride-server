@@ -50,7 +50,7 @@ import itertools
 import asyncio
 import copy
 import time
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock, MagicMock
 
@@ -1747,14 +1747,16 @@ async def _crash(engine, exit_code=139) -> None:
 
 
 def _lister(ts, user):
-    """A TaskCommands stand-in listing as ``user``."""
-    return SimpleNamespace(
+    """A TaskCommands stand-in listing as ``user``, with the real rule of whose pipeline source it may read."""
+    lister = SimpleNamespace(
         _server=ts,
         _account_info=_account(user),
         build_response=lambda request, body: {'body': body},
         debug_message=MagicMock(),
         verify_team_permission=lambda team_id, perm: None,
     )
+    lister._reads_source = MethodType(TaskCommands._reads_source, lister)
+    return lister
 
 
 def _listed(response) -> List[tuple]:

@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-02T10:16:34.805Z
-// Source commit: fe954e2c330462c6001d54099a2f260b83880c5f
+// Generated:     2026-12-02T11:53:26.076Z
+// Source commit: 05189c7ee0f41d6d942a7c98c3bbc64fe8edec4f
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -2514,6 +2514,11 @@ export interface LogStreamEntry extends LogChaptersResult {
     ownerKind: "user" | "team";
     /** The owner string to pass back as `LogStreamRef.owner`. */
     owner: string;
+    /**
+     * A pinned version's continuum (C.36): the version to pass back as
+     * `LogStreamRef.version`. Absent on the published version's continuum.
+     */
+    version?: number;
 }
 /** Response of `client.log.streams()`; never-logged scopes are absent. */
 export interface LogStreamsResult {
@@ -3674,6 +3679,13 @@ interface TaskRunningEntry {
     projectId: string;
     /** Source component entry point. */
     source: string;
+    /**
+     * The control the row is about (its registry key, the `token` its calls
+     * send): the `controlId` its later `begin`, `end` and `restart` carry, so
+     * a list seeded from the snapshot keeps up with them. Absent from a server
+     * that predates it.
+     */
+    controlId?: string;
 }
 interface TaskEventRunning {
     action: "running";
@@ -3687,6 +3699,12 @@ interface TaskEventBegin {
     projectId: string;
     /** Source component identifier. */
     source: string;
+    /**
+     * The control whose run began: one copy is sent per receiving control,
+     * stamped with it. Key a list of running controls by it, since one
+     * `projectId` + `source` can have several live controls at once.
+     */
+    controlId?: string;
 }
 interface TaskEventEnd {
     action: "end";
@@ -3705,6 +3723,8 @@ interface TaskEventEnd {
      * last hold go). Absent when the run ended on its own.
      */
     reason?: string;
+    /** The control whose run ended: drop the running entry it names, whatever the reason. */
+    controlId?: string;
 }
 interface TaskEventRestart {
     action: "restart";
@@ -3714,6 +3734,8 @@ interface TaskEventRestart {
     projectId: string;
     /** Source component identifier. */
     source: string;
+    /** The control that was restarted. */
+    controlId?: string;
 }
 /** Discriminated union of all apaevt_task event body shapes. */
 export type TaskEvent = TaskEventRunning | TaskEventBegin | TaskEventEnd | TaskEventRestart;
@@ -6496,16 +6518,17 @@ declare class LogApi {
      */
     chapters(stream: LogStreamRef): Promise<LogChaptersResult>;
     /**
-     * Lists the published-version continuum of one source in each scope you may read, each with its chapters.
+     * Lists the continua of one source in each scope you may read, each with its chapters.
      *
      * Covers your own dev stream, your own @me deploy stream, the deploy
      * stream of each team you can monitor, and the organization's for an org
      * admin. A pinned version's run (`:<version>`) logs into a continuum of
-     * its own, which this does not list: open it with `version` on the
-     * stream reference. Never-logged scopes are absent.
+     * its own: each scope lists its published version's continuum first,
+     * then each pinned version's, ascending, carrying `version` (pass it back
+     * on the stream reference to open that one). Never-logged streams are absent.
      *
      * @param identity - Source identity (projectId + source); the scopes come from your permissions.
-     * @returns One entry per readable stream: the `chapters()` body tagged with `teamId`, `teamName`, `runKind` and `ownerKind`.
+     * @returns One entry per readable stream: the `chapters()` body tagged with `teamId`, `teamName`, `runKind`, `ownerKind` and `owner`, and `version` on a pinned version's.
      */
     streams(identity: LogStreamIdentity): Promise<LogStreamsResult>;
     /**
@@ -7293,6 +7316,9 @@ export declare class RocketRideClient extends DAPClient {
      * NOT substituted, so no secrets are included in the response.
      *
      * @param token - The control id returned by {@link getTaskToken} or a `use()` result.
+     * A run of another organization's published pipeline is refused: only the
+     * publisher's organization reads a published pipeline's source.
+     *
      * @returns The unresolved pipeline dict, or undefined if the task is not found.
      */
     getTaskPipeline(token: string): Promise<Record<string, unknown> | undefined>;

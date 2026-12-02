@@ -954,10 +954,23 @@ class TaskControl:
             request that would start or join the engine the restart moved it
             to waits for it, so the moved run's ``end`` reaches every listener
             before the new engine's ``begin`` can. Set too while a request
-            that joined a running engine tells the control's ``begin``, so a
-            later move's ``end`` never overtakes it. Only whoever set it
-            clears it: a later restart of the control waits for it before
-            setting its own.
+            that joined a running engine, or a new control's start that
+            attached to one, tells the control's ``begin``, so a later move's
+            ``end`` never overtakes it. Only whoever set it clears it: a later
+            restart of the control waits for it before setting its own.
+        lifecycle: Held while one task-lifecycle event of the control
+            (``apaevt_task`` begin, end or restart) goes out to every
+            connection (``TaskServer.broadcast_task_event``). The server and
+            the engine send them from separate tasks; under it the next one
+            waits for the whole fan-out of the one before, so no connection
+            hears them in another order, and one the control no longer takes
+            is dropped there.
+        run_ended: Whether the last lifecycle event delivered to the control
+            was an ``end`` (its engine's or the server's), recorded under
+            ``lifecycle``: a ``begin`` or ``restart`` clears it. The server's
+            own ``end`` (a removal, a restart's move) goes out only while it
+            is False, so no listener hears a run end twice, whatever state
+            the engine is in.
     """
 
     # Display id: the address
@@ -1115,6 +1128,14 @@ class TaskControl:
     # the moved run's end is told first, and a later restart waits for either
     # before setting its own
     restarting: Optional[asyncio.Event] = field(default=None, repr=False, compare=False)
+
+    # Held while one task-lifecycle event of this control (begin, end,
+    # restart) goes out to every connection, so the next one starts only
+    # after it: no connection hears two of them in another order
+    lifecycle: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
+
+    # Whether the last lifecycle event delivered to this control was an end
+    run_ended: bool = field(default=False, repr=False, compare=False)
 
     @property
     def owner_type(self) -> str:

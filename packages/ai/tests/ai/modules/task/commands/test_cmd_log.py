@@ -385,6 +385,15 @@ async def _write_run(kind, store, tmp_path):
     await writer.end_run('ok')
 
 
+async def _write_pinned_team_run(version, store, tmp_path):
+    """One completed run of the team's pinned ``version`` (C.36), with a single output event."""
+    writer = await open_deploy_writer(store, str(tmp_path), version=version)
+    stamp, _, _ = make_stamp(100)
+    writer.append(stamp(output_event(f'v{version}-run')))
+    await writer._drain_uploads()
+    await writer.end_run('ok')
+
+
 def _conn(*team_permissions):
     """A caller holding ``team_permissions`` on TEAM_UUID; none = no team membership."""
     teams = [{'id': TEAM_UUID, 'name': 'Production', 'permissions': list(team_permissions)}] if team_permissions else []
@@ -439,6 +448,33 @@ class TestStreams:
         with pytest.raises(PermissionError):
             await _streams(conn)
         conn.verify_permission.assert_called_once_with('task.monitor')
+
+    @pytest.mark.asyncio
+    async def test_each_pinned_version_a_scope_logged_follows_its_published_stream(self, real_store, tmp_path):
+        """R15: a pinned version's continuum (C.36) is listed with its ``version``, after the published one."""
+        await _write_run('team', real_store, tmp_path)
+        for version in (12, 3):
+            await _write_pinned_team_run(version, real_store, tmp_path)
+        conn = _conn('task.monitor')
+
+        streams = await _streams(conn)
+
+        assert [(s['teamId'], s.get('version')) for s in streams] == [
+            (TEAM_UUID, None),
+            (TEAM_UUID, 3),
+            (TEAM_UUID, 12),
+        ]
+        assert all(len(s['chapters']) == 1 and s['completed'] for s in streams)
+        # Each entry is enough to read its own stream
+        page = await conn._reader_for(
+            {'projectId': PROJECT, 'source': SOURCE, 'teamId': TEAM_UUID, 'version': 12}
+        ).read(from_seq=1)
+        assert [e['body']['output'] for e in page['events'] if e.get('event') == 'output'] == ['v12-run']
+
+    @pytest.mark.asyncio
+    async def test_a_pinned_version_is_listed_where_the_published_one_never_ran(self, real_store, tmp_path):
+        await _write_pinned_team_run(7, real_store, tmp_path)
+        assert [(s['teamId'], s.get('version')) for s in await _streams(_conn('task.monitor'))] == [(TEAM_UUID, 7)]
 
     @pytest.mark.asyncio
     async def test_a_failed_read_surfaces_instead_of_dropping_the_scope(self, real_store, tmp_path, monkeypatch):

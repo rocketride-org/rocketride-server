@@ -494,6 +494,9 @@ class RocketRideClient(
         Args:
             token: Task token returned by :meth:`get_task_token`.
 
+        A run of another organization's published pipeline is refused: only
+        the publisher's organization reads a published pipeline's source.
+
         Returns:
             The unresolved pipeline dict, or None if the task is not found.
         """
