@@ -1051,10 +1051,10 @@ def test_the_engine_debit_names_the_app_its_run_was_started_for(fake_psutil, no_
         status.tokens.cpu_utilization = 2.0
         asyncio.run(tm._report_to_billing_system())
 
-    # No app: no app_id argument at all, so an older ledger still takes the debit
-    assert [(row.get('app_id'), 'app_id' in row, row['context']['app_id']) for row in rows] == [
-        ('store.viewer', True, 'store.viewer'),
-        (None, False, None),
+    # Always named (None for no app): the SaaS debit contract test reads this call's keywords
+    assert [(row['app_id'], row['context']['app_id']) for row in rows] == [
+        ('store.viewer', 'store.viewer'),
+        (None, None),
     ]
     # The owner who is debited is the same with and without an app
     assert [(row['org_id'], row['user_id'], row['team_id']) for row in rows] == [('org-1', 'user-a', 'team-1')] * 2

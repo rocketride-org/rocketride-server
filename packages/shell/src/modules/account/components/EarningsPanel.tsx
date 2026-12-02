@@ -29,9 +29,10 @@ import { MiniCard, MiniContainer } from '../../../components/mini-card/MiniCard'
 import { CardDataGrid } from '../../../components/data-grid/CardDataGrid';
 import { badgeEl, monoEl, mutedEl } from '../../../components/data-grid/defaults';
 import type { CellBadgeVariant, GridColumnDefinition } from '../../../components/data-grid/defaults';
-import { earningsGridRows, formatCents, formatCount, payoutRows, periodOfDay, shiftPeriod, utcDay } from './billingReads';
+import { earningsGridRows, formatCents, formatCount, payoutRows, periodOfDay, shiftPeriod } from './billingReads';
 import type { EarningsGridRow, EarningsReply, EarningsState, IBillingReads, Payout, PayoutRow } from './billingReads';
 import { useBillingRead } from './useBillingRead';
+import { useUtcToday } from './useUtcToday';
 
 // =============================================================================
 // STYLES
@@ -133,8 +134,9 @@ export interface IEarningsPanelProps {
  * @returns The panel.
  */
 export const EarningsPanel: React.FC<IEarningsPanelProps> = ({ reads, refreshKey }) => {
-	// The last twelve months, the current one included (UTC).
-	const thisPeriod = periodOfDay(utcDay(new Date()));
+	// The last twelve months, the current one included (UTC). The UTC day is
+	// re-read at midnight, so a panel left open moves into a new month.
+	const thisPeriod = periodOfDay(useUtcToday(refreshKey));
 	const earnings = useBillingRead<EarningsReply>(() => reads.earnings(shiftPeriod(thisPeriod, 1 - MONTHS_SHOWN), thisPeriod), [reads, refreshKey, thisPeriod]);
 	const payouts = useBillingRead<Payout[]>(() => reads.payouts(), [reads, refreshKey]);
 

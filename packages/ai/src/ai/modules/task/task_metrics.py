@@ -1298,9 +1298,6 @@ class TaskMetrics:
                 # none), as the usage rows carry it
                 'app_id': self.app_id or None,
             }
-            # The app is passed only when there is one, so a ledger that
-            # predates app attribution still takes the write
-            app_kwargs = {'app_id': self.app_id} if self.app_id else {}
             for resource, description, amount in token_totals:
                 # A line attribution brought to zero still REPLACES the row an
                 # earlier report wrote, else the owner keeps paying what the
@@ -1319,7 +1316,10 @@ class TaskMetrics:
                     idempotency_key=idem_key,
                     context=context,
                     description=description,
-                    **app_kwargs,
+                    # Every keyword spelled out: the SaaS contract test reads
+                    # this call to refuse a server pin whose ledger facade
+                    # does not take app_id yet (test_debit_contract.py)
+                    app_id=self.app_id or None,
                 )
                 # Bookkept only once the write is through: a zero replacement
                 # that failed stays eligible for the next report
