@@ -30,6 +30,7 @@
 		"src/**/*.tsx",
 		"src/providers/views/**",
 		"src/shared/util/mount.ts",
-		"src/test/devToolFrameMount.test.ts"
+		"src/test/devToolFrameMount.test.ts",
+		"src/test/devToolPrefs.test.ts"
 	]
 }

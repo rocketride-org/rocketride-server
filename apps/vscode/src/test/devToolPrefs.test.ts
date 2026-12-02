@@ -28,18 +28,27 @@
 // The full app runs in the browser shell and persists `app:<id>` to the
 // engine's `.workspace/` file; a VS Code dev-tool frame mirrors the same
 // partition through the extension host's prefs mirror. The engine file is
-// faked as an in-memory disk behind the client's fsReadJson/fsWriteJson.
+// faked as an in-memory disk behind the client's fsReadJson/fsWriteJson. The
+// shared app's shell stub serves the webview realm's prefs hub over the bus a
+// test installs; it must load before anything imports 'shell'.
 // =============================================================================
 
+import '../../../shared/scripts/stub-shell.cjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { usePrefs } from 'shell';
+import type { DevToolProps } from 'shell';
+import type { IPrefsBus } from 'shell/src/components/workspace/prefsStore';
+import { toolPrefsStore } from 'shared/tools/core/ToolPrefsProvider';
+import { DevToolFrameMount } from '../providers/views/devtool/DevToolFrameMount';
 import { createOpBus } from 'shell/src/ops/busOps';
 import { createRetainedRegistry } from 'shell/src/ops/retained';
 import { createMirroredPrefsStore } from 'shell/src/components/workspace/prefsStore';
 import { WorkspaceStore, appPartition } from 'shell/src/workspace/workspaceStore';
 import { startPrefsMirror } from '../providers/toolhost/prefsMirror';
-import type { ConnectionManager } from '../connection/connection';
+import type { IPrefsMirrorConnection } from '../providers/toolhost/prefsMirror';
 
 /** A client whose workspace files live in one in-memory disk. */
 function engineClient(disk: Map<string, string>): never {
@@ -73,10 +82,10 @@ function devToolFrame(disk: Map<string, string>) {
 	const bus = createOpBus();
 	const retained = createRetainedRegistry();
 	const client = engineClient(disk);
-	const connectionManager = { getClient: () => client, isConnected: () => true, on: () => {}, off: () => {} } as unknown as ConnectionManager;
+	const connectionManager: IPrefsMirrorConnection = { getClient: () => client, isConnected: () => true, on: () => {}, off: () => {} };
 	const mirror = startPrefsMirror({ bus, retained, connectionManager });
-	const frame = createMirroredPrefsStore({ subscribe: (topic, cb) => retained.subscribe(topic, cb), emitOp: (op, params) => bus.emitOp(op, params) }, appPartition('sql'));
-	return { host: mirror.store, frame: frame.store };
+	const webview: IPrefsBus = { subscribe: (topic, cb) => retained.subscribe(topic, cb), emitOp: (op, params) => bus.emitOp(op, params) };
+	return { host: mirror.store, webview, frame: createMirroredPrefsStore(webview, appPartition('sql')).store };
 }
 
 test('a VS Code dev-tool frame reads what the full app wrote', async () => {
@@ -86,9 +95,15 @@ test('a VS Code dev-tool frame reads what the full app wrote', async () => {
 	app.flushNow();
 	await tick();
 
-	const { frame } = devToolFrame(disk);
-	await frame.ready;
-	assert.equal(frame.get('sql.lastQuery'), 'SELECT 1');
+	const { webview } = devToolFrame(disk);
+	(globalThis as { __shellTestPrefsBus?: IPrefsBus }).__shellTestPrefsBus = webview;
+	const Frame: React.FC<DevToolProps> = () => React.createElement(React.Fragment, null, String(usePrefs().getPref('sql.lastQuery')));
+	const view = (): string => renderToStaticMarkup(
+		React.createElement(DevToolFrameMount, { appId: 'sql', Frame, channel: {} as DevToolProps['channel'] }),
+	);
+	view();
+	await toolPrefsStore('sql').ready;
+	assert.equal(view(), 'SELECT 1');
 });
 
 test('the full app reads what a VS Code dev-tool frame wrote', async () => {

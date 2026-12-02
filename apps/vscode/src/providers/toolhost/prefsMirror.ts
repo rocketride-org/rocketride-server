@@ -29,7 +29,7 @@ import type { Partition } from 'shell/src/workspace/workspaceStore';
 import { prefsTopic, settingsTopic } from 'shell/src/components/workspace/prefsStore';
 import type { HostOpMap } from 'shared/ops/hostOps';
 import type { IRetainedRegistry } from 'shell/src/ops/retained';
-import type { ConnectionManager } from '../../connection/connection';
+import type { RocketRideClient } from 'rocketride';
 
 /** What the mirror needs from the host. */
 export interface IPrefsMirrorDeps {
@@ -38,7 +38,15 @@ export interface IPrefsMirrorDeps {
 	/** The root's retained registry — where the per-partition topics live. */
 	retained: IRetainedRegistry;
 	/** The development connection; the store writes through its client. */
-	connectionManager: ConnectionManager;
+	connectionManager: IPrefsMirrorConnection;
+}
+
+/** What the mirror reads from the development connection (the ConnectionManager). */
+export interface IPrefsMirrorConnection {
+	getClient(): RocketRideClient | undefined;
+	isConnected(): boolean;
+	on(event: string, listener: () => void): unknown;
+	off(event: string, listener: () => void): unknown;
 }
 
 /**
