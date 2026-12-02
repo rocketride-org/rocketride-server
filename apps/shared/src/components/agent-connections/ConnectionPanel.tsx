@@ -29,7 +29,9 @@
  * by the node-config form itself, so a secret is masked with Replace, an enum
  * opens its branch's fields, an upload takes a key file and an `oauth2`
  * field is a sign-in button, exactly as in a node's configuration. "Test
- * connection" is a body verb.
+ * connection" is a body verb. Opened by the Connections landing's Add
+ * Connection, its first field is the Service (the form's own select): the
+ * picked service's fields follow, and the connection is the person's own.
  *
  * The footer contract: [Delete] on the left (edit only); [Save] / [Add
  * connection] appears on the first change, left of a stationary [Cancel]; a
@@ -47,6 +49,7 @@ import type { INodeConfigFormHandle } from '../node-config/NodeConfigForm';
 import type { IConfigTree, INodeSchema } from '../node-config/model';
 import { OAuthEnvProvider } from '../node-config/OAuthEnvContext';
 import type { IOAuthEnv } from '../node-config/OAuthEnvContext';
+import EnumWidget from '../node-config/widgets/EnumWidget';
 import PropertyField from '../node-config/widgets/PropertyField';
 import { ConnectionTestView } from './ConnectionTestView';
 import { CREDENTIAL_NAME_HINT, credentialNamePlaceholder, credentialNameProblem, errorMessage, signInRequired } from './connectionForm';
@@ -61,6 +64,12 @@ import { TypeTile } from './TypeTile';
 
 /** The name field's element id. */
 const NAME_ID = 'rr-connection-name';
+
+/** The Service field's element id (adding from the Connections landing). */
+const SERVICE_ID = 'rr-connection-service';
+
+/** The tile's word before a service is picked. */
+const NEW_CONNECTION_LABEL = 'Connection';
 
 /** No OAuth environment: a sign-in's grant returns to a node, not to this panel, so its button renders disabled. */
 const NO_OAUTH: IOAuthEnv = { oauth2RootUrl: '', oauthReturnUrl: '' };
@@ -132,8 +141,10 @@ export interface IConnectionActions {
 
 /** Props for {@link ConnectionPanel}. */
 export interface IConnectionPanelProps {
-	/** The connection's type (its fields generate the form). */
-	type: IConnectionType;
+	/** The connection's type (its fields generate the form); absent when `services` lets the person pick it. */
+	type?: IConnectionType;
+	/** Adding from the Connections landing: the services to pick from, in a Service field first; the picked one's fields follow. */
+	services?: IConnectionType[];
 	/** The level a new connection is added to, or the edited one's level. */
 	level: LevelRef;
 	/** The connection being edited; absent to add one. */
@@ -155,6 +166,16 @@ export interface IConnectionPanelProps {
 /** Which confirmation is up. */
 type Confirm = 'discard' | 'delete' | null;
 
+/**
+ * The Service field's options: every service, by label.
+ *
+ * @param services - The services.
+ * @returns `[type, label]` pairs.
+ */
+function serviceOptions(services: readonly IConnectionType[]): Array<[unknown, string]> {
+	return [...services].sort((a, b) => a.label.localeCompare(b.label)).map((service): [unknown, string] => [service.type, service.label]);
+}
+
 // =============================================================================
 // COMPONENT
 // =============================================================================
@@ -165,10 +186,13 @@ type Confirm = 'discard' | 'delete' | null;
  * @param props - {@link IConnectionPanelProps}.
  * @returns The panel.
  */
-export function ConnectionPanel({ type, level, connection, ctx, forNode, actions, onCreated, onDeleted, onClose }: IConnectionPanelProps): ReactElement {
+export function ConnectionPanel({ type: givenType, services, level, connection, ctx, forNode, actions, onCreated, onDeleted, onClose }: IConnectionPanelProps): ReactElement {
 	const formRef = useRef<INodeConfigFormHandle | null>(null);
 	const editing = connection !== undefined;
-	const fields = type.fields;
+	// The service: the one given, or the one picked in the Service field (none yet: no fields, nothing to add)
+	const [picked, setPicked] = useState('');
+	const type = givenType ?? services?.find((candidate) => candidate.type === picked);
+	const fields = type?.fields ?? null;
 
 	// The baseline the form opened with (moved by a Save that keeps the panel open)
 	const [baseline, setBaseline] = useState(() => ({ name: connection?.name ?? '', config: configOfConnection(connection, fields), connection }));
@@ -210,7 +234,7 @@ export function ConnectionPanel({ type, level, connection, ctx, forNode, actions
 		try {
 			if (!current) {
 				// Step 1 (add): create, then hand it back; the opener closes this panel
-				if (!fields) return;
+				if (!fields || !type) return;
 				const created = await actions.create(buildConnectionCreate(type.type, level, name, fields, values));
 				onCreated?.(created);
 				return;
@@ -243,8 +267,8 @@ export function ConnectionPanel({ type, level, connection, ctx, forNode, actions
 
 	/** Test: a saved connection by id while the form is unchanged, a new one by what is typed. */
 	const handleTest = async (): Promise<void> => {
-		// One test at a time, none over unsaved edits; its earlier result cleared while it runs, and the result keeps the form it ran against
-		if (busy || !testable.enabled) return;
+		// One test at a time, none over unsaved edits or before a service is picked; its earlier result cleared while it runs, and the result keeps the form it ran against
+		if (busy || !testable.enabled || !type) return;
 		setBusy('testing');
 		setTested(null);
 		const against = { config, baseline };
@@ -273,6 +297,17 @@ export function ConnectionPanel({ type, level, connection, ctx, forNode, actions
 			setError(errorMessage(caught));
 			setBusy(null);
 		}
+	};
+
+	/**
+	 * A service picked in the Service field: its fields replace the last one's, empty.
+	 *
+	 * @param value - The type picked.
+	 */
+	const handlePick = (value: string): void => {
+		setPicked(value);
+		setConfig({});
+		setTested(null);
 	};
 
 	/** Cancel: a dirty form asks first; silent discard is banned. */
@@ -309,9 +344,9 @@ export function ConnectionPanel({ type, level, connection, ctx, forNode, actions
 				open
 				contained
 				onClose={onClose}
-				avatar={<TypeTile label={type.label} size={28} />}
-				title={connectionPanelTitle(type.label, current)}
-				subtitle={`${type.label} · for ${levelHeading(level, ctx)}`}
+				avatar={<TypeTile label={type?.label ?? NEW_CONNECTION_LABEL} size={28} />}
+				title={type ? connectionPanelTitle(type.label, current) : 'New connection'}
+				subtitle={type ? `${type.label} · for ${levelHeading(level, ctx)}` : `for ${levelHeading(level, ctx)}`}
 				width={RECORD_PANEL_WIDTH}
 				dirty={dirty}
 				busy={busy !== null}
@@ -324,33 +359,43 @@ export function ConnectionPanel({ type, level, connection, ctx, forNode, actions
 					</div>
 				)}
 
+				{/* Adding from the landing: the service first; its fields follow once picked */}
+				{services && (
+					<PropertyField id={SERVICE_ID} title="Service" required>
+						<EnumWidget id={SERVICE_ID} options={serviceOptions(services)} value={picked || undefined} required disabled={busy !== null} onChange={(value) => handlePick(String(value))} />
+					</PropertyField>
+				)}
+
 				<PropertyField id={NAME_ID} title="Name" description={CREDENTIAL_NAME_HINT} required error={nameProblem}>
-					<InputField id={NAME_ID} value={name} placeholder={credentialNamePlaceholder(type.type)} disabled={busy !== null} aria-invalid={nameProblem ? true : undefined} aria-describedby={nameProblem ? `${NAME_ID}-error ${NAME_ID}-help` : `${NAME_ID}-help`} data-rr-autofocus={!editing || undefined} onChange={(event) => setName(event.target.value)} />
+					<InputField id={NAME_ID} value={name} placeholder={credentialNamePlaceholder(type?.type ?? 'connection')} disabled={busy !== null} aria-invalid={nameProblem ? true : undefined} aria-describedby={nameProblem ? `${NAME_ID}-error ${NAME_ID}-help` : `${NAME_ID}-help`} data-rr-autofocus={(!editing && !services) || undefined} onChange={(event) => setName(event.target.value)} />
 				</PropertyField>
 
-				{/* The type's own fields, generated from its property definitions */}
-				{fields ? (
-					<OAuthEnvProvider value={NO_OAUTH}>
-						<NodeConfigForm ref={formRef} schema={schema} config={config} onChange={setConfig} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={busy !== null} />
-					</OAuthEnvProvider>
-				) : (
-					<Banner variant="warning">The fields of a {type.label} connection are not available here yet.</Banner>
-				)}
+				{/* The type's own fields, generated from its property definitions (a picked service's anew) */}
+				{type &&
+					(fields ? (
+						<OAuthEnvProvider value={NO_OAUTH}>
+							<NodeConfigForm key={type.type} ref={formRef} schema={schema} config={config} onChange={setConfig} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={busy !== null} />
+						</OAuthEnvProvider>
+					) : (
+						<Banner variant="warning">The fields of a {type.label} connection are not available here yet.</Banner>
+					))}
 
 				{needsSignIn && (
 					<div style={styles.bannerGap}>
-						<Banner variant="warning">A {type.label} sign-in cannot be completed here yet, so this kind of connection cannot be added here.</Banner>
+						<Banner variant="warning">A {type?.label} sign-in cannot be completed here yet, so this kind of connection cannot be added here.</Banner>
 					</div>
 				)}
 
 				{/* Test is a verb, not a field: it runs at once and changes nothing */}
-				<div style={styles.testRow}>
-					<Button variant="secondary" small disabled={busy !== null || !testable.enabled} onClick={() => void handleTest()}>
-						{busy === 'testing' ? 'Testing…' : 'Test connection'}
-					</Button>
-					{testable.hint && <span style={styles.testHint}>{testable.hint}</span>}
-					{verdict && <ConnectionTestView typeLabel={type.label} result={verdict} />}
-				</div>
+				{type && (
+					<div style={styles.testRow}>
+						<Button variant="secondary" small disabled={busy !== null || !testable.enabled} onClick={() => void handleTest()}>
+							{busy === 'testing' ? 'Testing…' : 'Test connection'}
+						</Button>
+						{testable.hint && <span style={styles.testHint}>{testable.hint}</span>}
+						{verdict && <ConnectionTestView typeLabel={type.label} result={verdict} />}
+					</div>
+				)}
 
 				{current && current.usedBy !== undefined && <div style={styles.usedBy}>Used by {current.usedBy} node choice(s).</div>}
 

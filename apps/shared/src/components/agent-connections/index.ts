@@ -34,4 +34,4 @@ export type { AgentConnectionsApi, IAgent, IAgentNode, IAgentConnectionsContext,
 export { sdkAgentConnectionsApi } from './sdkApi';
 export type { IAgentConnectionsClient } from './sdkApi';
 export { createAgentConnectionsStore } from './store';
-export type { AgentConnectionsStore, IStoreState, INavEntry, Pill } from './store';
+export type { AgentConnectionsStore, IStoreState, INavEntry } from './store';

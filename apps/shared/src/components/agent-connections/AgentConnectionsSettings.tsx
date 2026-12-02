@@ -26,10 +26,10 @@
  *
  * One nav group at order 25 (after Environment Variables). It is not called
  * "Connections": VS Code's Settings already has a Connections group for the
- * Development / Deployment servers. A pill bar (Agents | Connections) at the
- * top of every page switches what the group lists: the agents (each with a
- * red count of nodes needing attention), or the services connections are
- * made for. "Agent" is the UI word for a pipeline.
+ * Development / Deployment servers. Its first entry, "Connections", is the
+ * landing: the services the person has connections to, each opening its
+ * service page, and Add Connection. The agents follow, each with a red count
+ * of nodes needing attention. "Agent" is the UI word for a pipeline.
  *
  * Mounting: a host calls {@link registerAgentConnectionsSettings} once per
  * realm (the cloud's pipeline builder, VS Code's settings tab). It registers a
@@ -38,28 +38,21 @@
  * overlay included, which cannot import shared code itself.
  */
 
-import { CSSProperties, ReactElement, useEffect, useSyncExternalStore } from 'react';
-import { Banner, Button, BxGridAlt, ConnectionManager, EmptyState, ToggleGroup, commonStyles, registerSettingsSections } from 'shell';
-import type { ISettingsRichContext, SettingsRichSection, SettingsSectionSource } from 'shell';
+import { CSSProperties, ReactElement, useSyncExternalStore } from 'react';
+import { Banner, Button, BxGridAlt, BxLockOpen, ConnectionManager, EmptyState, commonStyles, registerSettingsSections } from 'shell';
+import type { SettingsRichSection, SettingsSectionSource } from 'shell';
 
 import type { AgentConnectionsApi } from './api';
 import { AgentPage } from './AgentPage';
+import { LandingPage } from './LandingPage';
 import { sdkAgentConnectionsApi } from './sdkApi';
 import type { IAgentConnectionsClient } from './sdkApi';
-import { ServicePage } from './ServicePage';
-import { AGENT_CONNECTIONS_GROUP, AGENT_CONNECTIONS_ORDER, createAgentConnectionsStore, listedTypes } from './store';
-import type { AgentConnectionsStore, INavEntry, Pill } from './store';
-import { TypeTile } from './TypeTile';
+import { AGENT_CONNECTIONS_GROUP, AGENT_CONNECTIONS_ORDER, createAgentConnectionsStore } from './store';
+import type { AgentConnectionsStore, INavEntry } from './store';
 
 // =============================================================================
 // CONSTANTS
 // =============================================================================
-
-/** The pill bar's options: "Agent" is the UI word for a pipeline. */
-const PILLS: Array<{ id: Pill; label: string }> = [
-	{ id: 'agents', label: 'Agents' },
-	{ id: 'services', label: 'Connections' },
-];
 
 /** The section source's id (one per realm). */
 export const AGENT_CONNECTIONS_SOURCE_ID = 'agent-connections';
@@ -69,12 +62,6 @@ export const AGENT_CONNECTIONS_SOURCE_ID = 'agent-connections';
 // =============================================================================
 
 const styles = {
-	// The pill bar above the page header.
-	pills: {
-		padding: '20px 24px 0',
-		display: 'flex',
-	} as CSSProperties,
-
 	// The page body's gutter when it is not a full page (loading, empty, error).
 	content: {
 		...commonStyles.tabContent,
@@ -112,37 +99,17 @@ export interface IAgentConnectionsPageProps {
 	store: AgentConnectionsStore;
 	/** The nav entry this page shows. */
 	entry: INavEntry;
-	/** In-page navigation (the settings page's), for the pill bar. */
-	navigate?: (sectionId: string) => void;
 }
 
 /**
- * One page of the group: the pill bar, then an agent's page, a service's
- * page, or the landing state (loading, not connected, failed, nothing yet).
+ * One page of the group: the Connections landing or an agent's page, or the
+ * state while there is neither (loading, not connected, failed).
  *
  * @param props - {@link IAgentConnectionsPageProps}.
  * @returns The page.
  */
-export function AgentConnectionsPage({ store, entry, navigate }: IAgentConnectionsPageProps): ReactElement {
+export function AgentConnectionsPage({ store, entry }: IAgentConnectionsPageProps): ReactElement {
 	const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
-
-	// This page is what the person sees: the store's landing id and pill memory follow it
-	useEffect(() => {
-		store.noteActive(entry.id);
-	}, [store, entry.id]);
-
-	// The pill the page belongs to
-	const pill: Pill = entry.page.kind === 'agent' ? 'agents' : entry.page.kind === 'service' ? 'services' : entry.page.pill;
-
-	/**
-	 * A pill switched: the group lists the other kind and the page moves to its section.
-	 *
-	 * @param next - The pill.
-	 */
-	const handlePill = (next: Pill): void => {
-		const target = store.setPill(next);
-		navigate?.(target);
-	};
 
 	// A reload that failed while data stays on screen: why, with Retry
 	const reloadError =
@@ -161,9 +128,6 @@ export function AgentConnectionsPage({ store, entry, navigate }: IAgentConnectio
 
 	return (
 		<div>
-			<div style={styles.pills}>
-				<ToggleGroup options={PILLS} value={pill} onChange={handlePill} />
-			</div>
 			{reloadError}
 			<PageBody store={store} entry={entry} />
 		</div>
@@ -179,7 +143,7 @@ interface IPageBodyProps {
 }
 
 /**
- * The page under the pill bar.
+ * The page under the reload's failure, if any.
  *
  * @param props - {@link IPageBodyProps}.
  * @returns The body.
@@ -188,16 +152,12 @@ function PageBody({ store, entry }: IPageBodyProps): ReactElement {
 	const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
 	const data = state.data;
 
-	// Step 1: an agent's or a service's page, while it is still listed
+	// Step 1: the landing, or an agent's page while it is still listed
+	if (data && entry.page.kind === 'landing') return <LandingPage ctx={data.ctx} types={data.types} connections={data.connections} actions={store.actions} />;
 	if (data && entry.page.kind === 'agent') {
 		const key = entry.page.key;
 		const agent = data.agents.find((candidate) => candidate.key === key);
 		if (agent) return <AgentPage agent={agent} ctx={data.ctx} connections={data.connections} types={data.types} actions={store.actions} />;
-	}
-	if (data && entry.page.kind === 'service') {
-		const typeId = entry.page.type;
-		const type = listedTypes(data.types, data.connections, data.agents).find((candidate) => candidate.type === typeId);
-		if (type) return <ServicePage type={type} ctx={data.ctx} connections={data.connections} actions={store.actions} />;
 	}
 
 	// Step 2: no server to ask
@@ -234,15 +194,10 @@ function PageBody({ store, entry }: IPageBodyProps): ReactElement {
 		);
 	}
 
-	// Step 5: nothing to list for this pill
-	const agents = entry.page.kind === 'agent' || (entry.page.kind === 'landing' && entry.page.pill === 'agents');
+	// Step 5: an agent no longer listed (its last credentialed node removed)
 	return (
 		<div style={styles.content}>
-			{agents ? (
-				<EmptyState title="No agent connects to a service yet" description="When an agent has a node that connects to a service (Qdrant, OpenAI, Google…), it is listed here with the connection each node uses." />
-			) : (
-				<EmptyState title="No service takes a connection yet" description="Services whose nodes connect with a key or a sign-in are listed here, with your connections to them." />
-			)}
+			<EmptyState title="This agent no longer connects to a service" description="An agent is listed here while it has a node that connects to a service (Qdrant, OpenAI, Google…)." />
 		</div>
 	);
 }
@@ -260,16 +215,16 @@ function PageBody({ store, entry }: IPageBodyProps): ReactElement {
  * @returns The section.
  */
 function sectionOf(store: AgentConnectionsStore, entry: INavEntry): SettingsRichSection {
-	// An agent's icon is the grid glyph; a service's its letter tile; a placeholder has none
-	const icon = entry.page.kind === 'agent' ? <BxGridAlt size={15} /> : entry.typeLabel ? <TypeTile label={entry.typeLabel} size={15} /> : undefined;
+	// An agent's icon is the grid glyph; the Connections landing's the open lock (keys)
+	const icon = entry.page.kind === 'agent' ? <BxGridAlt size={15} /> : <BxLockOpen size={15} />;
 	return {
 		id: entry.id,
 		title: entry.title,
 		group: AGENT_CONNECTIONS_GROUP,
 		order: AGENT_CONNECTIONS_ORDER,
 		...(entry.count !== undefined ? { count: entry.count, severity: 'error' as const } : {}),
-		...(icon ? { icon } : {}),
-		render: (ctx?: ISettingsRichContext) => <AgentConnectionsPage store={store} entry={entry} {...(ctx ? { navigate: ctx.navigate } : {})} />,
+		icon,
+		render: () => <AgentConnectionsPage store={store} entry={entry} />,
 	};
 }
 

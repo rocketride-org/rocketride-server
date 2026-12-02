@@ -123,6 +123,8 @@ export interface IServicePageViewProps {
 	onAdd: (level: LevelRef) => void;
 	/** Opens a connection's panel. */
 	onEdit: (connection: IConnection) => void;
+	/** Back to the Connections landing it was opened from, when it was. */
+	onBack?: () => void;
 }
 
 /** One card: the level and its heading. */
@@ -151,13 +153,19 @@ export function levelCards(ctx: IAgentConnectionsContext): ILevelCard[] {
  * @param props - {@link IServicePageViewProps}.
  * @returns The page.
  */
-export function ServicePageView({ type, ctx, connections, onAdd, onEdit }: IServicePageViewProps): ReactElement {
+export function ServicePageView({ type, ctx, connections, onAdd, onEdit, onBack }: IServicePageViewProps): ReactElement {
 	// A member administers nothing: their own card and a note
 	const member = !ctx.workspaceAdmin && ctx.teamsAdministered.length === 0;
+	// Opened from the Connections landing: the way back to it
+	const back = onBack ? (
+		<Button variant="ghost" small onClick={onBack}>
+			All connections
+		</Button>
+	) : undefined;
 
 	return (
 		<>
-			<ContentHeader title={type.label} subtitle={`Your ${type.label} servers and keys, at each level.`} />
+			<ContentHeader title={type.label} subtitle={`Your ${type.label} servers and keys, at each level.`} actions={back} />
 			<div style={styles.content}>
 				{levelCards(ctx).map((card) => {
 					// The level's own connections of this type
@@ -216,14 +224,14 @@ type PanelState = { mode: 'add'; level: LevelRef } | { mode: 'edit'; connectionI
  * @param props - {@link IServicePageProps}.
  * @returns The page.
  */
-export function ServicePage({ type, ctx, connections, actions }: IServicePageProps): ReactElement {
+export function ServicePage({ type, ctx, connections, actions, onBack }: IServicePageProps): ReactElement {
 	const [panel, setPanel] = useState<PanelState>(null);
 	// The edited connection as last loaded (a delete elsewhere closes its panel)
 	const edited = panel?.mode === 'edit' ? connections.find((connection) => connection.id === panel.connectionId) : undefined;
 
 	return (
 		<>
-			<ServicePageView type={type} ctx={ctx} connections={connections} onAdd={(level) => setPanel({ mode: 'add', level })} onEdit={(connection) => setPanel({ mode: 'edit', connectionId: connection.id })} />
+			<ServicePageView type={type} ctx={ctx} connections={connections} onAdd={(level) => setPanel({ mode: 'add', level })} onEdit={(connection) => setPanel({ mode: 'edit', connectionId: connection.id })} {...(onBack ? { onBack } : {})} />
 			{/* Keyed by what it shows: another connection is another record */}
 			{panel?.mode === 'add' && <ConnectionPanel key={`add:${levelKey(panel.level)}`} type={type} level={panel.level} ctx={ctx} actions={actions} onCreated={() => setPanel(null)} onClose={() => setPanel(null)} />}
 			{edited && <ConnectionPanel key={edited.id} type={type} level={edited.level} connection={edited} ctx={ctx} actions={actions} onDeleted={() => setPanel(null)} onClose={() => setPanel(null)} />}

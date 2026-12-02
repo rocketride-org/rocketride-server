@@ -25,18 +25,16 @@
 // =============================================================================
 //
 // One store per realm backs the "Agent Connections" nav group: what was
-// loaded through the seam, which pill (Agents | Connections) the group lists,
-// and the nav entries that follow from both. It loads when the first
-// settings page listens and again after every change made through it, so
-// every count and caption the screens show is the server's answer, never a
-// guess.
+// loaded through the seam, and the nav entries that follow from it. It loads
+// when the first settings page listens and again after every change made
+// through it, so every count and caption the screens show is the server's
+// answer, never a guess.
 //
-// THE LANDING ID. Before anything loads, or when a pill lists nothing, the
-// group holds one placeholder entry whose id is the pill's landing id
-// (`agent-connections:agents`). When the data arrives the placeholder goes;
-// if the person is looking at it, the pill's FIRST entry takes over the
-// landing id until they navigate elsewhere, so the settings page never loses
-// its selection (it would otherwise fall back to its first section).
+// THE NAV. The group's first entry is always the Connections landing (the
+// services the person has connections to, and Add Connection), whatever is
+// loaded, so the settings page always has a section to show. The agents
+// follow by name, each with its red count of nodes needing attention; those
+// counts are the group's closed badge.
 //
 // WHOSE DATA. The data keeps the identity it was read for (the signed-in
 // person and their workspace). A page opening, a connect and an account
@@ -52,14 +50,11 @@
 
 import { credentialTypeLabel, errorMessage } from './connectionForm';
 import type { AgentConnectionsApi, ConnectionTestTarget, IAgent, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, INodeChoiceChange, IUpdateConnectionInput } from './api';
-import { agentProblemCount, attentionByType, connectionIndex } from './model';
+import { agentProblemCount, connectionIndex } from './model';
 
 // =============================================================================
 // TYPES
 // =============================================================================
-
-/** What the group lists: agents, or the services connections are made for. */
-export type Pill = 'agents' | 'services';
 
 /** Where the store is: loading (with or without data), ready, failed, or with no server to ask. */
 export type Phase = 'loading' | 'ready' | 'error' | 'offline';
@@ -80,8 +75,6 @@ export interface IAgentConnectionsData {
 
 /** The store's state (a new object on every change). */
 export interface IStoreState {
-	/** The pill the group lists. */
-	pill: Pill;
 	/** Where loading is. */
 	phase: Phase;
 	/** Why the last load failed. */
@@ -90,8 +83,8 @@ export interface IStoreState {
 	data: IAgentConnectionsData | null;
 }
 
-/** What a nav entry's page shows. */
-export type PageRef = { kind: 'agent'; key: string } | { kind: 'service'; type: string } | { kind: 'landing'; pill: Pill };
+/** What a nav entry's page shows: the Connections landing, or an agent's page. */
+export type PageRef = { kind: 'landing' } | { kind: 'agent'; key: string };
 
 /** One nav entry of the group. */
 export interface INavEntry {
@@ -101,14 +94,8 @@ export interface INavEntry {
 	title: string;
 	/** The page it shows. */
 	page: PageRef;
-	/**
-	 * Nodes needing attention, only when some do: an agent's own, or a
-	 * service's (its type's nodes, in every agent). Either pill's entries add
-	 * up to the same total, which the closed group shows.
-	 */
+	/** An agent's nodes needing attention, only when some do; their total is the closed group's badge. */
 	count?: number;
-	/** The type's display name (services only, for the nav tile). */
-	typeLabel?: string;
 }
 
 /** The operations a page may run; each reloads the store when it is done. */
@@ -135,12 +122,8 @@ export interface AgentConnectionsStore {
 	subscribe(listener: () => void): () => void;
 	/** Loads everything again. */
 	reload(): Promise<void>;
-	/** The nav entries for the current pill (stable between changes). */
+	/** The nav entries: the Connections landing, then the agents (stable between changes). */
 	entries(): readonly INavEntry[];
-	/** Switches the pill; returns the section id to show (the pill's last one, else its first). */
-	setPill(pill: Pill): string;
-	/** A page is showing this section (the landing id and the per-pill memory follow it). */
-	noteActive(sectionId: string): void;
 	/** The operations. */
 	actions: IStoreActions;
 }
@@ -189,14 +172,15 @@ export const AGENT_CONNECTIONS_ORDER = 25;
 // =============================================================================
 
 /**
- * A pill's landing id (its placeholder, and its first entry while landed on).
- *
- * @param pill - The pill.
- * @returns The id.
+ * The Connections landing's section id: the group's first entry, always
+ * there. It keeps the id the group's landing always had, `…:agents`, since
+ * the server's links name it (`types.CONNECTIONS_LANDING_SECTION`: an auth
+ * refusal's Settings link when it names no agent).
  */
-export function landingId(pill: Pill): string {
-	return `${SECTION_PREFIX}${pill}`;
-}
+export const LANDING_ID = `${SECTION_PREFIX}agents`;
+
+/** The Connections landing's nav label. */
+export const LANDING_TITLE = 'Connections';
 
 /**
  * An agent's section id.
@@ -208,104 +192,54 @@ export function agentSectionId(key: string): string {
 	return `${SECTION_PREFIX}agent:${encodeURIComponent(key)}`;
 }
 
-/**
- * A service's section id.
- *
- * @param type - The credential type.
- * @returns The id.
- */
-export function serviceSectionId(type: string): string {
-	return `${SECTION_PREFIX}service:${encodeURIComponent(type)}`;
-}
-
-/**
- * The pill a section id belongs to.
- *
- * @param sectionId - The id.
- * @returns Its pill, or null for an id outside the group.
- */
-export function pillOfSection(sectionId: string): Pill | null {
-	if (!sectionId.startsWith(SECTION_PREFIX)) return null;
-	const rest = sectionId.slice(SECTION_PREFIX.length);
-	if (rest === 'agents' || rest.startsWith('agent:')) return 'agents';
-	if (rest === 'services' || rest.startsWith('service:')) return 'services';
-	return null;
-}
-
 // =============================================================================
 // ENTRIES
 // =============================================================================
 
+/** One service on the Connections landing: its type and how many of the person's visible connections it has. */
+export interface IServiceRow {
+	/** The credential type (the catalog's, else one a connection has, its fields then unknown). */
+	type: IConnectionType;
+	/** The connections of it the person sees, at every level. */
+	count: number;
+}
+
 /**
- * The credential types to list: the catalog's, plus any type a connection
- * has or a node declares that the catalog does not (its fields then
- * unknown), so every node needing attention has a service to be counted on.
+ * The Connections landing's rows: one per service with at least one
+ * connection the person sees, by label.
  *
  * @param types - The catalog's types.
- * @param connections - The connections.
- * @param agents - The agents, for the types their nodes declare.
- * @returns Every type, by label.
+ * @param connections - Every connection the person sees.
+ * @returns The rows.
  */
-export function listedTypes(types: readonly IConnectionType[], connections: readonly IConnection[], agents: readonly IAgent[] = []): IConnectionType[] {
-	const all = [...types];
-	const declared = [...connections.map((connection) => connection.type), ...agents.flatMap((agent) => agent.nodes.map((node) => node.type))];
-	for (const type of declared) {
-		if (!all.some((candidate) => candidate.type === type)) all.push({ type, label: credentialTypeLabel(type), fields: null });
-	}
-	return all.sort((a, b) => a.label.localeCompare(b.label));
+export function serviceRows(types: readonly IConnectionType[], connections: readonly IConnection[]): IServiceRow[] {
+	// Count per type; a type the catalog does not declare is still a service the person has
+	const counts = new Map<string, number>();
+	for (const connection of connections) counts.set(connection.type, (counts.get(connection.type) ?? 0) + 1);
+	return [...counts]
+		.map(([type, count]): IServiceRow => ({ type: types.find((candidate) => candidate.type === type) ?? { type, label: credentialTypeLabel(type), fields: null }, count }))
+		.sort((a, b) => a.type.label.localeCompare(b.type.label));
 }
 
 /**
- * The nav entries for a pill.
+ * The nav entries: the Connections landing first, always, then the agents by
+ * name, each with its count of nodes needing attention.
  *
  * @param state - The store's state.
- * @param pill - The pill.
- * @param active - The section a page is showing, if any.
- * @returns The entries (one placeholder when there is nothing to list).
+ * @returns The entries.
  */
-export function entriesFor(state: IStoreState, pill: Pill, active: string | null): INavEntry[] {
+export function entriesFor(state: IStoreState): INavEntry[] {
+	const landing: INavEntry = { id: LANDING_ID, title: LANDING_TITLE, page: { kind: 'landing' } };
 	const data = state.data;
-	let list: INavEntry[] = [];
-
-	// Step 1: agents by name with their problem counts, or services by label with their nodes'
-	// (the same nodes, so the closed group's total does not depend on the pill)
-	if (data && pill === 'agents') {
-		const byId = connectionIndex(data.connections);
-		list = [...data.agents]
-			.sort((a, b) => a.name.localeCompare(b.name))
-			.map((agent): INavEntry => {
-				const problems = agentProblemCount(agent, data.ctx, byId);
-				return { id: agentSectionId(agent.key), title: agent.name, page: { kind: 'agent', key: agent.key }, ...(problems > 0 ? { count: problems } : {}) };
-			});
-	} else if (data) {
-		const attention = attentionByType(data.agents, data.ctx, connectionIndex(data.connections));
-		list = listedTypes(data.types, data.connections, data.agents).map((type): INavEntry => {
-			const problems = attention.get(type.type) ?? 0;
-			return { id: serviceSectionId(type.type), title: type.label, page: { kind: 'service', type: type.type }, typeLabel: type.label, ...(problems > 0 ? { count: problems } : {}) };
+	if (!data) return [landing];
+	const byId = connectionIndex(data.connections);
+	const agents = [...data.agents]
+		.sort((a, b) => a.name.localeCompare(b.name))
+		.map((agent): INavEntry => {
+			const problems = agentProblemCount(agent, data.ctx, byId);
+			return { id: agentSectionId(agent.key), title: agent.name, page: { kind: 'agent', key: agent.key }, ...(problems > 0 ? { count: problems } : {}) };
 		});
-	}
-
-	// Step 2: nothing to list: the landing placeholder, named for why
-	if (list.length === 0) return [{ id: landingId(pill), title: placeholderTitle(state, pill), page: { kind: 'landing', pill } }];
-
-	// Step 3: landed on the placeholder: the first entry keeps its id
-	if (active === landingId(pill)) list[0] = { ...list[0], id: landingId(pill) };
-	return list;
-}
-
-/**
- * The placeholder's nav label.
- *
- * @param state - The store's state.
- * @param pill - The pill.
- * @returns The label.
- */
-function placeholderTitle(state: IStoreState, pill: Pill): string {
-	// Why there is nothing: no server, a failed first load, still loading, or truly nothing
-	if (state.phase === 'offline') return 'Not connected';
-	if (state.phase === 'error' && !state.data) return 'Not available';
-	if (!state.data) return 'Loading…';
-	return pill === 'agents' ? 'No agents' : 'No services';
+	return [landing, ...agents];
 }
 
 // =============================================================================
@@ -319,15 +253,13 @@ function placeholderTitle(state: IStoreState, pill: Pill): string {
  * @returns The store.
  */
 export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptions): AgentConnectionsStore {
-	// The state, the section a page shows, each pill's last section, the listeners and the load sequence
-	let state: IStoreState = { pill: 'agents', phase: 'loading', error: null, data: null };
-	let active: string | null = null;
-	const remembered: Record<Pill, string | null> = { agents: null, services: null };
+	// The state, the listeners, the load sequence and the entries built from the state
+	let state: IStoreState = { phase: 'loading', error: null, data: null };
 	const listeners = new Set<() => void>();
 	let stopSession: (() => void) | null = null;
 	let loadSeq = 0;
 	let signOuts = 0;
-	let cached: { state: IStoreState; active: string | null; entries: INavEntry[] } | null = null;
+	let cached: { state: IStoreState; entries: INavEntry[] } | null = null;
 
 	/** Replaces the state and tells every listener. */
 	const set = (patch: Partial<IStoreState>): void => {
@@ -412,9 +344,9 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 		return result;
 	};
 
-	/** The entries for the current pill, rebuilt only after a change. */
+	/** The entries, rebuilt only after a change. */
 	const entries = (): INavEntry[] => {
-		if (!cached || cached.state !== state || cached.active !== active) cached = { state, active, entries: entriesFor(state, state.pill, active) };
+		if (!cached || cached.state !== state) cached = { state, entries: entriesFor(state) };
 		return cached.entries;
 	};
 
@@ -452,27 +384,6 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 
 		reload,
 		entries,
-
-		setPill(pill) {
-			// The pill's last section when it is still listed, else its first
-			const list = entriesFor(state, pill, remembered[pill]);
-			const target = list.find((entry) => entry.id === remembered[pill])?.id ?? list[0].id;
-			// The target is what the page will show: active, and the pill's memory
-			active = target;
-			remembered[pill] = target;
-			set({ pill });
-			return target;
-		},
-
-		noteActive(sectionId) {
-			// Only the group's own sections; the pill follows a section reached directly
-			const pill = pillOfSection(sectionId);
-			if (!pill || active === sectionId) return;
-			active = sectionId;
-			remembered[pill] = sectionId;
-			if (pill !== state.pill) set({ pill });
-			else set({});
-		},
 
 		actions: {
 			saveChoices: (agentKey, nodeId, changes) => run((api) => api.setNodeChoices(agentKey, nodeId, changes)),

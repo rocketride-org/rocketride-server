@@ -22,8 +22,9 @@
 
 /**
  * OpenableRow — one compact row of a card's list (an agent's node, a
- * service's connection) that opens its record: a click anywhere on the row,
- * Enter or Space on the focused row, or its trailing Edit button.
+ * service's connection, a service on the Connections landing) that opens its
+ * record: a click anywhere on the row, Enter or Space on the focused row, or
+ * its trailing button (Edit, or Open for a service).
  *
  * The row holds the ONE open handler. The Edit button carries none of its
  * own: its click bubbles to the row's, so a click opens the record once. A
@@ -58,7 +59,9 @@ const styles = {
 export interface IOpenableRowProps {
 	/** Opens the row's record. */
 	onOpen: () => void;
-	/** The row's cells, before its Edit button. */
+	/** The trailing button's label (default `Edit`; a service on the landing is `Open`). */
+	actionLabel?: string;
+	/** The row's cells, before its button. */
 	children: ReactNode;
 }
 
@@ -68,7 +71,7 @@ export interface IOpenableRowProps {
  * @param props - {@link IOpenableRowProps}.
  * @returns The row.
  */
-export function OpenableRow({ onOpen, children }: IOpenableRowProps): ReactElement {
+export function OpenableRow({ onOpen, actionLabel = 'Edit', children }: IOpenableRowProps): ReactElement {
 	/** Enter / Space on the focused row open it, as its click does; a key on the Edit button is the button's. */
 	const onKey = (event: KeyboardEvent<HTMLDivElement>): void => {
 		if (event.target !== event.currentTarget) return;
@@ -84,7 +87,7 @@ export function OpenableRow({ onOpen, children }: IOpenableRowProps): ReactEleme
 			{children}
 			{/* No handler of its own: its click bubbles to the row's, so it opens the record once */}
 			<Button variant="secondary" small>
-				Edit
+				{actionLabel}
 			</Button>
 		</div>
 	);

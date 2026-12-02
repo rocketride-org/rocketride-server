@@ -494,24 +494,6 @@ export function agentProblemCount(agent: IAgent, ctx: IAgentConnectionsContext, 
 }
 
 /**
- * The nodes needing attention, across every agent, by the credential type
- * they declare: the same nodes {@link agentProblemCount} counts per agent,
- * counted per service instead, so both add up to one total.
- *
- * @param agents - The agents.
- * @param ctx - The caller.
- * @param byId - Connections by id.
- * @returns Type → count, only types with some.
- */
-export function attentionByType(agents: readonly IAgent[], ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>): Map<string, number> {
-	const counts = new Map<string, number>();
-	for (const agent of agents) {
-		for (const node of agent.nodes) if (nodeRowStatus(node, ctx, byId).kind !== 'set') counts.set(node.type, (counts.get(node.type) ?? 0) + 1);
-	}
-	return counts;
-}
-
-/**
  * The agent page's status words for a problem count.
  *
  * @param count - Nodes needing attention.
