@@ -24,6 +24,7 @@
 import os
 import tempfile
 from rocketlib import IInstanceBase, AVI_ACTION, debug
+from ai.web.metrics import metrics
 from .IGlobal import IGlobal
 
 
@@ -109,11 +110,19 @@ class IInstance(IInstanceBase):
 
             debug(f'TwelveLabs: submitting {self._tmp_path}')
 
-            text = twelvelabs_driver.process_video(
+            text, length = twelvelabs_driver.process_video(
                 self.IGlobal.api_key,
                 self._tmp_path,
                 [str(instruction) for instruction in (self.settings.instructions or [])],  # this call's
             )
+
+            # The video read, metered once for this item in whole seconds (a
+            # counter is an int), once TwelveLabs has answered for it: the
+            # length its indexing task reports, so no second read of the file
+            # is charged to the request (a task that names none meters nothing)
+            seconds = round(length)
+            if seconds > 0:
+                metrics.counter('video_seconds', seconds)
 
             if self.instance.hasListener('text'):
                 self.instance.writeText(text if text else 'No data from TwelveLabs')

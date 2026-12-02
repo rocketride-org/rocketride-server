@@ -14,7 +14,9 @@ expose that model's own voice.
 """
 
 from rocketlib import IInstanceBase, AVI_ACTION, warning
+from ai.web.metrics import metrics
 from .IGlobal import IGlobal
+from .mp3_length import mp3_seconds
 
 
 class IInstance(IInstanceBase):
@@ -51,6 +53,11 @@ class IInstance(IInstanceBase):
         try:
             settings = self.settings
             raw, mime = self.IGlobal.synthesize(value, settings.model, settings.voice)
+            # The audio this item produced, metered once in whole seconds (a
+            # counter is an int): produced is spent, whatever happens downstream
+            seconds = round(mp3_seconds(raw))
+            if seconds > 0:
+                metrics.counter('audio_seconds', seconds)
             self.instance.writeAudio(AVI_ACTION.BEGIN, mime)
             self.instance.writeAudio(AVI_ACTION.WRITE, mime, raw)
             self.instance.writeAudio(AVI_ACTION.END, mime)

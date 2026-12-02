@@ -29,6 +29,7 @@ import shutil
 import tempfile
 from pathlib import Path
 from rocketlib import AVI_ACTION, warning, debug
+from ai.web.metrics import metrics
 from ._support.instance import MediaInstance
 from ._support import media as common_media
 from ._support.config import as_bool
@@ -198,6 +199,17 @@ class IInstance(MediaInstance):
                 )
         finally:
             shutil.rmtree(work, ignore_errors=True)
+        # The video read, metered once for this item in whole seconds (R190):
+        # the range the scene detector decoded, which ends where the recording
+        # does. The audio pass, a probe (the header) and stills (single
+        # frames) decode no stretch of picture
+        if scan.get('scenes_measured'):
+            start_ms, end_ms = scan['range']
+            if media.get('duration_ms'):
+                end_ms = min(end_ms, int(media['duration_ms']))
+            seconds = round(max(0, end_ms - start_ms) / 1000)
+            if seconds > 0:
+                metrics.counter('video_seconds', seconds)
         manifest = {
             'schema_version': SCHEMA_VERSION,
             'kind': 'media_levels',

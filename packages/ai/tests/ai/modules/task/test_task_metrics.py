@@ -675,7 +675,8 @@ def test_a_closed_tree_becomes_one_request_of_its_paying_unit(fake_psutil, no_gp
             'traces': {'7': {'timers': {'hold_time': 500.0}, 'counters': {'bytes_in': 10}, 'closed': True}},
         }
     )
-    key = _key()
+    # A plain rate prices hold_time in tokens (rate_map)
+    key = _key(resource='tokens')
     assert list(sink.pending) == [key]
     pending = sink.pending[key]
     assert pending['amount'] == 0.5 and pending['request_count'] == 1  # 500 ms x 0.001; bytes_in bills nothing
@@ -758,14 +759,240 @@ def test_an_open_tree_is_tracked_and_an_unclaimed_tree_stays_engine_level(fake_p
     assert tm.usage_sink.pending == {}
 
 
-def test_tokens_for_bills_gpu_under_tokens_and_metered_keys_under_their_own_name(
-    fake_psutil, no_gpu, mock_billing_rates
-):
+def test_tokens_for_bills_every_plainly_rated_key_under_tokens(fake_psutil, no_gpu, mock_billing_rates):
+    """A plain (float) rate is a token rate, the GPU's and a metered key's alike; a zero rate bills nothing."""
     tm, _ = _make_metrics(fake_psutil)
     usage = _usage(1)
     usage.timers = {'gpu_compute': 200.0, 'gpu_memory': 1.0, 'hold_time': 1000.0, 'gpu_queue_wait': 999.0}
     usage.counters = {'bytes_in': 4096}
-    assert tm.tokens_for(usage) == {'tokens': 3.0, 'hold_time': 1.0}
+    assert tm.tokens_for(usage) == {'tokens': 4.0}
+
+
+# ---------------------------------------------------------------------------
+# Rates per resource: media length charged in minutes of video and audio (R190)
+# ---------------------------------------------------------------------------
+
+#: The test rates with the media counters priced the way a resource-naming rate
+#: table prices them: seconds read or written, charged in minutes
+_MEDIA_RATES = {
+    **_TEST_BILLING_RATES,
+    'video_seconds': ('video', 1 / 60),
+    'audio_seconds': ('audio', 1 / 60),
+}
+
+
+def _price_media(monkeypatch):
+    """Serve ``_MEDIA_RATES`` from the mocked account for the rest of the test."""
+    monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', _MEDIA_RATES)
+
+
+def test_rate_map_reads_a_plain_rate_as_tokens_and_a_pair_as_its_resource():
+    """Both shapes, mixed; anything that is not a usable rate is left out (never charged)."""
+    rates = task_metrics.rate_map(
+        {
+            'cpu_compute': 0.001,
+            'video_seconds': ('video', 0.5),
+            'audio_seconds': ['audio', 0.25],
+            'unnamed': (None, 2.0),
+            'zero': 0.0,
+            'negative': ('video', -1.0),
+            'not_a_number': float('nan'),
+            'a_dict': {'resource': 'video', 'perUnit': 1.0},
+            'a_triple': ('video', 1.0, 2.0),
+            'nothing': None,
+            # The engine's own lines are token lines: a pair naming another resource is no rate
+            'gpu_compute': ('video', 1.0),
+        }
+    )
+    assert rates == {
+        'cpu_compute': ('tokens', 0.001),
+        'video_seconds': ('video', 0.5),
+        'audio_seconds': ('audio', 0.25),
+        'unnamed': ('tokens', 2.0),
+    }
+    assert task_metrics.rate_map(None) == {} and task_metrics.rate_map({}) == {}
+
+
+def test_tokens_for_posts_media_length_under_its_own_resource(fake_psutil, no_gpu, monkeypatch):
+    """video_seconds and audio_seconds become minutes of video and of audio, beside the request's tokens."""
+    _price_media(monkeypatch)
+    tm, _ = _make_metrics(fake_psutil)
+    usage = _usage(1)
+    usage.timers = {'gpu_compute': 200.0}
+    usage.counters = {'video_seconds': 120, 'audio_seconds': 30}
+    assert tm.tokens_for(usage) == {'tokens': 1.0, 'video': 2.0, 'audio': 0.5}
+
+
+def test_a_closed_trees_media_minutes_are_one_request_on_their_own_rows(fake_psutil, no_gpu, monkeypatch):
+    """A request that read 90 s of video: 1.5 minutes on its 'video' row, a request counted there like any row."""
+    _price_media(monkeypatch)
+    sink = task_metrics.UsageSink(post=None)
+    tm, _ = _make_metrics(fake_psutil)
+    tm._attribute = lambda trace_id: _usage(trace_id)
+    tm.usage_sink = sink
+    tm.merge_subprocess_metrics(
+        {
+            'timers': {'hold_time': 500.0},
+            'counters': {'video_seconds': 90},
+            'traces': {'7': {'timers': {'hold_time': 500.0}, 'counters': {'video_seconds': 90}, 'closed': True}},
+        }
+    )
+    assert set(sink.pending) == {_key(resource='tokens'), _key(resource='video')}
+    video = sink.pending[_key(resource='video')]
+    assert (video['amount'], video['request_count'], video['row']['resource']) == (1.5, 1, 'video')
+    assert sink.pending[_key(resource='tokens')]['amount'] == 0.5
+    assert tm._attributed == {'tokens': 0.5, 'video': 1.5}
+
+
+def test_media_minutes_stay_out_of_the_tasks_token_total(fake_psutil, no_gpu, monkeypatch):
+    """Minutes are not tokens: the status's custom tokens and total leave them out; the task keeps them apart."""
+    _price_media(monkeypatch)
+    tm, status = _make_metrics(fake_psutil)
+    tm.set_service_up(True)
+    tm.merge_subprocess_metrics(
+        {'timers': {'hold_time': 2000.0}, 'counters': {'video_seconds': 120, 'audio_seconds': 45}}
+    )
+
+    assert status.tokens.custom == {'hold_time': 2.0}
+    assert status.tokens.total == 2.0
+    assert tm._resource_totals == {('video_seconds', 'video'): 2.0, ('audio_seconds', 'audio'): 0.75}
+
+
+def test_the_owner_debit_writes_media_minutes_on_their_own_resource(fake_psutil, no_gpu, monkeypatch):
+    """A private engine's owner pays its media minutes on 'video' / 'audio' lines; a request's own minutes come off them."""
+    _price_media(monkeypatch)
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'}, shared=False)
+    snapshot = _snapshot(0.0, 0.0)
+    snapshot['counters'] = {'video_seconds': 300, 'audio_seconds': 60}
+    # One request read 60 s of the video: its own row already carries that minute
+    snapshot['traces'] = {'1': {'timers': {}, 'counters': {'video_seconds': 60}, 'closed': True}}
+    tm.merge_subprocess_metrics(snapshot)
+    debit = _report(tm, monkeypatch)
+
+    assert ('a', {'video': 1.0}, 1) in posts
+    lines = {
+        call.kwargs['description']: (call.kwargs['resource'], call.kwargs['amount']) for call in debit.await_args_list
+    }
+    assert lines == {'video_seconds': ('video', 4.0), 'audio_seconds': ('audio', 1.0)}
+    # Every keyword stays explicit on the call the SaaS debit contract test reads
+    assert set(debit.await_args_list[0].kwargs) == {
+        'org_id',
+        'user_id',
+        'team_id',
+        'resource',
+        'amount',
+        'idempotency_key',
+        'context',
+        'description',
+        'app_id',
+    }
+    # A media line's key names its resource; a token line's is its name alone, as before
+    assert {call.kwargs['idempotency_key'] for call in debit.await_args_list} >= {
+        'task:run-1:video_seconds:video',
+        'task:run-1:audio_seconds:audio',
+    }
+
+
+def test_a_rate_moved_to_another_resource_mid_run_charges_each_unit_once(fake_psutil, no_gpu, monkeypatch):
+    """The debit key names a non-token resource, and a moved rate starts a new line at the units the old one covered.
+
+    150 tokens on clip_count (75 units at 2 tokens); the rate moves to audio and 75 more units are
+    2.5 minutes: the tokens line stays 150 (nothing handed back), the audio line is 2.5 (the first 75
+    units are not charged again). Moved back to tokens, the token line adds on; deleted and re-created
+    in video, the units since the last priced figure go to video and every earlier line keeps its amount.
+    """
+    rates = sys.modules['ai.account'].account.get_billing_rates
+    tm, _, _ = _engine_metrics(fake_psutil, {}, shared=False)
+
+    def _run(rate, units):
+        """Serve ``rate`` for clip_count, merge ``units`` so far, report; ``{key: (resource, amount)}`` of its lines."""
+        monkeypatch.setattr(
+            rates, 'return_value', {**_TEST_BILLING_RATES, **({} if rate is None else {'clip_count': rate})}
+        )
+        snapshot = _snapshot(0.0, 0.0)
+        snapshot['counters'] = {'clip_count': units}
+        tm.merge_subprocess_metrics(snapshot)
+        debit = _report(tm, monkeypatch)
+        return {
+            call.kwargs['idempotency_key']: (call.kwargs['resource'], call.kwargs['amount'])
+            for call in debit.await_args_list
+            if call.kwargs['description'] == 'clip_count'
+        }
+
+    assert _run(2.0, 75) == {'task:run-1:clip_count': ('tokens', 150.0)}
+
+    # Moved to audio: the token line keeps its 150; the audio line counts only the 75 units since
+    moved = _run(('audio', 1 / 30), 150)
+    assert moved == {'task:run-1:clip_count': ('tokens', 150.0), 'task:run-1:clip_count:audio': ('audio', 2.5)}
+
+    # Moved back: the token line adds 30 units at 2 to its 150, the audio line keeps its 2.5
+    back = _run(2.0, 180)
+    assert back == {'task:run-1:clip_count': ('tokens', 210.0), 'task:run-1:clip_count:audio': ('audio', 2.5)}
+
+    # Deleted at 200: recorded, never charged; every line keeps its amount (nothing handed back)
+    deleted = _run(None, 200)
+    assert deleted == {'task:run-1:clip_count': ('tokens', 210.0), 'task:run-1:clip_count:audio': ('audio', 2.5)}
+
+    # Re-created in video at 210: only units 200 to 210 at 0.1; the 20 used with no rate are never charged
+    assert _run(('video', 0.1), 210) == {
+        'task:run-1:clip_count': ('tokens', 210.0),
+        'task:run-1:clip_count:audio': ('audio', 2.5),
+        'task:run-1:clip_count:video': ('video', 1.0),
+    }
+
+
+def test_units_used_at_a_rate_of_zero_are_never_charged(fake_psutil, no_gpu, monkeypatch):
+    """A rate set to 0 is no rate: the line keeps what it charged, and a later raise prices only the units after it.
+
+    A change within one resource re-prices the line's units since it began, which after a spell at 0
+    is the raise: 75 units at 2 is 150; 25 more at 0 are free; 20 more at 3 add 60; moved to 4 at 30
+    units since the raise, those 30 are 120 on top of the 150.
+    """
+    rates = sys.modules['ai.account'].account.get_billing_rates
+    tm, _, _ = _engine_metrics(fake_psutil, {}, shared=False)
+
+    def _tokens(rate, units):
+        """Serve ``rate`` for clip_count, merge ``units`` so far, report; the token line's amount."""
+        monkeypatch.setattr(rates, 'return_value', {**_TEST_BILLING_RATES, 'clip_count': rate})
+        snapshot = _snapshot(0.0, 0.0)
+        snapshot['counters'] = {'clip_count': units}
+        tm.merge_subprocess_metrics(snapshot)
+        debit = _report(tm, monkeypatch)
+        (line,) = [call.kwargs for call in debit.await_args_list if call.kwargs['description'] == 'clip_count']
+        assert line['idempotency_key'] == 'task:run-1:clip_count' and line['resource'] == 'tokens'
+        return line['amount']
+
+    assert _tokens(2.0, 75) == 150.0
+    assert _tokens(0.0, 100) == 150.0, 'kept, not handed back; the 25 units at 0 are free'
+    assert _tokens(3.0, 120) == 210.0, 'only the 20 units since the raise'
+    assert _tokens(4.0, 130) == 270.0, 'a change within the resource re-prices the 30 units since the raise'
+
+
+def test_a_metric_with_no_rate_is_recorded_and_never_charged(fake_psutil, no_gpu, monkeypatch):
+    """audio_seconds with no rate row: kept in the task's counters, on no usage row, on no debit line, in no total."""
+    # The default test rates have no audio_seconds row
+    sink = task_metrics.UsageSink(post=None)
+    tm, status = _make_metrics(fake_psutil)
+    tm.org_id, tm.user_id, tm.team_id, tm.billing_run_id = 'org-1', 'user-1', 'team-1', 'run-1'
+    tm.set_service_up(True)
+    tm._attribute = lambda trace_id: _usage(trace_id)
+    tm.usage_sink = sink
+    tm.merge_subprocess_metrics(
+        {
+            'timers': {},
+            'counters': {'audio_seconds': 90},
+            'traces': {'7': {'timers': {}, 'counters': {'audio_seconds': 90}, 'closed': True}},
+        }
+    )
+    assert tm._subprocess_counters == {'audio_seconds': 90.0}, 'recorded for display'
+    unpriced = _usage(8)
+    unpriced.counters = {'audio_seconds': 90}
+    assert sink.pending == {} and tm.tokens_for(unpriced) == {}
+    assert status.tokens.custom == {} and status.tokens.total == 0.0 and tm._resource_totals == {}
+
+    # A private engine's owner (debit_remainder) with nothing priced: no line is written at all
+    debit = _report(tm, monkeypatch)
+    debit.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1145,8 +1372,8 @@ def test_a_zero_replacement_stays_eligible_until_its_write_succeeds(fake_psutil,
     asyncio.run(tm._report_to_billing_system())
     assert ('hold_time', 5.0) in debits and 'hold_time' in tm._debited
 
-    # Every ms of that hold was a caller's: the owner's line is now zero
-    tm._attributed['hold_time'] = 5.0
+    # Every ms of that hold was a caller's (posted in tokens): the owner's line is now zero
+    tm._attributed['tokens'] = 5.0
     fail['on'] = True
     asyncio.run(tm._report_to_billing_system())
     assert 'hold_time' in tm._debited, 'the failed zero write keeps the line eligible'
@@ -1946,11 +2173,12 @@ def _posted_tokens(posts):
 
 
 def test_tokens_for_rounds_each_metric_and_drops_one_that_rounds_to_nothing(fake_psutil, no_gpu, mock_billing_rates):
-    """0.008 ms of GPU is 0.00004 tokens: rounded to 4 places it is nothing, so no 'tokens' entry; the hold is kept."""
+    """0.008 ms of GPU is 0.00004 tokens: rounded to 4 places it is nothing, so only the hold's 1.0 is in 'tokens'."""
     tm, _ = _make_metrics(fake_psutil)
     usage = _usage(1)
     usage.timers = {'gpu_compute': 0.008, 'hold_time': 1000.0}
-    assert tm.tokens_for(usage) == {'hold_time': 1.0}
+    # A plain rate prices hold_time in tokens (rate_map): the sum is the hold alone, not 1.00004
+    assert tm.tokens_for(usage) == {'tokens': 1.0}
 
 
 def test_a_shared_engine_shows_none_of_what_rounded_to_no_charge(fake_psutil, no_gpu, monkeypatch):
@@ -1981,18 +2209,30 @@ def test_a_shared_engine_shows_each_charge_as_it_was_rounded_for_the_post(fake_p
     assert status.tokens.gpu_inference == pytest.approx(0.5) and status.tokens.total == pytest.approx(0.5)
 
 
-def test_a_shared_engine_shows_a_metered_name_as_posted_under_its_own_resource(fake_psutil, no_gpu, monkeypatch):
-    """A request's hold posts under 'hold_time' and shows under custom, on its control and on the task, as posted."""
+def test_a_shared_engine_shows_a_metered_name_as_posted_and_media_minutes_in_no_token_field(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """A request's hold posts in tokens and shows under custom, its video minutes post under 'video' and show in no
+    token field or total, on its control and on the task, as posted (R235 with R190's resources).
+    """
+    _price_media(monkeypatch)
     tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'})
     snapshot = _snapshot(0.0, 0.0)
-    snapshot['traces'] = {'1': {'timers': {'gpu_compute': 200.0, 'hold_time': 1500.0}, 'counters': {}, 'closed': True}}
+    snapshot['traces'] = {
+        '1': {
+            'timers': {'gpu_compute': 200.0, 'hold_time': 1500.0},
+            'counters': {'video_seconds': 90},
+            'closed': True,
+        }
+    }
     tm.merge_subprocess_metrics(snapshot)
 
-    assert ('a', {'tokens': 1.0, 'hold_time': 1.5}, 1) in posts
+    assert ('a', {'tokens': 2.5, 'video': 1.5}, 1) in posts
     a = tm.control_tokens('a')
     assert (a['gpu_inference'], a['custom'], a['total']) == (1.0, {'hold_time': 1.5}, 2.5)
     # Shown as soon as the snapshot that posted it is taken
     assert (status.tokens.gpu_inference, status.tokens.custom, status.tokens.total) == (1.0, {'hold_time': 1.5}, 2.5)
+    assert tm._posted_fields == {'gpu_inference': 1.0} and tm._posted_custom == {'hold_time': 1.5}
 
 
 def test_a_new_monitoring_session_starts_with_no_posted_totals(fake_psutil, no_gpu, monkeypatch):

@@ -229,6 +229,9 @@ def test_close_writes_no_table():
 class _Reader:
     """Stand-in for the frame extractor: a video stream yields its one frame when it ends, as ffmpeg's does."""
 
+    # ffmpeg's report of the input's length; this stand-in has none
+    input_seconds = None
+
     def __init__(self, inst):
         """Feed frames back to ``inst``, as the extractor's callback does.
 

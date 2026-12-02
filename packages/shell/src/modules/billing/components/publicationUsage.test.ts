@@ -43,13 +43,16 @@ test('publishingTeamLabel names the org team, and the rung where no team answers
 	assert.equal(publishingTeamLabel(usage({ team: 'other-org-team', teamName: null })), '--');
 });
 
-test('publicationRows draws one row per publication: version, team, requests, summed tokens', () => {
-	const rows = publicationRows([usage({ version: 5, team: 'team-stage', teamName: 'Staging', requestCount: 912, credits: { tokens: 2000, hold_time: 140 } }), usage({ requestCount: 18204, credits: { tokens: 41000, hold_time: 377 } }), usage({ pipe: 'acme.leadSync', version: 7, requestCount: 3006, credits: { tokens: 9811 } })]);
+test('publicationRows draws one row per publication: version, team, requests, tokens only', () => {
+	// Minutes of video are their own resource, and a base-era line under a metric's own name (hold_time) is no
+	// token a lot paid for: neither is added to the tokens (R190)
+	const rows = publicationRows([usage({ version: 5, team: 'team-stage', teamName: 'Staging', requestCount: 912, credits: { tokens: 2000, hold_time: 140 } }), usage({ requestCount: 18204, credits: { tokens: 41000, video: 12.5 } }), usage({ pipe: 'acme.leadSync', version: 7, requestCount: 3006, credits: { tokens: 9811 } }), usage({ pipe: 'acme.clipper', version: 1, requestCount: 4, credits: { video: 3 } })]);
 
 	assert.deepEqual(rows, [
-		{ id: 'acme.docBrain:team:team-prod:4', publication: 'acme.docBrain', version: 'v4', team: 'Production', requests: 18204, tokens: 41377 },
+		{ id: 'acme.docBrain:team:team-prod:4', publication: 'acme.docBrain', version: 'v4', team: 'Production', requests: 18204, tokens: 41000 },
 		{ id: 'acme.leadSync:team:team-prod:7', publication: 'acme.leadSync', version: 'v7', team: 'Production', requests: 3006, tokens: 9811 },
-		{ id: 'acme.docBrain:team:team-stage:5', publication: 'acme.docBrain', version: 'v5', team: 'Staging', requests: 912, tokens: 2140 },
+		{ id: 'acme.docBrain:team:team-stage:5', publication: 'acme.docBrain', version: 'v5', team: 'Staging', requests: 912, tokens: 2000 },
+		{ id: 'acme.clipper:team:team-prod:1', publication: 'acme.clipper', version: 'v1', team: 'Production', requests: 4, tokens: 0 },
 	]);
 });
 

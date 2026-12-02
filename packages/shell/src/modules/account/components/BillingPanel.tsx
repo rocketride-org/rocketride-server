@@ -49,7 +49,7 @@ import type { CheckoutPlan } from '../../checkout/types';
 import { TabControl } from '../../../components/tab-control/TabControl';
 import type { ViewMenu } from '../../../types/viewMenu';
 import { Badge, parseWireDate } from './shared';
-import { formatCount, owedTokens } from './billingReads';
+import { owedResources, owedText, owedTokens } from './billingReads';
 import type { IBillingReads } from './billingReads';
 import { TokenLotsCard } from './TokenLotsCard';
 import { EarningsPanel } from './EarningsPanel';
@@ -427,8 +427,10 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 	// Earnings is the publisher's side: an org admin of an org with a developer id.
 	const [tab, setTab] = useState<BillingTab>('billing');
 	const showEarnings = !!reads && isOrgAdmin && !!isPublisher && isConnected;
-	// Tokens used past the balance: the next purchase pays for them first.
+	// Tokens used past the balance: the top-up dialog's packs pay for them first.
 	const owed = owedTokens(creditBalance?.balances);
+	// Every resource used past its own balance, each in its own units, for the warning.
+	const owedList = owedResources(creditBalance?.balances);
 	// ── Top-up modal state ──────────────────────────────────────────────────
 	const [showTopUpModal, setShowTopUpModal] = useState(false);
 	// ── Upgrade modal state ─────────────────────────────────────────────────
@@ -587,12 +589,10 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 			{isConnected && <CreditsPanel balance={creditBalance} packs={[]} onBuy={async () => {}} onAddCapacity={isSubscribed ? handleAddCapacity : undefined} />}
 
 			{/* Out of credits: what was used past the balance, and what pays for it */}
-			{isConnected && owed > 0 && (
+			{isConnected && owedList.length > 0 && (
 				<Banner variant="warning">
 					<div style={styles.owedRow}>
-						<span style={styles.owedText}>
-							You have used {formatCount(owed)} tokens more than you had. They were used by agents that were already running when your balance reached zero. Your next purchase pays for them first, and the rest is yours to use.
-						</span>
+						<span style={styles.owedText}>{owedText(owedList, creditBalance?.labels)}</span>
 						{isSubscribed && (
 							<Button variant="primary" small onClick={handleAddCapacity}>
 								Add more capacity...
@@ -602,8 +602,8 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 				</Banner>
 			)}
 
-			{/* Your tokens: one row per grant, with what was paid and the order used */}
-			{isConnected && reads && <TokenLotsCard reads={reads} refreshKey={creditBalance} />}
+			{/* Your tokens: one row per grant of every resource, with its unit, what was paid and the order used */}
+			{isConnected && reads && <TokenLotsCard reads={reads} refreshKey={creditBalance} labels={creditBalance?.labels} />}
 
 			{/* Subscriptions grid — pure data; row click opens the record panel.
 			    The grid IS the card (headerless Card shell); the loading row and

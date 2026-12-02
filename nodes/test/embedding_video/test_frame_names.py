@@ -235,6 +235,27 @@ def test_a_single_video_is_unchanged(node):
     assert [doc.metadata.name for doc in node.instance.docs] == ['clip.frame0', 'clip.frame1']
 
 
+def test_the_video_read_is_metered_once_per_video_as_video_seconds(node):
+    """Each video's sampled span counts once, in whole seconds (R190): 2 s each at fps 1."""
+    from ai.web.metrics.metrics import metrics
+
+    metrics.reset()
+    _video(node)
+    assert metrics.report()['counters'] == {'video_seconds': 2}
+    _video(node)
+    assert metrics.report()['counters'] == {'video_seconds': 4}
+
+
+def test_the_frame_cap_ends_the_span_metered(node):
+    """Reading stops at the cap, and so does the span: one frame at a 1 s interval is 1 s read."""
+    from ai.web.metrics.metrics import metrics
+
+    metrics.reset()
+    node._settings.max_frames = 1
+    _video(node)
+    assert metrics.report()['counters'] == {'video_seconds': 1}
+
+
 def test_a_video_without_a_descriptor_emits_no_name(node):
     """Nothing to derive a stem from, so `attach_name` stays a no-op."""
     _video(node, payload=b'')

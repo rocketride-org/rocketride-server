@@ -47,6 +47,9 @@ def _load_transcribe():
         def start(self):
             self._bytes_fed = 0
 
+        def stop(self):
+            pass
+
         def getTimestamp(self):
             return self._bytes_fed / 2 / SAMPLE_RATE
 
@@ -134,3 +137,49 @@ def test_timestamp_is_captured_at_buffer_start_not_flush():
         node.feed(ONE_SECOND)
 
     assert emitted[0][0] == 0.5  # not 2.5 or 3.5
+
+
+def test_the_audio_transcribed_is_metered_once_per_item_as_audio_seconds():
+    """Every buffer handed to Whisper counts, metered at the item's end in whole seconds; a second stop adds nothing."""
+    from ai.web.metrics.metrics import metrics
+
+    metrics.reset()
+    node, _ = _make_node(chunk_duration=2)
+    for _ in range(5):
+        node.feed(ONE_SECOND)
+    node.feed(ONE_SECOND[: len(ONE_SECOND) * 2 // 5])  # 0.4 s more: 5.4 s in all
+    node.stop()
+    node.stop()
+    assert metrics.report()['counters'] == {'audio_seconds': 5}
+
+    # The next item on the same instance is its own count
+    node.start()
+    for _ in range(3):
+        node.feed(ONE_SECOND)
+    node.stop()
+    assert metrics.report()['counters'] == {'audio_seconds': 8}
+
+
+def test_audio_that_failed_to_transcribe_is_not_metered():
+    """A buffer Whisper did not transcribe is not counted; the end still meters what was transcribed before it."""
+    from ai.web.metrics.metrics import metrics
+
+    metrics.reset()
+    Transcribe = _load_transcribe()
+    calls = []
+
+    def transcribe(audio):
+        calls.append(len(audio))
+        if len(calls) > 1:
+            raise RuntimeError('model down')
+        return []
+
+    node = Transcribe(segment_callback=lambda segments: None, transcribe=transcribe, chunk_duration=2)
+    node.start()
+    for _ in range(3):  # one 2 s buffer transcribed, 1 s left for the end
+        node.feed(ONE_SECOND)
+    try:
+        node.stop()
+    except RuntimeError:
+        pass
+    assert metrics.report()['counters'] == {'audio_seconds': 2}

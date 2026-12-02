@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional
 import base64
 from rocketlib import IInstanceBase, AVI_ACTION, Entry, error, warning
 from .IGlobal import IGlobal
+from ai.web.metrics import metrics
 from ai.common.schema import DocMetadata, Doc
 from ai.common.avi.descriptor import (
     descriptor_from_payload,
@@ -111,6 +112,11 @@ class IInstance(IInstanceBase):
     _min_gap: float = 0.0
     _max_frames: int = 0
 
+    # This call's extraction window (seconds): where reading starts and how long
+    # it runs, 0 for to the end. The video read is metered within it
+    _window_start: float = 0.0
+    _window_length: float = 0.0
+
     # Per video stream, as ffmpeg's own cap counts: the frames emitted from the
     # current stream and the timestamp of the last of them
     _stream_frames: int = 0
@@ -136,6 +142,8 @@ class IInstance(IInstanceBase):
         self._wm_timestamp = settings.get('watermark_timestamp', 'yes') == 'yes'
         self._min_gap = settings.get('min_scene_gap', 0) or 0
         self._max_frames = settings.get('max_frames', 0) or 0
+        self._window_start = settings['start_time'] or 0.0
+        self._window_length = settings['duration'] or 0.0
 
         # Step 2: a frames-mode call with no frame numbers extracts nothing; say so
         # once rather than leave an empty output unexplained
@@ -224,6 +232,35 @@ class IInstance(IInstanceBase):
         # We will use the easy writer which will handler the starting, locking,
         # writing, stopping and unlocking for us based on the action
         self._reader.writeAVI(action, mimeType, buffer)
+
+        # The stream has ended and every frame is out: meter what was read, here on
+        # the pipe thread, whose request it is (the frames arrive on the decoder's)
+        if action == AVI_ACTION.END:
+            seconds = round(self._seconds_read())
+            if seconds > 0:
+                metrics.counter('video_seconds', seconds)
+
+    def _seconds_read(self) -> float:
+        """
+        How much of the stream that just ended was read, in seconds.
+
+        Reading runs from the window's start to where decoding stopped: the
+        last frame when the frame cap ended it, else the end of the window or
+        of the video (ffmpeg's report of the input's length). Without that
+        report the last frame emitted is as far as the read is known to go.
+
+        Returns:
+            Seconds read, never negative.
+        """
+        length = self._reader.input_seconds
+        capped = bool(self._max_frames) and self._stream_frames >= self._max_frames
+        if capped or length is None:
+            stopped = self._last_time if self._last_time is not None else self._window_start
+        else:
+            stopped = length
+            if self._window_length:
+                stopped = min(stopped, self._window_start + self._window_length)
+        return max(0.0, stopped - self._window_start)
 
     @staticmethod
     def _source_label(md: DocMetadata) -> str:

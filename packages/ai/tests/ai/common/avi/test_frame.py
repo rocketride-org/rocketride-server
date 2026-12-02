@@ -163,6 +163,21 @@ def test_start_forgets_the_previous_streams_time_base(monkeypatch):
     assert (extractor._time_base, extractor._start_pts) == (None, None)
 
 
+def test_the_inputs_length_is_ffmpegs_first_report_and_each_stream_has_its_own(monkeypatch):
+    """The first Duration line is the input's (a node meters the video read by it); start() forgets it."""
+    monkeypatch.setattr(F.AVIReader, 'start', lambda self: None)
+
+    extractor = _extractor([])
+    extractor.onInfo('Duration: 00:01:14.04, start: 0.000000, bitrate: 1205 kb/s')
+    extractor.onInfo('Duration: 00:00:05.00, start: 0.000000, bitrate: N/A')
+    assert extractor.input_seconds == pytest.approx(74.04)
+
+    extractor.start()
+    assert extractor.input_seconds is None, 'the next stream must not be metered at this one'
+    extractor.onInfo('Duration: N/A, start: 0.000000, bitrate: N/A')
+    assert extractor.input_seconds is None, 'an input that does not say has no length'
+
+
 def test_a_frame_whose_info_never_arrives_does_not_wedge_the_thread(monkeypatch):
     """A complete PNG with an empty queue used to block the data thread for good.
 
@@ -380,6 +395,19 @@ def test_an_interval_after_a_start_time_carries_its_own_times():
     frames = _run(fps=0.2, start_time=12, duration=10)
 
     assert [seconds for _number, seconds in frames] == [10.0, 15.0]
+
+
+@pytest.mark.skipif(not _VIDEO.exists(), reason='the test video is not checked out')
+def test_ffmpeg_reports_the_length_of_the_video_it_reads():
+    """The 74 s test video, read through ffmpeg: its length is known once the stream has ended."""
+    extractor = _extractor([], fps=0.1)
+    data = _VIDEO.read_bytes()
+    extractor.writeAVI(AVI_ACTION.BEGIN, 'video/mp4', b'')
+    for offset in range(0, len(data), 1 << 20):
+        extractor.writeAVI(AVI_ACTION.WRITE, 'video/mp4', data[offset : offset + (1 << 20)])
+    extractor.writeAVI(AVI_ACTION.END, 'video/mp4', b'')
+
+    assert extractor.input_seconds == pytest.approx(74, abs=1)
 
 
 @pytest.mark.skipif(not _VIDEO.exists(), reason='the test video is not checked out')

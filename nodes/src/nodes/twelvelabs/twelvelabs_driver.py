@@ -22,15 +22,36 @@
 # =============================================================================
 
 import uuid
-from typing import List
+from typing import Any, List, Tuple
 import time
 
 from rocketlib import debug
 
 
-def process_video(api_key: str, video_path: str, instructions: List[str]) -> str:
+def task_seconds(task: Any) -> float:
     """
-    Upload a video to TwelveLabs, wait for indexing, generate text, and return it.
+    The video's length in seconds, as TwelveLabs reports it on its indexing task; 0.0 when it does not say.
+
+    ``tasks.retrieve`` answers a ``VideoIndexingTask`` whose ``system_metadata``
+    carries ``duration`` (seconds, optional) once the video is indexed.
+
+    Args:
+        task: The indexing task, as ``client.tasks.retrieve`` returned it.
+
+    Returns:
+        Seconds, or 0.0 when the task carries no duration.
+    """
+    duration = getattr(getattr(task, 'system_metadata', None), 'duration', None)
+    try:
+        seconds = float(duration)
+    except (TypeError, ValueError):
+        return 0.0
+    return seconds if seconds > 0 else 0.0
+
+
+def process_video(api_key: str, video_path: str, instructions: List[str]) -> Tuple[str, float]:
+    """
+    Upload a video to TwelveLabs, wait for indexing, generate text, and return it with the video's length.
 
     Creates a temporary index, uploads the video, waits for the task to complete,
     generates text using the provided instructions, then deletes the index.
@@ -41,7 +62,8 @@ def process_video(api_key: str, video_path: str, instructions: List[str]) -> str
         instructions: List of instruction strings joined into the generation prompt.
 
     Returns:
-        Generated text from TwelveLabs.
+        ``(text, seconds)``: the generated text, and the video's length as the
+        indexing task reports it (0.0 when it does not say).
     """
     from twelvelabs import TwelveLabs
     from twelvelabs.indexes import IndexesCreateRequestModelsItem
@@ -91,7 +113,8 @@ def process_video(api_key: str, video_path: str, instructions: List[str]) -> str
         result = client.analyze(video_id=task.video_id, prompt=prompt)
         generated_text = result.data or ''
         debug(f'TwelveLabs: generated text length={len(generated_text)}')
-        return generated_text
+        # The length from the ready task TwelveLabs indexed, not a second read of the file
+        return generated_text, task_seconds(task)
 
     except Exception as e:
         debug(f'TwelveLabs: Error: {e}')

@@ -53,6 +53,10 @@ _PTS_TOLERANCE = 1e-6
 _FRAME_INFO_RE = re.compile(r'.*n:\s*(\d+)\s+pts:\s*(\d+)\s+pts_time:\s*([0-9.]+)')
 _TIME_BASE_RE = re.compile(r'config in time_base:\s*(\d+)/(\d+)')
 
+# The input's length, which ffmpeg prints with the input's description before it
+# decodes ("N/A" for an input that does not say, which this does not match).
+_DURATION_RE = re.compile(r'^Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)')
+
 # AV_TIME_BASE: ffmpeg reads -ss in microseconds.
 _MICROSECONDS = 1_000_000
 
@@ -154,6 +158,11 @@ class VideoFrameExtractor(AVIReader):
         # configuration line; None until it arrives, and again for every new stream
         self._time_base: Optional[Fraction] = None
         self._start_pts: Optional[int] = None
+
+        # The current stream's length in seconds as ffmpeg reported it, None
+        # until (or unless) it does: what a consumer metering the video read
+        # takes once the stream has ended
+        self.input_seconds: Optional[float] = None
 
         # The frames mode's list, sorted so the n-th frame select passes is the n-th
         # number in it (onInfo reports the number, not the ordinal)
@@ -353,6 +362,15 @@ class VideoFrameExtractor(AVIReader):
         if info is None:
             return
 
+        # Example: Duration: 00:01:14.00, start: 0.000000, bitrate: 1205 kb/s (the
+        # input's; the first one printed is the input's own)
+        if self.input_seconds is None:
+            length = _DURATION_RE.match(info)
+            if length:
+                hours, minutes, seconds = int(length.group(1)), int(length.group(2)), float(length.group(3))
+                self.input_seconds = hours * 3600 + minutes * 60 + seconds
+                return
+
         # If this is not parser info, done
         if not info.startswith('[Parsed_showinfo_'):
             return
@@ -415,9 +433,10 @@ class VideoFrameExtractor(AVIReader):
                 break
 
         # The next stream's showinfo prints its own time base; until it does, nothing
-        # carries over from this one
+        # carries over from this one. Its length too
         self._time_base = None
         self._start_pts = None
+        self.input_seconds = None
 
         # Start extractor process and feed video data to it via stdin
         super().start()

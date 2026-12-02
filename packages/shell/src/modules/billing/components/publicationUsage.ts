@@ -14,6 +14,7 @@
  */
 
 import type { PublicationUsage } from '../types';
+import { TOKEN_RESOURCE } from '../../account/components/billingReads';
 
 // =============================================================================
 // TYPES
@@ -41,7 +42,7 @@ export interface PublicationRow extends Record<string, unknown> {
 	team: string;
 	/** Requests served in the period. */
 	requests: number;
-	/** Consumption summed across every metered resource. */
+	/** Tokens used; minutes of video or audio are their own resources, never added in (R190). */
 	tokens: number;
 }
 
@@ -109,7 +110,7 @@ export function publicationRows(usage: PublicationUsage[]): PublicationRow[] {
 		version: row.version == null ? '--' : `v${row.version}`,
 		team: publishingTeamLabel(row),
 		requests: row.requestCount,
-		tokens: Object.values(row.credits).reduce((sum, value) => sum + value, 0),
+		tokens: row.credits[TOKEN_RESOURCE] ?? 0,
 	}));
 	rows.sort((a, b) => b.tokens - a.tokens);
 	return rows;

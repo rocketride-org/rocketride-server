@@ -24,6 +24,7 @@
 from rocketlib import Entry, IInstanceBase, AVI_ACTION, debug, warning
 from ai.common.schema import Doc, DocMetadata
 from ai.common.avi.descriptor import descriptor_from_payload, attach_source, attach_name
+from ai.web.metrics import metrics
 from .IGlobal import IGlobal
 
 # Supported video MIME types and their corresponding file extensions.
@@ -165,6 +166,7 @@ class IInstance(IInstanceBase):
                 documents = []
 
                 current_frame_pos = int(start_time * fps) if start_time > 0 else 0
+                first_frame_pos = current_frame_pos
                 # Track where VideoCapture's read cursor sits so we can skip
                 # redundant seeks when the next frame is already next in line.
                 last_read_pos = -2
@@ -239,6 +241,14 @@ class IInstance(IInstanceBase):
 
                     # Advance to the next frame position.
                     current_frame_pos += frame_interval_frames
+
+                # The video read, metered once for this item in whole seconds (a
+                # counter is an int): the span sampled, from the window's start
+                # to where reading stopped (the window's end, the video's end
+                # or the frame cap)
+                read_seconds = round(max(0.0, min(current_frame_pos / fps, end_time) - first_frame_pos / fps))
+                if read_seconds > 0:
+                    metrics.counter('video_seconds', read_seconds)
 
                 # Emit all frame documents in a single call.
                 if documents:

@@ -25,6 +25,7 @@ import { Button } from '../../../components/button/Button';
 import { CardDataGrid } from '../../../components/data-grid/CardDataGrid';
 import type { GridColumnDefinition } from '../../../components/data-grid/defaults';
 import type { CreditBalance, CreditPack } from '../types';
+import { orderResources, resourceUnit } from '../../account/components/billingReads';
 
 // =============================================================================
 // STYLES
@@ -113,20 +114,18 @@ export const CreditsPanel: React.FC<CreditsPanelProps> = ({ balance, onAddCapaci
 	const [error] = useState<string | null>(null);
 
 	// ── Table rows ───────────────────────────────────────────────────────────
-	// Flatten the per-resource balance maps into table rows.
+	// Flatten the per-resource balance maps into table rows, tokens first:
+	// each resource is its own row in its own units, never added to another.
 	const rows = useMemo<BalanceRow[]>(() => {
 		if (!balance || !balance.balances) return [];
-		return Object.entries(balance.balances).map(([resource, net]) => {
-			// Resolve the display name from the label template, falling back to the key.
-			const label = balance.labels?.[resource] ?? resource;
-			const resourceName = label.replace('{amount}', '').trim() || resource;
-			return {
-				resource: resourceName,
-				granted: balance.granted?.[resource] ?? 0,
-				consumed: balance.consumed?.[resource] ?? 0,
-				balance: Math.round(net * 10) / 10,
-			};
-		});
+		const balances = balance.balances;
+		return orderResources(Object.keys(balances)).map((resource) => ({
+			// Named by its unit: the label template, else the known unit (minutes of video), else the key.
+			resource: resourceUnit(resource, balance.labels),
+			granted: balance.granted?.[resource] ?? 0,
+			consumed: balance.consumed?.[resource] ?? 0,
+			balance: Math.round(balances[resource] * 10) / 10,
+		}));
 	}, [balance]);
 
 	// Column definitions — numeric columns right-aligned like the original
@@ -141,7 +140,7 @@ export const CreditsPanel: React.FC<CreditsPanelProps> = ({ balance, onAddCapaci
 				field: 'resource',
 				rrType: 'string',
 				rrDefault: true,
-				rrDescription: 'Metered resource this balance row covers; the display name comes from subscription label templates, falling back to the raw resource key.',
+				rrDescription: 'Metered resource this balance row covers, named by its unit: the subscription label template, falling back to the known unit (tokens, minutes of video or audio), then the raw resource key.',
 				headerSort: true,
 				// Uppercase resource-name span (DOM clone of the old cell render).
 				formatter: (cell: CellComponent) => {

@@ -443,6 +443,25 @@ def test_operation_outputs(media, tmp_path, monkeypatch):
         assert info['has_video'] and info['has_audio'] and 1600 <= info['duration_ms'] <= 2000
 
 
+def test_a_levels_scan_meters_the_video_its_scene_pass_read(media):
+    """The scene pass decodes the 2 s picture: video_seconds 2, once (R190); a probe and an audio-only scan read none."""
+    from ai.web.metrics.metrics import metrics
+
+    metrics.reset()
+    for request in ({'mode': 'probe'}, {'mode': 'levels', 'scan_scenes': 'no'}):
+        instance = node(request)
+        feed(instance, media)
+        instance.flush()
+        instance.close()
+    assert 'video_seconds' not in metrics.report()['counters']
+
+    instance = node({'mode': 'levels'})
+    feed(instance, media)
+    instance.flush()
+    instance.close()
+    assert metrics.report()['counters']['video_seconds'] == 2
+
+
 def test_fractional_silence_threshold_is_preserved():
     """A fractional threshold resolves as written: the leaf is a number, not an integer."""
     assert resolveConfig(_schema(), {'silence_db': -37.5})['silence_db'] == -37.5

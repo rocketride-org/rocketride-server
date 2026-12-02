@@ -319,9 +319,27 @@ class AccountBase(ABC):
     # CONCRETE DEFAULTS — no-op in OSS; SaaS overrides all three
     # =========================================================================
 
-    def get_billing_rates(self) -> dict[str, float]:
+    def get_billing_rates(self) -> dict[str, float | tuple[str, float]]:
         """
-        Return billing rates (metric_key -> tokens_per_unit).
+        Return billing rates: metric_key -> rate, in one of two shapes.
+
+        - A number (``float``): ``tokens_per_unit``; the metric is charged in
+          the ``'tokens'`` resource. The shape of a rate table that names no
+          resource.
+        - A pair ``(resource, per_unit)`` (a ``tuple``; a two-item ``list``
+          reads the same): the metric is charged ``per_unit`` units of
+          ``resource`` (e.g. ``('video', 1 / 60)`` for ``video_seconds``
+          charged in minutes of video). An empty resource means ``'tokens'``.
+
+        Both shapes may be mixed in one map. A metric with no entry, or with
+        a rate that is not positive, is never charged: its figures are still
+        recorded (the metrics snapshot, the task's counters). The engine's
+        own metrics (``cpu_compute``, ``cpu_memory``, ``gpu_compute``,
+        ``gpu_memory``) are token lines: a pair naming another resource for
+        one of them is no rate. ``TaskMetrics`` reads this map through
+        ``task_metrics.rate_map``; an amount charged in a resource other than
+        ``'tokens'`` is posted under that resource and never counted in a
+        task's token total.
 
         OSS default: empty dict (no billing).
         SaaS override: returns the cached rates loaded from the
@@ -329,9 +347,9 @@ class AccountBase(ABC):
         """
         return {}
 
-    async def reload_billing_rates(self) -> dict[str, float]:
+    async def reload_billing_rates(self) -> dict[str, float | tuple[str, float]]:
         """
-        Reload billing rates from the DB.
+        Reload billing rates from the DB (shapes as ``get_billing_rates``).
 
         OSS default: no-op, returns empty dict.
         SaaS override: reloads from the metrics_conversions table.

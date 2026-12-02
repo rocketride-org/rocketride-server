@@ -30,6 +30,7 @@ import subprocess
 from typing import ClassVar
 
 from rocketlib import IInstanceBase, AVI_ACTION, Entry, debug, warning
+from ai.web.metrics import metrics
 
 from .IGlobal import IGlobal
 
@@ -107,6 +108,11 @@ class IInstance(IInstanceBase):
         # Step 2: one video of them, streamed downstream and to the client; a failed encode writes nothing
         mp4_bytes = self._encode_video(frames)
         if mp4_bytes:
+            # The video written, metered once for this item in whole seconds (a
+            # counter is an int): its frames at the encode's frame rate
+            seconds = round(len(frames) / self._fps)
+            if seconds > 0:
+                metrics.counter('video_seconds', seconds)
             debug(f'video_composer flush: encoded ok size={len(mp4_bytes)} bytes, streaming')
             self._output_video(mp4_bytes)
         else:

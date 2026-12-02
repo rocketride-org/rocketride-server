@@ -44,8 +44,8 @@ class _Capture:
         self.texts.append(text)
 
 
-def _instance(monkeypatch, *, response='fake response', listeners=('text',)):
-    """A twelvelabs node wired to a fake driver that records every call."""
+def _instance(monkeypatch, *, response='fake response', seconds=0.0, listeners=('text',)):
+    """A twelvelabs node wired to a fake driver that records every call and reports ``seconds`` of video."""
     import twelvelabs.twelvelabs_driver as driver_module
 
     calls = []
@@ -56,7 +56,7 @@ def _instance(monkeypatch, *, response='fake response', listeners=('text',)):
         with open(video_path, 'rb') as f:
             data = f.read()
         calls.append({'api_key': api_key, 'path': video_path, 'instructions': instructions, 'data': data})
-        return response
+        return response, seconds
 
     monkeypatch.setattr(driver_module, 'process_video', _fake_process_video)
 
@@ -285,3 +285,76 @@ def test_a_driver_error_propagates_and_still_deletes_the_temp_file(monkeypatch):
         inst.writeVideo(AVI_ACTION.END, 'video/mp4', b'')
 
     assert not os.path.exists(tmp_path), 'temp file must be deleted even when the driver call fails'
+
+
+# =============================================================================
+# Media metering (R190): the video submitted, as video_seconds
+# =============================================================================
+
+
+def test_the_video_submitted_is_metered_once_as_video_seconds(monkeypatch):
+    """The length TwelveLabs reports, in whole seconds (12.4 s is 12), once it has answered for the video."""
+    from ai.web.metrics.metrics import metrics
+
+    metrics.reset()
+    inst = _instance(monkeypatch, seconds=12.4)
+
+    inst.writeVideo(AVI_ACTION.BEGIN, 'video/mp4', b'')
+    inst.writeVideo(AVI_ACTION.WRITE, 'video/mp4', b'data')
+    inst.writeVideo(AVI_ACTION.END, 'video/mp4', b'')
+
+    assert metrics.report()['counters'] == {'video_seconds': 12}
+
+
+def test_a_video_whose_length_twelvelabs_does_not_report_is_not_metered(monkeypatch):
+    """No duration on the task: the text is still written, and nothing is metered."""
+    from ai.web.metrics.metrics import metrics
+
+    metrics.reset()
+    inst = _instance(monkeypatch, seconds=0.0)
+
+    inst.writeVideo(AVI_ACTION.BEGIN, 'video/mp4', b'')
+    inst.writeVideo(AVI_ACTION.WRITE, 'video/mp4', b'data')
+    inst.writeVideo(AVI_ACTION.END, 'video/mp4', b'')
+
+    assert inst.instance.texts == ['fake response']
+    assert metrics.report()['counters'] == {}
+
+
+def test_a_video_twelvelabs_did_not_answer_for_is_not_metered(monkeypatch):
+    """A failed submission produced nothing: nothing is metered."""
+    import twelvelabs.twelvelabs_driver as driver_module
+    from ai.web.metrics.metrics import metrics
+
+    metrics.reset()
+    inst = _instance(monkeypatch, seconds=12.4)
+
+    def _raise(api_key, video_path, instructions):
+        raise RuntimeError('boom')
+
+    monkeypatch.setattr(driver_module, 'process_video', _raise)
+    inst.writeVideo(AVI_ACTION.BEGIN, 'video/mp4', b'')
+    inst.writeVideo(AVI_ACTION.WRITE, 'video/mp4', b'data')
+    with pytest.raises(RuntimeError, match='boom'):
+        inst.writeVideo(AVI_ACTION.END, 'video/mp4', b'')
+
+    assert metrics.report()['counters'] == {}
+
+
+@pytest.mark.parametrize(
+    'task, seconds',
+    [
+        # tasks.retrieve's VideoIndexingTask: system_metadata.duration, in seconds
+        (SimpleNamespace(system_metadata=SimpleNamespace(duration=74.3)), 74.3),
+        (SimpleNamespace(system_metadata=SimpleNamespace(duration=None)), 0.0),
+        (SimpleNamespace(system_metadata=None), 0.0),
+        (SimpleNamespace(), 0.0),
+        (SimpleNamespace(system_metadata=SimpleNamespace(duration=-1.0)), 0.0),
+        (SimpleNamespace(system_metadata=SimpleNamespace(duration='n/a')), 0.0),
+    ],
+)
+def test_the_length_is_the_one_the_indexing_task_reports(task, seconds):
+    """The driver reads the length off the ready task; a task that names none, or none that is positive, gives 0."""
+    import twelvelabs.twelvelabs_driver as driver_module
+
+    assert driver_module.task_seconds(task) == seconds

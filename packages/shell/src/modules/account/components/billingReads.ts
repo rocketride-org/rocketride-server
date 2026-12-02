@@ -14,6 +14,11 @@
  * the lot table's wording, the daily chart's bars, the burn rate behind the
  * low-balance warning, and the earnings states. No React, no DOM, so a node
  * test covers it.
+ *
+ * Every metered resource is shown on its own: tokens, and the media minutes
+ * (video, audio) sold beside them. A resource is named by the balance
+ * reply's label, and its amounts are never added to another resource's:
+ * tokens and minutes are different units, each with its own balance.
  */
 
 // =============================================================================
@@ -255,6 +260,16 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** UTC month names (locale-independent, as the mockup writes them). */
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
+/**
+ * What a resource's units are called when the balance reply carries no label
+ * for it. The media resources are sold by the minute.
+ */
+const RESOURCE_UNITS: Record<string, string> = {
+	tokens: 'tokens',
+	video: 'minutes of video',
+	audio: 'minutes of audio',
+};
+
 /** What each lot source is called in the "Your tokens" table. */
 const LOT_SOURCES: Record<string, string> = {
 	topup: 'Top-up',
@@ -305,6 +320,165 @@ export function formatCents(cents: number): string {
  */
 export function formatCount(count: number): string {
 	return Math.round(count).toLocaleString('en-US');
+}
+
+/**
+ * Formats an amount of one resource: tokens are counted whole, minutes to
+ * two decimals (a run may use a minute and a half of audio).
+ *
+ * @param resource - The resource key (`tokens`, `video`, ...).
+ * @param amount - The amount, in the resource's units.
+ * @returns The grouped number.
+ */
+export function formatUnits(resource: string, amount: number): string {
+	if (resource === TOKEN_RESOURCE) return formatCount(amount);
+	return amount.toLocaleString('en-US', { maximumFractionDigits: 2 });
+}
+
+// =============================================================================
+// RESOURCES
+// =============================================================================
+
+/**
+ * Per-resource amounts a usage or history line carries beside its tokens:
+ * one entry per metered resource (tokens, minutes of video, minutes of
+ * audio, ...). The SDK's usage rows and day totals carry it already; a
+ * history line carries it once the server sends it. Absent, the line's
+ * `tokens` stands for the whole line.
+ */
+export interface WithResources {
+	/** Amount per resource; absent from a server that sends tokens only. */
+	resources?: Record<string, number> | null;
+}
+
+/**
+ * What a resource's units are called. The balance reply's label wins (a
+ * `{amount}` template such as "{amount} minutes of Audio", or a bare name
+ * such as "minutes of Video"); a resource it does not label falls back to
+ * its known unit, then to its key.
+ *
+ * @param resource - The resource key (`tokens`, `video`, ...).
+ * @param labels - Labels per resource from the balance reply, if any.
+ * @returns The unit in words ("tokens", "minutes of Video").
+ */
+export function resourceUnit(resource: string, labels?: Record<string, string> | null): string {
+	const label = labels?.[resource]?.replace('{amount}', '').trim();
+	return label || RESOURCE_UNITS[resource] || resource;
+}
+
+/**
+ * A resource's unit as a column or tile heading ("Tokens", "Minutes of Video").
+ *
+ * @param resource - The resource key.
+ * @param labels - Labels per resource from the balance reply, if any.
+ * @returns The unit with its first letter capitalized.
+ */
+export function resourceTitle(resource: string, labels?: Record<string, string> | null): string {
+	const unit = resourceUnit(resource, labels);
+	return unit.charAt(0).toUpperCase() + unit.slice(1);
+}
+
+/**
+ * An amount of a resource in words ("1,200 tokens", "45 minutes of Video").
+ *
+ * @param resource - The resource key.
+ * @param amount - The amount, in the resource's units.
+ * @param labels - Labels per resource from the balance reply, if any.
+ * @returns The amount and its unit; a `{amount}` label is filled in.
+ */
+export function formatResourceAmount(resource: string, amount: number, labels?: Record<string, string> | null): string {
+	const template = labels?.[resource];
+	if (template && template.includes('{amount}')) return template.replace('{amount}', formatUnits(resource, amount)).trim();
+	return `${formatUnits(resource, amount)} ${resourceUnit(resource, labels)}`;
+}
+
+/**
+ * Resource keys in the order the panes list them: tokens first, then the
+ * rest by key, each once.
+ *
+ * @param resources - Resource keys, in any order and possibly repeated.
+ * @returns The ordered keys.
+ */
+export function orderResources(resources: Iterable<string>): string[] {
+	return [...new Set(resources)].sort((a, b) => Number(b === TOKEN_RESOURCE) - Number(a === TOKEN_RESOURCE) || a.localeCompare(b));
+}
+
+/**
+ * A line's amount per resource: its `resources` map when the server sent
+ * one, with its tokens; else its tokens alone (an older server).
+ *
+ * @param line - A usage row, a day's total or a history line.
+ * @returns Amount per resource; empty when the line moves none.
+ */
+export function resourceAmounts(line: { tokens?: number | null } & WithResources): Record<string, number> {
+	const amounts: Record<string, number> = line.tokens == null ? {} : { [TOKEN_RESOURCE]: line.tokens };
+	// The map is the whole line when sent; its tokens agree with the field's.
+	return line.resources ? { ...amounts, ...line.resources } : amounts;
+}
+
+/**
+ * The resources other than tokens that any row moved, in pane order: the
+ * extra columns a usage or history grid shows (tokens keep their own).
+ *
+ * @param amounts - Each row's amount per resource.
+ * @returns The ordered keys.
+ */
+export function extraResources(amounts: Array<Record<string, number>>): string[] {
+	const keys: string[] = [];
+	for (const row of amounts) for (const [resource, amount] of Object.entries(row)) if (resource !== TOKEN_RESOURCE && amount) keys.push(resource);
+	return orderResources(keys);
+}
+
+/**
+ * The grid field a resource's amount rides in, so each resource is its own
+ * numeric column that sorts and filters in its own units.
+ *
+ * @param resource - The resource key.
+ * @returns The field name (a dot would read as a nested field).
+ */
+export function resourceField(resource: string): string {
+	return `units_${resource.replace(/\./g, '_')}`;
+}
+
+/**
+ * A grid row's per-resource fields, one per extra resource.
+ *
+ * @param amounts - The row's amount per resource.
+ * @param extras - The extra resources of the whole grid.
+ * @param missing - What a resource the row has none of shows as.
+ * @returns The fields to spread into the row.
+ */
+function resourceFields(amounts: Record<string, number>, extras: string[], missing: number | null): Record<string, number | null> {
+	const fields: Record<string, number | null> = {};
+	for (const resource of extras) fields[resourceField(resource)] = amounts[resource] ?? missing;
+	return fields;
+}
+
+/**
+ * Amounts in words, tokens first, leaving out what is zero ("1,200 tokens
+ * and 45 minutes of Video").
+ *
+ * @param amounts - Amount per resource.
+ * @param labels - Labels per resource from the balance reply, if any.
+ * @returns The list; empty when every amount is zero.
+ */
+export function formatResourceList(amounts: Record<string, number>, labels?: Record<string, string> | null): string {
+	return joinWords(
+		orderResources(Object.keys(amounts))
+			.filter((resource) => amounts[resource])
+			.map((resource) => formatResourceAmount(resource, amounts[resource], labels))
+	);
+}
+
+/**
+ * Joins words as a sentence lists them ("a", "a and b", "a, b and c").
+ *
+ * @param parts - The words.
+ * @returns The list, or an empty string for none.
+ */
+function joinWords(parts: string[]): string {
+	if (parts.length <= 1) return parts[0] ?? '';
+	return `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
 }
 
 // =============================================================================
@@ -465,13 +639,17 @@ export interface LotRow extends Record<string, unknown> {
 	source: string;
 	/** True when the lot cost nothing. */
 	free: boolean;
+	/** The resource the lot holds (`tokens`, `video`, ...). */
+	resource: string;
+	/** What the lot's units are called ("tokens", "minutes of Video"). */
+	unit: string;
 	/** Units granted. */
 	units: number;
-	/** Price per token, or "free". */
-	pricePerToken: string;
+	/** Price per unit (a token, a minute), or "free". */
+	pricePerUnit: string;
 	/** What was paid for the lot, in cents (0 for a free lot). */
 	paidCents: number;
-	/** Tokens left. */
+	/** Units left. */
 	remaining: number;
 	/** Draw order (1 is used next). */
 	order: number;
@@ -514,23 +692,29 @@ export function lotOrderLabel(lot: TokenLot): string {
 }
 
 /**
- * Turns the server's lots into grid rows, in draw order with spent lots last.
+ * Turns the server's lots of every resource into grid rows: open lots first,
+ * tokens before the other resources, each resource in its own draw order
+ * (a lot's place in line counts within its resource); spent lots last.
  *
  * @param lots - Lots from `lots`.
+ * @param labels - Labels per resource from the balance reply, if any.
  * @returns One display row per lot.
  */
-export function lotRows(lots: TokenLot[]): LotRow[] {
+export function lotRows(lots: TokenLot[], labels?: Record<string, string> | null): LotRow[] {
 	const rows = lots.map((lot) => {
 		const free = isFreeLot(lot);
 		const paidCents = free ? 0 : (lot.paidCents as number);
+		const resource = lot.resource || TOKEN_RESOURCE;
 		return {
 			id: String(lot.id),
 			grantedAt: lot.grantedAt,
 			source: lotSourceLabel(lot.source),
 			free,
+			resource,
+			unit: resourceUnit(resource, labels),
 			units: lot.units,
-			// Five decimals: a token costs a fraction of a cent.
-			pricePerToken: free || lot.units <= 0 ? 'free' : `$${(paidCents / 100 / lot.units).toFixed(5)}`,
+			// Up to five decimals: a token costs a fraction of a cent, a minute a few cents.
+			pricePerUnit: free || lot.units <= 0 ? 'free' : `$${(paidCents / 100 / lot.units).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 5 })}`,
 			paidCents,
 			remaining: lot.remaining,
 			// A lot with no place in line sorts after those that have one.
@@ -539,8 +723,20 @@ export function lotRows(lots: TokenLot[]): LotRow[] {
 			expiresAt: lot.expiresAt,
 		};
 	});
-	rows.sort((a, b) => Number(a.remaining <= 0) - Number(b.remaining <= 0) || a.order - b.order);
+	const rank = new Map(orderResources(rows.map((row) => row.resource)).map((resource, index) => [resource, index]));
+	rows.sort((a, b) => Number(a.remaining <= 0) - Number(b.remaining <= 0) || (rank.get(a.resource) ?? 0) - (rank.get(b.resource) ?? 0) || a.order - b.order);
 	return rows;
+}
+
+/**
+ * The lot card's title: "Your tokens" while every lot holds tokens; once
+ * minutes are held too, the card lists more than tokens.
+ *
+ * @param rows - The card's rows.
+ * @returns The title.
+ */
+export function lotsTitle(rows: LotRow[]): string {
+	return rows.every((row) => row.resource === TOKEN_RESOURCE) ? 'Your tokens' : 'Your balance by purchase and grant';
 }
 
 // =============================================================================
@@ -567,6 +763,11 @@ export interface UsageGridRow extends Record<string, unknown> {
 	requests: number;
 	/** Tokens used. */
 	tokens: number;
+	/**
+	 * Amount used per resource, tokens included. Each other resource also
+	 * rides in its own {@link resourceField} (0 where the row used none).
+	 */
+	amounts: Record<string, number>;
 }
 
 /**
@@ -606,14 +807,18 @@ export function usageName(row: UsageRow, groupBy: UsageGroupBy): string {
 }
 
 /**
- * Turns usage rows into grid rows, largest first.
+ * Turns usage rows into grid rows, largest first. Each resource other than
+ * tokens gets its own field (see {@link extraResources}), never added to
+ * the tokens.
  *
  * @param rows - Rows from `usage_day` or `usage_month`.
  * @param groupBy - The grouping asked for.
  * @returns One display row per group (and month).
  */
-export function usageGridRows(rows: Array<UsageRow & { period?: number }>, groupBy: UsageGroupBy): UsageGridRow[] {
-	const out = rows.map((row) => ({
+export function usageGridRows(rows: Array<UsageRow & WithResources & { period?: number }>, groupBy: UsageGroupBy): UsageGridRow[] {
+	const amounts = rows.map((row) => resourceAmounts(row));
+	const extras = extraResources(amounts);
+	const out = rows.map((row, index) => ({
 		id: `${row.period ?? 0}:${row.key}`,
 		month: row.period == null ? '' : periodLabel(row.period),
 		period: row.period ?? 0,
@@ -624,6 +829,8 @@ export function usageGridRows(rows: Array<UsageRow & { period?: number }>, group
 		viaApp: groupBy === 'app' ? '' : (row.appId ?? ''),
 		requests: row.requests,
 		tokens: row.tokens,
+		amounts: amounts[index],
+		...resourceFields(amounts[index], extras, 0),
 	}));
 	out.sort((a, b) => b.period - a.period || b.tokens - a.tokens);
 	return out;
@@ -640,21 +847,39 @@ export function hasViaApp(rows: UsageGridRow[]): boolean {
 }
 
 /**
- * The sentence above the day grid: who used how much on the day.
+ * What a line used, in words: every resource it moved, or "0 tokens".
+ *
+ * @param amounts - Amount per resource.
+ * @param labels - Labels per resource from the balance reply, if any.
+ * @returns The list of amounts.
+ */
+function usedText(amounts: Record<string, number>, labels?: Record<string, string> | null): string {
+	return formatResourceList(amounts, labels) || formatResourceAmount(TOKEN_RESOURCE, 0, labels);
+}
+
+/**
+ * The sentence above the day grid: who used how much on the day, each
+ * resource in its own units.
  *
  * @param reply - The day's reply.
  * @param groupBy - The grouping asked for.
+ * @param labels - Labels per resource from the balance reply, if any.
  * @returns The sentence; a day with no usage says so.
  */
-export function daySummary(reply: UsageDayReply, groupBy: UsageGroupBy): string {
+export function daySummary(reply: UsageDayReply, groupBy: UsageGroupBy, labels?: Record<string, string> | null): string {
 	const day = dayLabel(reply.day);
 	if (!reply.total.tokens && !reply.rows.length) return `No usage on ${day}.`;
-	const head = `On ${day} your organization used ${formatCount(reply.total.tokens)} tokens in ${formatCount(reply.total.requests)} requests.`;
+	// The reply totals the tokens; the rows split the day between them, so they total the rest.
+	const totals: Record<string, number> = { [TOKEN_RESOURCE]: reply.total.tokens };
+	for (const row of reply.rows) {
+		for (const [resource, amount] of Object.entries(resourceAmounts(row))) if (resource !== TOKEN_RESOURCE) totals[resource] = (totals[resource] ?? 0) + amount;
+	}
+	const head = `On ${day} your organization used ${usedText(totals, labels)} in ${formatCount(reply.total.requests)} requests.`;
 	const top = [...reply.rows].sort((a, b) => b.tokens - a.tokens)[0];
 	if (!top || reply.rows.length < 2) return head;
 	// A detail row is one person through one app: say both.
 	const via = groupBy === 'detail' && top.appId ? `, through ${top.appId}` : '';
-	return `${head} The largest: ${usageName(top, groupBy)}${via}, ${formatCount(top.tokens)} tokens.`;
+	return `${head} The largest: ${usageName(top, groupBy)}${via}, ${usedText(resourceAmounts(top), labels)}.`;
 }
 
 /** One bar of the daily chart. */
@@ -667,42 +892,87 @@ export interface DayBar {
 	tokens: number;
 	/** Requests served. */
 	requests: number;
+	/** Amount used per resource, tokens included. */
+	amounts: Record<string, number>;
+	/** Amount of the drawn resource used (what the bar's height measures). */
+	amount: number;
 	/** Bar height, 0 to 100 percent of the month's largest day. */
 	percent: number;
 }
 
 /**
- * The daily chart's bars: every day of the month, with or without usage.
+ * The daily chart's bars: every day of the month, with or without usage,
+ * drawn in one resource's units (a bar never adds minutes to tokens).
  *
  * @param days - Totals from `usage_days` (days outside the month are ignored).
  * @param monthDay - Any day of the month to draw.
+ * @param resource - The resource the bars measure; tokens unless picked.
  * @returns One bar per day of the month, in order.
  */
-export function dayBars(days: UsageDayTotal[], monthDay: string): DayBar[] {
+export function dayBars(days: Array<UsageDayTotal & WithResources>, monthDay: string, resource: string = TOKEN_RESOURCE): DayBar[] {
 	const month = monthOfDay(monthDay);
 	const byDay = new Map(days.map((entry) => [entry.day.slice(0, 10), entry]));
 	const bars: DayBar[] = [];
 	for (let index = 0; index < month.days; index++) {
 		const day = addDays(month.since, index);
 		const entry = byDay.get(day);
-		bars.push({ day, dayOfMonth: index + 1, tokens: entry?.tokens ?? 0, requests: entry?.requests ?? 0, percent: 0 });
+		const amounts = entry ? resourceAmounts(entry) : {};
+		bars.push({ day, dayOfMonth: index + 1, tokens: entry?.tokens ?? 0, requests: entry?.requests ?? 0, amounts, amount: amounts[resource] ?? 0, percent: 0 });
 	}
-	const peak = bars.reduce((max, bar) => Math.max(max, bar.tokens), 0);
+	const peak = bars.reduce((max, bar) => Math.max(max, bar.amount), 0);
 	// At least 1 for a day with usage: rounded to 0 beside a far larger peak,
 	// it would draw like a day with none.
-	if (peak > 0) for (const bar of bars) bar.percent = bar.tokens > 0 ? Math.max(1, Math.round((bar.tokens / peak) * 100)) : 0;
+	if (peak > 0) for (const bar of bars) bar.percent = bar.amount > 0 ? Math.max(1, Math.round((bar.amount / peak) * 100)) : 0;
 	return bars;
+}
+
+/**
+ * The resources used on any of the days, in pane order: what the daily
+ * chart can be drawn in.
+ *
+ * @param days - Totals from `usage_days`.
+ * @returns The ordered keys; empty when nothing was used.
+ */
+export function dayResources(days: Array<UsageDayTotal & WithResources>): string[] {
+	const keys: string[] = [];
+	for (const entry of days) for (const [resource, amount] of Object.entries(resourceAmounts(entry))) if (amount) keys.push(resource);
+	return orderResources(keys);
+}
+
+/**
+ * The resource the chart draws: the one picked while the days still hold it,
+ * else the first used (tokens when they were), else tokens.
+ *
+ * @param picked - The resource the user picked, or null.
+ * @param used - The resources the days used, from {@link dayResources}.
+ * @returns The resource to draw.
+ */
+export function chartResource(picked: string | null, used: string[]): string {
+	if (picked && used.includes(picked)) return picked;
+	return used[0] ?? TOKEN_RESOURCE;
+}
+
+/**
+ * A bar's tooltip: the day and everything used on it.
+ *
+ * @param bar - The bar.
+ * @param labels - Labels per resource from the balance reply, if any.
+ * @returns "Nov 18, 2026: 400 tokens and 3 minutes of video in 4 requests", or "... no usage".
+ */
+export function dayBarText(bar: DayBar, labels?: Record<string, string> | null): string {
+	const used = formatResourceList(bar.amounts, labels);
+	return used ? `${dayLabel(bar.day)}: ${used} in ${formatCount(bar.requests)} requests` : `${dayLabel(bar.day)}: no usage`;
 }
 
 // =============================================================================
 // BALANCE
 // =============================================================================
 
-/** The burn rate behind the Spending Velocity card. */
+/** The burn rate behind the Spending Velocity card, in one resource's units. */
 export interface BurnStats {
-	/** Average tokens used per day over the measured days. */
+	/** Average units used per day over the measured days. */
 	dailyRate: number;
-	/** Tokens used over the measured days. */
+	/** Units used over the measured days. */
 	burned: number;
 	/** Days the balance lasts at that rate; null when nothing is being used. */
 	daysRemaining: number | null;
@@ -710,23 +980,106 @@ export interface BurnStats {
 	low: boolean;
 }
 
+/** One resource's burn rate, measured against that resource's own balance. */
+export interface ResourceBurn extends BurnStats {
+	/** The resource measured. */
+	resource: string;
+}
+
+/** One ledger entry as the ledger-fed velocity reads it. */
+export interface LedgerUse {
+	/** Ledger entry kind; only `usage` is a burn. */
+	type: string;
+	/** The resource it moved. */
+	resource: string;
+	/** Signed amount: a usage debit is negative. */
+	amount: number;
+	/** When it was written (epoch milliseconds). */
+	at: number;
+}
+
 /**
- * The burn rate over the last {@link BURN_DAYS} complete days, and how long
- * the balance lasts at it.
+ * The burn rate of one resource over the last {@link BURN_DAYS} complete
+ * days, and how long that resource's balance lasts at it.
  *
  * @param days - Daily totals covering at least those days.
- * @param balanceTokens - Tokens the org has left (negative when overspent).
+ * @param balance - Units of the resource the org has left (negative when overspent).
  * @param now - The current instant.
- * @returns The stats, or null when the days hold no usage.
+ * @param resource - The resource measured; tokens unless given.
+ * @returns The stats, or null when the days hold no usage of the resource.
  */
-export function burnStats(days: UsageDayTotal[], balanceTokens: number, now: Date): BurnStats | null {
+export function burnStats(days: Array<UsageDayTotal & WithResources>, balance: number, now: Date, resource: string = TOKEN_RESOURCE): BurnStats | null {
 	const today = utcDay(now);
 	const first = addDays(today, -BURN_DAYS);
-	const burned = days.filter((entry) => entry.day >= first && entry.day < today).reduce((sum, entry) => sum + entry.tokens, 0);
+	const burned = days.filter((entry) => entry.day >= first && entry.day < today).reduce((sum, entry) => sum + (resourceAmounts(entry)[resource] ?? 0), 0);
 	if (burned <= 0) return null;
 	const dailyRate = burned / BURN_DAYS;
-	const daysRemaining = Math.max(balanceTokens, 0) / dailyRate;
+	const daysRemaining = Math.max(balance, 0) / dailyRate;
 	return { dailyRate, burned, daysRemaining, low: daysRemaining < LOW_BALANCE_DAYS };
+}
+
+/**
+ * The burn rate of every resource used over the last {@link BURN_DAYS}
+ * complete days, each against its own balance: minutes left never stretch
+ * the tokens, and tokens left never hide minutes running out.
+ *
+ * @param days - Daily totals covering at least those days.
+ * @param balances - Net balance per resource, or nothing while loading.
+ * @param now - The current instant.
+ * @returns One entry per resource used, tokens first.
+ */
+export function resourceBurnStats(days: Array<UsageDayTotal & WithResources>, balances: Record<string, number> | null | undefined, now: Date): ResourceBurn[] {
+	const out: ResourceBurn[] = [];
+	for (const resource of dayResources(days)) {
+		const stats = burnStats(days, balances?.[resource] ?? 0, now, resource);
+		if (stats) out.push({ resource, ...stats });
+	}
+	return out;
+}
+
+/**
+ * The burn rate the ledger-fed Spending Velocity shows, from the loaded
+ * ledger page: the usage debits of the last {@link BURN_DAYS} days, one rate
+ * per resource over the days its debits span (at least one), each against
+ * that resource's own balance. Tokens and minutes are never added together.
+ *
+ * @param entries - The loaded ledger entries.
+ * @param balances - Net balance per resource, or nothing while loading.
+ * @param now - The current instant (epoch milliseconds).
+ * @returns One entry per resource with usage, tokens first.
+ */
+export function ledgerBurnStats(entries: LedgerUse[], balances: Record<string, number> | null | undefined, now: number): ResourceBurn[] {
+	const since = now - BURN_DAYS * DAY_MS;
+	const used = new Map<string, { burned: number; earliest: number }>();
+	for (const entry of entries) {
+		if (entry.type !== 'usage' || entry.amount >= 0 || entry.at < since) continue;
+		const held = used.get(entry.resource) ?? { burned: 0, earliest: now };
+		held.burned += Math.abs(entry.amount);
+		held.earliest = Math.min(held.earliest, entry.at);
+		used.set(entry.resource, held);
+	}
+	const out: ResourceBurn[] = [];
+	for (const resource of orderResources(used.keys())) {
+		const { burned, earliest } = used.get(resource) ?? { burned: 0, earliest: now };
+		const dailyRate = burned / Math.max((now - earliest) / DAY_MS, 1);
+		const daysRemaining = dailyRate > 0 ? Math.max(balances?.[resource] ?? 0, 0) / dailyRate : null;
+		out.push({ resource, dailyRate, burned, daysRemaining, low: daysRemaining !== null && daysRemaining < LOW_BALANCE_DAYS });
+	}
+	return out;
+}
+
+/**
+ * The low-capacity warning: names each resource that runs out within
+ * {@link LOW_BALANCE_DAYS} at its own rate.
+ *
+ * @param burns - The rates, one per resource.
+ * @param labels - Labels per resource from the balance reply, if any.
+ * @returns The warning, or null when nothing runs low.
+ */
+export function lowBalanceNotice(burns: ResourceBurn[], labels?: Record<string, string> | null): string | null {
+	const low = burns.filter((burn) => burn.low).map((burn) => resourceUnit(burn.resource, labels));
+	if (!low.length) return null;
+	return `Based on your current usage velocity, you will be running out of ${joinWords(low)} soon. We suggest you upgrade your current plan or purchase more capacity to ensure uninterrupted service.`;
 }
 
 /**
@@ -738,6 +1091,43 @@ export function burnStats(days: UsageDayTotal[], balanceTokens: number, now: Dat
 export function owedTokens(balances: Record<string, number> | null | undefined): number {
 	const tokens = balances?.[TOKEN_RESOURCE] ?? 0;
 	return tokens < 0 ? Math.ceil(-tokens) : 0;
+}
+
+/** One resource used past its own balance. */
+export interface OwedResource {
+	/** The resource. */
+	resource: string;
+	/** Units used past the balance (whole tokens, rounded up, as {@link owedTokens}). */
+	owed: number;
+}
+
+/**
+ * Every resource used past its own balance, tokens first: each is owed in
+ * its own units.
+ *
+ * @param balances - Net balance per resource, or nothing while loading.
+ * @returns One entry per overspent resource; empty when none is.
+ */
+export function owedResources(balances: Record<string, number> | null | undefined): OwedResource[] {
+	if (!balances) return [];
+	return orderResources(Object.keys(balances))
+		.filter((resource) => balances[resource] < 0)
+		.map((resource) => ({ resource, owed: resource === TOKEN_RESOURCE ? owedTokens(balances) : -balances[resource] }));
+}
+
+/**
+ * The used-past-the-balance warning on the Billing pane, naming each
+ * resource owed in its own units.
+ *
+ * @param owed - The overspent resources (at least one).
+ * @param labels - Labels per resource from the balance reply, if any.
+ * @returns The sentences.
+ */
+export function owedText(owed: OwedResource[], labels?: Record<string, string> | null): string {
+	const what = joinWords(owed.map((entry) => formatResourceAmount(entry.resource, entry.owed, labels)));
+	// Each resource is paid back by a purchase of that resource.
+	const pays = owed.length > 1 ? 'Your next purchase of each pays for what was used of it first' : 'Your next purchase pays for them first';
+	return `You have used ${what} more than you had. They were used by agents that were already running when your balance reached zero. ${pays}, and the rest is yours to use.`;
 }
 
 /**
@@ -773,8 +1163,14 @@ export interface HistoryRow extends Record<string, unknown> {
 	type: string;
 	/** The server's description. */
 	description: string;
-	/** Tokens added or used; null when the line moves none. */
+	/** Tokens added (positive) or used (negative); null when the line moves none. */
 	tokens: number | null;
+	/**
+	 * Amount added (positive) or used (negative) per resource, tokens
+	 * included. Each other resource also rides in its own
+	 * {@link resourceField} (null where the line moves none of it).
+	 */
+	amounts: Record<string, number>;
 	/** Money charged, in cents; null when the line charges none. */
 	amountCents: number | null;
 	/** Payment status, or empty. */
@@ -812,13 +1208,33 @@ export function historyTypeOf(item: HistoryItem): string {
 }
 
 /**
+ * A history line's amount per resource, signed as the grid shows it: the
+ * server sends what usage used as a plain amount, so a usage line (or a
+ * month of usage) shows it as used, negative, whatever its sign; a payment
+ * or a grant keeps its own (positive: added).
+ *
+ * @param item - The history line.
+ * @returns Amount per resource; empty when the line moves none.
+ */
+export function historyAmounts(item: HistoryItem & WithResources): Record<string, number> {
+	const amounts = resourceAmounts(item);
+	if (item.kind !== 'usage' && item.rollupKind !== 'usage') return amounts;
+	const used: Record<string, number> = {};
+	for (const [resource, amount] of Object.entries(amounts)) used[resource] = amount ? -Math.abs(amount) : 0;
+	return used;
+}
+
+/**
  * Turns history lines into grid rows, keeping the server's order (newest
- * first, rollups of old months after the detail).
+ * first, rollups of old months after the detail). A line's per-resource
+ * amounts are read when the server sends them, else its tokens.
  *
  * @param items - Lines loaded so far.
  * @returns One display row per line.
  */
-export function historyRows(items: HistoryItem[]): HistoryRow[] {
+export function historyRows(items: Array<HistoryItem & WithResources>): HistoryRow[] {
+	const amounts = items.map((item) => historyAmounts(item));
+	const extras = extraResources(amounts);
 	return items.map((item, index) => {
 		const rollup = item.kind === 'rollup';
 		return {
@@ -828,7 +1244,9 @@ export function historyRows(items: HistoryItem[]): HistoryRow[] {
 			rollup,
 			type: historyTypeOf(item),
 			description: rollup && item.count ? `${item.description} (${formatCount(item.count)} records)` : item.description,
-			tokens: item.tokens ?? null,
+			tokens: amounts[index][TOKEN_RESOURCE] ?? null,
+			amounts: amounts[index],
+			...resourceFields(amounts[index], extras, null),
 			amountCents: item.amountCents ?? null,
 			status: item.status ?? '',
 		};

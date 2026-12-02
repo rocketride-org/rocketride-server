@@ -126,8 +126,10 @@ class _Capture:
 class _Reader:
     """Stand-in for the extractor: counts end_decoding, ignores the stream."""
 
-    def __init__(self):
+    def __init__(self, input_seconds=None):
         self.ended = 0
+        # ffmpeg's report of the input's length (None: not reported)
+        self.input_seconds = input_seconds
 
     def writeAVI(self, *_args):  # noqa: N802 (engine method name)
         pass
@@ -374,3 +376,53 @@ def test_the_gap_and_cap_start_again_with_each_video_stream():
         inst._frame_callback(_png(), 0, seconds)
 
     assert _times(inst) == [0.0, 1.0, 0.0, 1.0]
+
+
+# =============================================================================
+# Media metering (R190): the video read, as video_seconds
+# =============================================================================
+
+
+def _metered(inst, input_seconds, frames):
+    """One video stream through the node with its frames at ``frames`` seconds; the counters its END metered.
+
+    Args:
+        inst: The node, wired (``_wired``).
+        input_seconds: The input's length as ffmpeg reported it, or None for no report.
+        frames: The timestamps of the frames the extractor hands back.
+    """
+    from ai.web.metrics.metrics import metrics
+
+    metrics.reset()
+    inst._reader.input_seconds = input_seconds
+    inst.writeVideo(AVI_ACTION.BEGIN, 'video/mp4', b'')
+    for seconds in frames:
+        inst._frame_callback(_png(), 0, seconds)
+    inst.writeVideo(AVI_ACTION.END, 'video/mp4', b'')
+    return metrics.report()['counters']
+
+
+def test_the_whole_video_read_is_metered_once_at_the_end_of_its_stream():
+    """No window and no cap: the input's length as ffmpeg reported it, in whole seconds (74.4 s is 74)."""
+    assert _metered(_wired(), 74.4, (0.0, 5.0)) == {'video_seconds': 74}
+
+
+def test_the_window_bounds_the_video_read():
+    """12 s to 22 s of a 74 s video is 10 s read; a window running past the end stops at the end."""
+    inst = _wired()
+    inst._window_start, inst._window_length = 12.0, 10.0
+    assert _metered(inst, 74.0, (12.0,)) == {'video_seconds': 10}
+
+    inst._window_start, inst._window_length = 70.0, 10.0
+    assert _metered(inst, 74.0, ()) == {'video_seconds': 4}
+
+
+def test_a_stream_the_frame_cap_ended_is_read_to_its_last_frame():
+    """Decoding stops at the frame that reached the cap: 0 s and 5 s kept, 5 s read of the 74."""
+    assert _metered(_wired(min_gap=1.0, max_frames=2), 74.0, (0.0, 5.0, 7.0, 9.0)) == {'video_seconds': 5}
+
+
+def test_without_a_reported_length_the_read_reaches_the_last_frame():
+    """An input ffmpeg reports no length for (a stream): as far as a frame shows it was read."""
+    assert _metered(_wired(), None, (0.0, 5.0, 10.0)) == {'video_seconds': 10}
+    assert _metered(_wired(), None, ()) == {}, 'nothing known to be read, nothing metered'

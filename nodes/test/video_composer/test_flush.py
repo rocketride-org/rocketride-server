@@ -71,6 +71,7 @@ def _composer(monkeypatch, *, failed=False):
         writeVideo=write_video, sendSSE=lambda *args, **kwargs: None, currentObject=current_object
     )
     inst._frames, inst._image_buf, inst._image_mime = [], bytearray(), 'image/png'
+    inst._fps = 1.0  # the schema's default frame rate
     inst.open(SimpleNamespace(hasName=True, name='clip.mp4'))
     return inst, encoded, videos
 
@@ -213,3 +214,34 @@ def test_a_failed_objects_whole_frame_is_not_encoded(monkeypatch, warned):
     inst.close()
     assert (encoded, videos) == ([], [])
     assert len(warned) == 1 and 'its object failed' in warned[0]
+
+
+def test_each_video_written_is_metered_as_video_seconds(monkeypatch):
+    """Its frames at the encode's frame rate, once per video in whole seconds (R190); a flush with nothing new adds none."""
+    from ai.web.metrics.metrics import metrics
+
+    metrics.reset()
+    inst, _encoded, _videos = _composer(monkeypatch)
+    inst._fps = 2.0
+    for data in (b'a', b'b', b'c', b'd', b'e'):
+        _frame(inst, data)
+    inst.flush()  # 5 frames at 2 fps: 2.5 s, metered 2
+    inst.flush()
+    assert metrics.report()['counters'] == {'video_seconds': 2}
+
+    for data in (b'f', b'g'):
+        _frame(inst, data)
+    inst.flush()  # a video of its own: 1 s
+    assert metrics.report()['counters'] == {'video_seconds': 3}
+
+
+def test_a_failed_encode_meters_nothing(monkeypatch):
+    """No video was written: nothing is metered."""
+    from ai.web.metrics.metrics import metrics
+
+    metrics.reset()
+    inst, _encoded, videos = _composer(monkeypatch)
+    monkeypatch.setattr(inst, '_encode_video', lambda frames: None)
+    _frame(inst, b'a')
+    inst.flush()
+    assert (videos, metrics.report()['counters']) == ([], {})

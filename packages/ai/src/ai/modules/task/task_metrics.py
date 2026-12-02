@@ -20,12 +20,13 @@ Classes:
 
 import asyncio
 import hashlib
+import math
 import time
 import uuid
 import psutil
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, TYPE_CHECKING, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Protocol, TYPE_CHECKING, Tuple
 from rocketlib import debug, error
 from ai.constants import (
     CONST_METRICS_SAMPLE_INTERVAL,
@@ -141,7 +142,9 @@ class ControlUsage:
             (``CONST_STATUS_TOKEN_FIELDS``): what its own status shows on a
             shared engine. Each request's amounts are added as they were
             posted, rounded as ``tokens_for`` rounds them (R235).
-        shown_custom: The same, for every other metered name.
+        shown_custom: The same, for every other name priced in tokens (a
+            name posted in another resource, minutes of video say, shows in
+            neither).
         ended: Its control released this engine: the entry is dropped once
             everything it used is posted.
     """
@@ -204,6 +207,77 @@ def usage_key(
     return 'usage:' + hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
+#: The resource a plain (float) rate charges in, and the one the task's token
+#: total and the engine's own lines (CPU, GPU) count
+CONST_TOKEN_RESOURCE = 'tokens'
+
+#: The engine's own metrics: the status shows them as token fields and the
+#: owner's debit writes them as token lines, so they are priced in tokens only
+CONST_TOKEN_METRICS = frozenset({'cpu_compute', 'cpu_memory', 'gpu_compute', 'gpu_memory'})
+
+
+def rate_map(rates: Optional[Mapping[str, Any]]) -> Dict[str, Tuple[str, float]]:
+    """
+    The billing rates as ``{metric: (resource, per_unit)}``, from either shape ``get_billing_rates`` returns.
+
+    A number prices its metric in tokens (a rate table that names no
+    resource); a ``(resource, per_unit)`` pair prices it in that resource
+    (``AccountBase.get_billing_rates`` documents both). Only a usable rate
+    is kept: a positive, finite per-unit figure with a text resource. A
+    metric left out has no rate: its figures are recorded (the metrics
+    snapshot, the task's counters) and never charged, which is also what an
+    entry of any other shape gets, rather than a guess at what it meant.
+
+    Args:
+        rates: ``account.get_billing_rates()``.
+
+    Returns:
+        ``{metric: (resource, per_unit)}``.
+    """
+    out: Dict[str, Tuple[str, float]] = {}
+    for metric, value in (rates or {}).items():
+        if isinstance(value, (tuple, list)):
+            if len(value) != 2 or not isinstance(value[0], (str, type(None))):
+                continue
+            resource, per_unit = value[0] or CONST_TOKEN_RESOURCE, value[1]
+        else:
+            resource, per_unit = CONST_TOKEN_RESOURCE, value
+        try:
+            per_unit = float(per_unit)
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(per_unit) and per_unit > 0):
+            continue
+        # The engine's own lines are token lines on both paths: priced in
+        # anything else they would leave the token total yet ride a token line
+        if metric in CONST_TOKEN_METRICS and resource != CONST_TOKEN_RESOURCE:
+            continue
+        out[str(metric)] = (resource, per_unit)
+    return out
+
+
+def _billing_rates() -> Dict[str, Tuple[str, float]]:
+    """The account's current billing rates as ``rate_map`` reads them."""
+    from ai.account import account
+
+    return rate_map(account.get_billing_rates())
+
+
+def _tokens_per_unit(rates: Dict[str, Tuple[str, float]], metric: str) -> float:
+    """
+    The tokens one unit of an engine metric costs: its rate when priced in tokens, else nothing.
+
+    Args:
+        rates: The map ``rate_map`` built.
+        metric: One of ``CONST_TOKEN_METRICS``.
+
+    Returns:
+        Tokens per unit, 0.0 when the metric has no token rate.
+    """
+    resource, per_unit = rates.get(metric, (CONST_TOKEN_RESOURCE, 0.0))
+    return per_unit if resource == CONST_TOKEN_RESOURCE else 0.0
+
+
 class UsageSink:
     """
     Where a request tree's usage leaves the engine host (plan 8.2, ALB seam 5).
@@ -243,7 +317,9 @@ class UsageSink:
 
         Args:
             usage: The accumulator naming the paying unit, address and rung.
-            tokens: Tokens per resource, already converted at the rates.
+            tokens: The amount per resource, already converted at the rates:
+                tokens under ``'tokens'``, another resource's own units
+                (minutes of video, say) under its own key.
             requests: How many requests the usage counts: 1 for a closed
                 tree, 0 for a control's share of the engine's CPU posted at
                 a report, which is not a request of its own.
@@ -511,6 +587,20 @@ class TaskMetrics:
         # The debit lines an earlier report wrote with a positive amount: a
         # later report brings one to zero by writing a zero replacement
         self._debited: set = set()
+        # The task's metrics priced in a resource other than tokens, cumulative
+        # like the status's custom tokens: {(metric, resource): amount}. Kept
+        # here, not in the status: the status's token fields and total count
+        # tokens only, and minutes of video are not tokens
+        self._resource_totals: Dict[Tuple[str, str], float] = {}
+        # Per rated metric, the line it charges now: (resource, the units the
+        # line began at, the units and amount it was last priced at). A rate
+        # moved to another resource mid-run starts a new line (its own debit
+        # key) at the units the old one was last priced at, so no unit is
+        # charged in both resources and none is handed back
+        self._segments: Dict[str, Tuple[str, float, float, float]] = {}
+        # What a metric's earlier lines carry, per resource, once it moved on:
+        # {(metric, resource): amount}, still posted under their own keys
+        self._carried: Dict[Tuple[str, str], float] = {}
 
         # The engine's own CPU, from the node engine's snapshot: its busy CPU
         # (while a pipe was out) and its children's, both running totals in
@@ -574,9 +664,10 @@ class TaskMetrics:
         self._shared_cpu_tokens: float = 0.0
         # The tokens posted to the callers for their requests and the usage
         # added for their controls, by status token field and by every other
-        # metered name, each as posted (R235). A shared engine's token fields
-        # show these: it has no owner to charge the rest. Usage with no org to
-        # charge is in neither
+        # name priced in tokens, each as posted (R235). A shared engine's
+        # token fields show these: it has no owner to charge the rest. Usage
+        # with no org to charge, and usage posted in another resource (minutes
+        # of video, say), is in neither
         self._posted_fields: Dict[str, float] = {}
         self._posted_custom: Dict[str, float] = {}
         # The ops stream, and the health lines the last split found (sent by the report)
@@ -955,13 +1046,17 @@ class TaskMetrics:
         - Subprocess-reported GPU inference timing (from >MET* protocol, ms)
         - Subprocess-reported timers/counters with matching DB rate keys
 
-        A shared engine has no owner to charge what its callers were not: its
-        GPU and metered token fields are what was posted to them, as posted
-        (R235), as its CPU field is their shares.
-        """
-        from ai.account import account
+        A timer or counter whose rate names another resource (``rate_map``)
+        is converted into that resource's units and kept in
+        ``_resource_totals``, out of the status's tokens and their total. One
+        with no rate is recorded only (the subprocess snapshot) and charged
+        nothing.
 
-        rates = account.get_billing_rates()
+        A shared engine has no owner to charge what its callers were not: its
+        GPU and metered token fields are what was posted to them in tokens, as
+        posted (R235), as its CPU field is their shares.
+        """
+        rates = _billing_rates()
 
         # OS-level: convert accumulators to rate-table units. Once the node
         # engine reports its own CPU, the figures are what the reports bill:
@@ -980,34 +1075,82 @@ class TaskMetrics:
             memory_gb_sec = self._memory_mb_seconds / 1024.0
 
         # OS-level token charges (rate is tokens-per-unit from DB)
-        cpu_tokens = cpu_ms * rates.get('cpu_compute', 0.0) + shared_tokens
-        memory_tokens = memory_gb_sec * rates.get('cpu_memory', 0.0)
+        cpu_tokens = cpu_ms * _tokens_per_unit(rates, 'cpu_compute') + shared_tokens
+        memory_tokens = memory_gb_sec * _tokens_per_unit(rates, 'cpu_memory')
 
         # GPU inference tokens (subprocess-reported timer in ms)
         gpu_inference_ms = self._subprocess_timers.get('gpu_compute', 0.0)
-        gpu_inference_tokens = gpu_inference_ms * rates.get('gpu_compute', 0.0)
+        gpu_inference_tokens = gpu_inference_ms * _tokens_per_unit(rates, 'gpu_compute')
 
         # GPU memory tokens — pro-rated by model size during actual inference
         # only (reported by model server or local-mode wrappers as GB-sec
         # in the 'gpu_memory' timer). Value is already in GB-sec (not ms).
         gpu_memory_gb_sec = self._subprocess_timers.get('gpu_memory', 0.0)
-        gpu_memory_tokens = gpu_memory_gb_sec * rates.get('gpu_memory', 0.0)
+        gpu_memory_tokens = gpu_memory_gb_sec * _tokens_per_unit(rates, 'gpu_memory')
 
         # Subprocess-reported timers and counters: apply any matching DB rate
         # Skip 'gpu_compute' (already handled above) and 'gpu_memory'
         # (already handled above).
         _handled_timers = {'gpu_compute', 'gpu_memory'}
         custom_tokens: dict[str, float] = {}
+        resource_totals: Dict[Tuple[str, str], float] = {}
+
+        def _carry(name: str, resource: str, amount: float) -> None:
+            # A line the metric leaves keeps its amount, under its own resource
+            if amount:
+                self._carried[(name, resource)] = self._carried.get((name, resource), 0.0) + amount
+
+        def _price(name: str, value: float) -> None:
+            entry = rates.get(name)
+            segment = self._segments.get(name)
+
+            if entry is None:
+                # Step 1a: no rate (none, deleted, or 0): recorded, never charged. A
+                # line already priced keeps its amount, and the units used meanwhile
+                # are never priced later: a rate given again starts from here
+                if segment is not None:
+                    _carry(name, segment[0], segment[3])
+                    self._segments[name] = (segment[0], value, value, 0.0)
+            else:
+                # Step 1b: the line this rate charges. A rate changed within one
+                # resource re-prices the line's units since it began (the run's
+                # start, a move, or the end of a spell with no rate) at today's
+                # rate, as every cumulative line does. A move to another resource
+                # leaves the old line its amount and begins the new one at the
+                # units that amount covered, so no unit is charged twice
+                resource, per_unit = entry
+                if segment is None:
+                    begins = 0.0
+                elif segment[0] != resource:
+                    _carry(name, segment[0], segment[3])
+                    begins = segment[2]
+                else:
+                    begins = segment[1]
+                self._segments[name] = (resource, begins, value, max(value - begins, 0.0) * per_unit)
+
+            # Step 2: every line the metric has: what earlier lines carry, and the
+            # current one added to its resource's (a rate moved back adds on)
+            lines = {
+                line_resource: carried for (metric, line_resource), carried in self._carried.items() if metric == name
+            }
+            if entry is not None:
+                resource, _, _, amount = self._segments[name]
+                lines[resource] = lines.get(resource, 0.0) + amount
+            for line_resource, line_amount in lines.items():
+                if line_resource == CONST_TOKEN_RESOURCE:
+                    custom_tokens[name] = round(line_amount, 1)
+                else:
+                    # Another resource's units (minutes of video, say): finer than
+                    # a tenth, which is a token's rounding, not a minute's
+                    resource_totals[(name, line_resource)] = round(line_amount, 4)
+
         for timer_name, timer_ms in self._subprocess_timers.items():
             if timer_name in _handled_timers:
                 continue
-            rate = rates.get(timer_name, 0.0)
-            if rate > 0:
-                custom_tokens[timer_name] = round(timer_ms * rate, 1)
+            _price(timer_name, timer_ms)
         for counter_name, counter_value in self._subprocess_counters.items():
-            rate = rates.get(counter_name, 0.0)
-            if rate > 0:
-                custom_tokens[counter_name] = round(counter_value * rate, 1)
+            _price(counter_name, counter_value)
+        self._resource_totals = resource_totals
 
         # A shared engine's figures above are every holder's work, posted per
         # request with each amount rounded: it shows what was posted, so a
@@ -1186,7 +1329,9 @@ class TaskMetrics:
         Posted usage as the status token fields it shows in.
 
         GPU inference and GPU memory show in their own fields, every other
-        metered name under ``custom``.
+        name priced in tokens under ``custom``. A name posted in another
+        resource (minutes of video, say) shows in none: the fields and their
+        total count tokens only.
 
         Args:
             priced: The usage as ``_priced`` converted it for the post.
@@ -1196,7 +1341,9 @@ class TaskMetrics:
         """
         fields: Dict[str, float] = {}
         custom: Dict[str, float] = {}
-        for name, _resource, amount in priced:
+        for name, resource, amount in priced:
+            if resource != CONST_TOKEN_RESOURCE:
+                continue
             if name == 'gpu_compute':
                 fields['gpu_inference'] = fields.get('gpu_inference', 0.0) + amount
             elif name == 'gpu_memory':
@@ -1347,10 +1494,7 @@ class TaskMetrics:
             True when the engine's CPU was billed from its own figures; False
             when the node engine reports none (billing keeps the sample).
         """
-        from ai.account import account
-
-        rates = account.get_billing_rates()
-        rate = rates.get('cpu_compute', 0.0)
+        rate = _tokens_per_unit(_billing_rates(), 'cpu_compute')
 
         # Step 1: what each control measured since the last report: its closed
         # trees' final figures plus its open trees' running ones (a control
@@ -1364,7 +1508,8 @@ class TaskMetrics:
             deltas[key] = {name: now[name] - control.seen.get(name, 0.0) for name in CONST_SPLIT_TIMERS}
             control.seen = now
 
-        # Step 2: usage added from outside the snapshot, at the rates
+        # Step 2: usage added from outside the snapshot, at the rates (each
+        # metric under the resource its rate names)
         for control in self._controls.values():
             if control.timers or control.counters:
                 extra = TraceUsage(
@@ -1510,7 +1655,10 @@ class TaskMetrics:
             taken = min(amount, remaining.get(resource, 0.0))
             if taken > 0:
                 remaining[resource] -= taken
-            out.append((resource, description, round(amount - taken, 1)))
+            # Tokens keep their tenth; another resource's units keep the
+            # precision _update_tokens gave them
+            places = 1 if resource == CONST_TOKEN_RESOURCE else 4
+            out.append((resource, description, round(amount - taken, places)))
         return out
 
     async def _report_to_billing_system(self) -> None:
@@ -1518,8 +1666,9 @@ class TaskMetrics:
         Write cumulative token usage to the credit ledger via ``account.apply_debit()``.
 
         Called every ``CONST_BILLING_REPORT_INTERVAL`` seconds and once on
-        task completion.  Each resource gets its own UPSERT row keyed on
-        ``task:{task_id}:{resource}`` — the amount is the cumulative total
+        task completion.  Each line gets its own UPSERT row keyed on
+        ``task:{run}:{line}`` (a token line's name; another resource's line
+        adds ``:{resource}``) — the amount is the cumulative total
         (not an incremental delta), so repeated calls update the row in-place.
 
         In OSS mode (no SaaS extension), ``account.apply_debit()`` is a no-op.
@@ -1557,33 +1706,34 @@ class TaskMetrics:
                 except Exception as e:
                     error(f'[TaskMetrics] Error sending the CPU health line {kind}: {e}')
 
-        # ── Build cumulative token totals ────────────────────────────────
-        # All values are already converted to tokens by _update_tokens().
-        # Each entry is (resource_bucket, description, amount).
-        # Infrastructure metrics (cpu, gpu) bill against 'tokens'; custom
-        # counters may bill against their own resource bucket. Memory is not
-        # charged.
+        # ── Build cumulative totals per line ────────────────────────────
+        # All values are already converted by _update_tokens(). Each entry is
+        # (resource_bucket, description, amount). Infrastructure metrics (cpu,
+        # gpu) bill against 'tokens'; a custom timer or counter bills against
+        # the resource its rate names ('tokens' for a plain rate), under its
+        # own name. Memory is not charged; a metric with no rate has no line.
         if from_engine:
-            from ai.account import account
-
-            owner_cpu = round(self._owner_cpu_ms * account.get_billing_rates().get('cpu_compute', 0.0), 1)
+            owner_cpu = round(self._owner_cpu_ms * _tokens_per_unit(_billing_rates(), 'cpu_compute'), 1)
         else:
             owner_cpu = self._status.tokens.cpu_utilization
         token_totals: list[tuple[str, str, float]] = [
-            ('tokens', 'gpu_memory', self._status.tokens.gpu_memory),
-            ('tokens', 'gpu_inference', self._status.tokens.gpu_inference),
+            (CONST_TOKEN_RESOURCE, 'gpu_memory', self._status.tokens.gpu_memory),
+            (CONST_TOKEN_RESOURCE, 'gpu_inference', self._status.tokens.gpu_inference),
         ]
-        # Custom counters use the counter name as both resource and description
+        # A custom metric's name is its line's description (and debit key)
         for counter_name, counter_tokens in self._status.tokens.custom.items():
-            token_totals.append((counter_name, counter_name, counter_tokens))
+            token_totals.append((CONST_TOKEN_RESOURCE, counter_name, counter_tokens))
+        # Priced in another resource: that resource's line, never in the token total
+        for (metric, resource), units in self._resource_totals.items():
+            token_totals.append((resource, metric, units))
         # A caller's request is charged once: what the usage sink posted to the
-        # callers' usage rows (hold time, bytes, the trees' GPU time) comes off
-        # the engine owner's cumulative debit, per resource (dashboard totals
-        # above stay engine-wide). The CPU line is the owner's whole: no
-        # request's row carries the CPU of an engine with an owner, so the
-        # requests' GPU tokens, which share its 'tokens' resource, come off
-        # the GPU lines only
-        token_totals = [('tokens', 'cpu_utilization', owner_cpu)] + self._less_attributed(token_totals)
+        # callers' usage rows (hold time, bytes, the trees' GPU time, media
+        # length) comes off the engine owner's cumulative debit, per resource
+        # (dashboard totals above stay engine-wide). The CPU line is the
+        # owner's whole: no request's row carries the CPU of an engine with an
+        # owner, so the requests' tokens, which share its 'tokens' resource,
+        # come off the GPU and custom token lines only
+        token_totals = [(CONST_TOKEN_RESOURCE, 'cpu_utilization', owner_cpu)] + self._less_attributed(token_totals)
         # ── Debug logging ────────────────────────────────────────────────
         try:
             debug(
@@ -1630,12 +1780,17 @@ class TaskMetrics:
                 'app_id': self.app_id or None,
             }
             for resource, description, amount in token_totals:
+                # A token line is keyed by its name, as it always was; another
+                # resource's by its name and resource, so a metric whose rate
+                # moved resources never writes one resource's total over the
+                # other's under one key (150 tokens, then 2.5 minutes of audio)
+                line = description if resource == CONST_TOKEN_RESOURCE else f'{description}:{resource}'
                 # A line attribution brought to zero still REPLACES the row an
                 # earlier report wrote, else the owner keeps paying what the
                 # caller was charged meanwhile
-                if amount <= 0 and description not in self._debited:
+                if amount <= 0 and line not in self._debited:
                     continue
-                idem_key = f'task:{self.billing_run_id}:{description}'
+                idem_key = f'task:{self.billing_run_id}:{line}'
                 await account.apply_debit(
                     org_id=self.org_id,
                     # Attribution only: a team- or org-owned run has no user,
@@ -1655,9 +1810,9 @@ class TaskMetrics:
                 # Bookkept only once the write is through: a zero replacement
                 # that failed stays eligible for the next report
                 if amount > 0:
-                    self._debited.add(description)
+                    self._debited.add(line)
                 else:
-                    self._debited.discard(description)
+                    self._debited.discard(line)
         except Exception as e:
             # Unbilled usage until the next report replaces the row: an operator must see it
             error(f'[TaskMetrics] Error writing to billing ledger: {e}')
@@ -1808,9 +1963,7 @@ class TaskMetrics:
         if reserved <= 0:
             return
         # At the rate in force now, not the windows' it was reserved in
-        from ai.account import account
-
-        rate = account.get_billing_rates().get('cpu_compute', 0.0)
+        rate = _tokens_per_unit(_billing_rates(), 'cpu_compute')
         if rate > 0:
             self._post_cpu_share(control, reserved, rate)
 
@@ -1864,9 +2017,7 @@ class TaskMetrics:
         # changed since moves only this late part, as a claim's reserved share does in _settle_claim)
         if not owed:
             return
-        from ai.account import account
-
-        rate = account.get_billing_rates().get('cpu_compute', 0.0)
+        rate = _tokens_per_unit(_billing_rates(), 'cpu_compute')
         if rate <= 0:
             return
         for key, ms in owed.items():
@@ -1959,58 +2110,60 @@ class TaskMetrics:
 
     def tokens_for(self, usage: TraceUsage) -> Dict[str, float]:
         """
-        One tree's usage as tokens per resource, at the current rates.
+        One tree's usage as an amount per resource, at the current rates.
 
         The same conversion ``_update_tokens`` applies engine-wide: a timer
         or counter bills only against a ``metrics_conversions`` row of its
-        own name; GPU inference and memory bill under ``tokens`` like the
-        engine totals, every other metered key under its own resource. Each
-        metric's amount is rounded to 4 places before the sum (``_priced``),
-        as the status shows it.
+        own name, under the resource that rate names (``rate_map``): a plain
+        rate, and every GPU rate, under ``tokens``; a rate naming another
+        resource (minutes of video, say) under that resource, in its units.
+        A metric with no rate is not charged. Each metric's amount is rounded
+        to 4 places before the sum (``_priced``), as the status shows it.
 
         Args:
             usage: The tree's accumulator.
 
         Returns:
-            ``{resource: tokens}`` with only positive entries.
+            ``{resource: amount}`` with only positive entries.
         """
         return self._by_resource(self._priced(usage))
 
     @staticmethod
     def _priced(usage: TraceUsage) -> List[Tuple[str, str, float]]:
         """
-        Each metered name of one usage at the current rates, rounded as it is posted.
+        Each metered name of one usage at the current rates, in the resource its rate names, rounded as it is posted.
 
         The one conversion behind both the post (``tokens_for``) and what the
         status shows of it (``_show``), so a status never shows an amount no
         post carried (R235): each name's amount is rounded to 4 places, and
         one that rounds to nothing is charged nothing and shown nowhere. A
-        GPU timer is posted under ``tokens``, every other metered name under
-        its own resource.
+        name is priced in the resource ``rate_map`` reads for it: ``tokens``
+        for a plain rate (every GPU rate is one), another resource's own
+        units (minutes of video, say) for a rate that names it. A name with
+        no rate is not priced: never posted, never shown.
 
         Args:
             usage: The tree's accumulator, or the usage added to a control.
 
         Returns:
-            ``[(name, resource, tokens)]``, every amount positive.
+            ``[(name, resource, amount)]``, every amount positive.
         """
-        from ai.account import account
-
-        rates = account.get_billing_rates()
+        rates = _billing_rates()
         priced: List[Tuple[str, str, float]] = []
 
-        def _add(name: str, resource: str, value: float) -> None:
-            rate = rates.get(name, 0.0)
-            if rate <= 0:
+        def _add(name: str, value: float) -> None:
+            entry = rates.get(name)
+            if entry is None:
                 return
-            amount = round(float(value) * rate, 4)
+            resource, per_unit = entry
+            amount = round(float(value) * per_unit, 4)
             if amount > 0:
                 priced.append((name, resource, amount))
 
         for name, ms in usage.timers.items():
-            _add(name, 'tokens' if name in ('gpu_compute', 'gpu_memory') else name, ms)
+            _add(name, ms)
         for name, count in usage.counters.items():
-            _add(name, name, count)
+            _add(name, count)
         return priced
 
     @staticmethod
@@ -2022,7 +2175,8 @@ class TaskMetrics:
             priced: ``_priced``'s list.
 
         Returns:
-            ``{resource: tokens}``.
+            ``{resource: amount}``: tokens under ``tokens``, another
+            resource's own units under its own key.
         """
         amounts: Dict[str, float] = {}
         for _name, resource, amount in priced:
@@ -2090,6 +2244,9 @@ class TaskMetrics:
             self._status.tokens.gpu_inference = 0.0
             self._status.tokens.custom = {}
             self._status.tokens.total = 0.0
+            self._resource_totals = {}
+            self._segments = {}
+            self._carried = {}
 
             # Start monitoring
             self._stop_monitoring.clear()

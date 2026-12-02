@@ -68,6 +68,9 @@ class Transcribe(AudioReader):
         # Buffering parameters
         self._chunk_samples = chunk_duration * self.SAMPLE_RATE
 
+        # Samples of the current item handed to Whisper, metered when it ends
+        self._transcribed_samples = 0
+
         # Audio extractor that calls onData on each decoded PCM chunk
         super().__init__(
             name='transcribe',
@@ -124,6 +127,7 @@ class Transcribe(AudioReader):
         # Snapshot current buffers FIRST, then clear immediately
         # This prevents race condition where audio keeps accumulating during transcription
         chunks_to_process = self._audio_chunks
+        samples = self._total_samples
         timestamp = self._audio_timestamp if self._audio_timestamp is not None else 0.0
 
         # Clear buffers NOW so new audio can accumulate while we transcribe
@@ -136,6 +140,10 @@ class Transcribe(AudioReader):
 
         # Transcribe using Whisper (model server or local via ai.common.models)
         segments_list = self._transcribe(combined_bytes)
+
+        # Transcribed: counted now, metered once when the item ends (stop).
+        # This may run on the decoder's thread, which belongs to no request
+        self._transcribed_samples += samples
 
         # Massage the text a bit
         text_segments = self._build_text(segments_list, timestamp)
@@ -190,16 +198,37 @@ class Transcribe(AudioReader):
         self._audio_chunks = []  # List of byte chunks (efficient!)
         self._total_samples = 0  # Track total samples buffered
         self._audio_timestamp = None
+        self._transcribed_samples = 0
 
         # Start the extractor
         super().start()
 
     def stop(self):
         """
-        End audio stream and flush pending audio.
+        End audio stream, flush pending audio and meter the audio transcribed.
         """
-        # Stop the extraction
-        super().stop()  # Stop the audio extractor
+        try:
+            # Stop the extraction
+            super().stop()  # Stop the audio extractor
 
-        # Flush any remaining audio
-        self._flush_audio()
+            # Flush any remaining audio
+            self._flush_audio()
+        finally:
+            # Audio already transcribed was worked on even when the end failed
+            self._meter_audio()
+
+    def _meter_audio(self):
+        """
+        Count the item's transcribed audio as ``audio_seconds``, once, in whole seconds.
+
+        Called on the pipe thread (writeAVI END), whose request the audio is
+        charged to; the count is then zeroed, so a second stop adds nothing.
+        """
+        seconds = round(self._transcribed_samples / self.SAMPLE_RATE)
+        self._transcribed_samples = 0
+        if seconds > 0:
+            # Imported here: the metrics singleton belongs to the engine, and
+            # this helper also loads standalone (its unit tests)
+            from ai.web.metrics import metrics
+
+            metrics.counter('audio_seconds', seconds)

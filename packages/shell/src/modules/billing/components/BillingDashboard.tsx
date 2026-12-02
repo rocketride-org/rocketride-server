@@ -11,7 +11,9 @@
  * a CardDataGrid whose two-row header IS the card header, inside a headerless
  * Card shell — never a Card header stacked on a grid bar.
  *   1. Balance breakdown -- purchased vs consumed per resource with bars
- *   2. Spending velocity -- burn rate + days remaining as MiniCard tiles
+ *   2. Spending velocity -- burn rate + days remaining as MiniCard tiles,
+ *      one row per resource, each against its own balance (tokens and
+ *      minutes are never added together)
  *   3. Usage leaderboard -- top consumers, and the org's own usage by the
  *      publication served (CardDataGrid, LOCAL mode; the
  *      By User / By Team / By Publication ToggleGroup rides the header as
@@ -50,8 +52,9 @@ import { formatDateValue } from '../../../components/data-grid/defaults';
 import type { CreditBalance, LedgerTransaction, PublicationUsage, TransactionsResult, UsageRollup } from '../types';
 import { publicationRows } from './publicationUsage';
 import type { PublicationRow } from './publicationUsage';
-import { BURN_DAYS, TOKEN_RESOURCE, addDays, burnStats } from '../../account/components/billingReads';
-import type { IBillingReads, UsageDaysReply } from '../../account/components/billingReads';
+import { BURN_DAYS, TOKEN_RESOURCE, addDays, ledgerBurnStats, lowBalanceNotice, orderResources, resourceBurnStats, resourceUnit } from '../../account/components/billingReads';
+import type { IBillingReads, ResourceBurn, UsageDaysReply } from '../../account/components/billingReads';
+import { parseWireDate } from '../../account/components/shared';
 import { useBillingRead } from '../../account/components/useBillingRead';
 import { useUtcToday } from '../../account/components/useUtcToday';
 import { UsageCard } from '../../account/components/UsageCard';
@@ -227,6 +230,11 @@ const styles = {
 	velocityError: {
 		marginBottom: 12,
 	} as CSSProperties,
+
+	/** Space above each resource's velocity tiles after the first. */
+	velocityRow: {
+		marginTop: 12,
+	} as CSSProperties,
 };
 
 // =============================================================================
@@ -371,15 +379,16 @@ const BalanceBreakdown: React.FC<{ balance: CreditBalance | null; transactions: 
 				consumed[tx.resource] = (consumed[tx.resource] ?? 0) + Math.abs(tx.amount);
 			}
 		}
-		// If we don't have transaction data, use balance as fallback
-		const resources = new Set([...Object.keys(balance?.balances ?? {}), ...Object.keys(purchased), ...Object.keys(consumed)]);
-		return Array.from(resources).map((resource) => {
+		// If we don't have transaction data, use balance as fallback; tokens first, each resource on its own row.
+		const resources = orderResources([...Object.keys(balance?.balances ?? {}), ...Object.keys(purchased), ...Object.keys(consumed)]);
+		return resources.map((resource) => {
 			// The balance row carries the lifetime totals; the loaded ledger page
 			// (twenty rows) stands in only where a host sends none.
 			const p = balance?.granted?.[resource] ?? purchased[resource] ?? 0;
 			const c = balance?.consumed?.[resource] ?? consumed[resource] ?? 0;
 			const net = balance?.balances?.[resource] ?? p - c;
-			return { resource, purchased: p, consumed: c, net, pct: p > 0 ? (c / p) * 100 : 0 };
+			// Named by its unit (tokens, minutes of video), from the reply's label when it has one.
+			return { resource, unit: resourceUnit(resource, balance?.labels), purchased: p, consumed: c, net, pct: p > 0 ? (c / p) * 100 : 0 };
 		});
 	}, [balance, transactions]);
 
@@ -387,10 +396,10 @@ const BalanceBreakdown: React.FC<{ balance: CreditBalance | null; transactions: 
 
 	return (
 		<Card header="Balance Breakdown">
-			{breakdown.map(({ resource, net, pct }) => (
+			{breakdown.map(({ resource, unit, net, pct }) => (
 				<div key={resource} style={styles.resourceRow}>
-					<span style={styles.resourceLabel} title={resource}>
-						{resource}
+					<span style={styles.resourceLabel} title={unit}>
+						{unit}
 					</span>
 					<div style={styles.barTrack}>
 						<div style={styles.barFill(pct)} />
@@ -406,71 +415,64 @@ const BalanceBreakdown: React.FC<{ balance: CreditBalance | null; transactions: 
 // SPENDING VELOCITY
 // =============================================================================
 
-/** Spending velocity -- burn rate, days remaining, and top-up CTA. */
+/**
+ * The velocity tiles, one row per resource (its rate, what it burned, the
+ * days its own balance lasts), then the low-capacity warning naming each
+ * resource that runs out within a week, with the top-up CTA.
+ */
+const VelocityTiles: React.FC<{ burns: ResourceBurn[]; labels?: Record<string, string> | null; burnedLabel: string; onAddCapacity?: () => void }> = ({ burns, labels, burnedLabel, onAddCapacity }) => {
+	const notice = lowBalanceNotice(burns, labels);
+	return (
+		<>
+			{/* Metric tiles — stock MiniCards in a MiniContainer grid, one per resource. */}
+			{burns.map((burn, index) => (
+				<div key={burn.resource} style={index ? styles.velocityRow : undefined}>
+					<MiniContainer>
+						<MiniCard value={fmt(burn.dailyRate)} label={`${resourceUnit(burn.resource, labels)} / day`} />
+						<MiniCard value={fmt(burn.burned)} label={burnedLabel} />
+						{/* The urgent state renders the value in the error color. */}
+						<MiniCard value={burn.daysRemaining !== null ? <span style={burn.low ? styles.urgentValue : undefined}>{fmtInt(burn.daysRemaining)}</span> : '--'} label="days remaining" />
+					</MiniContainer>
+				</div>
+			))}
+			{/* Low-capacity warning + top-up CTA: only when a resource runs out within a week. */}
+			{notice && (
+				<div style={styles.urgentRow}>
+					<div style={styles.urgentText}>{notice}</div>
+					{onAddCapacity && (
+						<Button variant="primary" small onClick={onAddCapacity}>
+							Add more capacity...
+						</Button>
+					)}
+				</div>
+			)}
+		</>
+	);
+};
+
+/**
+ * Spending velocity read from the loaded ledger page: the burn rate of each
+ * resource and how long its own balance lasts at it. Never one rate over
+ * every balance added up: tokens left must not hide minutes running out.
+ */
 const SpendingVelocity: React.FC<{
 	balance: CreditBalance | null;
 	transactions: TransactionsResult | null;
 	onAddCapacity?: () => void;
 }> = ({ balance, transactions, onAddCapacity }) => {
-	const stats = useMemo(() => {
-		if (!transactions?.transactions?.length) return null;
-
-		// Calculate daily burn from usage transactions in the last 7 days
+	const burns = useMemo<ResourceBurn[]>(() => {
+		if (!transactions?.transactions?.length) return [];
 		const now = Date.now();
-		const weekAgo = now - 7 * 24 * 60 * 60 * 1000;
-		let totalBurn = 0;
-		let earliestUsage = now;
-
-		for (const tx of transactions.transactions) {
-			if (tx.type === 'usage' && tx.amount < 0) {
-				const txTime = tx.createdAt ? new Date(tx.createdAt).getTime() : now;
-				if (txTime >= weekAgo) {
-					totalBurn += Math.abs(tx.amount);
-					earliestUsage = Math.min(earliestUsage, txTime);
-				}
-			}
-		}
-
-		const daysOfData = Math.max((now - earliestUsage) / (24 * 60 * 60 * 1000), 1);
-		const dailyRate = totalBurn / daysOfData;
-
-		// Sum all positive balances
-		const totalBalance = Object.values(balance?.balances ?? {}).reduce((sum, v) => sum + Math.max(v, 0), 0);
-
-		const daysRemaining = dailyRate > 0 ? totalBalance / dailyRate : null;
-
-		return { dailyRate, totalBurn, totalBalance, daysRemaining };
+		// parseWireDate: a zone-less wire datetime is UTC. An entry with no time counts as now.
+		const entries = transactions.transactions.map((tx) => ({ type: tx.type, resource: tx.resource, amount: tx.amount, at: tx.createdAt ? parseWireDate(tx.createdAt).getTime() : now }));
+		return ledgerBurnStats(entries, balance?.balances, now);
 	}, [balance, transactions]);
 
-	if (!stats) return null;
-
-	// Urgent = within 7 days of running out
-	const isUrgent = stats.daysRemaining !== null && stats.daysRemaining < 7;
+	if (!burns.length) return null;
 
 	return (
 		<Card header="Spending Velocity">
-			{/* Metric tiles — stock MiniCards in a MiniContainer grid. */}
-			<MiniContainer>
-				<MiniCard value={fmt(stats.dailyRate)} label="tokens / day" />
-				<MiniCard value={fmt(stats.totalBurn)} label="burned (recent)" />
-				<MiniCard
-					// The urgent state renders the value in the error color.
-					value={stats.daysRemaining !== null ? <span style={isUrgent ? styles.urgentValue : undefined}>{fmtInt(stats.daysRemaining)}</span> : '--'}
-					label="days remaining"
-				/>
-			</MiniContainer>
-			{/* Low-capacity warning + top-up CTA — only shown when running low (<7 days) */}
-			{isUrgent && (
-				<div style={styles.urgentRow}>
-					<div style={styles.urgentText}>
-						Based on your current usage velocity, you will be running out of capacity soon. We suggest you upgrade your current plan or purchase more capacity to ensure
-						uninterrupted service.
-					</div>
-					<Button variant="primary" small onClick={() => onAddCapacity?.()}>
-						Add more capacity...
-					</Button>
-				</div>
-			)}
+			<VelocityTiles burns={burns} labels={balance?.labels} burnedLabel="burned (recent)" onAddCapacity={onAddCapacity} />
 		</Card>
 	);
 };
@@ -480,10 +482,10 @@ const SpendingVelocity: React.FC<{
 // =============================================================================
 
 /**
- * Spending velocity read from the daily usage totals: the burn rate over the
- * last complete days and how long the token balance lasts at it. The same
- * tiles and low-capacity warning as {@link SpendingVelocity}, which reads the
- * loaded ledger page instead.
+ * Spending velocity read from the daily usage totals: the burn rate of each
+ * resource over the last complete days and how long its own balance lasts
+ * at it. The same tiles and low-capacity warning as {@link SpendingVelocity},
+ * which reads the loaded ledger page instead.
  */
 const DailyVelocity: React.FC<{ reads: IBillingReads; balance: CreditBalance | null; onAddCapacity?: () => void }> = ({ reads, balance, onAddCapacity }) => {
 	// The UTC day, read again on each balance update and at midnight UTC, so
@@ -491,40 +493,20 @@ const DailyVelocity: React.FC<{ reads: IBillingReads; balance: CreditBalance | n
 	// for, and the rate is measured over that same window.
 	const today = useUtcToday(balance);
 	const { data, error } = useBillingRead<{ today: string; reply: UsageDaysReply }>(() => reads.usageDays(addDays(today, -BURN_DAYS), today).then((reply) => ({ today, reply })), [reads, balance, today]);
-	const stats = useMemo(() => (data ? burnStats(data.reply.days, balance?.balances?.[TOKEN_RESOURCE] ?? 0, new Date(`${data.today}T00:00:00Z`)) : null), [data, balance]);
+	const burns = useMemo<ResourceBurn[]>(() => (data ? resourceBurnStats(data.reply.days, balance?.balances, new Date(`${data.today}T00:00:00Z`)) : []), [data, balance]);
 
 	// Nothing used lately and nothing failed: no rate to show, and nothing is running out.
-	if (!stats && !error) return null;
+	if (!burns.length && !error) return null;
 
 	return (
 		<Card header="Spending Velocity">
-			{/* A failed read says so; the last good rate stays under it. */}
+			{/* A failed read says so; the last good rates stay under it. */}
 			{error && (
-				<div style={stats ? styles.velocityError : undefined}>
+				<div style={burns.length ? styles.velocityError : undefined}>
 					<Banner variant="error">{error}</Banner>
 				</div>
 			)}
-			{stats && (
-				<MiniContainer>
-					<MiniCard value={fmt(stats.dailyRate)} label="tokens / day" />
-					<MiniCard value={fmt(stats.burned)} label={`burned (last ${BURN_DAYS} days)`} />
-					<MiniCard value={stats.daysRemaining !== null ? <span style={stats.low ? styles.urgentValue : undefined}>{fmtInt(stats.daysRemaining)}</span> : '--'} label="days remaining" />
-				</MiniContainer>
-			)}
-			{/* Low-capacity warning + top-up CTA: only when the balance runs out within a week. */}
-			{stats?.low && (
-				<div style={styles.urgentRow}>
-					<div style={styles.urgentText}>
-						Based on your current usage velocity, you will be running out of capacity soon. We suggest you upgrade your current plan or purchase more capacity to ensure
-						uninterrupted service.
-					</div>
-					{onAddCapacity && (
-						<Button variant="primary" small onClick={onAddCapacity}>
-							Add more capacity...
-						</Button>
-					)}
-				</div>
-			)}
+			<VelocityTiles burns={burns} labels={balance?.labels} burnedLabel={`burned (last ${BURN_DAYS} days)`} onAddCapacity={onAddCapacity} />
 		</Card>
 	);
 };
@@ -569,7 +551,8 @@ const UsageLeaderboard: React.FC<{ usageByUser: UsageRollup[]; usageByTeam: Usag
 			data.map((row) => ({
 				id: row.id,
 				name: row.id === '__none__' ? (mode === 'user' ? 'Scheduled and unattended runs' : 'No team (organization)') : row.name ?? '--',
-				total: Object.values(row.credits).reduce((s, v) => s + v, 0),
+				// Tokens only: a media resource counts minutes, never added to tokens (R190)
+				total: row.credits[TOKEN_RESOURCE] ?? 0,
 				resources: Object.keys(row.credits).length,
 			})),
 		[data, mode]
@@ -589,7 +572,7 @@ const UsageLeaderboard: React.FC<{ usageByUser: UsageRollup[]; usageByTeam: Usag
 				rrType: 'number',
 				rrDefault: true,
 				rrDefaultSort: 'desc',
-				rrDescription: 'Credits consumed by this consumer: the sum of absolute usage-ledger debits across every metered resource (not only tokens).',
+				rrDescription: 'Tokens used by this consumer. Minutes of video or audio are their own resources, counted in their own units and never added to tokens.',
 				hozAlign: 'right',
 				headerHozAlign: 'right',
 				headerSort: true,
@@ -618,7 +601,7 @@ const UsageLeaderboard: React.FC<{ usageByUser: UsageRollup[]; usageByTeam: Usag
 				rrType: 'number',
 				rrDefault: true,
 				rrDefaultSort: 'desc',
-				rrDescription: 'Credits this org consumed through the publication in the period: the sum of absolute usage-ledger debits across every metered resource.',
+				rrDescription: 'Tokens this org used through the publication in the period. Minutes of video or audio are their own resources and are not added in.',
 				hozAlign: 'right',
 				headerHozAlign: 'right',
 				headerSort: true,
@@ -1164,9 +1147,9 @@ export const BillingDashboard: React.FC<BillingDashboardProps> = ({
 			<div style={styles.stack}>
 				<BalanceBreakdown balance={balance} transactions={null} />
 				<DailyVelocity reads={reads} balance={balance} onAddCapacity={onAddCapacity} />
-				<UsageCard reads={reads} refreshKey={balance} />
+				<UsageCard reads={reads} refreshKey={balance} labels={balance?.labels} />
 				<ActiveTasksView activeTasks={activeTasks} />
-				<HistoryCard reads={reads} refreshKey={balance} />
+				<HistoryCard reads={reads} refreshKey={balance} labels={balance?.labels} />
 			</div>
 		);
 	}

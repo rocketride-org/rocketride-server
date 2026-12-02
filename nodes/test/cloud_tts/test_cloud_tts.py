@@ -19,6 +19,10 @@ from pathlib import Path
 
 import pytest
 
+# Imported before the node loads behind its rocketlib stub: the node's own
+# import of the metrics singleton then finds it already loaded
+from ai.web.metrics.metrics import metrics
+
 _DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'cloud_tts'
 
 # Reuse the contract-test JSONC parser (handles // comments and :// URLs). Imported
@@ -30,7 +34,7 @@ _SERVICES = ['services.tts_openai.json', 'services.tts_elevenlabs.json']
 
 
 def _load_iglobal():
-    """Import nodes/cloud_tts/IGlobal.py standalone, stubbing engine-only deps.
+    """Import nodes/cloud_tts/IGlobal.py (and IInstance.py beside it) standalone, stubbing engine-only deps.
 
     Stubs the engine-only modules only while the node imports, then restores
     sys.modules so the rocketlib/ai stubs never leak to sibling tests.
@@ -41,6 +45,9 @@ def _load_iglobal():
 
     rocketlib = types.ModuleType('rocketlib')
     rocketlib.IGlobalBase = type('IGlobalBase', (), {})
+    rocketlib.IInstanceBase = type('IInstanceBase', (), {})
+    rocketlib.AVI_ACTION = types.SimpleNamespace(BEGIN='begin', WRITE='write', END='end')
+    rocketlib.warning = lambda *args, **kwargs: None
     sys.modules['rocketlib'] = rocketlib
 
     # Synthetic package so IGlobal's `from . import openai_tts, elevenlabs_tts` resolves.
@@ -48,7 +55,7 @@ def _load_iglobal():
     pkg.__path__ = [str(_DIR)]
     sys.modules['cloud_tts'] = pkg
     try:
-        for name in ('openai_tts', 'elevenlabs_tts', 'rime_tts', 'IGlobal'):
+        for name in ('openai_tts', 'elevenlabs_tts', 'rime_tts', 'mp3_length', 'IGlobal', 'IInstance'):
             spec = importlib.util.spec_from_file_location(f'cloud_tts.{name}', _DIR / f'{name}.py')
             module = importlib.util.module_from_spec(spec)
             sys.modules[f'cloud_tts.{name}'] = module
@@ -373,3 +380,79 @@ class TestInputLimit:
     def test_elevenlabs_keeps_its_own_cap(self, fake_requests):
         with pytest.raises(Exception, match='5000 characters'):
             self._global('elevenlabs').synthesize('a' * 5001, 'eleven_multilingual_v2', 'x')
+
+
+# --------------------------------------------------------------------------- #
+# Media metering (R190): the audio a call produced, as `audio_seconds`.
+# The vendors answer with MP3 and no length; the frames carry it.
+# --------------------------------------------------------------------------- #
+
+
+def _mp3_frames(count: int, *, mpeg2: bool = False) -> bytes:
+    """``count`` silent frames: MPEG-1 Layer III 128 kbps 44.1 kHz, or MPEG-2 Layer III 64 kbps 22.05 kHz."""
+    if mpeg2:
+        header, length = bytes((0xFF, 0xF3, 0x80, 0x44)), 72 * 64000 // 22050
+    else:
+        header, length = bytes((0xFF, 0xFB, 0x90, 0x44)), 144 * 128000 // 44100
+    return (header + bytes(length - 4)) * count
+
+
+class TestMp3Length:
+    """mp3_length.mp3_seconds: every frame's samples over its rate, whatever wraps the frames."""
+
+    def test_frames_add_up_to_the_clip_length(self):
+        from cloud_tts.mp3_length import mp3_seconds
+
+        # 1152 samples at 44.1 kHz per frame
+        assert mp3_seconds(_mp3_frames(115)) == pytest.approx(115 * 1152 / 44100)
+
+    def test_mpeg2_layer3_frames_hold_half_the_samples(self):
+        from cloud_tts.mp3_length import mp3_seconds
+
+        assert mp3_seconds(_mp3_frames(100, mpeg2=True)) == pytest.approx(100 * 576 / 22050)
+
+    def test_id3_tags_around_the_frames_are_not_audio(self):
+        from cloud_tts.mp3_length import mp3_seconds
+
+        # An ID3v2 tag of 300 bytes (size in four 7-bit bytes: 2 * 128 + 44) before, an ID3v1 tag after;
+        # the tag's body looks like frame headers, which only skipping the tag keeps out of the count
+        id3v2 = b'ID3\x04\x00\x00' + bytes((0, 0, 2, 44)) + bytes((0xFF, 0xFB, 0x90, 0x44)) * 75
+        id3v1 = b'TAG' + bytes(125)
+        assert mp3_seconds(id3v2 + _mp3_frames(10) + id3v1) == pytest.approx(10 * 1152 / 44100)
+
+    def test_bytes_with_no_frame_are_no_audio(self):
+        from cloud_tts.mp3_length import mp3_seconds
+
+        assert mp3_seconds(b'') == 0.0
+        assert mp3_seconds(b'MP3BYTES') == 0.0
+        assert mp3_seconds(b'\xff' * 64) == 0.0
+
+
+class TestAudioSecondsMetering:
+    """IInstance.writeText meters the clip it produced once, in whole seconds."""
+
+    @staticmethod
+    def _instance(clip: bytes):
+        IInstance = sys.modules['cloud_tts.IInstance'].IInstance
+        node = IInstance.__new__(IInstance)
+        node.IGlobal = types.SimpleNamespace(synthesize=lambda text, model, voice: (clip, 'audio/mpeg'))
+        node.settings = types.SimpleNamespace(model='m', voice='v')
+        written = []
+        node.instance = types.SimpleNamespace(writeAudio=lambda action, mime, raw=b'': written.append(action))
+        return node, written
+
+    def test_the_clip_produced_is_metered_as_audio_seconds(self):
+        metrics.reset()
+        node, written = self._instance(_mp3_frames(115))  # 3.004 s
+        node.writeText('speak this')
+        assert metrics.report()['counters'] == {'audio_seconds': 3}
+        assert written == ['begin', 'write', 'end']
+
+        node.writeText('and this')
+        assert metrics.report()['counters'] == {'audio_seconds': 6}, 'each call is its own item'
+
+    def test_blank_text_produces_and_meters_nothing(self):
+        metrics.reset()
+        node, written = self._instance(_mp3_frames(115))
+        node.writeText('   ')
+        assert metrics.report()['counters'] == {} and written == []

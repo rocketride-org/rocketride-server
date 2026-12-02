@@ -17,6 +17,11 @@
  * By month lists the last twelve months with the same groupings; monthly
  * totals are kept without limit.
  *
+ * Every resource is shown in its own units: the grids carry a column per
+ * resource used beside the tokens (minutes of video, minutes of audio),
+ * and the chart draws one resource at a time, picked in its header when the
+ * month used more than one. Minutes are never added to tokens.
+ *
  * Both grids follow the DataGrid standard (the grid IS the card); the
  * toggles and the date picker ride the grid header as `actions`.
  */
@@ -32,7 +37,7 @@ import { ToggleGroup } from '../../../components/toggle-group/ToggleGroup';
 import { CardDataGrid } from '../../../components/data-grid/CardDataGrid';
 import { mutedEl } from '../../../components/data-grid/defaults';
 import type { GridColumnDefinition } from '../../../components/data-grid/defaults';
-import { DETAIL_DAYS, dayBars, dayLabel, daySummary, formatCount, groupTitle, hasViaApp, isBeforeDetail, monthOfDay, oldestDetailDay, periodLabel, periodOfDay, shiftPeriod, usageGridRows, yesterdayUtc } from './billingReads';
+import { DETAIL_DAYS, chartResource, dayBarText, dayBars, dayLabel, dayResources, daySummary, extraResources, formatCount, formatUnits, groupTitle, hasViaApp, isBeforeDetail, monthOfDay, oldestDetailDay, periodLabel, periodOfDay, resourceField, resourceTitle, shiftPeriod, usageGridRows, yesterdayUtc } from './billingReads';
 import type { DayBar, IBillingReads, UsageDayReply, UsageDaysReply, UsageGridRow, UsageGroupBy, UsageMonthReply } from './billingReads';
 import { useBillingRead } from './useBillingRead';
 import { useUtcToday } from './useUtcToday';
@@ -193,6 +198,8 @@ export interface IUsageCardProps {
 	reads: IBillingReads;
 	/** Changes whenever usage may have changed; the card re-reads then. */
 	refreshKey?: unknown;
+	/** Labels per resource from the balance reply: what each resource's units are called. */
+	labels?: Record<string, string> | null;
 }
 
 // =============================================================================
@@ -200,16 +207,16 @@ export interface IUsageCardProps {
 // =============================================================================
 
 /**
- * The month's days as bars; a bar picks its day.
+ * The month's days as bars in one resource's units; a bar picks its day.
  *
- * @param props - The bars, the day shown, and the pick handler.
+ * @param props - The bars, what they measure, the day shown, the labels, and the pick handler.
  * @returns The chart.
  */
-const DailyChart: React.FC<{ bars: DayBar[]; day: string; onPick: (day: string) => void }> = ({ bars, day, onPick }) => (
+const DailyChart: React.FC<{ bars: DayBar[]; measure: string; day: string; labels?: Record<string, string> | null; onPick: (day: string) => void }> = ({ bars, measure, day, labels, onPick }) => (
 	<>
-		<div style={styles.chart} role="group" aria-label="Tokens used per day">
+		<div style={styles.chart} role="group" aria-label={`${measure} used per day`}>
 			{bars.map((bar) => {
-				const text = bar.tokens > 0 ? `${dayLabel(bar.day)}: ${formatCount(bar.tokens)} tokens in ${formatCount(bar.requests)} requests` : `${dayLabel(bar.day)}: no usage`;
+				const text = dayBarText(bar, labels);
 				return (
 					// Raw button: the shell has no chart control; each bar is a custom tile that picks its day.
 					<button key={bar.day} type="button" style={styles.barButton(bar.day === day)} title={text} aria-label={text} aria-pressed={bar.day === day} onClick={() => onPick(bar.day)}>
@@ -238,7 +245,7 @@ const DailyChart: React.FC<{ bars: DayBar[]; day: string; onPick: (day: string) 
  * @param props - See {@link IUsageCardProps}.
  * @returns The chart card (By day only) and the grid card.
  */
-export const UsageCard: React.FC<IUsageCardProps> = ({ reads, refreshKey }) => {
+export const UsageCard: React.FC<IUsageCardProps> = ({ reads, refreshKey, labels }) => {
 	// The UTC day, read again on each refresh and at midnight UTC, so a card
 	// left open across a day or a month's end asks for the new one. The day
 	// picked stays the user's: only the clock moves.
@@ -248,6 +255,8 @@ export const UsageCard: React.FC<IUsageCardProps> = ({ reads, refreshKey }) => {
 	// One row per user, team, publication and app answers "who used it" outright.
 	const [groupBy, setGroupBy] = useState<UsageGroupBy>('detail');
 	const [day, setDay] = useState<string>(() => yesterdayUtc(now));
+	// The resource the chart draws, once picked; null draws the first the month used.
+	const [pickedResource, setPickedResource] = useState<string | null>(null);
 
 	// ── Reads ───────────────────────────────────────────────────────────────
 	// Each view asks only for what it shows; the other view's read is held.
@@ -266,17 +275,23 @@ export const UsageCard: React.FC<IUsageCardProps> = ({ reads, refreshKey }) => {
 	const monthReply = monthRead.data && monthRead.data.groupBy === groupBy && !monthRead.error ? monthRead.data.reply : null;
 	const dayRows = useMemo<UsageGridRow[]>(() => usageGridRows(dayReply?.rows ?? [], groupBy), [dayReply, groupBy]);
 	const monthRows = useMemo<UsageGridRow[]>(() => usageGridRows(monthReply?.rows ?? [], groupBy), [monthReply, groupBy]);
-	const bars = useMemo<DayBar[]>(() => dayBars(daysRead.data?.days ?? [], day), [daysRead.data, day]);
+	// The chart draws one resource at a time: a bar never adds minutes to tokens.
+	const chartResources = useMemo<string[]>(() => dayResources(daysRead.data?.days ?? []), [daysRead.data]);
+	const drawn = chartResource(pickedResource, chartResources);
+	const bars = useMemo<DayBar[]>(() => dayBars(daysRead.data?.days ?? [], day, drawn), [daysRead.data, day, drawn]);
 	// The day is older than the server keeps in daily detail.
 	const detailUntil = dayRead.data?.reply.detailUntil ?? daysRead.data?.detailUntil;
 	const beforeDetail = isBeforeDetail(day, now, detailUntil);
 	const rows = mode === 'day' ? dayRows : monthRows;
 	const viaApp = hasViaApp(rows);
+	// The resources besides tokens that the rows used: one column each.
+	const extras = useMemo<string[]>(() => extraResources(rows.map((row) => row.amounts)), [rows]);
 
 	// ── Columns ─────────────────────────────────────────────────────────────
 	// Typed per the DataGrid standard. "Via app" shows only when a row names
 	// an app; tokens descending is the default, so the largest user of the
-	// day is the first row.
+	// day is the first row. Each other resource used gets its own column, in
+	// its own units.
 	const columns = useMemo<GridColumnDefinition[]>(() => {
 		const list: GridColumnDefinition[] = [];
 		if (mode === 'month') {
@@ -303,10 +318,24 @@ export const UsageCard: React.FC<IUsageCardProps> = ({ reads, refreshKey }) => {
 		}
 		list.push(
 			{ title: 'Requests', field: 'requests', rrType: 'number', rrDefault: true, rrDescription: 'Requests served for this row in the period.', hozAlign: 'right', headerHozAlign: 'right', headerSort: true, sorter: 'number', formatter: (cell: CellComponent) => formatCount(cell.getValue() as number) },
-			{ title: 'Tokens', field: 'tokens', rrType: 'number', rrDefault: true, rrDefaultSort: mode === 'day' ? 'desc' : undefined, rrDescription: 'Tokens used by this row in the period.', hozAlign: 'right', headerHozAlign: 'right', headerSort: true, sorter: 'number', formatter: (cell: CellComponent) => formatCount(cell.getValue() as number) }
+			{ title: 'Tokens', field: 'tokens', rrType: 'number', rrDefault: true, rrDefaultSort: mode === 'day' ? 'desc' : undefined, rrDescription: 'Tokens used by this row in the period.', hozAlign: 'right', headerHozAlign: 'right', headerSort: true, sorter: 'number', formatter: (cell: CellComponent) => formatCount(cell.getValue() as number) },
+			...extras.map(
+				(resource): GridColumnDefinition => ({
+					title: resourceTitle(resource, labels),
+					field: resourceField(resource),
+					rrType: 'number',
+					rrDefault: true,
+					rrDescription: `${resourceTitle(resource, labels)} used by this row in the period, counted apart from the tokens.`,
+					hozAlign: 'right',
+					headerHozAlign: 'right',
+					headerSort: true,
+					sorter: 'number',
+					formatter: (cell: CellComponent) => formatUnits(resource, cell.getValue() as number),
+				})
+			)
 		);
 		return list;
-	}, [mode, groupBy, viaApp]);
+	}, [mode, groupBy, viaApp, extras, labels]);
 
 	// ── Header controls ─────────────────────────────────────────────────────
 	const actions = (
@@ -344,10 +373,16 @@ export const UsageCard: React.FC<IUsageCardProps> = ({ reads, refreshKey }) => {
 		<>
 			{/* Daily chart for the picked day's month (By day only). */}
 			{mode === 'day' && (
-				<Card header={`Daily usage, ${periodLabel(periodOfDay(day))}`}>
+				<Card
+					header={`Daily usage, ${periodLabel(periodOfDay(day))}`}
+					headerActions={
+						// One resource at a time; the pick shows only when the month used more than one.
+						chartResources.length > 1 ? <ToggleGroup<string> options={chartResources.map((resource) => ({ id: resource, label: resourceTitle(resource, labels) }))} value={drawn} onChange={setPickedResource} small /> : undefined
+					}
+				>
 					{daysRead.error && <Banner variant="error">{daysRead.error}</Banner>}
-					<DailyChart bars={bars} day={day} onPick={setDay} />
-					<p style={styles.chartNote}>Tokens used per day (UTC). Pick a bar to see who used them.</p>
+					<DailyChart bars={bars} measure={resourceTitle(drawn, labels)} day={day} labels={labels} onPick={setDay} />
+					<p style={styles.chartNote}>{resourceTitle(drawn, labels)} used per day (UTC). Pick a bar to see who used them.</p>
 				</Card>
 			)}
 
@@ -372,8 +407,8 @@ export const UsageCard: React.FC<IUsageCardProps> = ({ reads, refreshKey }) => {
 						</Banner>
 					</div>
 				)}
-				{mode === 'day' && dayReply && !beforeDetail && <p style={styles.summary}>{daySummary(dayReply, groupBy)}</p>}
-				<CardDataGrid<UsageGridRow> key={`${mode}:${groupBy}:${viaApp ? 'app' : 'plain'}`} title={mode === 'day' ? `Usage, ${dayLabel(day)}` : `Usage by month, last ${MONTHS_SHOWN} months`} actions={actions} columns={columns} data={rows} noSearch emptyTitle={emptyTitle} />
+				{mode === 'day' && dayReply && !beforeDetail && <p style={styles.summary}>{daySummary(dayReply, groupBy, labels)}</p>}
+				<CardDataGrid<UsageGridRow> key={`${mode}:${groupBy}:${viaApp ? 'app' : 'plain'}:${extras.join(',')}`} title={mode === 'day' ? `Usage, ${dayLabel(day)}` : `Usage by month, last ${MONTHS_SHOWN} months`} actions={actions} columns={columns} data={rows} noSearch emptyTitle={emptyTitle} />
 				<p style={styles.note}>
 					{mode === 'day'
 						? `Sorted by tokens, largest first. Days are UTC. Daily detail is kept for ${DETAIL_DAYS} days; older months show monthly totals under By month.`
