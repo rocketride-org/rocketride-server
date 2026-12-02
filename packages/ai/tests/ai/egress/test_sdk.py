@@ -77,6 +77,49 @@ def test_the_sdk_clients_carry_the_hooks_to_the_proxy_and_nowhere_else(credentia
         sync_client.close()
 
 
+def _redirect_chain(lib, client, *, asynchronous: bool) -> list:
+    """
+    Send one GET to the proxy that answers with a redirect to a foreign origin, following it.
+
+    The proxy's own origin is the stand-in proxy (127.0.0.1:5571); the redirect goes to
+    https://elsewhere.example. Returns every request the transport saw, in order.
+    """
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        if request.url.host == '127.0.0.1':
+            return lib.Response(302, headers={'location': 'https://elsewhere.example/landing'})
+        return lib.Response(200, json={})
+
+    client._transport = lib.MockTransport(handler)
+    if asynchronous:
+        import asyncio
+
+        asyncio.run(client.get(f'{PROXY}/chat/completions', follow_redirects=True))
+    else:
+        client.get(f'{PROXY}/chat/completions', follow_redirects=True)
+    return seen
+
+
+@pytest.mark.parametrize('flavour', ['httpx', 'httpx2'])
+@pytest.mark.parametrize('asynchronous', [False, True], ids=['sync', 'async'])
+def test_a_redirect_off_the_proxy_carries_neither_header(credential, flavour, asynchronous):
+    # The first hop goes to the proxy with both; the hop the proxy redirects to, on another
+    # origin, gets neither: the request hook strips them (the auth flow copies the first
+    # request's headers onto every hop it follows)
+    lib = pytest.importorskip(flavour)
+    sync_client, async_client = (sdk_http2_clients if flavour == 'httpx2' else sdk_http_clients)(credential)
+    try:
+        seen = _redirect_chain(lib, async_client if asynchronous else sync_client, asynchronous=asynchronous)
+        assert [request.url.host for request in seen] == ['127.0.0.1', 'elsewhere.example']
+        assert credential.headers().items() <= seen[0].headers.items()
+        for name in credential.headers():
+            assert name not in seen[1].headers, name
+    finally:
+        sync_client.close()
+
+
 def test_the_sdk_clients_set_no_base_url_or_timeout_of_their_own(credential):
     # The SDK addresses each request and sends its own timeout, as before the proxy
     sync_client, _ = sdk_http_clients(credential)
