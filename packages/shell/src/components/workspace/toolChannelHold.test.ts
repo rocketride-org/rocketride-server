@@ -96,14 +96,16 @@ test('a held call whose caller already timed out is not run when the op is serve
 	assert.deepEqual([ran, replies], [[], []]);
 });
 
-test('the hold is capped: a call beyond the cap drops the oldest, which is never run', async () => {
+test('the hold is capped: a call beyond the cap drops the oldest, which gets an error reply and is never run', async () => {
 	const { controller, deliver, replies } = rawController();
 	const ran: unknown[] = [];
 	for (let i = 0; i <= TOOL_RELAY_BUFFER_LIMIT; i++) deliver(`peer:${i}`, Date.now() + 60_000);
+	// The dropped caller is answered at once, not left to its timeout.
+	assert.deepEqual(replies, [{ __rrtool: 'reply', id: 'peer:0', ok: false, error: `'test.echo' was dropped: this controller holds at most ${TOOL_RELAY_BUFFER_LIMIT} calls until it starts serving.` }]);
 
 	controller.serveOp('test.echo', (id) => ran.push(id));
 	await settle();
 	assert.equal(ran.length, TOOL_RELAY_BUFFER_LIMIT);
-	assert.equal(replies.length, TOOL_RELAY_BUFFER_LIMIT);
+	assert.equal(replies.length, TOOL_RELAY_BUFFER_LIMIT + 1);
 	assert.ok(!ran.includes('peer:0'));
 });

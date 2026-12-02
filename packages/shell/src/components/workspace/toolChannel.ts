@@ -268,7 +268,7 @@ export function createToolChannel(peer: IToolPeer): ToolChannel {
 	/** Served ops (controller side). */
 	const opHandlers = new Map<string, (params: unknown) => unknown>();
 	/** Foreign calls that arrived before anything was served, answered once
-	 *  serving starts (bounded; the oldest is dropped to its timeout). */
+	 *  serving starts (bounded; the oldest is dropped with an error reply). */
 	const held: { call: IToolCallMessage; until: number }[] = [];
 	/** Runs the held calls whose callers still wait, after the serve that
 	 *  started serving: a controller serves its ops in one go, and the calls
@@ -281,11 +281,16 @@ export function createToolChannel(peer: IToolPeer): ToolChannel {
 		}
 	};
 
+	/** Answers a correlated call with an error. */
+	const replyError = (id: string, error: string): void => {
+		peer.post({ [ENVELOPE]: 'reply', id, ok: false, error } satisfies IToolReplyMessage);
+	};
+
 	/** Runs a served op; replies iff the invocation carried a correlation id. */
 	const runOp = async (op: string, args: unknown, replyId: string | null): Promise<void> => {
 		const handler = opHandlers.get(op);
 		if (!handler) {
-			if (replyId !== null) peer.post({ [ENVELOPE]: 'reply', id: replyId, ok: false, error: `No handler serves '${op}' in this controller.` } satisfies IToolReplyMessage);
+			if (replyId !== null) replyError(replyId, `No handler serves '${op}' in this controller.`);
 			return;
 		}
 		try {
@@ -325,7 +330,8 @@ export function createToolChannel(peer: IToolPeer): ToolChannel {
 			else if (!call.id.startsWith(`${prefix}:`)) {
 				// A sender without a deadline waited the default timeout at most.
 				held.push({ call, until: typeof call.deadline === 'number' ? call.deadline : Date.now() + DEFAULT_OP_TIMEOUT_MS });
-				if (held.length > TOOL_RELAY_BUFFER_LIMIT) held.shift();
+				const dropped = held.length > TOOL_RELAY_BUFFER_LIMIT ? held.shift() : undefined;
+				if (dropped) replyError(dropped.call.id, `'${dropped.call.op}' was dropped: this controller holds at most ${TOOL_RELAY_BUFFER_LIMIT} calls until it starts serving.`);
 			}
 			return;
 		}
