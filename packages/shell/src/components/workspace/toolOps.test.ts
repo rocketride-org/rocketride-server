@@ -30,6 +30,7 @@ import assert from 'node:assert/strict';
 import { createToolOpClient, createToolOpServer, asToolCallMessage, asToolReplyMessage } from './toolOps';
 import type { ToolOpMap, ToolOpSpec } from './toolOps';
 import { createToolChannel } from './toolChannel';
+import { createLoopbackPeer } from './toolHost';
 import type { IToolPeer, ToolChannel } from './toolChannel';
 
 type Peer = IToolPeer;
@@ -120,6 +121,27 @@ test('an unserved op rejects instead of hanging (while the controller serves any
 	const call = createToolOpClient<TestOps>(frame);
 
 	await assert.rejects(call('test.unknown', undefined), /No handler serves 'test.unknown'/);
+	server.dispose();
+});
+
+test('a channel never answers its own call, even once it serves (loopback safety)', async () => {
+	// On a shared loopback pipe the caller's own channel sees its own call;
+	// answering it would race the controller's real reply - so a channel that
+	// serves nothing yet does not hold its own call for a later serve, and
+	// only the controller's channel answers it.
+	const bus = createLoopbackPeer();
+	const frame = createToolChannel(bus);
+	const ctrl = createToolChannel(bus);
+	const call = createToolOpClient<TestOps>(frame);
+	const answer = call('test.echo', { text: 'x' }, { timeoutMs: 500 });
+	await settle();
+
+	const ownServer = createToolOpServer<TestOps>(frame);
+	ownServer.serve('test.echo', async ({ text }) => `frame:${text}`);
+	const server = createToolOpServer<TestOps>(ctrl);
+	server.serve('test.echo', async ({ text }) => `controller:${text}`);
+	assert.equal(await answer, 'controller:x');
+	ownServer.dispose();
 	server.dispose();
 });
 
