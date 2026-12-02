@@ -28,6 +28,9 @@ export { createRunEvents } from './history/runEvents';
 export type { IRunEvents, RunListener } from './history/runEvents';
 export { createHistoryStore } from './history/historyStore';
 export type { HistoryStoreOptions, IHistoryStore } from './history/historyStore';
+export { announce, getAnnouncement, subscribeAnnouncements } from './a11y/announce';
+export type { Announcement } from './a11y/announce';
+export { LiveRegion } from './a11y/LiveRegion';
 export { createExplorerBridge } from './bridge';
 export type {
 	ExplorerBridgeOptions,

@@ -26,7 +26,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { announce, getAnnouncement, subscribeAnnouncements } from '../src/a11y/announce';
+import { announce, getAnnouncement, subscribeAnnouncements } from './announce';
 
 describe('announce', () => {
 	it('bumps the revision on every call, the same sentence included', () => {
