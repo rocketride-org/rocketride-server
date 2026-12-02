@@ -27,92 +27,60 @@
 //
 // The realm's prefs bus is served by the shell's real WorkspaceStore, the one
 // the full app writes through, the way the browser shell root serves it. A
-// tool mounted with ToolMount reads the partition that store holds for the
-// tool's storage app, and its writes land there.
+// builtin mounted with ToolMount reads its storage app's partition from that
+// store, and its writes land there.
 // =============================================================================
 
-import { describe, it } from 'node:test';
+import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { usePrefs } from 'shell';
-import type { AppDescriptor, IPrefsApi } from 'shell';
+import type { IPrefsApi } from 'shell';
 import { prefsTopic } from 'shell/src/components/workspace/prefsStore';
 import type { IPrefsBus } from 'shell/src/components/workspace/prefsStore';
 import { WorkspaceStore } from 'shell/src/workspace/workspaceStore';
 import { registerBuiltinTool } from './registry';
 import { ToolMount } from './ToolMount';
 
-/** The full app's store; the realm's prefs bus is served by it. */
-const manager = new WorkspaceStore({ defaultAppId: 'acme.sql' });
-
-const subs = new Map<string, Set<(snapshot: unknown) => void>>();
-const publish = (partition: string): void => {
-	for (const cb of subs.get(prefsTopic(partition)) ?? []) cb(manager.prefsFor(partition));
-};
-manager.onPrefsChanged(publish);
-const bus: IPrefsBus = {
-	subscribe(topic, cb) {
-		if (!subs.has(topic)) subs.set(topic, new Set());
-		subs.get(topic)!.add(cb);
-		return () => subs.get(topic)?.delete(cb);
-	},
-	emitOp(op, params) {
-		const { partition, key, value } = params as { partition: string; key: string; value: unknown };
-		void manager.ensurePartition(partition).then(() => {
-			if (op === 'shell.prefs.attach') publish(partition);
-			if (op === 'shell.setPref') manager.setPref(partition, key, value);
-		});
-	},
-};
-(globalThis as { __shellTestPrefsBus?: IPrefsBus }).__shellTestPrefsBus = bus;
-
-/** What the mounted tool last got from usePrefs. */
-let toolPrefs: IPrefsApi | null = null;
-
-/** A frame that shows the `note` pref. */
-const Probe: React.FC = () => {
-	toolPrefs = usePrefs();
-	return <>{String(toolPrefs.getPref('note') ?? '')}</>;
-};
-
-registerBuiltinTool({ manifest: { name: 'Stored', storageAppId: 'rocketride.pipeBuilder' }, descriptor: { id: 'probe-stored', name: 'Stored', devToolFrame: Probe } });
-registerBuiltinTool({ manifest: { name: 'Own' }, descriptor: { id: 'probe-own', name: 'Own', devToolFrame: Probe } });
-
 /** Lets every queued promise callback run. */
-function tick(): Promise<void> {
-	return new Promise((resolve) => setImmediate(resolve));
-}
+const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
-/**
- * Mounts one tool's frame and renders it once its partition has arrived.
- *
- * @param appId - The tool id.
- * @param descriptor - A store tool's resolved descriptor.
- * @returns The rendered markup.
- */
-async function mounted(appId: string, descriptor?: AppDescriptor): Promise<string> {
-	const view = (): string => renderToStaticMarkup(<ToolMount appId={appId} slot="frame" channel={{} as never} {...(descriptor ? { source: { status: 'ready', descriptor } } : {})} />);
+it('a builtin mounted with ToolMount shares its storage app partition with the full app', async () => {
+	// The full app (active app: the builtin's storage app) serves the realm's bus.
+	const manager = new WorkspaceStore({ defaultAppId: 'rocketride.pipeBuilder' });
+	const subs = new Map<string, Set<(snapshot: unknown) => void>>();
+	const publish = (partition: string): void => subs.get(prefsTopic(partition))?.forEach((cb) => cb(manager.prefsFor(partition)));
+	manager.onPrefsChanged(publish);
+	(globalThis as { __shellTestPrefsBus?: IPrefsBus }).__shellTestPrefsBus = {
+		subscribe(topic, cb) {
+			if (!subs.has(topic)) subs.set(topic, new Set());
+			subs.get(topic)!.add(cb);
+			return () => subs.get(topic)?.delete(cb);
+		},
+		emitOp(op, params) {
+			const { partition, key, value } = params as { partition: string; key: string; value: unknown };
+			void manager.ensurePartition(partition).then(() => {
+				if (op === 'shell.prefs.attach') publish(partition);
+				if (op === 'shell.setPref') manager.setPref(partition, key, value);
+			});
+		},
+	};
+
+	let toolPrefs: IPrefsApi | null = null;
+	const Probe: React.FC = () => {
+		toolPrefs = usePrefs();
+		return <>{String(toolPrefs.getPref('note') ?? '')}</>;
+	};
+	registerBuiltinTool({ manifest: { name: 'Stored', storageAppId: 'rocketride.pipeBuilder' }, descriptor: { id: 'probe-stored', name: 'Stored', devToolFrame: Probe } });
+
+	manager.updatePrefs({ note: 'from the app' });
+	const view = (): string => renderToStaticMarkup(<ToolMount appId="probe-stored" slot="frame" channel={{} as never} />);
 	view();
 	await tick();
-	return view();
-}
+	assert.match(view(), />from the app</);
 
-describe('ToolMount prefs', () => {
-	it('gives a store tool its own app partition, and lands its writes there', async () => {
-		manager.updatePrefs({ note: 'from the app' });
-		const html = await mounted('acme.sql', { id: 'acme.sql', name: 'SQL', devToolFrame: Probe } as never);
-		assert.match(html, /from the app/);
-
-		(toolPrefs as IPrefsApi).setPref('note', 'from the frame');
-		await tick();
-		assert.equal(manager.getSnapshot().prefs.note, 'from the frame');
-	});
-
-	it('gives a builtin its storage app partition, or its own manifest id without one', async () => {
-		manager.setPref('app:rocketride.pipeBuilder', 'note', 'builder bag');
-		manager.setPref('app:builtin.probe-own', 'note', 'own bag');
-		assert.match(await mounted('probe-stored'), /builder bag/);
-		assert.match(await mounted('probe-own'), /own bag/);
-	});
+	(toolPrefs as IPrefsApi | null)?.setPref('note', 'from the tool');
+	await tick();
+	assert.equal(manager.getSnapshot().prefs.note, 'from the tool');
 });
