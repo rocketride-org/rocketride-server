@@ -255,13 +255,31 @@ describe('createSidebarToolBridge', () => {
 		await assert.rejects(fake.call('sql.resolveEndpoint', { connId: 'p1' }), /Not connected to a server\./);
 	});
 
-	it('stops publishing, committing and serving once disposed', async () => {
+	it('stops publishing, committing, following and serving once disposed', async () => {
+		// The owner load comes first, so a save that still reached the store
+		// would be written, not queued.
+		const writes: unknown[] = [];
+		const client = {
+			fsMkdir: async () => undefined,
+			fsReadJson: async () => [PIPE],
+			fsWriteJson: async (_path: string, value: unknown) => { writes.push(value); },
+		} as unknown as RocketRideClient;
+		await loadSavedConnections(client);
 		const fake = fakeChannel();
-		createSidebarToolBridge({ channel: fake.channel }).dispose();
-		applySavedConnections([PIPE]);
+		const controller = createSidebarToolBridge({ channel: fake.channel });
+		const keys: Array<string | null> = [];
+		const errors: string[] = [];
+		controller.subscribeActive((key) => keys.push(key));
+		controller.subscribeError((message) => errors.push(message));
+		controller.dispose();
 		fake.deliverEvent('saveConnection', DIRECT);
-		assert.deepEqual(fake.published, []);
-		assert.deepEqual(getSavedConnections(), [PIPE]);
+		fake.deliverEvent('active', 'acme.p1:db_1');
+		fake.deliverEvent('openError', 'unseen');
+		applySavedConnections([DIRECT]);
+		assert.deepEqual(writes, []);
+		assert.deepEqual(fake.published, [['connections', [PIPE]]]);
+		assert.deepEqual(keys, [null]);
+		assert.deepEqual(errors, []);
 		await assert.rejects(fake.call('sql.resolveEndpoint', { connId: 'p1' }), /no op sql\.resolveEndpoint/);
 	});
 });
