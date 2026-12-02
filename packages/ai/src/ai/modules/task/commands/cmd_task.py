@@ -55,6 +55,7 @@ from typing import TYPE_CHECKING, Dict, Any
 from ai.common.dap import DAPConn, TransportBase
 from ai.account.app_deploy import _developer_id_of, namespace_of
 from ai.account.audience import deploy_scope_of
+from ai.account.base import AccountBase
 from ai.account.roots import KIND_ME, KIND_TEAM, format_root
 from ai.modules.task.address import build_address
 from ai.account.models import home_team, resolve_run_permissions
@@ -541,12 +542,37 @@ class TaskCommands(DAPConn):
             self.debug_message(f'Failed to stop engine: {str(e)}')
             raise
 
+    def _reads_source(self, control) -> bool:
+        """
+        Whether this caller may read ``control``'s pipeline source (R176).
+
+        A control's own spec (a dev run, ``deployment`` None) is its caller's
+        to read. A control that serves through a publication runs the
+        publisher's pipeline, and its source is the publisher organization's
+        alone: a caller of another organization's ``@public`` agent monitors
+        its run without reading what the agent is made of.
+
+        Args:
+            control: The control (``TaskControl``) the caller may monitor.
+
+        Returns:
+            True for the caller's own spec, or a publication of the caller's own organization.
+        """
+        if control.deployment is None:
+            return True
+        return control.deployment.org_id == AccountBase._org_id_of(getattr(self, '_account_info', None))
+
     async def on_rrext_get_pipeline(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
         Handle DAP 'rrext_get_pipeline' command to retrieve the unresolved pipeline for a task.
 
         Returns the original pipeline dict as stored on the task — placeholders such as
         ${ROCKETRIDE_API_KEY} are NOT substituted, so no secrets are exposed.
+
+        A control that serves through a publication runs its publisher's
+        pipeline: its source goes only to the publisher's organization
+        (``_reads_source``). A caller of another organization's agent may
+        monitor its own run of it, never read the pipeline behind it.
 
         Args:
             request (Dict[str, Any]): DAP request containing:
@@ -558,12 +584,20 @@ class TaskCommands(DAPConn):
 
         Raises:
             Exception: If the task cannot be found or the caller lacks task.monitor permission
+            PermissionError: The control runs another organization's published pipeline
         """
         try:
             # Step 1: locate the control — verifies task.monitor permission.
             control = self.get_control(request, 'task.monitor')
 
-            # Step 2: return the spec THIS control submitted, unresolved
+            # Step 2: a published pipeline's source is its publisher's (R176)
+            if not self._reads_source(control):
+                raise PermissionError(
+                    f'The pipeline of {control.address!r} is published by another organization: '
+                    'only its publisher reads its source'
+                )
+
+            # Step 3: return the spec THIS control submitted, unresolved
             # (${...} placeholders intact). The engine may hold a spec of
             # another control with the same content key.
             return self.build_response(request, body={'pipeline': control.pipeline})
@@ -673,7 +707,9 @@ class TaskCommands(DAPConn):
                     - engineState: 'running', 'starting' or 'stopped'
                       (a dormant control: its engine stopped on its
                       inactivity timer or crashed after it confirmed running)
-                    - pipeline: Full pipeline configuration dict
+                    - pipeline: Full pipeline configuration dict; None on a run
+                      of another organization's published pipeline, whose
+                      source only its publisher reads (``_reads_source``)
         """
         try:
             tasks = []
@@ -748,7 +784,8 @@ class TaskCommands(DAPConn):
                             # The pinned version of a pinned run (C.36): its
                             # own monitor key and log stream; None otherwise
                             'version': control.pinned_version,
-                            'pipeline': control.pipeline,
+                            # The source only where the caller may read it (R176)
+                            'pipeline': control.pipeline if self._reads_source(control) else None,
                         }
                     )
 

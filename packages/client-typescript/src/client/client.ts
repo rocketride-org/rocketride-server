@@ -2109,6 +2109,9 @@ export class RocketRideClient extends DAPClient {
 	 * NOT substituted, so no secrets are included in the response.
 	 *
 	 * @param token - The control id returned by {@link getTaskToken} or a `use()` result.
+	 * A run of another organization's published pipeline is refused: only the
+	 * publisher's organization reads a published pipeline's source.
+	 *
 	 * @returns The unresolved pipeline dict, or undefined if the task is not found.
 	 */
 	async getTaskPipeline(token: string): Promise<Record<string, unknown> | undefined> {
