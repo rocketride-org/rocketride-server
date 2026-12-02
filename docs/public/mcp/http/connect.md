@@ -82,8 +82,8 @@ Enterprise** below.
 Save the file, restart Cursor, and sign in the same way.
 
 **Cursor CLI.** Cursor's CLI docs now point to the Grok Build CLI (`grok`).
-It also loads `~/.cursor/mcp.json` and a project's `.cursor/mcp.json`, so the
-config above works as it is. Without that file, add the server directly:
+It also loads a project's `.cursor/mcp.json`, so a project config from above
+works as it is. Otherwise, add the server directly:
 
 ```bash
 grok mcp add --transport http rocketride https://api.rocketride.ai/mcp
