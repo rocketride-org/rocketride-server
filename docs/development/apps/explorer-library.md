@@ -97,6 +97,10 @@ text, 1 KiB error) and `MAX_HISTORY_BAG_CHARS` (256 KiB).
   write.
 - Writes batch for 300 ms, except the recording switch, which writes through.
 - Runs that finish before the switch is read wait until hydrate.
+- When two realms write one key (a dev-tool frame and the full app), each
+  write re-reads the stored bag and keeps the entries the other realm added
+  or removed since this store last read or wrote it, including across a
+  detach. Only a realm that flipped a switch writes the switch map.
 - Before each write, `history/trim.ts` collapses repeats, bounds text and
   errors, caps the count (pins go last) and keeps the bag within budget.
 
