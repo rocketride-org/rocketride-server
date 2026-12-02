@@ -79,9 +79,12 @@ CONST_ORPHAN_BUCKET_SECONDS = 60.0
 #: copy has no owner to be attributed to anyway)
 CONST_CLOSED_TREE_SECONDS = 60.0
 
-#: The request timers the engine's CPU is split by on a shared engine: the
-#: request's own thread CPU, its child processes' CPU, and its pipe hold (the
-#: weight only when no request measured any thread CPU)
+#: The request timers each report reads per control: the request's own thread
+#: CPU and its pipe hold, the weights a shared engine's CPU is split by (the
+#: hold only when no request measured any thread CPU), and its child
+#: processes' CPU, which only the health line reads. A per-trace child figure
+#: charges nothing: it is reported from inside the engine process, where node
+#: code runs and can post any figure on any trace
 CONST_SPLIT_TIMERS = ('cpu_thread', 'cpu_child', 'hold_time')
 
 #: The health line (plan 4.4): a report whose engine used more than this much
@@ -124,9 +127,10 @@ class ControlUsage:
     """
     What one control's requests measured on this engine, since the engine started.
 
-    Its share of the engine's CPU is split by these figures at each billing
-    report. ``closed`` holds the final figures of its finished trees; an
-    open tree's running figures are read from ``TaskMetrics.traces``.
+    Its share of the engine's CPU is split by its thread CPU and hold time at
+    each billing report; its child figure feeds the health line only.
+    ``closed`` holds the final figures of its finished trees; an open tree's
+    running figures are read from ``TaskMetrics.traces``.
 
     Attributes:
         attribution: The paying unit, address, rung and publication its
@@ -139,8 +143,10 @@ class ControlUsage:
         counters: The same, for counters.
         shown: The tokens posted under it, by status token field
             (``CONST_STATUS_TOKEN_FIELDS``): what its own status shows on a
-            shared engine. Each request's amounts are added as they were
-            posted, rounded as ``tokens_for`` rounds them (R235).
+            shared engine. Each post's amounts are added as they were
+            posted, rounded as ``tokens_for`` rounds them (R235); on a
+            shared engine a request's own figures post nothing
+            (``TaskMetrics._trace_priced``).
         shown_custom: The same, for every other metered name.
         ended: Its control released this engine: the entry is dropped once
             everything it used is posted.
@@ -210,8 +216,13 @@ class UsageSink:
 
     The unit of accounting is ONE REQUEST: when a tree closes, its tokens per
     resource and ``request_count`` 1 are an INCREMENT to one ledger row,
-    written with the account's additive ``apply_usage``. The row is the usage
-    of ONE paying unit through ONE publication for as long as both exist; its
+    written with the account's additive ``apply_usage``. On a shared engine a
+    closed tree's own figures charge nothing until R190 v3's server-measured
+    allow-list (``TaskMetrics._trace_priced``), and a resource with no
+    tokens writes no increment, so there only the controls' CPU shares and
+    the usage added for them reach rows (``request_count`` 0). The row is
+    the usage of ONE paying unit through ONE publication for as long as both
+    exist; its
     key is ``usage_key``: a hash of the org, the user, the billing team, the
     pipe, the rung, the publication that answered (audience slot and version),
     the app a spec run was started for (when there is one) and the resource.
@@ -523,31 +534,25 @@ class TaskMetrics:
         # received once the pipeline was up. Until then no report charges any
         # CPU (startup is never charged)
         self._cpu_started: bool = False
-        # On a shared engine: the child CPU charged to requests directly that
-        # the engine's children total has not shown yet, ms
-        self._children_ahead_ms: float = 0.0
         # The split timers (ms, the highest seen) of each open tree nobody has
         # claimed yet. With the closed ones waiting in _orphans, they are a
-        # request's figures whose payer is not known yet: its child CPU is
-        # held out of the split until the claim lands (then charged to that
-        # request directly) or the tree is given up
+        # request's figures whose payer is not known yet: the tree weighs in
+        # the split like a control, its share reserved until the claim lands
+        # or the tree is given up
         self._unclaimed: Dict[int, Dict[str, float]] = {}
-        # That held child CPU, as the last report counted it
-        self._held_children_ms: float = 0.0
         # On a shared engine, per unclaimed tree: the thread CPU and hold
         # already weighed in a split, and the share of the split reserved for
         # it (ms), posted to its control when the claim lands
         self._weighed: Dict[int, Dict[str, float]] = {}
         self._reserved: Dict[int, float] = {}
-        # Per unclaimed tree on a shared engine: its child CPU as the reports
-        # counted it. What a window held for it (its reserved share and its
-        # children's CPU, ms) is noted one of two ways (R238): with no other
-        # unclaimed tree in that window, its other parties are the window's
-        # controls alone, so each control's part is noted at once, summed per
-        # control (_owed: it grows with the controls, not with the reports);
-        # beside other unclaimed trees it is noted by window (_held), with the
-        # window's parties (_windows), and split when the tree is given up
-        self._held_child_counted: Dict[int, float] = {}
+        # Per unclaimed tree on a shared engine: what a window held for it
+        # (its reserved share, ms) is noted one of two ways (R238): with no
+        # other unclaimed tree in that window, its other parties are the
+        # window's controls alone, so each control's part is noted at once,
+        # summed per control (_owed: it grows with the controls, not with the
+        # reports); beside other unclaimed trees it is noted by window
+        # (_held), with the window's parties (_windows), and split when the
+        # tree is given up
         self._owed: Dict[int, Dict[str, float]] = {}
         self._held: Dict[int, Dict[int, float]] = {}
         # The parties of each window where unclaimed trees overlapped, kept
@@ -1009,10 +1014,11 @@ class TaskMetrics:
             if rate > 0:
                 custom_tokens[counter_name] = round(counter_value * rate, 1)
 
-        # A shared engine's figures above are every holder's work, posted per
-        # request with each amount rounded: it shows what was posted, so a
-        # figure no request was charged (2,500 requests at 0.00004 tokens) is
-        # never shown as one
+        # A shared engine's figures above are every holder's work: it shows
+        # what was posted, each amount rounded, so a figure nobody was charged
+        # is never shown as one. A request's own figures post nothing there
+        # (_trace_priced: they come from inside the engine process), so what
+        # shows is the usage added for its controls (add_control_usage)
         if not self.debit_remainder:
             gpu_inference_tokens = self._posted_fields.get('gpu_inference', 0.0)
             gpu_memory_tokens = self._posted_fields.get('gpu_memory', 0.0)
@@ -1333,15 +1339,25 @@ class TaskMetrics:
         """
         Charge the engine's CPU since the last report: all to the owner of a private engine, split on a shared one.
 
-        On a shared engine each control is charged its own child processes'
-        CPU, plus a share of the rest in proportion to its requests' thread
-        CPU (their hold time when no request measured any). A control with
-        no request in the window has no weight and is charged nothing; CPU
-        with nobody to split it is charged to nobody. CPU from before the
-        pipeline came up (its starting point, ``set_service_up``) is charged
-        to nobody either. Usage added with ``add_control_usage`` is posted
-        here too, and the health lines (plan 4.4, and the busy window of
-        R106) are noted for the report to send.
+        On a shared engine the CPU the engine block reports for the window,
+        its busy CPU and all of its child processes' CPU, is split over the
+        window's controls (and the trees nobody has claimed yet) in
+        proportion to their requests' thread CPU (their hold time when no
+        request measured any). A request's children's CPU is split with the
+        rest by the same weights, not charged to the request that ran the
+        child: the per-trace figures come from inside the engine process,
+        where node code runs and can post any figure, on its own trace or on
+        another caller's, so a per-trace child figure moves no charge in
+        either direction. The total charged per window is unchanged (busy
+        plus children); only who pays the children's part changed. The engine
+        block and the weights are in-process figures too; the server's own
+        measurement (R190 v3) closes that. A control with no request in the
+        window has no weight and is charged nothing; CPU with nobody to split
+        it is charged to nobody. CPU from before the pipeline came up (its
+        starting point, ``set_service_up``) is charged to nobody either. Usage
+        added with ``add_control_usage`` is posted here too, and the health
+        lines (plan 4.4, and the busy window of R106) are noted for the report
+        to send.
 
         Returns:
             True when the engine's CPU was billed from its own figures; False
@@ -1401,7 +1417,9 @@ class TaskMetrics:
 
         # Step 4: how much of it the requests measured (their threads and
         # children), on any engine: a shape that measures little does most of
-        # its work where no stopwatch or child link reaches
+        # its work where no stopwatch or child link reaches. A diagnostic
+        # only: the requests' child figures (direct) charge nothing, here or
+        # in the split below
         direct = sum(max(0.0, delta['cpu_child']) for delta in deltas.values())
         measured = direct + sum(max(0.0, delta['cpu_thread']) for delta in deltas.values())
         if used > CONST_HEALTH_MIN_ENGINE_MS and measured < used * CONST_HEALTH_MIN_MEASURED:
@@ -1419,32 +1437,25 @@ class TaskMetrics:
             self._owner_cpu_ms += used
             return True
 
-        # Step 6: a shared engine: each control's own children directly, the
-        # rest by thread-CPU share (hold-time share when none was measured).
-        # The rest is the busy CPU and the children's CPU no request was
-        # charged directly. A child's CPU can reach its request's figures
-        # before the engine's children total (read at most once a second):
-        # what the requests were charged ahead of the total is carried and
-        # taken off the children's CPU of the reports to come, so the split
-        # never charges it again, and never takes it off the busy CPU. The
-        # children of a tree nobody has claimed yet are a request's too: their
-        # CPU is held out until the claim lands, when it is charged directly
-        # and leaves what is held, or the tree is given up (the engine's own
-        # work, charged to the callers of the windows it ran in: _give_up)
+        # Step 6: a shared engine: the busy CPU and all of the children's CPU,
+        # as the engine block reports them, split by thread-CPU share
+        # (hold-time share when none was measured). A request's children's CPU
+        # is split with the rest by the same weights, not charged to the
+        # request that ran the child: the per-trace child figure is reported
+        # from inside the engine process, where node code can forge it (on its
+        # own trace or another caller's), so it moves no charge either way.
+        # The window's total is the same busy plus children; only who pays
+        # the children's part changed. The engine block and the weights are
+        # in-process figures too, closed by the server's own measurement
+        # (R190 v3)
         trees = self._unclaimed_trees()
-        held_children = sum(timers.get('cpu_child', 0.0) for timers in trees.values())
-        unlinked = children - direct - (held_children - self._held_children_ms) - self._children_ahead_ms
-        self._held_children_ms = held_children
-        self._children_ahead_ms = max(0.0, -unlinked)
-        rest = busy + max(0.0, unlinked)
+        rest = busy + children
         # A tree nobody has claimed yet weighs in the split like a control,
         # by what it measured since it was last weighed: its share is
         # reserved, posted to its control when the claim lands
         # (_settle_claim), or charged to this window's callers when the tree
-        # is given up (_give_up). Its child CPU held this window is counted
-        # the same way
+        # is given up (_give_up)
         tree_deltas: Dict[int, Dict[str, float]] = {}
-        tree_children: Dict[int, float] = {}
         for trace_id, timers in trees.items():
             weighed = self._weighed.setdefault(trace_id, {})
             tree_deltas[trace_id] = {
@@ -1452,24 +1463,21 @@ class TaskMetrics:
             }
             for name in ('cpu_thread', 'hold_time'):
                 weighed[name] = max(weighed.get(name, 0.0), timers.get(name, 0.0))
-            counted = self._held_child_counted.get(trace_id, 0.0)
-            tree_children[trace_id] = max(0.0, timers.get('cpu_child', 0.0) - counted)
-            self._held_child_counted[trace_id] = max(counted, timers.get('cpu_child', 0.0))
         weights = {key: max(0.0, delta['cpu_thread']) for key, delta in deltas.items()}
         tree_weights = {trace_id: delta['cpu_thread'] for trace_id, delta in tree_deltas.items()}
         if sum(weights.values()) + sum(tree_weights.values()) <= 0:
             weights = {key: max(0.0, delta['hold_time']) for key, delta in deltas.items()}
             tree_weights = {trace_id: delta['hold_time'] for trace_id, delta in tree_deltas.items()}
         total_weight = sum(weights.values()) + sum(tree_weights.values())
-        for key, delta in deltas.items():
-            ms = max(0.0, delta['cpu_child']) + (rest * weights[key] / total_weight if total_weight > 0 else 0.0)
+        for key in deltas:
+            ms = rest * weights[key] / total_weight if total_weight > 0 else 0.0
             if ms > 0 and rate > 0:
                 self._post_cpu_share(self._controls[key], ms, rate)
-        # What each tree holds from this window (its reserved share and its children's CPU): a tree given up is
-        # the engine's own work, split over the other parties of the windows it ran in (_give_up), never over a
-        # later window's. With no other unclaimed tree weighed here those parties are this window's controls
-        # alone and never change, so each control's part is noted now, summed per control (_owed); beside other
-        # unclaimed trees, whose claims may land later, it is noted by window with the window's parties (R238)
+        # What each tree holds from this window (its reserved share): a tree given up is the engine's own work,
+        # split over the other parties of the windows it ran in (_give_up), never over a later window's. With no
+        # other unclaimed tree weighed here those parties are this window's controls alone and never change, so
+        # each control's part is noted now, summed per control (_owed); beside other unclaimed trees, whose claims
+        # may land later, it is noted by window with the window's parties (R238)
         self._window_seq += 1
         window = self._window_seq
         controls = {key: weight for key, weight in weights.items() if weight > 0}
@@ -1477,12 +1485,10 @@ class TaskMetrics:
         control_total = sum(controls.values())
         noted = False
         for trace_id, weight in tree_weights.items():
-            share = rest * weight / total_weight if weight > 0 and total_weight > 0 else 0.0
-            if share > 0:
-                self._reserved[trace_id] = self._reserved.get(trace_id, 0.0) + share
-            held = share + tree_children.get(trace_id, 0.0)
+            held = rest * weight / total_weight if weight > 0 and total_weight > 0 else 0.0
             if held <= 0:
                 continue
+            self._reserved[trace_id] = self._reserved.get(trace_id, 0.0) + held
             if any(other != trace_id for other in weighed):
                 self._held.setdefault(trace_id, {})[window] = held
                 noted = True
@@ -1608,10 +1614,12 @@ class TaskMetrics:
         # The account singleton dispatches to the SaaS implementation (UPSERT
         # into credit_ledger) or the OSS no-op depending on the active edition.
         # A SHARED engine writes NO owner debit: it has no single owner. Its
-        # CPU was split across its controls above (each one's own child
-        # processes, then the rest by thread-CPU share), and each request's
-        # GPU rides its own usage row (plan 8.3). What no control can carry
-        # (CPU in a window no request ran in) is charged to nobody.
+        # CPU was split across its controls above (its busy CPU and its
+        # children's together, by thread-CPU share). A request's own figures
+        # (its GPU, its hold, its bytes, any custom metric) charge nothing
+        # there until R190 v3's server-measured allow-list (_trace_priced).
+        # What no control can carry (CPU in a window no request ran in) is
+        # charged to nobody.
         if not self.debit_remainder or not self.org_id or not token_totals:
             return
 
@@ -1798,7 +1806,6 @@ class TaskMetrics:
             control.seen[name] = control.seen.get(name, 0.0) + ms
         self._held.pop(trace_id, None)
         self._owed.pop(trace_id, None)
-        self._held_child_counted.pop(trace_id, None)
         for parties in self._windows.values():
             weight = parties['trees'].pop(trace_id, None)
             if weight is not None:
@@ -1818,25 +1825,24 @@ class TaskMetrics:
         """
         Nobody will claim a tree: it is the engine's own work, split over the other parties of the windows it ran in.
 
-        What each window held for it (the share reserved for it and its
-        children's CPU) is split over that window's other parties by their
-        weights in that window (_bill_cpu), never over a later window's, whose
-        parties were not there. A control is charged its part now. A tree
-        nobody has claimed yet takes its part into its reserved share (its
-        claimer pays it) and into what that window holds for it (split again
-        if it is given up too). A tree claimed since counts as its control
-        (_settle_claim), so when a claim lands does not change who pays. A
-        window with no other party charges it to nobody, as _bill_cpu charges
-        CPU with nobody to split it. Its children's CPU leaves the held total
-        without coming back as CPU no request was charged.
+        What each window held for it (the share reserved for it, which
+        includes its weight's part of that window's children's CPU) is split
+        over that window's other parties by their weights in that window
+        (_bill_cpu), never over a later window's, whose parties were not
+        there. A control is charged its part now. A tree nobody has claimed
+        yet takes its part into its reserved share (its claimer pays it) and
+        into what that window holds for it (split again if it is given up
+        too). A tree claimed since counts as its control (_settle_claim), so
+        when a claim lands does not change who pays. A window with no other
+        party charges it to nobody, as _bill_cpu charges CPU with nobody to
+        split it.
 
         Args:
             trace_id: The engine's bare traceId.
         """
-        # Step 1: what was held for it, and its place in the held child total and in every window, go
+        # Step 1: what was held for it, and its place in every window, go
         self._reserved.pop(trace_id, None)
         self._weighed.pop(trace_id, None)
-        self._held_children_ms = max(0.0, self._held_children_ms - self._held_child_counted.pop(trace_id, 0.0))
         held = self._held.pop(trace_id, None) or {}
         for parties in self._windows.values():
             parties['trees'].pop(trace_id, None)
@@ -1883,6 +1889,11 @@ class TaskMetrics:
         """
         Merge one tree's bucket into its accumulator; post and drop it when closed.
 
+        A closed tree posts what ``_trace_priced`` charges for it: its figures
+        at the rates on a private engine, nothing on a shared one. Its
+        accumulator keeps the figures either way, and its split timers stay
+        with its control for the shared engine's CPU split.
+
         Args:
             trace_id: The engine's bare traceId.
             bucket: ``{'timers', 'counters', 'closed'}``.
@@ -1924,7 +1935,8 @@ class TaskMetrics:
         if claimed:
             self._settle_claim(trace_id, control, usage.control_key)
         if bucket.get('closed'):
-            priced = self._priced(usage)
+            # Nothing on a shared engine: the tree's figures come from inside the engine process (_trace_priced)
+            priced = self._trace_priced(usage)
             tokens = self._by_resource(priced)
             self.usage_sink.post(usage, tokens)
             self._show(control, usage, priced)
@@ -1959,14 +1971,15 @@ class TaskMetrics:
 
     def tokens_for(self, usage: TraceUsage) -> Dict[str, float]:
         """
-        One tree's usage as tokens per resource, at the current rates.
+        One tree's usage as tokens per resource, at the current rates, as a closed tree posts it.
 
         The same conversion ``_update_tokens`` applies engine-wide: a timer
         or counter bills only against a ``metrics_conversions`` row of its
         own name; GPU inference and memory bill under ``tokens`` like the
         engine totals, every other metered key under its own resource. Each
         metric's amount is rounded to 4 places before the sum (``_priced``),
-        as the status shows it.
+        as the status shows it. On a shared engine a tree's own figures
+        charge nothing (``_trace_priced``), so this is empty there.
 
         Args:
             usage: The tree's accumulator.
@@ -1974,7 +1987,35 @@ class TaskMetrics:
         Returns:
             ``{resource: tokens}`` with only positive entries.
         """
-        return self._by_resource(self._priced(usage))
+        return self._by_resource(self._trace_priced(usage))
+
+    def _trace_priced(self, usage: TraceUsage) -> List[Tuple[str, str, float]]:
+        """
+        What a request tree's own figures are charged: ``_priced`` on a private engine, nothing on a shared one.
+
+        Every figure a tree's bucket carries (its hold, its GPU time and
+        memory, its bytes, any custom timer or counter) is reported from
+        inside the engine process, where node code runs and can post any
+        figure on any trace, its own or another caller's (trace ids are
+        sequential). On a shared engine that would let one caller's node
+        charge the others, so a tree's figures charge NOTHING there until
+        R190 v3's allow-list of server-measured metrics; the tree's
+        accumulator still keeps them. A private engine's trees are its
+        owner's run: what a request posts comes off the owner's lines
+        (``_less_attributed``), unchanged. Neither the shared engine's CPU
+        split (``_bill_cpu``) nor the usage the egress proxy adds for a
+        control (``add_control_usage``, measured by the server) is a tree's
+        figure: both still charge.
+
+        Args:
+            usage: The tree's accumulator.
+
+        Returns:
+            ``_priced``'s list on a private engine; an empty one on a shared engine.
+        """
+        if not self.debit_remainder:
+            return []
+        return self._priced(usage)
 
     @staticmethod
     def _priced(usage: TraceUsage) -> List[Tuple[str, str, float]]:
@@ -2121,8 +2162,8 @@ class TaskMetrics:
             # before the owner's final report subtracts it
             self._adopt_orphans()
             # No claim can land after the final report: a tree still unclaimed
-            # is the engine's own work, and the child CPU held and the share
-            # reserved for it go to the callers of the windows it ran in
+            # is the engine's own work, and the share reserved for it goes to
+            # the callers of the windows it ran in
             for trace_id in {*self._orphans, *self._unclaimed}:
                 self._give_up(trace_id)
             self._orphans.clear()
