@@ -88,9 +88,9 @@ type FocusDoc = { activeElement: unknown; body: unknown };
 /** TabControl's focus moves (see {@link createTabFocus}). */
 export interface ITabFocus {
 	focusTab: (entryIds: string[], tabs: (Focusable | null)[], index: number) => void;
-	markClosing: () => void;
+	markClosing: (id: string) => void;
 	afterRender: (entryIds: string[], tabs: (Focusable | null)[], doc: FocusDoc) => void;
-	afterEntriesChange: (tabs: (Focusable | null)[], activeIndex: number, add: Focusable | null, doc: FocusDoc) => void;
+	afterEntriesChange: (entryIds: string[], tabs: (Focusable | null)[], activeIndex: number, add: Focusable | null, doc: FocusDoc) => void;
 }
 
 /**
@@ -98,21 +98,22 @@ export interface ITabFocus {
  * a tab now and again after the next render (`afterRender`), because a tab
  * in the overflow only shows once the host has made it active.
  * `markClosing` notes a close: once the entry set changes
- * (`afterEntriesChange`), focus goes back to the active tab, or to the add
- * button when no tab is left, unless the host moved focus itself.
+ * (`afterEntriesChange`) without that entry, focus goes back to the active
+ * tab, or to the add button when no tab is left, unless the host moved focus
+ * itself. A close the host declined (the entry stays) moves nothing.
  *
  * @returns The focus moves, holding their own pending state.
  */
 export function createTabFocus(): ITabFocus {
 	let pending: string | null = null;
-	let closing = false;
+	let closing: string | null = null;
 	return {
 		focusTab(entryIds: string[], tabs: (Focusable | null)[], index: number): void {
 			pending = entryIds[index] ?? null;
 			tabs[index]?.focus();
 		},
-		markClosing(): void {
-			closing = true;
+		markClosing(id: string): void {
+			closing = id;
 		},
 		afterRender(entryIds: string[], tabs: (Focusable | null)[], doc: FocusDoc): void {
 			const id = pending;
@@ -123,9 +124,10 @@ export function createTabFocus(): ITabFocus {
 			// Only while focus is still on a tab (or dropped with a hidden one).
 			if (el && el !== from && (!from || from === doc.body || tabs.includes(from as Focusable))) el.focus();
 		},
-		afterEntriesChange(tabs: (Focusable | null)[], activeIndex: number, add: Focusable | null, doc: FocusDoc): void {
-			if (!closing) return;
-			closing = false;
+		afterEntriesChange(entryIds: string[], tabs: (Focusable | null)[], activeIndex: number, add: Focusable | null, doc: FocusDoc): void {
+			const id = closing;
+			closing = null;
+			if (id === null || entryIds.includes(id)) return;
 			if (doc.activeElement && doc.activeElement !== doc.body) return;
 			(tabs[Math.max(activeIndex, 0)] ?? add)?.focus();
 		},
@@ -149,7 +151,7 @@ export function useTabFocus(
 	activeIndex: number,
 	tabRefs: RefObject<(HTMLElement | null)[]>,
 	addRef: RefObject<HTMLElement | null>
-): { focusTab: (index: number) => void; markClosing: () => void } {
+): { focusTab: (index: number) => void; markClosing: (id: string) => void } {
 	const focusRef = useRef<ITabFocus | null>(null);
 	if (!focusRef.current) focusRef.current = createTabFocus();
 	const focus = focusRef.current;
@@ -157,7 +159,7 @@ export function useTabFocus(
 	useLayoutEffect(() => focus.afterRender(entryIds, tabRefs.current ?? [], document));
 
 	useEffect(() => {
-		focus.afterEntriesChange(tabRefs.current ?? [], activeIndex, addRef.current, document);
+		focus.afterEntriesChange(entryIds, tabRefs.current ?? [], activeIndex, addRef.current, document);
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the entry SET changes
 	}, [entriesKey]);
 

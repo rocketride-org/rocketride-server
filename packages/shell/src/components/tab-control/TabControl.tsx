@@ -315,7 +315,7 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 	// A close unmounts the focused tab or button; useTabFocus puts focus back.
 	const { focusTab, markClosing } = useTabFocus(menu.entries.map((e) => e.id), entriesKey, activeIndex, tabRefs, addRef);
 	const closeTab = (id: string): void => {
-		markClosing();
+		markClosing(id);
 		onClose?.(id);
 	};
 

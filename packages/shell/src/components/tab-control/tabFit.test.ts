@@ -65,14 +65,14 @@ test('after a close removes the focused tab, focus goes to the active tab, or th
 	const doc = { activeElement: null as unknown, body: {} };
 	const [a, b, add] = [el('a', doc), el('b', doc), el('add', doc)];
 	const focus = createTabFocus();
-	focus.markClosing();
+	focus.markClosing('c');
 	doc.activeElement = doc.body;
-	focus.afterEntriesChange([a, b], 1, add, doc);
+	focus.afterEntriesChange(['a', 'b'], [a, b], 1, add, doc);
 	assert.equal(doc.activeElement, b);
 
-	focus.markClosing();
+	focus.markClosing('b');
 	doc.activeElement = doc.body;
-	focus.afterEntriesChange([], -1, add, doc);
+	focus.afterEntriesChange([], [], -1, add, doc);
 	assert.equal(doc.activeElement, add);
 });
 
@@ -81,11 +81,21 @@ test('focus stays put when the entries change without a close, or the host moved
 	const [a, add, elsewhere] = [el('a', doc), el('add', doc), el('elsewhere', doc)];
 	const focus = createTabFocus();
 	doc.activeElement = doc.body;
-	focus.afterEntriesChange([a], 0, add, doc);
+	focus.afterEntriesChange(['a'], [a], 0, add, doc);
 	assert.equal(doc.activeElement, doc.body);
 
-	focus.markClosing();
+	focus.markClosing('b');
 	doc.activeElement = elsewhere;
-	focus.afterEntriesChange([a], 0, add, doc);
+	focus.afterEntriesChange(['a'], [a], 0, add, doc);
 	assert.equal(doc.activeElement, elsewhere);
+});
+
+test('a declined close (the host kept the entry) moves no focus when the entries later change', () => {
+	const doc = { activeElement: null as unknown, body: {} };
+	const [a, b, add] = [el('a', doc), el('b', doc), el('add', doc)];
+	const focus = createTabFocus();
+	focus.markClosing('b');
+	doc.activeElement = doc.body;
+	focus.afterEntriesChange(['a', 'b', 'c'], [a, b, el('c', doc)], 1, add, doc);
+	assert.equal(doc.activeElement, doc.body);
 });
