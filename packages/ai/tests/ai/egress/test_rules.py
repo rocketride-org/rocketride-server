@@ -31,7 +31,21 @@ from pathlib import Path
 
 import pytest
 
-from ai.egress.rules import RuleSet, parse_rules, path_ambiguity, scopes_alternation, target_refusal, usable_target
+from ai.egress.rules import (
+    ANY_MEMBER,
+    BodyShapeError,
+    Repeat,
+    RuleError,
+    RuleSet,
+    parse_body_path,
+    parse_body_target,
+    parse_body_targets,
+    parse_rules,
+    path_ambiguity,
+    scopes_alternation,
+    target_refusal,
+    usable_target,
+)
 
 GET, POST, PUT, DELETE = 'GET', 'POST', 'PUT', 'DELETE'
 
@@ -339,3 +353,260 @@ def test_an_ambiguous_path_is_refused_naming_the_kind_never_the_path(path, reaso
 )
 def test_a_plain_path_passes(path):
     assert path_ambiguity(path) is None
+
+
+# ==== Body targets ========================================================================
+
+
+def _found(path, document):
+    """Every value a body path finds in a document, sorted for comparison."""
+    return sorted(json.dumps(value) for value in parse_body_path(path, 'path').values(document))
+
+
+def _refused(path, document):
+    """Whether a body path refuses a document's shape (:class:`BodyShapeError`) rather than reading it."""
+    try:
+        list(parse_body_path(path, 'path').values(document))
+    except BodyShapeError:
+        return True
+    return False
+
+
+def test_a_body_path_is_a_json_pointer_with_a_star_or_a_repeated_member():
+    assert parse_body_path('/lookup_from/collection', 'p').segments == ('lookup_from', 'collection')
+    assert parse_body_path('/prefetch*/x', 'p').segments == (Repeat('prefetch'), 'x')
+    assert parse_body_path('/a/*/b', 'p').segments == ('a', ANY_MEMBER, 'b')
+    # RFC 6901's two escapes, "~1" for "/" and "~0" for "~", in a repeated member's name too
+    assert parse_body_path('/a~1b/c~0d/~01', 'p').segments == ('a/b', 'c~d', '~1')
+    assert parse_body_path('/a~1b*/c', 'p').segments == (Repeat('a/b'), 'c')
+
+
+@pytest.mark.parametrize(
+    'path, match',
+    [
+        ('', 'JSON pointer'),
+        ('lookup_from/collection', 'JSON pointer'),
+        (['/x'], 'JSON pointer'),
+        (7, 'JSON pointer'),
+        ('/a~2b', '"~0" or "~1"'),
+        ('/a~', '"~0" or "~1"'),
+        # "**" is no longer read: it could not tell a server's array form of an object from data
+        ('/a/**', 'uses "\\*\\*"'),
+        ('/**', 'uses "\\*\\*"'),
+        ('/prefetch/**/lookup_from/collection', 'as "/prefetch\\*/lookup_from/collection"'),
+        # a repeated member names the levels a target is found in, never the target
+        ('/a/b*', 'ends in a repeated member'),
+        ('/a*', 'ends in a repeated member'),
+        # as the engine refuses them: an empty segment, a "*" anywhere else, a long path
+        ('/', 'empty segment'),
+        ('/a//b', 'empty segment'),
+        ('/a/', 'empty segment'),
+        ('/*a/b', 'neither a whole segment'),
+        ('/a*b/c', 'neither a whole segment'),
+        ('/a**/b', 'neither a whole segment'),
+        ('/a/***/b', 'neither a whole segment'),
+        ('/a/*~0/b', 'neither a whole segment'),
+        ('/' + 'a' * 256, 'longer than 256'),
+    ],
+)
+def test_a_body_path_that_is_not_a_pointer_to_a_member_is_refused(path, match):
+    with pytest.raises(RuleError, match=match):
+        parse_body_path(path, 'path')
+
+
+def test_a_star_is_every_member_of_an_object_or_element_of_an_array():
+    document = {'a': {'x': {'c': 1}, 'y': {'c': 2}}, 'b': [{'c': 3}, {'c': 4}, {'d': 5}]}
+    assert _found('/a/*/c', document) == ['1', '2']
+    assert _found('/b/*/c', document) == ['3', '4']
+    assert _found('/*/*/c', document) == ['1', '2', '3', '4']
+    # One level only: "c" read in b's list, which is no object, refuses the body
+    assert _refused('/*/c', document)
+    # A star on text refuses; on null it finds nothing
+    assert _refused('/s/*', {'s': 'text'}) and _found('/n/*', {'n': None}) == []
+
+
+@pytest.mark.parametrize(
+    'path, found',
+    [
+        ('/a/0', ['"x"']),
+        ('/a/2', ['{"k": "z"}']),
+        ('/a/2/k', ['"z"']),
+        ('/a/3', []),  # past the end
+        ('/missing/x', []),
+        ('/n', ['null']),  # a JSON null at the end is a value found (and no target)
+        ('/n/x', []),  # on the way, a null is nothing named there
+        ('/o/0', ['"zero"']),  # an index read in an object is a member's name
+    ],
+)
+def test_a_member_is_found_by_name_and_an_element_by_index(path, found):
+    assert _found(path, {'a': ['x', 'y', {'k': 'z'}], 'n': None, 'o': {'0': 'zero'}}) == found
+
+
+@pytest.mark.parametrize(
+    'path',
+    [
+        '/a/k',  # a member's name read in an array: a server may read the array as that object
+        '/a/-',  # RFC 6901's next element, which no array holds: no index
+        '/a/01',  # a leading zero is no index
+        '/s/x',  # text has no member
+        '/t/x',  # nor has a number or a boolean
+        '/f/x',
+    ],
+)
+def test_a_member_read_in_anything_but_an_object_refuses_the_body(path):
+    assert _refused(path, {'a': ['x', 'y'], 's': 'text', 't': 7, 'f': False})
+
+
+@pytest.mark.parametrize(
+    'document',
+    [
+        ['payroll'],  # the whole body as an array
+        {'lookup_from': ['payroll']},  # Qdrant's array form of a lookup: its fields in order
+        {'lookup_from': ['payroll', 'vector']},
+        {'lookup_from': 'payroll'},
+        {'lookup_from': 7},
+    ],
+)
+def test_a_lookup_in_any_shape_but_an_object_refuses_the_body(document):
+    assert _refused('/lookup_from/collection', document)
+
+
+def test_a_lookup_that_is_null_or_absent_names_nothing():
+    assert _found('/lookup_from/collection', {'lookup_from': None}) == []
+    assert _found('/lookup_from/collection', {'limit': 3}) == []
+    assert _found('/lookup_from/collection', None) == []
+    assert _found('/lookup_from/collection', {'lookup_from': {'collection': 'a'}}) == ['"a"']
+
+
+def test_a_repeated_member_reads_every_level_object_or_list_of_objects():
+    # Qdrant's query: a prefetch is one object or a list of them, each with prefetches of its own
+    document = {
+        'lookup_from': {'collection': 'top'},
+        'prefetch': [
+            {'lookup_from': {'collection': 'one'}},
+            {'prefetch': {'prefetch': [{'lookup_from': {'collection': 'deep'}}, {'prefetch': None}]}},
+        ],
+    }
+    assert _found('/prefetch*/lookup_from/collection', document) == ['"deep"', '"one"']
+    assert _found('/lookup_from/collection', document) == ['"top"']
+    # One level that is one object; none at all; a level that is null
+    assert _found('/prefetch*/lookup_from/collection', {'prefetch': {'lookup_from': {'collection': 'p'}}}) == ['"p"']
+    assert _found('/prefetch*/lookup_from/collection', {'query': [0.1, 0.2]}) == []
+    assert _found('/prefetch*/lookup_from/collection', {'prefetch': None}) == []
+    assert _found('/prefetch*/lookup_from/collection', {'prefetch': []}) == []
+
+
+@pytest.mark.parametrize(
+    'document',
+    [
+        # a prefetch written as an array of its fields, at the top and inside another
+        {'prefetch': [[None, [0.1, 0.2], None, None, None, None, 10, ['payroll']]]},
+        {'prefetch': {'prefetch': [['payroll']]}},
+        # a list of prefetches holding something that is no prefetch
+        {'prefetch': [{'limit': 3}, 'payroll']},
+        {'prefetch': [{'limit': 3}, None]},
+        {'prefetch': 'payroll'},
+        # a prefetch whose lookup is in its array form
+        {'prefetch': [{'lookup_from': ['payroll']}]},
+        {'prefetch': {'prefetch': {'lookup_from': ['payroll']}}},
+        # the whole body as an array
+        [{'prefetch': {'lookup_from': {'collection': 'payroll'}}}],
+    ],
+)
+def test_a_prefetch_in_any_shape_but_objects_refuses_the_body(document):
+    assert _refused('/prefetch*/lookup_from/collection', document)
+
+
+def test_a_query_with_vectors_filters_and_ids_beside_its_lookups_reads_only_its_lookups():
+    """What a query holds besides its lookups (vectors, lists of ids or values) is never read as a lookup."""
+    document = {
+        'query': {'recommend': {'positive': ['3f6c1a52-8c4e-4d2e-9a51-1b2c3d4e5f60', 17], 'negative': [[0.5, 0.25]]}},
+        'filter': {'must': [{'key': 'tag', 'match': {'any': ['a', 'b']}}]},
+        'with_payload': ['title', 'body'],
+        'prefetch': [
+            {'query': [0.1, 0.2, 0.3], 'using': 'dense', 'lookup_from': {'collection': 'one', 'vector': 'v'}},
+            {'query': [[0.1, 0.2], [0.3, 0.4]], 'using': 'colbert', 'limit': 20},
+            {'query': {'indices': [1, 7], 'values': [0.5, 0.25]}, 'using': 'sparse', 'prefetch': {'query': [0.9]}},
+        ],
+        'lookup_from': {'collection': 'two'},
+    }
+    assert _found('/prefetch*/lookup_from/collection', document) == ['"one"']
+    assert _found('/lookup_from/collection', document) == ['"two"']
+
+
+def test_a_path_of_256_characters_is_taken():
+    assert parse_body_path('/' + 'a' * 255, 'p').segments == ('a' * 255,)
+
+
+def test_a_body_nested_as_deep_as_the_parser_allows_is_walked_without_recursion():
+    depth = 5000
+    document = {'x': 'v'}
+    for _ in range(depth):
+        document = {'p': [document]}
+    assert _found('/p*/x', document) == ['"v"']
+
+
+def test_a_wide_body_is_walked_in_the_time_its_size_takes():
+    document = {'items': [{'n': index} for index in range(200_000)]}
+    started = time.perf_counter()
+    assert len(list(parse_body_path('/items/*/n', 'path').values(document))) == 200_000
+    assert time.perf_counter() - started < 5
+
+
+def test_an_entry_matches_its_method_and_its_url_from_the_paths_start():
+    entry = parse_body_target(
+        {'url': '^/collections/[^/]+/points/query/?$', 'method': 'POST', 'paths': ['/lookup_from/collection']},
+        'entry',
+    )
+    assert entry.matches('POST', '/collections/a/points/query')
+    assert entry.matches('post', '/collections/a/points/query/')
+    assert not entry.matches('PUT', '/collections/a/points/query')
+    assert not entry.matches('POST', '/x/collections/a/points/query')
+    # no method: any
+    anyone = parse_body_target({'url': '^/c/[^/]+$', 'paths': ['/init_from/collection']}, 'entry')
+    assert anyone.matches('PUT', '/c/a') and anyone.matches('POST', '/c/a')
+    # a list of methods, as a rule takes
+    listed = parse_body_target({'url': '^/c', 'method': ['PUT', 'PATCH'], 'paths': ['/a']}, 'entry')
+    assert listed.matches('PATCH', '/c') and not listed.matches('POST', '/c')
+
+
+def test_an_entry_finds_values_at_every_one_of_its_paths():
+    entry = parse_body_target({'url': '^/q', 'paths': ['/a', '/b/*']}, 'entry')
+    assert sorted(entry.values({'a': 1, 'b': [2, 3], 'c': 4})) == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    'raw, match',
+    [
+        ('x', 'is an object'),
+        ({'url': '^/q', 'paths': ['/a'], 'header': {}}, 'holds header'),
+        ({'paths': ['/a']}, 'regular expression'),
+        ({'url': '/q', 'paths': ['/a']}, 'anchored'),
+        ({'url': '^/(a)\\1', 'paths': ['/a']}, 'linear time'),
+        ({'url': '^/c/($scopes)', 'paths': ['/a']}, 'only in a rule'),
+        ({'url': '^/q', 'method': 'post', 'paths': ['/a']}, 'method'),
+        ({'url': '^/q', 'method': [], 'paths': ['/a']}, 'method'),
+        ({'url': '^/q'}, 'paths list'),
+        ({'url': '^/q', 'paths': []}, 'paths list'),
+        ({'url': '^/q', 'paths': '/a'}, 'paths list'),
+        ({'url': '^/q', 'paths': ['a']}, 'JSON pointer'),
+        ({'url': '^/q', 'paths': ['/a/**']}, 'uses "\\*\\*"'),
+        ({'url': '^/q', 'paths': [f'/p{index}' for index in range(17)]}, 'more than 16'),
+    ],
+)
+def test_an_entry_the_proxy_cannot_apply_is_refused(raw, match):
+    with pytest.raises(RuleError, match=match):
+        parse_body_target(raw, 'entry')
+
+
+@pytest.mark.parametrize('raw', [[], {}, 'x', None])
+def test_body_targets_are_a_list_of_entries(raw):
+    with pytest.raises(RuleError, match='list of entries'):
+        parse_body_targets(raw, 'bodyTargets')
+
+
+def test_body_targets_hold_32_entries_at_most_and_an_entry_16_paths():
+    entry = {'url': '^/q', 'paths': [f'/p{index}' for index in range(16)]}
+    assert len(parse_body_targets([entry] * 32, 'bodyTargets')) == 32
+    with pytest.raises(RuleError, match='more than 32'):
+        parse_body_targets([entry] * 33, 'bodyTargets')

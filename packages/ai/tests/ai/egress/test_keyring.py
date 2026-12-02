@@ -324,21 +324,28 @@ def _add(backend, row, sealed=SEALED):
     return row
 
 
-async def test_a_fixed_origin_is_fixed_whatever_the_row_names(backend):
-    store = _store(
-        {
-            (CONTROL_ID, 'llm_1'): (_add(backend, _row('row-2', provider='openai', origin='')), (), ()),
-            (CONTROL_ID, 'llm_2'): (
-                _add(backend, _row('row-3', provider='openai', origin='https://x.example')),
-                (),
-                (),
-            ),
-        }
-    )
+@pytest.mark.parametrize('saved', ['', 'https://api.openai.com', 'HTTPS://API.openai.com:443/v1'])
+async def test_a_fixed_origin_serves_a_row_saved_with_none_or_its_own(backend, saved):
+    # Compared as scheme://host[:port]: a row saved with the type's own address, written another way, is served
+    row = _add(backend, _row('row-2', provider='openai', origin=saved, fields={}))
+    store = _store({(CONTROL_ID, 'llm_1'): (row, (), ())})
 
     assert (await store.lookup(CONTROL_ID, 'llm_1', 'openai')).origin == 'https://api.openai.com'
-    # the node never chooses the origin, and a connection only where its type says so
-    assert (await store.lookup(CONTROL_ID, 'llm_2', 'openai')).origin == 'https://api.openai.com'
+
+
+@pytest.mark.parametrize(
+    'saved', ['https://x.example', 'http://api.openai.com', 'https://api.openai.com:8443', 'nonsense']
+)
+async def test_a_row_saved_with_another_address_than_its_types_fixed_origin_is_refused(backend, saved):
+    # R198: its key was given for that address, so it is never sent to the type's instead
+    row = _add(backend, _row('row-2', provider='openai', origin=saved, fields={}))
+    store = _store({(CONTROL_ID, 'llm_1'): (row, (), ())})
+
+    with pytest.raises(IdentityError) as refused:
+        await store.lookup(CONTROL_ID, 'llm_1', 'openai')
+
+    assert (refused.value.status, refused.value.code) == (403, 'saved_origin')
+    assert 'create it again' in str(refused.value) and saved not in str(refused.value)
 
 
 async def test_a_connections_own_origin_is_read_from_the_field_its_type_names(backend):
@@ -348,17 +355,39 @@ async def test_a_connections_own_origin_is_read_from_the_field_its_type_names(ba
     assert (await store.lookup(CONTROL_ID, 'llm_1', 'lan')).origin == 'http://10.0.0.7:8000/v1'
 
 
+@pytest.mark.parametrize('held', [None, '', '   '], ids=['missing', 'empty', 'blank'])
+async def test_a_row_saved_with_its_own_origin_before_the_types_is_served_from_it(backend, held):
+    # R198: its origin column is read into the field its type names, when that holds nothing; no row is migrated
+    fields = {'region': 'eu'} if held is None else {'region': 'eu', 'url': held}
+    row = _add(backend, _row('row-2', provider='lan', origin=' http://10.0.0.7:8000/v1 ', fields=fields))
+    store = _store({(CONTROL_ID, 'llm_1'): (row, (), ())})
+
+    grant = await store.lookup(CONTROL_ID, 'llm_1', 'lan')
+
+    assert grant.origin == 'http://10.0.0.7:8000/v1'
+    # Placements that name the field read it too, and the rest of the fields are kept
+    assert grant.fields == {'region': 'eu', 'url': 'http://10.0.0.7:8000/v1'}
+    assert grant.secrets == {'apikey': SECRET}
+    # The row itself is not changed
+    assert backend.rows['row-2'].fields == fields
+
+
+async def test_a_value_in_the_field_wins_over_the_origin_a_row_was_saved_with(backend):
+    row = _add(
+        backend, _row('row-2', provider='lan', origin='https://old.example', fields={'url': 'https://new.example'})
+    )
+    store = _store({(CONTROL_ID, 'llm_1'): (row, (), ())})
+
+    assert (await store.lookup(CONTROL_ID, 'llm_1', 'lan')).origin == 'https://new.example'
+
+
 @pytest.mark.parametrize(
     'provider, origin, fields, code',
     [
         ('qdrant', '', {}, 'no_origin'),  # qdrant has no fixed origin: a row that names none has nowhere to go
-        (
-            'lan',
-            'https://ignored.example',
-            {},
-            'no_origin',
-        ),  # its type reads its url field, never the row's origin column
         ('lan', '', {'url': 'ftp://files.example'}, 'bad_origin'),
+        # A row saved with its own origin before the types: read into the url field, and checked there
+        ('lan', 'ftp://files.example', {}, 'bad_origin'),
         ('lan', '', {'url': 'https://user:pw@lan.example'}, 'bad_origin'),
         ('lan', '', {'url': 'https://lan.example/?q=1'}, 'bad_origin'),
     ],
@@ -413,7 +442,7 @@ async def test_the_connection_as_it_is_now_decides_what_is_allowed(backend):
 
 
 async def test_a_connection_of_a_type_without_scopes_grants_no_name_and_no_target(backend):
-    row = _add(backend, _row('row-2', provider='openai', scopes=('read',)))
+    row = _add(backend, _row('row-2', provider='openai', origin='', scopes=('read',)))
     store = _store({(CONTROL_ID, 'llm_1'): (row, (), ('docs',))})
 
     grant = await store.lookup(CONTROL_ID, 'llm_1', 'openai')

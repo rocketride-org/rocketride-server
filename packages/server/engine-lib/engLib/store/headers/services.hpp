@@ -220,9 +220,10 @@ public:
     ///		registered node declares for itself, and the ones the
     ///		calling thread's custom services declare. Each is
     ///		{type, label, description, properties (expanded), origin,
-    ///		auth, allow, deny, usage, includeUsage, clientBase,
-    ///		authorize, token, refresh}, the optional members only when
-    ///		the type has them. See "Credential types" in services.cpp
+    ///		auth, allow, deny, bodyTargets, usage, includeUsage,
+    ///		clientBase, authorize, token, refresh}, the optional members
+    ///		only when the type has them. See "Credential types" in
+    ///		services.cpp
     //-----------------------------------------------------------------
     static ErrorOr<json::Value> getCredentialTypes() noexcept;
 

@@ -55,6 +55,9 @@ A resolved type holds, as the engine hands it over:
   there is no escape.
 - ``allow`` and ``deny``: rules over the requests the proxy sends on
   (:mod:`ai.egress.rules`).
+- ``bodyTargets``: for a type with scopes, the requests whose JSON body names
+  a target, and the paths it is named at (``url``, ``method``, ``paths``):
+  each value there must be one of the grant's targets (:mod:`ai.egress.rules`).
 - ``usage``: the named parser reading the provider's token counts;
   ``includeUsage``: whether the relay asks a stream to report them.
 - ``clientBase``: the path a client's base URL ends with (``/v1``), so the
@@ -71,7 +74,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
-from .rules import SCOPES, RuleError, RuleSet, parse_rules
+from .rules import SCOPES, BodyTarget, RuleError, RuleSet, parse_body_targets, parse_rules
 from .usage import USAGE_KINDS
 
 #: A type's name: a path segment of ``/h/<type>/`` and a scope-short name, as a node's block names it.
@@ -91,6 +94,7 @@ SCHEMA_KEYS = frozenset(
         'auth',
         'allow',
         'deny',
+        'bodyTargets',
         'usage',
         'includeUsage',
         'clientBase',
@@ -328,6 +332,8 @@ class CredentialType:
         name: The type's name: ``/h/<name>/`` and what a node's block names.
         auth: Where its credential goes.
         rules: Its allow and deny rules, and whether it has scopes.
+        body_targets: The requests whose JSON body names a target, and where
+            (``bodyTargets``); empty when no body does.
         origin: The fixed upstream origin, or ``''`` when a connection's field holds it.
         origin_field: The field holding a connection's origin; ``''`` with a fixed origin.
         client_base: The path a client's base URL ends with (``/v1``).
@@ -341,6 +347,7 @@ class CredentialType:
     name: str
     auth: Tuple[Placement, ...]
     rules: RuleSet = field(default_factory=RuleSet)
+    body_targets: Tuple[BodyTarget, ...] = ()
     origin: str = ''
     origin_field: str = ''
     client_base: str = ''
@@ -680,14 +687,20 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     if client_base and (not client_base.startswith('/') or any(c.isspace() or c in '?#' for c in client_base)):
         raise CredentialTypeError(f'{where}: clientBase is a path starting with "/", not {client_base!r}')
 
-    # Step 6: its rules; $scopes only where there are scopes to stand for
+    # Step 6: its rules and where its bodies name targets; $scopes, and a
+    # body's targets, only where there are scopes to stand for
     try:
         allow = parse_rules(schema['allow'], 'allow', allow=True) if 'allow' in schema else None
         deny = parse_rules(schema.get('deny', []), 'deny', allow=False)
+        body_targets = parse_body_targets(schema['bodyTargets'], 'bodyTargets') if 'bodyTargets' in schema else ()
     except RuleError as error:
         raise CredentialTypeError(f'{where}: {error}') from None
     if not scoped and any(rule.url and SCOPES in rule.url for rule in (*(allow or ()), *deny)):
         raise CredentialTypeError(f'{where}: a rule names {SCOPES}, but the type has no {name}.scopes')
+    if not scoped and body_targets:
+        raise CredentialTypeError(
+            f'{where}: bodyTargets names where a body names a target, but the type has no {name}.scopes'
+        )
 
     # Step 7: the named built-ins: its usage parser, whether it asks a stream
     # for its usage, and its OAuth flows
@@ -708,6 +721,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         name=name,
         auth=placements,
         rules=RuleSet(allow, deny, scoped),
+        body_targets=body_targets,
         origin=fixed,
         origin_field=origin_field,
         client_base=client_base,

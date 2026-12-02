@@ -39,7 +39,8 @@
 //   - `secretHint` (the last characters of a key) and `account` (who a
 //     sign-in signed in as): never set here;
 //   - `lastTest`: the keyring keeps no test result, so a row's dot says
-//     Active, Disabled or Needs a new sign-in only;
+//     Active, Disabled, Needs a new sign-in or, for a connection with a
+//     `problem`, why it cannot be used;
 //   - which secret fields a connection holds: a listing opens no secret, so
 //     every secret field its TYPE declares is taken as held (the form shows
 //     it saved, with Replace);
@@ -220,9 +221,24 @@ export function connectionFromRecord(record: CredentialRecord, types: readonly I
 		secretsSet: secretPathsOf(record.type, types),
 		grants: [...(record.scopes ?? [])],
 		status: record.status,
+		...problemOf(record),
 		...(record.usedBy !== undefined ? { usedBy: record.usedBy } : {}),
 		canEdit: record.canEdit,
 	};
+}
+
+/**
+ * Why a listed connection cannot be used though active (R198: one saved
+ * before its type, whose address the type no longer takes), as the server
+ * words it. Read as text only, so an answer without it, or with anything
+ * else there, carries none.
+ *
+ * @param record - The SDK record.
+ * @returns `{ problem }`, or nothing.
+ */
+function problemOf(record: CredentialRecord): { problem?: string } {
+	const problem = record.problem;
+	return typeof problem === 'string' && problem.trim().length > 0 ? { problem } : {};
 }
 
 /**

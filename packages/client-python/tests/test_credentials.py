@@ -25,6 +25,7 @@
 import pytest
 
 from rocketride.credentials import CredentialsApi
+from rocketride.types.credentials import CredentialRecord
 
 SUMMARY = {
     'id': 'row-1',
@@ -203,6 +204,19 @@ async def test_list_sends_no_filter_by_default_and_unwraps_the_list():
     fake = FakeClient({'credentials': [RECORD]})
     assert await CredentialsApi(fake).list() == [RECORD]
     assert fake.calls == [('rrext_credentials', {'subcommand': 'list'})]
+
+
+@pytest.mark.asyncio
+async def test_list_answers_why_a_credential_is_not_served_as_it_was_saved_beside_the_others():
+    problem = 'This connection was saved with its own address, which OpenAI connections no longer take: create it again'
+    unserved = {**RECORD, 'id': 'row-2', 'type': 'openai', 'problem': problem}
+    fake = FakeClient({'credentials': [RECORD, unserved]})
+
+    listed = await CredentialsApi(fake).list()
+
+    assert [row.get('problem') for row in listed] == [None, problem]
+    # Optional in the type: a credential the proxy serves as it was saved answers none
+    assert 'problem' in CredentialRecord.__optional_keys__
 
 
 @pytest.mark.asyncio

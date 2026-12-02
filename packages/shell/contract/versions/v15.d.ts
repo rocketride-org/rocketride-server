@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-02T13:48:29.034Z
-// Source commit: 15d86a0e652230a95dc588ca4e19662d0a3568a2
+// Generated:     2026-12-02T17:55:47.591Z
+// Source commit: 2c51a776edf18e3c220efce25cda75595b2c7762
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -1730,6 +1730,12 @@ export interface CredentialRecord extends CredentialSummary {
     canEdit: boolean;
     /** How many node choices (any level's, in any agent) name it; `list` answers it. */
     usedBy?: number;
+    /**
+     * Why the proxy will not serve it as it was saved, in words a person reads; absent when it serves it.
+     * A credential saved with an address of its own before its type had a fixed one has it. It is
+     * still listed, and may still be changed or deleted.
+     */
+    problem?: string;
 }
 /** Which of the person's credentials a list answers: each filter is optional. */
 export interface CredentialListFilter {

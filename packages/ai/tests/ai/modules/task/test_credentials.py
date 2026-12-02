@@ -43,7 +43,7 @@ import copy
 import re
 import threading
 from typing import Any, Dict, List
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import rocketlib
@@ -62,6 +62,7 @@ from ai.modules.task.task_credentials import (
     REASON_NOT_CHOSEN,
     KEYRING_SILENT,
     LITERAL_RULE,
+    MAX_PIPELINE_KEY,
     CredentialDecl,
     CredentialMissing,
     NodeCredential,
@@ -71,10 +72,12 @@ from ai.modules.task.task_credentials import (
     ScopeMap,
     check_credentials,
     credential_decl,
-    dev_pipeline_key,
     env_scope_refusals,
+    is_dev_key,
+    ladder_account,
     node_scopes,
     pipeline_key,
+    pipeline_key_for,
     pipeline_requirements,
     read_scopes,
     record_requirements,
@@ -542,10 +545,110 @@ def test_a_scopes_pattern_re2_does_not_run_refuses_the_block():
         credential_decl(SERVICE, SCHEMA, schemas=_qdrant_taking(pattern=r'(a)\1'))
 
 
+def test_an_app_id_is_never_part_of_a_key():
+    """A spec run naming an app keys as any unpublished run: the app id is the caller's word, and the body the caller's."""
+    control = _control()
+    control.app_id = 'acme.helpdesk'
+    assert pipeline_key(control) == DEV_KEY == pipeline_key_for('docBrain')
+    assert is_dev_key(pipeline_key(control))
+
+    # A publication keys on its registry name, an app id or not
+    control.run_kind = 'deploy'
+    assert pipeline_key(control) == 'acme.docBrain' == pipeline_key_for('docBrain', 'acme')
+
+
+@pytest.mark.asyncio
+async def test_an_apps_run_reads_its_choices_and_records_its_requirements_under_the_callers_dev_key(
+    catalog, engines, stores, keyring
+):
+    """Naming an app reaches no choice made for anyone else: the person's own, as for any unpublished run."""
+    ts = _proxied()
+    request = {'command': 'execute', 'arguments': {'pipeline': _stored()}}
+    result = await ts.start_task(
+        request,
+        MagicMock(),
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-1',
+        org_id='org-1',
+        developer_id='acme',
+        app_id='acme.helpdesk',
+    )
+
+    control = ts._task_control[result['token']]
+    assert control.app_id == 'acme.helpdesk' and control.credentials['store_1'].account == ROW
+    assert {call['pipeline_key'] for call in keyring.named('choice')} == {DEV_KEY}
+    # Recorded for the caller, as a dev pipeline's are: no row the whole org sees
+    assert set(keyring.needs) == {('org-1', DEV_KEY, 'user-a')}
+
+
+@pytest.mark.asyncio
+async def test_a_key_longer_than_a_keyring_keeps_is_refused_before_any_keyring_read(catalog, engines, stores, keyring):
+    """No choice could ever be kept under it: a configuration error naming the lengths, never a run asking forever."""
+    ts = _proxied()
+    project_id = 'p' * 260
+    request = {'command': 'execute', 'arguments': {'pipeline': _stored(project_id=project_id)}}
+
+    with pytest.raises(TaskError) as refused:
+        await ts.start_task(
+            request,
+            MagicMock(),
+            client_id='user-a',
+            user_id='user-a',
+            team_id='team-1',
+            org_id='org-1',
+            developer_id='acme',
+        )
+
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'project_id'
+    assert f'{len(pipeline_key_for(project_id))} characters' in str(refused.value)
+    assert f'longer than the {MAX_PIPELINE_KEY}' in str(refused.value)
+    assert keyring.calls == [] and len(ts._task_control) == 0
+    # A pipeline with no credentialed node needs no key, so runs with the same project id as it always did
+    await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': _pipeline(project_id=project_id)}},
+        MagicMock(),
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-1',
+        org_id='org-1',
+        developer_id='acme',
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'origin, usable',
+    [('https://elsewhere.example.com', False), ('https://api.openai.com', True), ('', True)],
+    ids=['an address of its own', 'the type origin', 'none'],
+)
+async def test_a_chosen_connection_saved_with_an_address_its_fixed_origin_type_does_not_take_is_unusable(
+    keyring, origin, usable
+):
+    """A row saved before its type with another address: its key was given for that address, never sent elsewhere."""
+    decl = CredentialDecl('openai')
+    keyring.rows['row-9'] = AccountRef('row-9', 'user', 'openai', 'llm', origin, {}, ())
+    keyring.choose('user', 'user-a', 'llm_1', 'row-9')
+
+    if usable:
+        assert (await select_account(_control(), 'llm_1', decl)).row_id == 'row-9'
+        return
+    with pytest.raises(CredentialMissing) as missing:
+        await select_account(_control(), 'llm_1', decl)
+    assert missing.value.entry == {'node': 'llm_1', 'type': 'openai', 'reason': REASON_CHOICE_UNUSABLE}
+
+    # A validation walks the same ladder (check_credentials' V4) and says the same
+    with pytest.raises(CredentialMissing) as missing:
+        await ladder_account(
+            org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY, node_id='llm_1', decl=decl
+        )
+    assert missing.value.entry['reason'] == REASON_CHOICE_UNUSABLE
+
+
 def test_choices_are_kept_under_the_registry_name_of_a_publication_and_the_dev_form_of_any_other_run():
     # A dev run: no source path reaches a control, so the dev form is its project id alone,
     # the key a validation records a dev pipeline's requirements under
-    assert pipeline_key(_control()) == DEV_KEY == dev_pipeline_key('docBrain')
+    assert pipeline_key(_control()) == DEV_KEY == pipeline_key_for('docBrain')
 
     # A run of a publication: its registry name, whatever its rung or version
     published = _control()

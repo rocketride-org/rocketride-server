@@ -32,6 +32,9 @@
  * connection" is a body verb. Opened by the Connections landing's Add
  * Connection, its first field is the Service (the form's own select): the
  * picked service's fields follow, and the connection is the person's own.
+ * A connection that cannot be used (its `problem`, such as an address its
+ * type no longer takes) says why above its fields; Delete is in the footer
+ * as for any other.
  *
  * The footer contract: [Delete] on the left (edit only); [Save] / [Add
  * connection] appears on the first change, left of a stationary [Cancel]; a
@@ -82,6 +85,11 @@ export const RECORD_PANEL_WIDTH = 460;
 // =============================================================================
 
 const styles = {
+	// Why the connection cannot be used, above its fields.
+	problem: {
+		marginBottom: 14,
+	} as CSSProperties,
+
 	// Opened from a node: which node and level the new connection will serve.
 	forNode: {
 		...commonStyles.textMuted,
@@ -356,6 +364,13 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 				{forNode && !editing && (
 					<div style={styles.forNode}>
 						When you add it, <b>{`${forNode.agentName} › ${forNode.nodeTitle}`}</b> will use it for {levelObject(level, ctx)}.
+					</div>
+				)}
+
+				{/* One that cannot be used: why, in the server's words, above its fields; Delete stays in the footer */}
+				{current?.problem && (
+					<div style={styles.problem}>
+						<Banner variant="warning">{current.problem}</Banner>
 					</div>
 				)}
 

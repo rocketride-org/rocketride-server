@@ -333,9 +333,10 @@ export function usedByWords(usedBy: number | undefined): string {
  * @returns The variant and what it means.
  */
 export function connectionDot(connection: IConnection): IConnectionDot {
-	// The keyring's status first (disabled, needs a sign-in), then the last test, else simply active
+	// The keyring's status first (disabled, needs a sign-in), then why it cannot be used, then the last test, else simply active
 	if (connection.status === 'disabled') return { variant: 'muted', title: 'Disabled' };
 	if (connection.status === 'auth_required') return { variant: 'warning', title: 'Needs a new sign-in' };
+	if (connection.problem) return { variant: 'warning', title: connection.problem };
 	if (connection.lastTest && !connection.lastTest.ok) return { variant: 'error', title: 'Not working: the last test failed' };
 	if (connection.lastTest?.ok) return { variant: 'success', title: 'Working: the last test passed' };
 	return { variant: 'success', title: 'Active' };
@@ -361,10 +362,12 @@ export function deleteConfirmMessage(connection: IConnection): string {
 
 /**
  * The connection a chosen id names, when a node of a type can use it now:
- * listed (the caller sees every level of their ladder), active, and of the
- * node's type. The server (`select_account`) refuses a run whose chosen
+ * listed (the caller sees every level of their ladder), active, of the
+ * node's type, and with no `problem`. The server refuses a run whose chosen
  * connection is deleted, disabled, needs a new sign-in or is of another type
- * (a node whose type changed keeps the choice made under the old one).
+ * (`select_account`; a node whose type changed keeps the choice made under
+ * the old one), or was saved before its type with an address the type no
+ * longer takes (the `problem` its list answers).
  *
  * @param connectionId - The id a level chose, if any.
  * @param byId - Connections by id.
@@ -373,7 +376,7 @@ export function deleteConfirmMessage(connection: IConnection): string {
  */
 export function usableConnection(connectionId: string | undefined, byId: ReadonlyMap<string, IConnection>, type: string): IConnection | undefined {
 	const connection = connectionId ? byId.get(connectionId) : undefined;
-	return connection && connection.status === 'active' && connection.type === type ? connection : undefined;
+	return connection && connection.status === 'active' && connection.type === type && !connection.problem ? connection : undefined;
 }
 
 /**

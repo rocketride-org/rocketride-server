@@ -39,7 +39,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import React from 'react';
-import { Button, ConfirmDialog, DetailPanel, InputField } from 'shell';
+import { Banner, Button, ConfirmDialog, DetailPanel, InputField } from 'shell';
 
 import NodeConfigForm from '../node-config/NodeConfigForm';
 import EnumWidget from '../node-config/widgets/EnumWidget';
@@ -57,7 +57,7 @@ import type { INodePanelProps } from './NodePanel';
 import { ServicePage, ServicePageView } from './ServicePage';
 import { AGENT_CONNECTIONS_GROUP, LANDING_ID, createAgentConnectionsStore } from './store';
 import type { AgentConnectionsStore } from './store';
-import { seedFor } from './testSeed';
+import { DEV, seedFor } from './testSeed';
 
 // =============================================================================
 // THE SHALLOW RENDER
@@ -463,6 +463,33 @@ test('Test checks the saved connection: disabled over unsaved edits, its verdict
 	assert.equal(findAll(tree, (element) => (element.props as AnyProps).children === SAVE_BEFORE_TEST_HINT).length, 0);
 	assert.equal(find(tree, (element) => element.type === ConnectionTestView), undefined);
 	assert.equal(closed, 0);
+});
+
+test('a connection that cannot be used says why in its panel, and its Delete removes it', async () => {
+	// The team's Qdrant, saved before its type, as the server lists it
+	const problem = 'Saved before its type: its address is no longer one the type takes. Delete it and add it again.';
+	const seed = seedFor('admin');
+	const api = createMemoryAgentConnectionsApi({ ...seed, connections: (seed.connections ?? []).map((connection) => (connection.id === 'c4' ? { ...connection, problem } : connection)) });
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const data = store.getState().data!;
+	const broken = data.connections.find((connection) => connection.id === 'c4')!;
+	let deleted = 0;
+	const panel = shallow(ConnectionPanel, { type: data.types.find((type) => type.type === 'qdrant')!, level: broken.level, connection: broken, ctx: data.ctx, actions: store.actions, onDeleted: () => deleted++, onClose: () => undefined });
+	let tree = panel.render();
+
+	// Why, above its fields, in the warning tone
+	const banner = propsOf(find(tree, (element) => element.type === Banner && (element.props as AnyProps).children === problem), 'problem banner');
+	assert.equal(banner.variant, 'warning');
+
+	// Delete, confirmed: the connection is gone, and the team's choice of it with it
+	propsOf(find(tree, button('Delete')), 'Delete').onClick();
+	tree = panel.render();
+	propsOf(find(tree, (element) => element.type === ConfirmDialog), 'delete confirmation').onConfirm();
+	await settle();
+	assert.equal(deleted, 1);
+	assert.equal(store.getState().data!.connections.some((connection) => connection.id === 'c4'), false);
+	assert.equal(nodeOf(store, 'dev:rag/my-rag.pipe', 'r3').node.choices.teams[DEV.id], undefined);
 });
 
 // =============================================================================

@@ -41,6 +41,7 @@ import {
 	buildConnectionCreate,
 	buildConnectionUpdate,
 	configOfConnection,
+	connectionDot,
 	connectionDraftDirty,
 	connectionIndex,
 	connectionSummary,
@@ -63,6 +64,7 @@ import {
 	testVerb,
 	unlistedAdditions,
 	unusableWords,
+	usableConnection,
 	usedByWords,
 	withChoice,
 } from './model';
@@ -177,6 +179,24 @@ test('a choice of a connection of another type is unusable, as the run holds it'
 	assert.deepEqual(sectionCaption(section('admin', 'user'), draftOf(retyped.choices), CALLERS.admin, BY_ID, retyped.type), { text: UNUSABLE_CAPTION, bad: true });
 	const signIn = { ...retyped, scopes: ['docs'], choices: { user: 'c1', teams: {} } };
 	assert.equal(sectionMissing(section('admin', 'user'), draftOf(signIn.choices), signIn, BY_ID), null);
+});
+
+test('a connection with a problem cannot be used: its choices read so, are counted, and its dot says why', () => {
+	const problem = 'Saved before its type: its address is no longer one the type takes. Delete it and add it again.';
+	// The team's Qdrant (c4), chosen for My Rag's knowledge base, saved before its type
+	const broken = connectionIndex(CONNS.map((connection) => (connection.id === 'c4' ? { ...connection, problem } : connection)));
+	assert.equal(usableConnection('c4', broken, 'qdrant'), undefined);
+	assert.equal(usableConnection('c4', BY_ID, 'qdrant'), BY_ID.get('c4'));
+	// The row: the level that chose it can no longer use it; the header counts it
+	assert.deepEqual(nodeRowStatus(node('My Rag', 'r3'), CALLERS.admin, broken), { kind: 'unusable', level: { kind: 'team', teamId: DEV.id } });
+	assert.equal(agentProblemCount(AGENTS.find((agent) => agent.name === 'My Rag')!, CALLERS.admin, broken), 1);
+	// The node panel: under the team's own section, and under Me, whose default it is
+	const draft = draftOf(node('My Rag', 'r3').choices);
+	assert.deepEqual(sectionCaption(section('admin', `team:${DEV.id}`), draft, CALLERS.admin, broken, 'qdrant'), { text: UNUSABLE_CAPTION, bad: true });
+	assert.deepEqual(sectionCaption(section('admin', 'user'), draft, CALLERS.admin, broken, 'qdrant'), { text: 'The connection the Development team chose can no longer be used.', bad: true });
+	// Its dot warns, with the server's words; disabled still reads as disabled first
+	assert.deepEqual(connectionDot(broken.get('c4')!), { variant: 'warning', title: problem });
+	assert.deepEqual(connectionDot({ ...broken.get('c4')!, status: 'disabled' }), { variant: 'muted', title: 'Disabled' });
 });
 
 test('what a connection allows is the server’s: one that lists nothing allows nothing', () => {

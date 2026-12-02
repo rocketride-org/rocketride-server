@@ -193,7 +193,8 @@ export type ConnectionStatus = 'active' | 'disabled' | 'auth_required';
  *
  * Server: `rrext_credentials` `list`: the caller's own, their home team's,
  * those of the teams they administer and the workspace's, with `usedBy`,
- * `canEdit` and what each allows (`grants`). The server answers no
+ * `canEdit`, what each allows (`grants`) and, for one that cannot be used
+ * though active, why (`problem`). The server answers no
  * `secretHint`, `account` or `lastTest`, and not which secret fields a
  * connection holds (`secretsSet` is then what its type declares).
  */
@@ -230,6 +231,13 @@ export interface IConnection {
 	grants?: string[];
 	/** Whether it can be used now. */
 	status: ConnectionStatus;
+	/**
+	 * Why it cannot be used though active, in the server's words: a
+	 * connection saved before its type, whose address the type no longer
+	 * takes. A run refuses it; the person deletes it or adds it again.
+	 * Absent when nothing is wrong.
+	 */
+	problem?: string;
 	/** Its last test, when the server keeps one. */
 	lastTest?: { ok: boolean; at: string; message?: string };
 	/** How many node choices (any level, any agent) name it; absent when the server does not count. */

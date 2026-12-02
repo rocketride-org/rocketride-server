@@ -923,6 +923,13 @@ TEST_CASE("store::Services::credentialTypes") {
         REQUIRE(qdrant["allow"].size() == 1u);
         CHECK(qdrant["allow"][0]["url"] == "^/collections/($scopes)(/|$)");
 
+        // Its body targets pass through as authored
+        CHECK(qdrant["bodyTargets"] == R"js([
+            { "url": "^/collections/[^/]+/points/query/?$", "method": "POST",
+              "paths": ["/lookup_from/collection", "/prefetch*/lookup_from/collection"] },
+            { "url": "^/collections/[^/]+/?$", "method": "PUT", "paths": ["/init_from/collection"] }
+        ])js"_json);
+
         const auto &gateway = (*types)["discord_gateway"]["auth"][0];
         CHECK(gateway["type"] == "frame");
         CHECK(gateway["pointer"] == "/d/token");
@@ -1225,6 +1232,135 @@ TEST_CASE("store::Services::credentialTypes") {
         builtins["token"] = "google";
         builtins["refresh"] = "google";
         REQUIRE_NO_ERROR(resolveDefinition(credentialNode(builtins)));
+    }
+
+    SECTION("body targets are checked, and pass through as authored") {
+        // Each entry of a broken list, and the refusal that names it
+        const std::vector<std::pair<json::Value, const char *>> broken{
+            {R"js({})js"_json, "has a \"bodyTargets\" list that is not a list"},
+            {R"js([])js"_json, "names no entry - leave \"bodyTargets\" out"},
+            {R"js([1])js"_json,
+             "has an entry that is not {url, method, paths}"},
+            {R"js([{ "url": "^/c$", "paths": ["/a"], "header": {} }])js"_json,
+             "has an entry with the unknown member \"header\""},
+            {R"js([{ "paths": ["/a"] }])js"_json, "has an entry with no url"},
+            {R"js([{ "url": "^/c/($scopes)$", "paths": ["/a"] }])js"_json,
+             "has an entry whose url names $scopes, which a body target's url "
+             "may not"},
+            {R"js([{ "url": "/c", "paths": ["/a"] }])js"_json,
+             "has an entry with a url \"/c\" is not anchored"},
+            {R"js([{ "url": "^/a|/b", "paths": ["/a"] }])js"_json,
+             "has an alternative outside a group"},
+            {R"js([{ "url": "^/c$", "method": "post", "paths": ["/a"] }])js"_json,
+             "has an entry that has a method that is not an upper-case METHOD"},
+            {R"js([{ "url": "^/c$", "method": [], "paths": ["/a"] }])js"_json,
+             "has a method that is not a METHOD or a list of them"},
+            {R"js([{ "url": "^/c$" }])js"_json,
+             "has an entry with no \"paths\" (JSON pointers)"},
+            {R"js([{ "url": "^/c$", "paths": [] }])js"_json,
+             "has an entry with no \"paths\""},
+            {R"js([{ "url": "^/c$", "paths": "/a" }])js"_json,
+             "has an entry with no \"paths\""},
+            {R"js([{ "url": "^/c$", "paths": [1] }])js"_json,
+             "has a path that is not a string"},
+            {R"js([{ "url": "^/c$", "paths": ["a/b"] }])js"_json,
+             "has the path \"a/b\", which is not a JSON pointer starting with "
+             "/"},
+            {R"js([{ "url": "^/c$", "paths": [""] }])js"_json,
+             "which is not a JSON pointer starting with /"},
+            {R"js([{ "url": "^/c$", "paths": ["/"] }])js"_json,
+             "has the path \"/\", which has an empty segment"},
+            {R"js([{ "url": "^/c$", "paths": ["/a//b"] }])js"_json,
+             "which has an empty segment"},
+            {R"js([{ "url": "^/c$", "paths": ["/a/"] }])js"_json,
+             "which has an empty segment"},
+            {R"js([{ "url": "^/c$", "paths": ["/*a/b"] }])js"_json,
+             "which uses * other than as a whole segment (*) or after a "
+             "member's name (name*)"},
+            {R"js([{ "url": "^/c$", "paths": ["/a*b/c"] }])js"_json,
+             "which uses * other than as a whole segment"},
+            {R"js([{ "url": "^/c$", "paths": ["/a**/b"] }])js"_json,
+             "which uses * other than as a whole segment"},
+            {R"js([{ "url": "^/c$", "paths": ["/***/b"] }])js"_json,
+             "which uses * other than as a whole segment"},
+            {R"js([{ "url": "^/c$", "paths": ["/a/**/b"] }])js"_json,
+             "which uses ** - name the member a level repeats in instead"},
+            {R"js([{ "url": "^/c$", "paths": ["/a/b*"] }])js"_json,
+             "which ends in a repeated member - a path names one value"},
+            {R"js([{ "url": "^/c$", "paths": ["/a~2"] }])js"_json,
+             "which has a ~ that is not ~0 or ~1"},
+            {R"js([{ "url": "^/c$", "paths": ["/a~"] }])js"_json,
+             "which has a ~ that is not ~0 or ~1"},
+            {R"js([{ "url": "^/c$", "paths": ["/a/**"] }])js"_json,
+             "which uses ** - name the member a level repeats in instead"},
+        };
+        for (const auto &[targets, expected] : broken) {
+            auto type = ownType();
+            type["bodyTargets"] = targets;
+            INFO(_ts(targets.toStyledString(), " -> ", expected));
+            auto refused = resolveDefinition(credentialNode(type));
+            REQUIRE_FALSE(refused);
+            CHECK(refusal(refused.ccode()).contains(expected));
+        }
+
+        // A valid entry, which a limit test repeats
+        const auto entry = R"js({
+            "url": "^/c/[^/]+/q$", "method": "POST", "paths": ["/a/b"]
+        })js"_json;
+
+        // More than 32 entries, 16 paths an entry, 256 characters a path
+        auto many = ownType();
+        many["bodyTargets"] = json::Value{json::arrayValue};
+        for (size_t count = 0; count < 33; ++count)
+            many["bodyTargets"].append(entry);
+        REQUIRE_ERROR(resolveDefinition(credentialNode(many)), Ec::InvalidParam,
+                      "has 33 entries: a type has at most 32");
+
+        auto wide = ownType();
+        wide["bodyTargets"] = json::Value{json::arrayValue};
+        wide["bodyTargets"].append(entry);
+        for (size_t count = 1; count < 17; ++count)
+            wide["bodyTargets"][0]["paths"].append(_ts("/p", count));
+        REQUIRE_ERROR(resolveDefinition(credentialNode(wide)), Ec::InvalidParam,
+                      "has an entry with 17 paths: an entry has at most 16");
+
+        auto longPath = ownType();
+        longPath["bodyTargets"] = json::Value{json::arrayValue};
+        longPath["bodyTargets"].append(entry);
+        longPath["bodyTargets"][0]["paths"][0] =
+            _ts("/", std::string(256, 'a'));
+        REQUIRE_ERROR(resolveDefinition(credentialNode(longPath)),
+                      Ec::InvalidParam,
+                      "has a path of 257 characters: a path is at most 256");
+
+        // A type with body targets has the scopes field they come from
+        auto unscoped = ownType();
+        unscoped["properties"] = R"js(["fx.url", "fx.apikey"])js"_json;
+        unscoped["allow"] = R"js([{ "url": "^/c/" }])js"_json;
+        unscoped["bodyTargets"] = json::Value{json::arrayValue};
+        unscoped["bodyTargets"].append(entry);
+        REQUIRE_ERROR(resolveDefinition(credentialNode(unscoped)),
+                      Ec::InvalidParam,
+                      "has \"bodyTargets\" but no \"scopes\" field at its top "
+                      "level");
+
+        // What the checks accept, at every limit, passed through as authored
+        auto valid = ownType();
+        valid["bodyTargets"] = R"js([
+            { "url": "^/c/[^/]+/q$", "method": "POST",
+              "paths": ["/lookup_from/collection", "/prefetch*/lookup_from/collection"] },
+            { "url": "^/c/[^/]+$", "method": ["PUT", "PATCH"], "paths": ["/init_from/collection"] },
+            { "url": "^/c/(a|b)/x$", "paths": ["/*/name", "/a*/*/name", "/a~0b/c~1d*/e"] }
+        ])js"_json;
+        for (size_t count = 3; count < 32; ++count)
+            valid["bodyTargets"].append(entry);
+        for (size_t count = 1; count < 16; ++count)
+            valid["bodyTargets"][3]["paths"].append(_ts("/p", count));
+        valid["bodyTargets"][4]["paths"][0] = _ts("/", std::string(255, 'a'));
+        auto def = resolveDefinition(credentialNode(valid));
+        REQUIRE_NO_ERROR(def);
+        CHECK(def->serviceSchema["credentials"]["bodyTargets"] ==
+              valid["bodyTargets"]);
     }
 
     SECTION("a rule std::regex would compile too deep is refused first") {

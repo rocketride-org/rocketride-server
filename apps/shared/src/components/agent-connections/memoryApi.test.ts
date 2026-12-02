@@ -34,7 +34,7 @@ import type { ServiceProperty } from 'rocketride';
 
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import { buildConnectionCreate } from './model';
-import { DEV, DS, TYPES, seedFor } from './testSeed';
+import { CONNECTIONS, DEV, DS, TYPES, seedFor } from './testSeed';
 
 // =============================================================================
 // HELPERS
@@ -129,6 +129,20 @@ test('the scopes field and what a connection allows stay one list', async () => 
 	// Allow widens both
 	const allowed = await api.allowAccess(scoped.id, ['invoices']);
 	assert.deepEqual([allowed.grants, allowed.fields.scopes], [['docs', 'tickets', 'invoices'], ['docs', 'tickets', 'invoices']]);
+});
+
+test('a connection seeded with a problem is listed with it until it is deleted', async () => {
+	const problem = 'Saved before its type: its address is no longer one the type takes. Delete it and add it again.';
+	const api = createMemoryAgentConnectionsApi({ ...seedFor('admin'), connections: [...CONNECTIONS.filter((connection) => connection.id !== 'c4'), { ...CONNECTIONS.find((connection) => connection.id === 'c4')!, problem }] });
+	const listed = async () => (await api.listConnections()).find((connection) => connection.id === 'c4');
+	assert.equal((await listed())?.problem, problem);
+	// A rename keeps it: only the server says when it is cleared
+	await api.updateConnection('c4', { name: 'old-vectors' });
+	assert.equal((await listed())?.problem, problem);
+	// Deleted, it is gone, and the team's choice of it goes back to the default
+	await api.deleteConnection('c4');
+	assert.equal(await listed(), undefined);
+	assert.equal((await choicesOf(api, RAG, 'r3'))?.teams[DEV.id], undefined);
 });
 
 test('deleting a connection sends its choices back to their default; used-by counts them', async () => {

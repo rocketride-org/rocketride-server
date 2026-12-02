@@ -287,6 +287,30 @@ test('an agent page says when a chosen connection can no longer be used, and whe
 	assert.match(markup, /2 nodes need attention/);
 });
 
+test('a connection the server says cannot be used shows why on its card and in its panel, and its nodes need attention', async () => {
+	const problem = 'Saved before its type: its address is no longer one the type takes. Delete it and add it again.';
+	const connections = (await connectionsFor('admin')).map((connection) => (connection.id === 'c4' ? { ...connection, problem } : connection));
+	const broken = connections.find((connection) => connection.id === 'c4')!;
+	const qdrant = TYPES.find((type) => type.type === 'qdrant')!;
+
+	// Its card: a warning banner under its own row, nowhere else, and its dot warns with the same words
+	const card = renderToStaticMarkup(<ServicePageView type={qdrant} ctx={CALLERS.admin} connections={connections} onAdd={() => undefined} onEdit={() => undefined} />);
+	assert.equal(occurrences(card, 'role="status" data-variant="warning"'), 1);
+	assert.equal(occurrences(card, `title="${problem}"`), 1);
+	assert.match(text(card), new RegExp(`team-vectors qdrant\\.dev\\.io:6333 used by 1 [^]*?${problem.slice(0, 30)}`));
+
+	// Its panel: the same warning above its fields, and Delete in the footer as for any other
+	const panel = text(renderToStaticMarkup(<ConnectionPanel type={qdrant} level={broken.level} connection={broken} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />));
+	assert.match(panel, new RegExp(`team-vectors Qdrant · for Team Development ${problem.slice(0, 30)}`));
+	assert.match(panel, /Delete/);
+
+	// The agent whose node the team chose it for: the row says so, the header counts it
+	const rag = text(renderToStaticMarkup(<AgentPageView agent={agent('My Rag')} ctx={CALLERS.admin} connections={connections} types={TYPES} onEdit={() => undefined} />));
+	assert.match(rag, /Knowledge base Qdrant Not set: the connection Team Development chose can no longer be used/);
+	assert.match(rag, /1 node needs attention/);
+	assert.doesNotMatch(rag, /Ready to run/);
+});
+
 test('an agent page does not count a choice of another type as ready', async () => {
 	// The node now declares Qdrant; the person's choice is still their OpenAI key
 	const rag = agent('My Rag');

@@ -110,10 +110,10 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 13> TypeKeys{
-    "label",     "description", "properties", "origin",       "auth",
-    "allow",     "deny",        "usage",      "includeUsage", "clientBase",
-    "authorize", "token",       "refresh"};
+static constexpr std::array<const char *, 14> TypeKeys{
+    "label",      "description", "properties",  "origin", "auth",
+    "allow",      "deny",        "bodyTargets", "usage",  "includeUsage",
+    "clientBase", "authorize",   "token",       "refresh"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -584,6 +584,30 @@ static Text checkAuth(const json::Value &entry, std::vector<Text> &refs) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		Reads a rule's "method": one upper-case METHOD or a list of them
+///	@param[in] methods
+///		The member as authored
+//-------------------------------------------------------------------------
+static Text checkMethod(const json::Value &methods) {
+    if (methods.isString()) {
+        json::Value list{json::arrayValue};
+        list.append(methods);
+        return checkMethod(list);
+    }
+    if (!methods.isArray() || methods.empty())
+        return "has a method that is not a METHOD or a list of them";
+    for (const auto &method : methods) {
+        bool upper = method.isString() && !method.asString().empty();
+        if (upper)
+            for (const auto c : method.asString())
+                if (c < 'A' || c > 'Z') upper = false;
+        if (!upper) return "has a method that is not an upper-case METHOD";
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads an "allow" or "deny" list:
 ///			[{"url": <path regex>, "method": <METHOD> | [<METHOD>, ...],
 ///			  "header": {<name>: <regex>}}]
@@ -615,24 +639,8 @@ static Text checkRules(const json::Value &rules, bool allow,
             if (auto wrong = checkPattern(rule["url"], refs))
                 return _ts("has a url ", wrong);
 
-        if (rule.isMember("method")) {
-            auto methods = rule["method"];
-            if (methods.isString()) {
-                json::Value list{json::arrayValue};
-                list.append(methods);
-                methods = _mv(list);
-            }
-            if (!methods.isArray() || methods.empty())
-                return "has a method that is not a METHOD or a list of them";
-            for (const auto &method : methods) {
-                bool upper = method.isString() && !method.asString().empty();
-                if (upper)
-                    for (const auto c : method.asString())
-                        if (c < 'A' || c > 'Z') upper = false;
-                if (!upper)
-                    return "has a method that is not an upper-case METHOD";
-            }
-        }
+        if (rule.isMember("method"))
+            if (auto wrong = checkMethod(rule["method"])) return wrong;
 
         if (rule.isMember("header")) {
             const auto &headers = rule["header"];
@@ -652,6 +660,135 @@ static Text checkRules(const json::Value &rules, bool allow,
                     return _ts("has a header ", name, " ", wrong);
             }
         }
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The most a type's "bodyTargets" may hold: entries, paths in one
+///		entry, and characters in one path
+//-------------------------------------------------------------------------
+static constexpr size_t MaxBodyTargets = 32;
+static constexpr size_t MaxBodyPaths = 16;
+static constexpr size_t MaxBodyPath = 256;
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads one path of a "bodyTargets" entry: a JSON pointer (RFC 6901)
+///		into a request's body, at most MaxBodyPath characters. It starts
+///		with "/", no segment is empty, "~" is only "~0" or "~1", and "*"
+///		stands only as a whole segment ("*": every member of an object or
+///		element of an array) or after a member's name ("name*": one or
+///		more levels of that member, each an object or an array of
+///		objects), never in a path's last segment - a path names a value,
+///		not the levels it is found in. "**" (any depth) is no longer read:
+///		it could not tell a server's array form of an object from data, so
+///		a target written that way went unchecked
+///	@param[in] value
+///		The path as authored
+//-------------------------------------------------------------------------
+static Text checkBodyPath(const json::Value &value) {
+    if (!value.isString()) return "has a path that is not a string";
+    const std::string path = value.asString();
+    if (path.size() > MaxBodyPath)
+        return _ts("has a path of ", path.size(),
+                   " characters: a path is at most ", MaxBodyPath);
+    if (path.empty() || path[0] != '/')
+        return _ts("has the path \"", path,
+                   "\", which is not a JSON pointer starting with /");
+
+    std::string segment;
+    for (size_t at = 1; at <= path.size(); ++at) {
+        if (at < path.size() && path[at] != '/') {
+            segment += path[at];
+            continue;
+        }
+
+        // One whole segment
+        if (segment.empty())
+            return _ts("has the path \"", path,
+                       "\", which has an empty segment");
+        if (segment == "**")
+            return _ts("has the path \"", path,
+                       "\", which uses ** - name the member a level repeats "
+                       "in instead, as \"/prefetch*/lookup_from/collection\"");
+        const size_t star = segment.find('*');
+        const bool repeat = star != std::string::npos && star > 0 &&
+                            star + 1 == segment.size();
+        if (star != std::string::npos && segment != "*" && !repeat)
+            return _ts("has the path \"", path,
+                       "\", which uses * other than as a whole segment (*) "
+                       "or after a member's name (name*)");
+        if (at == path.size() && repeat)
+            return _ts("has the path \"", path,
+                       "\", which ends in a repeated member - a path names "
+                       "one value");
+        for (size_t tilde = segment.find('~'); tilde != std::string::npos;
+             tilde = segment.find('~', tilde + 1))
+            if (tilde + 1 >= segment.size() ||
+                (segment[tilde + 1] != '0' && segment[tilde + 1] != '1'))
+                return _ts("has the path \"", path,
+                           "\", which has a ~ that is not ~0 or ~1");
+        segment.clear();
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a type's "bodyTargets": the requests whose body names a
+///		target, and where.
+///			[{"url": <path regex>, "method": <METHOD> | [<METHOD>, ...],
+///			  "paths": [<JSON pointer>, ...]}]
+///		At most MaxBodyTargets entries, each with a url (an allow rule's
+///		regex, checked by checkPattern, but never naming $scopes), an
+///		optional method (checkMethod), and 1 to MaxBodyPaths paths
+///		(checkBodyPath). The values at those paths must be targets the
+///		connection grants, so the type needs a "scopes" field
+///		(resolveCredentialType)
+///	@param[in] targets
+///		The list as authored
+//-------------------------------------------------------------------------
+static Text checkBodyTargets(const json::Value &targets) {
+    if (!targets.isArray()) return "is not a list";
+    if (targets.empty())
+        return "names no entry - leave \"bodyTargets\" out when no body "
+               "names a target";
+    if (targets.size() > MaxBodyTargets)
+        return _ts("has ", targets.size(), " entries: a type has at most ",
+                   MaxBodyTargets);
+    for (const auto &target : targets) {
+        if (!target.isObject())
+            return "has an entry that is not {url, method, paths}";
+        for (const auto &member : target.getMemberNames())
+            if (member != "url" && member != "method" && member != "paths")
+                return _ts("has an entry with the unknown member \"", member,
+                           "\"");
+
+        // The requests it reads: a url, and the methods if it names them
+        if (!target.isMember("url")) return "has an entry with no url";
+        if (target["url"].isString() &&
+            target["url"].asString().find("$scopes") != std::string::npos)
+            return "has an entry whose url names $scopes, which a body "
+                   "target's url may not";
+        std::vector<Text> refs;
+        if (auto wrong = checkPattern(target["url"], refs))
+            return _ts("has an entry with a url ", wrong);
+        if (target.isMember("method"))
+            if (auto wrong = checkMethod(target["method"]))
+                return _ts("has an entry that ", wrong);
+
+        // Where in the body the targets are
+        const auto &paths = target["paths"];
+        if (!paths.isArray() || paths.empty())
+            return "has an entry with no \"paths\" (JSON pointers)";
+        if (paths.size() > MaxBodyPaths)
+            return _ts("has an entry with ", paths.size(),
+                       " paths: an entry has at most ", MaxBodyPaths);
+        for (const auto &path : paths)
+            if (auto wrong = checkBodyPath(path))
+                return _ts("has an entry that ", wrong);
     }
     return {};
 }
@@ -743,6 +880,9 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
             if (auto wrong = checkRules(decl[key], key == std::string{"allow"},
                                         ruleRefs))
                 return _ts("has an \"", key, "\" list that ", wrong);
+    if (decl.isMember("bodyTargets"))
+        if (auto wrong = checkBodyTargets(decl["bodyTargets"]))
+            return _ts("has a \"bodyTargets\" list that ", wrong);
 
     // The named built-ins: a usage parser the proxy runs (an empty one is
     // none, as the proxy reads it), and the OAuth flows
@@ -1074,6 +1214,18 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			alternation - only in a url, only as a whole group,
 //			"^/collections/($scopes)(/|$)", and only in a type with that
 //			"scopes" field.
+//		"bodyTargets" (optional):
+//			[{"url": <path regex>, "method": <METHOD> | [...],
+//			  "paths": [<JSON pointer>, ...]}]: the requests whose JSON
+//			body names a target, and where. The proxy refuses such a
+//			request when a value at one of its paths is not a target the
+//			connection grants, so a type with them has the "scopes" field.
+//			url and method are an allow rule's, but the url never names
+//			$scopes. A path starts with "/", has no empty segment, and
+//			uses "*" only as a whole segment (every member or element) or
+//			after a member's name ("name*": one or more levels of it,
+//			never last); "**" is refused. At most 32 entries, 16 paths an
+//			entry, 256 characters a path.
 //		"usage", "includeUsage", "clientBase" (optional):
 //			The parser the proxy reads token usage with (one of
 //			UsageKinds), whether it may ask a stream for its usage (the
@@ -2043,17 +2195,21 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
         if (std::find(names.begin(), names.end(), ref) == names.end())
             return refuse(_ts("reads $", ref, ", which is none of its fields"));
 
-    // A rule's "$scopes" needs the connection's scopes where the egress
-    // proxy reads them (credential_types.py): a field of the type's own
-    // list whose path is exactly "scopes", never one in a group or branch
-    for (const auto &ref : ruleRefs) {
-        bool top = false;
-        for (const auto &field : *fields)
-            if (field.lookup<Text>("path") == ref) top = true;
-        if (!top)
+    // A rule's "$scopes", and a body target, need the connection's scopes
+    // where the egress proxy reads them (credential_types.py): a field of
+    // the type's own list whose path is exactly "scopes", never one in a
+    // group or branch
+    bool scoped = false;
+    for (const auto &field : *fields)
+        if (field.lookup<Text>("path") == "scopes") scoped = true;
+    for (const auto &ref : ruleRefs)
+        if (!scoped)
             return refuse(_ts("has a rule naming $", ref, " but no \"", ref,
                               "\" field at its top level"));
-    }
+    if (decl.isMember("bodyTargets") && !scoped)
+        return refuse(
+            "has \"bodyTargets\" but no \"scopes\" field at its top level - "
+            "the targets a body may name are the connection's scopes");
 
     // The resolved type
     json::Value type;
