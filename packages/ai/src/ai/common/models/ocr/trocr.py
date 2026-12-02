@@ -403,7 +403,9 @@ class TrOCR:
 
         # GPU inference phase — wait for the device (cost not measured: alone), then run OCR
         t0 = time.perf_counter()
-        with device_budget(self._model['device']).reserve(TrOCRLoader.inference_cost_mb(preprocessed)):
+        # One forward pass at a time on the shared copy (R27): the model's lock first, so a call never holds room
+        # on the device while it waits for the model, then room on its device
+        with self.lock, device_budget(self._model['device']).reserve(TrOCRLoader.inference_cost_mb(preprocessed)):
             t_wait = (time.perf_counter() - t0) * 1000
             t0 = time.perf_counter()
             raw_output = TrOCRLoader.inference(self._model, preprocessed, self._metadata)

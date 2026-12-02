@@ -513,7 +513,9 @@ class EasyOCR:
 
         # GPU inference phase — wait for room on the device, then run OCR detection and recognition
         t0 = time.perf_counter()
-        with device_budget(self._model['device']).reserve(EasyOCRLoader.inference_cost_mb(preprocessed)):
+        # One forward pass at a time on the shared copy (R27): the model's lock first, so a call never holds room
+        # on the device while it waits for the model, then room on its device
+        with self.lock, device_budget(self._model['device']).reserve(EasyOCRLoader.inference_cost_mb(preprocessed)):
             t_wait = (time.perf_counter() - t0) * 1000
             t0 = time.perf_counter()
             raw_output = EasyOCRLoader.inference(self._model, preprocessed, self._metadata)

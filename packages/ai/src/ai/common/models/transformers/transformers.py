@@ -632,9 +632,11 @@ class PipelineLocal:
         preprocessed = TransformersLoader.preprocess(self._pipeline, inputs, self._metadata)
         t_pre = (time.perf_counter() - t0) * 1000
 
-        t0 = time.perf_counter()
-        raw_output = TransformersLoader.inference(self._pipeline, preprocessed, self._metadata)
-        t_gpu = (time.perf_counter() - t0) * 1000
+        # One forward pass at a time on the shared copy (R27); preprocess and postprocess stay parallel
+        with self.lock:
+            t0 = time.perf_counter()
+            raw_output = TransformersLoader.inference(self._pipeline, preprocessed, self._metadata)
+            t_gpu = (time.perf_counter() - t0) * 1000
 
         t0 = time.perf_counter()
         results = TransformersLoader.postprocess(self._pipeline, raw_output, len(inputs), self.output_fields)
@@ -773,9 +775,11 @@ class ModelLocal:
         preprocessed = TransformersLoader.preprocess(self._model, inputs, self._metadata)
         t_pre = (time.perf_counter() - t0) * 1000
 
-        t0 = time.perf_counter()
-        raw_output = TransformersLoader.inference(self._model, preprocessed, self._metadata)
-        t_gpu = (time.perf_counter() - t0) * 1000
+        # One forward pass at a time on the shared copy (R27); preprocess and postprocess stay parallel
+        with self.lock:
+            t0 = time.perf_counter()
+            raw_output = TransformersLoader.inference(self._model, preprocessed, self._metadata)
+            t_gpu = (time.perf_counter() - t0) * 1000
 
         t0 = time.perf_counter()
         results = TransformersLoader.postprocess(self._model, raw_output, len(inputs), self.output_fields)

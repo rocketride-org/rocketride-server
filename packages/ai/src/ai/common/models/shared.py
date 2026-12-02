@@ -36,8 +36,10 @@ the weight options) and the device.
   unguarded module-level state, so two loads at once can corrupt each other.
   A facade asking for a model that is already loaded never waits for another
   model's load.
-- One inference lock per loaded model (``SharedModel.lock``): a node that
-  serialized its own copy's inference now serializes the shared copy's.
+- One inference lock per loaded model (``SharedModel.lock``), taken once per
+  forward pass: by the node around its facade's call where the node already
+  serialized its own copy (the vision nodes, anonymize's GLiNER), else by the
+  facade itself (OCR, transformers). It is not re-entrant, so never both.
 - A model nobody uses keeps its weights for ``CONST_MODEL_IDLE_SECONDS``
   before they are dropped, so a control that ends just before another starts
   does not cost a reload.
@@ -80,7 +82,7 @@ NO_LOCK = contextlib.nullcontext()
 class _Slot:
     """One model's state: its load lock, its weights once loaded, who uses it, and its idle timer."""
 
-    __slots__ = ('lock', 'loaded', 'model', 'metadata', 'gpu_index', 'inference', 'users', 'pending', 'timer')
+    __slots__ = ('lock', 'loaded', 'model', 'metadata', 'gpu_index', 'inference', 'users', 'pending', 'timer', 'hold')
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -92,6 +94,7 @@ class _Slot:
         self.users = 0
         self.pending = 0
         self.timer: Optional[threading.Timer] = None
+        self.hold = 0
 
 
 #: Guards the table and each slot's counts and timer
@@ -119,6 +122,7 @@ class SharedModel:
         self._key = key
         self._slot = slot
         self._released = False
+        self._finalizer: Optional[weakref.finalize] = None
         self.model = slot.model
         self.metadata = slot.metadata
         self.gpu_index = slot.gpu_index
@@ -126,7 +130,7 @@ class SharedModel:
 
     def bind(self, owner: Any) -> 'SharedModel':
         """Release this use when ``owner`` (the facade holding it) is collected; returns self."""
-        weakref.finalize(owner, self.release)
+        self._finalizer = weakref.finalize(owner, self.release)
         return self
 
     def release(self) -> None:
@@ -137,6 +141,12 @@ class SharedModel:
             self._released = True
             self._slot.users -= 1
             _hold_if_unused(self._key, self._slot)
+        # A released handle holds no weights: a facade that moved on (GLiNER.to) does not keep the old copy alive
+        self.model = None
+        self.metadata = {}
+        if self._finalizer is not None:
+            self._finalizer.detach()
+            self._finalizer = None
 
 
 def acquire(loader_cls: Any, *args: Any, owner: Any = None, **kwargs: Any) -> SharedModel:
@@ -165,7 +175,8 @@ def acquire(loader_cls: Any, *args: Any, owner: Any = None, **kwargs: Any) -> Sh
     # Step 1: never local under a model server, where every facade proxies
     if is_model_server_enabled():
         raise RuntimeError(
-            f'{loader_cls.LOADER_TYPE}: a model server is configured, so no weights load in this process'
+            f'{loader_cls.LOADER_TYPE}: a model server is configured, so no weights load in this process '
+            f'(device {kwargs.get("device")!r}: name no device, and the facade uses the model server)'
         )
 
     # Step 2: the model's slot, counted as pending so no idle hold drops it meanwhile
@@ -173,7 +184,12 @@ def acquire(loader_cls: Any, *args: Any, owner: Any = None, **kwargs: Any) -> Sh
         raise TypeError('acquire passes at most the model name positionally; name the other options')
     name = str(args[0]) if args else str(kwargs.get('model_name') or '')
     options = {k: v for k, v in kwargs.items() if k != 'model_name'}
-    key = (str(loader_cls.LOADER_TYPE), loader_cls.generate_model_id(name, **options), str(kwargs.get('device') or ''))
+    device = kwargs.get('device')
+    key = (
+        str(loader_cls.LOADER_TYPE),
+        loader_cls.generate_model_id(name, **options),
+        '' if device is None else str(device),
+    )
     with _table_lock:
         slot = _slots.get(key)
         if slot is None:
@@ -214,16 +230,17 @@ def _hold_if_unused(key: Tuple[str, str, str], slot: _Slot, now: bool = False) -
     if now or not slot.loaded or CONST_MODEL_IDLE_SECONDS <= 0:
         _drop(key, slot)
         return
-    timer = threading.Timer(CONST_MODEL_IDLE_SECONDS, _expire, args=(key, slot))
+    slot.hold += 1
+    timer = threading.Timer(CONST_MODEL_IDLE_SECONDS, _expire, args=(key, slot, slot.hold))
     timer.daemon = True
     slot.timer = timer
     timer.start()
 
 
-def _expire(key: Tuple[str, str, str], slot: _Slot) -> None:
-    """The idle hold ran out: drop the slot unless someone took it up again meanwhile."""
+def _expire(key: Tuple[str, str, str], slot: _Slot, hold: int) -> None:
+    """The idle hold ``hold`` ran out: drop the slot unless someone took it up again (or a newer hold began)."""
     with _table_lock:
-        if slot.timer is None or slot.users > 0 or slot.pending > 0 or _slots.get(key) is not slot:
+        if slot.timer is None or slot.hold != hold or slot.users > 0 or slot.pending > 0 or _slots.get(key) is not slot:
             return
         slot.timer = None
         _drop(key, slot)

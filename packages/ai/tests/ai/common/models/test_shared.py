@@ -246,6 +246,97 @@ def test_releasing_twice_is_harmless():
     b.release()
 
 
+def test_a_released_handle_lets_go_of_the_weights():
+    """A facade that moved on (GLiNER.to) does not keep the copy it released alive, through its handle or a finalizer."""
+
+    class Facade:
+        pass
+
+    Loader = _loader()
+    facade = Facade()
+    old = shared.acquire(Loader, 'm', device='cpu', owner=facade)
+    old.release()
+    assert old.model is None and old.metadata == {} and old._finalizer is None
+    assert shared.loaded_models() == {}  # no idle hold in these tests
+
+
+def test_a_stale_idle_timer_never_drops_a_newer_hold(monkeypatch):
+    """The timer of an earlier hold, firing late, leaves the slot to the hold that replaced it."""
+    monkeypatch.setattr(shared, 'CONST_MODEL_IDLE_SECONDS', 60.0)
+    Loader = _loader()
+    shared.acquire(Loader, 'm').release()
+    ((key, slot),) = shared._slots.items()
+    first = slot.hold
+    shared.acquire(Loader, 'm').release()
+    assert slot.hold == first + 1
+
+    shared._expire(key, slot, first)
+    assert key in shared._slots
+    shared._expire(key, slot, slot.hold)
+    assert key not in shared._slots
+    assert len(Loader.loads) == 1
+
+
+def test_device_zero_is_a_device_of_its_own():
+    """``device=0`` (a CUDA index) is not "no device": it gets a copy of its own."""
+    Loader = _loader()
+    shared.acquire(Loader, 'm', device=None)
+    shared.acquire(Loader, 'm', device=0)
+    assert [device for _name, device, _options in Loader.loads] == [None, 0]
+
+
+def _ocr_facade(monkeypatch, name):
+    """An OCR facade in local mode over a stand-in loader whose inference records whether the facade's lock is held."""
+    import importlib
+
+    mod = importlib.import_module(f'ai.common.models.ocr.{name}')
+    cls = getattr(mod, {'doctr': 'DocTR', 'easyocr': 'EasyOCR', 'surya': 'Surya', 'trocr': 'TrOCR'}[name])
+    loader = getattr(mod, f'{cls.__name__}Loader')
+    held = []
+    monkeypatch.setattr(mod, 'get_model_server_address', lambda: None)
+    monkeypatch.setattr(loader, 'load', staticmethod(lambda **kw: ({'device': 'cpu'}, {}, None)))
+    monkeypatch.setattr(loader, 'preprocess', staticmethod(lambda model, images, metadata=None: {'images': images}))
+
+    def inference(model, pre, metadata=None):
+        held.append(facade.lock.locked())
+        return [{'text': 'x', 'boxes': []} for _ in pre['images']]
+
+    monkeypatch.setattr(loader, 'inference', staticmethod(inference))
+    facade = cls()
+    return facade, held
+
+
+@pytest.mark.parametrize('name', ['doctr', 'easyocr', 'surya', 'trocr'])
+def test_an_ocr_facade_holds_the_shared_lock_for_the_forward_pass(monkeypatch, name):
+    """CodeRabbit on #3610: the OCR node takes no lock, so the facade serializes the shared copy's forward pass."""
+    facade, held = _ocr_facade(monkeypatch, name)
+    facade.read(b'png')
+    assert held == [True] and not facade.lock.locked()
+
+
+def test_a_transformers_pipeline_holds_the_shared_lock_for_the_forward_pass(monkeypatch):
+    """CodeRabbit on #3610: the ner node takes no lock, so the pipeline serializes the shared copy's forward pass."""
+    from ai.common.models.transformers import transformers as mod
+
+    held = []
+    loader = mod.TransformersLoader
+    monkeypatch.setattr(loader, 'load', staticmethod(lambda **kw: (object(), {'device': 'cpu'}, None)))
+    monkeypatch.setattr(loader, 'preprocess', staticmethod(lambda model, inputs, metadata=None: {'inputs': inputs}))
+    monkeypatch.setattr(
+        loader,
+        'inference',
+        staticmethod(lambda model, pre, metadata=None: held.append(local.lock.locked()) or [[]] * len(pre['inputs'])),
+    )
+    monkeypatch.setattr(
+        loader,
+        'postprocess',
+        staticmethod(lambda model, raw, batch_size, fields, **kw: [{} for _ in range(batch_size)]),
+    )
+    local = mod.PipelineLocal('ner', 'stand-in/ner', [], None)
+    local(['text'])
+    assert held == [True] and not local.lock.locked()
+
+
 def test_no_weights_load_under_a_model_server(monkeypatch):
     monkeypatch.setattr(sys, 'argv', ['node.py', '--modelserver=localhost:5590'])
     Loader = _loader()
