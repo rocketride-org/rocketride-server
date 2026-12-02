@@ -256,6 +256,7 @@ RELEASE_NAMES = {'rmtree'}
 
 #: Model libraries and tensor runtimes no node imports (model-load): a model loads only through
 #: ai.common.models (R27), and a tensor runtime is what an engine with a model server never loads.
+#: spaCy is absent on purpose: preprocessor_langchain's small pipeline runs on thinc/numpy, no tensor runtime.
 MODEL_LIBRARIES = frozenset(
     {
         'accelerate',
