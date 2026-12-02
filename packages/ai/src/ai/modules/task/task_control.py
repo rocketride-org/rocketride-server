@@ -873,7 +873,7 @@ class TaskControl:
             frame's ``_caller.globalKey``; ``refresh_global_key`` recomputes it.
         credentials: Each node with a credential, by node id (egress proxy
             plan §4), resolved with the spec as one ``NodeCredential``: the
-            keyring row it runs on, from its caller's pick
+            keyring row it runs on, the choice the ladder gives its caller
             (``task_credentials.select_account``); its scopes, the catalog
             names its label carries and the targets read from its config (a
             collection) kept for the approval; and the value its config

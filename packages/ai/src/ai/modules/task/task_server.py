@@ -147,6 +147,7 @@ from .engine_key import EngineContent, engine_content, key_owner, properties_dig
 from .node_id import node_id
 from .task_engine import (
     TaskEngine,
+    _is_saas_engine,
     authorize_db_targets,
     presenting_credential,
     component_facts,
@@ -3487,11 +3488,18 @@ class TaskServer(DAPBase):
         Start the egress proxy with the server: on its own thread, loop and listeners.
 
         Configured by the optional ``egress`` section of the server config
-        (``{"enabled": bool, "host": str, "ports": {...}}``): on by default,
-        bound to 127.0.0.1, every listener on a port the system picks. A proxy
-        that cannot start is logged with its error and the server runs
-        without it, as with ``enabled`` false: its engines get no egress
-        block in their task files.
+        (``{"enabled": bool, "host": str, "ports": {...}, "allow_private":
+        bool}``): on by default, bound to 127.0.0.1, every listener on a port
+        the system picks. A proxy that cannot start is logged with its error
+        and the server runs without it, as with ``enabled`` false: its
+        engines get no egress block in their task files.
+
+        ``allow_private`` is whether a connection may reach loopback and the
+        private ranges (a local model server, a Qdrant on the LAN). Unset,
+        it follows where the server runs: allowed on a server that is not
+        hosted, where the network is its operator's own, and refused on the
+        hosted one, where it is the provider's. Link-local and metadata
+        addresses are refused either way (``ai.egress.destination``).
         """
         # Step 1: the operator's settings; turned off, there is nothing to start
         settings = self._config.get('egress') or {}
@@ -3500,6 +3508,12 @@ class TaskServer(DAPBase):
             return
         if not settings.get('enabled', True):
             debug('The egress proxy is turned off by the server config')
+            return
+        allow_private = settings.get('allow_private')
+        if allow_private is None:
+            allow_private = not _is_saas_engine()
+        elif not isinstance(allow_private, bool):
+            warning('The egress proxy did not start: the "egress.allow_private" setting must be true or false')
             return
 
         # Step 2: build and start it. Imported here, so its libraries load only
@@ -3520,6 +3534,7 @@ class TaskServer(DAPBase):
                 host=settings.get('host') or '127.0.0.1',
                 ports=settings.get('ports') or None,
                 meter=self._egress_meter,
+                allow_private=allow_private,
             )
             service.start()
         except Exception as e:
@@ -3631,25 +3646,28 @@ class TaskServer(DAPBase):
                 f'engine launch {traffic.engine_id} has no metrics'
             )
 
-    def _egress_credential(self, control_id: str, node_id: str) -> Optional[Tuple['AccountRef', Tuple[str, ...]]]:
+    def _egress_credential(
+        self, control_id: str, node_id: str
+    ) -> Optional[Tuple['AccountRef', Tuple[str, ...], Tuple[str, ...]]]:
         """
-        The egress proxy's account question: the keyring row and scope names a live control resolved for one node.
+        The egress proxy's account question: the keyring row, scope names and targets a live control resolved for one node.
 
         Runs on the proxy's own thread, so it only reads, as ``_egress_holds``
         does: one lookup in the registry and one in the control's
         credentials. A spec put on the control (``put_spec``) replaces that
         map whole in one assignment and never changes a record in place, so
-        the row and the scope names come from one record of one spec. It
-        takes no lock and never waits.
+        the row, the names and the targets come from one record of one spec.
+        It takes no lock and never waits.
 
         Args:
             control_id: The control the label names (its registry key).
             node_id: The label's account part: a node of that control.
 
         Returns:
-            ``(row, scope names)``: the names are the catalog short names the
-            node's label may carry. None when no such control is registered
-            or the node has no credential.
+            ``(row, scope names, targets)``: the names are the short names
+            the node's label may carry; the targets (its collections) never
+            travel in a label, and the proxy reads them for the type's rules.
+            None when no such control is registered or the node has no credential.
         """
         control = self._task_control.get(control_id)
         if control is None:
@@ -3657,7 +3675,7 @@ class TaskServer(DAPBase):
         credential = control.credentials.get(node_id)
         if credential is None:
             return None
-        return credential.account, credential.scopes.names
+        return credential.account, credential.scopes.names, credential.scopes.targets
 
     def _credential_value_of(self) -> Optional[Callable[[str, str, str, Tuple[str, ...]], Dict[str, Any]]]:
         """
@@ -4627,7 +4645,7 @@ class TaskServer(DAPBase):
         control.config_hash = config_hash(content)
 
         # Step 5a: each node whose service declares a credential: the keyring
-        # row its caller picked, and the value its config carries under
+        # row a level chose for its caller, and the value its config carries under
         # ``credential`` (egress proxy plan §4). Before the global key, which
         # hashes that value: it names this control, so a pipeline with a
         # credential never shares an IGlobal with another control
@@ -4786,7 +4804,7 @@ class TaskServer(DAPBase):
         # is compared after: a submit's credential values named the call's
         # own control until put_spec made them this one's. The proxy drops
         # what it cached of a control whose credentials were resolved again,
-        # so a row picked or rotated since reaches its next request
+        # so a row chosen or rotated since reaches its next request
         control.put_spec(spec)
         changes_globals = control.global_key != old_key
         if had_credentials or control.credentials:

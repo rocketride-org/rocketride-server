@@ -383,6 +383,46 @@ async def test_the_proxy_starts_with_the_server_and_stops_on_shutdown(monkeypatc
     assert ts._egress is None and ts._egress_engines == {}
 
 
+@pytest.mark.parametrize(
+    ('config', 'hosted', 'allowed'),
+    [
+        # Unset, it follows where the server runs: its operator's own network, or the provider's
+        ({}, False, True),
+        ({}, True, False),
+        ({'egress': {'enabled': True}}, False, True),
+        # The operator's setting wins either way
+        ({'egress': {'allow_private': False}}, False, False),
+        ({'egress': {'allow_private': True}}, True, True),
+    ],
+)
+async def test_private_addresses_are_reachable_off_the_hosted_server_and_by_the_operators_setting(
+    monkeypatch, config, hosted, allowed
+):
+    """A local model server or a Qdrant on the LAN is reachable on OSS, never on the hosted server unless set so."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    monkeypatch.setattr('ai.modules.task.task_server._is_saas_engine', lambda: hosted)
+    ts = _server(config=config)
+
+    ts.start_egress()
+
+    assert built.call_args.kwargs['allow_private'] is allowed
+    await ts.shutdown()
+
+
+@pytest.mark.parametrize('value', ['yes', 1, 0, 'false', []])
+async def test_an_allow_private_setting_that_is_no_boolean_starts_no_proxy(monkeypatch, value):
+    """A typo must not open the provider's network, nor close an operator's without saying: the proxy does not start."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server(config={'egress': {'allow_private': value}})
+
+    ts.start_egress()
+
+    built.assert_not_called()
+    assert ts._egress is None
+
+
 async def test_a_proxy_that_cannot_start_leaves_the_server_running_without_it(monkeypatch):
     """The listeners could not bind: the error is logged, the server goes on, and its launches get no block."""
     built = MagicMock()
@@ -404,7 +444,7 @@ async def test_a_proxy_that_cannot_start_leaves_the_server_running_without_it(mo
 # The meter: usage booked on the calling engine's metrics, on the server's loop
 # ---------------------------------------------------------------------------
 
-GRANT = Grant(CONTROL_ID, 'work', 'openai', 'https://api.openai.com', 'sk-REAL-wiring')
+GRANT = Grant(CONTROL_ID, 'work', 'openai', 'https://api.openai.com', {'apikey': 'sk-REAL-wiring'})
 
 
 def _metered_launch(ts: TaskServer) -> TaskEngine:
@@ -526,7 +566,7 @@ async def test_each_request_writes_one_audit_line_with_no_key(monkeypatch):
 
     audit = [line for line in lines if line.startswith('[egress] time=')]
     assert len(audit) == 2
-    assert all(GRANT.secret not in line for line in lines)
+    assert all(GRANT.secrets['apikey'] not in line for line in lines)
     fields = audit[0].split(' ')
     for field in (f'control={CONTROL_ID}', 'node=work', 'provider=openai', 'status=200', 'duration_ms=250'):
         assert field in fields

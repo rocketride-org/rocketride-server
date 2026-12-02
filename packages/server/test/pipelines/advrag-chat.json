@@ -79,8 +79,6 @@
         "profile": "local",
         "local": {
           "collection": "summary",
-          "host": "localhost",
-          "port": 6333,
           "score": 0.5
         }
       },
@@ -112,8 +110,6 @@
         "profile": "local",
         "local": {
           "collection": "content",
-          "host": "localhost",
-          "port": 6333,
           "score": 0.5
         }
       },

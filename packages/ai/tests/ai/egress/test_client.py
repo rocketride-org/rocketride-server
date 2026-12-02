@@ -39,7 +39,6 @@ import requests
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
-from ai.egress.catalog import Catalog, Placement, Provider
 from ai.egress.client import (
     PLACEHOLDER_KEY,
     EgressAuth,
@@ -56,6 +55,8 @@ from ai.egress.client import (
 from ai.egress.core import ProxyCore
 from ai.egress.http_relay import create_http_app, create_upstream_client
 from ai.egress.identity import EngineRef, Grant, IdentityError
+
+from .types_fixture import bearer, types_of
 
 HEX = '0123456789abcdef0123456789abcdef'
 CONTROL_ID = f'=control/{HEX}'
@@ -304,7 +305,13 @@ def test_a_client_built_as_a_base_class_would_reaches_the_provider_with_the_real
                 return EngineRef('e1')
 
             async def grant(self, engine, label, provider):
-                return Grant(label.control_id, label.account, provider, f'http://127.0.0.1:{upstream.port}', 'sk-REAL')
+                return Grant(
+                    label.control_id,
+                    label.account,
+                    provider,
+                    f'http://127.0.0.1:{upstream.port}',
+                    {'apikey': 'sk-REAL'},
+                )
 
         async def make_client():
             return create_upstream_client(http2=False)
@@ -312,7 +319,7 @@ def test_a_client_built_as_a_base_class_would_reaches_the_provider_with_the_real
         upstream_client = core.call(make_client(), 5)
         relay = create_http_app(
             identity=Identity(),
-            catalog=Catalog([Provider('openai', Placement('header', 'authorization', 'Bearer '))]),
+            types=types_of(openai=bearer()),
             client=upstream_client,
         )
         proxy = core.add_http_app('http', relay, '127.0.0.1')

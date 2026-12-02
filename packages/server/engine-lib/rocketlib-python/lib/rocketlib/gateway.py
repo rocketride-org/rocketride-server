@@ -28,7 +28,7 @@ A node's way out of its engine: ``self.server`` (egress proxy plan §5).
 Every request a node sends outside its engine goes through the egress proxy in
 the server that launched the engine, and no credential ever enters the engine.
 A node whose service declares ``credentials`` gets, under ``credential`` in its
-config, a value the server resolved from the keyring row its caller picked
+config, a value the server resolved from the keyring row chosen for its caller
 (``{node, control, url, host, port, user, verify, scopes}``). ``self.server``
 on its IGlobal and its instances is bound to that value, and builds clients
 aimed at the proxy, which writes the real key in on the way out. Nothing on

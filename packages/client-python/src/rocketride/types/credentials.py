@@ -23,26 +23,34 @@
 """
 Keyring credential type definitions for the RocketRide Python SDK.
 
-A node that reaches an outside service declares a credential type; each
-person picks one keyring credential per node of a pipeline, and the ``.pipe``
-names none. These are the shapes the ``rrext_credentials`` command's
-subcommands answer with, and they mirror the TypeScript SDK's
-``types/credentials.ts``. No shape here ever carries a secret.
+A node that reaches an outside service declares a credential type. A
+connection is a keyring credential owned by one level (a person, a team or
+the org); each level chooses one of its own connections per node of an agent
+(a pipeline), and the ``.pipe`` names none. These are the shapes the
+``rrext_credentials`` command's subcommands answer with, and they mirror the
+TypeScript SDK's ``types/credentials.ts``. No shape here ever carries a secret.
 
 Types Defined:
     CredentialScope: Whose credential it is.
     CredentialStatus: Whether a credential can be used now.
     CredentialSummary: A credential as a person may see it.
     CredentialRecord: A credential as the person's credential list shows it.
-    NodeCredentialState: One node's credential for the calling person.
     CredentialTestResult: The result of a credential's test.
+    ConnectionsTeam: A team, by id and name.
+    ConnectionsContext: Who the person is to the Agent Connections screens.
+    CredentialTypeInfo: A credential type: its label and fields.
+    ConnectionLevel: One level, addressed.
+    NodeChoices: The choices made for one node, by level.
+    NodeChoiceChange: One level's change to one node's choice.
+    AgentNode: One node of an agent that needs a connection.
+    AgentConnections: An agent with the nodes that need a connection.
 """
 
 from typing import Any, Literal, Optional, TypedDict
 
 from typing_extensions import NotRequired
 
-#: Whose credential it is: the person's own, their home team's, or the org's.
+#: Whose credential it is: the person's own, a team's, or the org's.
 CredentialScope = Literal['user', 'team', 'org']
 
 #: Whether a credential can be used now: an OAuth credential may need a new sign-in.
@@ -54,8 +62,9 @@ class CredentialSummary(TypedDict):
     A keyring credential as a person may see it: everything but its fields and secret.
 
     Attributes:
-        id: The keyring row id; picks point at it, so a rename changes nothing.
+        id: The keyring row id; choices point at it, so a rename changes nothing.
         scope: Whose credential it is.
+        scopeId: The owner's id: the person's, the team's (which team) or the org's.
         scopeName: The owner's display name (the person, the team or the
             org), or its id when the server has no name for it.
         type: The credential type (a provider of the egress catalog, such as ``qdrant``).
@@ -66,6 +75,7 @@ class CredentialSummary(TypedDict):
 
     id: str
     scope: CredentialScope
+    scopeId: str
     scopeName: str
     type: str
     name: str
@@ -78,12 +88,16 @@ class CredentialRecord(CredentialSummary):
     A credential as the credential list shows it: its summary, non-secret fields and whether the person may change it.
 
     Attributes:
-        fields: The non-secret fields, keyed by the field's path.
-        scopes: The scopes the credential holds (an OAuth grant's, a key's tier).
+        fields: The non-secret fields, keyed by the field's path; for a
+            type with scopes they also hold them, as ``scopes``.
+        scopes: What the credential allows: scope names and targets (a
+            collection's name).
         createdAt: When it was added, ISO 8601 in UTC, or None when the keyring does not know.
         updatedAt: When it last changed, ISO 8601 in UTC, or None when the keyring does not know.
         canEdit: Whether the person may change or delete it: their own
-            always, their home team's as its team admin, the org's as an org admin.
+            always, a team's as its team admin, the org's as an org admin.
+        usedBy: How many node choices (any level's, in any agent) name it;
+            ``list`` answers it.
     """
 
     fields: dict[str, Any]
@@ -91,28 +105,7 @@ class CredentialRecord(CredentialSummary):
     createdAt: Optional[str]
     updatedAt: Optional[str]
     canEdit: bool
-
-
-class NodeCredentialState(TypedDict):
-    """
-    One node's credential for the calling person, as the server resolves it.
-
-    Attributes:
-        nodeId: The node's component id in the ``.pipe``.
-        type: The credential type the node declares.
-        pickId: The credential the person picked for this node, when they
-            picked one (``state`` says whether it is usable).
-        scopes: The scopes the node asks for, resolved from its config (empty
-            until approvals arrive).
-        state: ``satisfied`` (picked and usable), ``missing`` (nothing usable
-            picked) or ``scope_upgrade`` (picked with scopes beyond the approval).
-    """
-
-    nodeId: str
-    type: str
-    pickId: NotRequired[str]
-    scopes: list[str]
-    state: Literal['satisfied', 'missing', 'scope_upgrade']
+    usedBy: NotRequired[int]
 
 
 class CredentialTestResult(TypedDict):
@@ -131,3 +124,129 @@ class CredentialTestResult(TypedDict):
     ok: bool
     available: NotRequired[bool]
     message: NotRequired[str]
+
+
+class ConnectionsTeam(TypedDict):
+    """
+    A team, as the Agent Connections screens name it.
+
+    Attributes:
+        id: The team's id.
+        name: Its display name, or its id when the server has no name for it.
+    """
+
+    id: str
+    name: str
+
+
+class ConnectionsContext(TypedDict):
+    """
+    Who the person is to the Agent Connections screens (``context``).
+
+    Attributes:
+        user: The person: ``{id, name}``.
+        homeTeam: Their home team, whose choices their runs fall back to; None without one.
+        teamsAdministered: The teams they administer, in their team order.
+        workspace: The workspace (the org): ``{id, name}``.
+        workspaceAdmin: Whether they administer the workspace.
+    """
+
+    user: ConnectionsTeam
+    homeTeam: Optional[ConnectionsTeam]
+    teamsAdministered: list[ConnectionsTeam]
+    workspace: ConnectionsTeam
+    workspaceAdmin: bool
+
+
+class CredentialTypeInfo(TypedDict):
+    """
+    A credential type: what a connection of it is made of (``types``).
+
+    Attributes:
+        type: The type's id (``qdrant``).
+        label: Its display name (``Qdrant``).
+        description: A sentence for people.
+        fields: Its resolved property definitions, each with its ``name``
+            and ``path``; ``secret`` is true on a secret one.
+    """
+
+    type: str
+    label: str
+    description: str
+    fields: list[dict[str, Any]]
+
+
+class ConnectionLevel(TypedDict):
+    """
+    One level, addressed: the person, a team or the workspace.
+
+    Attributes:
+        kind: ``user``, ``team`` or ``org``.
+        teamId: The team, for ``team``.
+    """
+
+    kind: CredentialScope
+    teamId: NotRequired[str]
+
+
+class NodeChoices(TypedDict):
+    """
+    The choices made for one node, by level: connection ids. A level absent here chose none.
+
+    Attributes:
+        user: The person's own choice.
+        teams: Each team's choice, by team id: their home team's and those of the teams they administer.
+        org: The workspace's choice.
+    """
+
+    user: NotRequired[str]
+    teams: dict[str, str]
+    org: NotRequired[str]
+
+
+class NodeChoiceChange(TypedDict):
+    """
+    One level's change to one node's choice (``choose``).
+
+    Attributes:
+        level: The level whose choice changes.
+        connectionId: One of that level's own connections, or None to clear its choice.
+    """
+
+    level: ConnectionLevel
+    connectionId: Optional[str]
+
+
+class AgentNode(TypedDict):
+    """
+    One node of an agent that needs a connection.
+
+    Attributes:
+        nodeId: The node's component id in the ``.pipe``.
+        title: Its display title, or its id when none is recorded.
+        type: The credential type it declares.
+        scopes: What it needs, resolved from its config: scope names and
+            targets (a collection's name); a connection must allow each.
+        choices: The choices made for it.
+    """
+
+    nodeId: str
+    title: str
+    type: str
+    scopes: list[str]
+    choices: NodeChoices
+
+
+class AgentConnections(TypedDict):
+    """
+    An agent (a pipeline) with the nodes that need a connection (``agents``).
+
+    Attributes:
+        key: The agent's key, as its run reads its choices.
+        name: Its display name, or its key when none is recorded.
+        nodes: Its credentialed nodes, in pipeline order.
+    """
+
+    key: str
+    name: str
+    nodes: list[AgentNode]

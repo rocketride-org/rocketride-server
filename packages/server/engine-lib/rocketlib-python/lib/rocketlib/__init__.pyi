@@ -1120,6 +1120,10 @@ def getServiceDefinitions(custom: List[Dict[str, Any]] = ..., internal: bool = .
     """Return all registered service definitions, plus the custom ones passed in; internal ones only when asked for."""
     ...
 
+def getCredentialTypes(custom: List[Dict[str, Any]] = ...) -> Dict[str, Dict[str, Any]]:
+    """Every credential type, resolved, by name: shared, declared by registered nodes, and by the custom ones passed in."""
+    ...
+
 def getVersion() -> Dict[str, Any]:
     """Return engine version information."""
     ...

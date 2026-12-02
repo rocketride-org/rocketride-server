@@ -27,9 +27,12 @@ from __future__ import annotations
 
 import pytest
 
+from ai.egress.credential_types import parse_type
 from ai.egress.identity import EngineRef, Grant, IdentityError
 from ai.egress.label import Label
-from ai.egress.task_identity import TaskIdentity
+from ai.egress.task_identity import TaskIdentity, granted_scopes
+
+from .types_fixture import bearer
 
 CONTROL = '0123456789abcdef0123456789abcdef'
 CONTROL_ID = f'=control/{CONTROL}'
@@ -45,11 +48,11 @@ class _Store:
         self.provider = provider
         self.asked = []
 
-    async def lookup(self, control_id, account, provider):
-        self.asked.append((control_id, account, provider))
+    async def lookup(self, control_id, account, provider, scopes=()):
+        self.asked.append((control_id, account, provider, tuple(scopes)))
         if (control_id, account) != (CONTROL_ID, 'work'):
             return None
-        return Grant(control_id, account, self.provider, 'https://api.openai.com', SECRET)
+        return Grant(control_id, account, self.provider, 'https://api.openai.com', {'apikey': SECRET})
 
 
 def _identity(held=(('e1', CONTROL_ID),), store=None):
@@ -121,8 +124,8 @@ def test_only_the_tokens_digest_is_kept():
 async def test_a_held_control_gets_the_stores_grant():
     store = _Store()
     granted = await _identity(store=store).grant(EngineRef('e1'), LABEL, 'openai')
-    assert (granted.control_id, granted.account, granted.secret) == (CONTROL_ID, 'work', SECRET)
-    assert store.asked == [(CONTROL_ID, 'work', 'openai')]
+    assert (granted.control_id, granted.account, granted.secrets) == (CONTROL_ID, 'work', {'apikey': SECRET})
+    assert store.asked == [(CONTROL_ID, 'work', 'openai', ())]
 
 
 async def test_a_control_the_engine_does_not_hold_is_refused_before_the_store_is_asked():
@@ -164,3 +167,46 @@ async def test_a_grant_for_another_provider_is_refused():
     with pytest.raises(IdentityError) as info:
         await _identity(store=_Store(provider='anthropic')).grant(EngineRef('e1'), LABEL, 'openai')
     assert _refusal(info.value) == (403, 'wrong_provider')
+
+
+async def test_the_labels_scopes_are_what_the_store_is_asked_for():
+    store = _Store()
+    await _identity(store=store).grant(EngineRef('e1'), Label(CONTROL, 'work', ('write', 'read')), 'openai')
+    assert store.asked == [(CONTROL_ID, 'work', 'openai', ('read', 'write'))]
+
+
+# ==== The grant: what the node asked for, within what its connection allows =============
+
+STORE = parse_type('store', bearer(scoped=True))
+PLAIN = parse_type('plain', bearer())
+
+
+def test_a_grant_is_the_nodes_ask_within_the_connections_scopes():
+    names, targets = granted_scopes(STORE, ['read', 'write', 'docs', 'notes'], ('read', 'write'), ('docs', 'other'))
+    # an empty label asks for the node's own names; a target the connection does not allow is left out
+    assert (names, targets) == (('read', 'write'), ('docs',))
+
+
+def test_a_label_asking_for_part_of_the_nodes_names_gets_that_part():
+    assert granted_scopes(STORE, ['read', 'write'], ('read', 'write'), (), ('read',)) == (('read',), ())
+
+
+def test_a_label_asking_for_a_name_its_node_does_not_declare_is_refused():
+    with pytest.raises(IdentityError) as info:
+        granted_scopes(STORE, ['read', 'admin'], ('read',), (), ('admin',))
+    assert (info.value.status, info.value.code) == (403, 'scope_not_granted')
+    assert 'admin' in str(info.value) and 'does not declare' in str(info.value)
+
+
+def test_a_name_the_connection_does_not_allow_is_refused_and_no_target_is_ever_named():
+    with pytest.raises(IdentityError) as info:
+        granted_scopes(STORE, ['docs'], ('read',), ('docs', 'secret-collection'))
+    assert (info.value.status, info.value.code) == (403, 'scope_not_granted')
+    assert 'read' in str(info.value) and 'secret-collection' not in str(info.value)
+
+
+def test_a_connection_of_a_type_without_scopes_allows_nothing():
+    # whatever its row holds: a node of such a type asks for nothing, and gets nothing
+    assert granted_scopes(PLAIN, ['read'], (), ('docs',)) == ((), ())
+    with pytest.raises(IdentityError):
+        granted_scopes(PLAIN, ['read'], ('read',), ())

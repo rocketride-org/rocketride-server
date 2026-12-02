@@ -7,7 +7,7 @@ concrete ``_TestableGlobal`` that supplies a fake store and drive the shared
 lifecycle with a stubbed ``IEndpoint``/``glb``; a call's settings are the resolver's view with the call's
 params overlaid, as ``IInstance.settings`` builds them. The config is the real
 resolver's view of a converted definition registered with the engine: the
-qdrant node (a selector with the key on its cloud branch, no tool switches)
+milvus node (a selector with the key on its cloud branch, no tool switches)
 and the RocketRide vector node (both tool switches declared, off by default).
 
 The behaviors pinned here are the ones a regression in this shared file could
@@ -77,13 +77,19 @@ class _TestableInstance(StoreInstanceBase):
 # ---------------------------------------------------------------------------
 
 
-def _make(conn_config=None, logical_type='qdrant', cls=_TestableGlobal, store=None):
-    """A global on the stored config ``conn_config`` of the converted node ``logical_type``."""
+def _make(conn_config=None, logical_type='milvus', cls=_TestableGlobal, store=None):
+    """
+    A global on the stored config ``conn_config`` of the converted node ``logical_type``.
+
+    Milvus is the reference: a store whose address and key are its own
+    config and whose collection is a per-call parameter (qdrant reaches its
+    server through a keyring connection, so its collection is configuration).
+    """
     g = cls(store=store if store is not None else _FakeStore())
     g.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={'bag': 1}))
-    # qdrant's default branch is the cloud, whose key is required: the tests start local unless they say otherwise
+    # milvus's default branch is the cloud, whose key is required: the tests start local unless they say otherwise
     conn_config = dict(conn_config or {})
-    if logical_type == 'qdrant':
+    if logical_type == 'milvus':
         conn_config.setdefault('profile', 'local')
     g.glb = SimpleNamespace(logicalType=logical_type, connConfig=conn_config)
     return g
@@ -115,11 +121,11 @@ def test_store_for_hands_the_calls_settings_to_the_driver():
     store = g.store_for(_call(g))
 
     logical_type, config, bag = g.opened_with
-    assert logical_type == 'qdrant'
+    assert logical_type == 'milvus'
     assert (config['profile'], config['host'], config['port'], config['collection']) == (
         'local',
         'localhost',
-        6333,
+        19530,
         'docs',
     )
     assert 'apikey' not in config
@@ -341,7 +347,7 @@ class _ManagedGlobal(_TestableGlobal):
 
 
 def test_switches_default_off_on_a_managed_node_and_on_elsewhere():
-    """The RocketRide vector definition declares both switches off; qdrant declares none, so the class defaults stand."""
+    """The RocketRide vector definition declares both switches off; milvus declares none, so the class defaults stand."""
     managed = _make({}, logical_type='rocketride_vector', cls=_ManagedGlobal)
     managed.beginGlobal()
     inst = _instance_on(managed)
@@ -389,7 +395,7 @@ def test_a_switch_is_a_boolean_or_a_config_error(switch, value):
 
 
 def test_a_switch_the_definition_does_not_declare_is_a_config_error():
-    """The qdrant definition declares no tool switches, so writing one is an unknown key."""
+    """The milvus definition declares no tool switches, so writing one is an unknown key."""
     g = _make({'allow_write': True})
     with pytest.raises(ConfigError, match='allow_write'):
         g.beginGlobal()
@@ -407,13 +413,13 @@ class _KeyedGlobal(_TestableGlobal):
 
 
 def _cloud(apikey):
-    return {'profile': 'cloud', 'cloud': {'host': 'x.qdrant.io', 'apikey': apikey}}
+    return {'profile': 'cloud', 'cloud': {'host': 'x.zillizcloud.com', 'apikey': apikey}}
 
 
 def test_an_unfilled_key_stops_the_store_before_it_opens():
-    g = _make(_cloud('${ROCKETRIDE_QDRANT_KEY}'), cls=_KeyedGlobal)
+    g = _make(_cloud('${ROCKETRIDE_MILVUS_KEY}'), cls=_KeyedGlobal)
 
-    with pytest.raises(UnresolvedCredentialError, match='no variable named ROCKETRIDE_QDRANT_KEY was found'):
+    with pytest.raises(UnresolvedCredentialError, match='no variable named ROCKETRIDE_MILVUS_KEY was found'):
         g.beginGlobal()
     assert not g.opened, 'the driver opened a connection with the placeholder as its key'
 

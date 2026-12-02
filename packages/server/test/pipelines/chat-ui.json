@@ -95,8 +95,6 @@
         "profile": "local",
         "local": {
           "collection": "ROCKETRIDE",
-          "host": "localhost",
-          "port": 6333,
           "score": 0.6
         }
       },
@@ -114,8 +112,6 @@
         "profile": "local",
         "local": {
           "collection": "ROCKETRIDE",
-          "host": "localhost",
-          "port": 6333,
           "score": 0.6
         }
       },
