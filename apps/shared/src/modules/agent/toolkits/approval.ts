@@ -102,8 +102,8 @@ interface AskRule {
 	readonly card: CardBuilder;
 	/** The grant that lets it run without a card. Only routine kinds have one. */
 	readonly grant?: Grant;
-	/** True for arguments that make the call free (deploy.add with no deployTo points no team at the version). */
-	readonly freeWhen?: (params: readonly unknown[]) => boolean;
+	/** True for arguments that make the call free (deploy.add with no deployTo points no team at the version; send to a run this conversation started). */
+	readonly freeWhen?: (params: readonly unknown[], runs: RunOwnership | undefined) => boolean;
 	/** The pipeline run the call acts on. Auto or the grant lets it through only for a run this conversation started. */
 	readonly target?: (params: readonly unknown[]) => RunTarget;
 }
@@ -129,7 +129,7 @@ export interface ApprovalsOptions {
 	settings?: ApprovalSettings;
 	/** The run's stop signal: once aborted no card waits and no asked method runs. */
 	signal: AbortSignal;
-	/** Which pipeline runs this conversation started. Absent: none, so Auto refuses every terminate and restart. */
+	/** Which pipeline runs this conversation started. Absent: none, so every call on a run asks, and Auto refuses it. */
 	runs?: RunOwnership;
 }
 
@@ -206,14 +206,16 @@ function afterStop(name: string): string {
 	return `Not done: the run was stopped, so ${name} was not called.`;
 }
 
-/** What the call does to a run, in words, per method. */
+/** What each call that names a run does to it, in words. */
+const RUN_VERBS: Readonly<Record<string, string>> = { terminate: 'stop', restart: 'restart', send: 'send data to', chat: 'chat with', tool: 'call a tool on' };
+
 function verbOf(name: string): string {
-	return name === 'restart' ? 'restart' : 'stop';
+	return (Object.hasOwn(RUN_VERBS, name) && RUN_VERBS[name]) || 'act on';
 }
 
-/** Auto met a terminate or restart on a run this conversation did not start. */
+/** Auto met a call on a run this conversation did not start. */
 function notOwned(name: string, run: string): string {
-	return `Not done: this conversation did not start the pipeline run ${run}, and in Don't ask mode the agent only stops or restarts its own runs. Call ask_user to ask the user whether to ${verbOf(name)} it: they can do it themselves, or switch to Ask first and approve it.`;
+	return `Not done: this conversation did not start the pipeline run ${run}, and in Don't ask mode the agent only acts on its own runs. Call ask_user to ask the user whether to ${verbOf(name)} it: they can do it themselves, or switch to Ask first and approve it.`;
 }
 
 /** The recheck before an unasked terminate or restart found the run is no longer the one this conversation started. */
@@ -235,9 +237,14 @@ function ask(card: CardBuilder, extra: Pick<AskRule, 'grant' | 'freeWhen' | 'tar
 	return { tier: 'ask', card, ...extra };
 }
 
+/** A call that feeds a pipeline run: free on a run this conversation started, a card naming the run on any other. */
+function onRun(target: (params: readonly unknown[]) => RunTarget, card: (params: readonly unknown[], run: string) => Card): AskRule {
+	return ask(async (params, n) => card(params, await n.run(target(params))), { target, freeWhen: (params, runs) => runs?.owned(target(params)) !== undefined });
+}
+
 /**
  * The one list: every public client method, by the name rocketride_client
- * takes. Reads and pipeline work are free.
+ * takes. Reads and pipeline work on the conversation's own runs are free.
  */
 const CLIENT_POLICY: ClientPolicy = {
 	// The connection and the client's plumbing
@@ -278,12 +285,16 @@ const CLIENT_POLICY: ClientPolicy = {
 
 	// Pipelines: run, talk to, watch
 	validate: FREE,
+	// rocketride_client refuses a use or restart with an inline pipeline, so both run only workspace files
 	use: FREE,
-	send: FREE,
+	send: onRun(
+		([token]) => byToken(token),
+		([, data], run) => ({ title: `Send data to the pipeline run ${run}`, detail: quoted(data) })
+	),
 	sendFiles: never(NOT_JSON),
 	pipe: never(NOT_JSON),
-	chat: FREE,
-	tool: FREE,
+	chat: onRun(optionsRun, ([o], run) => ({ title: `Ask the pipeline run ${run} a question`, detail: quoted(questionOf(o)) })),
+	tool: onRun(optionsRun, ([o], run) => ({ title: `Call the tool ${field(o, 'tool')} on the pipeline run ${run}`, detail: isJsonObject(o) && o.input !== undefined ? `With ${text(o.input)}` : undefined })),
 	getTasks: FREE,
 	getTaskStatus: FREE,
 	getTaskToken: FREE,
@@ -467,9 +478,9 @@ function unlisted(name: string): AskRule {
  * @param acts - Whether a tool act may match (the approve step); the checked client only rates client methods.
  * @returns Its rule for these arguments; an ask whose arguments make it free is free.
  */
-function rate(name: string, params: readonly unknown[], acts: boolean): Rule {
+function rate(name: string, params: readonly unknown[], acts: boolean, runs: RunOwnership | undefined): Rule {
 	const rule = (acts && Object.hasOwn(TOOL_LIST, name) ? TOOL_LIST[name] : undefined) ?? (Object.hasOwn(CLIENT_RULES, name) ? CLIENT_RULES[name] : unlisted(name));
-	return rule !== FREE && rule.tier === 'ask' && rule.freeWhen?.(params) ? FREE : rule;
+	return rule !== FREE && rule.tier === 'ask' && rule.freeWhen?.(params, runs) ? FREE : rule;
 }
 
 /** Whether the settings let an ask run without a card: Auto, or its grant on. */
@@ -527,6 +538,23 @@ function restartTarget(o: unknown): RunTarget {
 	if (!isJsonObject(o)) return {};
 	const pick = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined);
 	return { token: pick(o.token), projectId: pick(o.projectId), source: pick(o.source), teamId: pick(o.teamId) };
+}
+
+/** The run send(token, ...) names. */
+function byToken(token: unknown): RunTarget {
+	return { token: typeof token === 'string' && token ? token : undefined };
+}
+
+/** The run chat({ token, ... }) and tool({ token, ... }) name. */
+function optionsRun([o]: readonly unknown[]): RunTarget {
+	return byToken(isJsonObject(o) ? o.token : undefined);
+}
+
+/** chat's question as card text: the text of each question it asks. */
+function questionOf(o: unknown): string {
+	const question = isJsonObject(o) ? o.question : undefined;
+	const questions = isJsonObject(question) && Array.isArray(question.questions) ? question.questions : [];
+	return questions.map((q) => field(q, 'text')).join(' ');
 }
 
 /** A run token cut short for a card: its prefix and first 8 characters. */
@@ -638,7 +666,7 @@ export class Approvals {
 	 * @throws The refusal the model reads: blocked, declined, or not answered.
 	 */
 	async approve(act: ToolAct, run: () => Promise<string>): Promise<() => Promise<string>> {
-		const rule = rate(act.name, act.params, true);
+		const rule = rate(act.name, act.params, true, this.o.runs);
 		if (rule === FREE) return run;
 		if (rule.tier === 'never') throw new Error(blocked(act.name, rule.why));
 		// step: Auto, or a grant, lets an ask through; on a pipeline run only when this conversation started it. Auto refuses any other run; a grant asks
@@ -791,7 +819,7 @@ export class Approvals {
 	 * @throws blocked for a never method; afterStop for an ask method once the run is stopped; unannounced for an ask method with no pass.
 	 */
 	private check(name: string, params: readonly unknown[]): void {
-		const rule = rate(name, params, false);
+		const rule = rate(name, params, false, this.o.runs);
 		if (rule === FREE) return;
 		if (rule.tier === 'never') throw new Error(blocked(name, rule.why));
 		if (this.o.signal.aborted) throw new Error(afterStop(name));

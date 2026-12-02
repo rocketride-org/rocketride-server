@@ -165,6 +165,9 @@ class MemoryWorkspace implements IWorkspaceFileSystem {
 /** A workspace with one app, `a-ui`, whose manifest id is `acme.a`, named Alpha. */
 const ALPHA = { 'apps/a-ui/package.json': JSON.stringify({ name: 'x', appManifest: { id: 'acme.a', name: 'Alpha' } }) };
 
+/** A workspace pipeline the agent runs with use({ filepath: 'pipelines/chat.pipe' }). */
+const CHAT_PIPE = { 'pipelines/chat.pipe': JSON.stringify({ components: [] }) };
+
 /** The daybook app; Monaco holds its one source file. */
 const DAYBOOK = { 'apps/daybook-ui/package.json': JSON.stringify({ appManifest: { id: 'daybook', name: 'Daybook' } }), 'apps/daybook-ui/src/App.tsx': 'export default function App() { return null; }' };
 
@@ -295,9 +298,9 @@ function approvalsFor(client: RocketRideClient | null, ask = fakeAsk([]).ask, se
 }
 
 /** The rocketride_client tool over a client, let through by a run's approvals: the user approves every card unless `ask` says otherwise. */
-function clientTool(client: RocketRideClient, ask = (): ChatAsking => ({ answer: Promise.resolve('approve'), approve: () => undefined }), settings?: ApprovalSettings): ReturnType<typeof toolOf> {
+function clientTool(client: RocketRideClient, ask = (): ChatAsking => ({ answer: Promise.resolve('approve'), approve: () => undefined }), settings?: ApprovalSettings, vfs = new MemoryWorkspace({})): ReturnType<typeof toolOf> {
 	const approvals = approvalsFor(client, ask, settings);
-	return toolOf(new RocketRideClientToolkit(approvals.client, new MemoryWorkspace({})), 'rocketride_client', approvals);
+	return toolOf(new RocketRideClientToolkit(approvals.client, vfs), 'rocketride_client', approvals);
 }
 
 /** Runs one agent turn as the Agent tab does, minus the browser: the chat's cards go to `ask`, the unsaved-changes dialog to `choose`. */
@@ -546,8 +549,8 @@ test('rocketride_client results hide secrets but keep the run token', async () =
 		'deploy.run': { token: 'tk_run_0002', version: 3 },
 		getTasks: [{ token: 'tk-other-0003', name: 'Digest' }],
 	});
-	const tool = clientTool(client);
-	const used = await tool.execute({ method: 'use', params: [{ pipeline: {} }] });
+	const tool = toolOf(new RocketRideClientToolkit(() => client, new MemoryWorkspace(CHAT_PIPE)), 'rocketride_client');
+	const used = await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
 	assert.match(used, /tk_run_0001/, 'use hands out its run token');
 	assert.doesNotMatch(used, /sk-fake-not-a-real-key/);
 	assert.match(used, /\$\{ROCKETRIDE_OPENAI_KEY\}/, 'a placeholder names a key without holding it');
@@ -1045,10 +1048,10 @@ test("Auto stops the conversation's own run after a fresh status read, and refus
 	const scope = { now: '' };
 	const ledger = new RunLedger([], { client: () => client, scopeKey: '', currentScope: () => scope.now, conversationId: 'conv-1' });
 	const asked = fakeAsk([]);
-	const vfs = new MemoryWorkspace({});
+	const vfs = new MemoryWorkspace(CHAT_PIPE);
 	const approvals = new Approvals({ client: () => client, vfs, ask: asked.ask, settings: fakeSettings('auto'), signal: new AbortController().signal, runs: ledger });
 	const tool = toolOf(new RocketRideClientToolkit(approvals.client, vfs, undefined, ledger), 'rocketride_client', approvals);
-	await tool.execute({ method: 'use', params: [{ pipeline: {} }] });
+	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
 
 	await assert.rejects(tool.execute({ method: 'terminate', params: [OTHER] }), /did not start the pipeline run Daily digest .*Call ask_user/);
 	// step: another use of the same project and source after the old run ended: same token, later start
@@ -1085,14 +1088,14 @@ test('with runStops on in Ask mode, terminate stops its own run with no card aft
 		terminate: (token: string) => runs.delete(token),
 	});
 	const ledger = new RunLedger([], { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
-	const vfs = new MemoryWorkspace({});
+	const vfs = new MemoryWorkspace(CHAT_PIPE);
 	const asked = fakeAsk([]);
 	const toolIn = (mode: ApprovalPrefs['mode']) => {
 		const approvals = new Approvals({ client: () => client, vfs, ask: asked.ask, settings: fakeSettings(mode, ['runStops']), signal: new AbortController().signal, runs: ledger });
 		return toolOf(new RocketRideClientToolkit(approvals.client, vfs, undefined, ledger), 'rocketride_client', approvals);
 	};
 	const tool = toolIn('ask');
-	await tool.execute({ method: 'use', params: [{ pipeline: {} }] });
+	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
 
 	calls.length = 0;
 	await tool.execute({ method: 'terminate', params: [MINE] });
@@ -1110,6 +1113,66 @@ test('with runStops on in Ask mode, terminate stops its own run with no card aft
 	await assert.rejects(toolIn('auto').execute({ method: 'terminate', params: [OTHER] }), /did not start the pipeline run Daily digest .*Call ask_user/);
 	assert.equal(asked.cards.length, 1, 'Auto refused it with no card');
 	assert.ok(runs.has(OTHER), 'the other run was never stopped');
+});
+
+test('use and restart take a pipeline only from a workspace file: an inline pipeline is refused, not asked, and never reaches the client', async () => {
+	const { client, calls } = scriptedClient({ use: { token: 'tk_run_0001', reused: true }, restart: undefined });
+	const asked = fakeAsk([]);
+	const tool = clientTool(client, asked.ask, fakeSettings('ask'), new MemoryWorkspace(CHAT_PIPE));
+
+	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+	await assert.rejects(tool.execute({ method: 'use', params: [{ pipeline: { components: [] } }] }), /"filepath"/);
+	await assert.rejects(tool.execute({ method: 'restart', params: [{ token: 'tk_run_0001', projectId: 'p1', source: 'chat_1', pipeline: { components: [] } }] }), /"filepath"/);
+	assert.deepEqual(
+		calls.map(([method]) => method),
+		['use'],
+		'only the file run reached the client'
+	);
+	assert.equal(asked.cards.length, 0);
+});
+
+test("send, chat and tool are free on the conversation's own run; on any other run Ask mode shows a card and Auto refuses", async () => {
+	(createRequire(__filename)('rocketride') as Record<string, unknown>).Question = Question;
+	const MINE = 'tk_mine0123456789';
+	const OTHER = 'tk_other123456789';
+	const runs = new Map([[OTHER, { project_id: 'p9', source: 'webhook_1', startTime: 7, name: 'Daily digest' }]]);
+	const { client, calls } = scriptedClient({
+		use: () => {
+			runs.set(MINE, { project_id: 'p1', source: 'chat_1', startTime: 1001, name: 'chat_1' });
+			return { token: MINE, projectId: 'p1', source: 'chat_1', reused: false };
+		},
+		getTaskStatus: (token: string) => ({ ...runs.get(token), completed: false, state: 2 }),
+		send: { answers: ['ok'] },
+		chat: { answers: ['ok'] },
+		tool: { ok: true },
+	});
+	const ledger = new RunLedger([], { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
+	const vfs = new MemoryWorkspace(CHAT_PIPE);
+	const asked = fakeAsk([]);
+	const toolIn = (mode: ApprovalPrefs['mode']) => {
+		const approvals = new Approvals({ client: () => client, vfs, ask: asked.ask, settings: fakeSettings(mode), signal: new AbortController().signal, runs: ledger });
+		return toolOf(new RocketRideClientToolkit(approvals.client, vfs, undefined, ledger), 'rocketride_client', approvals);
+	};
+	const dataCalls = (token: string) => [
+		{ method: 'send', params: [token, 'hello'] },
+		{ method: 'chat', params: [{ token, question: 'hello' }] },
+		{ method: 'tool', params: [{ token, tool: 'search', input: { q: 'hello' } }] },
+	];
+	const reached = () => calls.filter(([method]) => ['send', 'chat', 'tool'].includes(method)).length;
+	const inAsk = toolIn('ask');
+	await inAsk.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+
+	for (const call of dataCalls(MINE)) await inAsk.execute(call);
+	assert.equal(asked.cards.length, 0, 'its own run needs no card');
+	assert.equal(reached(), 3);
+
+	for (const call of dataCalls(OTHER)) await assert.rejects(inAsk.execute(call), /declined/, call.method);
+	assert.equal(asked.cards.length, 3, 'one card per call');
+	for (const card of asked.cards) assert.match(`${card.title} ${card.detail}`, /Daily digest .*This conversation did not start it\./);
+
+	for (const call of dataCalls(OTHER)) await assert.rejects(toolIn('auto').execute(call), /did not start the pipeline run Daily digest .*Call ask_user/, call.method);
+	assert.equal(asked.cards.length, 3, 'Auto refused with no card');
+	assert.equal(reached(), 3, 'nothing reached the run it did not start');
 });
 
 // =============================================================================

@@ -201,7 +201,7 @@ export const PIPELINES_TOOL_SETTINGS: AppConfiguration = {
 		[APPROVAL_SETTING_KEYS.mode]: {
 			type: 'string',
 			enum: ['ask', 'auto'],
-			enumDescriptions: ['Ask first: the agent waits for your OK before it publishes or deploys, submits for review, changes a deployment or a schedule, stops or restarts a pipeline run, saves or deletes a template or a run log, runs SQL, profiles the server, changes your dev team, deletes a file, or clicks or types in your app.', "Don't ask: the agent does those without asking, except that it won't stop or restart a pipeline run its chat didn't start. Nothing judges the risk for you in this mode; it simply doesn't ask. Account, team and billing changes stay blocked."],
+			enumDescriptions: ["Ask first: the agent waits for your OK before it publishes or deploys, submits for review, changes a deployment or a schedule, stops or restarts a pipeline run, sends data to a pipeline run its chat didn't start, saves or deletes a template or a run log, runs SQL, profiles the server, changes your dev team, deletes a file, or clicks or types in your app.", "Don't ask: the agent does those without asking, except that it won't stop, restart or send data to a pipeline run its chat didn't start. Nothing judges the risk for you in this mode; it simply doesn't ask. Account, team and billing changes stay blocked."],
 			default: 'ask',
 			order: 8,
 			shells: ['saas', 'oss'],
@@ -219,7 +219,7 @@ export const PIPELINES_TOOL_SETTINGS: AppConfiguration = {
 			default: 2,
 			order: 10,
 			shells: ['saas', 'oss'],
-			description: "The most one agent turn's model cost may reach, in US dollars, from the provider's token counts. At the limit it pauses and asks; Continue starts a new turn with a fresh budget. A request that comes back without counts is held at its likely size, so a turn can pass the limit by at most part of one request. 0 means no limit, and a model with no known price is counted at an assumed rate.",
+			description: "The most one agent turn's model cost may reach, in US dollars, from the provider's token counts. At the limit it pauses and asks; Continue starts a new turn with a fresh budget. A request that comes back without counts is held at its likely size, so a turn can pass the limit by at most part of one request. 0 means no limit, and a model with no known price is counted at an assumed rate. Pipeline runs the agent starts use your credits separately and don't count toward this limit.",
 		},
 		...Object.fromEntries(Object.values(GRANT_SETTINGS).map(({ key, order, description }): [string, SettingSchema] => [key, { type: 'boolean', default: false, order, shells: ['saas', 'oss'], description }])),
 		'rocketride.pipeBuilder.agentDefaultModel': {

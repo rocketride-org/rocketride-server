@@ -60,7 +60,10 @@ const NOT_JSON: Record<string, string> = {
 const SUB_CLIENTS = new Set(['account', 'billing', 'database', 'deploy', 'log']);
 
 /** The methods whose first argument may name a workspace pipeline by `filepath`. */
-export const PIPELINE_METHODS = new Set(['use', 'validate', 'deploy.add']);
+export const PIPELINE_METHODS = new Set(['use', 'restart', 'validate', 'deploy.add']);
+
+/** The methods that start a run. They take a pipeline only by `filepath`, so what runs is a file the user can see and undo, validated on save. */
+const RUN_METHODS = new Set(['use', 'restart']);
 
 /** The methods whose top-level `token` is the run token, kept readable. */
 const RUN_TOKEN_METHODS = new Set(['use', 'deploy.run']);
@@ -165,17 +168,20 @@ function paramsOf(raw: unknown): unknown[] {
 
 /**
  * Reads a workspace pipeline named by `filepath` and passes it as `pipeline`,
- * so the user's unsaved edits are what runs. For `deploy.add`, a pipe without
- * a name or project id is refused here, before the registry sees it.
+ * so the user's unsaved edits are what runs. A `use` or `restart` given an
+ * inline pipeline is refused. For `deploy.add`, a pipe without a name or
+ * project id is refused here, before the registry sees it.
  *
- * @throws When the file cannot be read, or `deploy.add`'s pipeline has no name or project id; the message says how to fix it.
+ * @throws When the file cannot be read, a run is given an inline pipeline, or `deploy.add`'s pipeline has no name or project id; the message says how to fix it.
  */
 async function withPipelineFile(method: string, params: unknown[], vfs: IWorkspaceFileSystem): Promise<unknown[]> {
 	if (!PIPELINE_METHODS.has(method) || !isJsonObject(params[0])) return params;
 
 	let options: JsonObject = params[0];
 	const { filepath, ...rest } = options;
-	if (typeof filepath === 'string' && (options.pipeline === undefined || options.pipeline === null)) {
+	const inline = options.pipeline !== undefined && options.pipeline !== null;
+	if (inline && RUN_METHODS.has(method)) throw new Error(`${method} runs only a pipeline saved in the workspace. Write it to pipelines/<name>.pipe with write_file, then pass {"filepath": "pipelines/<name>.pipe"} in place of "pipeline".`);
+	if (typeof filepath === 'string' && !inline) {
 		const { pipeline } = await pipelineArg({ path: filepath }, vfs);
 		options = { ...rest, pipeline };
 	}
@@ -319,7 +325,7 @@ export class RocketRideClientToolkit extends AgentToolkit {
 		const params = await withPipelineFile(method, given, this.vfs);
 		const clientParams = method === 'chat' ? chatParams(params) : params;
 		return {
-			act: { name: method, params },
+			act: { name: method, params: clientParams },
 			run: async () => {
 				let result: unknown;
 				try {
@@ -340,8 +346,8 @@ export class RocketRideClientToolkit extends AgentToolkit {
 // =============================================================================
 
 /**
- * Says which runs this conversation started, so terminate and restart act on them without asking in
- * Auto mode or with their grant on (approval.ts).
+ * Says which runs this conversation started, so send, chat and tool reach them with no card, and
+ * terminate and restart act on them without asking in Auto mode or with their grant on (approval.ts).
  * - A `use` the engine answers with `reused: false` started a run; its status is read at once and
  *   recorded (token, project_id, source, startTime, scope, conversation). A `deploy.run` is never
  *   recorded: a token and a later start time don't prove who started it.
@@ -355,7 +361,7 @@ export class RocketRideClientToolkit extends AgentToolkit {
 // TYPES
 // =============================================================================
 
-/** The run a terminate or restart call names: its token, or for restart, its project and source (and a team for a team's deployed run). */
+/** The run a call names: its token, or for restart, its project and source (and a team for a team's deployed run). */
 export interface RunTarget {
 	token?: string;
 	projectId?: string;

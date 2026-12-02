@@ -422,7 +422,7 @@ function writePaths(call: ToolCall): string[] {
 
 /**
  * The workspace paths a call reads, spelled as in `writePaths`: the file a read or stat names, and
- * the pipe a `rocketride_client` validate, use or deploy.add reads while it prepares
+ * the pipe a `rocketride_client` validate, use, restart or deploy.add reads while it prepares
  * (`withPipelineFile` in `../toolkits/rocketrideClient.ts`).
  */
 function readPaths(call: ToolCall): string[] {
