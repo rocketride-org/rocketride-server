@@ -39,11 +39,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import React from 'react';
-import { Banner, Button, ConfirmDialog, DetailPanel, InputField } from 'shell';
+import { Banner, Button, ConfirmDialog, DetailPanel, EnumWidget, InputField, NodeConfigForm, PropertyField } from 'shell';
 
-import NodeConfigForm from '../node-config/NodeConfigForm';
-import EnumWidget from '../node-config/widgets/EnumWidget';
-import PropertyField from '../node-config/widgets/PropertyField';
 import type { IAgent, IAgentNode } from './api';
 import { AGENT_CONNECTIONS_SOURCE_ID, AgentConnectionsPage, agentConnectionsSource } from './AgentConnectionsSettings';
 import { ConnectionPanel } from './ConnectionPanel';
@@ -54,8 +51,9 @@ import { createMemoryAgentConnectionsApi } from './memoryApi';
 import { SAVE_BEFORE_TEST_HINT } from './model';
 import { NodePanel } from './NodePanel';
 import type { INodePanelProps } from './NodePanel';
+import { LANDING_ID } from './sectionIds';
 import { ServicePage, ServicePageView } from './ServicePage';
-import { AGENT_CONNECTIONS_GROUP, LANDING_ID, createAgentConnectionsStore } from './store';
+import { AGENT_CONNECTIONS_GROUP, createAgentConnectionsStore } from './store';
 import type { AgentConnectionsStore } from './store';
 import { DEV, seedFor } from './testSeed';
 

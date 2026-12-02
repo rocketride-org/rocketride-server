@@ -30,7 +30,9 @@
  */
 
 import { CSSProperties, ReactElement, useCallback, useRef, useState } from 'react';
-import { Button, InputField, commonStyles } from 'shell';
+import { Button } from '../../button/Button';
+import { InputField } from '../../input-field/InputField';
+import { commonStyles } from '../../../themes/styles';
 
 import EnvVarSuggestions from './EnvVarSuggestions';
 import { fieldStyles } from './PropertyField';

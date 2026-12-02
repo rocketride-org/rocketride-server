@@ -57,7 +57,8 @@
 
 import { CSSProperties, ReactNode, forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { ServiceParamDescriptor, ServiceProperty } from 'rocketride';
-import { Button, commonStyles } from 'shell';
+import { Button } from '../button/Button';
+import { commonStyles } from '../../themes/styles';
 
 import { withoutCredentialFields } from './credentialFields';
 import { IConfigTree, INodeSchema, clearSecure, deleteAtPath, dottedNames, effectiveValue, enumOptions, getAtPath, isFlagged, isGroup, isStoredSecurely, leafKind, paramDescriptor, selectorBranches, setAtPath } from './model';

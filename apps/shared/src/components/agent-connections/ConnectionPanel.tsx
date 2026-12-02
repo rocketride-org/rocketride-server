@@ -45,15 +45,9 @@
  */
 
 import { CSSProperties, ReactElement, useMemo, useRef, useState } from 'react';
-import { Banner, Button, ConfirmDialog, DetailPanel, InputField, commonStyles } from 'shell';
+import { Banner, Button, ConfirmDialog, DetailPanel, EnumWidget, InputField, NodeConfigForm, OAuthEnvProvider, PropertyField, commonStyles } from 'shell';
+import type { IConfigTree, INodeConfigFormHandle, INodeSchema, IOAuthEnv } from 'shell';
 
-import NodeConfigForm from '../node-config/NodeConfigForm';
-import type { INodeConfigFormHandle } from '../node-config/NodeConfigForm';
-import type { IConfigTree, INodeSchema } from '../node-config/model';
-import { OAuthEnvProvider } from '../node-config/OAuthEnvContext';
-import type { IOAuthEnv } from '../node-config/OAuthEnvContext';
-import EnumWidget from '../node-config/widgets/EnumWidget';
-import PropertyField from '../node-config/widgets/PropertyField';
 import { ConnectionTestView } from './ConnectionTestView';
 import { CREDENTIAL_NAME_HINT, credentialNamePlaceholder, credentialNameProblem, errorMessage, signInRequired } from './connectionForm';
 import type { ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';

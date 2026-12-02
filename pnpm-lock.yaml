@@ -514,7 +514,7 @@ importers:
         version: link:../../packages/client-typescript
       shared:
         specifier: file:../shared
-        version: file:apps/shared(53b845d219dd3d427f2b2904432fc736)
+        version: file:apps/shared(1058894300e019a1d7f5e891179780ae)
       shell:
         specifier: workspace:*
         version: link:../../packages/shell
@@ -609,18 +609,12 @@ importers:
       dagre:
         specifier: ~0.8.5
         version: 0.8.5
-      dompurify:
-        specifier: '>=3.4.17 <3.5.0'
-        version: 3.4.17
       elkjs:
         specifier: ~0.9.3
         version: 0.9.3
       fuzzysort:
         specifier: ~3.1.0
         version: 3.1.0
-      html-react-parser:
-        specifier: ~5.2.3
-        version: 5.2.15(@types/react@18.3.31)(react@18.3.1)
       i18next:
         specifier: ~23.11.3
         version: 23.11.5
@@ -854,7 +848,7 @@ importers:
         version: link:../../packages/client-typescript
       shared:
         specifier: file:../shared
-        version: file:apps/shared(53b845d219dd3d427f2b2904432fc736)
+        version: file:apps/shared(1058894300e019a1d7f5e891179780ae)
       shell:
         specifier: workspace:*
         version: link:../../packages/shell
@@ -1134,6 +1128,12 @@ importers:
       chart.js:
         specifier: ^4.4.0
         version: 4.5.1
+      dompurify:
+        specifier: '>=3.4.17 <3.5.0'
+        version: 3.4.17
+      html-react-parser:
+        specifier: ~5.2.3
+        version: 5.2.15(@types/react@18.3.31)(react@18.3.1)
       lucide-react:
         specifier: ^0.577.0
         version: 0.577.0(react@18.3.1)
@@ -10875,11 +10875,9 @@ packages:
       clsx: ~2.1.1
       d3: ~7.9.0
       dagre: ~0.8.5
-      dompurify: '>=3.4.17 <3.5.0'
       elkjs: ~0.9.3
       es-module-lexer: ^1.7.0
       fuzzysort: ~3.1.0
-      html-react-parser: ~5.2.3
       i18next: ~23.11.3
       immer: ~9.0.6
       is-hotkey: ~0.2.0
@@ -24962,7 +24960,7 @@ snapshots:
 
   shallowequal@1.1.0: {}
 
-  shared@file:apps/shared(53b845d219dd3d427f2b2904432fc736):
+  shared@file:apps/shared(1058894300e019a1d7f5e891179780ae):
     dependencies:
       '@cfworker/json-schema': 4.1.1
       '@dnd-kit/core': 6.1.0(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -24981,11 +24979,9 @@ snapshots:
       clsx: 2.1.1
       d3: 7.9.0
       dagre: 0.8.5
-      dompurify: 3.4.17
       elkjs: 0.9.3
       es-module-lexer: 1.7.0
       fuzzysort: 3.1.0
-      html-react-parser: 5.2.15(@types/react@18.3.31)(react@18.3.1)
       i18next: 23.11.5
       immer: 9.0.21
       is-hotkey: 0.2.0

@@ -40,11 +40,8 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { Banner, Button, ConnectionManager, ContentHeader, Modal } from 'shell';
-import type { IFormData, IService } from 'shell';
-import NodeConfigForm, { hasConfigurableSchema, validationProblemFromResponse } from 'shared/components/node-config';
-import type { INodeConfigFormHandle } from 'shared/components/node-config';
-import { PIPELINE_SCHEMA_VERSION } from 'shared/components/node-config';
+import { Banner, Button, ConnectionManager, ContentHeader, Modal, NodeConfigForm, PIPELINE_SCHEMA_VERSION, hasConfigurableSchema, validationProblemFromResponse } from 'shell';
+import type { IFormData, INodeConfigFormHandle, IService } from 'shell';
 import { PipePicker } from 'shared/components/pipe-picker';
 import type { IPipeChoice } from 'shared/components/pipe-picker';
 import {

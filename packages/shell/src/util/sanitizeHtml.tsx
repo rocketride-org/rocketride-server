@@ -22,12 +22,12 @@
 // =============================================================================
 
 // =============================================================================
-// SANITIZED HTML → REACT — shared rich-text rendering helper
+// SANITIZED HTML → REACT — the shell's rich-text rendering helper
 // =============================================================================
 //
-// Multi-consumer (canvas node headers, the service-config form's
-// description fields): sanitize untrusted HTML and parse it to React, with
-// anchors forced to open externally under safe rel attributes.
+// For the node-config form's field descriptions: sanitize untrusted HTML
+// and parse it to React, with anchors forced to open externally under safe
+// rel attributes.
 // =============================================================================
 
 import { ReactNode } from 'react';

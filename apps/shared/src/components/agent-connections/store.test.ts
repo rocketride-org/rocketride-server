@@ -32,7 +32,8 @@ import { test } from 'node:test';
 
 import type { AgentConnectionsApi } from './api';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
-import { LANDING_ID, LANDING_TITLE, agentSectionId, createAgentConnectionsStore, serviceRows } from './store';
+import { LANDING_ID, agentSectionId } from './sectionIds';
+import { LANDING_TITLE, createAgentConnectionsStore, serviceRows } from './store';
 import type { IStoreState } from './store';
 import { CONNECTIONS, TYPES, seedFor } from './testSeed';
 

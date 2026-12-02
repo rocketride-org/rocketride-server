@@ -42,10 +42,10 @@
 // =============================================================================
 
 import type { ServiceProperty } from 'rocketride';
+import { dottedNames, flattenLeaves, getAtPath, selectorBranches, setAtPath } from 'shell';
+import type { IConfigTree } from 'shell';
 
 import { buildCreateInput } from './connectionForm';
-import { dottedNames, flattenLeaves, getAtPath, selectorBranches, setAtPath } from '../node-config/model';
-import type { IConfigTree } from '../node-config/model';
 import type { IAgent, IAgentConnectionsContext, IAgentNode, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, INodeChoiceChange, INodeChoices, IUpdateConnectionInput, LevelRef } from './api';
 
 // =============================================================================

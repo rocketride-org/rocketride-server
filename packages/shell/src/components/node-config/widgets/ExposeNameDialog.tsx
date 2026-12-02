@@ -32,7 +32,10 @@
 
 import { CSSProperties, ReactElement, useMemo, useState } from 'react';
 import type { ServiceParamDescriptor } from 'rocketride';
-import { Button, InputField, Modal, commonStyles } from 'shell';
+import { Button } from '../../button/Button';
+import { InputField } from '../../input-field/InputField';
+import { Modal } from '../../modal/Modal';
+import { commonStyles } from '../../../themes/styles';
 
 import { fieldStyles } from './PropertyField';
 
@@ -108,7 +111,7 @@ export function publicNameProblem(name: string, target: string, parameters: Reco
 	if (!name) return 'Enter a public name.';
 	if (!PUBLIC_NAME_PATTERN.test(name)) return 'Letters, digits and underscore only.';
 	// Own entries only: "constructor" or "toString" must read as free names
-	const owner = Object.hasOwn(parameters, name) ? parameters[name] : undefined;
+	const owner = Object.prototype.hasOwnProperty.call(parameters, name) ? parameters[name] : undefined;
 	if (owner !== undefined && owner !== target) return `Already used by ${describeTarget(owner)} — pick another name.`;
 	return null;
 }

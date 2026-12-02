@@ -29,7 +29,8 @@
  */
 
 import { CSSProperties, ReactElement, useEffect, useRef, useState } from 'react';
-import { Button, commonStyles } from 'shell';
+import { Button } from '../../button/Button';
+import { commonStyles } from '../../../themes/styles';
 
 // =============================================================================
 // Styles

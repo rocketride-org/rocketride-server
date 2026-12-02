@@ -29,9 +29,10 @@
  */
 
 import { CSSProperties, ReactElement, ReactNode } from 'react';
-import { Chip, ChipAdd, commonStyles } from 'shell';
+import { Chip, ChipAdd } from '../../chip/Chip';
+import { commonStyles } from '../../../themes/styles';
 
-import { sanitizeAndParseHtmlToReact } from '../../../utils/sanitizeHtml';
+import { sanitizeAndParseHtmlToReact } from '../../../util/sanitizeHtml';
 
 // =============================================================================
 // Styles

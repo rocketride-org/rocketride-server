@@ -20,7 +20,7 @@
  * Pure, so the rules are tested under node:test without a server.
  */
 
-import { LANDING_ID, agentSectionId } from '../../components/agent-connections/store';
+import { LANDING_ID, agentSectionId } from '../../components/agent-connections/sectionIds';
 
 // =============================================================================
 // CONSTANTS

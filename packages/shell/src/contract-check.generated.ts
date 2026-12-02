@@ -980,6 +980,18 @@ import type { ChatInputFieldProps as Frozen_ChatInputFieldProps } from '../contr
 import type { ChatInputFieldProps as Current_ChatInputFieldProps } from './api';
 import type { LaunchableEntry as Frozen_LaunchableEntry } from '../contract/versions/v15';
 import type { LaunchableEntry as Current_LaunchableEntry } from './api';
+import type { IConfigTree as Frozen_IConfigTree } from '../contract/versions/v15';
+import type { IConfigTree as Current_IConfigTree } from './api';
+import type { INodeSchema as Frozen_INodeSchema } from '../contract/versions/v15';
+import type { INodeSchema as Current_INodeSchema } from './api';
+import type { IConfigProblem as Frozen_IConfigProblem } from '../contract/versions/v15';
+import type { IConfigProblem as Current_IConfigProblem } from './api';
+import type { INodeConfigFormHandle as Frozen_INodeConfigFormHandle } from '../contract/versions/v15';
+import type { INodeConfigFormHandle as Current_INodeConfigFormHandle } from './api';
+import type { INodeConfigExposure as Frozen_INodeConfigExposure } from '../contract/versions/v15';
+import type { INodeConfigExposure as Current_INodeConfigExposure } from './api';
+import type { IOAuthEnv as Frozen_IOAuthEnv } from '../contract/versions/v15';
+import type { IOAuthEnv as Current_IOAuthEnv } from './api';
 
 // VALUE floors — the live surface must still satisfy every frozen version.
 const _floor_v0: ShellApiV0 = {} as ShellApiShape;
@@ -1968,3 +1980,15 @@ const _t_ChatInputFieldProps: Frozen_ChatInputFieldProps = {} as Current_ChatInp
 void _t_ChatInputFieldProps;
 const _t_LaunchableEntry: Frozen_LaunchableEntry = {} as Current_LaunchableEntry;
 void _t_LaunchableEntry;
+const _t_IConfigTree: Frozen_IConfigTree = {} as Current_IConfigTree;
+void _t_IConfigTree;
+const _t_INodeSchema: Frozen_INodeSchema = {} as Current_INodeSchema;
+void _t_INodeSchema;
+const _t_IConfigProblem: Frozen_IConfigProblem = {} as Current_IConfigProblem;
+void _t_IConfigProblem;
+const _t_INodeConfigFormHandle: Frozen_INodeConfigFormHandle = {} as Current_INodeConfigFormHandle;
+void _t_INodeConfigFormHandle;
+const _t_INodeConfigExposure: Frozen_INodeConfigExposure = {} as Current_INodeConfigExposure;
+void _t_INodeConfigExposure;
+const _t_IOAuthEnv: Frozen_IOAuthEnv = {} as Current_IOAuthEnv;
+void _t_IOAuthEnv;

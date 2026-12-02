@@ -51,6 +51,7 @@
 import { credentialTypeLabel, errorMessage } from './connectionForm';
 import type { AgentConnectionsApi, ConnectionTestTarget, IAgent, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, INodeChoiceChange, IUpdateConnectionInput } from './api';
 import { agentProblemCount, connectionIndex } from './model';
+import { LANDING_ID, agentSectionId } from './sectionIds';
 
 // =============================================================================
 // TYPES
@@ -158,9 +159,6 @@ export interface IAgentConnectionsStoreOptions {
 // CONSTANTS
 // =============================================================================
 
-/** Every section id of the group starts with this. */
-export const SECTION_PREFIX = 'agent-connections:';
-
 /** The nav group the entries fold under. */
 export const AGENT_CONNECTIONS_GROUP = { id: 'agent-connections', label: 'Agent Connections' };
 
@@ -171,26 +169,12 @@ export const AGENT_CONNECTIONS_ORDER = 25;
 // IDS
 // =============================================================================
 
-/**
- * The Connections landing's section id: the group's first entry, always
- * there. It keeps the id the group's landing always had, `…:agents`, since
- * the server's links name it (`types.CONNECTIONS_LANDING_SECTION`: an auth
- * refusal's Settings link when it names no agent).
- */
-export const LANDING_ID = `${SECTION_PREFIX}agents`;
+// The section ids themselves (SECTION_PREFIX, LANDING_ID, agentSectionId) live
+// in sectionIds.ts, so a module that only links to a section takes them
+// without the store.
 
 /** The Connections landing's nav label. */
 export const LANDING_TITLE = 'Connections';
-
-/**
- * An agent's section id.
- *
- * @param key - The agent's key.
- * @returns The id.
- */
-export function agentSectionId(key: string): string {
-	return `${SECTION_PREFIX}agent:${encodeURIComponent(key)}`;
-}
 
 // =============================================================================
 // ENTRIES

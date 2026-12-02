@@ -28,7 +28,8 @@
  */
 
 import { CSSProperties, ReactElement, RefObject, useEffect, useRef } from 'react';
-import { AnchoredPopup, commonStyles } from 'shell';
+import { AnchoredPopup } from '../../AnchoredPopup';
+import { commonStyles } from '../../../themes/styles';
 
 // =============================================================================
 // Styles
