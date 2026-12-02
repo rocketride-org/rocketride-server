@@ -30,7 +30,6 @@ import type { ShellApiV12 } from '../contract/versions/v12';
 import type { ShellApiV13 } from '../contract/versions/v13';
 import type { ShellApiV14 } from '../contract/versions/v14';
 import type { ShellApiV15 } from '../contract/versions/v15';
-import type { ShellApiV16 } from '../contract/versions/v16';
 import type { DAPException as Frozen_DAPException } from '../contract/versions/v0';
 import type { DAPException as Current_DAPException } from './api';
 import type { RocketRideException as Frozen_RocketRideException } from '../contract/versions/v0';
@@ -979,28 +978,10 @@ import type { ChatMessageBodyRenderer as Frozen_ChatMessageBodyRenderer } from '
 import type { ChatMessageBodyRenderer as Current_ChatMessageBodyRenderer } from './api';
 import type { ChatInputFieldProps as Frozen_ChatInputFieldProps } from '../contract/versions/v15';
 import type { ChatInputFieldProps as Current_ChatInputFieldProps } from './api';
+import type { MarkdownRendererProps as Frozen_MarkdownRendererProps } from '../contract/versions/v15';
+import type { MarkdownRendererProps as Current_MarkdownRendererProps } from './api';
 import type { LaunchableEntry as Frozen_LaunchableEntry } from '../contract/versions/v15';
 import type { LaunchableEntry as Current_LaunchableEntry } from './api';
-import type { CredentialScope as Frozen_CredentialScope } from '../contract/versions/v16';
-import type { CredentialScope as Current_CredentialScope } from './api';
-import type { CredentialStatus as Frozen_CredentialStatus } from '../contract/versions/v16';
-import type { CredentialStatus as Current_CredentialStatus } from './api';
-import type { CredentialSummary as Frozen_CredentialSummary } from '../contract/versions/v16';
-import type { CredentialSummary as Current_CredentialSummary } from './api';
-import type { NodeCredentialState as Frozen_NodeCredentialState } from '../contract/versions/v16';
-import type { NodeCredentialState as Current_NodeCredentialState } from './api';
-import type { CreateCredentialParams as Frozen_CreateCredentialParams } from '../contract/versions/v16';
-import type { CreateCredentialParams as Current_CreateCredentialParams } from './api';
-import type { CredentialRecord as Frozen_CredentialRecord } from '../contract/versions/v16';
-import type { CredentialRecord as Current_CredentialRecord } from './api';
-import type { CredentialListFilter as Frozen_CredentialListFilter } from '../contract/versions/v16';
-import type { CredentialListFilter as Current_CredentialListFilter } from './api';
-import type { UpdateCredentialParams as Frozen_UpdateCredentialParams } from '../contract/versions/v16';
-import type { UpdateCredentialParams as Current_UpdateCredentialParams } from './api';
-import type { CredentialTestResult as Frozen_CredentialTestResult } from '../contract/versions/v16';
-import type { CredentialTestResult as Current_CredentialTestResult } from './api';
-import type { MarkdownRendererProps as Frozen_MarkdownRendererProps } from '../contract/versions/v16';
-import type { MarkdownRendererProps as Current_MarkdownRendererProps } from './api';
 
 // VALUE floors — the live surface must still satisfy every frozen version.
 const _floor_v0: ShellApiV0 = {} as ShellApiShape;
@@ -1035,8 +1016,6 @@ const _floor_v14: ShellApiV14 = {} as ShellApiShape;
 void _floor_v14;
 const _floor_v15: ShellApiV15 = {} as ShellApiShape;
 void _floor_v15;
-const _floor_v16: ShellApiV16 = {} as ShellApiShape;
-void _floor_v16;
 
 // TYPE floors — each frozen exported type must still be satisfied.
 // Generic floors are emitted APPLIED (<any, …> at the frozen arity):
@@ -1989,25 +1968,7 @@ const _t_ChatMessageBodyRenderer: Frozen_ChatMessageBodyRenderer = {} as Current
 void _t_ChatMessageBodyRenderer;
 const _t_ChatInputFieldProps: Frozen_ChatInputFieldProps = {} as Current_ChatInputFieldProps;
 void _t_ChatInputFieldProps;
-const _t_LaunchableEntry: Frozen_LaunchableEntry = {} as Current_LaunchableEntry;
-void _t_LaunchableEntry;
-const _t_CredentialScope: Frozen_CredentialScope = {} as Current_CredentialScope;
-void _t_CredentialScope;
-const _t_CredentialStatus: Frozen_CredentialStatus = {} as Current_CredentialStatus;
-void _t_CredentialStatus;
-const _t_CredentialSummary: Frozen_CredentialSummary = {} as Current_CredentialSummary;
-void _t_CredentialSummary;
-const _t_NodeCredentialState: Frozen_NodeCredentialState = {} as Current_NodeCredentialState;
-void _t_NodeCredentialState;
-const _t_CreateCredentialParams: Frozen_CreateCredentialParams = {} as Current_CreateCredentialParams;
-void _t_CreateCredentialParams;
-const _t_CredentialRecord: Frozen_CredentialRecord = {} as Current_CredentialRecord;
-void _t_CredentialRecord;
-const _t_CredentialListFilter: Frozen_CredentialListFilter = {} as Current_CredentialListFilter;
-void _t_CredentialListFilter;
-const _t_UpdateCredentialParams: Frozen_UpdateCredentialParams = {} as Current_UpdateCredentialParams;
-void _t_UpdateCredentialParams;
-const _t_CredentialTestResult: Frozen_CredentialTestResult = {} as Current_CredentialTestResult;
-void _t_CredentialTestResult;
 const _t_MarkdownRendererProps: Frozen_MarkdownRendererProps = {} as Current_MarkdownRendererProps;
 void _t_MarkdownRendererProps;
+const _t_LaunchableEntry: Frozen_LaunchableEntry = {} as Current_LaunchableEntry;
+void _t_LaunchableEntry;

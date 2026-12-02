@@ -23,10 +23,10 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-02T13:48:29.034Z
-// Source commit: 15d86a0e652230a95dc588ca4e19662d0a3568a2
+// Generated:     2026-12-02T16:45:05.309Z
+// Source commit: 05839372d82596a1c5e67ddd43e2d227eea413b8
 // Generator:     dts-bundle-generator@9.5.1
-// Produced by:   ./builder shell:freeze
+// Produced by:   ./builder shell:remint
 // =============================================================================
 
 // ===== BEGIN FROZEN BUNDLE — do not edit =====
@@ -16646,13 +16646,19 @@ export interface ChatInputFieldProps {
  * @returns The composer element.
  */
 export declare const ChatInputField: React$1.FC<ChatInputFieldProps>;
-interface MarkdownRendererProps {
+export interface MarkdownRendererProps {
     content: string;
     /**
      * The URL of the document the markdown came from (a served README);
      * relative image sources and links resolve against its directory.
      */
     baseUrl?: string;
+    /**
+     * Content from a source the host does not control (model output, tool or
+     * pipeline data). Raw HTML shows as text, images show only their alt text
+     * so nothing is fetched, and html/chartjs blocks show as code.
+     */
+    untrusted?: boolean;
 }
 export declare const MarkdownRenderer: React$1.FC<MarkdownRendererProps>;
 interface UseChatMessagesReturn {
