@@ -41,7 +41,7 @@
 import { CSSProperties, ReactElement, useEffect, useMemo, useRef, useState } from 'react';
 import { Banner, Button, ConfirmDialog, DetailPanel, commonStyles } from 'shell';
 
-import { credentialTypeLabel, errorMessage } from '../node-config/credential-picker/model';
+import { credentialTypeLabel, errorMessage } from './connectionForm';
 import type { IAgent, IAgentConnectionsContext, IAgentNode, IConnection, IConnectionType, INodeChoiceChange } from './api';
 import { ConnectionPanel, RECORD_PANEL_WIDTH } from './ConnectionPanel';
 import type { IConnectionActions } from './ConnectionPanel';

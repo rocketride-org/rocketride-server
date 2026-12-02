@@ -42,7 +42,7 @@
 // operation: nothing is invented for a real person to see.
 // =============================================================================
 
-import { credentialNameProblem } from '../node-config/credential-picker/model';
+import { credentialNameProblem } from './connectionForm';
 import type { AgentConnectionsApi, ConnectionTestTarget, IAgent, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, INodeChoiceChange, IUpdateConnectionInput, LevelRef } from './api';
 import { canWriteLevel, levelHeading, sameLevel } from './model';
 

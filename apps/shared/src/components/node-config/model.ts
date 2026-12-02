@@ -39,7 +39,7 @@
 
 import type { ServiceParamDescriptor, ServiceProperty } from 'rocketride';
 
-import type { ICredentialsDecl } from './credential-picker/model';
+import type { ICredentialsDecl } from './credentialFields';
 
 // =============================================================================
 // Types
@@ -66,9 +66,9 @@ export interface INodeSchema {
 	/** The `param`-flagged leaves, self-contained (plan §5.1). */
 	params?: ServiceParamDescriptor[];
 	/**
-	 * The node's credential, when its service declares one: the form shows
-	 * the credential line and keeps the credential's fields out of the
-	 * node's own properties.
+	 * The node's `credentials` block, when its service declares one: the form
+	 * keeps the connection's own fields out of the node's properties (they
+	 * are typed in Settings › Agent Connections).
 	 */
 	credentials?: ICredentialsDecl;
 }

@@ -35,7 +35,7 @@
 
 import type { ServiceProperty } from 'rocketride';
 
-import { credentialsDeclOf, withoutCredentialFields } from './credential-picker/model';
+import { credentialsDeclOf, withoutCredentialFields } from './credentialFields';
 import { EDITOR_OWNED_KEYS, ENGINE_OWNED_KEYS, IConfigTree, ILeafEntry, INodeSchema, UNCHECKED_TYPES, arrayItem, dottedNames, effectiveValue, enumValues, flattenLeaves, hasPlaceholder, isFlagged, isGroup, isReachable, isSelector, isStoredSecurely, splitPath } from './model';
 
 // =============================================================================

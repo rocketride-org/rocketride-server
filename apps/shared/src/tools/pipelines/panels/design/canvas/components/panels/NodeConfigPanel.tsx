@@ -49,11 +49,9 @@
  * OAuth grants arrive out-of-band (page URL on the web, `pendingOAuthTokens`
  * in VS Code) and are written to the node's `oauth2` leaf by PATH.
  *
- * A node that declares a credential gets its credential line through the
- * keyring seam over the shell's connected client (`client.credentials`), with
- * the person's picks kept under the open pipeline's `.pipe` project id. With
- * no connected client or no project id the line says choosing is not
- * available here.
+ * A node that declares a `credentials` block shows none of the connection's
+ * fields here: the connection it uses is chosen in Settings › Agent
+ * Connections, per person, team and workspace.
  */
 
 import { ReactElement, useRef, useState, useEffect, useMemo, useCallback, CSSProperties } from 'react';
@@ -68,9 +66,9 @@ import { useFlowPreferences } from '../../context/FlowPreferencesContext';
 import { getComponentFromNode } from '../../util/graph';
 
 import { applyGrantToConfig, buildGoogleGrant, nodeIdFromState, useOAuthCallbacks } from './useOAuthCallbacks';
-import NodeConfigForm, { CredentialsProvider, OAuthEnvProvider, constantMarkers, credentialsDeclOf, hasConfigurableSchema, sdkCredentialsApi, validateConfig, validationProblemFromResponse } from 'shared/components/node-config';
+import NodeConfigForm, { OAuthEnvProvider, constantMarkers, credentialsDeclOf, hasConfigurableSchema, validateConfig, withoutCredentialFields, validationProblemFromResponse } from 'shared/components/node-config';
 import type { IConfigProblem, IConfigTree, INodeConfigExposure, INodeConfigFormHandle, INodeSchema } from 'shared/components/node-config';
-import { Banner, Button, ConfirmDialog, DetailPanel, commonStyles, useClient } from 'shell';
+import { Banner, Button, ConfirmDialog, DetailPanel, commonStyles } from 'shell';
 
 // =============================================================================
 // Constants
@@ -176,20 +174,11 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 
 	// --- Context ------------------------------------------------------------
 	const { nodes, updateNode, onContentUpdated, parameters, setParameters } = useFlowGraph();
-	const { currentProject, servicesJson, requestNodeSchema, handleValidatePipeline, pendingOAuthTokens, clearPendingOAuthTokens, envKeys = [], oauth2RootUrl, oauthReturnUrl, onOpenExternal, onOpenLink } = useFlowProject();
+	const { servicesJson, requestNodeSchema, handleValidatePipeline, pendingOAuthTokens, clearPendingOAuthTokens, envKeys = [], oauth2RootUrl, oauthReturnUrl, onOpenExternal, onOpenLink } = useFlowProject();
 
 	// The OAuth environment the form's consent-flow widgets consume — the
 	// canvas bridges its project context into the form's minimal contract.
 	const oauthEnv = useMemo(() => ({ oauth2RootUrl: oauth2RootUrl ?? '', oauthReturnUrl: oauthReturnUrl ?? '', ...(onOpenExternal ? { onOpenExternal } : {}), ...(onOpenLink ? { onOpenLink } : {}) }), [oauth2RootUrl, oauthReturnUrl, onOpenExternal, onOpenLink]);
-
-	// The keyring the credential line picks through: the shell's connected
-	// client (null while disconnected), one seam per client so a re-render
-	// reloads no line and a new client starts each afresh. The picks are kept
-	// under the open pipeline's `.pipe` project id ('' for one not yet named);
-	// either missing, the provider gives no host and the line says so.
-	const client = useClient();
-	const credentialsApi = useMemo(() => (client ? sdkCredentialsApi(client) : null), [client]);
-	const projectId = currentProject?.project_id ?? '';
 
 	// The drawer width rides the shared PrefsContext (provided by the canvas) via
 	// DetailPanel's persistKey — the same workspace store, no per-panel adapter.
@@ -207,13 +196,14 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 	// --- Schema from the service catalog ------------------------------------
 	// The bulk catalog is summary-only: request the full definition and render
 	// the form once `properties` lands. A definition with nothing to edit
-	// renders no form at all, unless it declares a credential: the form then
-	// carries only the credential line.
+	// renders no form at all; a connection's own fields (a `credentials`
+	// block's) are not the node's to edit, so they do not count.
 	const schema = useMemo((): INodeSchema | undefined => {
 		if (isAnnotation || !service?.properties) return undefined;
 		const credentials = credentialsDeclOf(service);
-		if (!hasConfigurableSchema(service) && !credentials) return undefined;
-		return { properties: service.properties, params: service.params, ...(credentials ? { credentials } : {}) };
+		const declared: INodeSchema = { properties: service.properties, params: service.params, ...(credentials ? { credentials } : {}) };
+		if (!hasConfigurableSchema(withoutCredentialFields(declared))) return undefined;
+		return declared;
 	}, [service, isAnnotation]);
 	const schemaPending = !isAnnotation && Boolean(service) && !service?.properties;
 	useEffect(() => {
@@ -582,31 +572,26 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 				{schemaPending && <div style={styles.loading}>Loading configuration…</div>}
 
 				{/* Configuration form — the context-free core (also embeddable by
-				    other apps, e.g. sql-ui's connection editor). Its two host
-				    couplings are fed here: the OAuth env from the flow project
-				    context so the consent-flow widgets work on the canvas, and
-				    the keyring for the credential line. The credentials provider
-				    stays in the tree with or without a client, so a connection
-				    change never remounts the form under the person's edits. */}
+				    other apps, e.g. sql-ui's connection editor). Its one host
+				    coupling is fed here: the OAuth env from the flow project
+				    context so the consent-flow widgets work on the canvas. */}
 				{schema && (
 					<OAuthEnvProvider value={oauthEnv}>
-						<CredentialsProvider api={credentialsApi} projectId={projectId}>
-							<NodeConfigForm
-								key={node.id}
-								ref={formRef}
-								schema={schema}
-								config={config}
-								onChange={onChange}
-								onSubmit={(next) => { void onSubmit(next); }}
-								onError={onError}
-								envKeys={envKeys}
-								disabled={isSubmitting || isLocked}
-								provider={node.data.provider}
-								nodeId={node.id}
-								nodeName={name || undefined}
-								exposure={exposure}
-							/>
-						</CredentialsProvider>
+						<NodeConfigForm
+							key={node.id}
+							ref={formRef}
+							schema={schema}
+							config={config}
+							onChange={onChange}
+							onSubmit={(next) => { void onSubmit(next); }}
+							onError={onError}
+							envKeys={envKeys}
+							disabled={isSubmitting || isLocked}
+							provider={node.data.provider}
+							nodeId={node.id}
+							nodeName={name || undefined}
+							exposure={exposure}
+						/>
 					</OAuthEnvProvider>
 				)}
 			</DetailPanel>

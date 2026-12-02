@@ -31,7 +31,7 @@
 import { CSSProperties, KeyboardEvent, ReactElement, useMemo, useState } from 'react';
 import { Button, Card, ContentHeader, StatusBadge, StatusDot, commonStyles } from 'shell';
 
-import { credentialTypeLabel } from '../node-config/credential-picker/model';
+import { credentialTypeLabel } from './connectionForm';
 import type { IAgent, IAgentConnectionsContext, IConnection, IConnectionType } from './api';
 import { NodePanel } from './NodePanel';
 import type { INodePanelActions } from './NodePanel';
