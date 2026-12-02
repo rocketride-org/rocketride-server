@@ -386,8 +386,33 @@ export class WorkspaceStore {
 		// and a headless host's next write would seed defaults over the new
 		// user's file. The partition load() reads (or a headless host's
 		// placeholder, never read) is left to load().
-		const loadOwned = appPartition(this.startupAppId ?? this.defaultAppId, this.preview);
+		const loadOwned = this.loadOwnedPartition();
 		for (const partition of dropped) if (partition !== loadOwned) void this.ensurePartition(partition);
+	}
+
+	/** The app partition {@link load} reads (a headless host's placeholder, never read). */
+	private loadOwnedPartition(): Partition {
+		return appPartition(this.startupAppId ?? this.defaultAppId, this.preview);
+	}
+
+	/** True between a user change and the new user's load. */
+	private awaitingUserLoad(): boolean {
+		return this.userEpoch > 0 && !this.loaded;
+	}
+
+	/**
+	 * Whether a direct write must be dropped: it targets a partition the new
+	 * user's {@link load} is still reading (global.json, the startup app). The
+	 * chrome and the view writing those are still the previous user's, and a
+	 * direct write cannot say whose it is, so it is dropped rather than held
+	 * (held, it would land the previous user's value on the new user's file).
+	 * A realm's bus write first awaits the read, so it lands once it is done.
+	 *
+	 * @param partition - The partition about to be written.
+	 * @returns True when the write is dropped.
+	 */
+	private refusedDuringUserLoad(partition: Partition): boolean {
+		return this.awaitingUserLoad() && (partition === SHELL_PARTITION || partition === this.loadOwnedPartition());
 	}
 
 	/**
@@ -436,6 +461,13 @@ export class WorkspaceStore {
 		}
 
 		const epoch = this.userEpoch;
+		// step: register the startup partition's read, so an attach shares it
+		// and a write to that partition waits for it (deferWhileLoading)
+		// instead of seeding defaults the read would then keep
+		const owned = this.headless ? undefined : this.loadOwnedPartition();
+		let landed!: () => void;
+		const reading = new Promise<void>((resolve) => (landed = resolve));
+		if (owned && !this.partitions[owned]) this.partitionLoads.set(owned, reading);
 		try {
 			const globalFile = await client.fsReadJson<GlobalFile>(partitionPath(this.workspaceDir, SHELL_PARTITION)).catch(() => null);
 			if (epoch !== this.userEpoch) return;
@@ -478,6 +510,9 @@ export class WorkspaceStore {
 			this.seeded = true;
 			this.loaded = true;
 			this.commit();
+		} finally {
+			if (owned && this.partitionLoads.get(owned) === reading) this.partitionLoads.delete(owned);
+			landed();
 		}
 	}
 
@@ -683,6 +718,7 @@ export class WorkspaceStore {
 	 * @param value - The override, or undefined to delete it.
 	 */
 	public updateSetting = (partition: Partition, key: string, value: SettingValue | undefined): void => {
+		if (this.refusedDuringUserLoad(partition)) return;
 		if (partition === SHELL_PARTITION) {
 			const next = { ...this.shellSettings };
 			if (value === undefined) delete next[key];
@@ -756,6 +792,7 @@ export class WorkspaceStore {
 	 * @param value - The value, stored verbatim.
 	 */
 	public setPref(partition: Partition, key: string, value: unknown): void {
+		if (this.refusedDuringUserLoad(partition)) return;
 		if (partition === SHELL_PARTITION) {
 			this.shellPrefs = { ...this.shellPrefs, [key]: value };
 			this.scheduleGlobalWrite();
@@ -797,6 +834,7 @@ export class WorkspaceStore {
 	 * @param value - The value, stored verbatim. `undefined` DELETES it.
 	 */
 	public setAppStateKey(partition: Partition, key: string, value: unknown): void {
+		if (this.refusedDuringUserLoad(partition)) return;
 		if (this.deferWhileLoading(partition, () => this.setAppStateKey(partition, key, value))) return;
 		const current = this.partitions[partition] ?? makeDefaultAppState();
 		const appState = { ...current.appState };
