@@ -64,7 +64,7 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any, Callable, List, Optional, Sequence, Tuple
-from urllib.parse import urlencode, parse_qsl, urlsplit
+from urllib.parse import quote, urlencode, parse_qsl, urlsplit
 
 import anyio
 import httpx
@@ -307,8 +307,10 @@ def install_websocket_relay(
         # left out (the connection's credential goes there): what the rules judge
         slots = {p.name for p in provider.placements('query')}
         engine_pairs = [(k, v) for k, v in parse_qsl(raw_query, keep_blank_values=True) if k not in slots]
-        # with the connection's credential in the type's query slots, as the connect URL carries it
-        query = urlencode([*engine_pairs, *(rendered.query if rendered is not None else ())])
+        # with the connection's credential in the type's query slots, as the
+        # connect URL carries it: a space written %20, as it is sent, never
+        # "+", which the rules read as a plus
+        query = urlencode([*engine_pairs, *(rendered.query if rendered is not None else ())], quote_via=quote)
 
         def check_connect(targets: Sequence[str]) -> None:
             """
@@ -341,7 +343,9 @@ def install_websocket_relay(
         if not origin:
             await websocket.close(code=POLICY_VIOLATION, reason='no upstream origin')
             return
-        url = f'{_ws_origin(origin)}{path_prefix}{node_path}' + (f'?{urlencode(pairs)}' if pairs else '')
+        url = f'{_ws_origin(origin)}{path_prefix}{node_path}' + (
+            f'?{urlencode(pairs, quote_via=quote)}' if pairs else ''
+        )
 
         # Step 7: open the provider's socket, then accept the engine's with the
         # subprotocol the provider chose. The headers go to httpx as bytes, each

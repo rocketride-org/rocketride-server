@@ -183,6 +183,9 @@ def stack():
         # the key in a query slot, and the same type whose rules refuse that very slot
         query_key=kind([{'type': 'query', 'name': 'key', 'value': '$apikey'}]),
         query_key_denied=kind([{'type': 'query', 'name': 'key', 'value': '$apikey'}], deny=[{'queryNames': '^key$'}]),
+        # rules on a query value holding a space, which the connect URL writes %20 as the rules read it
+        query_space_allowed=bearer(allow=[{'url': '^/', 'query': {'q': '^two words$'}}]),
+        query_space_denied=bearer(deny=[{'query': {'q': '^two words$'}}]),
         gw=kind([frame(2, 6)], origin, ('token',)),
         # a gateway whose deny rule names the grant's targets: its handshake has
         # no grant, so the rule can only hold once a frame's grant is known
@@ -585,3 +588,20 @@ def test_the_rules_judge_the_connect_query_with_the_credentials_own_slot(stack):
     assert stack['state']['reached'] == reached
     # the control: the same type without the rule opens
     assert _raw_handshake(stack['proxy'], '/ws/query_key/v1/realtime') == 101
+
+
+def test_a_query_value_with_a_space_is_judged_and_sent_in_one_spelling(stack):
+    # The engine's %20 is read as a space and written %20 again, never "+", which a rule reads as a plus: an
+    # allow rule on the space lets the connect through, with the space sent as the engine sent it...
+    with httpx.Client() as client:
+        with connect_ws(
+            f'{stack["proxy"]}/ws/query_space_allowed/v1/realtime?q=two%20words',
+            client,
+            headers={**_hooks(), 'authorization': 'Bearer placeholder'},
+        ) as ws:
+            seen = json.loads(ws.receive_text())
+    assert seen['query'] == 'q=two%20words'
+    # ...and a deny rule on it refuses the connect before the provider is reached
+    reached = list(stack['state']['reached'])
+    assert _raw_handshake(stack['proxy'], '/ws/query_space_denied/v1/realtime?q=two%20words') == 403
+    assert stack['state']['reached'] == reached

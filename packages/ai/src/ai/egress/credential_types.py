@@ -766,6 +766,41 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     for key in ('authorize', 'refresh'):
         _builtin(schema, key, where, OAUTH_FLOWS, 'OAuth flow')
 
+    # Step 9: what its rules judge is what the relay holds when it judges: a
+    # request is judged before a token is minted (with a stand-in where the
+    # minted fields go, so a refused request mints nothing) and before it is
+    # signed. A rule on a header or query parameter a placement writes from
+    # a minted field would judge the stand-in, and one on a header the signer
+    # writes would judge nothing, refusing what the request as sent passes
+    judged = {
+        (kind, name.lower())
+        for rule in (*(allow or ()), *deny)
+        for kind, conditions in (('header', rule.headers), ('query', rule.query))
+        for name, _ in conditions
+    }
+    if token_flow is not None:
+        minted_at = {
+            (placement.kind, placement.name.lower())
+            for placement in placements
+            if placement.kind in ('header', 'query')
+            and placement.value is not None
+            and set(placement.value.names) & token_flow.provides
+        }
+        clash = sorted(f'{kind} {name}' for kind, name in minted_at & judged)
+        if clash:
+            raise CredentialTypeError(
+                f'{where}: a rule judges the {", ".join(clash)} its {flow_name} token flow mints, '
+                'which the proxy judges before the token is minted'
+            )
+    signer = next((p.signer for p in placements if p.kind == 'sign' and p.signer is not None), None)
+    if signer is not None:
+        clash = sorted(name for kind, name in judged if kind == 'header' and name in signer.drops)
+        if clash:
+            raise CredentialTypeError(
+                f'{where}: a rule judges the {", ".join(clash)} header, which the {signer.name} signer '
+                'writes after the rules judge a request'
+            )
+
     return CredentialType(
         name=name,
         auth=placements,

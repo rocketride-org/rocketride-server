@@ -38,10 +38,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import random
 import time
 from contextlib import contextmanager
 from email.utils import formatdate, parsedate_to_datetime
+from pathlib import Path
 
 import httpx
 import pytest
@@ -373,7 +375,32 @@ DENY = [
     {'url': '^/$'},
     {'header': {'x-ms-copy-source': '^'}},
     {'header': {'x-ms-rename-source': '^'}},
+    {
+        'query': {
+            'comp': '^([iI][mM][mM][uU][tT][aA][bB][iI][lL][iI][tT][yY][pP][oO][lL][iI][cC][iI][eE][sS]'
+            '|[lL][eE][gG][aA][lL][hH][oO][lL][dD])$'
+        }
+    },
+    {'header': {'x-ms-immutability-policy-until-date': '^'}},
+    {'header': {'x-ms-immutability-policy-mode': '^'}},
+    {'header': {'x-ms-legal-hold': '^'}},
 ]
+
+
+def test_the_tests_azure_blob_type_is_the_shared_files():
+    # the shared types' file is JSON with whole-line comments ("//" also sits inside its URLs)
+    shared = Path(__file__).resolve().parents[5] / 'nodes' / 'src' / 'nodes' / 'core' / 'services.credentials.json'
+    if not shared.exists():
+        pytest.skip('the shared credential types file is not beside these tests')
+    lines = [line for line in shared.read_text(encoding='utf-8').splitlines() if not line.lstrip().startswith('//')]
+    declared = json.loads('\n'.join(lines))['credentials']['azure_blob']
+    assert (declared['origin'], declared['auth'], declared['allow'], declared['deny']) == (
+        '$endpoint',
+        AUTH,
+        ALLOW,
+        DENY,
+    )
+    assert [name.split('.', 1)[1] for name in declared['properties']] == ['endpoint', 'account', 'accountKey', 'scopes']
 
 
 def _azure_blob():

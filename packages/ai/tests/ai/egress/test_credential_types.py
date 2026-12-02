@@ -287,6 +287,61 @@ def test_an_unknown_signer_is_refused():
     _refused(kind([{'type': 'sign', 'sign': 'my-hmac'}]), match='no signer')
 
 
+@pytest.mark.parametrize(
+    'rules',
+    [
+        {'deny': [{'header': {'authorization': '^AWS4-HMAC-SHA256 '}}]},
+        {'allow': [{'url': '^/', 'header': {'Authorization': '^AWS4-HMAC-SHA256 '}}]},
+        {'deny': [{'header': {'x-amz-date': '^'}}]},
+        {'deny': [{'header': {'x-amz-security-token': '^'}}]},
+    ],
+)
+def test_a_rule_on_a_header_the_signer_writes_is_refused(rules):
+    # The rules judge a request before it is signed: the signer's own headers are not there yet
+    sign = {'type': 'sign', 'sign': 'aws-sigv4', 'values': S3_VALUES}
+    _refused(kind([sign], names=S3_FIELDS, **rules), match='which the aws-sigv4 signer writes after the rules')
+
+
+def test_a_rule_on_a_header_azures_signer_writes_is_refused_and_one_it_forwards_is_taken():
+    sign = {'type': 'sign', 'sign': 'azure-shared-key', 'values': {'account': '$account', 'accountKey': '$key'}}
+    names = ('url', 'account', 'key')
+    _refused(kind([sign], names=names, deny=[{'header': {'x-ms-date': '^'}}]), match='azure-shared-key signer writes')
+    # a header the engine sends and the signer forwards as it is: judged as sent
+    assert parse_type('acme', kind([sign], names=names, deny=[{'header': {'x-ms-copy-source': '^'}}])).signing
+
+
+MINTED = {'type': 'header', 'name': 'authorization', 'value': 'Bearer $accessToken'}
+FLOW_FIELDS = ('tenantId', 'clientId', 'clientSecret', 'accessToken')
+
+
+@pytest.mark.parametrize(
+    'auth, rules',
+    [
+        ([MINTED], {'allow': [{'url': '^/', 'header': {'authorization': '^Bearer ey'}}]}),
+        ([MINTED], {'deny': [{'header': {'Authorization': '^Bearer x'}}]}),
+        (
+            [{'type': 'query', 'name': 'access_token', 'value': '$accessToken'}],
+            {'deny': [{'query': {'access_token': '^x'}}]},
+        ),
+    ],
+)
+def test_a_rule_on_what_a_placement_writes_from_a_minted_field_is_refused(auth, rules):
+    # The relay judges a request with a stand-in where the minted token goes, so a refused one mints nothing
+    schema = kind(auth, 'https://graph.microsoft.com', names=FLOW_FIELDS, token='microsoft-client-credentials', **rules)
+    _refused(schema, match='microsoft-client-credentials token flow mints')
+
+
+def test_a_token_flow_types_rules_on_other_headers_and_names_are_taken():
+    rules = {
+        'allow': [{'url': '^/', 'header': {'content-type': '^application/json'}, 'queryNames': '^[$]top$'}],
+        'deny': [{'header': {'x-other': '^'}}],
+    }
+    schema = kind(
+        [MINTED], 'https://graph.microsoft.com', names=FLOW_FIELDS, token='microsoft-client-credentials', **rules
+    )
+    assert parse_type('acme', schema).token_flow.name == 'microsoft-client-credentials'
+
+
 @pytest.mark.parametrize('key', ['authorize', 'token', 'refresh'])
 def test_a_type_that_needs_an_oauth_flow_is_refused_since_the_proxy_runs_none_yet(key):
     _refused({**bearer(), key: 'google'}, match=f'{key} names .google., which is no OAuth flow')
