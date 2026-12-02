@@ -749,7 +749,7 @@ public:
             // IT USED TO FILL THE GAP, and that is the fault being removed.
             // `resize(index + 1)` looks like it writes nulls up to the
             // index; jsoncpp's resize materialises only `[newSize - 1]`
-            // (jsonCpp.cpp Value::resize), so the indices in between were
+            // (jsoncpp.cpp Value::resize), so the indices in between were
             // never STORED. The array then reported a size that counted
             // positions it did not hold, and every reader after it met a
             // hole: `removeIndex` returns false for an unstored index, so a
@@ -772,7 +772,7 @@ public:
 
             // THE SIZE IS READ AGAIN, because the conversion above RAN
             // PYTHON: setJsonValue takes py::str of every key of a dict
-            // (IJson.cpp), which runs that key's __str__, and such a __str__
+            // (ijson.cpp), which runs that key's __str__, and such a __str__
             // can change this very array. The size taken before the
             // conversion is then stale, `index == size` picks append, and
             // the value lands at the array's new end - one slot late, with

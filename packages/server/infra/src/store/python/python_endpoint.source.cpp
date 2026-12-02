@@ -84,7 +84,7 @@ Error IPythonEndpointBase::scanObjects(Path &path,
                 if (dict.isMember("syncScanType")) {
                     // THE CHECKED FORM, because this value is a NODE's. `_fs`
                     // is fromString with Format::NOFAIL and a .value() on the
-                    // end (string/fromString.h), so its ASSERTD fires in
+                    // end (string/from_string.h), so its ASSERTD fires in
                     // release builds too: a sync source answering
                     // `syncScanType: "oops"` aborted the engine and every
                     // task in it. It fails the scan now, naming the field and

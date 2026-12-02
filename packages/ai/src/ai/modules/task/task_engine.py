@@ -1152,20 +1152,20 @@ CONST_VALUE_ARGS = frozenset(CONST_SHARED_ENGINE_ONLY_ARGS - {'--dumps', CONST_A
 # A pipeline's own trace level, on a hosted or shared-host engine: the engine
 # makes the value its %trace% variable (infra/src/core/init.cpp:136), which its
 # macro expansion substitutes into every string of the task before it looks
-# for $ENV[ (core/src/util/Vars.hpp), and an unknown level is only a
+# for $ENV[ (core/src/util/vars.hpp), and an unknown level is only a
 # warning in a release build (core/src/log/api.hpp:56-57). So the value is held
 # to the engine's own level names: a comma-separated list (api.hpp:53) of
 # CONST_TRACE_LEVELS, matched without regard to case as the engine matches
 # them, or nothing at all (the engine's release default, core/src/log/api.cpp:51).
 # Stricter than the engine: no item may be empty, padded (the engine trims,
-# api.hpp:37) or a level's number (log/toString.hpp:37-45). Anything else
+# api.hpp:37) or a level's number (log/to_string.hpp:37-45). Anything else
 # refuses the start.
 CONST_TRACE_ARG = '--trace'
 
-# The engine's trace level names, exactly: the Lvl enum (core/src/log/Lvl.hpp:33-94),
+# The engine's trace level names, exactly: the Lvl enum (core/src/log/lvl.hpp:33-94),
 # whose names (LvlNames, util/macros.h:96-97, a
 # NoCase string view) a --trace item is looked up in without regard to case
-# (log/toString.hpp:47-50, through mapLogLevel, log/api.hpp:36-39).
+# (log/to_string.hpp:47-50, through mapLogLevel, log/api.hpp:36-39).
 CONST_TRACE_LEVELS = frozenset(
     {
         # Special levels
@@ -3185,7 +3185,7 @@ class TaskEngine(DAPBase):
         The config of every component of a self-driven source's engine, by id: its ONE holding control's.
 
         A ``scan`` or ``listener`` source drives itself: its endpoint is built
-        from the task file (``Pipeline.cpp``), and the IGlobals its own work
+        from the task file (``pipeline.cpp``), and the IGlobals its own work
         runs on from each component's config there (the default slot,
         ``IPythonGlobalBase::acquireSlot``); no open ever brings them one. So
         the file carries what an open would have: the control's

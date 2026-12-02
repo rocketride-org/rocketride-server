@@ -320,7 +320,7 @@ def _lower_case_hex(encode: Callable[[str], str]) -> Callable[[str], str]:
 
 #: The characters the engine replaces in the text of a warning, an error and every other line its monitor writes:
 #: ``string::isVerticalSpace`` over 8-bit text (packages/server/core/src/string/api.h), which
-#: ``stripVerticalWhitespace`` (packages/server/infra/src/monitor/App.hpp) turns into one space each
+#: ``stripVerticalWhitespace`` (packages/server/infra/src/monitor/app.hpp) turns into one space each
 _ENGINE_LINE_BREAKS = '\f\n\r\v'
 _ENGINE_SPACED = str.maketrans(dict.fromkeys(_ENGINE_LINE_BREAKS, ' '))
 
@@ -348,7 +348,7 @@ def _engine_trace_joined(value: str) -> str:
     """
     A multi-line ``value`` as the engine writes it in an error's trace.
 
-    The trace's lines are joined with ``*`` in place of each ``\\n`` (``outputWarningOrError``, App.hpp), then every
+    The trace's lines are joined with ``*`` in place of each ``\\n`` (``outputWarningOrError``, app.hpp), then every
     other line-break character becomes a space, so CR LF reads as a space and a ``*``. A break at either end of the
     value is left out, as in :func:`_engine_flattened`.
 

@@ -21,7 +21,7 @@
 // SOFTWARE.
 // =============================================================================
 
-#include "../store.h"
+#include "store.h"
 
 // The expected hashes below are the reference vectors for the filter.
 TEST_CASE("store::hash") {

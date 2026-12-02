@@ -35,7 +35,7 @@ control holds; elsewhere the scan is refused with the server's reason. Each
 scanned file is then read with the rendering binding's ``self.files``.
 
 Delivery uses the engine's DIRECT pipeline mode contract (see
-``infra/src/task/pipe/Pipeline.cpp``: "Connect the scanObjects function to the
+``infra/src/task/pipe/pipeline.cpp``: "Connect the scanObjects function to the
 renderObject function"): ``scanObjects`` enumerates the configured path and
 reports each file through the engine's scan callback, which feeds the scanner's
 object counter and queues the entry for processing. The engine then opens each

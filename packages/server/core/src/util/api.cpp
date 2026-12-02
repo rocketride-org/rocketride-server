@@ -52,7 +52,7 @@ bool printableEnvKeys(TextView keys) noexcept {
 
 //-----------------------------------------------------------------------------
 /// @details
-///		See the declaration in Vars.hpp for why this lives here: that header
+///		See the declaration in vars.hpp for why this lives here: that header
 ///		is reached before the application and log APIs exist, and pulling
 ///		either into it is how an include cycle starts.
 ///

@@ -22,7 +22,7 @@
 // =============================================================================
 
 #include "test.h"
-#include <memory/HandleTable.hpp>
+#include <memory/handle_table.hpp>
 
 struct MyAwesomeClass {
     MyAwesomeClass(int &_destructCount) : destructCount(_destructCount) {}

@@ -261,7 +261,7 @@ def _load_tree(root: Path):
 
 def _merge(target, overrides):
     """
-    The engine's JSON merge (``Value::merge``, jsonCpp_Ext.ipp): ``overrides`` over ``target``, as a new value.
+    The engine's JSON merge (``Value::merge``, jsoncpp_ext.ipp): ``overrides`` over ``target``, as a new value.
 
     An object merges member by member, recursively, so an override of one member of a nested object (an
     inherited selector branch's ``title``) keeps that object's other members (the branch's ``properties``).

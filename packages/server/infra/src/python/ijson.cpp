@@ -27,7 +27,7 @@ namespace py = pybind11;
 //-------------------------------------------------------------
 /// @details
 ///     Builds an owning, snapshot-marked IJson for a CHILD of a snapshot.
-///     See the declaration in IJson.hpp for why a child needs one.
+///     See the declaration in ijson.hpp for why a child needs one.
 ///
 ///     Built by the DEFAULT constructor, the one that owns its value
 ///     (m_pjson points at m_value), and the json::Value is then copied into

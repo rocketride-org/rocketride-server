@@ -54,7 +54,7 @@ const LANES = ['questions', 'answers', 'documents', 'text', 'table', 'image', 'a
 /** The capabilities the engine knows (packages/server/infra/src/store/services/services.cpp); any other stops the node from loading. */
 const CAPABILITIES = ['security', 'filesystem', 'substream', 'network', 'datanet', 'sync', 'internal', 'catalog', 'nomonitor', 'noinclude', 'invoke', 'gpu', 'nosaas', 'focus', 'noremote', 'deprecated', 'experimental', 'debug'];
 
-/** The only method names the engine calls on IInstance (its `bindMethod` list, packages/server/infra/src/store/python/python-instance.cpp). */
+/** The only method names the engine calls on IInstance (its `bindMethod` list, packages/server/infra/src/store/python/python_instance.cpp). */
 const BINDABLE = ['beginInstance', 'endInstance', 'checkChanged', 'control', 'open', 'flush', 'closing', 'close', 'writeTag', 'writeText', 'writeTable', 'writeWords', 'writeJson', 'writeAudio', 'writeVideo', 'writeImage', 'writeQuestions', 'writeAnswers', 'writeClassifications', 'writeClassificationContext', 'writeDocuments', 'getPermissions', 'getPermissionsBulk', 'outputPermissions', 'getThreadCount'];
 
 const MEDIA = ['image', 'audio', 'video'];

@@ -24,7 +24,7 @@
 The server's picture of one engine's IGlobals, kept from what the engine announces.
 
 An IGlobal lives in the engine process: one per node, per caller of a control,
-per configuration (``python-base.hpp``, ``GlobalSlot``). The server never asks
+per configuration (``python_base.hpp``, ``GlobalSlot``). The server never asks
 the engine what it holds. The engine says so as it happens, one ``>GLB`` monitor
 line per slot (``IPythonGlobalBase::announceSlot``), which the stdio transport
 turns into an ``apaevt_global_slot`` event:

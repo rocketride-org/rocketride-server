@@ -41,7 +41,7 @@ static application::Opt OutputArgs{"--args"};
 ///		MACRO, as a path for the refusal's sentence.
 ///
 ///		`expandTree` turns a string starting with `$ENV[NAME]` into the task
-///		process's value of NAME (core/src/util/Vars.hpp expandEnvInplace), which
+///		process's value of NAME (core/src/util/vars.hpp expandEnvInplace), which
 ///		on a hosted engine is whatever the platform left in a task's
 ///		environment. The server refuses such a pipeline at every start and
 ///		at validate, but a task can reach an engine without passing that
@@ -266,7 +266,7 @@ Error refuseEnvMacroInTree(const json::Value &task,
 ///
 ///		ANCHORED, and deliberately not the wider matcher the hosted refusal
 ///		uses. The engine's own trigger is a string that STARTS with `$ENV[`
-///		and has a closing bracket (core/src/util/Vars.hpp expandEnvInplace), so
+///		and has a closing bracket (core/src/util/vars.hpp expandEnvInplace), so
 ///		this is exactly what the engine tried and failed to expand. The
 ///		hosted refusal is wider on purpose - refusing early is free - but
 ///		using a wider test here would fail tasks over text the engine never
@@ -342,7 +342,7 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
     // the check that runs before any expansion. This one catches a task that
     // arrives as a TREE rather than as text, and so through no entry point:
     // the `exec` task builds one per batch and calls executeTask directly
-    // (task/tasks/Exec.hpp), after merging its service and general keys out
+    // (task/tasks/exec.hpp), after merging its service and general keys out
     // of user.json. A task that came from text has been refused already and
     // reaches here holding nothing to find.
     //

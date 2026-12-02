@@ -858,7 +858,7 @@ WinChildResult runEngineSnippetWin(const std::string &pyCode) {
 }
 }  // namespace
 
-// R14-C05-03-b2 (Windows): crashHandlers.cpp drains queued node output before
+// R14-C05-03-b2 (Windows): crash_handlers.cpp drains queued node output before
 // writing SEH / abort crash text to the real streams.
 TEST_CASE("monitor::sink::win_crash_order") {
     if (::IsDebuggerPresent()) {

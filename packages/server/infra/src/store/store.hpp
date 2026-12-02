@@ -48,7 +48,7 @@
 // Includes all the header files to support the engine::store namespace
 //-----------------------------------------------------------------------------
 #include "./headers/types.hpp"
-#include "./headers/nestedJson.hpp"
+#include "./headers/nested_json.hpp"
 #include "./headers/tags.hpp"
 #include "./headers/ioctrl.hpp"
 #include "./headers/services.hpp"
@@ -60,13 +60,13 @@
 #include "./headers/busy.hpp"
 #include "./headers/endpoint.hpp"
 #include "./headers/filter.hpp"
-#include "./headers/iBuffer.hpp"
-#include "./headers/virtualBuffer.hpp"
-#include "./headers/memoryBuffer.hpp"
+#include "./headers/ibuffer.hpp"
+#include "./headers/virtual_buffer.hpp"
+#include "./headers/memory_buffer.hpp"
 #include "./headers/scan.hpp"
 #include "./headers/loader.hpp"
 #include "./filters/pipe/pipe.hpp"
-#include "./python/python-base.hpp"
+#include "./python/python_base.hpp"
 
 #include "./endpoints/filesys/filesys/filesys.hpp"
 #include "./endpoints/filesys/smb/smb.hpp"

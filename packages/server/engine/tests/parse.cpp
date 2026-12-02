@@ -21,7 +21,7 @@
 // SOFTWARE.
 // =============================================================================
 
-#include "../store.h"
+#include "store.h"
 
 /**
  * Generic parse filter test class

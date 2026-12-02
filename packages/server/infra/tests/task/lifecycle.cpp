@@ -572,7 +572,7 @@ TEST_CASE("task::refuseEnvMacroInTree refuses what a pass would make of a tree")
     }
 
     SECTION("THE EXEC ROUTE'S OWN SHAPE: a service merged out of user.json") {
-        // What Exec.hpp does per batch: it copies a whole service object out
+        // What exec.hpp does per batch: it copies a whole service object out
         // of user.json into config.service. A macro anywhere in that section
         // is in the tree before executeTask is called, so it is refused -
         // and the sentence names the path in the MERGED tree, not the file

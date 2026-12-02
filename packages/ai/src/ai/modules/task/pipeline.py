@@ -158,7 +158,7 @@ class MultipleSourcesError(ValueError):
 
 
 #: The engine's environment macro, lower-cased: a string the engine's macro expansion
-#: (core/src/util/Vars.hpp expandEnvInplace) finds starting with ``$ENV[NAME,...]``
+#: (core/src/util/vars.hpp expandEnvInplace) finds starting with ``$ENV[NAME,...]``
 #: becomes the TASK PROCESS's value of each NAME. The engine expands every string of a task's
 #: JSON this way (infra/src/task/core/execute.cpp executeTask: value.expandTree).
 ENGINE_ENV_MACRO = '$env['
@@ -180,13 +180,13 @@ def _holds_engine_env_macro(text: str) -> bool:
     Whether the engine's macro expansion could read the environment for ``text``.
 
     The engine's own trigger is a string that starts with ``$ENV[`` (case-sensitive) after its ``%name%``
-    macros are substituted (core/src/util/Vars.hpp expandInplace, then expandEnvInplace). This
+    macros are substituted (core/src/util/vars.hpp expandInplace, then expandEnvInplace). This
     check is wider so it is never narrower. The rule, in one sentence: refuse when, any case, the text's
     own characters, with each ``%name%`` standing for any text (none included), can spell ``$ENV[``
     anywhere with at least one of its five characters written in the text itself. So ``$ENV[X]``,
     ``$%trace%[X]``, ``%trace%ENV[X]``, ``$E%x%V[X]`` and ``$%a%%b%[X]`` are refused (and, at the cost
     of a rare false refusal, ``%execPath%[0]``), and ``%execPath%/models`` or ``costs 5%`` are not. The
-    engine pairs ``%`` signs left to right as this check does (Vars.hpp:46-79), so the two agree on every
+    engine pairs ``%`` signs left to right as this check does (vars.hpp:46-79), so the two agree on every
     macro up to the first unknown one, whose text (and its ``%``, in no spelling) stays in the string: the
     engine's trigger, at the string's start, lies before it. ``%%`` is one ``%`` to the engine and a macro
     here, which only refuses more. A ``%name%`` alone never spells all five: that would need a variable

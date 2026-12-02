@@ -412,7 +412,7 @@ def test_an_instance_that_reads_its_server_before_the_engine_binds_it_is_not_pin
     """The engine builds the instance and only then binds its IGlobal.
 
     A node that reads self.server in its own constructor has no IGlobal yet
-    (python-instance.cpp creates the object, then sets the attribute). That
+    (python_instance.cpp creates the object, then sets the attribute). That
     read has to be answered - but not KEPT, or the unbound server is served
     for the rest of the binding and the IGlobal's own server is never used.
     """
