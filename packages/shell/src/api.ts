@@ -113,6 +113,8 @@ import { createToolChannel, asToolStateMessage, asToolEventMessage } from './com
 import { createToolOpClient, createToolOpServer, asToolCallMessage, asToolReplyMessage, DEFAULT_OP_TIMEOUT_MS } from './components/workspace/toolOps';
 import { typedToolChannel, useToolState, useConnectionReady, publishHostConnectionState, HOST_CONNECTION_TOPIC } from './components/workspace/toolProtocol';
 import { typedPrefs, scopedPrefs, createMirroredPrefsStore, createPrefsHub, realmPrefsHub, usePref } from './components/workspace/prefsStore';
+import { applyContainerOrder, containerIdOf, readDevToolPins, readDevToolPinsOrDefault, storeToolIds, DEV_TOOL_PINS_KEY } from './workspace/devToolPins';
+import { appPartition } from './workspace/workspaceStore';
 import { ToolHostProvider, useToolHost, createLoopbackPeer } from './components/workspace/toolHost';
 import { createOpBus, typedBusOps, registerOpHandlers, BusNoHandlerError, DEFAULT_BUS_REQUEST_TIMEOUT_MS } from './ops/busOps';
 import { attachRealmToRoot, createBusRouter, createLocalEndpointPair, DEFAULT_SUMMON_TIMEOUT_MS } from './ops/busBridge';
@@ -256,6 +258,10 @@ export { typedPrefs, scopedPrefs, createMirroredPrefsStore, createPrefsHub, real
 export type { IPrefsBus, IPrefsHub } from './components/workspace/prefsStore';
 export { useGridConfigAnswering } from './components/data-grid/gridConfigAnswering';
 export type { PrefsStore, ShellPrefsMap, TypedPrefsStore } from './components/workspace/prefsStore';
+// The dev-tool strip's one list (workspace/devToolPins) and an app's prefs
+// partition name: what a host's strip reads and writes through the prefs store
+export { applyContainerOrder, containerIdOf, readDevToolPins, readDevToolPinsOrDefault, storeToolIds, DEV_TOOL_PINS_KEY } from './workspace/devToolPins';
+export { appPartition } from './workspace/workspaceStore';
 
 // Tool host — host-wide capabilities beside the per-mount DevToolProps:
 // provided once per realm, read by tools, absent capabilities degrade
@@ -674,6 +680,13 @@ export const shellApi = {
 	get createPrefsHub() { return createPrefsHub; },
 	get realmPrefsHub() { return realmPrefsHub; },
 	get usePref() { return usePref; },
+	get applyContainerOrder() { return applyContainerOrder; },
+	get containerIdOf() { return containerIdOf; },
+	get readDevToolPins() { return readDevToolPins; },
+	get readDevToolPinsOrDefault() { return readDevToolPinsOrDefault; },
+	get storeToolIds() { return storeToolIds; },
+	get DEV_TOOL_PINS_KEY() { return DEV_TOOL_PINS_KEY; },
+	get appPartition() { return appPartition; },
 	get ToolHostProvider() { return ToolHostProvider; },
 	get useToolHost() { return useToolHost; },
 	get createLoopbackPeer() { return createLoopbackPeer; },

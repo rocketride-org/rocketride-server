@@ -277,8 +277,9 @@ standalone catalog nodes.
    the node holds (files, connections, temp folders, processes) and always runs,
    including for a cancelled request, which skips the remaining flushes. A `close`
    that commits checks `self.instance.currentObject.objectFailed` first. A `close`
-   that raises stops the close pass of every node after it, so guard each release
-   and log its failure. `closing` is the older name of `flush`; the engine still
+   that raises skips its own releases after the raise and fails the object's
+   close (the nodes after it still close, and the first error is the answer), so
+   guard each release and log its failure. `closing` is the older name of `flush`; the engine still
    calls it, but the node lint refuses it (`closing-hook`), refuses releases in
    `flush` (`flush-release`; exempt a line with `# flush-release-ok: <why>`), and
    refuses unguarded releases in `close` (`close-unguarded`).

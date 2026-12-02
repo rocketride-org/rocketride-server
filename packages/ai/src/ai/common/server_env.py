@@ -45,6 +45,9 @@ from typing import Mapping, Optional
 #: Each retired ``ROCKETRIDE_*`` spelling and the ``RR_*`` setting that replaced it.
 RENAMED_SETTINGS = {
     'ROCKETRIDE_MOCK': 'RR_MOCK',
+    # The data-core provisioner the server calls for tenant databases (R29)
+    'ROCKETRIDE_DB_BROKER_URL': 'RR_DB_BROKER_URL',
+    'ROCKETRIDE_DB_BROKER_TOKEN': 'RR_DB_BROKER_TOKEN',
 }
 
 

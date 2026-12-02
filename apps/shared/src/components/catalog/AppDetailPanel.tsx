@@ -16,7 +16,7 @@ import { ChevronLeft, Check } from 'lucide-react';
 import { Banner, getShellApi } from 'shell';
 import type { AppManifestEntry } from 'shell';
 import { iconOf, type ICatalogPalette } from './palette';
-import { entryLabel, isAgentEntry } from './agentEntry';
+import { canLaunchEntry, entryLabel, isAgentEntry, type LaunchSurface } from './agentEntry';
 import { agentApi, type AgentApi, type ApiRow } from './agentApi';
 import { costStatOf } from './costPer1k';
 import EndpointInfoModal from '../../tools/pipelines/components/pipeline-actions/EndpointInfoModal';
@@ -228,12 +228,15 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 	const [endpointRow, setEndpointRow] = useState<ApiRow | null>(null);
 	useEffect(() => { if (!open) setEndpointRow(null); }, [open, agentAddress]);
 	// A chat or dropper source opens in its app, bound to the source's address:
-	// the dialog's Open button, as the editors' dialog has it
+	// the dialog's Open button, as the editors' dialog has it. A host whose
+	// shell cannot carry the binding (canLaunchEntry: it predates agents)
+	// would open the app unbound, so it is offered no Open button
 	const endpointTool = useMemo(() => {
+		if (!app || !canLaunchEntry(getShellApi() as LaunchSurface, app)) return undefined;
 		const info = endpointRow ? publishedSourceEndpoint(endpointRow) : null;
 		const appId = info?.['open-tool'];
 		return appId && info?.nodeId && info.address ? { appId, nodeId: info.nodeId, address: info.address, label: openToolLabel(appId, info['button-text']) } : undefined;
-	}, [endpointRow]);
+	}, [endpointRow, app]);
 	const openTool = useCallback((appId: string, address: string) => {
 		ConnectionManager.getInstance().emit('shell:switchApp', { appId, params: { pipe: address } });
 	}, []);

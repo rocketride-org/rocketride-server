@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 05189c7ee0f41d6d942a7c98c3bbc64fe8edec4f
+// Source commit: 15d86a0e652230a95dc588ca4e19662d0a3568a2
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -3038,6 +3038,15 @@ export interface AppManifestEntry {
     seatsUsed?: number;
     /** Feature flags enabled by the subscribed plan (only for subscribed paid apps). */
     features?: string[];
+    /**
+     * The app's settings contribution, in the VS Code `contributes.configuration`
+     * shape (`{ title, properties }`): a permission-gated desktop app, which
+     * never appears in the public probe, still delivers its settings schema.
+     */
+    configuration?: {
+        title?: string;
+        properties: Record<string, unknown>;
+    };
     /** `'pipe'` on an agent entry: a published pipeline in the catalog or on the desktop. Absent on an app. */
     kind?: "app" | "pipe";
     /** An agent entry's address `developerId.pipeId`; `id` carries the same name. Absent on an app. */

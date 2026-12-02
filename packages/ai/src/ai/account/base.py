@@ -760,8 +760,8 @@ class AccountBase(ABC):
         Default implementation (both editions): call the data-core provisioner
         configured via server-side environment —
 
-            ROCKETRIDE_DB_BROKER_URL    the /provision endpoint URL
-            ROCKETRIDE_DB_BROKER_TOKEN  its Bearer token (from ASM/k8s; never
+            RR_DB_BROKER_URL    the /provision endpoint URL
+            RR_DB_BROKER_TOKEN  its Bearer token (from ASM/k8s; never
                                         hardcoded)
 
         Org scope sends ``{"tenant_id": client_id}`` (unchanged, so existing
@@ -792,14 +792,14 @@ class AccountBase(ABC):
             RuntimeError: the broker rejected the request (HTTP 409: the
                 database is retired or being deleted) or returned no DSN.
         """
-        broker_url = os.environ.get('ROCKETRIDE_DB_BROKER_URL', '').strip()
-        broker_token = os.environ.get('ROCKETRIDE_DB_BROKER_TOKEN', '').strip()
+        broker_url = os.environ.get('RR_DB_BROKER_URL', '').strip()
+        broker_token = os.environ.get('RR_DB_BROKER_TOKEN', '').strip()
         if not broker_url or not broker_token:
             missing = [
                 name
                 for name, value in (
-                    ('ROCKETRIDE_DB_BROKER_URL', broker_url),
-                    ('ROCKETRIDE_DB_BROKER_TOKEN', broker_token),
+                    ('RR_DB_BROKER_URL', broker_url),
+                    ('RR_DB_BROKER_TOKEN', broker_token),
                 )
                 if not value
             ]
@@ -869,7 +869,7 @@ class AccountBase(ABC):
         if scheme == 'http' and host in ('localhost', '127.0.0.1', '::1'):
             return
         raise RuntimeError(
-            f'ROCKETRIDE_DB_BROKER_URL must use https (got {scheme or "no"} scheme): '
+            f'RR_DB_BROKER_URL must use https (got {scheme or "no"} scheme): '
             'the broker token must never travel unencrypted; plain http is allowed only for localhost'
         )
 
@@ -1780,6 +1780,17 @@ class AccountBase(ABC):
         shell = args.get('shell')
         if shell:
             apps = [a for a in apps if a.get('shells') is None or shell in (a.get('shells') or [])]
+
+        # The filters the command documents (rrext_public_catalog): one of an
+        # entry's categories, and a substring of its id, name, description or
+        # tagline, both case-insensitive (Unicode case folding: 'STRASSE' finds 'Straße'), before the page is cut
+        category = str(args.get('category') or '').strip().casefold()
+        if category:
+            apps = [a for a in apps if category in [str(c).casefold() for c in a.get('categories') or []]]
+        search = str(args.get('search') or '').strip().casefold()
+        if search:
+            fields = ('id', 'name', 'description', 'tagline')
+            apps = [a for a in apps if any(search in str(a.get(f) or '').casefold() for f in fields)]
 
         # By name, then the page: a page is a slice of the sorted catalog
         apps = self.catalog_order(apps)
