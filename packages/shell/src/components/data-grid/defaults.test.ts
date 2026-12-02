@@ -43,13 +43,7 @@ test('ordinary text, nulls, arrays and objects keep their existing export text',
 	assert.equal(exportCell('a,b'), '"a,b"');
 	assert.equal(exportCell(null), '');
 	assert.equal(exportCell({ a: 1 }), '"{""a"":1}"');
-	assert.equal(exportCell(['=1', 'b']), `"'=1; b"`);
-});
-
-test('a field containing ";" is quoted, so a ";"-separator spreadsheet keeps it in one cell', () => {
-	assert.equal(exportCell('x;=1+1'), '"x;=1+1"');
-	assert.equal(exportCell("x;=cmd|' /C calc'!A0"), `"x;=cmd|' /C calc'!A0"`);
-	assert.equal(exportCell(['a', '=b']), '"a; =b"');
+	assert.equal(exportCell(['=1', 'b']), "'=1; b");
 });
 
 test('header titles are guarded like cells', () => {

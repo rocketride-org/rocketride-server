@@ -512,19 +512,15 @@ function exportCellText(value: unknown): string {
 }
 
 /**
- * RFC-4180 escape one CSV field: a value containing a comma, semicolon,
- * quote, or line break is wrapped in quotes with embedded quotes doubled;
- * anything else passes through untouched. The semicolon is quoted because
- * Excel in locales whose list separator is ';' splits an unquoted field
- * there, and a formula after the ';' would start a cell of its own. That
- * reader sees the quotes only on the first field of a line: in a later
- * column the opening quote sits mid-cell, so the field is still split.
+ * RFC-4180 escape one CSV field: a value containing a comma, quote, or line
+ * break is wrapped in quotes with embedded quotes doubled; anything else
+ * passes through untouched.
  *
  * @param text - The serialized field text.
  * @returns The escaped CSV field.
  */
 function csvEscape(text: string): string {
-	return /[",;\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+	return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
 /**
