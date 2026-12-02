@@ -95,9 +95,9 @@ struct Credential {
 /// value under (rocketlib.config.CREDENTIAL_KEY)
 inline constexpr char CredentialKey[] = "credential";
 
-/// Install this process's proxy from the task file, once per process: a
-/// later task (an Exec job) neither clears nor replaces it; a task with no
-/// egress section installs none
+/// Install this process's proxy from the task file, once per process: the
+/// first task decides, so a later task (an Exec job) neither clears nor
+/// replaces it, nor installs one the first task did not have
 Error install(const json::Value &task) noexcept;
 
 /// Drop this process's proxy, so the next task installs its own (tests)

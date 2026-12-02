@@ -128,6 +128,13 @@ std::mutex &installedLock() noexcept {
     return lock;
 }
 
+/// Whether this process's first task has been read for a proxy: it decides
+/// once, whether it named a usable one or not (guarded by installedLock)
+bool &decided() noexcept {
+    static bool done = false;
+    return done;
+}
+
 }  // namespace
 
 //-------------------------------------------------------------------------
@@ -203,22 +210,30 @@ ErrorOr<Endpoints> Endpoints::fromTaskFile(
 /// @details
 ///		Install this process's proxy from the task file, once per process:
 ///		the server launches each engine with one task file and one token.
-///		A later task in the same process (an Exec job, run through
-///		executeTask while its outer task runs) neither clears nor replaces
-///		it. A task with no egress section installs none, and a section this
-///		engine cannot use installs none either (the error says why, never
-///		with the token); a node then fails closed
+///		The process's first task decides: a later task in the same process
+///		(an Exec job, run through executeTask while its outer task runs)
+///		neither clears nor replaces its proxy, nor installs one when the
+///		first task had none. A task with no egress section installs none,
+///		and a section this engine cannot use installs none either (the
+///		error says why, never with the token); a node then fails closed
 ///	@param[in]	task
 ///		The task file's JSON
 //-------------------------------------------------------------------------
 Error install(const json::Value &task) noexcept {
+    std::lock_guard guard{installedLock()};
+
+    // Step 1: the process's first task decides, whatever it names: a later
+    // task with a usable section must not give the outer task's nodes a
+    // proxy the outer task never had (they fail closed instead)
+    if (decided()) return {};
+    decided() = true;
+
+    // Step 2: its section, if it has a usable one
     if (!task.isObject() || !task.isMember("egress") || task["egress"].isNull())
         return {};
     auto endpoints = Endpoints::fromTaskFile(task["egress"]);
     if (!endpoints) return endpoints.ccode();
-
-    std::lock_guard guard{installedLock()};
-    if (!installed()) installed() = _mv(*endpoints);
+    installed() = _mv(*endpoints);
     return {};
 }
 
@@ -230,6 +245,7 @@ Error install(const json::Value &task) noexcept {
 void uninstall() noexcept {
     std::lock_guard guard{installedLock()};
     installed().reset();
+    decided() = false;
 }
 
 //-------------------------------------------------------------------------

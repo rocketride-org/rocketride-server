@@ -168,6 +168,23 @@ TEST_CASE("egress::install") {
         REQUIRE(endpoints->token == Sentinel);
     }
 
+    SECTION("a first task with no proxy keeps none: a later task's section installs nothing") {
+        REQUIRE_NO_ERROR(egress::install(parse(R"({"type": "pipeline"})")));
+        json::Value nested;
+        nested["egress"] = spawnSection();
+        REQUIRE_NO_ERROR(egress::install(nested));
+        REQUIRE(!egress::endpoints());
+    }
+
+    SECTION("a first task whose section is unusable keeps none, too") {
+        REQUIRE(bool(egress::install(
+            parse(R"({"egress": {"runtime": "vm", "host": "h", "ports": {}, "token": "t"}})"))));
+        json::Value nested;
+        nested["egress"] = spawnSection();
+        REQUIRE_NO_ERROR(egress::install(nested));
+        REQUIRE(!egress::endpoints());
+    }
+
     egress::uninstall();
 }
 
