@@ -55,8 +55,11 @@ public:
     // OS's reason in the error
     Error start(Location location, TextView namePrefix, uint32_t threadCount,
                 size_t queueDepth, CallbackType &&callback) noexcept {
-        // Stop if we are already started
+        // Stop if we are already started, and drop the stopped threads: each
+        // keeps the callback it was built with, and Thread::start would run
+        // it again beside the new ones
         stop();
+        m_threads.clear();
 
         // Set the new depth
         Parent::setDepth(queueDepth);

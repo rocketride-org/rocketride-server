@@ -119,6 +119,33 @@ TEST_CASE("async::ThreadedQueue under resource pressure") {
         REQUIRE(!queue.shortfall());
     }
 
+    SECTION("a restart runs only the new callback, even when a thread is refused") {
+        ThreadedQueue<int> queue;
+        std::atomic<int> first{0}, second{0};
+        const auto processFirst = [&]() {
+            while (!queue.pop().hasCcode()) first++;
+        };
+        const auto processSecond = [&]() {
+            while (!queue.pop().hasCcode()) second++;
+        };
+
+        REQUIRE(queue.start(_location, "pipeline", 2, 32, processFirst) == Error{});
+        queue.stop();
+
+        // The two stopped threads are gone: the count is of the new ones,
+        // and no item reaches the first callback
+        queue.setStarter(refuseAt(2));
+        REQUIRE(queue.start(_location, "pipeline", 4, 32, processSecond) == Error{});
+        REQUIRE(says(queue.shortfall(),
+                     "Started 2 of 4 pipeline threads: resource unavailable, try again"));
+
+        for (int x = 0; x < 20; x++) queue.push((int)x);
+        REQUIRE(queue.waitForEmpty() == Error{});
+        queue.stop();
+        REQUIRE(second == 20);
+        REQUIRE(first == 0);
+    }
+
     SECTION("every thread started: no shortfall") {
         ThreadedQueue<int> queue;
         const auto process = [&]() {
