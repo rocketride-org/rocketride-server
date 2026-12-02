@@ -48,7 +48,7 @@ import type { AppDescriptor, DevToolProps, ToolChannel } from 'shell';
 import { useMessaging } from '../hooks/useMessaging';
 import type { DevToolWebviewToHost } from '../../types/devToolTypes';
 import type { DevToolViewPayload } from 'shared/ops/hostOps';
-import { ToolPrefsProvider, toolPrefsStore } from 'shared/tools/core/ToolPrefsProvider';
+import { DevToolFrameMount } from './DevToolFrameMount';
 
 // =============================================================================
 // STYLES
@@ -264,9 +264,7 @@ const DevToolWebview: React.FC = () => {
 		return (
 			<div style={styles.page}>
 				<div style={styles.frameHost}>
-					<ToolPrefsProvider store={toolPrefsStore(STAMPED_APP_ID)}>
-						<Frame channel={peerRef.current!.channel} documents={documents} {...(STAMPED_DOC_KEY ? { docKey: STAMPED_DOC_KEY } : {})} />
-					</ToolPrefsProvider>
+					<DevToolFrameMount appId={STAMPED_APP_ID} Frame={Frame} channel={peerRef.current!.channel} documents={documents} {...(STAMPED_DOC_KEY ? { docKey: STAMPED_DOC_KEY } : {})} />
 				</div>
 			</div>
 		);
