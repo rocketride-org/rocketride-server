@@ -69,6 +69,14 @@ const S = {
 		maxWidth: '100%',
 		height: 'auto',
 	} as CSSProperties,
+
+	blockedImage: {
+		border: '1px dashed var(--rr-border)',
+		borderRadius: 3,
+		padding: '0 4px',
+		fontSize: 12,
+		color: 'var(--rr-text-secondary)',
+	} as CSSProperties,
 };
 
 const HTML_WRAPPER = (body: string) => `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>body{margin:0;padding:16px;font-family:system-ui,sans-serif;}</style></head><body>${body}</body></html>`;
@@ -224,6 +232,28 @@ function followableHref(href: string | undefined): string | undefined {
 	return undefined;
 }
 
+/** Turns raw HTML nodes into text, so untrusted markup shows literally instead of being parsed. */
+const rehypeRawAsText = () => (tree: any) => {
+	const walk = (node: any): void => {
+		for (const child of node.children ?? []) {
+			if (child.type === 'raw') child.type = 'text';
+			else walk(child);
+		}
+	};
+	walk(tree);
+};
+
+/**
+ * Untrusted mode's stand-in for an image: its alt text (or "image" when it has
+ * none) in a marked span, so nothing is fetched and an image-only link still
+ * has visible text.
+ */
+const BlockedImage = ({ alt }: any) => (
+	<span title="Image not loaded" style={S.blockedImage}>
+		{alt || 'image'}
+	</span>
+);
+
 export interface MarkdownRendererProps {
 	content: string;
 	/**
@@ -231,13 +261,19 @@ export interface MarkdownRendererProps {
 	 * relative image sources and links resolve against its directory.
 	 */
 	baseUrl?: string;
+	/**
+	 * Content from a source the host does not control (model output, tool or
+	 * pipeline data). Raw HTML shows as text, images show only their alt text
+	 * so nothing is fetched, and html/chartjs blocks show as code.
+	 */
+	untrusted?: boolean;
 }
 
-export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, baseUrl }) => (
+export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, baseUrl, untrusted = false }) => (
 	<div style={S.wrapper}>
 		<ReactMarkdown
 			remarkPlugins={[remarkGfm]}
-			rehypePlugins={[rehypeRaw, [rehypeResolveBase, baseUrl], [rehypeSanitize, SANITIZE_SCHEMA]]}
+			rehypePlugins={[untrusted ? rehypeRawAsText : rehypeRaw, [rehypeResolveBase, baseUrl], [rehypeSanitize, SANITIZE_SCHEMA]]}
 			urlTransform={urlTransform}
 			components={{
 				pre: ({ children, ...rest }: any) => {
@@ -253,12 +289,12 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, bas
 					const lang = match?.[1];
 					const code = String(children).replace(/\n$/, '');
 
-					if (!inline && lang === 'html') {
+					if (!inline && lang === 'html' && !untrusted) {
 						const isDoc = code.trim().startsWith('<!DOCTYPE') || code.trim().startsWith('<html');
 						return <iframe srcDoc={isDoc ? code : HTML_WRAPPER(code)} sandbox="allow-scripts" title="Rendered HTML" style={S.iframe} />;
 					}
 
-					if (!inline && lang === 'chartjs') return <ChartRenderer config={code} />;
+					if (!inline && lang === 'chartjs' && !untrusted) return <ChartRenderer config={code} />;
 
 					if (!inline && lang) {
 						return (
@@ -296,6 +332,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, bas
 				ul:({ children }: any) => <ul style={{ margin: '6px 0', paddingLeft: 20 }}>{children}</ul>,
 				ol: ({ children }: any) => <ol style={{ margin: '6px 0', paddingLeft: 20 }}>{children}</ol>,
 				p: ({ children }: any) => <p style={{ margin: '4px 0', color: 'var(--rr-text-primary)' }}>{children}</p>,
+				// Last, so no img renderer above can take its place in untrusted mode.
+				...(untrusted && { img: BlockedImage }),
 			}}
 		>
 			{content}

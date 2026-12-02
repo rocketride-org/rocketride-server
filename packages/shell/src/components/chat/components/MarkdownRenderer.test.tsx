@@ -6,7 +6,8 @@
 /**
  * MarkdownRenderer URL handling: relative sources resolve against `baseUrl`,
  * same-origin artifact paths are admitted, scriptable URLs stay stripped, and
- * without a base nothing changes.
+ * without a base nothing changes. Untrusted mode shows raw HTML as text,
+ * fetches no image and draws no chart or HTML frame; default mode is unchanged.
  */
 
 import assert from 'node:assert/strict';
@@ -92,4 +93,60 @@ test('a foreign origin never qualifies as an artifact path, artifact-shaped or n
 	const markup = renderToStaticMarkup(<MarkdownRenderer content="[x](https://evil.example/pipelines/x/v1/a.png)" />);
 	assert.match(markup, /href="https:\/\/evil\.example\/pipelines\/x\/v1\/a\.png"/);
 	assert.match(markup, /rel="noopener noreferrer"/);
+});
+
+const CHART = ['```chartjs', '{"type":"bar","data":{"labels":["a"],"datasets":[{"label":"n","data":[1]}]}}', '```'].join('\n');
+
+/** Any element attribute that makes the browser fetch a URL when the markup is mounted. */
+const FETCHING_ATTR = /<[a-z][^>]*\s(?:src|srcset|srcdoc|poster|background|data)=/i;
+
+test('untrusted: images make no request and show their alt text', () => {
+	const html = renderToStaticMarkup(<MarkdownRenderer untrusted content={'![a cat](http://example.test/cat.png)\n\n<img src="http://example.test/raw.png" alt="raw">'} />);
+	assert.doesNotMatch(html, /<img\b/i);
+	assert.doesNotMatch(html, FETCHING_ATTR);
+	assert.doesNotMatch(html, /url\(/i);
+	assert.match(html, /a cat/);
+});
+
+test('untrusted: an image with no alt text still shows a marked placeholder', () => {
+	const html = renderToStaticMarkup(<MarkdownRenderer untrusted content="![](http://example.test/i.png)" />);
+	assert.doesNotMatch(html, /<img\b/i);
+	assert.match(html, /<span\b[^>]*title="Image not loaded"[^>]*>image<\/span>/);
+});
+
+test('untrusted: an image-only link keeps visible text', () => {
+	const html = renderToStaticMarkup(<MarkdownRenderer untrusted content="[![](http://example.test/i.png)](http://example.test/x)" />);
+	assert.doesNotMatch(html, /<img\b/i);
+	assert.match(html, /<a\b[^>]*href="http:\/\/example\.test\/x"[^>]*>\s*<span\b[^>]*>image<\/span>\s*<\/a>/);
+});
+
+test('untrusted: alt text is set apart from the words around it', () => {
+	const html = renderToStaticMarkup(<MarkdownRenderer untrusted content="see ![logo](http://example.test/l.png)here" />);
+	assert.match(html, /see <span\b[^>]*title="Image not loaded"[^>]*>logo<\/span>here/);
+});
+
+test('untrusted: raw HTML shows as text', () => {
+	const html = renderToStaticMarkup(<MarkdownRenderer untrusted content="before <b>bold</b> after" />);
+	assert.doesNotMatch(html, /<b>/);
+	assert.match(html, /&lt;b&gt;bold&lt;\/b&gt;/);
+});
+
+test('untrusted: a chartjs block shows as code', () => {
+	const html = renderToStaticMarkup(<MarkdownRenderer untrusted content={CHART} />);
+	assert.doesNotMatch(html, /<canvas\b/i);
+	assert.match(html, /datasets/);
+});
+
+test('untrusted: an html block shows as code, not a live frame', () => {
+	const html = renderToStaticMarkup(<MarkdownRenderer untrusted content={'```html\n<img src="http://example.test/x.png">\n```'} />);
+	assert.doesNotMatch(html, /<iframe\b/i);
+	assert.doesNotMatch(html, FETCHING_ATTR);
+	assert.match(html, /example\.test/);
+});
+
+test('default: raw HTML, images, and chartjs blocks still render', () => {
+	const html = renderToStaticMarkup(<MarkdownRenderer content={`before <b>bold</b> after\n\n![a cat](http://example.test/cat.png)\n\n${CHART}`} />);
+	assert.match(html, /<b>bold<\/b>/);
+	assert.match(html, /<img\b[^>]*src="http:\/\/example\.test\/cat\.png"/);
+	assert.match(html, /<canvas\b/i);
 });
