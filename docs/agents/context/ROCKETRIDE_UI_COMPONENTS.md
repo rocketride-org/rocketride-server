@@ -1275,8 +1275,8 @@ state survives switches.
 | `onSelect` | `(id: string) => void` | out (req) | TabControl — entry selected. |
 | `iconsOnly` | `boolean` | in | TabControl — each entry's icon replaces its label (the label becomes the tooltip and accessible name). |
 | `onReorder` | `(dragId, targetId, position: 'before' \| 'after') => void` | out | TabControl — drag-reordering of entries marked `draggable`. |
-| `onClose` | `(id: string) => void` | out | TabControl — a close button beside each tab, in the tab order only with the active tab; Delete on a focused tab closes it too. The host removes the entry and picks the next active one; focus returns to the strip. |
-| `onAdd` | `() => void` | out | TabControl — an add button after the tabs, always in the tab order. |
+| `onClose` | `(id: string) => void` | out | TabControl — a close button beside each tab, every one in the tab order (the tabs keep one roving tab stop); Delete on a focused tab closes it too. The host removes the entry and picks the next active one; focus returns to the strip. |
+| `onAdd` | `() => void` | out | TabControl — an add button after the tablist (not inside it), always in the tab order. When tabs overflow, the active one always stays in the strip. |
 | `addLabel` | `string` | in | TabControl — the add button's accessible name and tooltip (default `Add tab`). |
 
 ```tsx

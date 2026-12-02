@@ -64,12 +64,12 @@ test('without onClose or onAdd the strip has no buttons and keeps one tab stop',
 // Close buttons
 // =============================================================================
 
-test('onClose gives each tab a named close button; only the active one is in the tab order', () => {
+test('onClose gives every tab a named close button in the tab order; tabs keep one tab stop', () => {
 	const { html } = render({ activeId: 'b', onClose: () => {} });
 	const buttons = [...html.matchAll(/<button[^>]*>/g)].map((m) => m[0]);
 	assert.equal(buttons.length, 3);
 	assert.deepEqual(buttons.map((b) => b.match(/aria-label="([^"]+)"/)?.[1]), ['Close A', 'Close B', 'Close C']);
-	assert.deepEqual(buttons.map((b) => b.match(/tabindex="(-?\d)"/)?.[1]), ['-1', '0', '-1']);
+	assert.ok(buttons.every((b) => !/tabindex/.test(b)));
 	assert.deepEqual(tabStops(html), ['-1', '0', '-1']);
 	assert.match(html, /role="tab"[^>]*aria-keyshortcuts="Delete"/);
 });
@@ -88,10 +88,12 @@ test('pressing a close button closes that tab without selecting it', () => {
 // Add button
 // =============================================================================
 
-test('onAdd renders one tabbable add button after the tabs, named by addLabel', () => {
+test('onAdd renders one tabbable add button after the tablist, named by addLabel', () => {
 	let added = 0;
 	const { html, element } = render({ onAdd: () => added++ });
 	assert.match(html, /role="tab"[^]*role="tab"[^]*role="tab"[^]*<button type="button" title="Add tab" aria-label="Add tab"/);
+	const [tablist] = find(element, (p) => p.role === 'tablist');
+	assert.equal(find(tablist.children, (p) => p['aria-label'] === 'Add tab').length, 0);
 	assert.doesNotMatch(html, /aria-label="Add tab"[^>]*tabindex/);
 	(find(element, (p) => p['aria-label'] === 'Add tab')[0].onClick as () => void)();
 	assert.equal(added, 1);
