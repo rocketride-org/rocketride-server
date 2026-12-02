@@ -24,11 +24,12 @@
 // Tests for the op lane's hold: a call that reaches a controller's channel
 // before it serves anything waits for the serve instead of being dropped.
 
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createToolChannel } from './toolChannel';
 import type { IToolPeer, ToolChannel } from './toolChannel';
 import { createLoopbackPeer } from './toolHost';
+import { TOOL_RELAY_BUFFER_LIMIT } from './toolRelay';
 
 /** Ten zero-delay hops flush any delivery chain (see toolOps.test.ts). */
 const settle = async (): Promise<void> => {
@@ -72,4 +73,37 @@ test('a loopback channel never runs its own call, even when it serves before the
 	await settle();
 	assert.deepEqual(ran, []);
 	await own;
+});
+
+/** A controller channel fed raw foreign calls; its replies are recorded. */
+function rawController(): { controller: ToolChannel; deliver: (id: string, deadline: number) => void; replies: unknown[] } {
+	let feed: (m: unknown) => void = () => {};
+	const replies: unknown[] = [];
+	const controller = createToolChannel({ post: (m) => replies.push(m), subscribe: (cb) => ((feed = cb), () => {}) });
+	return { controller, replies, deliver: (id, deadline) => feed({ __rrtool: 'call', id, op: 'test.echo', args: id, deadline }) };
+}
+
+test('a held call whose caller already timed out is not run when the op is served later', async (t) => {
+	t.after(() => mock.timers.reset());
+	mock.timers.enable({ apis: ['Date'], now: 1_000 });
+	const { controller, deliver, replies } = rawController();
+	const ran: unknown[] = [];
+	deliver('peer:1', 1_500);
+	mock.timers.tick(1_000);
+
+	controller.serveOp('test.echo', (id) => ran.push(id));
+	await settle();
+	assert.deepEqual([ran, replies], [[], []]);
+});
+
+test('the hold is capped: a call beyond the cap drops the oldest, which is never run', async () => {
+	const { controller, deliver, replies } = rawController();
+	const ran: unknown[] = [];
+	for (let i = 0; i <= TOOL_RELAY_BUFFER_LIMIT; i++) deliver(`peer:${i}`, Date.now() + 60_000);
+
+	controller.serveOp('test.echo', (id) => ran.push(id));
+	await settle();
+	assert.equal(ran.length, TOOL_RELAY_BUFFER_LIMIT);
+	assert.equal(replies.length, TOOL_RELAY_BUFFER_LIMIT);
+	assert.ok(!ran.includes('peer:0'));
 });
