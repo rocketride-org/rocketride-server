@@ -132,6 +132,7 @@ from ai.account.models import home_team, team_order
 from ai.common.dap import DAPConn, TransportBase
 from ai.egress.credential_types import credential_types, load_credential_types
 from ai.egress.keyring import AccountRef, KeyringAdmin, KeyringBackend, StoredRow, keyring_backend, secret_fields
+from ai.egress.rules import target_refusal, usable_target
 
 from ..address import validate_segment
 from ..task_credentials import SHORT_NAME, is_dev_key
@@ -322,10 +323,11 @@ def _keyring_refusal(error: ValueError, arguments: str) -> TaskError:
     if argument == 'name':
         return _refuse(
             'name',
-            'The keyring does not take this name: a name is 1 to 64 letters, digits, "-" or "_", '
+            'The keyring does not keep the name given: a name is 1 to 64 letters, digits, "-" or "_", '
             'and not one another connection of the type at that level already has',
         )
-    return _refuse(argument, f'The keyring does not take this {argument}')
+    # Right for one argument and several alike: "the scopes given", "the agentKey and nodeId given"
+    return _refuse(argument, f'The keyring does not keep the {argument} given')
 
 
 def _credential_type(value: Any) -> str:
@@ -368,9 +370,10 @@ def _scope_list(value: Any, field: str = 'scopes', *, least: int = 0) -> List[st
     """
     Scopes from a request: catalog short names and targets (a collection's name), each once, in the order given.
 
-    A scope holding ``%`` is refused: the egress proxy matches a target in
-    a request's path, and a server decodes an escape there before it
-    routes, so a connection allowing ``a%62`` would reach ``ab``.
+    A scope the egress proxy could never match in a request's path
+    (``rules.usable_target``: ``/``, ``\\``, ``%``, a dot segment) is
+    refused, so a connection never allows a target whose every request
+    would be refused.
 
     Args:
         value: The request's list.
@@ -379,7 +382,8 @@ def _scope_list(value: Any, field: str = 'scopes', *, least: int = 0) -> List[st
 
     Raises:
         TaskError: ``TASK_INVALID_ARGUMENT``, not a list of that many texts
-            of 1 to 256 printable characters each, or a scope holds ``%``.
+            of 1 to 256 printable characters each, or a scope the proxy
+            cannot match (``rules.target_refusal``).
     """
     if (
         not isinstance(value, list)
@@ -387,10 +391,8 @@ def _scope_list(value: Any, field: str = 'scopes', *, least: int = 0) -> List[st
         or not all(isinstance(scope, str) and 0 < len(scope) <= _MAX_SCOPE and scope.isprintable() for scope in value)
     ):
         raise _refuse(field, f'{field} is a list of names, each 1 to {_MAX_SCOPE} printable characters')
-    if any('%' in scope for scope in value):
-        raise _refuse(
-            field, f'{field} holds a name with "%", which a server decodes in a path: "a%62" would reach "ab"'
-        )
+    if not all(usable_target(scope) for scope in value):
+        raise _refuse(field, target_refusal(field))
     return list(dict.fromkeys(value))
 
 

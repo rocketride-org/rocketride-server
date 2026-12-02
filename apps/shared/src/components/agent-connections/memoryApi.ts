@@ -188,10 +188,10 @@ function declaredProblem(type: IConnectionType | undefined, kind: string, fields
 	if (fields === undefined && secrets === undefined) return null;
 	if (!type?.fields) return `${kind} is no credential type this server serves`;
 
-	// The type's fields by path, secret or not, required or not
+	// The type's fields by path, secret or not, required or not; a sign-in's grant is sealed, as the form sends it
 	const plain = new Map<string, boolean>();
 	const sealed = new Map<string, boolean>();
-	for (const entry of flattenLeaves(type.fields)) (isFlagged(entry.property, 'secret') ? sealed : plain).set(entry.path, isFlagged(entry.property, 'required'));
+	for (const entry of flattenLeaves(type.fields)) (isFlagged(entry.property, 'secret') || entry.property.type === 'oauth2' ? sealed : plain).set(entry.path, isFlagged(entry.property, 'required'));
 
 	// Each kind sent: only declared names, and every required one with a value
 	for (const [argument, given, declared, what] of [['fields', fields, plain, 'field'], ['secretFields', secrets, sealed, 'secret field']] as const) {

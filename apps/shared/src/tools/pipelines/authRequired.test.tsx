@@ -93,7 +93,7 @@ describe('authOfferOf', () => {
 		const offer = authOfferOf(refusal(TASK_AUTH_REQUIRED, ' The pipeline needs a credential for "q" '), '  ');
 
 		assert.ok(offer);
-		assert.match(offer.message, /^This pipeline cannot start/);
+		assert.match(offer.message, /^This agent cannot start/);
 		assert.deepEqual(offer.nodes, []);
 		assert.equal(offer.detail, 'The pipeline needs a credential for "q"');
 		assert.equal(offer.section, 'agent-connections:agents');

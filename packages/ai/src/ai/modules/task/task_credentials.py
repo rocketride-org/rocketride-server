@@ -105,7 +105,8 @@ from ai.egress.credential_types import (
     load_credential_types,
 )
 from ai.egress.keyring import AccountRef, keyring_backend
-from ai.egress.rules import RuleError, compile_pattern
+from ai.egress.label import CONTROL_ID_PREFIX, Label, LabelError
+from ai.egress.rules import RuleError, compile_pattern, target_refusal, usable_target
 
 from .pipeline import PLACEHOLDER
 from .types import TaskError
@@ -375,9 +376,11 @@ def credential_decl(
             most one credential), a type the egress proxy does not serve
             (with the reason, for a declared type it cannot), a name that
             cannot travel in a label, a fixed name or map value the type's
-            scopes field does not take (rule 3), or a scope field that is
-            missing, a parameter or under a selector that is one, or a map
-            that does not cover its enum.
+            scopes field does not take (rule 3), a scope field on a type
+            with no scopes field (its targets could never be allowed), or a
+            scope field that is missing, a parameter or under a selector
+            that is one, or a map that does not cover its enum. A block
+            asking no scope of a type with no scopes field is valid.
     """
     # Step 1: no block, no credential; one block, an object (two credentials is open item O3)
     block = (service or {}).get(CREDENTIALS_BLOCK)
@@ -412,6 +415,12 @@ def credential_decl(
             raise ValueError(f'A "{CREDENTIALS_BLOCK}.scopes" entry is a name or names a "field", not {scope!r}')
         field = scope['field']
         if 'map' not in scope:
+            # A target no connection of the type could hold: every run and
+            # validation would ask for access nothing can allow
+            if rule is None:
+                raise ValueError(
+                    f'A scope reads the field "{field}", but the {kind} type holds no scopes for its value to be one of'
+                )
             if schema is not None:
                 _check_field(field, schema)
             scopes.append(ScopeField(field))
@@ -526,9 +535,12 @@ def node_scopes(
         TaskError: TASK_INVALID_ARGUMENT naming the node and the field, never
             its value: a scope field set from the environment
             (:data:`LITERAL_RULE`), one the node's config does not hold or
-            holds empty (V2), a target that is not text, holds a "%" or
-            that the type's scopes field does not take (V3), or a mapped
-            field's value the map lists nothing for.
+            holds empty (V2), a target that is not text, that the egress
+            proxy could never match (``rules.target_refusal``: a "/", "\\",
+            "%", a dot segment or a control character) or that the type's
+            scopes field does not take (V3), or a mapped field's value the
+            map lists nothing for. Fixed names and map values are short
+            names (``[a-z0-9_]``), which the proxy always matches.
     """
     names: List[str] = []
     targets: List[str] = []
@@ -561,11 +573,12 @@ def node_scopes(
                 found = list(value) if isinstance(value, (list, tuple)) else [value]
                 if not all(isinstance(name, str) and name for name in found):
                     raise refuse(f'{scope.field} holds a value that is not a name')
-                # A "%" is ambiguous in a target: the service may decode an
-                # escape before it routes (Qdrant reaches "ab" for "a%62"), so
-                # no connection allows one and the proxy grants none
-                if any('%' in name for name in found):
-                    raise refuse(f'{scope.field} holds a value with "%", which no connection can allow')
+                # A target the proxy would never match ("/", "\", "%", a dot
+                # segment, a control character: the service could read the
+                # path another way) refused here, with the proxy's and the
+                # keyring's one message, never later as access no connection gets
+                if not all(usable_target(name) for name in found):
+                    raise refuse(target_refusal(scope.field))
                 if decl.rule is not None and not all(decl.rule.takes(name) for name in found):
                     raise refuse(f'{scope.field} holds a value a {decl.type} connection cannot allow')
                 into = targets
@@ -856,6 +869,17 @@ def declared_wrongly(provider: str, error: Exception) -> str:
     return f'The services.json of {provider} declares its credential wrongly: {error}'
 
 
+def cannot_use(node_id: str, error: Exception) -> str:
+    """The one text for a node the proxy cannot serve (its id or scopes no label can carry), a run's and a validation's."""
+    return f'Node "{node_id}" cannot use a credential: {error}'
+
+
+#: A control id any label check can name: a validation has no control, and the
+#: check it makes is of the node's id and scope names, the parts a run's own
+#: label (``Label.for_control``, in the egress service) refuses
+_ANY_CONTROL = f'{CONTROL_ID_PREFIX}{"0" * 32}'
+
+
 def read_scopes(decl: CredentialDecl, provider: str, stored: Mapping[str, Any], node_id: str) -> NodeScopes:
     """
     A node's scopes from its config as the ``.pipe`` stores it, resolved as the node resolves it, no environment filled in.
@@ -986,6 +1010,7 @@ async def check_credentials(
     user_id: str = '',
     team_id: str = '',
     key: str = '',
+    current: Callable[[], bool] = lambda: True,
 ) -> List[Dict[str, Any]]:
     """
     A validation's credential checks, for the person validating (spec §6): what a run of theirs would refuse.
@@ -993,7 +1018,8 @@ async def check_credentials(
     From the ``.pipe`` and the services alone, for each node whose service
     declares a credential: its block well formed (V1); each field a scope
     reads a literal (rule 6), non-empty (V2) and a value its type's scopes
-    field takes (V3). Then, for a person in an org and a pipeline with a key,
+    field takes (V3); its id and scope names ones a label carries (a run's
+    egress label refuses any other). Then, for a person in an org and a pipeline with a key,
     the connection their ladder gives the node (V4: "no connection chosen"
     and the run's other reasons) and whether it allows what the node needs
     ("needs additional access", with what is missing). Each is refused with
@@ -1007,6 +1033,10 @@ async def check_credentials(
         user_id: The person; '' makes no keyring check.
         team_id: Their home team, the ladder's team level ('' for none).
         key: The key the pipeline's run reads its choices under (:func:`pipeline_key`); '' makes no keyring check.
+        current: Whether the session is still that person's, asked before
+            and after each keyring lookup: once it is not, no lookup is
+            made and none's result is answered, only the checks of the
+            ``.pipe`` alone.
 
     Returns:
         Error entries as validation lists them, ``{id, message}``: the node's id and why.
@@ -1041,37 +1071,55 @@ async def check_credentials(
         except Exception:
             # A config that does not fit its schema: the config check's error
             continue
+
+        # Step 3: a node id and scope names a label can carry, as a run's
+        # label refuses them (the egress service's ``Label.for_control``)
+        try:
+            Label.for_control(_ANY_CONTROL, node_id, scopes.names)
+        except LabelError as exc:
+            errors.append({'id': node_id, 'message': cannot_use(node_id, exc)})
+            continue
         readable.append((node_id, decl, scopes))
 
-    # Step 3: the person's connection for each node, and what it allows (V4):
+    # Step 4: the person's connection for each node, and what it allows (V4):
     # only for a person in an org, of a pipeline whose run has a key to read under
     if not (org_id and user_id and key):
         return errors
     types = credential_types()
+    found: List[Dict[str, Any]] = []
     for node_id, decl, scopes in readable:
+        # Each lookup awaits the keyring, so the session may be replaced
+        # meanwhile: none is made, and none answered, once it is not this
+        # person's (the last node's included); what the lookups found is dropped
+        if not current():
+            return errors
         try:
             account = await ladder_account(
                 org_id=org_id, user_id=user_id, team_id=team_id or None, key=key, node_id=node_id, decl=decl
             )
         except CredentialMissing as exc:
-            errors.append({'id': node_id, 'message': f'The pipeline needs a credential for {missing_text(exc.entry)}'})
+            if not current():
+                return errors
+            found.append({'id': node_id, 'message': f'The pipeline needs a credential for {missing_text(exc.entry)}'})
             continue
         except Exception as exc:
             # A keyring that cannot answer makes no more of these checks: a
             # validation does not fail over it. The type only: its error may name a row
             warning(f'The connections of a validated pipeline were not checked: {type(exc).__name__}')
             break
+        if not current():
+            return errors
         ctype = types.get(decl.type)
         beyond = needs_beyond(ctype, account.scopes, scopes) if ctype is not None else []
         if beyond:
             entry = CredentialMissing(node_id, decl.type, REASON_NEEDS_ACCESS, scopes=beyond).entry
-            errors.append(
+            found.append(
                 {
                     'id': node_id,
                     'message': f'The pipeline needs a credential for {missing_text(entry)}: {", ".join(beyond)}',
                 }
             )
-    return errors
+    return errors + found
 
 
 # ==== The control's credentials =================================================
@@ -1169,7 +1217,7 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
         try:
             value = value_of(control.control_id, node_id, decl.type, scopes.names)
         except ValueError as exc:
-            raise ValueError(f'Node "{node_id}" cannot use a credential: {exc}') from None
+            raise ValueError(cannot_use(node_id, exc)) from None
 
         needs.append(requirement(node_id, decl, scopes, component.get('name'), (control.pipeline or {}).get('name')))
         resolved_nodes.append((node_id, decl, scopes, value))

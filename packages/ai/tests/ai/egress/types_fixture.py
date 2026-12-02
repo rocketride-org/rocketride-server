@@ -119,5 +119,5 @@ def use_fixture_types(monkeypatch: Any) -> CredentialTypes:
     schemas = fixture_schemas()
     monkeypatch.setattr(credential_types_module, 'load_credential_types', lambda: schemas)
     # The table is built once per process: this test's starts empty, and the one before it comes back after
-    monkeypatch.setattr(credential_types_module, '_cached', None)
+    monkeypatch.setattr(credential_types_module, '_table', None)
     return credential_types_module.credential_types()

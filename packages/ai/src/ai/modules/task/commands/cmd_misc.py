@@ -616,8 +616,10 @@ class MiscCommands(DAPConn):
         to V3). The person's connections (V4, and what each allows) are read
         only for a full pipeline that names its ``project_id`` (the key its
         dev run reads its choices under), and only while the session is
-        still the identity the validation began for: one that signed in as
-        another person or org since is not answered about either's keyring.
+        still the identity the validation began for, asked before and after
+        each keyring lookup: one that signed in as another person or org
+        since, the last lookup's answer included, is not answered about
+        either's keyring.
 
         Args:
             submitted: The pipeline as submitted (after conversion), or the single-component form.
@@ -634,14 +636,18 @@ class MiscCommands(DAPConn):
         key = ''
         if full and isinstance(project_id, str) and SEGMENT_PATTERN.fullmatch(project_id):
             key = dev_pipeline_key(project_id)
-        if _session_identity(getattr(self, '_account_info', None)) != identity:
-            user_id = org_id = ''
+
+        def current() -> bool:
+            """Whether the connection's session is still the identity the validation began for."""
+            return _session_identity(getattr(self, '_account_info', None)) == identity
+
         return await check_credentials(
             components if isinstance(components, list) else [],
             org_id=org_id,
             user_id=user_id,
             team_id=team_id,
             key=key,
+            current=current,
         )
 
     async def _record_validated_requirements(self, pipeline: Dict[str, Any], identity: Tuple[str, str]) -> None:

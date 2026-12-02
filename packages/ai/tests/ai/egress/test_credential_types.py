@@ -482,27 +482,34 @@ def test_a_parsed_type_is_frozen():
 def test_without_the_engine_there_is_no_type_so_every_credential_fails_closed(monkeypatch):
     # the egress package on its own: no rocketlib binding to ask
     monkeypatch.setitem(__import__('sys').modules, 'rocketlib', None)
+    monkeypatch.setattr(module, '_answer', None)
     assert load_credential_types() == {}
 
 
-def test_the_table_is_built_once_per_process_from_the_engines_first_answer(monkeypatch):
-    # The engine reads its services once, as it starts: nothing is read or compared again on a request
-    monkeypatch.setattr(module, '_cached', None)
-    reads = []
+def test_the_engine_is_asked_once_per_process_and_its_answer_is_kept_beside_the_table(monkeypatch):
+    # The engine reads its services once, as it starts: nothing is asked or compared again on a request
+    monkeypatch.setattr(module, '_answer', None)
+    monkeypatch.setattr(module, '_table', None)
+    asked = []
     schemas = fixture_schemas()
 
-    def load():
-        reads.append(1)
+    def ask():
+        asked.append(1)
         return schemas
 
-    monkeypatch.setattr(module, 'load_credential_types', load)
+    monkeypatch.setattr(module, '_ask_engine', ask)
     first = credential_types()
+    answer = load_credential_types()
     schemas['acme'] = bearer()
-    assert credential_types() is first and 'acme' not in first
-    assert len(reads) == 1
+    assert credential_types() is first and load_credential_types() is answer
+    assert 'acme' not in first and 'acme' not in answer
+    assert len(asked) == 1
+    # Shared by every caller, so none can change it for the others
+    with pytest.raises(TypeError):
+        answer['acme'] = bearer()
 
-    # Forgotten, it is built again from what the engine declares then
+    # Forgotten, both are built again from what the engine declares then
     forget_credential_types()
     second = credential_types()
-    assert second is not first and 'acme' in second
-    assert len(reads) == 2
+    assert second is not first and 'acme' in second and 'acme' in load_credential_types()
+    assert len(asked) == 2

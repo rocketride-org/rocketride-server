@@ -23,6 +23,7 @@ import pytest
 
 from ai.egress.credential_types import load_credential_types
 from ai.egress.keyring import AccountRef, keyring_backend, set_keyring_backend
+from ai.egress.rules import target_refusal
 from ai.modules.task import task_credentials
 from ai.modules.task.commands import cmd_misc
 from ai.modules.task.commands.cmd_misc import MiscCommands
@@ -2300,6 +2301,8 @@ async def test_on_rrext_validate_checks_each_credentialed_node_for_the_person_va
             _qdrant('empty_1', ''),
             _qdrant('named_1', 'My Collection'),
             _qdrant('percent_1', 'a%62'),
+            _qdrant('slash_1', 'a/b'),
+            _qdrant('qdrant.store', 'docs'),
             _qdrant('unchosen_1', 'docs'),
             _qdrant('more_1', 'stinky'),
             _qdrant('allowed_1', 'docs'),
@@ -2309,10 +2312,17 @@ async def test_on_rrext_validate_checks_each_credentialed_node_for_the_person_va
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
     errors = {entry['id']: entry['message'] for entry in reply['body']['errors']}
+    every = [(entry['id'], entry['message']) for entry in reply['body']['errors']]
     assert 'a scope field must be a literal' in errors['env_1'] and 'collection' in errors['env_1']
     assert 'collection is empty' in errors['empty_1']
     assert 'collection holds a value a qdrant connection cannot allow' in errors['named_1']
-    assert 'collection holds a value with "%"' in errors['percent_1']
+    # A target the proxy could never match, and a node id no label carries: the run's own texts
+    for node in ('percent_1', 'slash_1'):
+        assert errors[node] == f'Node "{node}": {target_refusal("collection")}'
+    # A dotted id: the conversion's own refusal (B5), beside the label's, the text a start gives an id over 64
+    dotted = [message for node, message in every if node == 'qdrant.store']
+    assert any('must be one dot-free segment' in message for message in dotted)
+    assert any(message.startswith('Node "qdrant.store" cannot use a credential: An account name') for message in dotted)
     # The run's own texts: its reasons, and what the chosen connection does not allow
     assert errors['unchosen_1'] == 'The pipeline needs a credential for "unchosen_1" (qdrant: no connection chosen)'
     assert errors['more_1'] == (
@@ -2321,11 +2331,13 @@ async def test_on_rrext_validate_checks_each_credentialed_node_for_the_person_va
     assert 'allowed_1' not in errors
     # No message holds what a caller's environment holds, nor the value a field refused holds
     text = json.dumps(reply['body']['errors'])
-    assert 'their-private-collection' not in text and 'My Collection' not in text and 'a%62' not in text
+    assert 'their-private-collection' not in text and 'My Collection' not in text
+    assert 'a%62' not in text and 'a/b' not in text
     # The person's ladder, under the key their dev run reads its choices under; never a node refused from the .pipe
     asked = {(owner, key, node) for _, owner, _, key, node in connections.asked}
     assert ('user', 'dev:docBrain', 'unchosen_1') in asked and ('team', 'dev:docBrain', 'unchosen_1') in asked
-    assert not [node for *_, node in connections.asked if node in ('env_1', 'empty_1', 'named_1', 'percent_1')]
+    refused = ('env_1', 'empty_1', 'named_1', 'percent_1', 'slash_1', 'qdrant.store')
+    assert not [node for *_, node in connections.asked if node in refused]
 
 
 @pytest.mark.asyncio
@@ -2340,6 +2352,32 @@ async def test_on_rrext_validate_checks_a_lone_component_from_the_pipe_alone(mon
 
     assert [entry['id'] for entry in reply['body']['errors'] if 'must be a literal' in entry['message']] == ['env_1']
     assert connections.asked == []
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_answers_nothing_a_lookup_found_once_the_session_changes_during_the_last(
+    monkeypatch, connections
+):
+    """A sign-in that lands while the last node's connection is read: neither that answer nor the earlier ones are sent."""
+    conn = _validate_conn(monkeypatch, env={}, schemas=True)
+    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
+    original = connections.choice
+
+    def signed_in_again(**arguments):
+        if arguments['node_id'] == 'more_1':
+            conn._account_info = SimpleNamespace(userId='user-2', devTeam='team-1', organization={'id': 'org-1'})
+        return original(**arguments)
+
+    connections.choice = signed_in_again
+    components = [_qdrant('env_1', '${ROCKETRIDE_X}'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
+    pipeline = {'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
+
+    reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+
+    # The .pipe's own refusal stays; nothing either keyring lookup found is answered
+    ids = [entry['id'] for entry in reply['body']['errors']]
+    assert 'env_1' in ids and 'unchosen_1' not in ids and 'more_1' not in ids
+    assert connections.asked[-1][-1] == 'more_1'
 
 
 @pytest.mark.asyncio

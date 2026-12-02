@@ -51,6 +51,8 @@ import rocketlib
 from ai.common import node_config
 from ai.egress.credential_types import CredentialTypes, load_credential_types
 from ai.egress.keyring import AccountRef, set_keyring_backend
+from ai.egress.label import Label
+from ai.egress.rules import target_refusal
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
     REASON_NEEDS_ACCESS,
@@ -64,11 +66,13 @@ from ai.modules.task.task_credentials import (
     NodeScopes,
     ScopeField,
     ScopeMap,
+    check_credentials,
     credential_decl,
     dev_pipeline_key,
     node_scopes,
     pipeline_key,
     pipeline_requirements,
+    read_scopes,
     record_requirements,
     select_account,
 )
@@ -212,6 +216,8 @@ class _Egress:
         self.forgotten: List[str] = []
 
     def credential_value(self, control_id, node_id, provider, scopes=(), runtime='spawn'):
+        # A node whose id or scopes no label carries, refused as the service refuses it
+        Label.for_control(control_id, node_id, tuple(scopes))
         if provider != 'qdrant':
             raise ValueError(f'The egress proxy knows no {provider!r} credential type')
         return {
@@ -474,6 +480,18 @@ def test_a_fixed_name_or_map_value_the_type_does_not_know_is_refused(service, sc
         credential_decl(service, SCHEMA, schemas=_qdrant_taking(**schemas['item']) if schemas else None)
 
 
+def test_a_scope_field_on_a_type_with_no_scopes_field_is_refused_and_a_block_asking_none_is_read():
+    """Its targets could never be allowed: every run and validation would ask for access no connection can give."""
+    with pytest.raises(ValueError, match='reads the field "collection", but the openai type holds no scopes'):
+        credential_decl(_breaking(type='openai', scopes=[{'field': 'collection'}]), SCHEMA)
+
+    # Asking no scope of such a type stays valid, whether the list is empty or omitted
+    without = _breaking(type='openai')
+    del without['credentials']['scopes']
+    assert credential_decl(_breaking(type='openai', scopes=[]), SCHEMA) == CredentialDecl('openai')
+    assert credential_decl(without, SCHEMA) == CredentialDecl('openai')
+
+
 def test_names_a_types_scopes_field_takes_are_read():
     taking = _qdrant_taking(enum=['read', 'points_read', 'points_write', 'docs'], pattern='^[a-z_]+$')
 
@@ -497,15 +515,18 @@ def test_a_target_a_types_scopes_field_cannot_hold_is_refused_naming_the_field_n
     assert 'My Collection' not in str(refused.value)
 
 
-@pytest.mark.parametrize('collection', ['a%62', ['docs', '100%']], ids=['an escape', 'one of a list'])
-def test_a_target_holding_a_percent_sign_is_refused_naming_the_field_never_the_value(collection):
-    """Qdrant decodes an escape before it routes ("a%62" reaches "ab"): no connection allows such a target."""
+@pytest.mark.parametrize(
+    'collection',
+    ['a/b', 'a\\b', '.', '..', 'a%62', 'a\tb', 'a\x7fb', ['docs', 'x/y']],
+    ids=['a slash', 'a backslash', 'a dot', 'two dots', 'an escape', 'a tab', 'a delete', 'one of a list'],
+)
+def test_a_target_the_proxy_could_never_match_is_refused_naming_the_field_never_the_value(collection):
+    """The proxy's own rule (rules.usable_target) and message: a node that starts is one the proxy can serve."""
     with pytest.raises(TaskError) as refused:
         node_scopes(credential_decl(SERVICE, SCHEMA), {'collection': collection, 'access': 'readonly'}, 'store_1')
 
     assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
-    assert 'collection holds a value with "%"' in str(refused.value)
-    assert 'a%62' not in str(refused.value) and '100%' not in str(refused.value)
+    assert str(refused.value) == f'Node "store_1": {target_refusal("collection")}'
 
 
 def test_a_scopes_pattern_re2_does_not_run_refuses_the_block():
@@ -585,6 +606,27 @@ def test_a_scope_field_set_from_the_environment_is_refused_naming_the_field_neve
     assert 'a scope field must be a literal' in str(refused.value)
     assert '"store_1"' in str(refused.value) and field in str(refused.value)
     assert '${' not in str(refused.value) and 'team-env-value' not in str(refused.value)
+
+
+def test_a_nested_scope_field_set_from_the_environment_is_refused(monkeypatch):
+    """The resolver flattens vector.collection to its short name and lists it among the keys the environment sets."""
+    nested = copy.deepcopy(SCHEMA)
+    nested['properties'][0] = {
+        'name': 'vector',
+        'properties': [{'name': 'collection', 'path': 'vector.collection', 'type': 'string', 'default': 'docs'}],
+    }
+    monkeypatch.setattr(
+        node_config, 'resolve_node_config', lambda provider, config: rocketlib.resolveConfig(nested, config)
+    )
+    decl = credential_decl(SERVICE, nested)
+
+    with pytest.raises(TaskError, match='a scope field must be a literal') as refused:
+        read_scopes(decl, STORE, {'vector': {'collection': '${ROCKETRIDE_X}'}}, 'store_1')
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
+    assert 'collection' in str(refused.value) and '${' not in str(refused.value)
+
+    # Written in, the nested field is the node's scope
+    assert read_scopes(decl, STORE, {'vector': {'collection': 'stinky'}}, 'store_1').targets == ('stinky',)
 
 
 def test_a_literal_scope_field_beside_a_field_no_scope_reads_set_from_the_environment_is_read():
@@ -1242,18 +1284,54 @@ async def test_a_restart_refuses_a_scope_field_set_from_the_environment_and_keep
 
 
 @pytest.mark.asyncio
-async def test_a_start_refuses_a_target_holding_a_percent_sign_before_any_keyring_read(
-    catalog, engines, stores, keyring
+@pytest.mark.parametrize('collection', ['a/b', 'a%62'], ids=['a slash', 'an escape'])
+async def test_a_start_and_a_validation_refuse_a_target_the_proxy_could_never_match_alike(
+    catalog, engines, stores, keyring, collection
 ):
     """A configuration error, never "needs additional access", which allow would then refuse."""
     ts = _proxied()
+    node = _node(collection=collection)
 
     with pytest.raises(TaskError) as refused:
-        await _start(ts, _stored(_node(collection='a%62')))
+        await _start(ts, _stored(node))
 
     assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
-    assert 'collection holds a value with "%"' in str(refused.value) and 'a%62' not in str(refused.value)
+    assert str(refused.value) == f'Node "store_1": {target_refusal("collection")}'
     assert keyring.calls == [] and len(ts._task_control) == 0
+    # The validation of the same node says the same, and reads no connection either
+    errors = await check_credentials([node], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY)
+    assert errors == [{'id': 'store_1', 'message': str(refused.value)}]
+    assert keyring.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_start_and_a_validation_refuse_a_node_id_no_label_carries_alike(catalog, engines, stores, keyring):
+    """The egress label names the node, up to 64 characters: a longer id, a valid address segment, could never be served."""
+    node_id = 'x' * 65
+    node = _node(node_id, collection='stinky')
+
+    with pytest.raises(ValueError) as refused:
+        await _start(_proxied(), _stored(node))
+    errors = await check_credentials([node], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY)
+
+    assert f'Node "{node_id}" cannot use a credential' in str(refused.value)
+    assert errors == [{'id': node_id, 'message': str(refused.value)}]
+    # Refused before the person's connection is read for it
+    assert not keyring.named('choice')
+
+
+@pytest.mark.asyncio
+async def test_a_dotted_node_id_is_refused_by_a_start_and_by_a_validation(catalog, engines, stores, keyring):
+    """Start refuses it as an address segment before any credential is resolved; validate's own check refuses it too."""
+    node = _node('qdrant.store', collection='stinky')
+
+    with pytest.raises(TaskError, match='not a valid address segment'):
+        await _start(_proxied(), _stored(node))
+    errors = await check_credentials([node], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY)
+
+    assert [entry['id'] for entry in errors] == ['qdrant.store']
+    assert errors[0]['message'].startswith('Node "qdrant.store" cannot use a credential')
+    assert not keyring.named('choice')
 
 
 @pytest.mark.asyncio

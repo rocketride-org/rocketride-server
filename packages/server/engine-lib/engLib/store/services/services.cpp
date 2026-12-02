@@ -744,11 +744,11 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
                                         ruleRefs))
                 return _ts("has an \"", key, "\" list that ", wrong);
 
-    // The named built-ins: a usage parser the proxy runs, and the OAuth
-    // flows
+    // The named built-ins: a usage parser the proxy runs (an empty one is
+    // none, as the proxy reads it), and the OAuth flows
     if (decl.isMember("usage")) {
         const auto &usage = decl["usage"];
-        bool known = false;
+        bool known = usage.isString() && usage.asString().empty();
         for (const auto *kind : UsageKinds)
             if (usage.isString() && usage.asString() == kind) known = true;
         if (!known)
@@ -769,12 +769,15 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
                    "usage parser only";
     }
 
-    // The path a client's base URL ends with
+    // The path a client's base URL ends with (an empty one is none, as
+    // the proxy reads it)
     if (decl.isMember("clientBase")) {
         const auto &base = decl["clientBase"];
-        if (!base.isString() || base.asString().rfind("/", 0) != 0 ||
-            base.asString().find_first_of("?#") != std::string::npos ||
-            hasPythonSpace(base.asString()))
+        if (!base.isString() ||
+            (!base.asString().empty() &&
+             (base.asString().rfind("/", 0) != 0 ||
+              base.asString().find_first_of("?#") != std::string::npos ||
+              hasPythonSpace(base.asString()))))
             return "has a \"clientBase\" that is not a path starting with / "
                    "and holding no space, ? or #";
     }
@@ -1075,7 +1078,8 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			The parser the proxy reads token usage with (one of
 //			UsageKinds), whether it may ask a stream for its usage (the
 //			"openai" parser only), and the path a client's base URL ends
-//			with ("/v1": a "/", then no space, "?" or "#").
+//			with ("/v1": a "/", then no space, "?" or "#"). An empty
+//			"usage" or "clientBase" is none, as the proxy reads it.
 //		"authorize", "token", "refresh" (optional):
 //			The OAuth flows, named built-ins. A signer is one too
 //			("sign": "aws-sigv4").

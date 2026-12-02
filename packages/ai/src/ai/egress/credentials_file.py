@@ -106,10 +106,11 @@ The file:
   validated or run by, so each person's unpublished work is theirs alone to
   see; a published pipeline's requirements have none and are the org's.
 - **Scopes** of an account are what it allows: catalog short names and
-  targets (a collection's name), each any non-empty printable text. One
-  holding ``%`` is refused as it is given, since a server decodes an escape
-  in a path (``a%62`` reaches ``ab``); one read from the file is kept, and
-  the proxy never matches it.
+  targets (a collection's name), each non-empty printable text that is one
+  path segment the egress proxy can match (``rules.usable_target``: no
+  ``/``, ``\\``, ``%`` or dot segment; a server decodes ``%`` before it
+  routes, so ``a%62`` would reach ``ab``). Another is refused as it is
+  given; one read from the file is kept, and the proxy never matches it.
 - **Writes** go to a temporary file in the same folder, are flushed to disk and
   swapped in with ``os.replace``, under an exclusive lock on
   ``credentials.json.lock`` (and a thread lock), so a crash or two writers
@@ -151,6 +152,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .keyring import AccountRef, secret_fields
+from .rules import target_refusal, usable_target
 
 if os.name == 'nt':
     import msvcrt
@@ -476,11 +478,11 @@ def _check_given_scopes(value: Any) -> List[str]:
     """
     Check the scopes a management call gives an account: what it allows, which the egress proxy grants.
 
-    A scope holding ``%`` is refused: a server decodes an escape in a path
-    before it routes, so a target ``a%62`` would reach the collection ``ab``.
-    The file's own scopes are read without this check, so a keyring holding
-    one stored before it still opens; the proxy never matches such a target
-    (``rules.usable_target``).
+    A scope the egress proxy could never match in a request's path
+    (:func:`~ai.egress.rules.usable_target`: ``/``, ``\\``, ``%``, a dot
+    segment) is refused, with the refusal every place that takes a target
+    gives. The file's own scopes are read without this check, so a keyring
+    holding one stored before it still opens; the proxy never matches it.
 
     Args:
         value: The value given; None is no scopes.
@@ -489,13 +491,11 @@ def _check_given_scopes(value: Any) -> List[str]:
         The scopes, sorted and without repeats.
 
     Raises:
-        CredentialsInvalid: As :func:`_check_scopes`, or a scope holds ``%``.
+        CredentialsInvalid: As :func:`_check_scopes`, or a scope the proxy cannot match.
     """
     scopes = _check_scopes(value)
-    if any('%' in scope for scope in scopes):
-        raise CredentialsInvalid(
-            'scopes', 'A scope holds no "%": a server decodes it in a path, so "a%62" reaches "ab"'
-        )
+    if not all(usable_target(scope) for scope in scopes):
+        raise CredentialsInvalid('scopes', target_refusal('scopes'))
     return scopes
 
 

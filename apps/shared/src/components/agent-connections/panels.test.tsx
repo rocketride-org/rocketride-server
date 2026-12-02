@@ -25,7 +25,8 @@
  * and the stand-in: the node panel's Save (open and clean after), its stacked
  * Add (the new connection comes back selected), the discard prompt, the
  * connection panel's Test (disabled over unsaved edits, its verdict retired by
- * an edit or a save), and the count the group feeds the settings nav's closed
+ * an edit or a save), an open panel and its typed secret surviving a
+ * reconnect, and the count the group feeds the settings nav's closed
  * section. Run via `./builder shared:test`.
  *
  * The runner has no DOM, so a panel is drawn by a shallow render: its
@@ -42,7 +43,7 @@ import { Button, ConfirmDialog, DetailPanel, InputField } from 'shell';
 
 import NodeConfigForm from '../node-config/NodeConfigForm';
 import type { IAgent, IAgentNode } from './api';
-import { AGENT_CONNECTIONS_SOURCE_ID, agentConnectionsSource } from './AgentConnectionsSettings';
+import { AGENT_CONNECTIONS_SOURCE_ID, AgentConnectionsPage, agentConnectionsSource } from './AgentConnectionsSettings';
 import { ConnectionPanel } from './ConnectionPanel';
 import type { IConnectionPanelProps } from './ConnectionPanel';
 import { ConnectionTestView } from './ConnectionTestView';
@@ -50,7 +51,8 @@ import { createMemoryAgentConnectionsApi } from './memoryApi';
 import { SAVE_BEFORE_TEST_HINT } from './model';
 import { NodePanel } from './NodePanel';
 import type { INodePanelProps } from './NodePanel';
-import { AGENT_CONNECTIONS_GROUP, createAgentConnectionsStore } from './store';
+import { ServicePage, ServicePageView } from './ServicePage';
+import { AGENT_CONNECTIONS_GROUP, createAgentConnectionsStore, serviceSectionId } from './store';
 import type { AgentConnectionsStore } from './store';
 import { seedFor } from './testSeed';
 
@@ -62,6 +64,11 @@ import { seedFor } from './testSeed';
  * React 18's hook dispatcher slot. A renderer fills it while a component
  * runs; the shallow render fills it with its own (the role
  * react-shallow-renderer plays, which this package does not depend on).
+ *
+ * REACT 18 ONLY: this reads React's private internals, which React 19
+ * renamed (`__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE`,
+ * its dispatcher at `H`). On that upgrade this renderer breaks and every
+ * test below fails until it follows them.
  */
 const DISPATCHER = (React as unknown as { __SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED: { ReactCurrentDispatcher: { current: unknown } } }).__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED.ReactCurrentDispatcher;
 
@@ -161,6 +168,8 @@ function shallow<P extends object>(component: (props: P) => React.ReactElement, 
 		useLayoutEffect: effectHook,
 		useContext: (context: { _currentValue: unknown }) => context._currentValue,
 		useDebugValue: () => undefined,
+		// The store's snapshot as it is now: the test draws again after the store changes
+		useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
 	};
 
 	let tree: React.ReactElement | null = null;
@@ -454,6 +463,80 @@ test('Test checks the saved connection: disabled over unsaved edits, its verdict
 });
 
 // =============================================================================
+// A RECONNECT
+// =============================================================================
+
+test('a reconnect whose connect arrives before its account (VS Code) keeps the open panel and its typed secret', async () => {
+	// A store whose host identity and session the test drives
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const host = { identity: 'rod/acme' as string | null, sessionChanged: null as (() => void) | null };
+	const store = createAgentConnectionsStore({
+		getApi: () => api,
+		identity: () => host.identity,
+		onSessionChange: (listener) => {
+			host.sessionChanged = listener;
+			return () => {
+				host.sessionChanged = null;
+			};
+		},
+	});
+	store.subscribe(() => undefined);
+	await settle();
+
+	// Settings shows Qdrant's page: the page, its body, the service page
+	store.setPill('services');
+	const entry = store.entries().find((candidate) => candidate.id === serviceSectionId('qdrant'));
+	assert.ok(entry);
+	const pageTree = shallow(AgentConnectionsPage, { store, entry }).render();
+	const bodyElement = find(pageTree, (element) => (element.props as AnyProps).store === store && (element.props as AnyProps).entry === entry);
+	assert.ok(bodyElement);
+	const body = shallow(bodyElement.type as (props: AnyProps) => React.ReactElement, bodyElement.props as AnyProps);
+	const serviceElement = find(body.render(), (element) => element.type === ServicePage);
+	const service = shallow(ServicePage, propsOf(serviceElement, 'service page') as React.ComponentProps<typeof ServicePage>);
+
+	// prod-vectors opened for edit, and a new key typed into it
+	const prod = store.getState().data!.connections.find((connection) => connection.id === 'c3')!;
+	propsOf(find(service.render(), (element) => element.type === ServicePageView), 'service view').onEdit(prod);
+	const panelElement = find(service.render(), (element) => element.type === ConnectionPanel);
+	assert.equal(panelElement?.key, 'c3');
+	const panel = shallow(ConnectionPanel, propsOf(panelElement, 'connection panel') as IConnectionPanelProps);
+	const form = propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form');
+	form.onChange({ ...form.config, apikey: 'typed-secret-9999' });
+	panel.render();
+
+	/** Draws the chain again as the store now is: the body, its service page, its panel; what each holds. */
+	const draw = (): { service: boolean; panelKey: unknown; typed: unknown; dirty: unknown } => {
+		const serviceNow = find(body.render(), (element) => element.type === ServicePage);
+		if (!serviceNow) return { service: false, panelKey: undefined, typed: undefined, dirty: undefined };
+		const panelNow = find(service.render(serviceNow.props as AnyProps), (element) => element.type === ConnectionPanel);
+		if (!panelNow) return { service: true, panelKey: undefined, typed: undefined, dirty: undefined };
+		const tree = panel.render(panelNow.props as AnyProps);
+		return { service: true, panelKey: panelNow.key, typed: propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form').config.apikey, dirty: propsOf(find(tree, (element) => element.type === DetailPanel), 'panel').dirty };
+	};
+	const kept = { service: true, panelKey: 'c3', typed: 'typed-secret-9999', dirty: true };
+	assert.deepEqual(draw(), kept);
+
+	// Every state the store passes through draws the same page, panel and secret
+	const seen: Array<ReturnType<typeof draw>> = [];
+	store.subscribe(() => seen.push(draw()));
+
+	// The connection dropped and came back: connected, its account not known yet
+	host.identity = null;
+	assert.ok(host.sessionChanged);
+	host.sessionChanged();
+	await settle();
+	// The account arrives as the same person: a reload in place
+	host.identity = 'rod/acme';
+	host.sessionChanged();
+	await settle();
+
+	assert.ok(seen.length > 0);
+	for (const state of seen) assert.deepEqual(state, kept);
+	assert.deepEqual(draw(), kept);
+	assert.equal(store.getState().data?.identity, 'rod/acme');
+});
+
+// =============================================================================
 // THE CLOSED SECTION'S BADGE
 // =============================================================================
 
@@ -462,7 +545,17 @@ test('the closed section’s badge counts the nodes needing attention, whichever
 	const source = agentConnectionsSource(store);
 	assert.equal(source.id, AGENT_CONNECTIONS_SOURCE_ID);
 
-	/** What the closed section shows: its members' counts, totalled, and their severity. */
+	/**
+	 * What the closed section shows: its members' counts, totalled, and their
+	 * severity. The shell totals them (buildSettingsNav, Step 4, which
+	 * SettingsProvider's nav uses and the shell's own settingsSections.test.ts
+	 * covers); that total is not reachable from here. buildSettingsNav is not
+	 * on the shell barrel, the barrel is the only import shared may make, and
+	 * the test runner stands a stub in for 'shell'. So this sums what the
+	 * group FEEDS the nav, by the shell's documented rule.
+	 *
+	 * @returns The total and the severities.
+	 */
 	const badge = (): { total: number; severity: Set<string | undefined> } => {
 		const counted = source.getSections().filter((section) => section.count !== undefined);
 		return { total: counted.reduce((sum, section) => sum + (section.count ?? 0), 0), severity: new Set(counted.map((section) => section.severity)) };

@@ -28,9 +28,10 @@ The engine is the only parser of the types' file
 (``nodes/src/nodes/core/services.credentials.json``) and of a type a node
 declares for itself. It hands the proxy ``{type: resolved type}``
 (``rocketlib.getCredentialTypes``), which :func:`load_credential_types`
-reads: the one place that does. This module checks each type again for what
-the proxy relies on (RE2 compiles every rule, the engine checks their shape
-only) and builds the proxy's table from it, :class:`CredentialTypes`. A type
+asks for once per process (the engine reads its services once, as it
+starts) and keeps. This module checks each type again for what the proxy
+relies on (RE2 compiles every rule, the engine checks their shape only) and
+builds the proxy's table from it once, :func:`credential_types`. A type
 the proxy cannot serve (a signer or an OAuth flow it does not run yet, a rule
 RE2 refuses) is kept out of the table with its reason, so a node that names
 it is refused with that reason.
@@ -65,6 +66,7 @@ from __future__ import annotations
 import re
 import threading
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
@@ -799,19 +801,22 @@ class CredentialTypes:
 
 # ==== The engine's types ==============================================================
 
+# The engine reads its services, the shared types' file and each node's own,
+# once as it starts (``IServices::init``) and never again, so its answer and
+# the table built from it stand for the process: read once, never compared.
+# Reentrant: building the table reads the answer under the same lock
+_cache_lock = threading.RLock()
+_answer: Optional[Mapping[str, Any]] = None
+_table: Optional[CredentialTypes] = None
 
-def load_credential_types() -> Mapping[str, Any]:
+
+def _ask_engine() -> Mapping[str, Any]:
     """
-    The credential types the engine declares, ``{type: resolved type}``: the one place that reads them.
-
-    The engine parses ``services.credentials.json`` and the types the
-    registered nodes declare for themselves (``rocketlib.getCredentialTypes``).
-    A call's custom services are not asked for: the proxy serves the types
-    every caller sees.
+    Ask the engine for its credential types: the one place that does.
 
     Returns:
-        The resolved types by name; none in a process with no engine (the
-        egress package run on its own), so every credential fails closed there.
+        ``rocketlib.getCredentialTypes([])`` as plain dicts; ``{}`` in a
+        process with no engine (the egress package run on its own).
     """
     # Imported here: the egress package stands alone, and rocketlib's binding
     # exists only inside the engine's process
@@ -822,32 +827,46 @@ def load_credential_types() -> Mapping[str, Any]:
     return IJson.toDict(getCredentialTypes([]))
 
 
-_cache_lock = threading.Lock()
-_cached: Optional[CredentialTypes] = None
+def load_credential_types() -> Mapping[str, Any]:
+    """
+    The credential types the engine declares, ``{type: resolved type}``, asked for once per process.
+
+    The engine parses ``services.credentials.json`` and the types the
+    registered nodes declare for themselves (``rocketlib.getCredentialTypes``).
+    A call's custom services are not asked for: the proxy serves the types
+    every caller sees. Kept beside the table, so a caller that reads a type
+    as the engine resolved it (each node's scope rule at every start,
+    validation and requirements read) costs a lookup, not an engine call.
+
+    Returns:
+        The resolved types by name, shared by every caller: a read-only
+        mapping whose types are read, never changed. Empty in a process
+        with no engine, so every credential fails closed there.
+    """
+    global _answer
+    with _cache_lock:
+        if _answer is None:
+            _answer = MappingProxyType(dict(_ask_engine()))
+        return _answer
 
 
 def credential_types() -> CredentialTypes:
     """
-    The table of the engine's credential types, built once per process.
-
-    The engine reads its services, the shared types' file and each node's
-    own, once as it starts (``IServices::init``) and never again, so the
-    table built from its first answer stands for the process: nothing is
-    read or compared again on a request. :func:`forget_credential_types`
-    drops it.
+    The table of the engine's credential types, built once per process from :func:`load_credential_types`.
 
     Returns:
         The table: the same object for the life of the process.
     """
-    global _cached
+    global _table
     with _cache_lock:
-        if _cached is None:
-            _cached = CredentialTypes.from_mapping(load_credential_types())
-        return _cached
+        if _table is None:
+            _table = CredentialTypes.from_mapping(load_credential_types())
+        return _table
 
 
 def forget_credential_types() -> None:
-    """Drop the table, so the next :func:`credential_types` builds it again from what the engine declares then."""
-    global _cached
+    """Drop the engine's answer and the table, so the next call asks the engine again."""
+    global _answer, _table
     with _cache_lock:
-        _cached = None
+        _answer = None
+        _table = None

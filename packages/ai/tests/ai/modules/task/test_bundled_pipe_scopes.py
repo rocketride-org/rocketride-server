@@ -103,8 +103,8 @@ def test_every_credentialed_node_of_a_shipped_pipeline_reads_its_scopes_from_lit
 
 
 @pytest.mark.parametrize('relpath', [path for path in _bundled() if path.endswith('.pipe')])
-def test_no_shipped_pipe_sets_a_qdrant_collection_from_the_environment(relpath):
-    """The text itself: the collection a Qdrant node is scoped by is written in, never ``${...}``."""
+def test_no_shipped_pipe_has_a_placeholder_anywhere_in_a_qdrant_config(relpath):
+    """The text itself: a Qdrant node's config holds no ``${...}`` at all; its collection is written in, its server is a connection."""
     for component in _components(relpath):
         if component.get('provider') == 'qdrant':
             assert '${' not in json.dumps(component.get('config') or {})

@@ -40,6 +40,7 @@ import time
 from urllib.parse import parse_qs, urlencode
 
 import httpcore
+import httptools  # noqa: F401  (uvicorn's second parser, which PARSERS runs the stack under: missing, the run fails)
 import httpx
 import pytest
 from fastapi import FastAPI, Request
@@ -310,8 +311,6 @@ def _serve(core, name, app, parser):
 @pytest.fixture(scope='module', params=PARSERS)
 def stack(request):
     parser = request.param
-    if parser == 'httptools':
-        pytest.importorskip('httptools')
     core = ProxyCore(workers=4, name='egress-relay-test')
     core.start()
     state = {'hits': 0, 'finished': False}

@@ -51,6 +51,7 @@ from ai.egress.credential_types import CredentialTypes, credential_types
 from ai.egress.credentials_file import FileKeyringBackend
 from ai.egress.http_relay import render_auth
 from ai.egress.keyring import AccountRef, KeyringAdmin, keyring_backend, secret_fields, set_keyring_backend
+from ai.egress.rules import target_refusal
 from ai.egress.task_identity import KeyringAccountStore
 from ai.modules.task.commands import cmd_credentials
 from ai.modules.task.commands.cmd_credentials import (
@@ -1106,18 +1107,21 @@ async def test_scopes_that_are_no_list_of_names_are_refused(keyring, scopes):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('scope', ['a%62', '100%', 'docs%2Fpayroll'])
-async def test_a_scope_holding_an_escape_is_refused_wherever_a_connection_takes_one(keyring, scope):
-    # A server decodes "%" in a path before it routes: a connection allowing "a%62" would reach "ab"
+@pytest.mark.parametrize('scope', ['a%62', '100%', 'docs%2Fpayroll', 'a/b', 'a\\b', '.', '..'])
+async def test_a_scope_the_proxy_cannot_match_is_refused_wherever_a_connection_takes_one(keyring, scope):
+    # Allowed, it would validate and start, and every request to it would be refused: "a/b" spans two
+    # segments, and a server decodes "%" before it routes, so "a%62" would reach "ab"
     url = 'https://q.example.com'
     for subcommand, args, field in (
         ('create', _create_args(fields={'url': url, 'scopes': ['docs', scope]}), 'fields.scopes'),
         ('update', {'credentialId': 'own', 'fields': {'url': url, 'scopes': [scope]}}, 'fields.scopes'),
         ('allow', {'credentialId': 'own', 'scopes': ['docs', scope]}, 'scopes'),
     ):
-        with pytest.raises(TaskError, match='holds a name with "%"') as refused:
+        with pytest.raises(TaskError) as refused:
             await _call(_conn(), subcommand, **args)
         assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
+        # The one refusal every place that takes a target gives: the field, never the value
+        assert str(refused.value) == target_refusal(field)
     assert keyring.created == [] and keyring.updated == []
 
 
@@ -1848,7 +1852,7 @@ async def test_a_value_the_keyring_does_not_keep_is_the_commands_refusal_never_t
         await _call(_conn(), subcommand, **arguments)
 
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
-    assert 'The keyring does not take this' in str(refused.value)
+    assert str(refused.value).startswith('The keyring does not keep the ')
     assert 'pipeline_key' not in str(refused.value) and 'xxx' not in str(refused.value)
 
 

@@ -47,6 +47,7 @@ import { CloudAuthProvider } from '../../auth/CloudAuthProvider';
 import { ConfigManager } from '../../config';
 import { getLogger } from '../../shared/util/output';
 import { startPrefsMirror } from './prefsMirror';
+import { createSignOutEdge, credentialPresent } from '../../shared/util/signOutEdge';
 import type { WorkspaceStore } from 'shell/src/workspace/workspaceStore';
 
 /** The bus envelope key (must match shell busBridge.ts). */
@@ -185,11 +186,28 @@ export class BusHost {
 		this.connectionManager.on('shell:event', pushEvent);
 		this.disposables.push({ dispose: () => this.connectionManager.off('shell:event', pushEvent) });
 
-		const pushStatus = (): void => this.retained.publish('shell:status', this.statusTopic());
-		for (const event of ['shell:statusChange', 'shell:connected', 'shell:disconnected'] as const) {
-			this.connectionManager.on(event, pushStatus);
-			this.disposables.push({ dispose: () => this.connectionManager.off(event, pushStatus) });
-		}
+		// ORDER: the account publisher registers BEFORE the status one, so on a
+		// connection event the account crosses first and a realm's mirror holds
+		// it by the time its status delivery emits shell:connected (topics
+		// reach a realm in publish order, over one channel). Status first, a
+		// reconnect told every realm "connected" with the account still unknown.
+		//
+		// The sign-out EDGE (`client.logout`), in every connection mode: the
+		// realms hold an account and the development connection's credential
+		// (the cloud session, or the on-prem API key) is gone. The account
+		// topic cannot carry it alone: it goes null on every disconnect, a
+		// dropped network included. Checked when the account goes null and
+		// when the cloud session changes (a sign-out that keeps the
+		// connection up for a while); sent once per account. Each realm's
+		// ConnectionManager clears its account and emits shell:logout.
+		const auth = CloudAuthProvider.getInstance();
+		const signOutEdge = createSignOutEdge({
+			credentialPresent: () => {
+				const dev = ConfigManager.getInstance().getConfig().development;
+				return credentialPresent(dev.connectionMode ?? 'local', () => auth.isSignedIn(), dev.apiKey ?? '');
+			},
+			broadcast: () => this.broadcastEmitOp(CLIENT_LOGOUT_OP, {}),
+		});
 		// The account lands with the CONNECT handshake, but `shell:accountUpdate`
 		// only fires when the engine PUSHES a change (apaext_account) — so the
 		// connection events are what actually make the catalog available, and
@@ -206,10 +224,16 @@ export class BusHost {
 			if (sig === lastAccount) return;
 			lastAccount = sig;
 			this.retained.publish('shell:account', account);
+			void signOutEdge.accountPublished(account !== null);
 		};
 		for (const event of ['shell:accountUpdate', 'shell:statusChange', 'shell:connected', 'shell:disconnected'] as const) {
 			this.connectionManager.on(event, pushAccount);
 			this.disposables.push({ dispose: () => this.connectionManager.off(event, pushAccount) });
+		}
+		const pushStatus = (): void => this.retained.publish('shell:status', this.statusTopic());
+		for (const event of ['shell:statusChange', 'shell:connected', 'shell:disconnected'] as const) {
+			this.connectionManager.on(event, pushStatus);
+			this.disposables.push({ dispose: () => this.connectionManager.off(event, pushStatus) });
 		}
 		const pushServices = (): void => this.retained.publish('shell:services', this.connectionManager.getCachedServices() ?? null);
 		this.connectionManager.on('shell:servicesUpdated', pushServices);
@@ -229,7 +253,6 @@ export class BusHost {
 			dm.on(event, pushDeploy);
 			this.disposables.push({ dispose: () => dm.off(event, pushDeploy) });
 		}
-		const auth = CloudAuthProvider.getInstance();
 		const pushCloudAuth = (): void => {
 			void (async () => {
 				// Identity: the cloud-connected account's display name wins;
@@ -256,26 +279,10 @@ export class BusHost {
 		};
 		auth.onDidChange.on('changed', pushCloudAuth);
 		this.disposables.push({ dispose: () => auth.onDidChange.removeListener('changed', pushCloudAuth) });
-		// The sign-out EDGE, broadcast: the stored cloud session going away
-		// while the development connection, whose account every realm
-		// mirrors, is a cloud one. The `shell:account` topic cannot carry it:
-		// it goes null on every disconnect, a dropped network included. Each
-		// realm's ConnectionManager clears its account and emits shell:logout.
-		// The reads are chained, so two quick changes are compared in order.
-		let signedIn: boolean | null = null;
-		let signInReads: Promise<void> = auth.isSignedIn().then((now) => {
-			signedIn = now;
-		});
-		const pushSignOut = (): void => {
-			signInReads = signInReads.then(async () => {
-				const was = signedIn;
-				signedIn = await auth.isSignedIn();
-				const cloudDev = ConfigManager.getInstance().getConfig().development.connectionMode === 'cloud';
-				if (was === true && !signedIn && cloudDev) this.broadcastEmitOp(CLIENT_LOGOUT_OP, {});
-			});
-		};
-		auth.onDidChange.on('changed', pushSignOut);
-		this.disposables.push({ dispose: () => auth.onDidChange.removeListener('changed', pushSignOut) });
+		// A cloud session change may be a sign-out (the edge above)
+		const checkSignOut = (): void => void signOutEdge.credentialChanged();
+		auth.onDidChange.on('changed', checkSignOut);
+		this.disposables.push({ dispose: () => auth.onDidChange.removeListener('changed', checkSignOut) });
 		// The editor's telemetry setting, mirrored for the shell's telemetry
 		// host: in VS Code it is the ONE consent switch (no banner, no Privacy
 		// section) — webviews cannot read VS Code settings themselves. Retained,
@@ -303,9 +310,9 @@ export class BusHost {
 		this.disposables.push(configListener);
 
 		// Seed the topics so realms attaching before the first trigger event
-		// still replay a current snapshot.
-		pushStatus();
+		// still replay a current snapshot (the account first, as above).
 		pushAccount();
+		pushStatus();
 		pushServices();
 		pushDeploy();
 		pushCloudAuth();

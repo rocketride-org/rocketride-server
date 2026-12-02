@@ -53,6 +53,7 @@ from ai.egress.credentials_file import (
     FileKeyringBackend,
     StoredAccount,
 )
+from ai.egress.rules import target_refusal
 
 KEY = 'sk-live-0123456789-THIS-IS-THE-SECRET'  # gitleaks:allow (a fixture: the tests prove it never reaches the disk)
 
@@ -688,25 +689,29 @@ def test_an_accounts_scopes_hold_names_and_targets(ring):
     assert updated.scopes == ('docs',)
 
 
-@pytest.mark.parametrize('scope', ['a%62', '100%', 'docs%2Fpayroll'])
-def test_a_scope_holding_an_escape_is_refused_as_it_is_given(ring, path, scope):
-    # A server decodes "%" in a path before it routes: an account allowing "a%62" would reach "ab"
-    with pytest.raises(CredentialsInvalid, match='"%"') as refused:
+@pytest.mark.parametrize('scope', ['a%62', '100%', 'docs%2Fpayroll', 'a/b', 'a\\b', '.', '..'])
+def test_a_scope_the_proxy_cannot_match_is_refused_as_it_is_given(ring, path, scope):
+    # Allowed, every request to it would be refused: "a/b" spans two segments, and a server
+    # decodes "%" before it routes, so "a%62" would reach "ab"
+    with pytest.raises(CredentialsInvalid) as refused:
         ring.create(ORG, 'user', USER, 'qdrant', 'work', SECRET, scopes=['docs', scope])
-    assert refused.value.field == 'scopes'
+    # The one refusal every place that takes a target gives: the field, never the value
+    assert (refused.value.field, str(refused.value)) == ('scopes', target_refusal('scopes'))
     stored = ring.create(ORG, 'user', USER, 'qdrant', 'work', SECRET, scopes=['docs'])
-    with pytest.raises(CredentialsInvalid, match='"%"'):
+    with pytest.raises(CredentialsInvalid) as refused:
         ring.update(stored.id, org_id=ORG, scopes=[scope])
+    assert str(refused.value) == target_refusal('scopes')
     assert ring.get(stored.id).scopes == ('docs',)
 
 
-def test_a_scope_holding_an_escape_stored_before_it_was_refused_still_opens(ring, path):
+@pytest.mark.parametrize('scope', ['a%62', 'a/b', '..'])
+def test_a_scope_the_proxy_cannot_match_stored_before_it_was_refused_still_opens(ring, path, scope):
     # The keyring opens, the scope as it was: the proxy never matches it (rules.usable_target)
     stored = ring.create(ORG, 'user', USER, 'qdrant', 'work', SECRET, scopes=['docs'])
     content = _load(path)
-    content['accounts'][0]['scopes'] = ['a%62', 'docs']
+    content['accounts'][0]['scopes'] = sorted([scope, 'docs'])
     _save(path, content)
-    assert ring.get(stored.id).scopes == ('a%62', 'docs')
+    assert ring.get(stored.id).scopes == tuple(sorted([scope, 'docs']))
 
 
 # =============================================================================

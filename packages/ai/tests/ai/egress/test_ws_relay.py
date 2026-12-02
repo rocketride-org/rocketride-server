@@ -34,6 +34,7 @@ import socket
 import threading
 from unittest import mock
 
+import httptools  # noqa: F401  (uvicorn's second parser, which `parsed` serves the relay under: missing, the run fails)
 import httpx
 import pytest
 from fastapi import FastAPI, WebSocket
@@ -232,9 +233,7 @@ def stack():
 
 @pytest.fixture(scope='module', params=['h11', 'httptools'])
 def parsed(request, stack):
-    """The relay served under one uvicorn parser: ``{'parser', 'proxy'}``; httptools skipped where it is not installed."""
-    if request.param == 'httptools':
-        pytest.importorskip('httptools')
+    """The relay served under one uvicorn parser: ``{'parser', 'proxy'}``."""
     listener = _serve(stack['core'], f'http-{request.param}', stack['app'], request.param)
     return {'parser': request.param, 'proxy': f'http://127.0.0.1:{listener.port}'}
 

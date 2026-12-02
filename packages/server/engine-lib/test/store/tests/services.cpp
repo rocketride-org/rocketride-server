@@ -1129,6 +1129,12 @@ TEST_CASE("store::Services::credentialTypes") {
              "anthropic or gemini)"},
             {R"js({ "usage": "anthropic", "includeUsage": true })js"_json,
              "which the proxy does for the openai usage parser only"},
+            {R"js({ "usage": "", "includeUsage": true })js"_json,
+             "which the proxy does for the openai usage parser only"},
+            {R"js({ "usage": 1 })js"_json,
+             "\"usage\" that names no usage parser the proxy runs"},
+            {R"js({ "clientBase": 1 })js"_json,
+             "\"clientBase\" that is not a path starting with /"},
         };
         for (const auto &[change, expected] : broken) {
             auto type = ownType();
@@ -1198,6 +1204,15 @@ TEST_CASE("store::Services::credentialTypes") {
             parsed["clientBase"] = "/api/paas/v4";
             REQUIRE_NO_ERROR(resolveDefinition(credentialNode(parsed)));
         }
+
+        // An empty usage or base path is none, as the proxy reads it
+        auto empty = ownType();
+        empty["usage"] = "";
+        empty["clientBase"] = "";
+        auto emptyDef = resolveDefinition(credentialNode(empty));
+        REQUIRE_NO_ERROR(emptyDef);
+        CHECK(emptyDef->serviceSchema["credentials"]["usage"] == "");
+        CHECK(emptyDef->serviceSchema["credentials"]["clientBase"] == "");
 
         // A signer and the OAuth flows are named built-ins: the engine reads
         // their shape, and the proxy keeps a type that needs one it does not

@@ -233,6 +233,39 @@ test('a sign-out while the page is open drops the data at once and shows no serv
 	assert.equal(host.signedOut, null);
 });
 
+test('an operation still running at a sign-out answers its caller, and loads nothing after it', async () => {
+	// Adding a connection waits until released, so the sign-out lands while it runs
+	const seeded = createMemoryAgentConnectionsApi(seedFor('admin'));
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const { store, host } = hostedStore({
+		...seeded,
+		createConnection: async (input) => {
+			await gate;
+			return seeded.createConnection(input);
+		},
+	});
+	store.subscribe(() => undefined);
+	await settle();
+	assert.ok(store.getState().data);
+
+	// The person signs out mid-add; the realm still reports their account (the worst case: its reload would read them)
+	const adding = store.actions.create({ type: 'qdrant', level: { kind: 'user' }, name: 'late-vectors', fields: { url: 'https://late.example:6333' }, secretFields: { apikey: 'late-key-1234' } });
+	assert.ok(host.signedOut);
+	host.signedOut();
+	release();
+	const created = await adding;
+	await settle();
+
+	// The caller has its answer; the store stays signed out, with no one's data
+	assert.equal(created.name, 'late-vectors');
+	assert.equal(store.getState().phase, 'offline');
+	assert.equal(store.getState().data, null);
+	assert.deepEqual(store.entries().map((entry) => entry.title), ['Not connected']);
+});
+
 test('a reconnect as the same person reloads in place: the data, and the panels over it, stay', async () => {
 	const { store, host } = hostedStore(createMemoryAgentConnectionsApi(seedFor('admin')));
 	// Every state a page would draw, from the first load on
@@ -253,6 +286,57 @@ test('a reconnect as the same person reloads in place: the data, and the panels 
 	// The last listener stops listening for the session
 	stop();
 	assert.equal(host.sessionChanged, null);
+});
+
+test('a reconnect whose connect arrives before its account (VS Code) keeps the data, and never stamps it with nobody', async () => {
+	const { store, host } = hostedStore(createMemoryAgentConnectionsApi(seedFor('admin')));
+	const seen: Array<IStoreState['data']> = [];
+	store.subscribe(() => seen.push(store.getState().data));
+	await settle();
+	const loaded = store.getState().data;
+	assert.equal(loaded?.identity, 'rod/acme');
+	seen.length = 0;
+
+	// The connection dropped and came back: the realm says connected while its account is not known yet
+	host.identity = null;
+	assert.ok(host.sessionChanged);
+	host.sessionChanged();
+	await settle();
+	// Nothing dropped and nothing reloaded: the same data, untouched
+	assert.equal(store.getState().data, loaded);
+	assert.ok(seen.every((data) => data !== null));
+
+	// The account arrives as the same person: a reload in place, stamped with them
+	host.identity = 'rod/acme';
+	host.sessionChanged();
+	await settle();
+	assert.ok(seen.length > 0);
+	assert.ok(seen.every((data) => data !== null && data.identity === 'rod/acme'));
+	assert.equal(store.getState().phase, 'ready');
+	assert.notEqual(store.getState().data, loaded);
+});
+
+test('a page opened before the account is known waits for it, and loads nothing stamped with nobody', async () => {
+	const { store, host } = hostedStore(createMemoryAgentConnectionsApi(seedFor('admin')));
+	host.identity = null;
+	const seen: Array<IStoreState['data']> = [];
+	store.subscribe(() => seen.push(store.getState().data));
+	await settle();
+	// Connected, but not yet as anyone: loading, nothing read
+	assert.equal(store.getState().phase, 'loading');
+	assert.equal(store.getState().data, null);
+	// A Retry meanwhile waits too
+	await store.reload();
+	assert.equal(store.getState().data, null);
+
+	// The account arrives: the load runs, stamped with whom it is for
+	host.identity = 'rod/acme';
+	assert.ok(host.sessionChanged);
+	host.sessionChanged();
+	await settle();
+	assert.equal(store.getState().phase, 'ready');
+	assert.equal(store.getState().data?.identity, 'rod/acme');
+	assert.ok(seen.every((data) => data === null || data.identity === 'rod/acme'));
 });
 
 test('another person or workspace drops the last one’s data before the reload; an ordinary reload keeps it', async () => {

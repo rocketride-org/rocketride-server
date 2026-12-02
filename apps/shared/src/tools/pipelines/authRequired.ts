@@ -178,8 +178,9 @@ export function authOfferOf(err: unknown, pipelineName: string): IAuthOffer | nu
 	const raw = err instanceof Error ? err.message : (err as { message?: unknown }).message;
 	const detail = nodes.length === 0 && typeof raw === 'string' ? raw.trim() : '';
 
-	// Step 4: what happened and where it is fixed, naming the pipeline
-	const name = pipelineName.trim() || 'This pipeline';
+	// Step 4: what happened and where it is fixed, naming the agent (the
+	// word people read for a pipeline)
+	const name = pipelineName.trim() || 'This agent';
 	const what = nodes.length === 1 ? 'one node has no connection it may use. Choose its connection' : 'some nodes have no connection they may use. Choose their connections';
 	return {
 		title: 'Connections required',

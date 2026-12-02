@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pytest
 
-from ai.egress.rules import RuleSet, parse_rules, path_ambiguity, scopes_alternation
+from ai.egress.rules import RuleSet, parse_rules, path_ambiguity, scopes_alternation, target_refusal, usable_target
 
 GET, POST, PUT, DELETE = 'GET', 'POST', 'PUT', 'DELETE'
 
@@ -173,6 +173,19 @@ def test_a_target_holding_an_escape_is_never_matched(target, path):
     # Beside it, the connection's other targets are matched as ever
     assert _permits(QDRANT, GET, '/collections/docs/points', targets=(target, 'docs'))
     assert not _permits(QDRANT, GET, path, targets=(target, 'docs'))
+
+
+@pytest.mark.parametrize('name', ['docs', 'My Collection', 'gmail.send', 'a.b', '...', 'Ünïcode'])
+def test_a_name_that_is_one_path_segment_is_a_usable_target(name):
+    assert usable_target(name)
+
+
+def test_the_refusal_of_a_target_names_the_field_never_the_value():
+    for field in ('scopes', 'fields.scopes', '"collection"'):
+        refusal = target_refusal(field)
+        assert refusal.startswith(f'{field} holds a name the egress proxy cannot match in a path')
+    # Every kind of name usable_target refuses is named in it, so a person knows what to change
+    assert all(f'"{part}"' in target_refusal('scopes') for part in ('/', '\\', '%', '.', '..'))
 
 
 def test_scopes_become_one_group_whatever_the_author_wrote_around_them():

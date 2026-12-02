@@ -43,8 +43,11 @@
 // update each compare it with the host's identity now: another identity's
 // data is dropped before the reload; the same identity's stays on screen
 // while it reloads, so an open panel, and what is typed in it, survive a
-// reconnect. A sign-out is an identity change to nobody: the data goes at
-// once and the group shows no server to ask.
+// reconnect. An identity the host does not know yet (a VS Code reconnect,
+// whose connect arrives before its account) is no one's: a connect then
+// changes nothing and loads nothing, and the account event that follows
+// decides. A sign-out (its own event) is the identity change to nobody: the
+// data goes at once and the group shows no server to ask.
 // =============================================================================
 
 import { credentialTypeLabel, errorMessage } from './connectionForm';
@@ -71,7 +74,7 @@ export interface IAgentConnectionsData {
 	types: IConnectionType[];
 	/** Every connection the caller sees. */
 	connections: IConnection[];
-	/** Whom it was loaded for: the host's identity key when the load began, null when the host gives none. */
+	/** Whom it was loaded for: the host's identity key when the load began (never null for a host that names identities), null when the host gives none. */
 	identity: string | null;
 }
 
@@ -148,8 +151,10 @@ export interface IAgentConnectionsStoreOptions {
 	getApi: () => AgentConnectionsApi | null;
 	/**
 	 * Who the seam answers for now: a key naming the signed-in person and
-	 * their workspace, or null when no one is. Data loaded for another key is
-	 * dropped, never shown; without this, data is never dropped.
+	 * their workspace, or null while it is not known (no account yet, as
+	 * during a reconnect). Data loaded for another key is dropped, never
+	 * shown; while it is null nothing loads, and a connect drops nothing.
+	 * Without this, data is never dropped.
 	 */
 	identity?: () => string | null;
 	/**
@@ -321,6 +326,7 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 	const listeners = new Set<() => void>();
 	let stopSession: (() => void) | null = null;
 	let loadSeq = 0;
+	let signOuts = 0;
 	let cached: { state: IStoreState; active: string | null; entries: INavEntry[] } | null = null;
 
 	/** Replaces the state and tells every listener. */
@@ -335,10 +341,18 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 		// Step 1: every reload supersedes the loads still in flight, an offline one included;
 		// no server to ask is a state of its own, not an error
 		const seq = ++loadSeq;
-		const identity = options.identity?.() ?? null;
 		const api = options.getApi();
 		if (!api) {
 			set({ phase: 'offline', error: null });
+			return;
+		}
+
+		// Whom it reads for. A host that names identities but does not know this one yet (a reconnect
+		// whose account has not arrived) is waited for: its account event reloads, so no data is ever
+		// stamped with nobody. Null is that host's "not known yet"; a sign-out is onSignOut's.
+		const identity = options.identity ? options.identity() : null;
+		if (options.identity && identity === null) {
+			set({ phase: 'loading', error: null });
 			return;
 		}
 		set({ phase: 'loading', error: null });
@@ -357,7 +371,9 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 	/**
 	 * Drops data read for someone else: a sign-in as another person, or a
 	 * workspace switch, whether Settings was open or closed when it happened.
-	 * Data of the same identity stays, so a reconnect reloads in place.
+	 * Data of the same identity stays, so a reconnect reloads in place. On a
+	 * page opening, an identity not known yet keeps no data either: nothing
+	 * is open to lose, and nothing would vouch for whose it is.
 	 */
 	const dropForeignData = (): void => {
 		if (!state.data || !options.identity) return;
@@ -366,11 +382,13 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 
 	/**
 	 * The person signed out: nobody's data is shown. No reload follows (the
-	 * session still open for a moment answers for the person leaving), and
-	 * the sequence moves on so no load in flight lands afterwards.
+	 * session still open for a moment answers for the person leaving), the
+	 * sequence moves on so no load in flight lands afterwards, and the count
+	 * tells an operation still running that its reload is no longer wanted.
 	 */
 	const signedOut = (): void => {
 		++loadSeq;
+		++signOuts;
 		set({ phase: 'offline', error: null, data: null });
 	};
 
@@ -384,8 +402,10 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 		// No server, no change; a refusal rejects before the reload; a success reloads, then answers
 		const api = options.getApi();
 		if (!api) throw new Error('Not connected to a server');
+		const signOutsBefore = signOuts;
 		const result = await operation(api);
-		await reload();
+		// A sign-out while it ran leaves no one to reload for: the result still answers, the store stays signed out
+		if (signOuts === signOutsBefore) await reload();
 		return result;
 	};
 
@@ -406,6 +426,9 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 				dropForeignData();
 				void reload();
 				const stopChange = options.onSessionChange?.(() => {
+					// An identity not known yet (a VS Code reconnect: its connect arrives before its account)
+					// is no one's: nothing is dropped or reloaded, and the account event that follows decides
+					if (options.identity && options.identity() === null) return;
 					dropForeignData();
 					void reload();
 				});

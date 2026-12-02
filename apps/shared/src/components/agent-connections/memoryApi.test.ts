@@ -33,6 +33,7 @@ import { test } from 'node:test';
 import type { ServiceProperty } from 'rocketride';
 
 import { createMemoryAgentConnectionsApi } from './memoryApi';
+import { buildConnectionCreate } from './model';
 import { DEV, DS, TYPES, seedFor } from './testSeed';
 
 // =============================================================================
@@ -175,6 +176,20 @@ test('a create is refused as the server refuses it: one secret field, only decla
 	assert.equal((await api.listConnections()).some((connection) => connection.name === 'vectors'), false);
 	// Well formed, it is added
 	assert.equal((await create(QDRANT_FIELDS, QDRANT_KEY)).name, 'vectors');
+});
+
+test('a sign-in’s grant is a secret field, as the form sends it', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const google = TYPES.find((type) => type.type === 'google')!;
+	// The form's own create for Google's user sign-in: the grant goes among the secret fields
+	const input = buildConnectionCreate('google', { kind: 'user' }, 'mine', google.fields!, { authType: 'user', user: { userAuth: 'grant-token' } });
+	assert.deepEqual(input.secretFields, { 'user.userAuth': 'grant-token' });
+	const created = await api.createConnection(input);
+	assert.deepEqual(created.secretsSet, ['user.userAuth']);
+	assert.deepEqual(api.secretsOf(created.id), { 'user.userAuth': 'grant-token' });
+	// Sent in the clear instead, it is no plain field of the type
+	await assert.rejects(api.createConnection({ ...input, name: 'mine-2', fields: { authType: 'user', 'user.userAuth': 'grant-token' }, secretFields: { 'user.userAuth': 'x' } }), /cannot be both a secret field and a field/);
+	await assert.rejects(api.createConnection({ type: 'google', level: { kind: 'user' }, name: 'mine-3', fields: { authType: 'user', 'user.userAuth': 'grant-token' }, secretFields: { 'service.adminEmail': 'a@b.c' } }), /fields names user\.userAuth: no field of a google connection/);
 });
 
 test('an update replaces the one secret, and is checked as a create is', async () => {
