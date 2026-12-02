@@ -1759,6 +1759,7 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 			hasFocus: (el) => document.activeElement === el,
 			focusIsFree: () => !document.activeElement || document.activeElement === document.body,
 			rows: () => displayRows(table),
+			activeRows: () => table.getRows('active'),
 			focusRow,
 			focusHolder: () => containerRef.current?.querySelector<HTMLElement>(':scope > .tabulator-tableholder')?.focus(),
 		});
@@ -1937,7 +1938,7 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 		const table = tableRef.current;
 		const target = e.target as HTMLElement;
 		if (!table || !target.classList.contains('tabulator-row')) return;
-		rowFocusRef.current = rowFocusOf(target, displayRows(table)) ?? rowFocusRef.current;
+		rowFocusRef.current = rowFocusOf(target, displayRows(table), table.getRows('active')) ?? rowFocusRef.current;
 	};
 
 	/** Row keys on a focused row or the row holder (rowKeyboardWiring.ts). */

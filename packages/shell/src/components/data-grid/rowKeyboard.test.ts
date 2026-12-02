@@ -9,7 +9,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyRowKey, focusAfterRemoval, keyboardGridAttributes, nextRowIndex, pageStep, resolveFocusIndex, retainedRowIndexes } from './rowKeyboard';
+import { classifyRowKey, focusAfterRemoval, keyboardGridAttributes, nextRowIndex, pageStep, resolveFocusIndex, resolveRefocus, retainedRowIndexes } from './rowKeyboard';
 
 const both = { activatable: true, selectable: true };
 
@@ -190,6 +190,40 @@ test('a missing key never matches a keyless row', () => {
 
 test('focus has no target once every row is gone', () => {
 	assert.equal(resolveFocusIndex({ index: 0, key: 'a' }, []), -1);
+});
+
+// ── resolveRefocus ───────────────────────────────────────────────────────────
+
+/** Keys from..to inclusive. */
+function range(from: number, to: number): number[] {
+	return Array.from({ length: to - from + 1 }, (_, i) => from + i);
+}
+
+test('a removed row alone on the last page hands focus to the row before it once the grid falls back a page', () => {
+	// 21 rows, 10 a page: row 21 (order 20) is removed and page 2 shows 11-20.
+	assert.equal(resolveRefocus({ index: 0, key: 21, order: 20 }, range(11, 20), range(1, 20)), 9);
+});
+
+test('a removed row hands focus to the row now in its place, even when that row came from the next page', () => {
+	const page2 = [...range(11, 14), ...range(16, 21)];
+	assert.equal(resolveRefocus({ index: 4, key: 15, order: 14 }, page2, [...range(1, 14), ...range(16, 21)]), 4);
+});
+
+test('while the page shown is empty but rows remain, refocus waits for the page fallback', () => {
+	assert.equal(resolveRefocus({ index: 0, key: 21, order: 20 }, [], range(1, 20)), 'wait');
+});
+
+test('refocus has no target once every row is gone', () => {
+	assert.equal(resolveRefocus({ index: 0, key: 1, order: 0 }, [], []), -1);
+});
+
+test('a surviving row is followed by key, on whatever page it is shown', () => {
+	assert.equal(resolveRefocus({ index: 3, key: 4, order: 3 }, [9, 4, 7], range(1, 9)), 1);
+});
+
+test('without a known order, or without keys, refocus falls back to the position on the page', () => {
+	assert.equal(resolveRefocus({ index: 1, key: 'b' }, ['a', 'c', 'd'], ['a', 'c', 'd']), 1);
+	assert.equal(resolveRefocus({ index: 2, key: undefined, order: 12 }, [undefined, undefined], [undefined, undefined]), 1);
 });
 
 // ── retainedRowIndexes ───────────────────────────────────────────────────────

@@ -225,10 +225,11 @@ test('a move key on an empty grid is swallowed without focusing anything', () =>
 
 // ── rowFocusOf / focusRow ───────────────────────────────────────────────────
 
-test('a focused row element is remembered with its position and key', () => {
-	const rows = fakeRows('a', 'b', 'c');
-	assert.deepEqual(rowFocusOf(rows[1].el, rows), { el: rows[1].el, index: 1, key: 'b' });
-	assert.equal(rowFocusOf(holder, rows), null);
+test('a focused row element is remembered with its position on the page, its key and its order among all rows', () => {
+	const all = fakeRows('x', 'y', 'a', 'b', 'c');
+	const page = all.slice(2);
+	assert.deepEqual(rowFocusOf(page[1].el, page, all), { el: page[1].el, index: 1, key: 'b', order: 3 });
+	assert.equal(rowFocusOf(holder, page, all), null);
 });
 
 test('focusRow scrolls the row in, then focuses it without making it a tab stop', async () => {
@@ -243,11 +244,17 @@ test('focusRow scrolls the row in, then focuses it without making it a tab stop'
 
 // ── createRowFocusKeeper ────────────────────────────────────────────────────
 
-function keeperHost(initial: IFakeRow[], focusedIndex: number) {
+/**
+ * A grid showing `initial` (all of its rows unless `all` is given) with the
+ * row at `focusedIndex` focused; `order` is that row's position in `all`.
+ */
+function keeperHost(initial: IFakeRow[], focusedIndex: number, all: IFakeRow[] = initial) {
+	const focused = focusedIndex >= 0 ? initial[focusedIndex] : null;
 	const state = {
 		rows: initial,
-		remembered: (focusedIndex >= 0 ? { el: initial[focusedIndex].el, index: focusedIndex, key: initial[focusedIndex].key } : null) as RememberedRowFocus | null,
-		active: (focusedIndex >= 0 ? initial[focusedIndex].el : null) as unknown,
+		all,
+		remembered: (focused ? { el: focused.el, index: focusedIndex, key: focused.key, order: all.indexOf(focused) } : null) as RememberedRowFocus | null,
+		active: (focused ? focused.el : null) as unknown,
 		calls: [] as string[],
 	};
 	const host = {
@@ -255,20 +262,68 @@ function keeperHost(initial: IFakeRow[], focusedIndex: number) {
 		hasFocus: (el: unknown) => state.active === el,
 		focusIsFree: () => state.active === null,
 		rows: () => state.rows,
+		activeRows: () => state.all,
 		focusRow: (row: IFakeRow) => state.calls.push(`row:${String(row.key)}`),
 		focusHolder: () => state.calls.push('holder'),
 	};
 	return { state, host };
 }
 
-/** A redraw as Tabulator runs it: the old row elements leave the DOM, so focus drops to the body. */
-function redraw(keeper: ReturnType<typeof createRowFocusKeeper>, state: { rows: IFakeRow[]; active: unknown }, rows: IFakeRow[]): void {
+/**
+ * A redraw as Tabulator runs it: the old row elements leave the DOM, so focus
+ * drops to the body. `all` is every row after it (default: the rows shown).
+ */
+function redraw(keeper: ReturnType<typeof createRowFocusKeeper>, state: { rows: IFakeRow[]; all: IFakeRow[]; active: unknown }, rows: IFakeRow[], all: IFakeRow[] = rows): void {
 	keeper.capture();
 	keeper.renderStarted();
 	state.rows = rows;
+	state.all = all;
 	state.active = null;
 	keeper.renderComplete();
 }
+
+/** 21 rows, 10 a page, page 3 shown: row 21 alone, focused. */
+function lastPageAlone() {
+	const all = fakeRows(...Array.from({ length: 21 }, (_, i) => i + 1));
+	return { all, ...keeperHost([all[20]], 0, all) };
+}
+
+test('replacing the rows without the row alone on the last page focuses the row before it on the page shown next', () => {
+	const { all, state, host } = lastPageAlone();
+	// The replace falls back to page 2 in the same render.
+	redraw(createRowFocusKeeper(host), state, all.slice(10, 20), all.slice(0, 20));
+	assert.deepEqual(state.calls, ['row:20']);
+});
+
+test('deleting the row alone on the last page waits for the page fallback, then focuses the row before it', () => {
+	const { all, state, host } = lastPageAlone();
+	const keeper = createRowFocusKeeper(host);
+	// deleteRow: Tabulator drops the row from its lists, then redraws the emptied page.
+	state.all = all.slice(0, 20);
+	keeper.renderStarted();
+	state.rows = [];
+	state.active = null;
+	keeper.renderComplete();
+	assert.deepEqual(state.calls, []);
+	// Then it falls back to page 2.
+	keeper.renderStarted();
+	state.rows = all.slice(10, 20);
+	keeper.renderComplete();
+	assert.deepEqual(state.calls, ['row:20']);
+});
+
+test('a page that stays empty after the one wait sends focus to the row holder', () => {
+	const { all, state, host } = lastPageAlone();
+	const keeper = createRowFocusKeeper(host);
+	state.all = all.slice(0, 20);
+	keeper.renderStarted();
+	state.rows = [];
+	state.active = null;
+	keeper.renderComplete();
+	keeper.renderStarted();
+	keeper.renderComplete();
+	assert.deepEqual(state.calls, ['holder']);
+});
 
 test('removing the focused middle row focuses the row that moved into its place', () => {
 	const rows = fakeRows(1, 2, 3);

@@ -768,7 +768,9 @@ on a control inside a row (an action button) are left alone. When a redraw drops
 the focused row (data replace, sort, filter, page turn, `deleteRow`), focus
 returns to the same row if its Tabulator index value (`id` unless
 `options.index` names another field) is still displayed, else to the row
-now in its place, else to the row before. Selected rows carry
+now in its place, else to the row before. On a paginated grid that order
+runs across pages: removing the only row of the last page focuses the last
+row of the page the grid falls back to. Selected rows carry
 `aria-selected`. A data replace keeps the selected rows whose index value is
 still present and reports through `onSelectionChange` only when the set
 changed; rows without one are dropped. A local page turn keeps the

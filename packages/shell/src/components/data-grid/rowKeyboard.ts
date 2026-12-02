@@ -36,6 +36,8 @@ export interface IRowFocus {
 	index: number;
 	/** The row's Tabulator index value (`id` by default); null or undefined when the row has none. */
 	key: unknown;
+	/** Position among all the grid's rows in display order, across pages; absent when unknown. */
+	order?: number;
 }
 
 /**
@@ -157,6 +159,35 @@ export function resolveFocusIndex(prev: IRowFocus, keys: readonly unknown[]): nu
 		if (kept >= 0) return kept;
 	}
 	return focusAfterRemoval(prev.index, keys.length);
+}
+
+/**
+ * The row to refocus after a redraw that may also have changed the page.
+ * The same row when it is shown. When its keyed row is gone, the row now in
+ * its place in the whole row order, else the row before, as long as that row
+ * is shown: a removal on a later page can send the grid back a page, so the
+ * neighbour is found in the whole order rather than on the page. While the
+ * page shown is empty but rows remain, Tabulator is about to fall back a
+ * page, so the answer is to wait for that render. Otherwise the neighbour by
+ * position on the page shown.
+ *
+ * @param prev - The focused row before the redraw.
+ * @param shownKeys - Keys of the rows shown after it (the current page).
+ * @param allKeys - Keys of all the grid's rows after it, in display order, across pages.
+ * @returns The index into the rows shown, -1 when no rows are left, or 'wait'.
+ */
+export function resolveRefocus(prev: IRowFocus, shownKeys: readonly unknown[], allKeys: readonly unknown[]): number | 'wait' {
+	if (prev.key != null) {
+		const kept = shownKeys.indexOf(prev.key);
+		if (kept >= 0) return kept;
+		if (prev.order !== undefined && prev.order >= 0 && allKeys.length > 0 && !allKeys.includes(prev.key)) {
+			const neighbour = allKeys[Math.min(prev.order, allKeys.length - 1)];
+			const shown = neighbour == null ? -1 : shownKeys.indexOf(neighbour);
+			if (shown >= 0) return shown;
+		}
+	}
+	if (shownKeys.length === 0 && allKeys.length > 0) return 'wait';
+	return focusAfterRemoval(prev.index, shownKeys.length);
 }
 
 /**
