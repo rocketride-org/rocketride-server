@@ -10,15 +10,33 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { DropZone, type IDropZoneProps } from './DropZone';
 import type { IDropEntry, IDroppedFile } from './droppedFiles';
 
-/** Renders a DropZone and returns its root element's drop handler. */
-function dropHandler(props: IDropZoneProps): (event: unknown) => void {
+type ZoneElement = React.ReactElement<{ onDrop: (event: unknown) => void; children: React.ReactNode }>;
+
+/** Renders a DropZone and returns its root element. */
+function renderZone(props: IDropZoneProps): ZoneElement {
 	let element: React.ReactElement | null = null;
 	function Probe(): React.ReactElement {
 		element = DropZone(props);
 		return element;
 	}
 	renderToStaticMarkup(<Probe />);
-	return (element as unknown as React.ReactElement<{ onDrop: (event: unknown) => void }>).props.onDrop;
+	return element as unknown as ZoneElement;
+}
+
+/** Renders a DropZone and returns its root element's drop handler. */
+function dropHandler(props: IDropZoneProps): (event: unknown) => void {
+	return renderZone(props).props.onDrop;
+}
+
+/** Renders a DropZone and returns its hidden file input's change handler. */
+function pickHandler(props: IDropZoneProps): (event: unknown) => void {
+	const input = React.Children.toArray(renderZone(props).props.children).find((child) => React.isValidElement(child) && child.type === 'input');
+	return (input as React.ReactElement<{ onChange: (event: unknown) => void }>).props.onChange;
+}
+
+/** A change event from the picker carrying `files`. */
+function pickEvent(files: File[]): { target: { files: File[]; value: string } } {
+	return { target: { files, value: 'picked' } };
 }
 
 const folder: IDropEntry = {
@@ -60,4 +78,21 @@ test('without onDroppedFiles the drop goes to onFiles as before', () => {
 	let received: unknown = null;
 	dropHandler({ title: 'Drop', onFiles: (files) => (received = files) })(event);
 	assert.equal(received, (event.dataTransfer as { files: unknown }).files);
+});
+
+test('with onDroppedFiles picked files arrive there and onFiles is not called', () => {
+	let received: IDroppedFile[] = [];
+	let onFilesCalls = 0;
+	const event = pickEvent([new File(['a'], 'a.txt'), new File(['b'], 'b.txt')]);
+	pickHandler({ title: 'Drop', onFiles: () => onFilesCalls++, onDroppedFiles: (files) => (received = files) })(event);
+	assert.deepEqual(received.map((f) => f.path), ['a.txt', 'b.txt']);
+	assert.equal(onFilesCalls, 0);
+	assert.equal(event.target.value, '');
+});
+
+test('without onDroppedFiles picked files go to onFiles', () => {
+	const event = pickEvent([new File(['a'], 'a.txt')]);
+	let received: unknown = null;
+	pickHandler({ title: 'Drop', onFiles: (files) => (received = files) })(event);
+	assert.equal(received, event.target.files);
 });
