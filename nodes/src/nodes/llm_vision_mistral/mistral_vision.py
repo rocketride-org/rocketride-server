@@ -23,7 +23,6 @@
 
 import os
 import time
-import base64
 from depends import depends  # type: ignore
 from typing import Any, Dict, Tuple
 from ai.common.schema import Answer, Question
@@ -101,40 +100,39 @@ class Chat(ChatBase):
             return 60
 
     def _validateImageInput(self, image_data: str) -> bool:
-        """Validate image input format and size."""
+        """
+        Tell whether an image input is one the node sends to Mistral.
+
+        Only two forms are accepted: an ``http://`` or ``https://`` URL, which
+        Mistral fetches (the engine never does), and a ``data:image/...`` or
+        ``data:application/...`` URI. Anything else, a local file path or a
+        ``file://`` URL included, is refused here, before any file-system
+        call: whoever controls the input must not get the node to read a file
+        the engine can read and upload it.
+        """
         if not image_data or not image_data.strip():
             return False
         if image_data.startswith(('http://', 'https://')):
             return True
         if image_data.startswith('data:image/') or image_data.startswith('data:application/'):
             return True
-        if os.path.exists(image_data):
-            file_size = os.path.getsize(image_data)
-            if file_size > 10 * 1024 * 1024:
-                return False
-            return True
         return False
 
     def _processImageInput(self, image_data: str) -> Dict[str, Any]:
-        """Process image input and return the appropriate format for Mistral API."""
-        if image_data.startswith(('http://', 'https://')):
-            return {'type': 'image_url', 'image_url': image_data}
-        if image_data.startswith('data:image/') or image_data.startswith('data:application/'):
-            return {'type': 'image_url', 'image_url': image_data}
-        if os.path.exists(image_data):
-            with open(image_data, 'rb') as image_file:
-                image_bytes = image_file.read()
-                ext = os.path.splitext(image_data)[1].lower()
-                mime_type = {
-                    '.jpg': 'image/jpeg',
-                    '.jpeg': 'image/jpeg',
-                    '.png': 'image/png',
-                    '.gif': 'image/gif',
-                    '.webp': 'image/webp',
-                }.get(ext, 'image/jpeg')
-                base64_image = base64.b64encode(image_bytes).decode('utf-8')
-                return {'type': 'image_url', 'image_url': f'data:{mime_type};base64,{base64_image}'}
-        raise ValueError('Invalid image input format. Please provide a valid URL, base64 encoded image, or file path.')
+        """
+        Return the image input as Mistral's image part, passed through unchanged.
+
+        Raises:
+            ValueError: The input is not an http(s) URL or a data: URI. A
+                local file path is not accepted, and is refused before any
+                file-system call.
+        """
+        if not self._validateImageInput(image_data):
+            raise ValueError(
+                'Invalid image input: the image must be an http(s) URL or a data: URI; '
+                'a local file path is not accepted.'
+            )
+        return {'type': 'image_url', 'image_url': image_data}
 
     def getTokens(self, value: str) -> int:
         """Count tokens using the official Mistral tokenizer SDK, for the call's model."""
