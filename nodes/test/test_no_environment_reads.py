@@ -66,7 +66,7 @@ EXEMPT: Dict[Tuple[str, str], str] = {
     ('test_doors/IInstance.py', 'os.environ'): 'the doors probe lists the environment variable names a task can see',
     # The RR_TEST_MS_* stand-in for the engine_tests; T4 (named-pipes/298) moves the node to the
     # egress proxy and removes the seam with it
-    ('msservices/src/msConnector/MsConnector.hpp', 'std::getenv(variable)'): 'the Graph stand-in seam, removed by T4',
+    ('msservices/src/ms_connector/ms_connector.hpp', 'std::getenv(variable)'): 'the Graph stand-in seam, removed by T4',
 }
 
 #: The ``os`` names that read or change the environment.

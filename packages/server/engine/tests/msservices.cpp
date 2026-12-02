@@ -1021,7 +1021,7 @@ TEST_CASE(
     //  - SyncEntryStack::push / path(): the object's path is the stacked
     //    entries' names, site/drive/folders/name; its unique URL the stacked
     //    uniqueNames, under the protocol's root;
-    //  - Pipeline.cpp ScanDirect::addScanObject: url = toUrl(protocol, path).
+    //  - pipeline.cpp ScanDirect::addScanObject: url = toUrl(protocol, path).
     using namespace msservices_test;
     ServedApp app;
     auto parent = std::make_shared<Shared<Text>>();
@@ -1895,12 +1895,12 @@ TEST_CASE(
     // "internal", "network"; services.cpp:4871-4872 is the one flag that
     // sets PROTOCOL_CAPS::SYNC). So Scanner::addEntry takes its non-sync
     // branch: the object's path is currentPath / name (scan.cpp:113) and
-    // ScanDirect::addScanObject sets its URL from it (Pipeline.cpp:68-71);
+    // ScanDirect::addScanObject sets its URL from it (pipeline.cpp:68-71);
     // the entry stack, which alone sets a unique URL (scan.cpp:69-73,
-    // syncEntryStack.hpp patchEntry), is used only for a sync endpoint
+    // sync_entry_stack.hpp patchEntry), is used only for a sync endpoint
     // (scan.cpp:51). The node sets uniqueName and parentUniqueName, never a
     // unique URL. stat began with object.uniqueUrl().path(), and Url::path()
-    // throws on an unset URL (Url.hpp:230), inside noexcept
+    // throws on an unset URL (url.hpp:230), inside noexcept
     using namespace msservices_test;
     ServedApp app;
     test::StandInProxy graph{[](const test::StandInRequest &request) {

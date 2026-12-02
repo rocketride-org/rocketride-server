@@ -186,13 +186,13 @@ standalone catalog nodes.
    - **`<path>.IInstance` is required.** `IPythonInstanceBase` imports
      `nodes.my_node.IInstance` and reads the `IInstance` class from it; a package
      without `IInstance.py` fails to load
-     (`packages/server/infra/src/store/python/python-instance.cpp`).
+     (`packages/server/infra/src/store/python/python_instance.cpp`).
    - **`<path>.IGlobal` is optional.** When the pipeline runs, `IPythonGlobalBase`
      imports `nodes.my_node.IGlobal` if the file exists; an `IGlobal.py` that
      does not define `IGlobal` is an error. Without the file the engine uses
      `rocketlib.IGlobalBase`, which still resolves the node's configuration, so
      `self.settings` works in a node that ships only `IInstance.py`
-     (`python-global.cpp`). The engine instantiates the global once per
+     (`python_global.cpp`). The engine instantiates the global once per
      pipeline, injects `IEndpoint` and `glb`, and calls `beginGlobal()` /
      `endGlobal()` around the run. After a successful task initialization,
      teardown runs even when execution fails or is cancelled; an execution
@@ -215,7 +215,7 @@ standalone catalog nodes.
      import-light (`rocketlib`, the standard library, light clients).
    - **`<path>.IEndpoint` is required for a node that registers as an
      endpoint** (a source); `IPythonEndpointBase` imports it the same way
-     (`python-endpoint.cpp`). Filters do not need one.
+     (`python_endpoint.cpp`). Filters do not need one.
 
    There is no `process()` entry point and no node class beyond these.
 

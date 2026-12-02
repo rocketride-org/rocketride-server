@@ -456,7 +456,7 @@ def test_flush_ends_a_complete_stream_before_the_nodes_own_flush(warnings, cls, 
 
 
 def _engine_hooks(cls):
-    """The per-object hooks the engine calls on a node class, as python-instance.cpp probes them.
+    """The per-object hooks the engine calls on a node class, as python_instance.cpp probes them.
 
     A name counts only where the class overrides ``IInstanceBase``'s; the flush pass calls ``flush``, or
     ``closing`` when the class defines no ``flush``, or nothing.

@@ -281,7 +281,7 @@ TEST_CASE("egress: no log line carries the token") {
         // nobody had to think about them. With nothing sealing, a stored
         // value is the credential, and three places would have printed it:
         // the task's own config line (task.cpp), and both monitor messages
-        // the configure task sends (ConfigureService.cpp). Each is masked
+        // the configure task sends (configure_service.cpp). Each is masked
         // through the same helper the job config's line has always used.
         //
         // The monitor is captured because the engine PRINTS its info: a

@@ -34,6 +34,6 @@
 // cpprest comes in through the infra PCH, which has to include it before
 // anything instantiates std::char_traits<unsigned char>
 
-#include "msConnector/MsConnector.hpp"
-#include "msConnector/MsSharepointConnector/MsSharepointConnector.hpp"
+#include "ms_connector/ms_connector.hpp"
+#include "ms_connector/ms_sharepoint_connector/ms_sharepoint_connector.hpp"
 #include "sharepoint/base.hpp"

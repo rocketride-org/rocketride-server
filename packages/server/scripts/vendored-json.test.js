@@ -35,7 +35,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 
 const JSON_DIR = path.join(__dirname, '..', 'core', 'src', 'json');
-const FILES = ['jsonCpp.h', 'jsonCpp.cpp'];
+const FILES = ['jsoncpp.h', 'jsoncpp.cpp'];
 
 /**
  * SHA-256 of a source file, the same for a CRLF and an LF checkout.

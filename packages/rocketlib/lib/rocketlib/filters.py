@@ -1359,7 +1359,7 @@ def _avi_default_hooks(cls: type) -> None:
     Give a node class that consumes a media lane the per-object hooks it does not define, so the engine calls them.
 
     The engine calls a node's ``open``, its flush hook (``flush``, or ``closing``, the older name) and ``close`` only
-    when the node's class defines them: it probes each name against ``IInstanceBase``'s (python-instance.cpp). The
+    when the node's class defines them: it probes each name against ``IInstanceBase``'s (python_instance.cpp). The
     settle those base bodies carry therefore never ran for a node defining none of them, though it consumes media:
     a byte-complete stream got no END before the flush pass (so text its END produces missed a downstream node that
     writes at its own flush), an unfinished one was never settled or reported at close, and an object's leftover
@@ -1606,7 +1606,7 @@ def _overrides(cls: type, name: str) -> bool:
     """
     Whether a node class defines its own ``name`` rather than inheriting ``IInstanceBase``'s.
 
-    The test the engine makes when it probes a node class (python-instance.cpp):
+    The test the engine makes when it probes a node class (python_instance.cpp):
     the attribute read through the class is not the base's own function. A
     method defined anywhere between the node class and the base counts.
 
@@ -1686,7 +1686,7 @@ class IInstanceBase:
     # ------------------------------------------------------------------
     # The caller (plan 4.1 rule 7)
     #
-    # _caller is the engine's door in: python-instance.cpp writes the pipe's
+    # _caller is the engine's door in: python_instance.cpp writes the pipe's
     # caller context to it once, and it freezes into a Caller. caller is the
     # node's door out. A second write raises, and so does every assignment
     # to the Caller or its mappings.
@@ -1838,7 +1838,7 @@ class IInstanceBase:
         IGlobal.
         """
         # The engine builds this object and only THEN binds its IGlobal
-        # (python-instance.cpp), so a node that reads self.server in its own
+        # (python_instance.cpp), so a node that reads self.server in its own
         # constructor has no IGlobal yet. Such a read is answered from the
         # unbound server and NOT kept: caching it there would serve the
         # unbound one for the rest of the binding, which is what the IGlobal

@@ -1740,7 +1740,7 @@ _NO_TRACE_LEVEL = "names something that is not one of the engine's trace levels"
         ('--foo=%trace%ENV[X]', _HOLDS_MACRO),
         ('--foo=$E%x%V[X]', _HOLDS_MACRO),
         ('--foo=$%a%%b%[X]', _HOLDS_MACRO),
-        # Not the engine's trace level names (Lvl.hpp): a value --trace would make %trace%, such as ENV
+        # Not the engine's trace level names (lvl.hpp): a value --trace would make %trace%, such as ENV
         ('--trace=ENV', _NO_TRACE_LEVEL),
         ('--trace=NV', _NO_TRACE_LEVEL),
         ('--trace=E', _NO_TRACE_LEVEL),
@@ -1795,12 +1795,12 @@ def test_a_pipeline_arg_with_no_macro_and_a_trace_level_passes(arg):
 
 
 def test_the_trace_levels_are_the_engines():
-    """5: CONST_TRACE_LEVELS is the engine's Lvl enum, name for name (core/src/log/Lvl.hpp), read from the
+    """5: CONST_TRACE_LEVELS is the engine's Lvl enum, name for name (core/src/log/lvl.hpp), read from the
     C++ source here so a level added or renamed there fails this test until the list follows.
     """
     from ai.modules.task.task_engine import CONST_TRACE_LEVELS
 
-    source = Path(__file__).resolve().parents[5] / 'server' / 'core' / 'src' / 'log' / 'Lvl.hpp'
+    source = Path(__file__).resolve().parents[5] / 'server' / 'core' / 'src' / 'log' / 'lvl.hpp'
     text = re.sub(r'//[^\n]*', '', source.read_text(encoding='utf-8'))
     body = text.split('APUTIL_DEFINE_ENUM(', 1)[1].split(');', 1)[0]
     # Lvl, 0, 139, then the names ('All = _begin' is All)

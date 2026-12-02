@@ -152,7 +152,7 @@ if TYPE_CHECKING:
 
 #: The engine keeps an integer from the int64 low end up to, not including, the end of uint64: its JSON reader
 #: stores a plain integer literal up to 2^64 - 1 as an integer (``uintValue`` above 2^63 - 1), and a Python node
-#: receives it as an int (``IJson.cpp``)
+#: receives it as an int (``ijson.cpp``)
 _ENGINE_INT_LOW = -(2.0**63)
 _ENGINE_INT_END = 2.0**64
 

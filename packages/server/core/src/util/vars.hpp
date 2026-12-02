@@ -54,8 +54,8 @@ ROCKETRIDE_CORE_API bool printableEnvKeys(TextView keys) noexcept;
 ///		DECLARED HERE AND DEFINED IN util/api.cpp, deliberately. The two
 ///		things it needs - the hosted engine's seal (application) and the log
 ///		- are declared AFTER this header in core's include order, so
-///		several translation units reach Vars.hpp before either exists
-///		(json/jsonCpp.cpp, compress/FastPFor.cpp and both unity builds).
+///		several translation units reach vars.hpp before either exists
+///		(json/jsoncpp.cpp, compress/fastpfor.cpp and both unity builds).
 ///		Including them here is how the next include cycle starts, so this
 ///		header stays ignorant of both, and the latch, the bound on what may
 ///		be printed and the rate limit live together in one place.

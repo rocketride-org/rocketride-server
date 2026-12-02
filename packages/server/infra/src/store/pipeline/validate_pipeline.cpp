@@ -508,7 +508,7 @@ ErrorOr<json::Value> validatePipeline(json::Value root) noexcept {
     // below ran anyway, on components validate had just rejected: a list
     // where an id or a provider belongs, or text where a config belongs,
     // then threw inside a noexcept function and took the process down. The
-    // run path has always returned on this error (task/pipe/Pipeline.cpp:203
+    // run path has always returned on this error (task/pipe/pipeline.cpp:203
     // returns before its own decrypt), which is why use() refuses the same
     // input safely and only validate crashed
     if (auto ccode = pipeline.validate(false)) {

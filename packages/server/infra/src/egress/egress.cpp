@@ -156,7 +156,7 @@ bool chooseRootsFile(const file::Path &engineFile,
     // chosen and then failed to be read, which both lost the system
     // bundle that would have worked and said something confusing about it
     // A SYMLINK IS RESOLVED FIRST, because this library opens every file
-    // with O_NOFOLLOW (core/src/file/stream/unx/File.hpp): a candidate that
+    // with O_NOFOLLOW (core/src/file/stream/unx/file.hpp): a candidate that
     // is a link to a perfectly good bundle passes the file test and then
     // cannot be READ, so a connection naming a CA failed although usable
     // roots were right there. /etc/ssl/cert.pem is a link to the real

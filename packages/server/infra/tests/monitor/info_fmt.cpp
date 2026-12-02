@@ -80,7 +80,7 @@ TEST_CASE("monitor::a message that is not json is reported, not fatal") {
         // The indexer node's word-batch notice carried a stray ")}" after
         // its closing brace. Whether that ABORTED the engine on every word
         // batch or passed is not a guess: `Value::parse` uses jsoncpp's
-        // classic Reader (jsonCpp_Ext.ipp), and Reader::parse reads the root
+        // classic Reader (jsoncpp_ext.ipp), and Reader::parse reads the root
         // value and returns - it has no extra-content check at all. The
         // "Extra non-whitespace after JSON value" error belongs to
         // CharReader's failIfExtra_, which this path does not use, and

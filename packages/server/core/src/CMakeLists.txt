@@ -33,7 +33,7 @@ if(ROCKETRIDE_FACTORY_DEBUG)
     target_compile_definitions(core PUBLIC -DROCKETRIDE_FACTORY_DEBUG=1)
 endif()
 
-# JsonCpp's own export macro (json/jsonCpp.h) - exports Value/ValueIteratorBase
+# JsonCpp's own export macro (json/jsoncpp.h) - exports Value/ValueIteratorBase
 # from engine_abi, part of the node DLL ABI
 target_compile_definitions(core PUBLIC JSON_DLL_BUILD)
 
@@ -88,7 +88,7 @@ if(NOT TARGET core.lib)
     rocketride_pch(core
         # Amalgamated sources that leak preprocessor macros (jsonCpp: snprintf).
         UNITY_EXCLUDES
-            "${CMAKE_CURRENT_LIST_DIR}/compress/FastPFor.cpp"
-            "${CMAKE_CURRENT_LIST_DIR}/json/jsonCpp.cpp"
+            "${CMAKE_CURRENT_LIST_DIR}/compress/fastpfor.cpp"
+            "${CMAKE_CURRENT_LIST_DIR}/json/jsoncpp.cpp"
         PCH "${CMAKE_CURRENT_LIST_DIR}/headers.h")
 endif()

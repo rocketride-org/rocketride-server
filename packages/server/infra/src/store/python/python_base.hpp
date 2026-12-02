@@ -127,7 +127,7 @@ public:
     virtual ~IPythonEndpointBase() noexcept;
 
     //-----------------------------------------------------------------
-    // Public API	: python-endpoint.cpp
+    // Public API	: python_endpoint.cpp
     //		Controls starting/stopping the endpoint
     //-----------------------------------------------------------------
     virtual Error beginEndpoint(OPEN_MODE openMode) noexcept override;
@@ -136,7 +136,7 @@ public:
     virtual Error endEndpoint() noexcept override;
 
     //-----------------------------------------------------------------
-    // Public API	: python-endpoint.config.cpp
+    // Public API	: python_endpoint.config.cpp
     //		Configuration and validation
     //-----------------------------------------------------------------
     virtual Error getConfigSubKey(Text &key) noexcept override;
@@ -144,7 +144,7 @@ public:
     virtual Error getPipeFilters(IPipeFilters &filters) noexcept override;
 
     //-----------------------------------------------------------------
-    // Public API	: python-endpoint.source.cpp
+    // Public API	: python_endpoint.source.cpp
     // 		Source endpoint support
     //-----------------------------------------------------------------
     virtual Error scanObjects(Path &path,
@@ -483,7 +483,7 @@ public:
     virtual ~IPythonGlobalBase() noexcept;
 
     //-----------------------------------------------------------------
-    // Public API	: python-global.cpp
+    // Public API	: python_global.cpp
     //-----------------------------------------------------------------
     virtual Error beginFilterGlobal() noexcept override;
     virtual Error endFilterGlobal() noexcept override;
@@ -576,7 +576,7 @@ public:
 
 private:
     //-----------------------------------------------------------------
-    // Private API	: python-global.cpp
+    // Private API	: python_global.cpp
     //-----------------------------------------------------------------
     Error buildSlot(GlobalSlot &slot, const Text &controlId,
                     json::Value connConfig, const Text &binding) noexcept;
@@ -736,13 +736,13 @@ public:
     virtual ~IPythonInstanceBase();
 
     //-----------------------------------------------------------------
-    // Public API	: python-instance.cpp
+    // Public API	: python_instance.cpp
     //-----------------------------------------------------------------
     virtual Error beginFilterInstance() noexcept override;
     virtual Error endFilterInstance() noexcept override;
 
     //-----------------------------------------------------------------
-    // Public API	: python-instance.source.cpp
+    // Public API	: python_instance.source.cpp
     //		Source mode support
     //-----------------------------------------------------------------
     virtual uint32_t getThreadCount(
@@ -754,7 +754,7 @@ public:
                                Entry &object) noexcept override;
 
     //----------------------------------------------------------------
-    // Public API	: python-instance.permissions.cpp
+    // Public API	: python_instance.permissions.cpp
     //		Permissions support
     //-----------------------------------------------------------------
     virtual Error getPermissions(Entry &entry) noexcept override;
@@ -763,7 +763,7 @@ public:
     virtual ErrorOr<std::list<Text>> outputPermissions() noexcept override;
 
     //-----------------------------------------------------------------
-    // Public API	: python-instance.target.cpp
+    // Public API	: python_instance.target.cpp
     //		Supports target mode open/close
     //-----------------------------------------------------------------
     virtual Error control(py::object &control) noexcept override;
@@ -778,26 +778,26 @@ public:
     virtual Error writeTag(const TAG *pTag) noexcept override;
 
     //-----------------------------------------------------------------
-    // Public API	: python-instance.text.cpp
+    // Public API	: python_instance.text.cpp
     //		Supports text lane
     //-----------------------------------------------------------------
     virtual Error writeText(const Utf16View &text) noexcept override;
     virtual Error writeTable(const Utf16View &text) noexcept override;
 
     //-----------------------------------------------------------------
-    // Public API	: python-instance.words.cpp
+    // Public API	: python_instance.words.cpp
     //		Supports word lane
     //-----------------------------------------------------------------
     virtual Error writeWords(const WordVector &textWords) noexcept override;
 
     //-----------------------------------------------------------------
-    // Public API	: python-instance.json.cpp
+    // Public API	: python_instance.json.cpp
     //		Supports json lane
     //-----------------------------------------------------------------
     virtual Error writeJson(const json::Value &jsonData) noexcept override;
 
     //-----------------------------------------------------------------
-    // Public API	: python-instance.avi.cpp
+    // Public API	: python_instance.avi.cpp
     //		Supports avi lanes
     //-----------------------------------------------------------------
     virtual Error writeAudio(
@@ -811,7 +811,7 @@ public:
         const pybind11::bytes &streamData) noexcept override;
 
     //-----------------------------------------------------------------
-    // Public API	: python-instance.classification.cpp
+    // Public API	: python_instance.classification.cpp
     //		Supports the classification lane
     //-----------------------------------------------------------------
     virtual Error writeClassifications(
@@ -831,7 +831,7 @@ public:
         const pybind11::object &answers) noexcept override;
 
     //-----------------------------------------------------------------
-    // Public API	: python-instance.documents.cpp
+    // Public API	: python_instance.documents.cpp
     //		Supports documents lane
     //-----------------------------------------------------------------
     virtual Error writeDocuments(
@@ -857,7 +857,7 @@ public:
     py::object getPythonInstance() const noexcept { return m_pyInstance; }
 
     //-----------------------------------------------------------------
-    // Binding lifetime - python-instance.cpp
+    // Binding lifetime - python_instance.cpp
     //-----------------------------------------------------------------
     virtual Error beginBinding() noexcept override;
     virtual Error endBinding() noexcept override;

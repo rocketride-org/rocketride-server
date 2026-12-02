@@ -118,7 +118,7 @@ version they are `azure`, `hash`, `indexer`, `msservices`, `objstore` and
 - **For the whole engine.** Start it with `--trace=<levels>`, a comma-separated
   list of level names, for example `--trace=debugOut`. The level names are the
   `Lvl` values in
-  [`Lvl.hpp`](https://github.com/rocketride-org/rocketride-server/blob/develop/packages/server/core/src/log/Lvl.hpp).
+  [`lvl.hpp`](https://github.com/rocketride-org/rocketride-server/blob/develop/packages/server/core/src/log/lvl.hpp).
 - **For a node's own messages.** A Python node writes with `debug()` from
   `rocketlib`, and that output is at the `debugOut` level, so `--trace=debugOut`
   shows it.

@@ -399,7 +399,7 @@ Error read() noexcept {
         // refused (failIfExtra; the old Reader stopped at the value's end).
         // strictRoot is what makes failIfExtra refuse a bare token after the
         // value in this jsoncpp: without it, trailing text that lexes as an
-        // error token (`{...}garbage`) passes (jsonCpp.cpp, OurReader::parse).
+        // error token (`{...}garbage`) passes (jsoncpp.cpp, OurReader::parse).
         // It also requires an object or array root, which refuses nothing a
         // valid line can be (checkShape wants an object). A line may end in
         // CR (a CRLF writer)

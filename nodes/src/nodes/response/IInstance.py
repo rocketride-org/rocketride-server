@@ -125,7 +125,7 @@ def _json_safe(value: Any) -> Any:
 
 
 # The largest whole number the result object takes: the engine stores one as a 32-bit int
-# (IJson.cpp), and assigning a larger one raises. Measured: 2**31 - 1 is stored, 2**31 is refused.
+# (ijson.cpp), and assigning a larger one raises. Measured: 2**31 - 1 is stored, 2**31 is refused.
 _MAX_COUNT = 2**31 - 1
 
 
