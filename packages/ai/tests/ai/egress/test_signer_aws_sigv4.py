@@ -533,6 +533,7 @@ S3_DENY = [
     ),
     {'method': 'POST', 'queryNames': '^restore$'},
     {'url': '^/[^/]+/.', 'method': ['PUT', 'POST', 'DELETE'], 'queryNames': '^(acl|retention|legal-hold)$'},
+    {'queryNames': '^x-amz-'},
 ]
 
 

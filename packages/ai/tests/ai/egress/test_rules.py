@@ -360,6 +360,10 @@ def test_azure_blob_reaches_its_containers_blobs_and_the_container_only_as_one(m
         (DELETE, '/photos/a.jpg', '', {'x_amz_bypass_governance_retention': 'true'}),
         # a restore, whose Select output may name another bucket
         (POST, '/photos/a.jpg', 'restore', {}),
+        # a refused header written in the query, in any case
+        (PUT, '/photos/a', 'x-amz-copy-source=/payroll/a', {}),
+        (PUT, '/photos/a', 'X-Amz-Acl=public-read', {}),
+        (GET, '/photos', 'list-type=2&x-amz-security-token=x', {}),
     ],
 )
 def test_s3_refuses_a_copy_an_open_object_a_lock_and_a_restore(method, path, query, headers):
