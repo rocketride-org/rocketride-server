@@ -79,15 +79,24 @@ const isEntry = (source: IDropEntry | File): source is IDropEntry => typeof (sou
 
 const readFile = (entry: IDropFileEntry): Promise<File> => new Promise((resolve, reject) => entry.file(resolve, reject));
 
-/** Reads every child of a folder; `readEntries` hands them out in batches and ends with an empty one. A failed read keeps what came before it. */
+/**
+ * Reads every child of a folder; `readEntries` hands them out in batches and
+ * ends with an empty one. A failed read, reported or thrown, keeps what came
+ * before it, so the walk never rejects.
+ */
 async function readChildren(entry: IDropDirectoryEntry): Promise<IDropEntry[]> {
-	const reader = entry.createReader();
 	const children: IDropEntry[] = [];
-	for (;;) {
-		const batch = await new Promise<IDropEntry[]>((resolve) => reader.readEntries(resolve, () => resolve([])));
-		if (batch.length === 0) return children;
-		children.push(...batch);
+	try {
+		const reader = entry.createReader();
+		for (;;) {
+			const batch = await new Promise<IDropEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
+			if (batch.length === 0) break;
+			children.push(...batch);
+		}
+	} catch {
+		// The browser refused the folder, or the rest of it: keep what was read.
 	}
+	return children;
 }
 
 async function walkEntry(entry: IDropEntry, path: string, out: IDroppedFile[]): Promise<void> {
@@ -103,7 +112,8 @@ async function walkEntry(entry: IDropEntry, path: string, out: IDroppedFile[]): 
 
 /**
  * Walks dropped entries one at a time, depth first, into a flat file list in
- * drop order. A file or folder the browser refuses to read is skipped.
+ * drop order. A file or folder the browser refuses to read is skipped; the
+ * walk itself never rejects.
  *
  * @param sources - What {@link collectDropSources} returned.
  * @returns Every file in the drop, with its relative path.

@@ -102,6 +102,47 @@ test('a folder whose reader fails keeps the files read before the failure', asyn
 	assert.deepEqual(paths(files), ['broken/first', 'after']);
 });
 
+test('a folder whose reader throws is skipped and the rest are kept', async () => {
+	const noReader = {
+		name: 'noReader',
+		isFile: false,
+		isDirectory: true,
+		createReader: () => {
+			throw new Error('boom');
+		},
+	} as IDropEntry;
+	const missingReader = { name: 'missingReader', isFile: false, isDirectory: true } as IDropEntry;
+	let calls = 0;
+	const throwsLater = {
+		name: 'throwsLater',
+		isFile: false,
+		isDirectory: true,
+		createReader: () => ({
+			readEntries: (success: (entries: IDropEntry[]) => void) => {
+				calls++;
+				if (calls === 1) success([fileEntry('first')]);
+				else throw new Error('gone');
+			},
+		}),
+	} as IDropEntry;
+	const files = await walkDropSources([fileEntry('before'), noReader, missingReader, throwsLater, fileEntry('after')]);
+	assert.deepEqual(paths(files), ['before', 'throwsLater/first', 'after']);
+});
+
+test('a file entry that throws or has no file() is skipped', async () => {
+	const throws = {
+		name: 'throws',
+		isFile: true,
+		isDirectory: false,
+		file: () => {
+			throw new Error('boom');
+		},
+	} as IDropEntry;
+	const missing = { name: 'missing', isFile: true, isDirectory: false } as IDropEntry;
+	const files = await walkDropSources([throws, missing, fileEntry('ok')]);
+	assert.deepEqual(paths(files), ['ok']);
+});
+
 test('plain Files and entries mix in drop order', async () => {
 	const loose = new File(['x'], 'loose.csv');
 	const files = await walkDropSources([loose, dirEntry('d', [fileEntry('in.txt')])]);
