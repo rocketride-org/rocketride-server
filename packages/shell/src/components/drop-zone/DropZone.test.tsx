@@ -73,6 +73,19 @@ test('with onDroppedFiles a dropped folder arrives as its files', async () => {
 	assert.equal(onFilesCalls, 0);
 });
 
+test('with onDroppedFiles a drop of an empty folder fires neither callback', async () => {
+	const empty = { name: 'empty', isFile: false, isDirectory: true, createReader: () => ({ readEntries: (success: (entries: IDropEntry[]) => void) => success([]) }) } as IDropEntry;
+	const files = [new File([], 'empty')];
+	const event = { preventDefault: () => {}, dataTransfer: { items: [{ kind: 'file', webkitGetAsEntry: () => empty, getAsFile: () => files[0] }], files } };
+	let droppedCalls = 0;
+	let onFilesCalls = 0;
+	dropHandler({ title: 'Drop', onFiles: () => onFilesCalls++, onDroppedFiles: () => droppedCalls++ })(event);
+	// The fakes answer at once, so the walk settles within the current turn's promise jobs.
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(droppedCalls, 0);
+	assert.equal(onFilesCalls, 0);
+});
+
 test('without onDroppedFiles the drop goes to onFiles as before', () => {
 	const event = folderDrop();
 	let received: unknown = null;
