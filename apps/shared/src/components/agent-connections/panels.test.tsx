@@ -42,17 +42,20 @@ import React from 'react';
 import { Button, ConfirmDialog, DetailPanel, InputField } from 'shell';
 
 import NodeConfigForm from '../node-config/NodeConfigForm';
+import EnumWidget from '../node-config/widgets/EnumWidget';
+import PropertyField from '../node-config/widgets/PropertyField';
 import type { IAgent, IAgentNode } from './api';
 import { AGENT_CONNECTIONS_SOURCE_ID, AgentConnectionsPage, agentConnectionsSource } from './AgentConnectionsSettings';
 import { ConnectionPanel } from './ConnectionPanel';
 import type { IConnectionPanelProps } from './ConnectionPanel';
 import { ConnectionTestView } from './ConnectionTestView';
+import { LandingPage, LandingPageView } from './LandingPage';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import { SAVE_BEFORE_TEST_HINT } from './model';
 import { NodePanel } from './NodePanel';
 import type { INodePanelProps } from './NodePanel';
 import { ServicePage, ServicePageView } from './ServicePage';
-import { AGENT_CONNECTIONS_GROUP, createAgentConnectionsStore, serviceSectionId } from './store';
+import { AGENT_CONNECTIONS_GROUP, LANDING_ID, createAgentConnectionsStore } from './store';
 import type { AgentConnectionsStore } from './store';
 import { seedFor } from './testSeed';
 
@@ -483,15 +486,17 @@ test('a reconnect whose connect arrives before its account (VS Code) keeps the o
 	store.subscribe(() => undefined);
 	await settle();
 
-	// Settings shows Qdrant's page: the page, its body, the service page
-	store.setPill('services');
-	const entry = store.entries().find((candidate) => candidate.id === serviceSectionId('qdrant'));
+	// Settings shows the Connections landing, and Qdrant's row opened its page: the page, its body, the landing, the service page
+	const entry = store.entries().find((candidate) => candidate.id === LANDING_ID);
 	assert.ok(entry);
 	const pageTree = shallow(AgentConnectionsPage, { store, entry }).render();
 	const bodyElement = find(pageTree, (element) => (element.props as AnyProps).store === store && (element.props as AnyProps).entry === entry);
 	assert.ok(bodyElement);
 	const body = shallow(bodyElement.type as (props: AnyProps) => React.ReactElement, bodyElement.props as AnyProps);
-	const serviceElement = find(body.render(), (element) => element.type === ServicePage);
+	const landing = shallow(LandingPage, propsOf(find(body.render(), (element) => element.type === LandingPage), 'landing') as React.ComponentProps<typeof LandingPage>);
+	const qdrantRow = store.getState().data!.types.find((type) => type.type === 'qdrant')!;
+	propsOf(find(landing.render(), (element) => element.type === LandingPageView), 'landing view').onOpen(qdrantRow);
+	const serviceElement = find(landing.render(), (element) => element.type === ServicePage);
 	const service = shallow(ServicePage, propsOf(serviceElement, 'service page') as React.ComponentProps<typeof ServicePage>);
 
 	// prod-vectors opened for edit, and a new key typed into it
@@ -504,9 +509,10 @@ test('a reconnect whose connect arrives before its account (VS Code) keeps the o
 	form.onChange({ ...form.config, apikey: 'typed-secret-9999' });
 	panel.render();
 
-	/** Draws the chain again as the store now is: the body, its service page, its panel; what each holds. */
+	/** Draws the chain again as the store now is: the body, its landing, the service page, its panel; what each holds. */
 	const draw = (): { service: boolean; panelKey: unknown; typed: unknown; dirty: unknown } => {
-		const serviceNow = find(body.render(), (element) => element.type === ServicePage);
+		const landingNow = find(body.render(), (element) => element.type === LandingPage);
+		const serviceNow = landingNow ? find(landing.render(landingNow.props as AnyProps), (element) => element.type === ServicePage) : undefined;
 		if (!serviceNow) return { service: false, panelKey: undefined, typed: undefined, dirty: undefined };
 		const panelNow = find(service.render(serviceNow.props as AnyProps), (element) => element.type === ConnectionPanel);
 		if (!panelNow) return { service: true, panelKey: undefined, typed: undefined, dirty: undefined };
@@ -537,10 +543,83 @@ test('a reconnect whose connect arrives before its account (VS Code) keeps the o
 });
 
 // =============================================================================
+// THE CONNECTIONS LANDING
+// =============================================================================
+
+test('Add Connection asks for the service first, shows its fields once picked, and adds the person’s own connection', async () => {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const landing = shallow(LandingPage, { ctx: data.ctx, types: data.types, connections: data.connections, actions: store.actions });
+	let tree = landing.render();
+
+	// The header's Add Connection opens the panel: every service on offer, at the person's own level
+	propsOf(find(tree, (element) => element.type === LandingPageView), 'landing view').onAdd();
+	tree = landing.render();
+	const panelProps = propsOf(find(tree, (element) => element.type === ConnectionPanel), 'add panel') as IConnectionPanelProps;
+	assert.deepEqual(panelProps.level, { kind: 'user' });
+	assert.equal(panelProps.services, data.types);
+	assert.equal(panelProps.type, undefined);
+	const panel = shallow(ConnectionPanel, panelProps);
+	let form = panel.render();
+
+	// The Service field comes first, offering every service by label; no fields, no Test, until one is picked
+	assert.deepEqual(findAll(form, (element) => element.type === PropertyField).map((element) => (element.props as AnyProps).title), ['Service', 'Name']);
+	const service = (): AnyProps => propsOf(find(form, (element) => element.type === EnumWidget), 'Service field');
+	assert.deepEqual(service().options.map(([, label]: [unknown, string]) => label), ['Google', 'OpenAI', 'PostgreSQL', 'Qdrant']);
+	assert.equal(service().value, undefined);
+	assert.equal(find(form, (element) => element.type === NodeConfigForm), undefined);
+	assert.equal(find(form, button('Test connection')), undefined);
+	assert.equal(propsOf(find(form, (element) => element.type === DetailPanel), 'panel').title, 'New connection');
+
+	// Picked: that service's fields, as the panel builds them; another pick replaces them
+	const fieldNames = (): string[] => propsOf(find(form, (element) => element.type === NodeConfigForm), 'fields').schema.properties.map((property: { name: string }) => property.name);
+	service().onChange('openai');
+	form = panel.render();
+	assert.deepEqual(fieldNames(), ['apikey']);
+	service().onChange('qdrant');
+	form = panel.render();
+	assert.deepEqual(fieldNames(), ['url', 'apikey']);
+	assert.equal(propsOf(find(form, (element) => element.type === DetailPanel), 'panel').title, 'New Qdrant connection');
+	assert.ok(find(form, button('Test connection')));
+
+	// Named and added (the form submits its validated values): the person's own Qdrant connection
+	propsOf(find(form, (element) => element.type === InputField), 'name').onChange({ target: { value: 'my-vectors' } });
+	form = panel.render();
+	propsOf(find(form, (element) => element.type === NodeConfigForm), 'fields').onSubmit({ url: 'https://mine.example:6333', apikey: 'my-key-1234' });
+	await settle();
+	const created = store.getState().data!.connections.find((connection) => connection.name === 'my-vectors');
+	assert.ok(created);
+	assert.equal(created.type, 'qdrant');
+	assert.deepEqual(created.level, { kind: 'user' });
+
+	// The landing closed its panel, and the Qdrant row counts it
+	tree = landing.render({ connections: store.getState().data!.connections });
+	assert.equal(find(tree, (element) => element.type === ConnectionPanel), undefined);
+	const rows = propsOf(find(tree, (element) => element.type === LandingPageView), 'landing view').rows as Array<{ type: { label: string }; count: number }>;
+	assert.equal(rows.find((row) => row.type.label === 'Qdrant')?.count, 5);
+});
+
+test('a service row opens that service’s page, and All connections comes back', async () => {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const landing = shallow(LandingPage, { ctx: data.ctx, types: data.types, connections: data.connections, actions: store.actions });
+	const qdrant = data.types.find((type) => type.type === 'qdrant')!;
+
+	// The row opens the existing service page, with its level cards' own Add, and a way back
+	propsOf(find(landing.render(), (element) => element.type === LandingPageView), 'landing view').onOpen(qdrant);
+	const page = propsOf(find(landing.render(), (element) => element.type === ServicePage), 'service page');
+	assert.equal(page.type, qdrant);
+	assert.equal(page.connections, data.connections);
+	page.onBack();
+	assert.ok(find(landing.render(), (element) => element.type === LandingPageView));
+	assert.equal(find(landing.render(), (element) => element.type === ServicePage), undefined);
+});
+
+// =============================================================================
 // THE CLOSED SECTION'S BADGE
 // =============================================================================
 
-test('the closed section’s badge counts the nodes needing attention, whichever pill is showing', async () => {
+test('the closed section’s badge counts the agents’ nodes needing attention; the landing adds nothing', async () => {
 	const store = await loadedStore();
 	const source = agentConnectionsSource(store);
 	assert.equal(source.id, AGENT_CONNECTIONS_SOURCE_ID);
@@ -563,21 +642,15 @@ test('the closed section’s badge counts the nodes needing attention, whichever
 	/** The sections with a count, as `title count`. */
 	const counts = (): string[] => source.getSections().flatMap((section) => (section.count !== undefined ? [`${section.title} ${section.count}`] : []));
 
-	// Agents: every section folds under the one group; three agents each have a node needing attention
+	// Every section folds under the one group: the landing first, with no count; three agents each have a node needing attention
 	assert.ok(source.getSections().every((section) => section.group?.id === AGENT_CONNECTIONS_GROUP.id));
+	assert.equal(source.getSections()[0].title, 'Connections');
+	assert.equal(source.getSections()[0].count, undefined);
 	assert.deepEqual(badge(), { total: 3, severity: new Set(['error']) });
 	assert.deepEqual(counts(), ['Docs search 1', 'Email pipeline 1', 'Sales report 1']);
 
-	// Connections: the same nodes, counted on their services, so the same badge
-	store.setPill('services');
-	assert.ok(source.getSections().every((section) => section.group?.id === AGENT_CONNECTIONS_GROUP.id));
-	assert.deepEqual(badge(), { total: 3, severity: new Set(['error']) });
-	assert.deepEqual(counts(), ['Google 1', 'PostgreSQL 1', 'Qdrant 1']);
-
-	// One fixed through the store while Connections shows: the badge follows, on both pills
+	// One fixed through the store: the badge follows
 	await store.actions.saveChoices(DOCS, 'r5', [{ level: { kind: 'user' }, connectionId: 'c3' }]);
 	assert.deepEqual(badge(), { total: 2, severity: new Set(['error']) });
-	assert.deepEqual(counts(), ['Google 1', 'PostgreSQL 1']);
-	store.setPill('agents');
-	assert.deepEqual(badge(), { total: 2, severity: new Set(['error']) });
+	assert.deepEqual(counts(), ['Email pipeline 1', 'Sales report 1']);
 });

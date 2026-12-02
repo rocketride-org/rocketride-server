@@ -39,13 +39,14 @@ import type { IIdentityAccount, IIdentityEvents } from './AgentConnectionsSettin
 import { AgentPageView } from './AgentPage';
 import { ConnectionPanel } from './ConnectionPanel';
 import type { IConnectionActions } from './ConnectionPanel';
+import { ADD_CONNECTION, LandingPageView, NO_CONNECTIONS, connectionCountWords } from './LandingPage';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import { NodePanel } from './NodePanel';
 import type { INodePanelActions } from './NodePanel';
 import { OpenableRow } from './OpenableRow';
 import type { IOpenableRowProps } from './OpenableRow';
 import { ServicePageView } from './ServicePage';
-import { createAgentConnectionsStore } from './store';
+import { createAgentConnectionsStore, serviceRows } from './store';
 import { AGENTS, CALLERS, DEV, TYPES, seedFor } from './testSeed';
 
 // =============================================================================
@@ -297,29 +298,60 @@ test('an agent page does not count a choice of another type as ready', async () 
 });
 
 // =============================================================================
-// THE GROUP: PILLS, LANDING STATES, THE SOURCE
+// THE GROUP: THE LANDING, THE PAGES, THE SOURCE
 // =============================================================================
 
-test('a page carries the pill bar, then the agent page or the landing state', async () => {
-	// Loaded: the pill bar with Agents pressed, then the agent's page
+test('the landing has Add Connection in its header and a row per service the person has, with how many', async () => {
+	const connections = await connectionsFor('admin');
+	const markup = renderToStaticMarkup(<LandingPageView rows={serviceRows(TYPES, connections)} onAdd={() => undefined} onOpen={() => undefined} />);
+	// The header, its primary action, then the services: by label, each with its count and Open
+	assert.match(text(markup), /^ Connections .* Add Connection /);
+	assert.match(text(markup), /SERVICES|Services/);
+	assert.match(text(markup), /Google 2 connections Open .*OpenAI 3 connections Open .*Qdrant 4 connections Open/);
+	// A service the person has no connection to has no row
+	assert.doesNotMatch(text(markup), /PostgreSQL/);
+	assert.equal(occurrences(markup, 'role="button"'), 3);
+	assert.equal(connectionCountWords(1), '1 connection');
+});
+
+test('with no connections the landing is one empty state, whose action is Add Connection', () => {
+	const added: string[] = [];
+	const element = LandingPageView({ rows: [], onAdd: () => added.push('add'), onOpen: () => undefined });
+	const markup = text(renderToStaticMarkup(element));
+	assert.match(markup, /No connections yet/);
+	assert.doesNotMatch(markup, /Services|connections Open/);
+	// The empty state's own action is Add Connection, and it opens the panel as the header's does
+	const empty = findElement(element.props.children, (candidate) => (candidate.props as { title?: unknown }).title === NO_CONNECTIONS);
+	assert.ok(empty);
+	const action = (empty.props as { action: React.ReactElement }).action;
+	assert.equal((action.props as { children: unknown }).children, ADD_CONNECTION);
+	(action.props as { onClick: () => void }).onClick();
+	assert.deepEqual(added, ['add']);
+});
+
+test('a page is the landing or an agent’s page, with no pill bar; the states while there is neither', async () => {
 	const store = createAgentConnectionsStore({ getApi: () => createMemoryAgentConnectionsApi(seedFor('admin')) });
 	await store.reload();
+	// The landing: no pill bar (no pressed-state buttons), its header and rows
+	const landing = renderToStaticMarkup(<AgentConnectionsPage store={store} entry={store.entries()[0]} />);
+	assert.doesNotMatch(landing, /aria-pressed/);
+	assert.match(text(landing), /Connections .* Add Connection .* Qdrant 4 connections/);
+	// An agent's page
 	const entry = store.entries().find((candidate) => candidate.title === 'My Rag')!;
 	const page = renderToStaticMarkup(<AgentConnectionsPage store={store} entry={entry} />);
-	assert.match(page, /aria-pressed="true"[^>]*>Agents/);
-	assert.match(page, /aria-pressed="false"[^>]*>Connections/);
+	assert.doesNotMatch(page, /aria-pressed/);
 	assert.match(text(page), /Knowledge base Qdrant team-vectors/);
 
-	// Nothing to list, and no server
+	// No connections at all, and no server
 	const empty = createAgentConnectionsStore({ getApi: () => createMemoryAgentConnectionsApi() });
 	await empty.reload();
-	assert.match(text(renderToStaticMarkup(<AgentConnectionsPage store={empty} entry={empty.entries()[0]} />)), /No agent connects to a service yet/);
+	assert.match(text(renderToStaticMarkup(<AgentConnectionsPage store={empty} entry={empty.entries()[0]} />)), /No connections yet/);
 	const offline = createAgentConnectionsStore({ getApi: () => null });
 	await offline.reload();
 	assert.match(text(renderToStaticMarkup(<AgentConnectionsPage store={offline} entry={offline.entries()[0]} />)), /Not connected/);
 });
 
-test('the source gives the group at order 25, with counts, stable between changes', async () => {
+test('the source gives the group at order 25: Connections first, then the agents with their counts, stable between changes', async () => {
 	const store = createAgentConnectionsStore({ getApi: () => createMemoryAgentConnectionsApi(seedFor('admin')) });
 	await store.reload();
 	const source = agentConnectionsSource(store);
@@ -328,6 +360,7 @@ test('the source gives the group at order 25, with counts, stable between change
 	assert.deepEqual(
 		sections.map((section) => [section.title, section.group?.label, section.order, section.count, section.severity]),
 		[
+			['Connections', 'Agent Connections', 25, undefined, undefined],
 			['Docs search', 'Agent Connections', 25, 1, 'error'],
 			['Email pipeline', 'Agent Connections', 25, 1, 'error'],
 			['My Rag', 'Agent Connections', 25, undefined, undefined],

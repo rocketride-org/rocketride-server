@@ -21,10 +21,10 @@
 // SOFTWARE.
 
 /**
- * node:test suite for the Agent Connections group's store: its nav entries
- * per pill (agents with their attention counts, services including types only
- * a connection has), the placeholder and its landing id, the pill switch's
- * memory, and the reload after every change. Run via `./builder shared:test`.
+ * node:test suite for the Agent Connections group's store: its nav (the
+ * Connections landing, then the agents with their attention counts), the
+ * landing's service rows, whose data is shown, and the reload after every
+ * change. Run via `./builder shared:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -32,9 +32,9 @@ import { test } from 'node:test';
 
 import type { AgentConnectionsApi } from './api';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
-import { agentSectionId, createAgentConnectionsStore, landingId, serviceSectionId } from './store';
+import { LANDING_ID, LANDING_TITLE, agentSectionId, createAgentConnectionsStore, serviceRows } from './store';
 import type { IStoreState } from './store';
-import { AGENTS, CONNECTIONS, seedFor } from './testSeed';
+import { CONNECTIONS, TYPES, seedFor } from './testSeed';
 
 // =============================================================================
 // HELPERS
@@ -54,88 +54,56 @@ function adminStore() {
 // TESTS
 // =============================================================================
 
-test('agents are listed by name, each with its count of nodes needing attention', async () => {
+test('the nav is the Connections landing, then the agents by name with their counts of nodes needing attention', async () => {
 	const store = adminStore();
 	await store.reload();
 	assert.deepEqual(
-		store.entries().map((entry) => [entry.title, entry.count]),
+		store.entries().map((entry) => [entry.id, entry.title, entry.count]),
 		[
-			['Docs search', 1],
-			['Email pipeline', 1],
-			['My Rag', undefined],
-			['Sales report', 1],
+			[LANDING_ID, LANDING_TITLE, undefined],
+			[agentSectionId('dev:docs/docs.pipe'), 'Docs search', 1],
+			[agentSectionId('dev:email/email.pipe'), 'Email pipeline', 1],
+			[agentSectionId('dev:rag/my-rag.pipe'), 'My Rag', undefined],
+			[agentSectionId('dev:sales/sales.pipe'), 'Sales report', 1],
 		],
 	);
-	assert.equal(store.entries()[2].id, agentSectionId('dev:rag/my-rag.pipe'));
+	assert.deepEqual(store.entries()[0].page, { kind: 'landing' });
+	// The landing keeps the id the server's links name when no agent is named
+	assert.equal(LANDING_ID, 'agent-connections:agents');
 });
 
-test('services are the catalog’s types plus any a connection has', async () => {
-	// A connection of a type the catalog does not declare
-	const api = createMemoryAgentConnectionsApi({ ...seedFor('admin'), connections: [...CONNECTIONS, { id: 'x1', name: 'hook', type: 'slack', level: { kind: 'user' }, ownerName: 'Rod', origin: '', fields: {}, secretsSet: [], status: 'active' }] });
-	const store = createAgentConnectionsStore({ getApi: () => api });
-	await store.reload();
-	store.setPill('services');
-	assert.deepEqual(store.entries().map((entry) => entry.title), ['Google', 'OpenAI', 'PostgreSQL', 'Qdrant', 'Slack']);
-	assert.equal(store.entries()[3].id, serviceSectionId('qdrant'));
-});
-
-test('a service only a node declares is listed too, carrying that node’s count', async () => {
-	// An agent whose node needs a service the catalog does not declare and no connection has
-	const agents = [...AGENTS, { key: 'dev:chat/chat.pipe', name: 'Chat', nodes: [{ nodeId: 'n1', title: 'Post', type: 'slack', scopes: [], choices: { teams: {} } }] }];
-	const api = createMemoryAgentConnectionsApi({ ...seedFor('admin'), agents });
-	const store = createAgentConnectionsStore({ getApi: () => api });
-	await store.reload();
-	store.setPill('services');
-	assert.deepEqual(
-		store.entries().map((entry) => [entry.title, entry.count]),
-		[
-			['Google', 1],
-			['OpenAI', undefined],
-			['PostgreSQL', 1],
-			['Qdrant', 1],
-			['Slack', 1],
-		],
-	);
-});
-
-test('before a load, with no server, and with nothing to list: one placeholder at the landing id', async () => {
+test('the landing is always there, and there is no placeholder: before a load, with no server, with no agents', async () => {
+	const titles = (store: ReturnType<typeof adminStore>): string[] => store.entries().map((entry) => entry.title);
 	// Before the first load
 	const store = adminStore();
-	assert.deepEqual(store.entries().map((entry) => [entry.id, entry.title]), [[landingId('agents'), 'Loading…']]);
+	assert.deepEqual(titles(store), [LANDING_TITLE]);
 	// No server to ask
 	const offline = createAgentConnectionsStore({ getApi: () => null });
 	await offline.reload();
 	assert.equal(offline.getState().phase, 'offline');
-	assert.deepEqual(offline.entries().map((entry) => entry.title), ['Not connected']);
-	// A workspace with no agents
+	assert.deepEqual(titles(offline), [LANDING_TITLE]);
+	// A workspace with no agents: no "No agents", no "No services"
 	const empty = createAgentConnectionsStore({ getApi: () => createMemoryAgentConnectionsApi() });
 	await empty.reload();
-	assert.deepEqual(empty.entries().map((entry) => [entry.id, entry.title]), [[landingId('agents'), 'No agents']]);
+	assert.deepEqual(titles(empty), [LANDING_TITLE]);
 });
 
-test('landed on the placeholder, the first entry keeps the landing id until the person moves on', async () => {
-	const store = adminStore();
-	store.noteActive(landingId('agents'));
-	await store.reload();
-	// The settings page's selection survives the load
-	assert.equal(store.entries()[0].id, landingId('agents'));
-	assert.equal(store.entries()[0].title, 'Docs search');
-	// Moving to another agent gives the first its own id back
-	store.noteActive(agentSectionId('dev:rag/my-rag.pipe'));
-	assert.equal(store.entries()[0].id, agentSectionId('dev:docs/docs.pipe'));
-});
-
-test('the pill switch returns the pill’s last section, else its first', async () => {
-	const store = adminStore();
-	await store.reload();
-	store.noteActive(agentSectionId('dev:rag/my-rag.pipe'));
-	// First visit to services: the first service
-	assert.equal(store.setPill('services'), serviceSectionId('google'));
-	store.noteActive(serviceSectionId('qdrant'));
-	// Back to agents: My Rag; back to services: Qdrant
-	assert.equal(store.setPill('agents'), agentSectionId('dev:rag/my-rag.pipe'));
-	assert.equal(store.setPill('services'), serviceSectionId('qdrant'));
-	assert.equal(store.getState().pill, 'services');
+test('the landing lists each service the person has a connection to, with how many, by label', () => {
+	const connections = CONNECTIONS.map(({ secrets: _secrets, ...connection }) => ({ ...connection, canEdit: true }));
+	// The admin sees all nine: Google 2, OpenAI 3, Qdrant 4; PostgreSQL has none, so no row
+	assert.deepEqual(
+		serviceRows(TYPES, connections).map((row) => [row.type.label, row.count]),
+		[
+			['Google', 2],
+			['OpenAI', 3],
+			['Qdrant', 4],
+		],
+	);
+	// A type the catalog does not declare is still a service the person has
+	const hook = { ...connections[0], id: 'x1', type: 'slack' };
+	assert.deepEqual(serviceRows(TYPES, [hook]).map((row) => [row.type.label, row.count, row.type.fields]), [['Slack', 1, null]]);
+	// None: no rows
+	assert.deepEqual(serviceRows(TYPES, []), []);
 });
 
 test('a reload with no server supersedes a load still in flight', async () => {
@@ -220,7 +188,7 @@ test('a sign-out while the page is open drops the data at once and shows no serv
 	host.signedOut();
 	assert.equal(store.getState().data, null);
 	assert.equal(store.getState().phase, 'offline');
-	assert.deepEqual(store.entries().map((entry) => entry.title), ['Not connected']);
+	assert.deepEqual(store.entries().map((entry) => entry.title), [LANDING_TITLE]);
 
 	// The read that was in flight lands after it: it is not shown
 	release();
@@ -263,7 +231,7 @@ test('an operation still running at a sign-out answers its caller, and loads not
 	assert.equal(created.name, 'late-vectors');
 	assert.equal(store.getState().phase, 'offline');
 	assert.equal(store.getState().data, null);
-	assert.deepEqual(store.entries().map((entry) => entry.title), ['Not connected']);
+	assert.deepEqual(store.entries().map((entry) => entry.title), [LANDING_TITLE]);
 });
 
 test('a reload drops data of another known identity before it reads, even with no session event', async () => {
@@ -298,7 +266,7 @@ test('a reload drops data of another known identity before it reads, even with n
 	assert.equal(store.getState().data, null);
 	await reloading;
 	assert.equal(store.getState().phase, 'error');
-	assert.deepEqual(store.entries().map((entry) => entry.title), ['Not available']);
+	assert.deepEqual(store.entries().map((entry) => entry.title), [LANDING_TITLE]);
 });
 
 test('a reconnect as the same person reloads in place: the data, and the panels over it, stay', async () => {
@@ -386,7 +354,7 @@ test('another person or workspace drops the last one’s data before the reload;
 	store.subscribe(() => undefined);
 	await settle();
 	const titles = store.entries().map((entry) => entry.title);
-	assert.deepEqual(titles, ['Docs search', 'Email pipeline', 'My Rag', 'Sales report']);
+	assert.deepEqual(titles, [LANDING_TITLE, 'Docs search', 'Email pipeline', 'My Rag', 'Sales report']);
 
 	// An ordinary reload that fails keeps what is on screen, with why
 	host.api = failing;
@@ -401,7 +369,7 @@ test('another person or workspace drops the last one’s data before the reload;
 	assert.equal(store.getState().data, null);
 	await settle();
 	assert.equal(store.getState().phase, 'error');
-	assert.deepEqual(store.entries().map((entry) => entry.title), ['Not available']);
+	assert.deepEqual(store.entries().map((entry) => entry.title), [LANDING_TITLE]);
 });
 
 test('reopened after a workspace switch made while closed, the page never shows the old workspace', async () => {

@@ -145,6 +145,7 @@ const stub = {
 	DropZone: () => React.createElement('div', { 'data-dropzone': 'true' }),
 	// A glyph: an empty span.
 	BxGridAlt: () => React.createElement('span', { 'data-icon': 'grid' }),
+	BxLockOpen: () => React.createElement('span', { 'data-icon': 'lock-open' }),
 	/**
 	 * The shell's own category formatter, read from its source on first use.
 	 *
