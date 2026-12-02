@@ -268,6 +268,24 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 		for (const listener of [...listeners]) listener();
 	};
 
+	/**
+	 * Whether the host now names another known identity than the one a load
+	 * read for. A host with a session hook starts a newer load on the change,
+	 * which the sequence check already catches; a host without one changes
+	 * the identity silently, so the load's answer, success or failure, is
+	 * another person's and is read again for whom it is now (R225). An
+	 * identity not known yet (null) is not a change: as at the start of a
+	 * load, the data read stays until the host names someone.
+	 *
+	 * @param identity - Whom the load read for.
+	 * @returns True when the answer must not be published.
+	 */
+	const movedFrom = (identity: string | null): boolean => {
+		if (!options.identity) return false;
+		const now = options.identity();
+		return now !== null && now !== identity;
+	};
+
 	/** Loads everything; a newer load wins over an older one still in flight. */
 	const reload = async (): Promise<void> => {
 		// Step 1: every reload supersedes the loads still in flight, an offline one included;
@@ -296,9 +314,11 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 		try {
 			const [ctx, agents, types, connections] = await Promise.all([api.context(), api.listAgents(), api.connectionTypes(), api.listConnections()]);
 			if (seq !== loadSeq) return;
+			if (movedFrom(identity)) return reload();
 			set({ phase: 'ready', error: null, data: { ctx, agents, types, connections, identity } });
 		} catch (caught) {
 			if (seq !== loadSeq) return;
+			if (movedFrom(identity)) return reload();
 			set({ phase: 'error', error: errorMessage(caught) });
 		}
 	};

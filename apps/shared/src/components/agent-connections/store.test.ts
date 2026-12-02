@@ -269,6 +269,75 @@ test('a reload drops data of another known identity before it reads, even with n
 	assert.deepEqual(store.entries().map((entry) => entry.title), [LANDING_TITLE]);
 });
 
+test('an answer read for someone the host has since left is never published: it is read again for whom it is now (R225)', async () => {
+	// A host that names identities but gives the store no session events: nothing starts a newer load
+	// when the person changes, so only the load itself can notice
+	const seeded = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const host = { identity: 'rod/acme' as string | null };
+	let reads = 0;
+	const switching: AgentConnectionsApi = {
+		...seeded,
+		listAgents: async () => {
+			reads += 1;
+			// The first read answers after the host has moved to another workspace
+			if (reads === 1) host.identity = 'rod/globex';
+			return seeded.listAgents();
+		},
+	};
+	// No subscriber: the first one starts a load of its own, which would read again for any reason
+	const store = createAgentConnectionsStore({ getApi: () => switching, identity: () => host.identity });
+	await store.reload();
+
+	// rod/acme's answer was dropped; the second read, for rod/globex, is the one published
+	assert.equal(reads, 2);
+	assert.equal(store.getState().phase, 'ready');
+	assert.equal(store.getState().data?.identity, 'rod/globex');
+});
+
+test('a failure read for someone the host has since left is read again too, not shown (R225)', async () => {
+	const seeded = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const host = { identity: 'rod/acme' as string | null };
+	let reads = 0;
+	const switching: AgentConnectionsApi = {
+		...seeded,
+		context: async () => {
+			reads += 1;
+			if (reads > 1) return seeded.context();
+			// rod/acme's session fails as the host moves to another workspace
+			host.identity = 'rod/globex';
+			throw new Error('Session expired');
+		},
+	};
+	const store = createAgentConnectionsStore({ getApi: () => switching, identity: () => host.identity });
+	await store.reload();
+
+	assert.equal(reads, 2);
+	assert.equal(store.getState().phase, 'ready');
+	assert.equal(store.getState().error, null);
+	assert.equal(store.getState().data?.identity, 'rod/globex');
+});
+
+test('an identity not known yet when a read answers is no change: the answer is published as before', async () => {
+	// A reconnect whose account has not arrived: as at the start of a load, null names nobody new
+	const seeded = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const host = { identity: 'rod/acme' as string | null };
+	let reads = 0;
+	const reconnecting: AgentConnectionsApi = {
+		...seeded,
+		listAgents: async () => {
+			reads += 1;
+			host.identity = null;
+			return seeded.listAgents();
+		},
+	};
+	const store = createAgentConnectionsStore({ getApi: () => reconnecting, identity: () => host.identity });
+	await store.reload();
+
+	assert.equal(reads, 1);
+	assert.equal(store.getState().phase, 'ready');
+	assert.equal(store.getState().data?.identity, 'rod/acme');
+});
+
 test('a reconnect as the same person reloads in place: the data, and the panels over it, stay', async () => {
 	const { store, host } = hostedStore(createMemoryAgentConnectionsApi(seedFor('admin')));
 	// Every state a page would draw, from the first load on
