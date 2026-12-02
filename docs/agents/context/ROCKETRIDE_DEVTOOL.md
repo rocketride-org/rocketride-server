@@ -254,6 +254,11 @@ carried a correlation id, which only the channel's `call` stamps. The same
 handler registry also answers plain channel *events* whose name matches a
 served op — the handler runs, no reply is produced, nothing dangles.
 
+A call that reaches the controller before it serves anything waits in the
+channel and is answered when its op is served (at most 64 wait; the oldest is
+dropped to its timeout). Once the controller serves any op, a call for an op
+it does not serve gets the "no handler" error at once.
+
 Host relay rules you can rely on: replies reach **live subscribers only** (a
 reply to a closed caller is dropped, never retained, never summoning), and
 calls are **never** written to a retention slot, so a reloaded sidebar does not

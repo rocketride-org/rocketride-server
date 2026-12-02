@@ -31,6 +31,8 @@ import { createToolOpClient, createToolOpServer, asToolCallMessage, asToolReplyM
 import type { ToolOpMap, ToolOpSpec } from './toolOps';
 import { createToolChannel } from './toolChannel';
 import type { IToolPeer, ToolChannel } from './toolChannel';
+import { createLoopbackPeer } from './toolHost';
+import { TOOL_RELAY_BUFFER_LIMIT } from './toolRelay';
 
 type Peer = IToolPeer;
 
@@ -123,14 +125,59 @@ test('an unserved op rejects instead of hanging (while the controller serves any
 	server.dispose();
 });
 
-test('a channel serving NOTHING ignores calls entirely (loopback safety)', async () => {
-	// On a shared loopback pipe the caller's own channel sees its own call;
-	// answering it would race the controller's real reply - so a channel with
-	// an empty registry stays silent and the timeout is the only reporter.
+test('a call that arrives before its op is served is held, then answered once served', async () => {
 	const { frame, controller: ctrl } = channelPair();
-	void ctrl; // exists, but serves nothing
+	const call = createToolOpClient<TestOps>(frame);
+	const echo = call('test.echo', { text: 'early' });
+	const slow = call('test.slow', undefined);
+	await settle();
+
+	// Ops register one at a time: serving the first must not reject the
+	// call still waiting for the second.
+	const server = createToolOpServer<TestOps>(ctrl);
+	server.serve('test.echo', async ({ text }) => `echo:${text}`);
+	await settle();
+	server.serve('test.slow', async () => 'slow');
+	assert.deepEqual(await Promise.all([echo, slow]), ['echo:early', 'slow']);
+	server.dispose();
+});
+
+test('a held call whose op is never served still times out honestly', async () => {
+	const { frame } = channelPair();
 	const call = createToolOpClient<TestOps>(frame);
 	await assert.rejects(call('test.unknown', undefined, { timeoutMs: 30 }), /did not answer within/);
+});
+
+test('the hold is bounded: past the limit the oldest held call is dropped', async () => {
+	const { frame, controller: ctrl } = channelPair();
+	const call = createToolOpClient<TestOps>(frame);
+	const oldest = call('test.echo', { text: 'oldest' }, { timeoutMs: 200 });
+	const rest = Array.from({ length: TOOL_RELAY_BUFFER_LIMIT }, (_, i) => call('test.echo', { text: String(i) }));
+	await settle();
+
+	const server = createToolOpServer<TestOps>(ctrl);
+	server.serve('test.echo', async ({ text }) => text);
+	assert.equal((await Promise.all(rest)).length, TOOL_RELAY_BUFFER_LIMIT);
+	await assert.rejects(oldest, /did not answer within/);
+	server.dispose();
+});
+
+test('a loopback channel never holds its own call, and answers it once it serves', async () => {
+	// On a loopback pipe the channel sees its own call: holding it would
+	// replay it into a later serve, after the caller already gave up.
+	const channel = createToolChannel(createLoopbackPeer());
+	const call = createToolOpClient<TestOps>(channel);
+	await assert.rejects(call('test.echo', { text: 'own' }, { timeoutMs: 30 }), /did not answer within/);
+
+	const seen: string[] = [];
+	const server = createToolOpServer<TestOps>(channel);
+	server.serve('test.echo', async ({ text }) => {
+		seen.push(text);
+		return `echo:${text}`;
+	});
+	assert.equal(await call('test.echo', { text: 'served' }), 'echo:served');
+	assert.deepEqual(seen, ['served']);
+	server.dispose();
 });
 
 test('a timeout rejects with an answer-not-execution error; the late reply is dropped silently', async () => {
@@ -196,8 +243,8 @@ test('unserve removes exactly its handler; dispose silences the server', async (
 
 	server.serve('test.echo', async ({ text }) => `two:${text}`);
 	server.dispose();
-	// Disposed server: the registry is empty, the channel ignores calls —
-	// only the timeout fires.
+	// Disposed server: the registry is empty, so the call is held for a
+	// serve that never comes — only the timeout fires.
 	await assert.rejects(call('test.echo', { text: 'y' }, { timeoutMs: 30 }), /did not answer within/);
 });
 

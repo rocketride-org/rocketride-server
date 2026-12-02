@@ -50,6 +50,8 @@
 // retention and deliver replies to live subscribers only.
 // =============================================================================
 
+import { TOOL_RELAY_BUFFER_LIMIT } from './toolRelay';
+
 /**
  * The raw pipe a HOST builds a channel over — the transport seam between a
  * tool's two mounts. Host-internal: tools never see one (DevToolProps
@@ -262,6 +264,9 @@ export function createToolChannel(peer: IToolPeer): ToolChannel {
 	const pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
 	/** Served ops (controller side). */
 	const opHandlers = new Map<string, (params: unknown) => unknown>();
+	/** Foreign calls that arrived before anything was served, answered as
+	 *  their op is served (bounded; the oldest is dropped to its timeout). */
+	const held: IToolCallMessage[] = [];
 
 	/** Runs a served op; replies iff the invocation carried a correlation id. */
 	const runOp = async (op: string, args: unknown, replyId: string | null): Promise<void> => {
@@ -297,12 +302,15 @@ export function createToolChannel(peer: IToolPeer): ToolChannel {
 		}
 		const call = asToolCallMessage(message);
 		if (call) {
-			// Only a channel that SERVES ops answers calls (including the
-			// helpful "no handler" reply for an unserved name). A channel with
-			// no registry stays silent — on a shared loopback pipe the caller's
-			// own channel sees its own call, and answering it would race the
-			// controller's real reply.
+			// A serving channel answers (including the helpful "no handler"
+			// reply for an unserved name). One that serves nothing yet holds
+			// the call for its serve — except its own call seen back on a
+			// loopback pipe, which only it could answer.
 			if (opHandlers.size > 0) void runOp(call.op, call.args, call.id);
+			else if (!call.id.startsWith(`${prefix}:`)) {
+				held.push(call);
+				if (held.length > TOOL_RELAY_BUFFER_LIMIT) held.shift();
+			}
 			return;
 		}
 		const reply = asToolReplyMessage(message);
@@ -356,6 +364,11 @@ export function createToolChannel(peer: IToolPeer): ToolChannel {
 		},
 		serveOp(op, handler) {
 			opHandlers.set(op, handler);
+			// Drain only this op's held calls: controllers serve one op at a
+			// time, so the rest wait for their own serve.
+			const ready = held.filter((call) => call.op === op);
+			held.splice(0, held.length, ...held.filter((call) => call.op !== op));
+			for (const call of ready) void runOp(op, call.args, call.id);
 			return () => {
 				if (opHandlers.get(op) === handler) opHandlers.delete(op);
 			};
