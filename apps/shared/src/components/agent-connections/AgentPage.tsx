@@ -31,14 +31,15 @@
  * a run would be refused for. Edit (or the row) opens the node panel.
  */
 
-import { CSSProperties, KeyboardEvent, ReactElement, useMemo, useState } from 'react';
-import { Button, Card, ContentHeader, StatusBadge, StatusDot, commonStyles } from 'shell';
+import { CSSProperties, ReactElement, useMemo, useState } from 'react';
+import { Card, ContentHeader, StatusBadge, StatusDot, commonStyles } from 'shell';
 
 import { credentialTypeLabel } from './connectionForm';
 import type { IAgent, IAgentConnectionsContext, IConnection, IConnectionType } from './api';
 import { NodePanel } from './NodePanel';
 import type { INodePanelActions } from './NodePanel';
 import { agentProblemCount, attentionWords, connectionIndex, nodeRowStatus, scopeWords, unusableWords } from './model';
+import { OpenableRow } from './OpenableRow';
 import { TypeTile } from './TypeTile';
 
 // =============================================================================
@@ -49,16 +50,6 @@ const styles = {
 	// The card body's own padding (rows run edge to edge of it).
 	body: {
 		padding: '8px 18px 12px',
-	} as CSSProperties,
-
-	// One node row: the whole row opens the node panel.
-	row: {
-		display: 'flex',
-		alignItems: 'center',
-		gap: 10,
-		padding: '8px 0',
-		borderBottom: '1px solid var(--rr-border)',
-		cursor: 'pointer',
 	} as CSSProperties,
 
 	name: {
@@ -177,23 +168,14 @@ export function AgentPageView({ agent, ctx, connections, types, onEdit }: IAgent
 										<span style={styles.from}>{`· ${row.from}`}</span>
 									</>
 								);
-							/** Enter / Space on the row open the node, as its click does. */
-							const onKey = (event: KeyboardEvent<HTMLDivElement>): void => {
-								if (event.key === 'Enter' || event.key === ' ') {
-									event.preventDefault();
-									onEdit(node.nodeId);
-								}
-							};
+							// The row, its Edit button and its keys open the node, once
 							return (
-								<div key={node.nodeId} style={styles.row} role="button" tabIndex={0} onClick={() => onEdit(node.nodeId)} onKeyDown={onKey}>
+								<OpenableRow key={node.nodeId} onOpen={() => onEdit(node.nodeId)}>
 									<TypeTile label={labelOf(node.type)} size={20} />
 									<span style={styles.name}>{node.title}</span>
 									<span style={styles.service}>{labelOf(node.type)}</span>
 									<span style={styles.status}>{status}</span>
-									<Button variant="secondary" small onClick={() => onEdit(node.nodeId)}>
-										Edit
-									</Button>
-								</div>
+								</OpenableRow>
 							);
 						})}
 					</div>

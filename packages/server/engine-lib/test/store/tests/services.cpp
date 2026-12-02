@@ -920,13 +920,8 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(qdrant["properties"][1]["path"] == "apikey");
         CHECK(qdrant["properties"][2]["path"] == "scopes");
         CHECK(qdrant["properties"][2]["item"]["path"] == "scopes[].collection");
-        // Inside the collections the connection lists, and the list of
-        // collections itself, read only
-        REQUIRE(qdrant["allow"].size() == 2u);
+        REQUIRE(qdrant["allow"].size() == 1u);
         CHECK(qdrant["allow"][0]["url"] == "^/collections/($scopes)(/|$)");
-        CHECK(qdrant["allow"][1]["url"] == "^/collections/?$");
-        CHECK(qdrant["allow"][1]["method"] == "GET");
-        CHECK(qdrant["allow"][1].size() == 2u);
 
         const auto &gateway = (*types)["discord_gateway"]["auth"][0];
         CHECK(gateway["type"] == "frame");
@@ -1144,6 +1139,54 @@ TEST_CASE("store::Services::credentialTypes") {
         REQUIRE_NO_ERROR(resolveDefinition(credentialNode(valid)));
     }
 
+    SECTION("a rule std::regex would compile too deep is refused first") {
+        // "^" + prefix, then count copies of c, then suffix
+        const auto pattern = [](const char *prefix, size_t count, char c,
+                                const char *suffix = "") {
+            return _ts("^", prefix, std::string(count, c), suffix);
+        };
+
+        // Longer than 1024 characters
+        auto longRule = ownType();
+        longRule["allow"][0]["url"] = pattern("/", 1100, 'a');
+        REQUIRE_ERROR(resolveDefinition(credentialNode(longRule)),
+                      Ec::InvalidParam,
+                      "has a url of 1102 characters: a pattern is at most "
+                      "1024");
+
+        // Groups nested deeper than 64
+        auto deepRule = ownType();
+        deepRule["allow"][0]["url"] =
+            pattern("", 65, '(', _ts("a", std::string(65, ')')).c_str());
+        REQUIRE_ERROR(resolveDefinition(credentialNode(deepRule)),
+                      Ec::InvalidParam, "nests groups deeper than 64 levels");
+
+        // A header's pattern is held to the same limits
+        auto longHeader = ownType();
+        longHeader["deny"][0]["header"]["x-mode"] = pattern("", 1100, 'a');
+        REQUIRE_ERROR(resolveDefinition(credentialNode(longHeader)),
+                      Ec::InvalidParam,
+                      "has a header x-mode of 1101 characters");
+
+        // At both limits a rule is accepted
+        auto atLimits = ownType();
+        atLimits["allow"] = json::Value{json::arrayValue};
+        atLimits["allow"].append(json::Value{});
+        atLimits["allow"][0]["url"] = pattern("/", 1022, 'a');
+        atLimits["allow"].append(json::Value{});
+        atLimits["allow"][1]["url"] =
+            pattern("", 64, '(', _ts("a", std::string(64, ')')).c_str());
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(atLimits)));
+
+        // And so are the shared Qdrant type's own rules
+        auto qdrantRules = ownType();
+        qdrantRules.removeMember("deny");
+        for (const auto *key : {"allow", "deny"})
+            if ((*types)["qdrant"].isMember(key))
+                qdrantRules[key] = (*types)["qdrant"][key];
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(qdrantRules)));
+    }
+
     SECTION("custom services: a declared type is seen by its call only") {
         auto own = customNode("custom_own");
         own["propertyDefinitions"] =
@@ -1316,6 +1359,39 @@ TEST_CASE("store::Services::credentialTypes") {
         auto after = IServices::getCredentialTypes();
         REQUIRE_NO_ERROR(after);
         CHECK_FALSE(after->isMember("fxwalk"));
+    }
+
+    SECTION(
+        "the walk: shared types come only from core/services.credentials."
+        "json") {
+        // Another file, another name in core, the same name in another
+        // directory (the walk reads one level down, so no deeper)
+        const std::vector<std::pair<const char *, const char *>> elsewhere{
+            {"credential-types-other-file", "extra/services.mine.json"},
+            {"credential-types-other-core-file", "core/services.extra.json"},
+            {"credential-types-other-dir",
+             "fx_node/services.credentials.json"}};
+        for (const auto &[name, relative] : elsewhere) {
+            INFO(relative);
+            const auto root = writeFixture(
+                name, {{relative,
+                        R"js({ "credentials": { "fxelse": { "label": "Else",
+                   "properties": ["credential.apikey"], "origin": "https://x.example.com",
+                   "auth": [{ "type": "header", "name": "a", "value": "$apikey" }] } } })js"}});
+            const auto ccode = IServices::loadServices(root, (Text) "*");
+            REQUIRE_ERROR(ccode, Ec::InvalidParam,
+                          "declares \"credentials\" - shared credential "
+                          "types are declared only in "
+                          "core/services.credentials.json");
+            CHECK(refusal(ccode).contains(name));
+            auto after = IServices::getCredentialTypes();
+            REQUIRE_NO_ERROR(after);
+            CHECK_FALSE(after->isMember("fxelse"));
+        }
+
+        // The nodes directory's own core file loaded at start-up
+        CHECK(types->isMember("qdrant"));
+        CHECK((*types)["qdrant"]["origin"] == "$url");
     }
 }
 

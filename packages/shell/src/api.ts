@@ -205,7 +205,7 @@ export type { SettingsContribution } from './components/workspace/settingsContri
 // Rich sections by registration: a realm registers a SOURCE of self-managed
 // panes (live nav entries) and every SettingsPage merges them, so a pane
 // built outside the shell reaches the cloud overlay and the VS Code tab alike.
-export { registerSettingsSections, getRegisteredSettingsSections, onRegisteredSettingsSectionsChanged } from './components/workspace/settingsSections';
+export { registerSettingsSections } from './components/workspace/settingsSections';
 export type { SettingsSectionSource } from './components/workspace/settingsSections';
 export type { TelemetryProviderProps, ConsentApi } from './telemetry/TelemetryContext';
 export type { ConsentState, ConsentChoice, ConsentOrigin } from './telemetry/consent';

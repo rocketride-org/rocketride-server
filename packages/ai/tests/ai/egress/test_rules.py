@@ -120,18 +120,17 @@ def test_a_deny_list_alone_leaves_everything_else_allowed():
 def test_scopes_stand_for_the_granted_targets_only():
     assert _permits(QDRANT, GET, '/collections/docs/points', targets=('docs', 'notes'))
     assert _permits(QDRANT, POST, '/collections/notes', targets=('docs', 'notes'))
-    assert _permits(QDRANT, GET, '/collections', targets=('docs',))
     assert not _permits(QDRANT, GET, '/collections/secret/points', targets=('docs',))
     # a prefix of a target is not the target, nor is a target followed by more
     assert not _permits(QDRANT, GET, '/collections/doc/points', targets=('docs',))
     assert not _permits(QDRANT, GET, '/collections/docsx', targets=('docs',))
-    # listing is GET only
-    assert not _permits(QDRANT, DELETE, '/collections', targets=('docs',))
+    # the cluster's listing names every collection on it, so it is no granted target's
+    assert not _permits(QDRANT, GET, '/collections', targets=('docs',))
 
 
 def test_with_no_target_a_rule_naming_scopes_matches_nothing():
     assert not _permits(QDRANT, GET, '/collections/docs')
-    assert _permits(QDRANT, GET, '/collections')
+    assert not _permits(QDRANT, GET, '/collections')
 
 
 @pytest.mark.parametrize(
@@ -234,6 +233,12 @@ LOOKUPS = [
 @pytest.mark.parametrize('method, path', NODE_CALLS)
 def test_qdrant_allows_every_request_store_qdrant_makes_on_a_granted_collection(method, path):
     assert _permits(QDRANT, method, path, targets=('docs',))
+
+
+@pytest.mark.parametrize('method', [GET, DELETE])
+@pytest.mark.parametrize('path', ['/collections', '/collections/'])
+def test_qdrant_refuses_the_clusters_listing_which_names_every_collection_on_it(method, path):
+    assert not _permits(QDRANT, method, path, targets=('docs',))
 
 
 @pytest.mark.parametrize('method, path', NODE_CALLS)

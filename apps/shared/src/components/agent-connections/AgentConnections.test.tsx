@@ -42,6 +42,8 @@ import type { IConnectionActions } from './ConnectionPanel';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import { NodePanel } from './NodePanel';
 import type { INodePanelActions } from './NodePanel';
+import { OpenableRow } from './OpenableRow';
+import type { IOpenableRowProps } from './OpenableRow';
 import { ServicePageView } from './ServicePage';
 import { createAgentConnectionsStore } from './store';
 import { AGENTS, CALLERS, DEV, TYPES, seedFor } from './testSeed';
@@ -228,16 +230,30 @@ test('the connection panel adds from a node section: fields generated, no Delete
 	assert.doesNotMatch(markup, /Add connection/);
 });
 
+test('the name field gives the rule in words and an example it accepts', () => {
+	const qdrant = TYPES.find((type) => type.type === 'qdrant')!;
+	const markup = renderToStaticMarkup(<ConnectionPanel type={qdrant} level={{ kind: 'user' }} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />);
+	assert.match(markup, /placeholder="work-qdrant"/);
+	assert.match(text(markup), /Letters, digits, - and _ only, up to 64 characters\./);
+	// The input names the hint, so a screen reader reads the rule with the field
+	assert.match(markup, /id="rr-connection-name"[^>]*aria-describedby="rr-connection-name-help"|aria-describedby="rr-connection-name-help"[^>]*id="rr-connection-name"/);
+	assert.match(markup, /id="rr-connection-name-help"/);
+});
+
 test('the connection panel edits: secrets saved securely with Replace, Delete on the left', async () => {
 	const qdrant = TYPES.find((type) => type.type === 'qdrant')!;
 	const prod = (await connectionsFor('admin')).find((connection) => connection.id === 'c3')!;
-	const markup = text(renderToStaticMarkup(<ConnectionPanel type={qdrant} level={prod.level} connection={prod} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />));
+	const raw = renderToStaticMarkup(<ConnectionPanel type={qdrant} level={prod.level} connection={prod} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />);
+	const markup = text(raw);
 	assert.match(markup, /prod-vectors Qdrant · for Me/);
 	assert.match(markup, /Saved securely/);
 	assert.match(markup, /Replace/);
 	assert.match(markup, /Used by 1 node choice\(s\)\./);
 	assert.match(markup, /Delete/);
 	assert.doesNotMatch(markup, / Save /);
+	// Unchanged, the saved connection can be tested: Test is enabled, with no hint beside it
+	assert.match(raw, /<button type="button">Test connection<\/button>/);
+	assert.doesNotMatch(markup, /Save your changes first/);
 });
 
 test('the connection panel of a type with scopes edits what the connection allows', async () => {
@@ -345,4 +361,81 @@ test('the group reloads on a connect as well as on an account update, and stops 
 	emit('shell:connected');
 	emit('shell:accountUpdate');
 	assert.equal(calls, 2);
+});
+
+// =============================================================================
+// THE ROWS
+// =============================================================================
+
+/**
+ * The first element in a tree (not rendered: walked through `children`) that matches.
+ *
+ * @param node - The tree.
+ * @param match - The test.
+ * @returns The element, or undefined.
+ */
+function findElement(node: React.ReactNode, match: (element: React.ReactElement) => boolean): React.ReactElement | undefined {
+	for (const child of React.Children.toArray(node)) {
+		if (!React.isValidElement(child)) continue;
+		if (match(child)) return child;
+		const found = findElement((child.props as { children?: React.ReactNode }).children, match);
+		if (found) return found;
+	}
+	return undefined;
+}
+
+/**
+ * A click as the DOM delivers it: the target's own handler, then each
+ * ancestor's, out to the root, until one stops propagation.
+ *
+ * @param path - The elements from the root to the target.
+ */
+function click(path: React.ReactElement[]): void {
+	let stopped = false;
+	const event = {
+		stopPropagation: () => {
+			stopped = true;
+		},
+	};
+	for (const element of [...path].reverse()) {
+		(element.props as { onClick?: (event: unknown) => void }).onClick?.(event);
+		if (stopped) return;
+	}
+}
+
+test('a row opens its record once: from its Edit button, the row, or its keys', () => {
+	let opened = 0;
+	const row = OpenableRow({ onOpen: () => opened++, children: <span>prod-vectors</span> });
+	const edit = findElement(row.props.children, (element) => (element.props as { children?: unknown }).children === 'Edit');
+	assert.ok(edit);
+
+	// The Edit button's click bubbles to the row: one open, not two
+	click([row, edit]);
+	assert.equal(opened, 1);
+	click([row]);
+	assert.equal(opened, 2);
+
+	// Enter or Space on the focused row opens it; a key on the Edit button is the button's own
+	const self = {};
+	const key = (pressed: string, target: object): void => row.props.onKeyDown({ key: pressed, target, currentTarget: self, preventDefault: () => undefined });
+	key('Enter', self);
+	key(' ', self);
+	assert.equal(opened, 4);
+	key('Enter', {});
+	key('Tab', self);
+	assert.equal(opened, 4);
+});
+
+test('a service page’s Edit opens its connection once', async () => {
+	// The page's rows are OpenableRows; the first one, drawn, then its Edit clicked
+	const qdrant = TYPES.find((type) => type.type === 'qdrant')!;
+	const edited: string[] = [];
+	const page = ServicePageView({ type: qdrant, ctx: CALLERS.admin, connections: await connectionsFor('admin'), onAdd: () => undefined, onEdit: (connection) => edited.push(connection.id) });
+	const rowElement = findElement(page, (element) => element.type === OpenableRow);
+	assert.ok(rowElement);
+	const row = OpenableRow(rowElement.props as IOpenableRowProps);
+	const edit = findElement(row.props.children, (element) => (element.props as { children?: unknown }).children === 'Edit');
+	assert.ok(edit);
+	click([row, edit]);
+	assert.deepEqual(edited, ['c3']);
 });

@@ -30,13 +30,14 @@
  * team and workspace connections are managed by their admins.
  */
 
-import { CSSProperties, KeyboardEvent, ReactElement, useState } from 'react';
+import { CSSProperties, ReactElement, useState } from 'react';
 import { Button, Card, ContentHeader, StatusDot, commonStyles } from 'shell';
 
 import type { IAgentConnectionsContext, IConnection, IConnectionType, LevelRef } from './api';
 import { ConnectionPanel } from './ConnectionPanel';
 import type { IConnectionActions } from './ConnectionPanel';
 import { connectionDot, connectionSummary, connectionsOwnedBy, levelKey, usedByWords } from './model';
+import { OpenableRow } from './OpenableRow';
 
 // =============================================================================
 // STYLES
@@ -46,16 +47,6 @@ const styles = {
 	// The card body's own padding.
 	body: {
 		padding: '8px 18px 12px',
-	} as CSSProperties,
-
-	// One connection row: the whole row opens it.
-	row: {
-		display: 'flex',
-		alignItems: 'center',
-		gap: 10,
-		padding: '8px 0',
-		borderBottom: '1px solid var(--rr-border)',
-		cursor: 'pointer',
 	} as CSSProperties,
 
 	name: {
@@ -177,25 +168,16 @@ export function ServicePageView({ type, ctx, connections, onAdd, onEdit }: IServ
 								<div style={styles.body}>
 									{own.map((connection) => {
 										const dot = connectionDot(connection);
-										/** Enter / Space on the row open it, as its click does. */
-										const onKey = (event: KeyboardEvent<HTMLDivElement>): void => {
-											if (event.key === 'Enter' || event.key === ' ') {
-												event.preventDefault();
-												onEdit(connection);
-											}
-										};
+										// The row, its Edit button and its keys open the connection, once
 										return (
-											<div key={connection.id} style={styles.row} role="button" tabIndex={0} onClick={() => onEdit(connection)} onKeyDown={onKey}>
+											<OpenableRow key={connection.id} onOpen={() => onEdit(connection)}>
 												<span style={styles.name}>{connection.name}</span>
 												<span style={styles.summary}>{connectionSummary(connection, type)}</span>
 												<span style={styles.usedBy}>{usedByWords(connection.usedBy)}</span>
 												<span style={styles.dot} title={dot.title}>
 													<StatusDot variant={dot.variant} />
 												</span>
-												<Button variant="secondary" small onClick={() => onEdit(connection)}>
-													Edit
-												</Button>
-											</div>
+											</OpenableRow>
 										);
 									})}
 									{own.length === 0 && <div style={styles.empty}>{`No ${type.label} connections at this level.`}</div>}

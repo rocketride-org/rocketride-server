@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-02T03:23:14.979Z
-// Source commit: 45be89bd96271b07f086ae811d930a3cb0c677f1
+// Generated:     2026-12-02T07:59:03.568Z
+// Source commit: 25c25d431ba07c2b40e98366dabc34b46fd61829
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -14345,24 +14345,10 @@ export interface SettingsSectionSource {
  * that run again on a remount).
  *
  * @param source - The source.
- * @returns Unregister function: removes the source and its sections.
+ * @returns Unregister function: removes the source and its sections, or
+ *   nothing once a later registration of the same id replaced this one.
  */
 export declare function registerSettingsSections(source: SettingsSectionSource): () => void;
-/**
- * Every registered source's sections, merged in registration order. The
- * array is stable between changes (a `useSyncExternalStore` snapshot).
- *
- * @returns The merged sections.
- */
-export declare function getRegisteredSettingsSections(): readonly SettingsRichSection[];
-/**
- * Subscribes a settings page to section changes. The first subscriber
- * attaches every source; the last one leaving detaches them.
- *
- * @param onChange - Called whenever any source's sections change.
- * @returns Unsubscribe function.
- */
-export declare function onRegisteredSettingsSectionsChanged(onChange: () => void): () => void;
 /** The bus surface the client needs (realm or root ConnectionManager). */
 export interface IWorkspaceFsBus {
     request(op: string, params: unknown): Promise<unknown>;

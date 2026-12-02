@@ -57,6 +57,14 @@ static constexpr size_t MaxDepth = 64;
 
 //-------------------------------------------------------------------------
 /// @details
+///		The longest a credential type's rule pattern may be, in
+///		characters. std::regex compiles a pattern recursively, so its
+///		length (with MaxDepth on its groups) bounds that recursion
+//-------------------------------------------------------------------------
+static constexpr size_t MaxPattern = 1024;
+
+//-------------------------------------------------------------------------
+/// @details
 ///		The JSON values one more copy of this value adds
 //-------------------------------------------------------------------------
 static size_t weigh(const json::Value &value) noexcept {
@@ -288,7 +296,12 @@ static Text checkOrigin(const json::Value &value, std::vector<Text> &refs) {
 ///		"(?" form but "(?:"). "$scopes" is the one reference it may make,
 ///		the node's approved targets as an escaped alternation, and must be
 ///		a whole group ("($scopes)" or "(?:$scopes)") so the alternation
-///		stays inside it. With each reference replaced, it must compile
+///		stays inside it. With each reference replaced, it must compile.
+///		std::regex compiles by recursion, so a pattern longer than
+///		MaxPattern or nesting groups deeper than MaxDepth is refused
+///		before it is compiled: a type comes from a custom service or any
+///		node, and one could otherwise exhaust the stack of every server
+///		that loads it
 ///	@param[in] value
 ///		The expression
 ///	@param[out] refs
@@ -297,6 +310,9 @@ static Text checkOrigin(const json::Value &value, std::vector<Text> &refs) {
 static Text checkPattern(const json::Value &value, std::vector<Text> &refs) {
     if (!value.isString()) return "is not a string";
     const std::string pattern = value.asString();
+    if (pattern.size() > MaxPattern)
+        return _ts("of ", pattern.size(), " characters: a pattern is at most ",
+                   MaxPattern);
     if (pattern.empty() || pattern[0] != '^')
         return _ts("\"", pattern, "\" is not anchored: it must start with ^");
 
@@ -360,7 +376,9 @@ static Text checkPattern(const json::Value &value, std::vector<Text> &refs) {
                     at += 2;
                 }
                 groupBody = at + 1;
-                ++depth;
+                if (++depth > MaxDepth)
+                    return _ts("\"", pattern, "\" nests groups deeper than ",
+                               MaxDepth, " levels");
                 break;
             case ')':
                 if (!depth)
@@ -856,15 +874,16 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //		}
 //
 //	Those two are its only members: any other is a load error naming the
-//	file.
+//	file. "credentials" is accepted only from core/services.credentials.json
+//	under the nodes directory; another file that declares it is refused.
 //
 //	Credential types
 //	-----------------------------------
 //	A credential type says what a connection to an outside service holds
 //	and how the egress proxy uses it. The shared types are declared in
-//	the "credentials" of a property definition file (core/
-//	services.credentials.json); a node may declare one only it uses in its
-//	own "credentials" block. A type is:
+//	the "credentials" of one property definition file (core/
+//	services.credentials.json) and no other; a node may declare one only
+//	it uses in its own "credentials" block. A type is:
 //
 //		"label", "description" (required, optional):
 //			What the Add connection form shows. A description may be a
@@ -1116,12 +1135,24 @@ Error IServices::declareDefaultUrlMappers() noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
+///		The one file that declares the shared credential types, relative
+///		to the nodes directory a walk starts at
+//-------------------------------------------------------------------------
+static constexpr const char *SharedCredentialsDir = "core";
+static constexpr const char *SharedCredentialsFile =
+    "services.credentials.json";
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a property definition file (one that names no protocol) into
 ///		the walk: its propertyDefinitions join the global property name
 ///		space and its credential types wait for the walk to end, when they
 ///		are settled (settleCredentialTypes). "propertyDefinitions" and
 ///		"credentials" are its only members; anything else refuses the
-///		file, so nothing it holds is ever silently ignored
+///		file, so nothing it holds is ever silently ignored. Only
+///		SharedCredentialsFile, under the walk's root, may hold
+///		"credentials": it is the one file a code owner reviews for what a
+///		credential may reach, so a type in any other file is refused
 ///	@param[in] definition
 ///		The full parsed json definition
 ///	@param[in] definitionPath
@@ -1149,6 +1180,15 @@ Error IServices::readSharedFile(const json::Value &definition,
     }
 
     if (definition.isMember("credentials")) {
+        if (definitionPath !=
+            scan.root / SharedCredentialsDir / SharedCredentialsFile)
+            return APERR(Ec::InvalidParam, "The property definition file",
+                         definitionPath,
+                         "declares \"credentials\" - shared credential types "
+                         "are declared only in",
+                         _ts(SharedCredentialsDir, "/", SharedCredentialsFile),
+                         "under the nodes directory");
+
         const auto &types = definition["credentials"];
         if (!types.isObject())
             return APERR(Ec::InvalidJson,
@@ -2789,6 +2829,7 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
 //-------------------------------------------------------------------------
 Error IServices::loadServices(const Path &path, const Text &mask) noexcept {
     Scan scan;
+    scan.root = path;
     if (auto ccode = scanServices(path, mask, scan)) return ccode;
     if (auto ccode = settleCredentialTypes(scan)) return ccode;
 

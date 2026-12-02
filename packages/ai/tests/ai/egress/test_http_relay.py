@@ -118,6 +118,16 @@ TYPES = CredentialTypes(
             allow=[{'url': '^/echo/', 'header': {'x-api-key': '^live-'}}],
             deny=[{'header': {'x-api-key': '^live-revoked'}}],
         ),
+        # Qdrant's own rules, under the stand-in's /echo: the grouped query and any escape after a collection refused
+        qdrant=kind(
+            [{'type': 'header', 'name': 'api-key', 'value': '$apikey'}],
+            scoped=True,
+            allow=[{'url': '^/echo/collections/($scopes)(/|$)'}],
+            deny=[
+                {'url': '^/echo/collections/[^/]+/points/(search/groups|query/batch|query/groups)(/|$)'},
+                {'url': '^/echo/collections/[^/]+/[^%]*%'},
+            ],
+        ),
         # rules on the Host the upstream is sent: the stand-in's own, and one it never is
         hosted=bearer(allow=[{'url': '^/echo/', 'header': {'host': '^127\\.0\\.0\\.1:[0-9]+$'}}]),
         elsewhere=bearer(allow=[{'url': '^/echo/', 'header': {'host': '^api\\.example$'}}]),
@@ -160,6 +170,7 @@ class _Identity:
             'testkey': Grant(control, 'testkey', 'ruled', origin, {'apikey': TEST_KEY}),
             'revoked': Grant(control, 'revoked', 'ruled', origin, {'apikey': REVOKED_KEY}),
             'tiny': Grant(control, 'tiny', 'pipe', origin, {'apikey': TINY_KEY}),
+            'qd': Grant(control, 'qd', 'qdrant', origin, {'apikey': STORE_KEY}, (), {}, ('a',)),
             'gz': Grant(control, 'gz', 'openai', origin, {'apikey': GZIP_KEY}),
             'hosted': Grant(control, 'hosted', 'hosted', origin, {'apikey': OPENAI_KEY}),
             'elsewhere': Grant(control, 'elsewhere', 'elsewhere', origin, {'apikey': OPENAI_KEY}),
@@ -694,6 +705,112 @@ def test_a_raw_dot_segment_is_refused_before_any_rule(stack):
             reply += chunk
     assert reply.startswith(b'HTTP/1.1 403') and b'request_not_allowed' in reply
     assert stack['state']['hits'] == before
+
+
+def _raw_get(stack, target, label=LABEL):
+    """One GET with its request line written by hand, so no client rewrites the target: the reply's bytes."""
+    host, port = stack['proxy'].rsplit('/', 1)[1].split(':')
+    request = (
+        f'GET {target} HTTP/1.1\r\nHost: {host}\r\n'
+        f'x-rr-credential: {label}\r\nx-rr-engine: {ENGINE_TOKEN}\r\nConnection: close\r\n\r\n'
+    )
+    with socket.create_connection((host, int(port)), timeout=10) as sock:
+        sock.sendall(request.encode())
+        reply = b''
+        while chunk := sock.recv(4096):
+            reply += chunk
+    return reply
+
+
+QD_LABEL = str(Label(CONTROL, 'qd'))
+
+
+@pytest.mark.parametrize(
+    'target, status, code',
+    [
+        # an escaped type name is routed by its decoded name; the path is never
+        # decoded for it, so the %3F never becomes the query's start
+        ('/h/%71drant/echo/collections/a/points/query/groups%3F', b'400', b'bad_path'),
+        ('/h/qdran%74/echo/collections/a/points/query/groups', b'400', b'bad_path'),
+        # under the type's own prefix the escape stays one, and the rules refuse it
+        ('/h/qdrant/echo/collections/a/points/query/groups%3F', b'403', b'request_not_allowed'),
+        ('/h/qdrant/echo/collections/a/points/query/groups', b'403', b'request_not_allowed'),
+        # a raw "#" (h11 lets it through) would end the path at httpx
+        ('/h/qdrant/echo/collections/a/points/query/groups#x', b'400', b'bad_path'),
+    ],
+)
+def test_a_path_not_sent_under_the_types_own_prefix_never_reaches_the_upstream(stack, target, status, code):
+    before = stack['state']['hits']
+    reply = _raw_get(stack, target, label=QD_LABEL)
+    assert reply.startswith(b'HTTP/1.1 ' + status) and code in reply
+    # the refusal names no path
+    assert b'groups' not in reply.split(b'\r\n\r\n', 1)[1]
+    assert stack['state']['hits'] == before
+
+
+def test_a_query_the_type_allows_goes_on_under_its_own_prefix(stack):
+    reply = _raw_get(stack, '/h/qdrant/echo/collections/a/points/query', label=QD_LABEL)
+    assert reply.startswith(b'HTTP/1.1 200') and b'"/echo/collections/a/points/query"' in reply
+
+
+def test_an_escaped_question_mark_or_hash_stays_an_escape_upstream(stack):
+    seen = httpx.get(f'{stack["proxy"]}/h/openai/echo/a%3Fb%23c', headers=_hooks(), timeout=10).json()
+    assert seen['raw_path'] == '/echo/a%3Fb%23c' and seen['query'] == ''
+
+
+def _asgi_get(scope_paths):
+    """
+    One GET straight into a fresh relay, with the scope's paths as given: a server could hand it any.
+
+    Args:
+        scope_paths: The scope's ``path`` and ``raw_path`` entries (either may be left out).
+
+    Returns:
+        ``(status, JSON body)``.
+    """
+    scope = {
+        'type': 'http',
+        'asgi': {'version': '3.0'},
+        'http_version': '1.1',
+        'method': 'GET',
+        'scheme': 'http',
+        'query_string': b'',
+        'root_path': '',
+        'headers': [(b'host', b'proxy.test'), (b'x-rr-credential', LABEL.encode()), (b'x-rr-engine', b'x')],
+        'client': ('127.0.0.1', 5000),
+        'server': ('127.0.0.1', 80),
+        **scope_paths,
+    }
+    sent = []
+
+    async def receive():
+        return {'type': 'http.request', 'body': b'', 'more_body': False}
+
+    async def send(message):
+        sent.append(message)
+
+    async def run():
+        async with httpx.AsyncClient() as client:
+            app = create_http_app(identity=_Identity('http://127.0.0.1:1'), types=TYPES, client=client)
+            await app(scope, receive, send)
+
+    asyncio.run(run())
+    return sent[0]['status'], json.loads(b''.join(message.get('body', b'') for message in sent[1:]))
+
+
+@pytest.mark.parametrize(
+    'scope_paths',
+    [
+        # a raw path holding "?" or "#" would end at httpx after the rules judged all of it
+        {'path': '/h/openai/echo/a?b', 'raw_path': b'/h/openai/echo/a?b'},
+        {'path': '/h/openai/echo/a#b', 'raw_path': b'/h/openai/echo/a#b'},
+        # no raw path: the decoded one is never used in its place
+        {'path': '/h/openai/echo/a?b'},
+    ],
+)
+def test_a_path_with_a_query_or_fragment_mark_in_it_is_refused(scope_paths):
+    status, body = _asgi_get(scope_paths)
+    assert status == 400 and body['error'] == 'bad_path'
 
 
 def test_an_allow_rule_on_the_keys_header_judges_the_key_sent_not_the_engines_value(stack):

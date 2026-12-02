@@ -49,9 +49,9 @@ import { OAuthEnvProvider } from '../node-config/OAuthEnvContext';
 import type { IOAuthEnv } from '../node-config/OAuthEnvContext';
 import PropertyField from '../node-config/widgets/PropertyField';
 import { ConnectionTestView } from './ConnectionTestView';
-import { credentialNameProblem, errorMessage, signInRequired } from './connectionForm';
+import { CREDENTIAL_NAME_HINT, credentialNamePlaceholder, credentialNameProblem, errorMessage, signInRequired } from './connectionForm';
 import type { ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
-import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, footerVerbs, levelHeading, levelObject, shownVerdict } from './model';
+import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, footerVerbs, levelHeading, levelObject, shownVerdict, testVerb } from './model';
 import type { ITestRun } from './model';
 import { TypeTile } from './TypeTile';
 
@@ -91,6 +91,11 @@ const styles = {
 		flexWrap: 'wrap',
 		gap: 10,
 		marginBottom: 14,
+	} as CSSProperties,
+
+	// Why Test waits: the saved connection is what it checks.
+	testHint: {
+		...commonStyles.textMuted,
 	} as CSSProperties,
 
 	// "Used by N node choice(s)."
@@ -182,6 +187,8 @@ export function ConnectionPanel({ type, level, connection, ctx, forNode, actions
 	const dirty = connectionDraftDirty(name, config, baseline.name, baseline.config);
 	// The last test's verdict, while the form is the one it ran against: an edit to the fields or a save retires it
 	const verdict = shownVerdict(tested, config, baseline);
+	// A saved connection is tested as saved: with unsaved edits, Test waits for the save
+	const testable = testVerb(editing, dirty);
 	const verbs = footerVerbs(editing, dirty);
 	// The name's problem shows once something is typed or a Save was tried
 	const nameProblem = nameTouched || name.length > 0 ? credentialNameProblem(name) : null;
@@ -234,10 +241,10 @@ export function ConnectionPanel({ type, level, connection, ctx, forNode, actions
 		formRef.current?.submit();
 	};
 
-	/** Test: a saved connection by id (with the edits unsaved, the saved one), a new one by what is typed. */
+	/** Test: a saved connection by id while the form is unchanged, a new one by what is typed. */
 	const handleTest = async (): Promise<void> => {
-		// One test at a time, its earlier result cleared while it runs; the result keeps the form it ran against
-		if (busy) return;
+		// One test at a time, none over unsaved edits; its earlier result cleared while it runs, and the result keeps the form it ran against
+		if (busy || !testable.enabled) return;
 		setBusy('testing');
 		setTested(null);
 		const against = { config, baseline };
@@ -317,8 +324,8 @@ export function ConnectionPanel({ type, level, connection, ctx, forNode, actions
 					</div>
 				)}
 
-				<PropertyField id={NAME_ID} title="Name" required error={nameProblem}>
-					<InputField id={NAME_ID} value={name} placeholder="a name you will recognise" disabled={busy !== null} aria-invalid={nameProblem ? true : undefined} data-rr-autofocus={!editing || undefined} onChange={(event) => setName(event.target.value)} />
+				<PropertyField id={NAME_ID} title="Name" description={CREDENTIAL_NAME_HINT} required error={nameProblem}>
+					<InputField id={NAME_ID} value={name} placeholder={credentialNamePlaceholder(type.type)} disabled={busy !== null} aria-invalid={nameProblem ? true : undefined} aria-describedby={nameProblem ? `${NAME_ID}-error ${NAME_ID}-help` : `${NAME_ID}-help`} data-rr-autofocus={!editing || undefined} onChange={(event) => setName(event.target.value)} />
 				</PropertyField>
 
 				{/* The type's own fields, generated from its property definitions */}
@@ -338,9 +345,10 @@ export function ConnectionPanel({ type, level, connection, ctx, forNode, actions
 
 				{/* Test is a verb, not a field: it runs at once and changes nothing */}
 				<div style={styles.testRow}>
-					<Button variant="secondary" small disabled={busy !== null} onClick={() => void handleTest()}>
+					<Button variant="secondary" small disabled={busy !== null || !testable.enabled} onClick={() => void handleTest()}>
 						{busy === 'testing' ? 'Testing…' : 'Test connection'}
 					</Button>
+					{testable.hint && <span style={styles.testHint}>{testable.hint}</span>}
 					{verdict && <ConnectionTestView typeLabel={type.label} result={verdict} />}
 				</div>
 

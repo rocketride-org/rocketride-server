@@ -132,4 +132,4 @@ def test_a_credentials_block_that_references_a_shared_type_is_listed_with_the_ty
     assert block['label'] == 'Qdrant' and block['origin'] == '$url'
     assert [field['path'] for field in block['properties']] == ['url', 'apikey', 'scopes']
     assert block['auth'] == [{'type': 'header', 'name': 'api-key', 'value': '$apikey'}]
-    assert block['allow'] == [{'url': '^/collections/($scopes)(/|$)'}, {'url': '^/collections/?$', 'method': 'GET'}]
+    assert block['allow'] == [{'url': '^/collections/($scopes)(/|$)'}]

@@ -63,6 +63,8 @@ def _upstream(state):
 
     @app.websocket('/v1/realtime')
     async def realtime(ws: WebSocket):
+        # every socket that reaches it, so a test can show one never did
+        state['reached'].append(ws.scope['raw_path'])
         offered = ws.scope.get('subprotocols') or []
         await ws.accept(subprotocol=offered[0] if offered else None)
         await ws.send_text(json.dumps({'headers': dict(ws.headers), 'query': ws.url.query}))
@@ -117,7 +119,7 @@ def _vanish(ws):
 def stack():
     core = ProxyCore(workers=2, name='egress-ws-test')
     core.start()
-    state = {'frames': [], 'closes': {}, 'granted': {HEX, REVOCABLE}}
+    state = {'frames': [], 'closes': {}, 'granted': {HEX, REVOCABLE}, 'reached': []}
     upstream = core.add_http_app('upstream', _upstream(state), '127.0.0.1')
     origin = f'http://127.0.0.1:{upstream.port}'
     vanishing = ws_serve(_vanish, '127.0.0.1', 0)
@@ -145,6 +147,8 @@ def stack():
         realtime=bearer(),
         # the same API, its connect URL held to one path
         locked=bearer(allow=[{'url': '^/v1/realtime$', 'method': 'GET'}]),
+        # the same API, its connect URL refused: what a decoded path would slip past
+        realtime_denied=bearer(deny=[{'url': '^/v1/realtime$'}]),
         # header rules on the bearer slot, whose engine value the relay replaces with the key
         sent_key_allowed=bearer(allow=[{'url': '^/', 'header': {'authorization': f'^Bearer {APIKEY}$'}}]),
         placeholder_allowed=bearer(allow=[{'url': '^/', 'header': {'authorization': '^Bearer placeholder$'}}]),
@@ -306,6 +310,46 @@ def test_a_handshake_that_does_not_check_out_is_refused_before_the_provider(stac
             with connect_ws(f'{stack["proxy"]}/ws/realtime/v1/realtime', client, headers=headers) as ws:
                 ws.receive_text()
     assert refused.value.response.status_code == 403
+
+
+# Starlette routes on the decoded path, so an escaped letter in the type's name
+# still finds the type; read decoded, a %3F or %23 would be a literal "?" or
+# "#" the rules judge as path while the upstream reads a query or a fragment,
+# and /v1/realtime would slip past realtime_denied's deny rule
+@pytest.mark.parametrize(
+    'path',
+    ['/ws/%72ealtime/v1/realtime', '/ws/%72ealtime_denied/v1/realtime%3Fx', '/ws/%72ealtime_denied/v1/realtime%23x'],
+)
+def test_an_escaped_type_name_is_refused_before_the_provider(stack, path):
+    reached = list(stack['state']['reached'])
+    with httpx.Client() as client:
+        with pytest.raises(WebSocketUpgradeError) as refused:
+            with connect_ws(f'{stack["proxy"]}{path}', client, headers=_hooks()) as ws:
+                ws.receive_text()
+    assert refused.value.response.status_code == 403
+    assert stack['state']['reached'] == reached
+
+
+def test_a_literal_hash_in_the_path_is_refused_before_the_provider(stack):
+    # a client strips a fragment, so the request line is written by hand: the
+    # rules would see /v1/realtime#x, which the deny rule does not match, and
+    # the upstream URL's fragment would be dropped, reaching /v1/realtime
+    reached = list(stack['state']['reached'])
+    host, port = stack['proxy'].removeprefix('http://').split(':')
+    hooks = ''.join(f'{name}: {value}\r\n' for name, value in _hooks().items())
+    request = (
+        'GET /ws/realtime_denied/v1/realtime#x HTTP/1.1\r\n'
+        f'Host: {host}:{port}\r\n'
+        'Upgrade: websocket\r\nConnection: Upgrade\r\n'
+        # RFC 6455's own sample nonce, not a secret
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n'  # gitleaks:allow
+        f'{hooks}\r\n'
+    )
+    with socket.create_connection((host, int(port)), timeout=10) as raw:
+        raw.sendall(request.encode('ascii'))
+        status = raw.recv(4096).split(b'\r\n', 1)[0]
+    assert status.split(b' ')[1] == b'403'
+    assert stack['state']['reached'] == reached
 
 
 # a handshake type, and a frame type whose socket opens before any grant

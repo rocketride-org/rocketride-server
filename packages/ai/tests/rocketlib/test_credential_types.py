@@ -131,7 +131,8 @@ def test_a_type_comes_back_resolved():
     assert qdrant['origin'] == '$url'
     assert [field['path'] for field in qdrant['properties']] == ['url', 'apikey', 'scopes']
     assert qdrant['properties'][2]['type'] == 'array'
-    assert qdrant['allow'] == [{'url': '^/collections/($scopes)(/|$)'}, {'url': '^/collections/?$', 'method': 'GET'}]
+    # Its own collections only: the cluster's listing would name every collection on it
+    assert qdrant['allow'] == [{'url': '^/collections/($scopes)(/|$)'}]
     assert qdrant['deny'] == [
         {'url': '^/collections/[^/]+/points/(recommend|discover)(/|$)'},
         {'url': '^/collections/[^/]+/points/(search/groups|query/batch|query/groups)(/|$)'},

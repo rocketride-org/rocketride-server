@@ -314,9 +314,12 @@ private:
     ///		credential types are settled: the global property
     ///		definitions, the shared credential type declarations (every
     ///		file that declares a name, so a second one is named in the
-    ///		error) and the service definitions
+    ///		error) and the service definitions. root is the directory
+    ///		the walk starts at, which the one shared credentials file
+    ///		(core/services.credentials.json) is found under
     //-----------------------------------------------------------------
     struct Scan {
+        Path root;
         ServiceFields fields;
         std::map<Text, std::vector<std::pair<Path, json::Value>>> types;
         ServiceDefinitions services;

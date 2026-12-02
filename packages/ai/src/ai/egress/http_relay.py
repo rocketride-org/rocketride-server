@@ -803,7 +803,7 @@ def create_http_app(
         '/h/{provider_name}/{path:path}', methods=['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
     )
     async def relay(provider_name: str, path: str, request: Request) -> Response:
-        """Relay one request to its type's upstream with the connection's credential."""
+        """Relay one request to its type's upstream with the connection's credential (the raw path, never the decoded ``path``)."""
         # Step 1: the type; the request's time and duration start here
         started, clock = time.time(), time.perf_counter()
         provider = types.get(provider_name)
@@ -813,13 +813,25 @@ def create_http_app(
                 return _error(403, 'unsupported_credential_type', refusal)
             return _error(404, 'unknown_provider', f'The proxy knows no credential type named {provider_name!r}')
 
-        # Step 2: the label, from the hook's header or the type's slot, and the
-        # path, taken raw, so an escaped character (a %2F in an object key)
-        # reaches the upstream as the engine sent it
-        raw_path = request.scope.get('raw_path', b'').decode('latin-1') or request.url.path
+        # Step 2: the path, taken raw, so an escaped character (a %2F in an
+        # object key) reaches the upstream as the engine sent it, and never
+        # decoded: a type name with an escape in it (/h/%71drant/) is routed by
+        # its decoded name, and the decoded path would make a %3F the query's
+        # start after the rules judged it part of the path. A path the engine
+        # did not send under the type's own prefix is refused
+        raw_path = (request.scope.get('raw_path') or b'').decode('latin-1')
         prefix = f'/h/{provider.name}/'
-        rest = raw_path[len(prefix) :] if raw_path.startswith(prefix) else path
-        text, node_path = label_and_path(provider, request.headers.get, request.query_params.get, '/' + rest)
+        if not raw_path.startswith(prefix):
+            return _error(400, 'bad_path', f'The request path is not under /h/{provider.name}/ as sent')
+
+        # Then the label, from the hook's header or the type's slot. A path
+        # the upstream is sent holds no "?" or "#": httpx would end the path
+        # there (a server ends a raw path at "?", and h11 lets "#" through)
+        text, node_path = label_and_path(
+            provider, request.headers.get, request.query_params.get, '/' + raw_path[len(prefix) :]
+        )
+        if '?' in node_path or '#' in node_path:
+            return _error(400, 'bad_path', 'The request path holds a "?" or "#", which would end it upstream')
         if not text:
             return _error(401, 'no_credential', 'The request carries no credential label')
         try:

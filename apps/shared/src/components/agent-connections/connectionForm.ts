@@ -144,6 +144,17 @@ export function credentialNameProblem(name: string): string | null {
 }
 
 /**
+ * The name field's placeholder: an example the name rule accepts
+ * (`work-qdrant`), so it never invites a space or a dot.
+ *
+ * @param type - The credential type.
+ * @returns The example; a character the rule refuses reads as `-`.
+ */
+export function credentialNamePlaceholder(type: string): string {
+	return `work-${type}`.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, CREDENTIAL_NAME_MAX);
+}
+
+/**
  * The upstream origin a credential's own fields name, for the proxy to send
  * its secret to. A type with a fixed origin (OpenAI) needs none; one without
  * (Qdrant, openai_compatible) does, and the person typed it among the fields.

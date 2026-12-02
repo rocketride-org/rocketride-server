@@ -34,7 +34,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { ServiceProperty } from 'rocketride';
 
 import type { LevelRef } from './api';
-import { buildCreateInput, connectionTestOutcome, credentialNameProblem, credentialOriginOf, credentialTypeLabel, errorMessage, seamError, signInRequired } from './connectionForm';
+import { buildCreateInput, connectionTestOutcome, credentialNamePlaceholder, credentialNameProblem, credentialOriginOf, credentialTypeLabel, errorMessage, seamError, signInRequired } from './connectionForm';
 import { ConnectionTestView } from './ConnectionTestView';
 
 // =============================================================================
@@ -127,6 +127,14 @@ test("the name rule is the keyring's: 1 to 64 letters, digits, - or _, judged tr
 	assert.equal(credentialNameProblem('prod.vectors'), 'may use only letters, digits, - and _');
 	assert.equal(credentialNameProblem('prod/vectors'), 'may use only letters, digits, - and _');
 	assert.equal(credentialNameProblem('vectorés'), 'may use only letters, digits, - and _');
+});
+
+test('the name field’s placeholder is an example the name rule accepts', () => {
+	assert.equal(credentialNamePlaceholder('qdrant'), 'work-qdrant');
+	assert.equal(credentialNameProblem(credentialNamePlaceholder('qdrant')), null);
+	// A type id the rule would refuse still gives an accepted example
+	assert.equal(credentialNamePlaceholder('openai compatible.v2'), 'work-openai-compatible-v2');
+	assert.equal(credentialNameProblem(credentialNamePlaceholder('x'.repeat(80))), null);
 });
 
 test('the origin is the first of url, host, server that holds text, by the last segment of its path', () => {

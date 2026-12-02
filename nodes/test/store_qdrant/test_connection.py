@@ -21,6 +21,8 @@ import types
 from pathlib import Path
 from unittest.mock import MagicMock
 
+from ..framework.discovery import _parse_service_json
+
 NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_qdrant'
 
 #: The package the node's modules are loaded under, so their relative imports resolve to the stubs.
@@ -28,9 +30,10 @@ PACKAGE = '_store_qdrant_under_test'
 
 
 def _service() -> dict:
-    """The node's services.json, its full-line comments dropped."""
-    lines = (NODE / 'services.json').read_text(encoding='utf-8').splitlines()
-    return json.loads('\n'.join(line for line in lines if not line.lstrip().startswith('//')))
+    """The node's services.json, read as the node test framework reads it: its comments dropped, trailing ones too."""
+    service = _parse_service_json(str(NODE / 'services.json'))
+    assert service is not None, 'store_qdrant/services.json does not parse'
+    return service
 
 
 class _StoreGlobalBase:

@@ -35,6 +35,7 @@ import type { ServiceProperty } from 'rocketride';
 import type { IAgentNode, IConnection } from './api';
 import {
 	CANT_RUN_CAPTION,
+	SAVE_BEFORE_TEST_HINT,
 	UNUSABLE_CAPTION,
 	agentProblemCount,
 	buildConnectionCreate,
@@ -59,6 +60,7 @@ import {
 	sectionCaption,
 	sectionMissing,
 	shownVerdict,
+	testVerb,
 	unlistedAdditions,
 	unusableWords,
 	usedByWords,
@@ -343,6 +345,25 @@ test('a test verdict shows only while the form is the one it ran against', () =>
 	assert.equal(shownVerdict(run, { ...config }, baseline), null);
 	// A save: a new baseline, even one that reads the same
 	assert.equal(shownVerdict(run, config, { ...baseline }), null);
+});
+
+test('a saved connection is tested only while its form is unchanged, so a pass never sits beside a new key', () => {
+	// Test checks the saved connection: with unsaved edits it waits for the save, and says so
+	assert.deepEqual(testVerb(true, false), { enabled: true, hint: null });
+	assert.deepEqual(testVerb(true, true), { enabled: false, hint: SAVE_BEFORE_TEST_HINT });
+	// One not added yet is tested by what is typed, edited or not
+	assert.deepEqual(testVerb(false, true), { enabled: true, hint: null });
+	assert.deepEqual(testVerb(false, false), { enabled: true, hint: null });
+
+	// The saved case: a pass on the unchanged form shows; typing a new key retires it, and Test waits
+	const connection = BY_ID.get('c3')!;
+	const config = configOfConnection(connection, QDRANT.fields);
+	const baseline = { name: connection.name, config, connection };
+	const run = { result: { ok: true, message: 'Connected. The test passed.' }, config, baseline };
+	assert.deepEqual(shownVerdict(run, baseline.config, baseline), run.result);
+	const typed = { ...config, apikey: 'bad-key-0000' };
+	assert.equal(shownVerdict(run, typed, baseline), null);
+	assert.equal(testVerb(true, connectionDraftDirty(connection.name, typed, baseline.name, baseline.config)).enabled, false);
 });
 
 test('an edited connection opens with its fields, and its secrets saved securely', () => {

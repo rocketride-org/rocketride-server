@@ -114,6 +114,14 @@ export interface ITestRun {
 	baseline: object;
 }
 
+/** The connection panel's Test verb. */
+export interface ITestVerb {
+	/** Whether Test may run. */
+	enabled: boolean;
+	/** Why it may not, beside it; null when it may. */
+	hint: string | null;
+}
+
 /** The connection panel's footer verbs. */
 export interface IFooterVerbs {
 	/** Delete, left (edit only). */
@@ -141,6 +149,9 @@ export const CANT_RUN_CAPTION = "Neither your team nor the workspace has a conne
 
 /** The red caption under a section whose own chosen connection can no longer be used. */
 export const UNUSABLE_CAPTION = 'The connection chosen here can no longer be used. Choose another, or the default.';
+
+/** Beside a disabled Test while a saved connection has unsaved edits: Test checks what is saved. */
+export const SAVE_BEFORE_TEST_HINT = 'Save your changes first: Test checks the saved connection.';
 
 // =============================================================================
 // LEVELS
@@ -733,6 +744,20 @@ export function connectionDraftDirty(name: string, config: IConfigTree, initialN
  */
 export function shownVerdict(run: ITestRun | null, config: IConfigTree, baseline: object): IConnectionTestResult | null {
 	return run && run.config === config && run.baseline === baseline ? run.result : null;
+}
+
+/**
+ * The connection panel's Test verb. A saved connection is tested as saved
+ * (the keyring tests a stored connection by its id), so while its form holds
+ * unsaved edits a verdict would describe values the person no longer sees:
+ * Test waits for the save. One not added yet is tested by what is typed.
+ *
+ * @param editing - Whether a saved connection is open.
+ * @param dirty - Whether the form holds unsaved edits.
+ * @returns Whether Test may run, and the hint beside it when it may not.
+ */
+export function testVerb(editing: boolean, dirty: boolean): ITestVerb {
+	return editing && dirty ? { enabled: false, hint: SAVE_BEFORE_TEST_HINT } : { enabled: true, hint: null };
 }
 
 /**

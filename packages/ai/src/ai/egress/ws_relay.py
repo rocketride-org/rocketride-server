@@ -47,9 +47,12 @@ code passes through. The credential goes where the type says:
 The type's allow and deny rules are matched against the connect URL's raw
 path, as a ``GET`` with the headers the upstream handshake carries: a header
 rule judges the credential written into a placement header, never the value
-the engine put there. A refusal on the handshake
-rejects it (1008, which the engine sees as a 403) before the engine's socket
-is accepted and before anything reaches the provider. A frame type's
+the engine put there. The path is only ever read raw: a handshake whose raw
+path does not start ``/ws/<type>/`` as the type is named (an escaped letter
+in the name, which routing decodes), or holds a ``?`` or ``#``, is refused
+(``bad_path``), so the rules and the provider see one path. A refusal on the
+handshake rejects it (1008, which the engine sees as a 403) before the
+engine's socket is accepted and before anything reaches the provider. A frame type's
 handshake has no grant yet, so a rule naming ``$scopes`` is left out there;
 each grant a frame resolves checks the connect URL again with its targets
 before its key is written, and a refusal then closes the socket (1008) with
@@ -223,7 +226,7 @@ def install_websocket_relay(
     """
 
     @app.websocket('/ws/{provider_name}/{path:path}')
-    async def relay(websocket: WebSocket, provider_name: str, path: str) -> None:
+    async def relay(websocket: WebSocket, provider_name: str) -> None:
         """Relay one socket to its type's upstream, the credential on the handshake or in its frames."""
         # Step 1: the type
         provider = types.get(provider_name)
@@ -231,13 +234,26 @@ def install_websocket_relay(
             await websocket.close(code=POLICY_VIOLATION, reason='unknown provider')
             return
 
-        # Step 2: the path, taken raw as the HTTP lane takes it (the decoded one
-        # would turn a %2F into a segment break and a %3F into the start of the
-        # query), and the label, from the hook's header or the type's slot
+        # Step 2: the path, taken raw as the HTTP lane takes it, and never the
+        # decoded one: that would turn a %2F into a segment break, and a %3F
+        # or %23 into a "?" or "#" the rules judge as path while the upstream
+        # reads it as the query or a fragment. Routing decodes the path, so a
+        # raw path that does not start with the type's name as written (an
+        # escaped letter in it) is refused, naming no path; so is a "?" or "#"
+        # in the path (the server splits the query off at the first "?", and
+        # a client sends no fragment). Then the label, from the hook's header
+        # or the type's slot
         raw_path = (websocket.scope.get('raw_path') or b'').decode('latin-1')
         prefix = f'/ws/{provider.name}/'
-        rest = raw_path[len(prefix) :] if raw_path.startswith(prefix) else path
-        text, node_path = label_and_path(provider, websocket.headers.get, websocket.query_params.get, '/' + rest)
+        if not raw_path.startswith(prefix):
+            await websocket.close(code=POLICY_VIOLATION, reason='bad_path')
+            return
+        text, node_path = label_and_path(
+            provider, websocket.headers.get, websocket.query_params.get, '/' + raw_path[len(prefix) :]
+        )
+        if '?' in node_path or '#' in node_path:
+            await websocket.close(code=POLICY_VIOLATION, reason='bad_path')
+            return
 
         # Step 3: the calling engine. A handshake placement also needs its label
         # and grant now, before anything reaches the provider; a frame type's
