@@ -21,6 +21,15 @@
 # SOFTWARE.
 # =============================================================================
 
+"""
+Mistral AI vision binding for the ChatLLM.
+
+The node reaches Mistral AI through the egress proxy, on the connection its
+caller's levels chose (its service declares a ``mistral`` credential): the
+client is aimed at the connection's proxy URL with a placeholder key, and the
+proxy writes the connection's own key into each request.
+"""
+
 import os
 import time
 import base64
@@ -28,21 +37,18 @@ from depends import depends  # type: ignore
 from typing import Any, Dict, Tuple
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.egress_chat import EgressChat
+from ai.egress.client import PLACEHOLDER_KEY, Credential
 
 # Load requirements
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
-import httpx
-
-try:
-    from mistralai.client import Mistral  # 2.x layout
-except ImportError:
-    from mistralai import Mistral  # 1.x layout
+from mistralai.client import Mistral
 from mistral_common.tokens.tokenizers.mistral import MistralTokenizer
 
 
-class Chat(ChatBase):
+class Chat(EgressChat, ChatBase):
     """
     Mistral Vision AI chat bot.
 
@@ -54,28 +60,35 @@ class Chat(ChatBase):
 
     _client: Mistral
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
-        """Initialize the Mistral Vision chat instance."""
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
+        """
+        Initialize the Mistral Vision chat instance.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            credential: The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal).
+        """
         super().__init__(provider, connConfig, bag)
-        # Get the nodes configuration
-        config = self._config
-        api_key = config.get('apikey')
-        # Get vision-specific configuration
-        # API key validation with specific error messages
-        if not api_key:
-            raise ValueError('Missing Mistral AI API key. Please check your configuration.')
-        if api_key.startswith('sk-'):
-            raise ValueError(
-                'Invalid API key format. You seem to be using an OpenAI API key. Please provide a Mistral AI API key.'
-            )
-        if api_key.startswith('AI'):
-            raise ValueError(
-                'Invalid API key format. You seem to be using a Google AI/Gemini API key. Please provide a Mistral AI API key.'
-            )
-        # Initialize the client with a custom httpx client to handle large image payloads
+
+        # The client sends to the proxy's URL for the connection; the type has
+        # no clientBase, so the URL is the origin's root and the SDK's own
+        # paths (/v1/chat/completions) follow it. The SDK requires a key, so
+        # it gets a placeholder, which the proxy replaces with the
+        # connection's own. mistralai 3 is built on httpx2. No timeout is set
+        # on the clients: the SDK sends its own with each request (300 s
+        # unless a call names one), which also overrode the 120 s of the
+        # client this node built before
+        self._egress_begin(credential, http2=True)
         try:
-            http_client = httpx.Client(follow_redirects=True, timeout=120.0)
-            self._client = Mistral(api_key=api_key, client=http_client)
+            self._client = Mistral(
+                api_key=PLACEHOLDER_KEY,
+                server_url=credential.url,
+                client=self._http_client,
+                async_client=self._http_async_client,
+            )
         except Exception as e:
             raise ValueError(f'Failed to initialize Mistral AI client: {str(e)}')
 
