@@ -1384,6 +1384,30 @@ def test_an_imported_name_spelled_like_a_builtin_may_be_a_librarys_own_exception
     assert _flagged(node) == [('close-unguarded', 'self.handle.close()')]
 
 
+def test_an_import_in_another_function_does_not_bind_a_handlers_name(tmp_path):
+    """CodeRabbit on #3606: ``from client_errors import ValueError`` in a helper leaves close's ValueError the built-in."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                def helper():
+                    from client_errors import ValueError
+                    return ValueError
+
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except ValueError:
+                            raise
+                        except Exception:
+                            pass
+            """
+        },
+    )
+    assert _flagged(node) == []
+
+
 def test_a_match_statement_is_refused_and_not_followed(tmp_path):
     """A match anywhere in node code is one finding of its own, and the rules that follow statements do not look inside it."""
     # The param read through cfg in beginGlobal's case and the release in close's case are not followed
@@ -1600,6 +1624,54 @@ def test_a_comprehension_target_read_inside_it_is_its_own_value(tmp_path):
         },
     )
     assert _flagged(node) == []
+
+
+def test_a_subscript_comprehension_target_still_writes_the_module_container(tmp_path):
+    """CodeRabbit on #3606: ``for _CLIENTS[0] in ...`` reads the module's _CLIENTS and writes into it."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from rocketlib import IGlobalBase
+
+                _CLIENTS = [0]
+
+                class IGlobal(IGlobalBase):
+                    def beginGlobal(self):
+                        self.sizes = [_CLIENTS.append(1) for _CLIENTS[0] in (2, 3)]
+
+                    def endGlobal(self):
+                        self.sizes = None
+            """
+        },
+    )
+    assert rules(node) == ['module-cache']
+
+
+def test_a_comprehension_target_expression_runs_in_the_comprehension(tmp_path):
+    """CodeRabbit on #3606: a later target's ``_CLIENTS.setdefault`` is the comprehension's own dict, not the module's."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from rocketlib import IGlobalBase
+
+                _CLIENTS = []
+
+                class IGlobal(IGlobalBase):
+                    def beginGlobal(self):
+                        self.seen = [
+                            _CLIENTS
+                            for _CLIENTS in ({},)
+                            for _CLIENTS[_CLIENTS.setdefault('seen', 0)] in (2,)
+                        ]
+
+                    def endGlobal(self):
+                        self.seen = None
+            """
+        },
+    )
+    assert rules(node) == []
 
 
 def test_a_comprehension_target_spelled_like_a_module_container_is_not_the_container(tmp_path):

@@ -537,12 +537,14 @@ def comprehension_bound(scope: ast.AST) -> Dict[int, Set[str]]:
         # Step 1: a comprehension and the names all its for clauses bind
         if not isinstance(comp, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             continue
-        names = {n.id for gen in comp.generators for n in ast.walk(gen.target) if isinstance(n, ast.Name)}
+        # (only the names a target binds: ``for KEY[0] in ...`` reads KEY, it binds nothing)
+        names = set().union(*(_bound_names(gen.target) for gen in comp.generators))
 
-        # Step 2: every node it runs in its own scope: the element (or key and value), the conditions and
-        # every iterable after the first
+        # Step 2: every node it runs in its own scope: the element (or key and value), every target (a target
+        # like ``KEY[KEY.get('n')]`` evaluates there), the conditions and every iterable after the first
         inside: List[ast.AST] = [getattr(comp, field) for field in ('elt', 'key', 'value') if hasattr(comp, field)]
         for index, gen in enumerate(comp.generators):
+            inside.append(gen.target)
             inside.extend(gen.ifs)
             if index:
                 inside.append(gen.iter)
@@ -1192,6 +1194,16 @@ def guards_releases(handlers: List[ast.ExceptHandler], imported: AbstractSet[str
     return False
 
 
+def imported_names(scope: ast.AST) -> Set[str]:
+    """The names the imports of ``scope``'s own body bind (not a nested function's or class's)."""
+    return {
+        (alias.asname or alias.name).split('.')[0]
+        for sub in own_nodes(scope)
+        if isinstance(sub, (ast.Import, ast.ImportFrom))
+        for alias in sub.names
+    }
+
+
 def unguarded_releases(
     method: ast.AST, methods: Dict[str, ast.AST], imported: AbstractSet[str] = frozenset()
 ) -> Iterator[tuple]:
@@ -1210,6 +1222,13 @@ def unguarded_releases(
     is not a release that fails.
     """
     seen: Set[str] = {method.name}
+    local_imports: Dict[str, Set[str]] = {}
+
+    def visible(owner: str) -> Set[str]:
+        """The names the imports of method ``owner`` bind, read once."""
+        if owner not in local_imports:
+            local_imports[owner] = imported_names(methods[owner]) if owner in methods else set()
+        return local_imports[owner]
 
     def scan(expr: ast.AST, owner: str) -> Iterator[tuple]:
         """Yield the releases ``expr`` runs, following the self-calls it makes."""
@@ -1239,7 +1258,8 @@ def unguarded_releases(
             # its body; the rest of the try, and the body of a try whose handlers let the failure
             # through, are not guarded
             if isinstance(stmt, ast.Try):
-                if not guards_releases(stmt.handlers, imported):
+                # The names a handler sees bound by imports: the module's, and its own method's
+                if not guards_releases(stmt.handlers, imported | visible(owner)):
                     yield from block(stmt.body, owner)
                 for handler in stmt.handlers:
                     # A handler's type is evaluated as an exception reaches it, outside this try's guard
@@ -1936,13 +1956,9 @@ class FileLint:
                 continue
 
             # Step 2: each release close runs outside a guard, in its body or in a method it reaches; a bare
-            # name the file imports may be a library's own exception (guards_releases)
-            imported = {
-                (alias.asname or alias.name).split('.')[0]
-                for sub in ast.walk(self.tree)
-                if isinstance(sub, (ast.Import, ast.ImportFrom))
-                for alias in sub.names
-            }
+            # name the module imports (or the handler's own method does) may be a library's own exception
+            # (guards_releases); an import in an unrelated function binds nothing the handler sees
+            imported = imported_names(self.tree)
             for sub, what, owner in unguarded_releases(methods['close'], methods, imported):
                 where = 'close' if owner == 'close' else f'{owner}, which close calls'
                 self.add(
