@@ -44,8 +44,8 @@
 
 import type { ConnectResult, CreateCredentialParams, CredentialListFilter, CredentialRecord, CredentialSummary, CredentialTestResult, ServiceDefinitionsResponse, UpdateCredentialParams } from 'rocketride';
 
-import { credentialFieldSchema, credentialTypeLabel, credentialsDeclOf } from '../node-config/credential-picker/model';
-import { seamError } from '../node-config/credential-picker/sdkApi';
+import { credentialFieldSchema, credentialsDeclOf } from '../node-config/credentialFields';
+import { credentialTypeLabel, seamError } from './connectionForm';
 import { flattenLeaves, isFlagged } from '../node-config/model';
 import { NotAvailableYetError } from './api';
 import type { AgentConnectionsApi, IAgentConnectionsContext, IConnection, IConnectionType, ICreateConnectionInput, ITeamRef, LevelRef } from './api';

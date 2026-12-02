@@ -48,8 +48,8 @@ import type { IConfigTree, INodeSchema } from '../node-config/model';
 import { OAuthEnvProvider } from '../node-config/OAuthEnvContext';
 import type { IOAuthEnv } from '../node-config/OAuthEnvContext';
 import PropertyField from '../node-config/widgets/PropertyField';
-import { CredentialTestView } from '../node-config/credential-picker/AddCredentialDialog';
-import { credentialNameProblem, errorMessage, signInRequired } from '../node-config/credential-picker/model';
+import { ConnectionTestView } from './ConnectionTestView';
+import { credentialNameProblem, errorMessage, signInRequired } from './connectionForm';
 import type { ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
 import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, footerVerbs, levelHeading, levelObject } from './model';
 import { TypeTile } from './TypeTile';
@@ -337,7 +337,7 @@ export function ConnectionPanel({ type, level, connection, ctx, forNode, actions
 					<Button variant="secondary" small disabled={busy !== null} onClick={() => void handleTest()}>
 						{busy === 'testing' ? 'Testing…' : 'Test connection'}
 					</Button>
-					{tested && <CredentialTestView typeLabel={type.label} result={tested} />}
+					{tested && <ConnectionTestView typeLabel={type.label} result={tested} />}
 				</div>
 
 				{current && current.usedBy !== undefined && <div style={styles.usedBy}>Used by {current.usedBy} node choice(s).</div>}

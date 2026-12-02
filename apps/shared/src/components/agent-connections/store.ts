@@ -39,7 +39,7 @@
 // its selection (it would otherwise fall back to its first section).
 // =============================================================================
 
-import { credentialTypeLabel, errorMessage } from '../node-config/credential-picker/model';
+import { credentialTypeLabel, errorMessage } from './connectionForm';
 import type { AgentConnectionsApi, ConnectionTestTarget, IAgent, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, INodeChoiceChange, IUpdateConnectionInput } from './api';
 import { agentProblemCount, connectionIndex } from './model';
 

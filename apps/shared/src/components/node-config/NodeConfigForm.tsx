@@ -47,19 +47,17 @@
  * expose chip — the pipeline's `parameters` map. Hosts without OAuth flows
  * mount it without an OAuthEnvProvider and the login buttons render disabled.
  *
- * A schema with a `credentials` block gets the node's credential line at the
- * top (mockup M-3.9), and the credential's own fields are kept out of the
- * node's properties: they belong to the credential, typed in its Add form and
- * kept in the keyring. The line reaches the keyring through a
- * CredentialsProvider; a host without one shows a plain note there.
+ * A schema with a `credentials` block keeps the connection's own fields out
+ * of the node's properties and out of validation: they belong to the
+ * connection, typed in Settings › Agent Connections and kept in the keyring.
+ * Which connection the node uses is chosen there too, never in this form.
  */
 
 import { CSSProperties, ReactNode, forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { ServiceParamDescriptor, ServiceProperty } from 'rocketride';
 import { Button, commonStyles } from 'shell';
 
-import CredentialLine from './credential-picker/CredentialLine';
-import { withoutCredentialFields } from './credential-picker/model';
+import { withoutCredentialFields } from './credentialFields';
 import { IConfigTree, INodeSchema, clearSecure, deleteAtPath, dottedNames, effectiveValue, enumOptions, getAtPath, isFlagged, isGroup, isStoredSecurely, leafKind, paramDescriptor, selectorBranches, setAtPath } from './model';
 import { IConfigProblem, validateConfig } from './validate';
 import ArrayWidget from './widgets/ArrayWidget';
@@ -185,7 +183,7 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	const [submitted, setSubmitted] = useState(false);
 	const [exposingPath, setExposingPath] = useState<string | null>(null);
 
-	// The node's own schema: a credential's fields do not render here, and the
+	// The node's own schema: a connection's fields do not render here, and the
 	// validator leaves them out by the same rule
 	const ownSchema = useMemo(() => withoutCredentialFields(schema), [schema]);
 	const problems = useMemo(() => validateConfig(schema, config), [schema, config]);
@@ -388,10 +386,6 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 
 	return (
 		<div>
-			{/* The node's credential line, first (mockup M-3.11); keyed by node so a
-			    switch to another node starts it afresh. */}
-			{schema.credentials && <CredentialLine key={nodeId ?? 'node'} decl={schema.credentials} nodeId={nodeId} disabled={disabled} />}
-
 			{render(ownSchema.properties, '')}
 
 			{/* Env-var autocomplete hint. */}

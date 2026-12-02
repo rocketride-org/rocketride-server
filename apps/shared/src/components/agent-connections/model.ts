@@ -40,7 +40,7 @@
 
 import type { ServiceProperty } from 'rocketride';
 
-import { buildCreateInput } from '../node-config/credential-picker/model';
+import { buildCreateInput } from './connectionForm';
 import { dottedNames, flattenLeaves, getAtPath, selectorBranches, setAtPath } from '../node-config/model';
 import type { IConfigTree } from '../node-config/model';
 import type { IAgent, IAgentConnectionsContext, IAgentNode, IConnection, IConnectionType, ICreateConnectionInput, INodeChoiceChange, INodeChoices, IUpdateConnectionInput, LevelRef } from './api';
@@ -655,8 +655,8 @@ export function connectionDraftDirty(name: string, config: IConfigTree, initialN
  * @returns The input.
  */
 export function buildConnectionCreate(type: string, level: LevelRef, name: string, fields: ServiceProperty[], config: IConfigTree): ICreateConnectionInput {
-	// The credential picker's rules: reachable fields, constants and empties left out, secrets sealed apart
-	const input = buildCreateInput({ type, scope: level.kind, name, properties: fields, config });
+	// The connection form's rules: reachable fields, constants and empties left out, secrets sealed apart
+	const input = buildCreateInput({ type, level, name, properties: fields, config });
 	return { type, level, name: input.name, fields: input.fields, secretFields: input.secretFields, ...(input.origin !== undefined ? { origin: input.origin } : {}) };
 }
 
@@ -677,7 +677,7 @@ export function buildConnectionUpdate(connection: IConnection, name: string, fie
 
 	// Step 2: the fields as a create would send them, compared with what is saved
 	if (fields) {
-		const input = buildCreateInput({ type: connection.type, scope: connection.level.kind, name, properties: fields, config });
+		const input = buildCreateInput({ type: connection.type, level: connection.level, name, properties: fields, config });
 		if (JSON.stringify(input.fields) !== JSON.stringify(connection.fields)) changes.fields = input.fields;
 		// Only a secret typed this time is in the config as text: the kept ones are not
 		const replaced = Object.fromEntries(Object.entries(input.secretFields).filter(([path]) => typeof getAtPath(config, path, dottedNames(fields)) === 'string'));
