@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-02T08:45:21.162Z
-// Source commit: e88349d54b41d5833d96f07db93d576a0ca0b793
+// Generated:     2026-12-02T12:43:18.563Z
+// Source commit: 4870a1e1179d778f14487d930ea779fa803d2d6f
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -15943,7 +15943,7 @@ export interface ChatInputFieldProps {
  * @returns The composer element.
  */
 export declare const ChatInputField: React$1.FC<ChatInputFieldProps>;
-interface MarkdownRendererProps {
+export interface MarkdownRendererProps {
     content: string;
     /**
      * The URL of the document the markdown came from (a served README);

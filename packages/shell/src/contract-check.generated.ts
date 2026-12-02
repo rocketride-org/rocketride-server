@@ -935,6 +935,8 @@ import type { UpdateCredentialParams as Frozen_UpdateCredentialParams } from '..
 import type { UpdateCredentialParams as Current_UpdateCredentialParams } from './api';
 import type { CredentialTestResult as Frozen_CredentialTestResult } from '../contract/versions/v16';
 import type { CredentialTestResult as Current_CredentialTestResult } from './api';
+import type { MarkdownRendererProps as Frozen_MarkdownRendererProps } from '../contract/versions/v16';
+import type { MarkdownRendererProps as Current_MarkdownRendererProps } from './api';
 
 // VALUE floors — the live surface must still satisfy every frozen version.
 const _floor_v0: ShellApiV0 = {} as ShellApiShape;
@@ -1879,3 +1881,5 @@ const _t_UpdateCredentialParams: Frozen_UpdateCredentialParams = {} as Current_U
 void _t_UpdateCredentialParams;
 const _t_CredentialTestResult: Frozen_CredentialTestResult = {} as Current_CredentialTestResult;
 void _t_CredentialTestResult;
+const _t_MarkdownRendererProps: Frozen_MarkdownRendererProps = {} as Current_MarkdownRendererProps;
+void _t_MarkdownRendererProps;

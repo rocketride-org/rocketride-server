@@ -469,6 +469,7 @@ export type { IStatusBadgeProps, IStatusDotProps, StatusVariant } from './compon
 export type { IChatViewProps, ChatMessage, UseChatMessagesOptions, TextResult } from './components/chat/types';
 export type { ChatMessageBody, ChatMessageBodyRenderer } from './components/chat/types';
 export type { ChatInputFieldProps } from './components/chat/components/ChatInputField';
+export type { MarkdownRendererProps } from './components/chat/components/MarkdownRenderer';
 export type { IConnectionCardProps, IConnectionCardAddProps } from './components/connection-card/ConnectionCard';
 export type { IConnectionManagerViewProps, IConnectionCardDisplay, IConnectionFormField } from './components/connection-manager/ConnectionManagerView';
 export type { IEmptyStateProps } from './components/empty-state/EmptyState';
