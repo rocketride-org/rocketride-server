@@ -33,6 +33,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+	activeSqlEndpointKey,
 	connectionUri,
 	designUri,
 	diagramUri,
@@ -43,6 +44,7 @@ import {
 	isQueryUri,
 	isTableDataUri,
 	nextQueryDoc,
+	routeSqlDocKey,
 	tableDataUri,
 } from '../src/docs';
 
@@ -150,5 +152,51 @@ describe('endpointKeyFromAnyUri', () => {
 
 	it('returns null for a suffixed scheme that carries no suffix at all', () => {
 		assert.equal(endpointKeyFromAnyUri('table:orders'), null);
+	});
+});
+
+// =============================================================================
+// FRAME ROUTING AND THE ACTIVE KEY
+// =============================================================================
+
+describe('routeSqlDocKey', () => {
+	it('routes the edit: family to the connection editor', () => {
+		assert.deepEqual(routeSqlDocKey('edit:c1'), { kind: 'editor', docKey: 'edit:c1', connId: 'c1' });
+		assert.deepEqual(routeSqlDocKey('edit:*new*'), { kind: 'editor', docKey: 'edit:*new*', connId: null });
+	});
+
+	it('routes <address>/<nodeId> to that node, a source address included', () => {
+		assert.deepEqual(routeSqlDocKey('acme.p1/db_1'), { kind: 'node', docKey: 'acme.p1/db_1', address: 'acme.p1', nodeId: 'db_1' });
+		assert.deepEqual(routeSqlDocKey('acme.p1.chat/db_main'), { kind: 'node', docKey: 'acme.p1.chat/db_main', address: 'acme.p1.chat', nodeId: 'db_main' });
+	});
+
+	it('routes a saved connection id, and a bare address, to the saved connection of that id', () => {
+		const id = '5badc60c-1b62-4c00-83ef-081f0c96d02a';
+		assert.deepEqual(routeSqlDocKey(id), { kind: 'connection', docKey: id, connId: id });
+		assert.deepEqual(routeSqlDocKey('acme.p1'), { kind: 'connection', docKey: 'acme.p1', connId: 'acme.p1' });
+	});
+
+	it('routes no docKey to the landing state', () => {
+		assert.deepEqual(routeSqlDocKey(undefined), { kind: 'landing' });
+		assert.deepEqual(routeSqlDocKey(''), { kind: 'landing' });
+	});
+});
+
+describe('activeSqlEndpointKey', () => {
+	const state = (documentUri: string) => ({
+		activeGroupId: 'group-1',
+		groups: { 'group-1': { editorIds: ['e1'], activeEditorIndex: 0 } },
+		editors: { e1: { documentUri } },
+	});
+
+	it('reads the key from every connection-scoped document scheme', () => {
+		for (const uri of [connectionUri(KEY), nextQueryDoc(KEY).uri, tableDataUri(KEY, 'orders'), designUri(KEY, 'orders'), diagramUri(KEY)]) {
+			assert.equal(activeSqlEndpointKey(state(uri)), KEY, uri);
+		}
+	});
+
+	it('answers null for the landing document and an empty group', () => {
+		assert.equal(activeSqlEndpointKey(state('settings:foo')), null);
+		assert.equal(activeSqlEndpointKey({ activeGroupId: 'group-1', groups: { 'group-1': { editorIds: [], activeEditorIndex: -1 } }, editors: {} }), null);
 	});
 });

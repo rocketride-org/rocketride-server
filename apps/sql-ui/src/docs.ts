@@ -32,7 +32,9 @@
 
 import { Documents } from 'shell';
 import { NOOP_VFS } from 'shell';
-import { createEndpointUriReader, editorDocKey, parseEditorDocKey } from 'shared/explorer';
+import { activeEndpointKey, createEndpointUriReader, editorDocKey, parseEditorDocKey, routeDocKey } from 'shared/explorer';
+import type { ActiveEditorState, ExplorerDocRoute } from 'shared/explorer';
+import { parseToolDocKey } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import type { SqlEndpoint } from './connect';
 
 /** The app's Documents instance. Set by SqlApp on mount. */
@@ -272,6 +274,31 @@ export const connectionEditorDocKey = editorDocKey;
 
 /** Parse a host docKey as a connection-editor key (null = a workbench key). */
 export const parseConnectionEditorDocKey = parseEditorDocKey;
+
+/**
+ * Route a dev-tool frame's docKey: the connection editor rides its own
+ * docKey family ('edit:…'); a node's Explore button opens
+ * `<address>/<nodeId>` (address-shaped, which a saved connection's UUID
+ * never is); every other docKey is a saved connection id; no docKey is the
+ * landing state.
+ *
+ * @param docKey - The frame's host document key, if any.
+ * @returns The route.
+ */
+export function routeSqlDocKey(docKey: string | undefined): ExplorerDocRoute {
+	return routeDocKey(docKey, { parseEditor: parseConnectionEditorDocKey, parseNode: parseToolDocKey });
+}
+
+/**
+ * The endpoint key of the active editor of the app's Documents, for any
+ * connection-scoped document (see {@link endpointKeyFromAnyUri}).
+ *
+ * @param state - The Documents store state.
+ * @returns The key, or null.
+ */
+export function activeSqlEndpointKey(state: ActiveEditorState): string | null {
+	return activeEndpointKey(state, endpointKeyFromAnyUri);
+}
 
 /**
  * Build the URI for a connection's ER diagram document.
