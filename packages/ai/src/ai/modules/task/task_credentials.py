@@ -94,7 +94,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple, Union
 
 from rocketlib import warning
-from rocketlib.config import CREDENTIAL_KEY, _enum_values, _index_schema, _param_paths
+from rocketlib.config import CREDENTIAL_KEY, _enum_values, _flatten_conn_config, _index_schema, _param_paths
 
 from ai.common import node_config
 from ai.egress.credential_types import (
@@ -519,6 +519,110 @@ def _placeholder(value: Any) -> bool:
     return any(isinstance(item, str) and PLACEHOLDER.search(item) for item in found)
 
 
+def _env_scope_refusal(
+    decl: CredentialDecl, values: Mapping[str, Any], node_id: str, env_keys: Iterable[str]
+) -> Optional[ScopeFromEnvironment]:
+    """
+    The rule-6 refusal of a node whose ``.pipe`` sets a field a scope reads from the environment, or None.
+
+    Every field a scope reads (a plain one or a mapped one) is looked at,
+    and nothing else of any: the first set from the environment names the
+    node and that field, never its value.
+
+    Args:
+        decl: The node's declaration.
+        values: The node's resolved config, as the ``.pipe`` stores it.
+        node_id: The node's id.
+        env_keys: The keys the resolved config sets from the environment (``ConfigView.env_keys``).
+
+    Returns:
+        The refusal, or None when every field a scope reads is a literal.
+    """
+    from_env = frozenset(env_keys)
+    for scope in decl.scopes:
+        if not isinstance(scope, str) and (scope.field in from_env or _placeholder(values.get(scope.field))):
+            return ScopeFromEnvironment(
+                TaskError.INVALID_ARGUMENT,
+                f'Node "{node_id}": {scope.field} is set from the environment, and {LITERAL_RULE}',
+                field=node_id,
+            )
+    return None
+
+
+def _stored_scope_values(decl: CredentialDecl, provider: str, stored: Mapping[str, Any]) -> Dict[str, Any]:
+    """
+    Each field a scope reads, by its short name, as the ``.pipe`` stores it: no value validated.
+
+    For a config that does not fit its node's schema (an invalid value in
+    any field): read through the schema index, as the resolver walks the
+    stored tree before it checks a value, so a ``${...}`` in a scope field is
+    seen however the rest of the config is wrong. Every leaf of the field's
+    name is read, in any branch.
+
+    Args:
+        decl: The node's declaration.
+        provider: The component's provider.
+        stored: The component's config as the pipeline stores it.
+
+    Returns:
+        ``{field: stored value}`` for each field holding one; empty when the node has no schema.
+    """
+    schema = node_config.node_schema(provider)
+    if not isinstance(schema, Mapping):
+        return {}
+    indexed = _index_schema(dict(schema))
+    by_path: Dict[str, Any] = {}
+    _flatten_conn_config(dict(stored), '', indexed, by_path, [])
+    fields = {scope.field for scope in decl.scopes if not isinstance(scope, str)}
+    values: Dict[str, Any] = {}
+    for path, leaf in indexed.leaves.items():
+        if leaf.name in fields and path in by_path and (leaf.name not in values or _placeholder(by_path[path])):
+            values[leaf.name] = by_path[path]
+    return values
+
+
+def env_scope_refusals(nodes: Iterable[Tuple[str, Any, Any]]) -> Dict[str, ScopeFromEnvironment]:
+    """
+    Rule 6 over a whole pipeline: each node whose ``.pipe`` sets a field a scope reads from the environment.
+
+    The first pass a start and a validation make, before any node's values
+    are checked and before any keyring is read, so a scope set from the
+    environment anywhere refuses the pipeline as that, whatever else is
+    wrong with it (another node's bad target, an empty field, a config that
+    does not fit its schema, whose scope fields are then read as stored). A
+    node whose block cannot be read is left to the checks after it.
+
+    Args:
+        nodes: ``(node id, provider, stored config)`` per component, in pipeline order.
+
+    Returns:
+        ``{node id: its refusal}``, in pipeline order; empty when every scope field is a literal.
+    """
+    refused: Dict[str, ScopeFromEnvironment] = {}
+    for node_id, provider, stored in nodes:
+        if not isinstance(node_id, str) or not isinstance(provider, str) or node_id in refused:
+            continue
+        try:
+            decl = service_credential(provider)
+        except Exception:
+            continue
+        if decl is None or all(isinstance(scope, str) for scope in decl.scopes):
+            continue
+        config = dict(stored) if isinstance(stored, Mapping) else {}
+        try:
+            view = node_config.resolve_node_config(provider, config)
+            refusal = _env_scope_refusal(decl, view.to_dict(), node_id, view.env_keys)
+        except Exception:
+            # A config that does not fit its schema: its scope fields as stored
+            try:
+                refusal = _env_scope_refusal(decl, _stored_scope_values(decl, provider, config), node_id, ())
+            except Exception:
+                continue
+        if refusal is not None:
+            refused[node_id] = refusal
+    return refused
+
+
 def node_scopes(
     decl: CredentialDecl, values: Mapping[str, Any], node_id: str, *, env_keys: Iterable[str] = ()
 ) -> NodeScopes:
@@ -558,22 +662,21 @@ def node_scopes(
     def refuse(message: str) -> TaskError:
         return TaskError(TaskError.INVALID_ARGUMENT, f'Node "{node_id}": {message}', field=node_id)
 
+    # Step 1: every field a scope reads a literal (rule 6), before anything
+    # else is read of any of them: one set from the environment would be each
+    # caller's own, and refuses the node as that whatever another field holds,
+    # so a validation stops every keyring read as a start does
+    refusal = _env_scope_refusal(decl, values, node_id, from_env)
+    if refusal is not None:
+        raise refusal
+
     for scope in decl.scopes:
-        # Step 1: a fixed name is itself
+        # Step 2: a fixed name is itself
         if isinstance(scope, str):
             found, into = [scope], names
         else:
-            # Step 2: a literal (rule 6), before anything else is read of it:
-            # set from the environment, it would be each caller's own
-            value = values.get(scope.field)
-            if scope.field in from_env or _placeholder(value):
-                raise ScopeFromEnvironment(
-                    TaskError.INVALID_ARGUMENT,
-                    f'Node "{node_id}": {scope.field} is set from the environment, and {LITERAL_RULE}',
-                    field=node_id,
-                )
-
             # Step 3: a value, which the node's config must hold (V2)
+            value = values.get(scope.field)
             if value in (None, '', [], ()):
                 raise refuse(f"{scope.field} is empty, and the node's credential scope is read from it")
             if isinstance(scope, ScopeMap):
@@ -1053,9 +1156,11 @@ async def check_credentials(
     """
     A validation's credential checks, for the person validating (spec §6): what a run of theirs would refuse.
 
-    From the ``.pipe`` and the services alone, for each node whose service
-    declares a credential: its block well formed (V1); each field a scope
-    reads a literal (rule 6), non-empty (V2) and a value its type's scopes
+    From the ``.pipe`` and the services alone: first every node's scope
+    fields, for one set from the environment (rule 6, as a start looks
+    first: :func:`env_scope_refusals`); then for each other node whose
+    service declares a credential: its block well formed (V1); each field a
+    scope reads non-empty (V2) and a value its type's scopes
     field takes (V3); its id and scope names ones a label carries (a run's
     egress label refuses any other). Then, for a person in an org and a
     pipeline with a key, and only when no scope field is set from the
@@ -1087,11 +1192,22 @@ async def check_credentials(
     check = CredentialCheck()
     errors = check.errors
     readable: List[Tuple[str, CredentialDecl, NodeScopes]] = []
-    for component in components:
-        if not isinstance(component, Mapping):
-            continue
+    listed = [component for component in components if isinstance(component, Mapping)]
+
+    # Step 0: rule 6 over the whole pipeline first, as a start makes it: a
+    # scope field any node sets from the environment refuses the pipeline as
+    # that, ahead of every other node's checks, and no keyring is read
+    refused = env_scope_refusals(
+        (component.get('id'), component.get('provider'), component.get('config')) for component in listed
+    )
+    check.from_env = bool(refused)
+    errors.extend({'id': node_id, 'message': str(refusal)} for node_id, refusal in refused.items())
+
+    for component in listed:
         node_id, provider = component.get('id'), component.get('provider')
         if not isinstance(node_id, str) or not node_id or not isinstance(provider, str) or not provider:
+            continue
+        if node_id in refused:
             continue
 
         # Step 1: the block (V1)
@@ -1110,6 +1226,7 @@ async def check_credentials(
         try:
             scopes = read_scopes(decl, provider, stored or {}, node_id)
         except ScopeFromEnvironment as exc:
+            # The scan above finds these first; never counted as another refusal
             check.from_env = True
             errors.append({'id': node_id, 'message': str(exc)})
             continue
@@ -1229,8 +1346,9 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
         TaskError: TASK_INVALID_ARGUMENT for a pipeline that writes the
             reserved ``credential`` key, a scope field the ``.pipe`` sets
             from the environment (``a scope field must be a literal``,
-            refused before any keyring is read), or a scope its node's
-            config cannot give; TASK_AUTH_REQUIRED (``missing``: ``{node,
+            :class:`ScopeFromEnvironment`: looked for in every node first,
+            before any node's values are checked and any keyring is read),
+            or a scope its node's config cannot give; TASK_AUTH_REQUIRED (``missing``: ``{node,
             type, reason, scopes}`` per node, and ``credentialId`` for one
             that needs additional access) for the nodes that cannot run.
         ValueError: A ``credentials`` block that breaks a loader rule, no
@@ -1242,6 +1360,17 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
     resolved_nodes: List[Tuple[str, CredentialDecl, NodeScopes, Dict[str, Any]]] = []
     types = credential_types()
     components = control.index_map.order((control.pipeline or {}).get('components', []) or [])
+
+    # Step 0: rule 6 over the whole pipeline first: a scope field any node
+    # sets from the environment refuses it as that, ahead of every other
+    # node's checks and before any keyring is read
+    refused = env_scope_refusals(
+        (str(component.get('id') or ''), str(component.get('provider') or ''), stored)
+        for component, stored in zip(components, control.config)
+    )
+    if refused:
+        raise next(iter(refused.values()))
+
     for component, stored in zip(components, control.config):
         node_id = str(component.get('id') or '')
         provider = str(component.get('provider') or '')

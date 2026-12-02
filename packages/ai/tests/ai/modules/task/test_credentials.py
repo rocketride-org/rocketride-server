@@ -61,15 +61,18 @@ from ai.modules.task.task_credentials import (
     REASON_NONE,
     REASON_NOT_CHOSEN,
     KEYRING_SILENT,
+    LITERAL_RULE,
     CredentialDecl,
     CredentialMissing,
     NodeCredential,
     NodeScopes,
     ScopeField,
+    ScopeFromEnvironment,
     ScopeMap,
     check_credentials,
     credential_decl,
     dev_pipeline_key,
+    env_scope_refusals,
     node_scopes,
     pipeline_key,
     pipeline_requirements,
@@ -1371,6 +1374,66 @@ async def test_a_validation_whose_first_lookup_fails_warns_and_finds_nothing(sto
 
     assert check.errors == [] and check.warnings == [{'message': KEYRING_SILENT}]
     assert '/secret/path' not in str(check.warnings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'nodes, env_node, bad_node',
+    [
+        # A bad literal target before an env-set field of the same node
+        ([_node('store_1', collection='a/b', access='${ROCKETRIDE_ACCESS}')], 'store_1', None),
+        # A bad literal target on node 1, an env-set field on node 2
+        ([_node('store_1', collection='a/b'), _node('store_2', collection='${ROCKETRIDE_X}')], 'store_2', 'store_1'),
+    ],
+    ids=['one node', 'two nodes'],
+)
+async def test_a_scope_set_from_the_environment_wins_over_a_bad_literal_at_a_start_and_a_validation(
+    catalog, engines, stores, keyring, monkeypatch, nodes, env_node, bad_node
+):
+    """Rule 6 is looked for in every node first: the pipeline is refused as that, and no keyring is read."""
+    _caller_env(monkeypatch, {'ROCKETRIDE_ACCESS': 'write', 'ROCKETRIDE_X': 'stinky'})
+
+    with pytest.raises(ScopeFromEnvironment) as refused:
+        await _start(_proxied(), _stored(*nodes))
+    check = await check_credentials(nodes, org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY)
+
+    assert refused.value.field == env_node and 'a scope field must be a literal' in str(refused.value)
+    assert check.from_env and check.errors[0] == {'id': env_node, 'message': str(refused.value)}
+    # The other node's bad target is still reported, after it; the env node is refused as rule 6 alone
+    assert [entry['id'] for entry in check.errors] == [env_node] + ([bad_node] if bad_node else [])
+    assert 'a/b' not in str(refused.value) and keyring.calls == []
+
+
+def test_the_env_scan_reads_a_scope_field_as_stored_when_the_config_does_not_fit_its_schema(stores, monkeypatch):
+    """An access the enum does not list fails the resolver: the collection is read as stored, and ${...} there still refuses."""
+    monkeypatch.setattr(
+        node_config, 'resolve_node_config', lambda provider, config: rocketlib.resolveConfig(SCHEMA, config)
+    )
+
+    refused = env_scope_refusals(
+        [
+            ('store_1', STORE, {'collection': '${ROCKETRIDE_X}', 'access': 'bogus'}),
+            ('store_2', STORE, {'collection': 'docs', 'access': 'bogus'}),
+        ]
+    )
+
+    assert list(refused) == ['store_1']
+    assert str(refused['store_1']) == 'Node "store_1": collection is set from the environment, and ' + LITERAL_RULE
+
+
+@pytest.mark.asyncio
+async def test_a_bad_literal_target_alone_is_the_target_refusal_at_a_start_and_a_validation(
+    catalog, engines, stores, keyring
+):
+    node = _node('store_1', collection='a/b')
+
+    with pytest.raises(TaskError) as refused:
+        await _start(_proxied(), _stored(node))
+    check = await check_credentials([node], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY)
+
+    assert not isinstance(refused.value, ScopeFromEnvironment)
+    assert str(refused.value) == f'Node "store_1": {target_refusal("collection")}'
+    assert not check.from_env and check.errors == [{'id': 'store_1', 'message': str(refused.value)}]
 
 
 @pytest.mark.asyncio

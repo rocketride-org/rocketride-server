@@ -2424,6 +2424,48 @@ async def test_on_rrext_validate_answers_no_keyring_finding_when_the_session_cha
 
 
 @pytest.mark.asyncio
+async def test_on_rrext_validate_refuses_an_env_scope_on_a_later_node_ahead_of_an_earlier_bad_literal(
+    monkeypatch, connections
+):
+    """Rule 6 is looked for in every node first: node 2's env-set collection wins over node 1's bad target."""
+    conn = _validate_conn(monkeypatch, env={'ROCKETRIDE_X': 'stinky'}, schemas=True)
+    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
+    components = [_qdrant('slash_1', 'a/b'), _qdrant('env_1', '${ROCKETRIDE_X}'), _qdrant('unchosen_1', 'docs')]
+    pipeline = {'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
+
+    reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+
+    errors = [(entry['id'], entry['message']) for entry in reply['body']['errors']]
+    assert [node for node, _ in errors] == ['env_1', 'slash_1']
+    assert 'a scope field must be a literal' in errors[0][1]
+    assert errors[1][1] == f'Node "slash_1": {target_refusal("collection")}'
+    # No keyring traffic: no node's connection, no requirement row
+    assert connections.asked == []
+    cmd_misc.record_requirements.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_finds_an_env_scope_in_a_config_that_does_not_fit_its_schema(monkeypatch, connections):
+    """Node 1's score is no value its enum lists, and its collection is ${...}: both are reported, and nothing is read."""
+    conn = _validate_conn(monkeypatch, env={}, schemas=True)
+    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
+    broken = {'id': 'env_1', 'provider': 'qdrant', 'config': {'collection': '${ROCKETRIDE_X}', 'score': 0.5}}
+    pipeline = {'project_id': 'docBrain', 'source': 'allowed_1', 'components': [broken, _qdrant('allowed_1', 'docs')]}
+
+    reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+
+    messages = [entry['message'] for entry in reply['body']['errors'] if entry.get('id') == 'env_1']
+    assert any('"score" must be one of' in message for message in messages)
+    assert any(
+        'collection is set from the environment' in message and 'must be a literal' in message for message in messages
+    )
+    # Rule 6 holds for the whole pipeline: allowed_1's connection is not read, and nothing is recorded
+    assert 'allowed_1' not in [entry.get('id') for entry in reply['body']['errors']]
+    assert connections.asked == []
+    cmd_misc.record_requirements.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_on_rrext_validate_answers_nothing_a_lookup_found_once_a_refresh_moves_the_home_team(
     monkeypatch, connections
 ):
