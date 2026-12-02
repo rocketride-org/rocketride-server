@@ -197,6 +197,8 @@ def _control(
         owner=f'={kind}/{team_id if kind == "team" else user_id}',
         caller_id=user_id,
         pinned_version=pinned_version,
+        # No end told yet: a running snapshot lists it (TaskControl.run_ended)
+        run_ended=False,
     )
 
 

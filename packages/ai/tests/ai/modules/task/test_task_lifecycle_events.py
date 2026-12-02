@@ -678,3 +678,83 @@ async def test_an_end_sent_while_a_snapshot_goes_out_reaches_the_connection_afte
 
     # The snapshot first, then the end
     assert delivered == ['running', 'end']
+
+
+# =============================================================================
+# A RUN ENDS WHERE IT BEGAN (R222 c)
+# =============================================================================
+
+
+async def _dormant_after_a_run(ts, clock):
+    """A control whose engine's run its listeners heard begin, then stopped on its timer without its end told yet."""
+    control = await _start(ts, _pipeline(), ttl=3600)
+    first = control.task
+    await _engine_says(first, 'begin')
+    await sharing._idle_out(ts, clock)
+    assert control.dormant and control.run_engine is first and not control.run_ended
+    return control, first
+
+
+@pytest.mark.asyncio
+async def test_a_successors_begin_tells_the_run_before_it_ended_first(catalog, engines, clock):
+    """The control's next request started a successor before the old run's end reached it: that end goes out first."""
+    ts = _server()
+    control, first = await _dormant_after_a_run(ts, clock)
+    listener = _task_listener(ts)
+
+    second = await ts.ensure_engine(control)
+    await _engine_says(second, 'begin')
+
+    # The old run's end, then the new run's begin
+    assert second is not first
+    assert [(action, key) for action, key, _ in _task_events(listener)] == [
+        ('end', control.key),
+        ('begin', control.key),
+    ]
+    assert control.run_engine is second and not control.run_ended
+
+
+@pytest.mark.asyncio
+async def test_an_end_routed_before_the_hold_moved_still_reaches_the_control(catalog, engines, clock):
+    """The old engine routed its end while the control held it; a request moved the hold meanwhile: the end arrives."""
+    ts = _server()
+    control, first = await _dormant_after_a_run(ts, clock)
+    listener = _task_listener(ts)
+    successors = []
+
+    async def moved_meanwhile(key):
+        """The run-log lookup the end awaits after routing: the control's next request moves its hold meanwhile."""
+        successors.append(await ts.ensure_engine(control))
+        return None
+
+    first._run_log_for = moved_meanwhile
+    await _engine_says(first, 'end', reason='ttl')
+    await _engine_says(successors[0], 'begin')
+
+    # Each run told once, in order: the old one's end (the engine's own), then the new one's begin
+    assert [(action, key) for action, key, _ in _task_events(listener)] == [
+        ('end', control.key),
+        ('begin', control.key),
+    ]
+    assert _bodies(listener)[0]['reason'] == 'ttl'
+
+
+@pytest.mark.asyncio
+async def test_a_control_a_restart_moved_gets_no_end_from_the_engine_it_left(catalog, engines):
+    """The restart told the control's end; the engine it left ending later tells it nothing more."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    await _start(ts, _copy())
+    first = control.task
+    await _engine_says(first, 'begin')
+    listener = _task_listener(ts)
+
+    await _restart(ts, control, _rewired())
+    await _engine_says(first, 'end', reason='user')
+
+    assert [(body['action'], body['controlId'], body.get('reason')) for body in _bodies(listener)][0] == (
+        'end',
+        control.key,
+        'restart',
+    )
+    assert [body['controlId'] for body in _bodies(listener)].count(control.key) == 1

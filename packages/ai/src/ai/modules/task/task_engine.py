@@ -2934,8 +2934,9 @@ class TaskEngine(DAPBase):
             if isinstance(body.get('traceId'), int):
                 body['traceId'] = self.trace_ref(body['traceId'])
 
-        # Step 2: who receives it
+        # Step 2: who receives it (a lifecycle event's action decides which of them take it, _takes_lifecycle)
         event_name = message.get('event', '') if isinstance(message, dict) else ''
+        action = body.get('action') if isinstance(body, dict) else None
         targets = self._route(type, event_name, body if isinstance(body, dict) else {})
         if not targets:
             self.stamp_log_event(message)
@@ -2971,7 +2972,7 @@ class TaskEngine(DAPBase):
             # its own end, so this engine's begin or end is neither appended
             # after it nor delivered. No await separates this check from the
             # append, so the run log keeps the restart's order
-            if event_name == 'apaevt_task' and not self._runs_here(key):
+            if event_name == 'apaevt_task' and not self._takes_lifecycle(key, action):
                 continue
             copy = {**body, 'controlId': key} if isinstance(body, dict) else body
             writer = writers.get(key)
@@ -3010,9 +3011,14 @@ class TaskEngine(DAPBase):
         # asked under the control's lifecycle lock, so its listeners never
         # hear this engine's begin after that end (R61)
         for key, opener, event in deliveries:
-            delivers = (lambda held=key: self._runs_here(held)) if event_name == 'apaevt_task' else None
+            delivers = (lambda held=key: self._takes_lifecycle(held, action)) if event_name == 'apaevt_task' else None
             await self._server.broadcast_task_event(
-                event_type=type, key=key, event=event, opener=opener, delivers=delivers
+                event_type=type,
+                key=key,
+                event=event,
+                opener=opener,
+                delivers=delivers,
+                engine=self if action == 'begin' else None,
             )
 
     def _stamp_control_identity(self, key: str, body: Dict[str, Any]) -> None:
@@ -3102,6 +3108,35 @@ class TaskEngine(DAPBase):
             pipeline = self._pipeline or {}
             self._index_cache = index_map_of(pipeline, pipeline.get('source') or self.source)
         return self._index_cache
+
+    def _takes_lifecycle(self, key: str, action: Optional[str]) -> bool:
+        """
+        Whether the control ``key`` takes this engine's lifecycle event ``action`` (R222).
+
+        A ``begin`` reaches a control whose spec runs here (``_runs_here``). An
+        ``end`` reaches the control whose run here its listeners heard begin
+        (``TaskControl.run_engine``) and were not yet told ended, even once a
+        request moved its hold to a successor: that run ended here. A control
+        a restart moved off this engine was told its own end, so this one
+        does not reach it. A control that heard no begin yet is judged by
+        where its spec runs.
+
+        Args:
+            key: A control's registry key.
+            action: The event's ``action``.
+
+        Returns:
+            True when the control takes the event.
+        """
+        if action != 'end':
+            return self._runs_here(key)
+        try:
+            control = self._server.control_by_key(key)
+        except Exception:
+            return False
+        if control.run_engine is None:
+            return self._runs_here(key)
+        return control.run_engine is self and not control.run_ended
 
     def _runs_here(self, key: str) -> bool:
         """

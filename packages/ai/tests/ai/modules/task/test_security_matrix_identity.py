@@ -796,6 +796,7 @@ async def test_s10_scoped_key_receives_no_events_from_runs_outside_its_scope():
         _server=ts,
         _account_info=_account(endpoints=['acme.docBrain.chat']),
         _monitors={'*': EVENT_TYPE.TASK},
+        _task_order=asyncio.Lock(),
         verify_permission=MagicMock(),
         send_event=AsyncMock(),
     )
