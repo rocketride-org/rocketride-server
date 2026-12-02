@@ -594,14 +594,18 @@ README previews, and pipeline-produced rich text. Props: `content: string`
   Chart.js config as JSON (stringified function values are stripped; invalid
   configs show an inline error card).
 - **Other fenced code** gets syntax highlighting by language tag.
-- **Links** restricted to `http(s)` / `mailto` / `tel`; open in a new tab
-  with `rel="noopener noreferrer"`.
+- **Links** restricted to `http(s)` / `mailto` and same-origin artifact paths
+  (`/apps/…`, `/pipelines/…`); open in a new tab with
+  `rel="noopener noreferrer"`. Any other scheme (`tel:`, `javascript:`,
+  `data:` …) keeps its text and loses its link.
 - **`untrusted`** — set it for content you do not control (model output,
   tool or pipeline data). Raw HTML shows as literal text, an image shows
   as a marked placeholder holding its alt text, or `image` when it has none
-  (no `<img>`, so nothing is fetched), and ` ```html ` /
-  ` ```chartjs ` blocks show as highlighted code instead of a live frame or
-  chart. Links still render under the rules above.
+  (no `<img>`, so nothing is fetched), and a ` ```html ` block shows as
+  highlighted code instead of a live frame. A ` ```chartjs ` block still
+  draws: it is JSON on a canvas and cannot fetch. Links still render under
+  the rules above and need a click. The shell's chat (`MessageBubble`) renders
+  every assistant message this way.
 
 ```tsx
 import { MarkdownRenderer } from 'shell';

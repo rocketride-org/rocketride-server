@@ -77,6 +77,12 @@ const S = {
 		fontSize: 12,
 		color: 'var(--rr-text-secondary)',
 	} as CSSProperties,
+
+	// inheritText: the host styles its own text, so the wrapper sets none of
+	// it and paragraphs and code take color and size from the container
+	wrapperInherit: {} as CSSProperties,
+	paragraph: { margin: '4px 0', color: 'var(--rr-text-primary)' } as CSSProperties,
+	paragraphInherit: { margin: '4px 0' } as CSSProperties,
 };
 
 const HTML_WRAPPER = (body: string) => `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>body{margin:0;padding:16px;font-family:system-ui,sans-serif;}</style></head><body>${body}</body></html>`;
@@ -209,7 +215,12 @@ function rehypeResolveBase(baseUrl?: string): (tree: HastNodeLike) => void {
  */
 const urlTransform = (url: string): string => (url.startsWith('data:image/') || isArtifactUrl(url) ? url : (defaultUrlTransform(url) ?? ''));
 
-/** The link schemes the anchor renderer follows; artifact paths are admitted beside them. */
+/**
+ * The link schemes the anchor renderer follows; artifact paths are admitted
+ * beside them. `tel:` never reaches it: the sanitize schema's href protocols
+ * (http, https, irc, ircs, mailto, xmpp) drop it first, so a tel link shows as
+ * text in both modes.
+ */
 const SAFE_LINK_SCHEME = /^(https?|mailto|tel):/i;
 
 /**
@@ -264,13 +275,21 @@ export interface MarkdownRendererProps {
 	/**
 	 * Content from a source the host does not control (model output, tool or
 	 * pipeline data). Raw HTML shows as text, images show only their alt text
-	 * so nothing is fetched, and html/chartjs blocks show as code.
+	 * so nothing is fetched, and html blocks show as code. Charts still draw:
+	 * a chartjs block is JSON on a canvas and cannot fetch. Links still render
+	 * and need a click: http(s), mailto and same-origin artifact paths.
 	 */
 	untrusted?: boolean;
+	/**
+	 * For a host that styles its own text (a canvas note with its own colors
+	 * and sizes): the text takes its color and size from the container, and
+	 * a code block keeps its typeface but not its size.
+	 */
+	inheritText?: boolean;
 }
 
-export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, baseUrl, untrusted = false }) => (
-	<div style={S.wrapper}>
+export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, baseUrl, untrusted = false, inheritText = false }) => (
+	<div style={inheritText ? S.wrapperInherit : S.wrapper}>
 		<ReactMarkdown
 			remarkPlugins={[remarkGfm]}
 			rehypePlugins={[untrusted ? rehypeRawAsText : rehypeRaw, [rehypeResolveBase, baseUrl], [rehypeSanitize, SANITIZE_SCHEMA]]}
@@ -294,11 +313,13 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, bas
 						return <iframe srcDoc={isDoc ? code : HTML_WRAPPER(code)} sandbox="allow-scripts" title="Rendered HTML" style={S.iframe} />;
 					}
 
-					if (!inline && lang === 'chartjs' && !untrusted) return <ChartRenderer config={code} />;
+					// A chart stays on in untrusted mode: its fence is JSON only (function
+					// strings stripped), drawn on a canvas, so nothing in it can fetch
+					if (!inline && lang === 'chartjs') return <ChartRenderer config={code} />;
 
 					if (!inline && lang) {
 						return (
-							<SyntaxHighlighter style={oneDark} language={lang} PreTag="div" customStyle={{ margin: 0, borderRadius: 6, fontSize: 12 }}>
+							<SyntaxHighlighter style={oneDark} language={lang} PreTag="div" customStyle={{ margin: 0, borderRadius: 6, fontSize: inheritText ? 'inherit' : 12 }}>
 								{code}
 							</SyntaxHighlighter>
 						);
@@ -331,7 +352,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, bas
 				img: ({ node: _node, ...rest }: React.ImgHTMLAttributes<HTMLImageElement> & { node?: unknown }) => <img {...rest} style={S.image} />,
 				ul:({ children }: any) => <ul style={{ margin: '6px 0', paddingLeft: 20 }}>{children}</ul>,
 				ol: ({ children }: any) => <ol style={{ margin: '6px 0', paddingLeft: 20 }}>{children}</ol>,
-				p: ({ children }: any) => <p style={{ margin: '4px 0', color: 'var(--rr-text-primary)' }}>{children}</p>,
+				p: ({ children }: any) => <p style={inheritText ? S.paragraphInherit : S.paragraph}>{children}</p>,
 				// Last, so no img renderer above can take its place in untrusted mode.
 				...(untrusted && { img: BlockedImage }),
 			}}

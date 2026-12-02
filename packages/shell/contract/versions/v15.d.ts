@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-02T20:25:29.846Z
-// Source commit: 16d316dd2e2a87e43a30e4117e4b69d4bfce7d31
+// Generated:     2026-12-02T20:56:08.571Z
+// Source commit: ac9a57c65e565bb858570b4e0ae79336ae1788f1
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -16659,6 +16659,20 @@ interface MarkdownRendererProps {
      * relative image sources and links resolve against its directory.
      */
     baseUrl?: string;
+    /**
+     * Content from a source the host does not control (model output, tool or
+     * pipeline data). Raw HTML shows as text, images show only their alt text
+     * so nothing is fetched, and html blocks show as code. Charts still draw:
+     * a chartjs block is JSON on a canvas and cannot fetch. Links still render
+     * and need a click: http(s), mailto and same-origin artifact paths.
+     */
+    untrusted?: boolean;
+    /**
+     * For a host that styles its own text (a canvas note with its own colors
+     * and sizes): the text takes its color and size from the container, and
+     * a code block keeps its typeface but not its size.
+     */
+    inheritText?: boolean;
 }
 export declare const MarkdownRenderer: React$1.FC<MarkdownRendererProps>;
 interface UseChatMessagesReturn {
