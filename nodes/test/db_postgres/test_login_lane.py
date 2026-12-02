@@ -17,6 +17,7 @@ user and password are dropped.
 """
 
 import json
+import os
 
 import pytest
 from rocketlib.config import CREDENTIAL_KEY
@@ -151,7 +152,13 @@ def test_a_login_opens_the_engine_on_the_lane_for_the_nodes_database(IGlobal):
     assert engine.url.drivername == 'postgresql+psycopg2'
     assert engine.url.username == f'postgres/{HEX}~db_1~write'
     assert (engine.url.host, engine.url.port, engine.url.database) == ('127.0.0.1', PORTS['postgres'], 'sales')
-    assert dict(engine.url.query) == {'sslmode': 'disable'}
+    assert dict(engine.url.query) == {
+        'hostaddr': '127.0.0.1',
+        'sslmode': 'disable',
+        'gssencmode': 'disable',
+        'options': '',
+        'passfile': os.devnull,
+    }
     # No password in the URL, ever
     assert engine.url.password is None
     assert TOKEN not in engine.url.render_as_string(hide_password=False)

@@ -18,6 +18,7 @@ database is needed.
 
 import importlib.util
 import json
+import os
 import sys
 import types
 from unittest.mock import MagicMock
@@ -190,7 +191,12 @@ def test_through_the_real_gateway_psycopg2_gets_the_login_and_under_spawn_the_to
         port=PORTS['postgres'],
         user=f'postgres/{HEX}~db_1~write',
         dbname='sales',
+        # Every libpq parameter the environment could set to change the target or the login, given explicitly
+        hostaddr='127.0.0.1',
         sslmode='disable',
+        gssencmode='disable',
+        options='',
+        passfile=os.devnull,
         password=TOKEN,
     )
 

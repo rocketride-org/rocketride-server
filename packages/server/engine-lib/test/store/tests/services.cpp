@@ -1020,7 +1020,10 @@ TEST_CASE("store::Services::credentialTypes") {
             CHECK(type["properties"][3]["secret"] == true);
             CHECK(type["properties"][5]["secret"] == true);
             CHECK(type["properties"][6]["default"] == "prefer");
-            const auto &scopes = type["properties"][7];
+            // The root certificate: free text, not secret, a textarea
+            CHECK(type["properties"][7]["path"] == "sslrootcert");
+            CHECK_FALSE(type["properties"][7].isMember("secret"));
+            const auto &scopes = type["properties"][8];
             CHECK(scopes["type"] == "array");
             CHECK(scopes["title"] == "Access and databases");
             CHECK(scopes["item"]["type"] == "string");
