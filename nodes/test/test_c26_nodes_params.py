@@ -612,7 +612,7 @@ def test_rerank_cohere_reranks_each_call_with_its_own_model_and_bounds():
 
     calls = []
     reranker = SimpleNamespace(rerank_with_threshold=lambda **kwargs: calls.append(kwargs) or [])
-    glb = SimpleNamespace(config=control_config('rerank_cohere', {'apikey': 'k1'}), _reranker=reranker)
+    glb = SimpleNamespace(config=control_config('rerank_cohere', {}), _reranker=reranker)
     custom = {'profile': 'custom', 'custom.model': 'my-reranker', 'top_n': 2, 'min_score': 0.4}
     for params in ({}, custom):
         instance = _call('nodes.rerank_cohere', glb, params)
