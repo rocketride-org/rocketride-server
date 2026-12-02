@@ -463,6 +463,30 @@ async def test_send_data_to_a_terminating_task_is_refused_with_task_stopped():
     assert str(err.value) == 'Task is terminating, cannot process data requests'
 
 
+@pytest.mark.parametrize('torn_down', [False, True])
+async def test_send_data_that_waited_for_the_lock_while_a_stop_began_gets_task_stopped(torn_down):
+    client = _client('c1')
+    client.dap_request = AsyncMock(return_value={'success': True})
+    t = _engine(client)
+    t._dial = AsyncMock()
+
+    # The request passes the entry check, then waits for the lock; the stop
+    # begins meanwhile (with or without the client already cleared)
+    async with t._data_lock:
+        request = asyncio.ensure_future(TaskEngine._send_data(t, {'command': 'x', 'arguments': {}}))
+        await _settle()
+        t._is_terminating = True
+        if torn_down:
+            t._data_client = None
+            t._data_token = None
+
+    with pytest.raises(TaskError) as err:
+        await request
+    assert err.value.code == TaskError.STOPPED
+    client.dap_request.assert_not_awaited()
+    t._dial.assert_not_awaited()
+
+
 # ---------------------------------------------------------------------------
 # TaskData: requests from the task
 # ---------------------------------------------------------------------------

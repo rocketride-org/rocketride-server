@@ -2085,6 +2085,10 @@ class TaskEngine(DAPBase):
 
         # No connection yet, or the signalled dial failed: dial here
         async with self._data_lock:
+            # A stop that began while we waited for the channel or the lock
+            # refuses the request as the entry check would, before any frame
+            if self._is_terminating:
+                raise TaskError(TaskError.STOPPED, 'Task is terminating, cannot process data requests')
             if not self._data_client:
                 # No token or no launch: the run never started, the runtime is still
                 # starting it, or it was torn down while we waited for the lock
