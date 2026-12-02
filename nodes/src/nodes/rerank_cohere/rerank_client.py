@@ -35,7 +35,7 @@ from cohere import ClientV2 as CohereClient
 from cohere.errors import BadRequestError, UnauthorizedError, TooManyRequestsError, InternalServerError
 
 from ai.egress.client import PLACEHOLDER_KEY, Credential
-from ai.egress.sdk import sdk_http_clients
+from ai.egress.sdk import sdk_http_client
 
 #: The timeout, in seconds, the SDK sends with each request: Cohere's own
 #: default when it builds its own httpx client. Given one, the SDK takes that
@@ -135,8 +135,9 @@ class RerankClient:
         self._logicalType = logicalType
 
         # The SDK is aimed at the connection's URL with a placeholder key and
-        # sends through the proxy's hooks; the async client is not used
-        self._http_client, _ = sdk_http_clients(credential)
+        # sends through the proxy's hooks. The node calls the SDK synchronously
+        # only, so it builds the sync client alone
+        self._http_client = sdk_http_client(credential)
         self._client = CohereClient(
             api_key=PLACEHOLDER_KEY,
             base_url=credential.url,
@@ -191,7 +192,7 @@ class RerankClient:
                 top_n=effective_top_n,
             )
         except UnauthorizedError as e:
-            raise RerankAuthenticationError(f'Invalid Cohere API key: {e}') from e
+            raise RerankAuthenticationError(f"Cohere refused the API key of the node's Cohere connection: {e}") from e
         except TooManyRequestsError as e:
             raise RerankRateLimitError(f'Cohere rate limit exceeded: {e}') from e
         except BadRequestError as e:

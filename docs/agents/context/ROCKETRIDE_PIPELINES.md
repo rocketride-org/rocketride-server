@@ -325,7 +325,7 @@ flows through.
 ```json
 "config": {
 	"model": "gpt-5.2",
-	"apikey": "${ROCKETRIDE_OPENAI_KEY}"
+	"temperature": 0.2
 }
 ```
 
@@ -349,6 +349,10 @@ and flat keys, plus a per-node `"parameters": {}` stub:
 	"parameters": {}
 }
 ```
+
+(The `apikey` above is how such pipelines carried their key. A node that now takes a
+connection, as `llm_openai` does, drops it on conversion with a warning: its key is the
+connection's, chosen in Settings > Agent Connections.)
 
 The server converts that shape automatically wherever a pipeline arrives (validate, start,
 publish), from migration data each pre-existing node carries: the profile becomes the
@@ -521,7 +525,7 @@ LLM/tool/memory node declares which component invokes it — `from` points at th
   "input": [{ "lane": "questions", "from": "chat_1" }] },
 // The LLM declares it is controlled BY the agent:
 { "id": "llm_openai_1", "provider": "llm_openai",
-  "config": { "profile": "openai-5", "openai-5": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" }, "parameters": {} },
+  "config": { "model": "gpt-5" },
   "control": [{ "classType": "llm", "from": "agent_rocketride_1" }] },
 // So do the tool and the memory (classType "tool" / "memory"):
 { "id": "tool_http_request_1", "provider": "tool_http_request",
@@ -1100,13 +1104,12 @@ webhook → image_vision_openai → response_text
 `image_vision_openai` / `image_vision_gemini` / `image_vision_mistral` / `image_vision_ollama`
 are **data-lane** nodes, not chat LLMs: they consume the `image` lane (emitting the model's
 answer as `text`) or image `documents` (each `Image` document becomes a `Text` document,
-metadata preserved), with the question **fixed in config** — `prompt` and `systemPrompt` live
-in the profile alongside `apikey` (default prompt: `Describe this image in detail.`):
+metadata preserved), with the question **fixed in config** — `prompt` and `systemPrompt` sit
+beside the `model` (default prompt: `Describe this image in detail.`). The cloud ones hold no
+key: each one's key is its connection, chosen in Settings > Agent Connections:
 
 ```json
-"config": { "profile": "openai-4-1", "openai-4-1": {
-    "apikey": "${ROCKETRIDE_OPENAI_KEY}",
-    "prompt": "Extract every visible serial number and label." }, "parameters": {} }
+"config": { "model": "gpt-4.1", "prompt": "Extract every visible serial number and label." }
 ```
 
 How they differ from `llm_*`: `llm_openai` and friends consume `questions` and answer
@@ -1315,7 +1318,7 @@ before the LLM. Ingest documents separately (Pattern 3) into the same collection
 			{ "lane": "questions", "from": "qdrant_1" }
 		  ] },
 		{ "id": "llm_openai_1", "provider": "llm_openai",
-		  "config": { "profile": "openai-5", "openai-5": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" }, "parameters": {} },
+		  "config": { "model": "gpt-5" },
 		  "input": [{ "lane": "questions", "from": "prompt_1" }] },
 		{ "id": "response_answers_1", "provider": "response_answers", "config": { "laneName": "answers" },
 		  "input": [{ "lane": "answers", "from": "llm_openai_1" }] }

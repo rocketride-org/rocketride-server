@@ -33,7 +33,7 @@ import pytest
 
 from ai.common.egress_chat import EgressChat
 from ai.egress.client import PLACEHOLDER_KEY, Credential
-from ai.egress.sdk import chat_openai_kwargs, sdk_http2_clients, sdk_http_clients
+from ai.egress.sdk import chat_openai_kwargs, sdk_http2_clients, sdk_http_client, sdk_http_clients
 
 PROXY = 'http://127.0.0.1:5571/h/deepseek/v1'
 LABEL = 'ctl~acct~scope'
@@ -118,6 +118,28 @@ def test_a_redirect_off_the_proxy_carries_neither_header(credential, flavour, as
             assert name not in seen[1].headers, name
     finally:
         sync_client.close()
+
+
+def test_the_sync_client_alone_carries_the_same_hooks_and_timeout(credential):
+    # For a node that calls its SDK synchronously only: no async client is built to be left unclosed
+    client = sdk_http_client(credential)
+    try:
+        assert type(client) is httpx.Client
+        to_proxy = _sent(client, f'{PROXY}/chat/completions')
+        assert credential.headers().items() <= to_proxy.headers.items()
+        elsewhere = _sent(client, 'https://elsewhere.example/x')
+        for name in credential.headers():
+            assert name not in elsewhere.headers
+        assert client._trust_env is False
+        assert client.timeout == httpx.Timeout(5.0)  # httpx's own default, untouched
+    finally:
+        client.close()
+
+    timed = sdk_http_client(credential, timeout=300.0)
+    try:
+        assert timed.timeout == httpx.Timeout(300.0)
+    finally:
+        timed.close()
 
 
 def test_the_sdk_clients_set_no_base_url_or_timeout_of_their_own(credential):

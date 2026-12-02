@@ -248,7 +248,7 @@ class TestRerankClient:
     def test_rerank_invalid_api_key(self):
         client = self._make_client()
         client._client.rerank.side_effect = _rerank_client_mod.UnauthorizedError('invalid key')
-        with pytest.raises(RerankAuthenticationError, match='Invalid Cohere API key'):
+        with pytest.raises(RerankAuthenticationError, match="API key of the node's Cohere connection"):
             client.rerank(query='q', documents=['d'], top_n=3, model='rerank-english-v3.0')
 
     def test_rerank_rate_limit(self):
