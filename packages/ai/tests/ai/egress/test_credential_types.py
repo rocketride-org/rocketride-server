@@ -31,18 +31,23 @@ from ai.egress import credential_types as module
 from ai.egress.credential_types import (
     LOGIN_PROTOCOLS,
     UNBUILT_PROTOCOLS,
+    ConnectionFieldError,
     CredentialType,
     CredentialTypeError,
     CredentialTypes,
     FieldMissing,
     LoginAuth,
     LoginOrigin,
+    HostTemplate,
+    Region,
     Template,
     allowed_scopes,
     check_connection_origin,
     credential_types,
     forget_credential_types,
+    host_labels,
     load_credential_types,
+    normalize_connection_fields,
     parse_type,
 )
 
@@ -50,6 +55,7 @@ from .types_fixture import (
     BEARER,
     LOGIN,
     LOGIN_FIELDS,
+    REGIONS,
     bearer,
     field,
     fixture_schemas,
@@ -57,6 +63,9 @@ from .types_fixture import (
     kind,
     login,
     scopes_field,
+    region_field,
+    regional,
+    templated,
 )
 
 
@@ -127,7 +136,8 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
     assert types.get('zai').client_base == '/api/paas/v4'
     assert types.get('anthropic').auth[0].name == 'x-api-key' and types.get('anthropic').usage == 'anthropic'
     assert types.get('gemini').auth[0].name == 'x-goog-api-key' and types.get('gemini').usage == 'gemini'
-    assert types.get('pipedrive').auth[0].kind == 'query' and types.get('pipedrive').auth[0].name == 'api_token'
+    # Pipedrive's token goes in a header now, never the URL (R269)
+    assert types.get('pipedrive').auth[0].kind == 'header' and types.get('pipedrive').auth[0].name == 'x-api-token'
     assert types.get('discord').auth[0].value.literals == ('Bot ', '')
     # a connection names the origin: a Qdrant cluster, a DashScope region, any OpenAI-compatible server
     for name in ('dashscope', 'openai_compatible', 'qdrant'):
@@ -1005,6 +1015,473 @@ def test_a_login_type_the_proxy_cannot_serve_is_left_out_with_its_reason_and_the
 
 def test_a_login_connection_allows_its_tiers_and_its_databases():
     assert allowed_scopes(fixture_types().get('postgres'), ['read', 'sales']) == {'read', 'sales'}
+
+
+@pytest.mark.parametrize(
+    'extra',
+    [
+        {'regions': REGIONS},
+        {'hostLabels': 1},
+        {'origin': 'https://$host.example.com'},
+        {'origin': 'https://$host.example.com', 'hostLabels': 2},
+    ],
+    ids=['regions', 'hostLabels', 'a host template', 'a host template with hostLabels'],
+)
+def test_a_login_type_takes_no_regions_or_host_template_since_its_lane_resolves_its_origin(extra):
+    # R269: the login lane resolves a login type's origin itself, from its {host, port}
+    _refused(login(**extra), match='is a login type, whose login lane resolves its origin itself')
+    # The shared login types have neither
+    assert all(not fixture_types().get(name).regions for name in ('postgres', 'mysql', 'mariadb'))
+
+
+# ==== Regions (R269) ======================================================================
+
+
+def test_a_type_with_regions_holds_them_in_order_the_first_its_default():
+    ctype = parse_type('acme', regional())
+    assert ctype.regions == (
+        Region('china', 'China (mainland)', 'https://cn.example.com/v2'),
+        Region('global', 'International', 'https://api.example.com/v1'),
+    )
+    assert (ctype.origin, ctype.origin_field, ctype.host_template) == ('', '', None)
+    # no region, an empty one or a blank one is the first; an id it offers is that one; another is none
+    assert [ctype.region(value).id for value in (None, '', '  ', 'global')] == ['china', 'china', 'china', 'global']
+    assert ctype.region('mars') is None and ctype.region(['global']) is None
+    # its fields are its own and the region field the engine adds
+    assert ctype.fields == ('apikey', 'region')
+    # a type without regions has none to pick
+    assert parse_type('acme', bearer()).region(None) is None
+
+
+def test_the_ported_providers_with_two_regions_default_to_their_former_origin():
+    types = fixture_types()
+    qianfan = types.get('qianfan')
+    assert [(r.id, r.origin) for r in qianfan.regions] == [
+        ('china', 'https://qianfan.baidubce.com/v2'),
+        ('global', 'https://api.baiduqianfan.ai/v1'),
+    ]
+    # each region's API version is its own base path, so qianfan has no clientBase
+    assert qianfan.client_base == '' and qianfan.origin == ''
+    for name, default, china in (
+        ('zai', 'https://api.z.ai', 'https://open.bigmodel.cn'),
+        ('moonshot', 'https://api.moonshot.ai', 'https://api.moonshot.cn'),
+        ('minimax', 'https://api.minimax.io', 'https://api.minimaxi.com'),
+    ):
+        ctype = types.get(name)
+        assert [(r.id, r.origin) for r in ctype.regions] == [('global', default), ('china', china)], name
+    assert (types.get('zai').client_base, types.get('moonshot').client_base) == ('/api/paas/v4', '/v1')
+    # every other type keeps its one origin
+    assert {t.name for t in types if t.regions} == {'qianfan', 'zai', 'moonshot', 'minimax'}
+
+
+def test_the_region_field_the_engine_adds_is_a_plain_enum_of_the_ids_by_label():
+    (region,) = [prop for prop in fixture_schemas()['qianfan']['properties'] if prop['name'] == 'region']
+    assert region == {
+        'name': 'region',
+        'path': 'region',
+        'type': 'string',
+        'title': 'Region',
+        'enum': [['china', 'China (mainland)'], ['global', 'International']],
+        'default': 'china',
+    }
+
+
+def test_s3_keeps_its_own_region_field_which_is_no_regions_types():
+    # "region" is the engine's only on a type with regions: S3's signing region is S3's own field
+    s3 = fixture_types().get('s3')
+    assert s3.regions == () and 'region' in s3.fields and s3.origin_field == 'endpoint'
+    (region,) = [prop for prop in fixture_schemas()['s3']['properties'] if prop['name'] == 'region']
+    assert region['default'] == 'us-east-1' and 'enum' not in region
+    # and a connection's value there is kept as it is
+    assert normalize_connection_fields(s3, {'region': 'eu-west-1'}) == {'region': 'eu-west-1'}
+
+
+#: Seventeen regions: one more than a type may offer.
+SEVENTEEN = [{'id': f'r{n}', 'label': f'R{n}', 'origin': f'https://r{n}.example.com'} for n in range(17)]
+
+
+@pytest.mark.parametrize(
+    'schema, match',
+    [
+        ({**regional(), 'origin': 'https://api.example.com'}, 'has no origin'),
+        (regional([]), 'lists 1 to 16'),
+        (regional(SEVENTEEN), 'lists 1 to 16'),
+        (regional({'china': REGIONS[0]}), 'lists 1 to 16'),
+        (regional([REGIONS[0], {**REGIONS[1], 'id': 'china'}]), 'which another region has'),
+        (regional([{**REGIONS[0], 'id': 'China'}]), 'has an id of'),
+        (regional([{**REGIONS[0], 'id': 'cn east'}]), 'has an id of'),
+        (regional([{**REGIONS[0], 'id': ''}]), 'has an id of'),
+        (regional([{**REGIONS[0], 'id': 'x' * 65}]), 'has an id of'),
+        (regional([{**REGIONS[0], 'label': ''}]), 'has a label'),
+        (regional([{**REGIONS[0], 'label': 7}]), 'has a label'),
+        (regional([{'id': 'china', 'label': 'China'}]), r'is \{id, label, origin\}'),
+        (regional([{**REGIONS[0], 'name': 'x'}]), r'is \{id, label, origin\}'),
+        (regional(['china']), r'is \{id, label, origin\}'),
+        (regional([{**REGIONS[0], 'origin': '$url'}]), 'holding no'),
+        (regional([{**REGIONS[0], 'origin': 'https://$host.example.com'}]), 'holding no'),
+        (regional([{**REGIONS[0], 'origin': 'https://cn.example.com/v2/$path'}]), 'holding no'),
+        (regional([{**REGIONS[0], 'origin': 'https://cn.example.com/v2?x=1'}]), 'holding no'),
+        (regional([{**REGIONS[0], 'origin': 'https://cn.example.com/v2#top'}]), 'holding no'),
+        (regional([{**REGIONS[0], 'origin': 'https://cn.example.com/v 2'}]), 'holding no'),
+        (regional([{**REGIONS[0], 'origin': 'https://user@cn.example.com/v2'}]), 'origin'),
+        (regional([{**REGIONS[0], 'origin': 'https://user:pw@cn.example.com'}]), 'origin'),
+        (regional([{**REGIONS[0], 'origin': 'http://cn.example.com/v2'}]), 'origin'),
+        (regional([{**REGIONS[0], 'origin': 'cn.example.com/v2'}]), 'origin'),
+        (regional([{**REGIONS[0], 'origin': 'https://cn.example.com:0/v2'}]), 'origin'),
+        (regional([{**REGIONS[0], 'origin': 7}]), 'holding no'),
+    ],
+    ids=[
+        'beside an origin',
+        'none',
+        'seventeen',
+        'not a list',
+        'an id twice',
+        'an id in upper case',
+        'an id with a space',
+        'an empty id',
+        'an id too long',
+        'an empty label',
+        'a label that is no text',
+        'no origin',
+        'an unknown member',
+        'not an object',
+        'a field origin',
+        'a field in the host',
+        'a field in the path',
+        'a query',
+        'a fragment',
+        'a space',
+        'user information',
+        'user information and a password',
+        'plain http elsewhere than loopback',
+        'no scheme',
+        'port 0',
+        'an origin that is no text',
+    ],
+)
+def test_regions_the_engine_refuses_are_refused(schema, match):
+    _refused(schema, match=match)
+
+
+def test_a_region_origin_may_be_plain_http_on_loopback_and_carry_a_base_path():
+    local = [{'id': 'local', 'label': 'Here', 'origin': 'http://127.0.0.1:8080/api/v1/'}]
+    assert parse_type('acme', regional(local)).regions[0].origin == 'http://127.0.0.1:8080/api/v1/'
+
+
+def test_a_type_with_regions_holds_only_the_region_field_the_engine_adds():
+    # one it declares besides (the engine refuses it at load), or one not of the engine's shape
+    declared = regional()
+    declared['properties'].insert(0, field('region'))
+    _refused(declared, match='declares none of its own')
+    for change in ({'secret': True}, {'default': 'global'}, {'enum': [['china', 'China']]}, {'type': 'number'}):
+        schema = regional()
+        schema['properties'][-1] = {**schema['properties'][-1], **change}
+        _refused(schema, match='declares none of its own')
+    missing = regional()
+    missing['properties'].pop()
+    _refused(missing, match='declares none of its own')
+    # in a group, it is not the region field
+    grouped = regional()
+    grouped['properties'][-1] = {'name': 'more', 'properties': [region_field(REGIONS)]}
+    _refused(grouped, match='declares none of its own')
+
+
+def test_a_type_with_regions_takes_no_frame_placement_since_a_frame_socket_opens_at_a_fixed_origin():
+    frame = {'type': 'frame', 'pointer': '/d/token', 'when': {'/op': [2]}, 'value': '$apikey'}
+    schema = regional()
+    schema['auth'] = [frame]
+    _refused(schema, match='frame has a fixed origin, not regions')
+
+
+#: Two regions at a service's root: one bare, one with a trailing "/" (no base path either way).
+ROOTS = [
+    {'id': 'eu', 'label': 'Europe', 'origin': 'https://s3.eu.example.com'},
+    {'id': 'us', 'label': 'United States', 'origin': 'https://s3.us.example.com/'},
+]
+
+
+def _signing(regions):
+    """A type with those regions whose requests are signed with aws-sigv4 (its signing region a literal)."""
+    values = {
+        'accessKeyId': '$accessKeyId',
+        'secretAccessKey': '$secretAccessKey',
+        'region': 'us-east-1',
+        'service': 's3',
+    }
+    schema = {**regional(regions), 'auth': [{'type': 'sign', 'sign': 'aws-sigv4', 'values': values}]}
+    schema['properties'] = [field('accessKeyId'), field('secretAccessKey'), region_field(regions)]
+    return schema
+
+
+def test_a_signing_type_with_regions_reaches_a_services_root_in_every_region():
+    ctype = parse_type('acme', _signing(ROOTS))
+    assert ctype.signing is not None and [region.id for region in ctype.regions] == ['eu', 'us']
+    # Its signer refuses a pathed endpoint at every request, so a base path in any region is refused at load
+    pathed = [ROOTS[0], {**ROOTS[1], 'origin': 'https://s3.us.example.com/v1'}]
+    _refused(
+        _signing(pathed),
+        match="region us's origin has a base path, which a signing type's requests cannot carry "
+        r'\(the signer refuses a pathed endpoint\)',
+    )
+
+
+# ==== Host templates (R269) ===============================================================
+
+
+def test_a_host_template_reads_one_plain_field_as_the_hosts_leftmost_labels():
+    ctype = parse_type('acme', templated())
+    assert ctype.host_template == HostTemplate('company', 'example.com', 1, 'api')
+    assert (ctype.origin, ctype.origin_field, ctype.regions) == ('', '', ())
+    assert parse_type('acme', templated(hostLabels=4)).host_template.labels == 4
+    deep = parse_type('acme', templated('https://$company.eu.api.example.co.uk'))
+    assert deep.host_template.suffix == 'eu.api.example.co.uk'
+    # a field with no default has none
+    schema = templated()
+    del schema['properties'][0]['default']
+    assert parse_type('acme', schema).host_template.default == ''
+
+
+def test_pipedrive_and_gmi_name_their_host_by_a_field_on_their_own_domain():
+    types = fixture_types()
+    pipedrive, gmi = types.get('pipedrive'), types.get('gmi')
+    assert pipedrive.host_template == HostTemplate('company', 'pipedrive.com', 1, 'api')
+    assert pipedrive.client_base == '/api' and pipedrive.fields == ('company', 'apikey')
+    (token,) = pipedrive.auth
+    assert (token.kind, token.name, token.value.text) == ('header', 'x-api-token', '$apikey')
+    assert gmi.host_template == HostTemplate('deployment', 'gmi-serving.com', 3, 'api')
+    assert gmi.client_base == '/v1' and gmi.usage == 'openai'
+    assert {t.name for t in types if t.host_template} == {'pipedrive', 'gmi'}
+
+
+S3_SIGN = {
+    'type': 'sign',
+    'sign': 'aws-sigv4',
+    'values': {'accessKeyId': '$apikey', 'secretAccessKey': '$apikey', 'region': '$apikey', 'service': 's3'},
+}
+
+
+@pytest.mark.parametrize(
+    'schema, match',
+    [
+        (templated('http://$company.example.com'), 'host template'),
+        (templated('https://$company.example.com:8443'), 'host template'),
+        (templated('https://$company.example.com/v1'), 'host template'),
+        (templated('https://$company.example.com?x=1'), 'host template'),
+        (templated('https://$company.example.com#top'), 'host template'),
+        (templated('https://user@$company.example.com'), 'host template'),
+        (templated('https://$company@example.com'), 'host template'),
+        (templated('https://$company.$company.example.com'), 'host template'),
+        (templated('https://api.$company.example.com'), 'host template'),
+        (templated('https://x$company.example.com'), 'host template'),
+        (templated('https://$company-eu.example.com'), 'host template'),
+        (templated('https://$company.com'), 'host template'),
+        (templated('https://$company.Example.com'), 'host template'),
+        (templated('https://$company.example..com'), 'host template'),
+        (templated('https://$company.-x.example.com'), 'host template'),
+        (templated('https://$nope.example.com'), 'reads nope, which is no field'),
+        (templated('https://$apikey.example.com'), 'not a plain string field'),
+        (bearer(origin='https://api.example.com', hostLabels=1), 'hostLabels is for a host template'),
+        (bearer(hostLabels=1), 'hostLabels is for a host template'),
+        (templated(hostLabels=0), 'hostLabels is 1 to 4'),
+        (templated(hostLabels=5), 'hostLabels is 1 to 4'),
+        (templated(hostLabels='2'), 'hostLabels is 1 to 4'),
+        (templated(hostLabels=True), 'hostLabels is 1 to 4'),
+        (templated(hostLabels=2.0), 'hostLabels is 1 to 4'),
+        ({**regional(), 'origin': 'https://$region.example.com'}, 'has no origin'),
+        ({**templated(), 'auth': [S3_SIGN]}, 'takes no sign or frame'),
+        (
+            {
+                **templated(),
+                'auth': [{'type': 'frame', 'pointer': '/d/token', 'when': {'/op': [2]}, 'value': '$apikey'}],
+            },
+            'takes no sign or frame',
+        ),
+    ],
+    ids=[
+        'http',
+        'a port',
+        'a path',
+        'a query',
+        'a fragment',
+        'user information before it',
+        'user information as it',
+        'two fields',
+        'not leftmost',
+        'not a whole label',
+        'a label longer than the field',
+        'a one-label suffix',
+        'an upper-case suffix',
+        'an empty suffix label',
+        'a suffix label starting with -',
+        'an undeclared field',
+        'a secret field',
+        'hostLabels beside a fixed origin',
+        'hostLabels beside a field origin',
+        'hostLabels 0',
+        'hostLabels 5',
+        'hostLabels as text',
+        'hostLabels as a flag',
+        'hostLabels as a fraction',
+        'with regions',
+        'with a signer',
+        'with a frame',
+    ],
+)
+def test_host_templates_the_engine_refuses_are_refused(schema, match):
+    _refused(schema, match=match)
+
+
+def test_a_host_templates_field_is_a_plain_string():
+    numeric = templated()
+    numeric['properties'][0]['type'] = 'number'
+    _refused(numeric, match='not a plain string field')
+
+
+def test_a_host_templates_field_is_one_field_at_the_types_top_level():
+    # A connection's fields are kept by path: in a group, the field's value would never be read
+    grouped = templated()
+    company = grouped['properties'].pop(0)
+    grouped['properties'].append({'name': 'more', 'properties': [{**company, 'path': 'more.company'}]})
+    _refused(grouped, match='origin reads company, which is not one top-level field of the type')
+    # ... nor once at the top and again in a group, nor at the top under another path
+    twice = templated()
+    twice['properties'].append({'name': 'more', 'properties': [{**twice['properties'][0], 'path': 'more.company'}]})
+    _refused(twice, match='not one top-level field of the type')
+    moved = templated()
+    moved['properties'][0] = {**moved['properties'][0], 'path': 'host'}
+    _refused(moved, match='not one top-level field of the type')
+    # the shared types' fields are
+    types = fixture_types()
+    assert (
+        types.get('pipedrive').host_template.field == 'company' and types.get('gmi').host_template.field == 'deployment'
+    )
+
+
+# ==== A connection's fields, as kept (R269) =============================================
+
+
+@pytest.mark.parametrize(
+    'pasted, kept',
+    [
+        ('acme', 'acme'),
+        ('ACME', 'acme'),
+        (' acme ', 'acme'),
+        ('acme.', 'acme'),
+        ('acme.pipedrive.com', 'acme'),
+        ('acme.pipedrive.com.', 'acme'),
+        ('https://acme.pipedrive.com/', 'acme'),
+        ('HTTPS://Acme.PipeDrive.COM', 'acme'),
+        ('http://acme.pipedrive.com', 'acme'),
+        ('https://acme.pipedrive.com/api', 'acme'),
+        ('https://acme.pipedrive.com/api/', 'acme'),
+        ('xn--bcher-kva', 'xn--bcher-kva'),
+    ],
+)
+def test_a_pasted_pipedrive_domain_is_kept_as_its_label(pasted, kept):
+    pipedrive = fixture_types().get('pipedrive')
+    assert normalize_connection_fields(pipedrive, {'company': pasted}) == {'company': kept}
+
+
+@pytest.mark.parametrize(
+    'pasted, kept',
+    [
+        ('https://x.gmi-serving.com/v1', 'x'),
+        ('https://x.gmi-serving.com/v1/', 'x'),
+        ('x.gmi-serving.com', 'x'),
+        ('a.b.c', 'a.b.c'),
+        ('https://A.b.gmi-serving.com', 'a.b'),
+    ],
+)
+def test_a_pasted_gmi_endpoint_is_kept_as_its_labels(pasted, kept):
+    gmi = fixture_types().get('gmi')
+    assert normalize_connection_fields(gmi, {'deployment': pasted, 'other': 1}) == {'deployment': kept, 'other': 1}
+
+
+@pytest.mark.parametrize(
+    'pasted',
+    [
+        # Two labels where Pipedrive takes one. PINNED: refused, never sent to evil.com.pipedrive.com
+        'evil.com',
+        'https://acme.pipedrive.com/api/v1',
+        'https://acme.pipedrive.com/v1',
+        'https://acme.example.com',
+        'ftp://acme.pipedrive.com',
+        'https://acme.pipedrive.com?x=1',
+        'https://user@acme.pipedrive.com',
+        'acme:443',
+        'a b',
+        'a_b',
+        '-acme',
+        'acme-',
+        'a..b',
+        '%61cme',
+        'acmé',
+        'https://',
+        'x' * 64,
+        7,
+        ['acme'],
+    ],
+)
+def test_a_pipedrive_domain_that_is_no_one_label_is_a_field_error_naming_the_field(pasted):
+    pipedrive = fixture_types().get('pipedrive')
+    with pytest.raises(ConnectionFieldError) as refused:
+        normalize_connection_fields(pipedrive, {'company': pasted})
+    assert refused.value.field == 'company' and 'company' in str(refused.value)
+    assert str(pasted) not in str(refused.value)
+
+
+def test_an_empty_template_field_is_kept_for_its_default():
+    pipedrive = fixture_types().get('pipedrive')
+    for empty in ('', '  ', None):
+        assert normalize_connection_fields(pipedrive, {'company': empty}) == {'company': empty}
+    assert normalize_connection_fields(pipedrive, {}) == {}
+
+
+def test_a_region_the_type_does_not_offer_is_a_field_error_and_one_it_offers_or_none_is_kept():
+    qianfan = fixture_types().get('qianfan')
+    for kept in ({'region': 'global'}, {'region': 'china'}, {'region': ''}, {'region': None}, {}):
+        assert normalize_connection_fields(qianfan, kept) == kept
+    for unknown in ('mars', 'Global', ' china', 7):
+        with pytest.raises(
+            ConnectionFieldError, match='region is no region a qianfan connection offers: china, global'
+        ) as refused:
+            normalize_connection_fields(qianfan, {'region': unknown})
+        assert refused.value.field == 'region' and repr(unknown) not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    'value, labels',
+    [
+        ('acme', 'acme'),
+        ('ACME.', 'acme'),
+        ('a.b.c', 'a.b.c'),
+        ('xn--bcher-kva', 'xn--bcher-kva'),
+        ('a' * 63, 'a' * 63),
+        ('a.b.c.d', None),
+        ('a..b', None),
+        ('-a', None),
+        ('a-', None),
+        ('a#b', None),
+        ('a@b', None),
+        ('a:1', None),
+        ('a/b', None),
+        ('%2e', None),
+        ('a' * 64, None),
+        ('', None),
+        ('.', None),
+        ('ａ', None),
+        (None, None),
+    ],
+)
+def test_the_strict_half_holds_a_host_to_its_labels(value, labels):
+    assert host_labels(HostTemplate('company', 'example.com', 3), value) == labels
+
+
+def test_the_strict_half_holds_a_host_to_253_characters_with_its_suffix():
+    template = HostTemplate('company', 'example.com', 4)
+    longest = '.'.join(['a' * 63] * 3 + ['a' * (253 - 12 - 3 * 64)])
+    assert len(longest) + len('.example.com') == 253 and host_labels(template, longest) == longest
+    assert host_labels(template, longest + 'a') is None
 
 
 # ==== Values ==============================================================================

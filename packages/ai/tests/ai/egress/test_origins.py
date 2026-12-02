@@ -25,13 +25,16 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
+from ai.egress import origins as origins_module
 from ai.egress.credential_types import parse_type
 from ai.egress.keyring import AccountRef
 from ai.egress.origins import effective_fields, origin_problem
 
-from .types_fixture import bearer
+from .types_fixture import bearer, regional, templated
 
 #: A type whose origin is its connection's url field, and one whose origin is fixed.
 FIELD = parse_type('lan', bearer())
@@ -100,3 +103,160 @@ def test_a_row_saved_with_another_address_than_its_types_fixed_origin_has_a_prob
 
 def test_a_type_whose_origin_is_a_field_has_no_problem_whatever_the_row_was_saved_with():
     assert origin_problem(_row('https://anything.example'), FIELD) is None
+
+
+# ==== Regions (R269) ======================================================================
+
+#: A type with regions: two on one site (a base path inside the other's), two more on another, one alone.
+REGIONAL = parse_type(
+    'qf',
+    {
+        **regional(
+            [
+                {'id': 'china', 'label': 'China', 'origin': 'https://cn.example.com/v2'},
+                {'id': 'global', 'label': 'Global', 'origin': 'https://api.example.com/v1'},
+                {'id': 'beta', 'label': 'Beta', 'origin': 'https://api.example.com/v1/beta'},
+                {'id': 'east', 'label': 'East', 'origin': 'https://old.example.com/east'},
+                {'id': 'west', 'label': 'West', 'origin': 'https://old.example.com/west'},
+            ]
+        ),
+        'label': 'Qianfan',
+    },
+)
+
+
+def _saved(origin, **fields):
+    """A row of the type with regions, saved with that origin of its own and those fields."""
+    return AccountRef('row-qf', 'user', 'qf', 'work', origin, fields, ())
+
+
+@pytest.mark.parametrize(
+    'saved, region',
+    [
+        # one region on the site: that one, whatever the path
+        ('https://cn.example.com', 'china'),
+        ('https://cn.example.com/v2/', 'china'),
+        ('HTTPS://CN.example.com:443/other', 'china'),
+        # two on the site: the longest base path that prefixes the saved one, by whole segments
+        ('https://api.example.com/v1', 'global'),
+        ('https://api.example.com/v1/', 'global'),
+        ('https://api.example.com/v1/chat', 'global'),
+        ('https://api.example.com/v1/beta', 'beta'),
+        ('https://api.example.com/v1/beta/chat', 'beta'),
+        ('https://api.example.com/v1/betamax', 'global'),
+    ],
+)
+def test_a_row_saved_before_its_type_had_regions_takes_the_region_its_origin_matches(saved, region):
+    row = _saved(saved, note='x')
+    assert effective_fields(row, REGIONAL) == {'note': 'x', 'region': region}
+    assert origin_problem(row, REGIONAL) is None
+    # The row's own fields are never changed
+    assert 'region' not in row.fields
+
+
+@pytest.mark.parametrize(
+    'saved',
+    [
+        'https://old.example.com',  # neither base path prefixes it
+        'https://old.example.com/north/x',
+        'https://api.example.com',  # two on the site, and the saved path is under neither
+    ],
+)
+def test_two_regions_equally_good_take_the_default_logged_once_per_row(saved, caplog, monkeypatch):
+    monkeypatch.setattr(origins_module, '_AMBIGUOUS', set())
+    row = _saved(saved)
+    with caplog.at_level(logging.WARNING, logger='ai.egress.origins'):
+        for _ in range(3):
+            assert effective_fields(row, REGIONAL) == {'region': 'china'}
+            assert origin_problem(row, REGIONAL) is None
+    (logged,) = [record for record in caplog.records if record.name == 'ai.egress.origins']
+    assert 'row-qf' in logged.getMessage() and 'china' in logged.getMessage()
+    assert saved not in logged.getMessage()
+    # Another row of the type is said again, once
+    other = AccountRef('row-qf-2', 'user', 'qf', 'work', saved, {}, ())
+    with caplog.at_level(logging.WARNING, logger='ai.egress.origins'):
+        effective_fields(other, REGIONAL)
+        effective_fields(other, REGIONAL)
+    assert len([record for record in caplog.records if record.name == 'ai.egress.origins']) == 2
+
+
+@pytest.mark.parametrize(
+    'saved',
+    [
+        'https://elsewhere.example.com/v2',
+        'http://cn.example.com/v2',  # another scheme
+        'https://cn.example.com:8443/v2',  # another port
+        'cn.example.com',  # no URL
+    ],
+)
+def test_a_saved_origin_matching_no_region_is_a_problem_and_fills_nothing(saved):
+    row = _saved(saved)
+    assert effective_fields(row, REGIONAL) == row.fields
+    assert origin_problem(row, REGIONAL) == (
+        'This connection was saved with its own address, which Qianfan connections no longer take: create it again'
+    )
+
+
+def test_a_region_in_the_field_wins_and_a_row_with_no_saved_origin_takes_the_default():
+    chosen = _saved('https://elsewhere.example.com', region='global')
+    assert effective_fields(chosen, REGIONAL) == chosen.fields and origin_problem(chosen, REGIONAL) is None
+    for blank in ('', '  ', None):
+        empty = _saved('', **({} if blank is None else {'region': blank}))
+        assert effective_fields(empty, REGIONAL) == empty.fields and origin_problem(empty, REGIONAL) is None
+
+
+# ==== Host templates (R269) ===============================================================
+
+#: A type whose host is a field before pipedrive.com, one label; and one of up to three labels.
+ONE_LABEL = parse_type('pd', {**templated('https://$company.pipedrive.com'), 'label': 'Pipedrive'})
+THREE_LABELS = parse_type('gm', templated('https://$company.gmi-serving.com', hostLabels=3))
+
+
+def _company(origin, **fields):
+    """A row of the host template type, saved with that origin of its own and those fields."""
+    return AccountRef('row-pd', 'user', 'pd', 'work', origin, fields, ())
+
+
+@pytest.mark.parametrize(
+    'saved, labels',
+    [
+        ('https://api.pipedrive.com', 'api'),
+        ('https://api.pipedrive.com/v1', 'api'),
+        ('https://ACME.Pipedrive.com:443/', 'acme'),
+        ('https://acme.pipedrive.com.', 'acme'),
+    ],
+)
+def test_a_row_saved_on_the_templates_suffix_takes_its_labels_into_the_field(saved, labels):
+    for blank in ({}, {'company': ''}, {'company': '  '}):
+        row = _company(saved, **blank)
+        assert effective_fields(row, ONE_LABEL) == {'company': labels}
+        assert origin_problem(row, ONE_LABEL) is None
+    assert effective_fields(_company('https://a.b.gmi-serving.com'), THREE_LABELS) == {'company': 'a.b'}
+
+
+@pytest.mark.parametrize(
+    'saved',
+    [
+        'https://a.b.pipedrive.com',  # two labels where the type takes one
+        'https://acme.example.com',
+        'https://pipedrive.com',
+        'https://evilpipedrive.com',
+        'http://acme.pipedrive.com',
+        'https://acme.pipedrive.com:8443',
+        'https://acme_x.pipedrive.com',
+    ],
+)
+def test_a_row_saved_anywhere_else_is_a_problem_and_fills_nothing(saved):
+    row = _company(saved)
+    assert effective_fields(row, ONE_LABEL) == row.fields
+    assert origin_problem(row, ONE_LABEL) == (
+        'This connection was saved with its own address, which Pipedrive connections no longer take: create it again'
+    )
+
+
+def test_a_value_in_the_template_field_wins_and_a_row_with_no_saved_origin_takes_the_default():
+    held = _company('https://elsewhere.example.com', company='acme')
+    assert effective_fields(held, ONE_LABEL) == held.fields and origin_problem(held, ONE_LABEL) is None
+    # Saved under the old fixed origin with no address of its own: nothing to fill; the field's default (api) is read
+    plain = _company('')
+    assert effective_fields(plain, ONE_LABEL) == plain.fields and origin_problem(plain, ONE_LABEL) is None

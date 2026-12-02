@@ -27,8 +27,9 @@
  * connection panel's Test (disabled over unsaved edits, its verdict retired by
  * an edit or a save), an open panel and its typed secret surviving a
  * reconnect, the landing's Other services reaching a service with no
- * connection (a team admin's first team connection among them), and the
- * count the group feeds the settings nav's closed section. Run via
+ * connection (a team admin's first team connection among them), the region
+ * of a real type with regions drawn as an enum, and the count the group
+ * feeds the settings nav's closed section. Run via
  * `./builder shell:test`.
  *
  * The runner has no DOM, so a panel is drawn by a shallow render
@@ -39,9 +40,11 @@
  */
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import React from 'react';
 import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
+import type { CredentialTypeInfo } from 'rocketride';
 import { Banner } from '../../components/banner/Banner';
 import { Button } from '../../components/button/Button';
 import { Card } from '../../components/card/Card';
@@ -49,6 +52,7 @@ import { DetailPanel } from '../../components/detail-panel/DetailPanel';
 import { InputField } from '../../components/input-field/InputField';
 import { ConfirmDialog } from '../../components/modal/ConfirmDialog';
 import NodeConfigForm from '../../components/node-config/NodeConfigForm';
+import type { INodeConfigFormProps } from '../../components/node-config/NodeConfigForm';
 import EnumWidget from '../../components/node-config/widgets/EnumWidget';
 import PropertyField from '../../components/node-config/widgets/PropertyField';
 import { buildSettingsNav } from '../../components/workspace/settingsNav';
@@ -65,6 +69,7 @@ import { SAVE_BEFORE_TEST_HINT } from './model';
 import { NodePanel } from './NodePanel';
 import type { INodePanelProps } from './NodePanel';
 import { OpenableRow } from './OpenableRow';
+import { typesFromServer } from './sdkApi';
 import { ServicePage, ServicePageView } from './ServicePage';
 import { AGENT_CONNECTIONS_GROUP, createAgentConnectionsStore } from './store';
 import type { AgentConnectionsStore } from './store';
@@ -567,6 +572,35 @@ test('a team admin who has never connected a service adds the team’s first con
 	assert.equal(otherRowsOf(tree).has('postgres'), false);
 	const rows = propsOf(find(tree, (element) => element.type === LandingPageView), 'landing view').rows as Array<{ type: { type: string }; count: number }>;
 	assert.equal(rows.find((row) => row.type.type === 'postgres')?.count, 1);
+});
+
+/**
+ * The credential types as the engine resolves them: the snapshot the egress
+ * tests run on, written by the engine alone (R269: a type with regions gets
+ * its region field there).
+ */
+const ENGINE_TYPES = JSON.parse(readFileSync(new URL('../../../../ai/tests/ai/egress/credential_types.json', import.meta.url), 'utf8')) as Record<string, { label: string; description: string; properties: unknown[] }>;
+
+test('a connection of a type with regions picks its region in an enum field, the first its default', async () => {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+
+	// The real Baidu Qianfan type, as the server's types answer hands it to the seam
+	const qianfan = ENGINE_TYPES.qianfan;
+	const [type] = typesFromServer([{ type: 'qianfan', label: qianfan.label, description: qianfan.description, fields: qianfan.properties } as unknown as CredentialTypeInfo]);
+	const panel = shallow(ConnectionPanel, { type, level: { kind: 'user' }, ctx: data.ctx, actions: store.actions, onClose: () => undefined });
+	const formProps = propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'fields') as INodeConfigFormProps;
+
+	// The form draws the region as it draws any enum field: its regions by label, in order, the first shown as the default
+	const render = (NodeConfigForm as unknown as { render: (props: INodeConfigFormProps, ref: unknown) => React.ReactElement }).render;
+	const form = shallow((props: INodeConfigFormProps) => render(props, null), formProps);
+	const fields = findAll(form.render(), (element) => element.type === PropertyField);
+	assert.deepEqual(fields.map((field) => (field.props as AnyProps).title), ['API key', 'Region']);
+	assert.equal(propsOf(fields[1], 'Region field').required, false);
+	const region = propsOf(find(fields[1], (element) => element.type === EnumWidget), 'Region enum');
+	assert.deepEqual(region.options, [['china', 'China (mainland)'], ['global', 'International']]);
+	assert.equal(region.value, 'china');
+	assert.equal(region.ghost, true);
 });
 
 // =============================================================================

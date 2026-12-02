@@ -66,6 +66,28 @@ A resolved type holds, as the engine hands it over:
 - ``clientBase``: the path a client's base URL ends with (``/v1``), so the
   value a node's config carries is a URL its SDK uses as it is.
 - ``authorize``, ``token``, ``refresh``: the named OAuth flows.
+- ``regions``: in place of ``origin``, the places a connection may pick its
+  provider's API at, 1 to 16 of ``{id, label, origin}``: ``id`` a built-in's
+  name (lowercase letters, digits, ``_`` or ``-``), unique among them;
+  ``label`` text for people; ``origin`` a fixed origin as above with an
+  optional base path (``https://qianfan.baidubce.com/v2``) holding no ``?``,
+  ``#``, ``$`` or space. The first is the default, the type's origin before
+  it had regions, so a connection that names none keeps its endpoint. The
+  engine adds the field the connection picks with, ``region`` (a string enum
+  of the ids, by label, defaulting to the first); a type with regions
+  declares no ``region`` of its own, and no frame placement (a frame's socket
+  opens at a fixed origin). A type that signs has no base path in any region
+  (its signer refuses a pathed endpoint). ``clientBase`` is the part every
+  region shares.
+- A host template: ``origin`` as ``https://$field.<suffix>``, the
+  connection's field (one field at the type's top level, a plain string,
+  never secret) as the host's leftmost labels
+  and a fixed suffix of at least two lowercase DNS labels (Pipedrive's
+  ``https://$company.pipedrive.com``). https only, no port, path, query or
+  user information, and no regions, sign or frame placement beside it.
+  ``hostLabels`` (1 to 4, default 1, only beside a template) is how many
+  labels the field may hold. The suffix is always appended, so no value
+  leaves the provider's domain; an empty field takes its declared default.
 
 A login type (plan §18 R75) is one with a ``protocol``: the database wire
 protocol its connections speak (``postgres``, ``mysql``, ``mariadb``). The
@@ -73,7 +95,8 @@ login lane (:mod:`ai.egress.login`) serves it, not the HTTP relays: a node's
 own driver logs in to the proxy, which logs in to the database and relays the
 bytes. It reads no request, so it takes none of the HTTP members above
 (``allow``, ``deny``, ``bodyTargets``, ``usage``, ``includeUsage``,
-``clientBase``, ``authorize``, ``token``, ``refresh``), and holds instead:
+``clientBase``, ``authorize``, ``token``, ``refresh``), nor regions or a
+host template (the login lane resolves its origin itself), and holds instead:
 
 - ``origin``: ``{"host": V, "port": V}``, each one ``$field`` or a literal
   (a host name or an IPv6 address, in ASCII, with no scheme or port; a port
@@ -129,8 +152,20 @@ SCHEMA_KEYS = frozenset(
         'refresh',
         'protocol',
         'tiers',
+        'regions',
+        'hostLabels',
     }
 )
+
+#: The field the engine adds to a type with regions: the connection's choice among them.
+REGION_FIELD = 'region'
+
+#: The most regions a type offers, and the most labels a host template's field holds.
+MAX_REGIONS = 16
+MAX_HOST_LABELS = 4
+
+#: The longest host name (RFC 1035): a template's labels and its suffix together.
+MAX_HOST = 253
 
 #: The keys each kind of placement holds.
 PLACEMENT_KEYS: Mapping[str, FrozenSet[str]] = {
@@ -197,6 +232,22 @@ _TEMPLATE = re.compile(r'\$(' + FIELD_NAME + r')?')
 _ORIGIN_FIELD = re.compile(r'\$(' + FIELD_NAME + r')')
 _LOOPBACK = ('127.0.0.1', 'localhost', '::1')
 
+#: A region's id: a built-in's name, as the engine reads one.
+_REGION_ID = re.compile(r'[a-z0-9_-]{1,64}')
+
+#: One lowercase DNS label, and a host template: one field as the leftmost labels, then a suffix of two or more.
+_DNS_LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+_HOST_TEMPLATE = re.compile(r'https://\$(' + FIELD_NAME + r')\.(' + _DNS_LABEL + r'(?:\.' + _DNS_LABEL + r')+)')
+
+#: What a host template's field may hold, by how many labels it may be: 1 to that many, joined by ".".
+_HOST_LABELS = {
+    count: re.compile(_DNS_LABEL + r'(?:\.' + _DNS_LABEL + r'){0,' + str(count - 1) + r'}')
+    for count in range(1, MAX_HOST_LABELS + 1)
+}
+
+#: What a person may paste in front of a host template's labels.
+_PASTED_SCHEME = re.compile(r'^https?://', re.IGNORECASE)
+
 
 class CredentialTypeError(ValueError):
     """A credential type the proxy cannot serve, or a name no type has; the message says why, never a secret."""
@@ -217,6 +268,24 @@ class FieldMissing(Exception):
         """
         super().__init__(name)
         self.name = name
+
+
+class ConnectionFieldError(ValueError):
+    """
+    A connection's field its type cannot take: a region it does not offer, a host it cannot reach.
+
+    Attributes:
+        field: The field's path; the message names it, never its value.
+    """
+
+    def __init__(self, field: str, message: str) -> None:
+        """
+        Args:
+            field: The field's path.
+            message: Why, naming the field and never its value.
+        """
+        super().__init__(message)
+        self.field = field
 
 
 # ==== Values ==========================================================================
@@ -422,6 +491,40 @@ class LoginAuth:
 
 
 @dataclass(frozen=True)
+class Region:
+    """
+    One place a type with regions serves its provider's API at.
+
+    Attributes:
+        id: What a connection's ``region`` field holds.
+        label: Its name for people.
+        origin: Where its requests go: a fixed origin and an optional base path.
+    """
+
+    id: str
+    label: str
+    origin: str
+
+
+@dataclass(frozen=True)
+class HostTemplate:
+    """
+    A type's origin as ``https://$field.<suffix>``: the connection's field as the host's leftmost labels.
+
+    Attributes:
+        field: The field holding the labels (Pipedrive's ``company``).
+        suffix: The fixed suffix, always appended (``pipedrive.com``).
+        labels: How many labels the field may hold (``hostLabels``).
+        default: The field's declared default, taken when a connection's is empty; ``''`` for none.
+    """
+
+    field: str
+    suffix: str
+    labels: int = 1
+    default: str = ''
+
+
+@dataclass(frozen=True)
 class CredentialType:
     """
     One credential type, as the proxy serves it.
@@ -432,8 +535,9 @@ class CredentialType:
         rules: Its allow and deny rules, and whether it has scopes.
         body_targets: The requests whose JSON body names a target, and where
             (``bodyTargets``); empty when no body does.
-        origin: The fixed upstream origin, or ``''`` when a connection's field holds it.
-        origin_field: The field holding a connection's origin; ``''`` with a fixed origin.
+        origin: The fixed upstream origin, or ``''`` when a connection's field,
+            a host template or a region gives it.
+        origin_field: The field holding a connection's whole origin; ``''`` otherwise.
         client_base: The path a client's base URL ends with (``/v1``).
         usage: The tap reading its token counts (``openai``, ``anthropic``, ``gemini``), or ``''``.
         include_usage: Whether the relay asks its streams to report their usage.
@@ -451,6 +555,10 @@ class CredentialType:
         read_tier: For a login type, the read-only user and password a
             connection that allows ``read`` and not ``write`` logs in as; None
             when the type has no read tier.
+        regions: The regions a connection picks among (``regions``), the
+            first its default; empty for a type with an origin.
+        host_template: Its origin as a host template over a connection's
+            field; None for any other origin.
     """
 
     name: str
@@ -470,6 +578,24 @@ class CredentialType:
     login_origin: Optional[LoginOrigin] = None
     login: Optional[LoginAuth] = None
     read_tier: Optional[LoginAuth] = None
+    regions: Tuple[Region, ...] = ()
+    host_template: Optional[HostTemplate] = None
+
+    def region(self, region_id: Any) -> Optional[Region]:
+        """
+        One of its regions by id; for a connection that names none, the first.
+
+        Args:
+            region_id: A connection's ``region`` field: an id, or empty (None, blank text) for the default.
+
+        Returns:
+            The region; None for a type without regions, or an id it does not offer.
+        """
+        if not self.regions:
+            return None
+        if region_id is None or (isinstance(region_id, str) and not region_id.strip()):
+            return self.regions[0]
+        return next((region for region in self.regions if region.id == region_id), None)
 
     @property
     def scoped(self) -> bool:
@@ -565,6 +691,131 @@ def check_connection_origin(origin: Any) -> Optional[str]:
     if url.query or url.fragment or '?' in origin or '#' in origin:
         return None
     return origin.rstrip('/')
+
+
+def check_region_origin(origin: Any, where: str = 'origin') -> str:
+    """
+    A region's origin: a fixed origin (:func:`check_fixed_origin`) and an optional base path.
+
+    Args:
+        origin: The origin as declared.
+        where: What a refusal names.
+
+    Returns:
+        The origin.
+
+    Raises:
+        CredentialTypeError: Not a fixed origin, or a ``?``, ``#``, ``$`` or
+            space anywhere in it (a base path holds none).
+    """
+    if not isinstance(origin, str) or any(c in '?#$' or c.isspace() for c in origin):
+        raise CredentialTypeError(f'{where} is https://host[:port][/base path], holding no ?, #, $ or space')
+    scheme_end = origin.find('://')
+    slash = origin.find('/', scheme_end + 3) if scheme_end >= 0 else -1
+    check_fixed_origin(origin if slash < 0 else origin[:slash], where)
+    return origin
+
+
+def host_labels(template: HostTemplate, value: Any) -> Optional[str]:
+    """
+    A host template's field as the relay sends it, or None when it is not one: the strict half of the field's check.
+
+    The value is lowercased and a trailing dot taken off; it must then be 1
+    to ``template.labels`` DNS labels (``[a-z0-9]``, ``-`` inside, 63 at
+    most each) joined by ``.``, a host of at most 253 characters with the
+    suffix. The suffix is always appended to it, so no value leaves the
+    provider's domain.
+
+    Args:
+        template: The type's host template.
+        value: The field's value.
+
+    Returns:
+        The labels, lowercased; None for anything else.
+    """
+    if not isinstance(value, str) or not value.isascii():
+        return None
+    labels = value.lower()
+    if labels.endswith('.'):
+        labels = labels[:-1]
+    if not _HOST_LABELS[template.labels].fullmatch(labels) or len(labels) + 1 + len(template.suffix) > MAX_HOST:
+        return None
+    return labels
+
+
+def _pasted_labels(ctype: CredentialType, value: str) -> str:
+    """
+    What a person pasted into a host template's field, reduced to the labels it names.
+
+    In any case: a leading ``http://`` or ``https://``, a trailing ``/``,
+    the type's ``clientBase`` path after the host, and the suffix are taken
+    off, so ``https://acme.pipedrive.com/`` reads ``acme`` and
+    ``https://x.gmi-serving.com/v1`` reads ``x``. Anything else is left for
+    :func:`host_labels` to refuse.
+
+    Args:
+        ctype: The connection's type, which has a host template.
+        value: The text pasted.
+
+    Returns:
+        The rest.
+    """
+    # Step 1: the scheme, then the path after the host: none, or the type's base path
+    text = _PASTED_SCHEME.sub('', value.strip(), count=1)
+    host, slash, path = text.partition('/')
+    path = (slash + path).rstrip('/')
+    if path and path.lower() != ctype.client_base.rstrip('/').lower():
+        return text
+    # Step 2: the suffix, after a trailing dot
+    host = host[:-1] if host.endswith('.') else host
+    suffix = '.' + ctype.host_template.suffix
+    return host[: -len(suffix)] if host.lower().endswith(suffix) else host
+
+
+def normalize_connection_fields(ctype: CredentialType, fields: Mapping[str, Any]) -> Dict[str, Any]:
+    """
+    A connection's fields as they are kept: its region one the type offers, its host template's field its labels.
+
+    The one check of both, for every keyring (``cmd_credentials`` runs it
+    on create and update); the relay holds a connection to the same rules
+    (:func:`host_labels`, :meth:`CredentialType.region`). An empty field is
+    kept as it is: the region's default, the template field's default.
+
+    Args:
+        ctype: The connection's type.
+        fields: Its non-secret fields, by path.
+
+    Returns:
+        A copy of the fields, a host template's field reduced to its labels.
+
+    Raises:
+        ConnectionFieldError: A region the type does not offer, or a host
+            template's field that is no 1 to ``hostLabels`` labels once what
+            a person pastes is taken off (:func:`_pasted_labels`); the
+            message names the field, never its value.
+    """
+    normalized = dict(fields)
+
+    # Step 1: a region the type offers, or none (its first)
+    if ctype.regions and normalized.get(REGION_FIELD) is not None and ctype.region(normalized[REGION_FIELD]) is None:
+        offered = ', '.join(region.id for region in ctype.regions)
+        raise ConnectionFieldError(
+            REGION_FIELD, f'{REGION_FIELD} is no region a {ctype.name} connection offers: {offered}'
+        )
+
+    # Step 2: a host template's field, as pasted, reduced to its labels
+    template = ctype.host_template
+    held = normalized.get(template.field) if template is not None else None
+    if template is not None and held is not None and not (isinstance(held, str) and not held.strip()):
+        labels = host_labels(template, _pasted_labels(ctype, held)) if isinstance(held, str) else None
+        if labels is None:
+            raise ConnectionFieldError(
+                template.field,
+                f'{template.field} is 1 to {template.labels} host name labels before .{template.suffix} '
+                '(letters, digits and "-"), or a URL on it',
+            )
+        normalized[template.field] = labels
+    return normalized
 
 
 def allowed_scopes(ctype: CredentialType, scopes: Iterable[str]) -> FrozenSet[str]:
@@ -817,6 +1068,172 @@ def _placement(raw: Any, where: str, fields: Tuple[str, ...], required: FrozenSe
     return Placement(kind, value, pointer=pointer, when=_when(raw.get('when'), where))
 
 
+def _fields_named(properties: Any, name: str, found: List[Mapping[str, Any]]) -> None:
+    """
+    Collect a type's expanded fields of one short name, where :func:`_field_names` finds them.
+
+    Args:
+        properties: The expanded fields (already checked by :func:`_fields`).
+        name: The short name.
+        found: Where the fields go.
+    """
+    for prop in properties:
+        if not isinstance(prop, Mapping):
+            continue
+        if 'path' in prop and prop.get('name') == name:
+            found.append(prop)
+        if isinstance(prop.get('properties'), list):
+            _fields_named(prop['properties'], name, found)
+        branches = prop.get('enum')
+        if isinstance(branches, Mapping):
+            for branch in branches.values():
+                if isinstance(branch, Mapping) and isinstance(branch.get('properties'), list):
+                    _fields_named(branch['properties'], name, found)
+
+
+def _regions(schema: Mapping[str, Any], where: str, placements: Tuple[Placement, ...]) -> Tuple[Region, ...]:
+    """
+    A type's regions, checked as the engine checks them, with the ``region`` field the engine adds.
+
+    Args:
+        schema: The resolved type.
+        where: What a refusal names.
+        placements: Its placements, already read.
+
+    Returns:
+        The regions, in order; empty for a type without them.
+
+    Raises:
+        CredentialTypeError: Regions beside an origin or a frame placement;
+            not 1 to 16 of ``{id, label, origin}``; an id that is no
+            built-in's name or is named twice; an empty label; an origin
+            :func:`check_region_origin` refuses; a base path in any region
+            of a type that signs; or a ``region`` field that is not exactly
+            the one the engine adds (a type declares none).
+    """
+    # Step 1: in place of an origin, 1 to 16 of them; a frame's socket opens at a fixed origin
+    if 'regions' not in schema:
+        return ()
+    if 'origin' in schema:
+        raise CredentialTypeError(f'{where}: a type with regions has no origin; each region names its own')
+    raw = schema['regions']
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_REGIONS:
+        raise CredentialTypeError(f'{where}: regions lists 1 to {MAX_REGIONS} regions')
+    if any(p.kind == 'frame' for p in placements):
+        raise CredentialTypeError(
+            f'{where}: a type that takes its credential in a frame has a fixed origin, not regions'
+        )
+
+    # Step 2: each region: a unique id, a label, an origin with an optional base path
+    regions: List[Region] = []
+    for index, entry in enumerate(raw):
+        at = f'{where}: region {index + 1}'
+        if not isinstance(entry, Mapping) or set(entry) != {'id', 'label', 'origin'}:
+            raise CredentialTypeError(f'{at} is {{id, label, origin}}')
+        region_id, label = entry['id'], entry['label']
+        if not isinstance(region_id, str) or not _REGION_ID.fullmatch(region_id):
+            raise CredentialTypeError(f'{at} has an id of 1 to 64 lowercase letters, digits, "_" or "-"')
+        if any(region.id == region_id for region in regions):
+            raise CredentialTypeError(f'{at} has the id {region_id!r}, which another region has')
+        if not isinstance(label, str) or not label:
+            raise CredentialTypeError(f'{at} has a label')
+        regions.append(Region(region_id, label, check_region_origin(entry['origin'], f'{at}: origin')))
+
+    # Step 3: a type that signs reaches a service's root in every region: its
+    # signer refuses a pathed endpoint at every request, so it is refused here
+    if any(p.kind == 'sign' for p in placements):
+        for region in regions:
+            if urlsplit(region.origin).path not in ('', '/'):
+                raise CredentialTypeError(
+                    f"{where}: region {region.id}'s origin has a base path, which a signing type's requests "
+                    'cannot carry (the signer refuses a pathed endpoint)'
+                )
+
+    # Step 4: the one region field, as the engine adds it among the type's own: never one the type declares
+    properties = schema.get('properties') or []
+    found: List[Mapping[str, Any]] = []
+    _fields_named(properties, REGION_FIELD, found)
+    expected = {
+        'path': REGION_FIELD,
+        'type': 'string',
+        'enum': [[region.id, region.label] for region in regions],
+        'default': regions[0].id,
+    }
+    if (
+        len(found) != 1
+        or not any(found[0] is prop for prop in properties)
+        or any(found[0].get(key) != value for key, value in expected.items())
+        or found[0].get('secret')
+    ):
+        raise CredentialTypeError(
+            f'{where}: a type with regions holds the {REGION_FIELD} field the engine adds, and declares none of its own'
+        )
+    return tuple(regions)
+
+
+def _host_template(
+    schema: Mapping[str, Any], where: str, fields: Tuple[str, ...], placements: Tuple[Placement, ...]
+) -> Optional[HostTemplate]:
+    """
+    A type's origin as a host template, checked as the engine checks it; ``hostLabels`` only beside one.
+
+    Args:
+        schema: The resolved type.
+        where: What a refusal names.
+        fields: Its fields' short names.
+        placements: Its placements, already read.
+
+    Returns:
+        The template; None when the origin is none.
+
+    Raises:
+        CredentialTypeError: ``hostLabels`` without a template, or not 1 to
+            4; an origin holding a ``$`` that is no whole field and no
+            template (http, a port, path, query or user information, two
+            fields, a field not the leftmost labels, a one-label suffix); a
+            field the type does not declare, one that is not one field at
+            its top level, or one that is no plain string; a sign or a frame
+            placement beside it.
+    """
+    # Step 1: an origin holding a "$" that is not the whole of it
+    origin = schema.get('origin')
+    is_template = isinstance(origin, str) and '$' in origin and not origin.startswith('$')
+    count = schema.get('hostLabels', 1)
+    if not is_template:
+        if 'hostLabels' in schema:
+            raise CredentialTypeError(f'{where}: hostLabels is for a host template origin only')
+        return None
+    if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= MAX_HOST_LABELS:
+        raise CredentialTypeError(f'{where}: hostLabels is 1 to {MAX_HOST_LABELS}')
+
+    # Step 2: https://$field.<suffix>, and nothing else
+    match = _HOST_TEMPLATE.fullmatch(origin)
+    if match is None:
+        raise CredentialTypeError(
+            f'{where}: origin is a host template https://$field.<suffix>: https, one field as the leftmost '
+            'labels, a suffix of two or more lowercase DNS labels, and no port, path, query or user information'
+        )
+    name, suffix = match.groups()
+
+    # Step 3: one plain string field the type declares at its top level: a connection's
+    # fields are kept by path, and the field's value is read at its name
+    properties = schema.get('properties') or []
+    found: List[Mapping[str, Any]] = []
+    _fields_named(properties, name, found)
+    if name not in fields or not found:
+        raise CredentialTypeError(f'{where}: origin reads {name}, which is no field of the type')
+    if len(found) != 1 or not any(found[0] is prop for prop in properties) or found[0].get('path') != name:
+        raise CredentialTypeError(f'{where}: origin reads {name}, which is not one top-level field of the type')
+    if any(prop.get('type') != 'string' or prop.get('secret') is True for prop in found):
+        raise CredentialTypeError(f'{where}: origin reads {name}, which is not a plain string field')
+
+    # Step 4: placed, never signed or framed (regions beside it are refused by _regions)
+    if any(p.kind in ('sign', 'frame') for p in placements):
+        raise CredentialTypeError(f'{where}: a host template origin takes no sign or frame placement')
+    default = found[0].get('default')
+    return HostTemplate(name, suffix, count, default if isinstance(default, str) else '')
+
+
 def parse_type(name: Any, schema: Any) -> CredentialType:
     """
     Read one type's schema, as the engine hands it over.
@@ -870,10 +1287,15 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     if any(p.kind == 'sign' for p in placements) and len(placements) != 1:
         raise CredentialTypeError(f'{where}: a type whose requests are signed takes its credential nowhere else')
 
-    # Step 4: its origin, fixed or a connection's field; a frame socket opens before any grant, so it is fixed
+    # Step 4: its origin, fixed or a connection's field; a frame socket opens before any grant, so it is fixed.
+    # A type may instead offer regions, or build its host from a field (a host template)
+    regions = _regions(schema, where, placements)
+    host_template = _host_template(schema, where, fields, placements)
     origin = schema.get('origin')
     field_match = _ORIGIN_FIELD.fullmatch(origin) if isinstance(origin, str) else None
-    if field_match is not None:
+    if regions or host_template is not None:
+        fixed, origin_field = '', ''
+    elif field_match is not None:
         if frames:
             raise CredentialTypeError(f'{where}: a type that takes its credential in a frame has a fixed origin')
         fixed, origin_field = '', field_match.group(1)
@@ -982,6 +1404,8 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         description=_text(schema, 'description', where),
         fields=fields,
         token_flow=token_flow,
+        regions=regions,
+        host_template=host_template,
     )
 
 
@@ -1230,7 +1654,8 @@ def _parse_login_type(name: str, schema: Mapping[str, Any], where: str) -> Crede
     logs in to the proxy, which logs in to the database as the connection's
     user (or, for a connection that allows ``read`` and not ``write``, its
     read-only user) and relays the bytes. It reads no request, so it takes
-    none of an HTTP type's members.
+    none of an HTTP type's members, and it resolves its origin itself, so it
+    takes no regions and no host template.
 
     Args:
         name: The type's name, already checked.
@@ -1259,6 +1684,15 @@ def _parse_login_type(name: str, schema: Mapping[str, Any], where: str) -> Crede
     http = sorted(key for key in schema if key in _HTTP_ONLY_KEYS)
     if http:
         raise CredentialTypeError(f'{where} holds {", ".join(http)}, which a login type does not take')
+
+    # Step 2b: no regions and no host template: the login lane resolves a login type's origin itself
+    origin = schema.get('origin')
+    template = isinstance(origin, str) and '$' in origin and not origin.startswith('$')
+    if 'regions' in schema or 'hostLabels' in schema or template:
+        raise CredentialTypeError(
+            f'{where} is a login type, whose login lane resolves its origin itself: it takes no regions, '
+            'host template or hostLabels'
+        )
 
     # Step 3: its fields (the required ones matter only to an optional HTTP placement, which a login type has none of)
     fields, scoped, _required = _fields(schema.get('properties'), where)

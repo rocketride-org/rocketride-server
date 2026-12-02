@@ -144,6 +144,55 @@ def login(protocol: str = 'postgres', **extra: Any) -> Dict[str, Any]:
     return {key: value for key, value in schema.items() if value is not None}
 
 
+#: Two regions, the first the default, each with a base path.
+REGIONS = [
+    {'id': 'china', 'label': 'China (mainland)', 'origin': 'https://cn.example.com/v2'},
+    {'id': 'global', 'label': 'International', 'origin': 'https://api.example.com/v1'},
+]
+
+
+def region_field(regions: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The ``region`` field the engine adds to a type with regions: their ids by label, the first the default."""
+    options = [[region.get('id'), region.get('label')] for region in regions if isinstance(region, dict)]
+    return {
+        'name': 'region',
+        'path': 'region',
+        'type': 'string',
+        'title': 'Region',
+        'enum': options,
+        'default': options[0][0] if options else '',
+    }
+
+
+def regional(regions: Any = None, **extra: Any) -> Dict[str, Any]:
+    """
+    A type with regions in place of its origin, as the engine resolves one: its key, and the region field the engine adds.
+
+    Args:
+        regions: Its regions; :data:`REGIONS` by default.
+        **extra: Its other members.
+    """
+    regions = REGIONS if regions is None else regions
+    schema = kind(BEARER, names=('apikey',), **extra)
+    del schema['origin']
+    schema['regions'] = regions
+    schema['properties'].append(region_field(regions if isinstance(regions, list) else []))
+    return schema
+
+
+def templated(origin: str = 'https://$company.example.com', **extra: Any) -> Dict[str, Any]:
+    """
+    A type whose origin is a host template over its ``company`` field (a plain string defaulting to ``api``).
+
+    Args:
+        origin: The template.
+        **extra: Its other members (``hostLabels`` ...).
+    """
+    schema = kind(BEARER, origin, names=('apikey',), **extra)
+    schema['properties'].insert(0, {**field('company'), 'default': 'api'})
+    return schema
+
+
 def use_fixture_types(monkeypatch: Any) -> CredentialTypes:
     """
     Make the engine's types the fixture's, for one test.

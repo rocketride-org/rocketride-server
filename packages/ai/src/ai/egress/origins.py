@@ -39,17 +39,38 @@ migrated:
   the type's), so it is refused at lookup and listed with the reason, for the
   person to create it again. A saved origin that is the type's own, or none,
   is no problem.
+
+A type with regions, or a host template, reads a row saved before it the
+same way (R269), when the row holds no value in the field it reads:
+
+- Regions: a saved origin maps to the region it matches, first by
+  ``(scheme, host, port)``, then by the longest region path that prefixes
+  the saved path. Two regions equally good take the default (the first),
+  logged once per row and type; a saved origin matching no region is a
+  problem. A row with no saved origin takes the default.
+- A host template: a saved origin on the template's suffix
+  (``https://acme.pipedrive.com``) gives its labels to the field, when they
+  are 1 to ``hostLabels`` valid labels; one anywhere else is a problem. A row
+  with no saved origin takes the field's default.
 """
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional, Protocol, Tuple
+import logging
+import threading
+from typing import Any, Mapping, Optional, Protocol, Set, Tuple
 from urllib.parse import urlsplit
 
-from .credential_types import CredentialType
+from .credential_types import REGION_FIELD, CredentialType, Region, host_labels
+
+_log = logging.getLogger(__name__)
 
 #: The port a URL names by its scheme alone.
 _DEFAULT_PORTS = {'http': 80, 'https': 443}
+
+#: The ``(row, type)`` pairs whose saved origin two regions matched equally, each logged once.
+_AMBIGUOUS: Set[Tuple[str, str]] = set()
+_AMBIGUOUS_LOCK = threading.Lock()
 
 
 class SavedRow(Protocol):
@@ -93,6 +114,92 @@ def _site(origin: str) -> Optional[Tuple[str, str, int]]:
     return scheme, url.hostname.lower(), _DEFAULT_PORTS[scheme] if port is None else port
 
 
+def _blank(value: Any) -> bool:
+    """Whether a field holds no value: missing, None or blank text."""
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _path_under(path: str, base: str) -> int:
+    """
+    How long a region's base path is when it prefixes a saved path, by whole segments.
+
+    Args:
+        path: The saved origin's path, without a trailing ``/``.
+        base: The region's base path, without a trailing ``/``.
+
+    Returns:
+        The base path's length; -1 when it does not prefix the path.
+    """
+    return len(base) if path == base or path.startswith(base + '/') else -1
+
+
+def _saved_region(account: SavedRow, ctype: CredentialType) -> Optional[Region]:
+    """
+    The region a row's saved origin matches, for a type with regions.
+
+    Args:
+        account: The row.
+        ctype: Its type, which has regions.
+
+    Returns:
+        The one region on the saved origin's ``(scheme, host, port)``; of
+        several there, the one whose base path is the longest prefix of the
+        saved path; the default (first) when two are equally good, logged
+        once per row and type; None when none is on its site.
+    """
+    # Step 1: the regions on the saved origin's site
+    saved = _saved_origin(account)
+    site = _site(saved)
+    on_site = [region for region in ctype.regions if site is not None and _site(region.origin) == site]
+    if len(on_site) <= 1:
+        return on_site[0] if on_site else None
+
+    # Step 2: of those, the longest base path that prefixes the saved path
+    path = urlsplit(saved).path.rstrip('/')
+    ranked = sorted(
+        ((_path_under(path, urlsplit(region.origin).path.rstrip('/')), region) for region in on_site),
+        key=lambda pair: pair[0],
+        reverse=True,
+    )
+    if ranked[0][0] >= 0 and ranked[0][0] > ranked[1][0]:
+        return ranked[0][1]
+
+    # Step 3: two equally good: the default, said once per row; the row's id and type, never its secret
+    row_id = str(getattr(account, 'row_id', None) or getattr(account, 'id', '') or '')
+    with _AMBIGUOUS_LOCK:
+        first = (row_id, ctype.name) not in _AMBIGUOUS
+        _AMBIGUOUS.add((row_id, ctype.name))
+    if first:
+        _log.warning(
+            'The %s connection %s was saved with an address two of its regions match equally: it takes the first, %s',
+            ctype.name,
+            row_id,
+            ctype.regions[0].id,
+        )
+    return ctype.regions[0]
+
+
+def _saved_labels(account: SavedRow, ctype: CredentialType) -> Optional[str]:
+    """
+    The labels a row's saved origin holds before its type's host template suffix.
+
+    Args:
+        account: The row.
+        ctype: Its type, which has a host template.
+
+    Returns:
+        The labels, when the saved origin is ``https`` on port 443 and its
+        host is 1 to ``hostLabels`` valid labels before ``.<suffix>``; None otherwise.
+    """
+    template = ctype.host_template
+    site = _site(_saved_origin(account))
+    if site is None or site[0] != 'https' or site[2] != _DEFAULT_PORTS['https']:
+        return None
+    host = site[1][:-1] if site[1].endswith('.') else site[1]
+    suffix = '.' + template.suffix
+    return host_labels(template, host[: -len(suffix)]) if host.endswith(suffix) else None
+
+
 def effective_fields(account: SavedRow, ctype: CredentialType) -> Mapping[str, Any]:
     """
     A row's fields as its type reads them, its saved origin in the type's origin field when that is empty.
@@ -100,7 +207,10 @@ def effective_fields(account: SavedRow, ctype: CredentialType) -> Mapping[str, A
     For a type whose origin is a field (``$url``), a row that holds no value
     there (missing, None or blank text) but was saved with an origin of its
     own takes that origin in the field. A value in the field wins, and the
-    saved origin is ignored; a type with a fixed origin reads no field.
+    saved origin is ignored; a type with a fixed origin reads no field. A
+    type with regions takes the region the saved origin maps to in its
+    ``region`` field, and one with a host template the labels it holds on
+    the suffix in the template's field, when they map.
 
     Args:
         account: The row (``AccountRef``, or a ``StoredRow`` as ``list`` reads it).
@@ -111,6 +221,17 @@ def effective_fields(account: SavedRow, ctype: CredentialType) -> Mapping[str, A
         in; the row's own are never changed.
     """
     fields = account.fields or {}
+
+    # A type with regions or a host template: the field it reads, from a saved origin that maps to it
+    if ctype.regions or ctype.host_template is not None:
+        name = REGION_FIELD if ctype.regions else ctype.host_template.field
+        if not _blank(fields.get(name)) or not _saved_origin(account):
+            return fields
+        mapped = _saved_region(account, ctype) if ctype.regions else _saved_labels(account, ctype)
+        if mapped is None:
+            return fields
+        return {**fields, name: mapped.id if isinstance(mapped, Region) else mapped}
+
     name = ctype.origin_field
     if not name:
         return fields
@@ -132,7 +253,9 @@ def origin_problem(account: SavedRow, ctype: CredentialType) -> Optional[str]:
     scheme's port when none is named) had its key given for that address, so
     it is refused rather than sent elsewhere. A saved origin that is the
     type's own, none at all, or a type whose origin is a field (read by
-    :func:`effective_fields`) is no problem.
+    :func:`effective_fields`) is no problem. For a type with regions or a
+    host template, a row holding nothing in the field it reads has a problem
+    when its saved origin maps to no region, or to no labels on the suffix.
 
     Args:
         account: The row (``AccountRef``, or a ``StoredRow`` as ``list`` reads it).
@@ -142,6 +265,20 @@ def origin_problem(account: SavedRow, ctype: CredentialType) -> Optional[str]:
         A sentence for the person, naming the type, never the address; None
         when the row is served as it is.
     """
+    label = ctype.label or ctype.name
+    problem = (
+        f'This connection was saved with its own address, which {label} connections no longer take: create it again'
+    )
+
+    # A type with regions or a host template: a saved origin, with nothing in
+    # the field it reads, that maps to no region or no labels on its suffix
+    if ctype.regions or ctype.host_template is not None:
+        held = (account.fields or {}).get(REGION_FIELD if ctype.regions else ctype.host_template.field)
+        if not _blank(held) or not _saved_origin(account):
+            return None
+        mapped = _saved_region(account, ctype) if ctype.regions else _saved_labels(account, ctype)
+        return problem if mapped is None else None
+
     if not ctype.origin:
         return None
     saved = _saved_origin(account)
@@ -150,5 +287,4 @@ def origin_problem(account: SavedRow, ctype: CredentialType) -> Optional[str]:
     site = _site(saved)
     if site is not None and site == _site(ctype.origin):
         return None
-    label = ctype.label or ctype.name
-    return f'This connection was saved with its own address, which {label} connections no longer take: create it again'
+    return problem
