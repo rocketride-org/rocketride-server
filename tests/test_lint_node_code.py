@@ -1898,6 +1898,91 @@ def test_a_conforming_node_is_clean(tmp_path):
 
 
 # =============================================================================
+# model-load and other-node-import (R27)
+# =============================================================================
+
+
+def test_a_model_library_imported_in_node_code_is_refused(tmp_path):
+    """Every way of importing one: a statement, a from-import, importlib and __import__, at module scope or in a function."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                import importlib
+                import torch
+                from transformers import AutoModel
+
+                def build():
+                    import mediapipe.tasks
+                    kokoro = importlib.import_module('kokoro')
+                    return __import__('easyocr'), kokoro
+            """
+        },
+    )
+    assert rules(node) == ['model-load'] * 5
+
+
+def test_from_pretrained_is_refused_except_on_an_ai_common_models_facade(tmp_path):
+    """A facade's from_pretrained (CLIPModel) is the model library's door; anything else's loads the model here."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from ai.common.models import CLIPModel
+                from some_library import Model
+
+                def build(name, loader):
+                    clip = CLIPModel.from_pretrained(name, output_spec=[])
+                    other = Model.from_pretrained(name)
+                    nested = loader.models.Encoder.from_pretrained(name)
+                    return clip, other, nested
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.line) for f in findings] == [('model-load', 7), ('model-load', 8)]
+
+
+def test_a_tensor_free_library_and_a_facade_are_not_model_loads(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                import numpy
+                from ai.common.models import Detector, Kokoro
+
+                def build():
+                    return Detector(backend='rtdetr'), Kokoro('a'), numpy.zeros(1)
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_another_nodes_code_is_refused_and_nodes_core_and_the_own_package_are_not(tmp_path):
+    """embedding_video once imported embedding_image's class; shared code lives in nodes.core or ai.common."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                import nodes.other_node.helpers
+                from nodes.embedding_image.embedding import Embedding
+                from nodes.core.gcp_auth import get_gcp_credentials
+                from nodes.fixture_node.mode import is_local
+                from .mode import LOCAL
+                from ..embedding_image import embedding
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.line) for f in findings] == [
+        ('other-node-import', 2),
+        ('other-node-import', 3),
+        ('other-node-import', 7),
+    ]
+
+
+# =============================================================================
 # The catalog
 # =============================================================================
 
