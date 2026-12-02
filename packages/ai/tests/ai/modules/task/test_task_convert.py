@@ -806,6 +806,24 @@ def test_a_dropped_value_that_said_where_requests_went_is_named_in_either_shape(
     assert not any('used region' in w['message'] for w in result.warnings)
 
 
+def test_a_named_url_never_carries_its_credentials():
+    # The warning is shown to the person and may be logged: a URL loses its userinfo, query and fragment
+    rules = {
+        'dropped': ['apikey', 'serverbase', 'base_url'],
+        'warn': [{'key': 'base_url', 'message': 'this pipe used the server {value}'}],
+    }
+    for stored, named in (
+        ('https://user:secret@host.example/v1?key=sk-123#part', 'https://host.example/v1'),
+        ('http://token@gpu.lan:8000/v1', 'http://gpu.lan:8000/v1'),
+        ('https://host.example/v1', 'https://host.example/v1'),
+        ('${ROCKETRIDE_SERVER_URL}', '${ROCKETRIDE_SERVER_URL}'),
+    ):
+        result, _ = _provider({'model': 'm', 'base_url': stored}, **rules)
+        messages = [w['message'] for w in result.warnings]
+        assert f'this pipe used the server {named}' in messages, stored
+        assert not any(secret in message for message in messages for secret in ('secret', 'sk-123', 'token@', 'part'))
+
+
 def test_a_malformed_warn_rule_is_skipped():
     config = {'model': 'm', 'region': 'cn'}
     for warn in (7, ['x'], [{'key': 'region'}], [{'key': 'region', 'message': 'names nothing'}]):

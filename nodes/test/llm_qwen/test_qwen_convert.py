@@ -84,7 +84,9 @@ def test_a_dashscope_endpoint_converts_and_is_named(url):
 
     assert not result.errors, url
     assert kept == {'model': 'qwen3.7-max'}
-    assert any(f'used the DashScope endpoint {url.strip()}:' in message for message in _messages(result.warnings))
+    # Named as written but for the scheme's case (a URL is named through urlsplit)
+    named = f'used the DashScope endpoint {url.strip()}:'.lower()
+    assert any(named in message.lower() for message in _messages(result.warnings))
 
 
 @pytest.mark.parametrize(

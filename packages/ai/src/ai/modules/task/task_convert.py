@@ -100,6 +100,7 @@ import copy
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 from .address import SEGMENT_PATTERN
 
@@ -342,6 +343,30 @@ def _endpoint_text(value: Any) -> str:
     return str(value).strip().rstrip('/').lower() if value is not None else ''
 
 
+def _named_value(value: Any) -> str:
+    """
+    A stored value as a ``legacy.warn`` message names it: trimmed, and a URL without what could be a secret.
+
+    The message is shown to the person and may be logged, so a URL loses its
+    userinfo, query and fragment (``https://user:secret@host/v1?key=x`` is
+    named ``https://host/v1``); any other value is named as written.
+
+    Args:
+        value: The stored value.
+
+    Returns:
+        The text to name.
+    """
+    text = str(value).strip() if value is not None else ''
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return text
+    if parts.scheme and parts.netloc:
+        return urlunsplit((parts.scheme, parts.netloc.rsplit('@', 1)[-1], parts.path, '', ''))
+    return text
+
+
 def _values_named(config: Mapping[str, Any], key: str) -> List[Any]:
     """
     Every value the stored config holds under ``key``.
@@ -442,8 +467,9 @@ class _Component:
         value it held, so the person who picks the node's connection picks one
         for that place. Each rule names a ``key``, matched as a dropped key is,
         and a ``message`` in which ``{value}`` stands for the stored value
-        (trimmed). One message per distinct non-empty value. Applies to a
-        current config and an old one alike.
+        (trimmed; a URL without its userinfo, query or fragment, see
+        ``_named_value``). One message per distinct non-empty value. Applies
+        to a current config and an old one alike.
 
         Args:
             config: The stored config.
@@ -461,7 +487,7 @@ class _Component:
             if not isinstance(key, str) or not isinstance(message, str) or '{value}' not in message:
                 continue
             for value in _values_named(config, key):
-                text = str(value).strip() if value is not None else ''
+                text = _named_value(value)
                 notice = message.replace('{value}', text)
                 if text and notice not in found:
                     found.append(notice)
