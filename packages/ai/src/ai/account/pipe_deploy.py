@@ -964,9 +964,10 @@ async def catalog_pipe_entries(account: Any, account_info: 'AccountInfo') -> Lis
     resolver would pass over. Only serving rows count; a key's ``endpoints``
     scope drops the pipes it may not call; a version stored without a store
     block is unlisted and never shown. There is no entry-point filter: every
-    listed pipe opens in the one host app. A version whose registry entry
-    cannot be read is left off (logged), as an app whose artifact cannot be
-    read is.
+    listed pipe opens in the one host app. The registry is read once for the
+    whole listing (``deployments_version_entries``, R16): a version it does
+    not hold is left off, and a registry that cannot be read leaves the
+    agents off (logged), as an app whose artifact cannot be read is.
 
     Args:
         account: The account singleton.
@@ -998,15 +999,18 @@ async def catalog_pipe_entries(account: Any, account_info: 'AccountInfo') -> Lis
         seen.add(pipe_name)
         picks.append((pipe_name, str(row.get('orgId') or org_id), int(row['version']), 'public'))
 
-    # Step 3: the listed versions, as entries
+    # Step 3: the listed versions' registry entries, in one read for the whole listing (R16)
+    wanted = [(publisher_org, pipe_name, version) for pipe_name, publisher_org, version, _rung in picks]
+    try:
+        entries = await account.deployments_version_entries(wanted) if wanted else {}
+    except Exception as exc:
+        debug(f'[pipe_deploy] catalog: the registry could not be read, so no agent is listed: {exc}')
+        entries = {}
+
+    # Step 4: each listed version as its entry; one the registry does not hold is unlisted
     out: List[Dict[str, Any]] = []
     for pipe_name, publisher_org, version, rung in picks:
-        try:
-            entry = await _version_entry(account, publisher_org, pipe_name, version)
-        except Exception as exc:
-            debug(f'[pipe_deploy] catalog: {pipe_name} v{version} could not be read: {exc}')
-            continue
-        listed = pipe_catalog_entry(pipe_name, entry, rung)
+        listed = pipe_catalog_entry(pipe_name, entries.get((publisher_org, pipe_name, version)), rung)
         if listed is not None:
             out.append(listed)
     # One call for every agent of the Catalog (the edition keeps the answers for ten minutes)
