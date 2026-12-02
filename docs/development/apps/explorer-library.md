@@ -26,7 +26,7 @@ SQL passes its resolver's `directAddressFor` and `revivalFor`, with
 
 ## Saved connections
 
-`createSavedConnectionsStore({ storePath, logPrefix, accept })` keeps the
+`createSavedConnectionsStore({ storePath, logPrefix, log, accept })` keeps the
 user's list in one server-store file per app (SQL:
 `.workspace/rocketride.sql.json`). Records extend `SavedConnectionBase`
 (`id`, `name`).
@@ -36,7 +36,8 @@ user's list in one server-store file per app (SQL:
   not found" installs none, so nothing can overwrite the file with an empty
   list; the newest of overlapping loads wins.
 - `upsert` before the load lands is queued and applied after it. `remove` and
-  other commits without a writer are refused and logged.
+  other commits without a writer are refused and reported through `log`
+  (SQL passes the console), as are a failed read and a failed write.
 - Document realms call `apply(list)` with the controller's published list: a
   read-only replica. An identical list is ignored, which stops the
   publish/apply loop when both realms share the store.

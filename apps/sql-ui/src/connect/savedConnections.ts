@@ -88,6 +88,7 @@ export type SavedSqlConnection = PipelineBoundConnection | DirectConnection;
 export const savedConnectionsStore = createSavedConnectionsStore<SavedSqlConnection>({
 	storePath: '.workspace/rocketride.sql.json',
 	logPrefix: '[sql-ui]',
+	log: (message, ...detail) => console.log(message, ...detail),
 	accept: (conn) => {
 		if (conn.mode !== 'pipeline' || typeof conn.address === 'string') return true;
 		console.log('[sql-ui] dropped a saved connection without an address (pre-address record)', conn.id, conn.name);

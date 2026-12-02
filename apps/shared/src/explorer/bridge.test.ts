@@ -46,7 +46,7 @@ type SavedSqlConnection =
 	| { id: string; name: string; mode: 'pipeline'; address: string; pipelineName: string; nodeId: string }
 	| { id: string; name: string; mode: 'direct'; provider: string; config: Record<string, unknown> };
 
-const store = createSavedConnectionsStore<SavedSqlConnection>({ storePath: '.workspace/rocketride.sql.json', logPrefix: '[test]' });
+const store = createSavedConnectionsStore<SavedSqlConnection>({ storePath: '.workspace/rocketride.sql.json', logPrefix: '[test]', log: () => undefined });
 const active = createActiveKeyStore();
 const bridge = createExplorerBridge<SavedSqlConnection>({
 	store,

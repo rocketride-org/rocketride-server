@@ -55,6 +55,14 @@ export interface SavedConnectionsOptions<C extends SavedConnectionBase> {
 	/** Prefix of the store's log lines, e.g. `[sql-ui]`. */
 	logPrefix: string;
 	/**
+	 * Where the store's log lines go (SQL Explorer: the console). Each
+	 * message starts with `logPrefix`.
+	 *
+	 * @param message - The line.
+	 * @param detail - What failed, when something did.
+	 */
+	log(message: string, ...detail: unknown[]): void;
+	/**
 	 * Whether a stored record is still usable. A rejected record is dropped
 	 * from the loaded list; the next write leaves it out.
 	 *
@@ -113,11 +121,11 @@ export function newConnectionId(): string {
 /**
  * Creates one app's saved-connection store.
  *
- * @param options - The file, the log prefix and the record filter.
+ * @param options - The file, the log prefix and sink, and the record filter.
  * @returns The store.
  */
 export function createSavedConnectionsStore<C extends SavedConnectionBase>(options: SavedConnectionsOptions<C>): ISavedConnectionsStore<C> {
-	const { storePath, logPrefix, accept } = options;
+	const { storePath, logPrefix, log, accept } = options;
 	// The file's folder; a file at the store root has none to create.
 	const slash = storePath.lastIndexOf('/');
 	const storeDir = slash > 0 ? storePath.slice(0, slash) : null;
@@ -144,7 +152,7 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 		// the file. Refuse; saves go through upsert (which queues), deletes
 		// only exist where the loaded list is on screen.
 		if (!persist) {
-			console.log(`${logPrefix} connection mutation ignored: this document does not own the saved-connection list`);
+			log(`${logPrefix} connection mutation ignored: this document does not own the saved-connection list`);
 			return;
 		}
 		connections = next;
@@ -200,7 +208,7 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 				const absent = err instanceof Error && /file not found/i.test(err.message);
 				if (!absent) {
 					if (seq !== loadSeq) return;
-					console.log(`${logPrefix} failed to load connections`, err);
+					log(`${logPrefix} failed to load connections`, err);
 					status = 'idle';
 					notify();
 					return;
@@ -210,7 +218,7 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 			connections = list;
 			persist = (next) => {
 				client.fsWriteJson(storePath, next).catch((err: unknown) => {
-					console.log(`${logPrefix} failed to persist connections`, err);
+					log(`${logPrefix} failed to persist connections`, err);
 				});
 			};
 			status = 'ready';

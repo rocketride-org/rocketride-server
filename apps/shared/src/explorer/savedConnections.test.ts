@@ -40,9 +40,13 @@ type SavedSqlConnection =
 	| { id: string; name: string; mode: 'pipeline'; address: string; pipelineName: string; nodeId: string }
 	| { id: string; name: string; mode: 'direct'; provider: string; config: Record<string, unknown> };
 
+/** Every line the store logged, as [message, ...detail]. */
+const logged: unknown[][] = [];
+
 const store = createSavedConnectionsStore<SavedSqlConnection>({
 	storePath: '.workspace/rocketride.sql.json',
 	logPrefix: '[test]',
+	log: (message, ...detail) => { logged.push([message, ...detail]); },
 	accept: (conn) => conn.mode !== 'pipeline' || typeof conn.address === 'string',
 });
 
@@ -108,6 +112,7 @@ const DIRECT: SavedSqlConnection = { id: 'd1', name: 'Shop', mode: 'direct', pro
 
 beforeEach(() => {
 	resetSavedConnections();
+	logged.length = 0;
 });
 
 // =============================================================================
@@ -152,7 +157,7 @@ describe('owner load', () => {
 	});
 
 	it('creates no folder for a file at the store root, and reads and writes that file', async () => {
-		const rootStore = createSavedConnectionsStore<SavedSqlConnection>({ storePath: 'rocketride.root.json', logPrefix: '[test]' });
+		const rootStore = createSavedConnectionsStore<SavedSqlConnection>({ storePath: 'rocketride.root.json', logPrefix: '[test]', log: () => undefined });
 		const reads: string[] = [];
 		const fake = fakeStore([PIPE]);
 		const readJson = fake.client.fsReadJson;
@@ -262,6 +267,29 @@ describe('read-only replica', () => {
 		} finally {
 			off();
 		}
+	});
+});
+
+// =============================================================================
+// LOG
+// =============================================================================
+
+describe('log', () => {
+	it('reports a refused commit, a failed read and a failed write through the log it is given', async () => {
+		deleteSavedConnection('p1');
+		const readError = new Error('socket hang up');
+		await loadSavedConnections(fakeStore(readError).client);
+		const writeError = new Error('disk full');
+		const fake = fakeStore([]);
+		(fake.client as { fsWriteJson: () => Promise<void> }).fsWriteJson = async () => { throw writeError; };
+		await loadSavedConnections(fake.client);
+		upsertSavedConnection(PIPE);
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.deepEqual(logged, [
+			['[test] connection mutation ignored: this document does not own the saved-connection list'],
+			['[test] failed to load connections', readError],
+			['[test] failed to persist connections', writeError],
+		]);
 	});
 });
 
