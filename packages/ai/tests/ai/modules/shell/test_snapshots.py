@@ -38,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import gc
+import mimetypes
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -920,3 +921,21 @@ def test_a_snapshot_fetched_as_a_build_file_is_noindex(engine):
         assert elsewhere.status_code == 200 and elsewhere.headers['x-robots-tag'] == 'noindex', name
     asset = engine.get('/apps/rocketride.home/v3/seo-assets/logo.svg', headers={'User-Agent': GOOGLEBOT})
     assert asset.status_code == 200 and 'x-robots-tag' not in asset.headers
+
+
+def test_build_files_keep_their_web_types_on_a_host_without_mime_files(engine, monkeypatch):
+    # The engine image (python:3.12-slim) has no /etc/mime.types, so only Python's built-in table answers,
+    # and before 3.13 it has no .webp or web fonts: prod served the home hero as application/octet-stream.
+    monkeypatch.setattr(mimetypes, '_db', mimetypes.MimeTypes(filenames=()))
+    import ai.web.server as server_mod
+
+    server_mod.register_web_media_types()
+    for name, want in (
+        ('static/image/hero.abc123.webp', 'image/webp'),
+        ('static/font/inter.woff2', 'font/woff2'),
+        ('static/font/inter.woff', 'font/woff'),
+        ('seo-assets/logo.svg', 'image/svg+xml'),
+    ):
+        FILES[f'{DIST}/{name}'] = ASSET
+        resp = engine.get(f'/apps/rocketride.home/v3/{name}', headers={'User-Agent': GOOGLEBOT})
+        assert resp.status_code == 200 and resp.headers['content-type'] == want, name
