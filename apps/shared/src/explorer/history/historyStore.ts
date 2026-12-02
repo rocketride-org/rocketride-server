@@ -50,9 +50,12 @@
 // mirrors replace a key wholesale — last writer wins. So every write first
 // re-reads the stored bag and keeps what another realm changed since this
 // store last read or wrote it: entries it added, entries it removed, switches
-// it flipped. A shared entry keeps this realm's copy (a pin or note made in
-// the other realm meanwhile is lost), and a write still in flight from the
-// other realm when this one re-reads can still be lost.
+// it flipped. A switch-off taken from the other realm also drops the runs
+// this realm recorded on that connection since it last read or wrote: it took
+// them while it still read the switch as on. A shared entry keeps this
+// realm's copy (a pin or note made in the other realm meanwhile is lost), and
+// a write still in flight from the other realm when this one re-reads can
+// still be lost.
 //
 // THE RECORDING SWITCH IS EXEMPT from that trade. Losing a run costs a row;
 // losing a switch-OFF costs the user their decision not to have their text
@@ -475,14 +478,23 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	 * @param prefs - The mounted accessor.
 	 */
 	const flush = (prefs: IPrefsApi): void => {
-		const merged = mergeStoredBag(bag, readStoredBag(prefs.getPref(historyKey), readEntry, textField, limits), storedIds, textField, limits);
-		const trimmed = trimBag(merged, maxBagChars);
 		// A switch the other realm flipped is taken unless this one flipped it
 		// too; a switch absent from the stored map is kept, never reset to on.
 		const flags = { ...recording };
+		let mine = bag;
 		for (const [key, on] of Object.entries(readStoredFlags(prefs.getPref(recordingKey)))) {
-			if (on !== storedFlags[key] && !(key in unsavedRecording)) flags[key] = on;
+			if (on === storedFlags[key] || key in unsavedRecording) continue;
+			flags[key] = on;
+			// Switched off over there: runs this realm took since its last read
+			// or write were recorded while it still read the switch as on, and
+			// writing their text now would be the loss the header forbids.
+			if (!on && mine[key]) {
+				const seen = storedIds[key] ?? new Set<string>();
+				mine = { ...mine, [key]: mine[key].filter((entry) => seen.has(entry.id)) };
+			}
 		}
+		const merged = mergeStoredBag(mine, readStoredBag(prefs.getPref(historyKey), readEntry, textField, limits), storedIds, textField, limits);
+		const trimmed = trimBag(merged, maxBagChars);
 		// Only re-notify when the merge or the budget changed something.
 		const changed = JSON.stringify(trimmed) !== JSON.stringify(bag) || JSON.stringify(flags) !== JSON.stringify(recording);
 		bag = trimmed;
