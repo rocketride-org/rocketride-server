@@ -51,7 +51,7 @@
  */
 
 import { CachedVfs, getClient } from 'shell';
-import type { IVirtualFileSystem, RocketRideClient } from 'shell';
+import type { IVirtualFileSystem, RocketRideClient, WorkspaceBinding } from 'shell';
 import { emitFsChange } from 'shared/utils/fsNotify';
 import { StagedFileSystem } from 'shared/modules/vfs/stagedFileSystem';
 import { StagingStore } from 'shared/modules/vfs/staging';
@@ -148,6 +148,27 @@ export function toScopedStorePath(rel: string, scope: WorkspaceScope = activeSco
  */
 export function stagingScopeKey(scope: WorkspaceScope): string {
 	return scope.kind === 'team' ? `team-${scope.teamId}` : '';
+}
+
+/**
+ * The Documents binding of a scope. The shell keeps one appState for every
+ * team, so a team's tabs, with their unsaved pipelines, go in a slot of
+ * their own: another team must not open them, and could save them over its
+ * own files. The user scope keeps the top level, where its tabs always were.
+ *
+ * @param scope - The workspace scope.
+ * @param binding - The shell's appState binding.
+ * @returns The binding Documents persists through.
+ */
+export function documentsBinding(scope: WorkspaceScope, binding: WorkspaceBinding): WorkspaceBinding {
+	if (scope.kind === 'user') return binding;
+	const slot = stagingScopeKey(scope);
+	const slotOf = (appState: Record<string, unknown>): Record<string, unknown> => (appState[slot] as Record<string, unknown> | undefined) ?? {};
+	return {
+		...binding,
+		appState: slotOf(binding.appState),
+		updateAppState: (update) => binding.updateAppState((prev) => ({ ...prev, [slot]: update(slotOf(prev)) })),
+	};
 }
 
 /**
@@ -521,7 +542,9 @@ const builtByScope = new Map<string, { ws: Workspace; staging: StagingStore }>()
  * auto mode cannot silently flush unsaved edits to the outgoing tree), and
  * the staged layers persist into the OUTGOING scope's namespace. Returning
  * to that scope later rehydrates everything exactly as left; restored
- * pending state then refuses auto mode via the existing boot prompt.
+ * pending state then refuses auto mode via the existing boot prompt. A
+ * canvas's unsaved pipeline is not among them: Documents is torn down
+ * first and keeps it in the scope's own slot (documentsBinding).
  *
  * Runs while the outgoing scope is still active — the writes must
  * translate against the tree they belong to.

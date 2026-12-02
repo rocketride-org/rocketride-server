@@ -39,7 +39,7 @@ import type { SidebarViewContainer } from 'shell';
 import { CodiconFiles, CodiconSourceControl, CodiconCircuitBoard, CodiconTypeHierarchy } from 'shared/components/icons/Codicon';
 import { AppsIcon } from 'shared/components/icons/AppsIcon';
 import { createDocs, destroyDocs, getDocs } from './docs';
-import { createWorkspace, getWorkspace, resolveWorkspaceScope } from './surfaces/workspace/vfs/workspace';
+import { createWorkspace, documentsBinding, getWorkspace, resolveWorkspaceScope } from './surfaces/workspace/vfs/workspace';
 import { ModeSwitchBlockedError } from 'shared/modules/vfs/commitPolicy';
 import { createDocumentsVfs } from './surfaces/workspace/projectVfs';
 import PipelineProvider from './surfaces/pipelines/PipelineProvider';
@@ -287,7 +287,7 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		const vfs = createDocumentsVfs(client);
 
 		// Create the instance — both App and Sidebar will use it
-		const docs = createDocs(vfs, { appState, updateAppState, flushNow: flushWorkspaceNow });
+		const docs = createDocs(vfs, documentsBinding(workspaceScope, { appState, updateAppState, flushNow: flushWorkspaceNow }));
 
 		// step: RESTORE-TIME DISCARD POLICY — a pure ALLOWLIST of this host's
 		// LIVE document vocabulary; any restored tab outside it is discarded.
