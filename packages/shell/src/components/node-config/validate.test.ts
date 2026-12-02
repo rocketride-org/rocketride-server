@@ -26,7 +26,7 @@
  * matrix of plan §14 Step 2 as the form sees it: required / type / enum /
  * bounds on reachable leaves, unknown keys, stale selector values, tolerated
  * switched-away branches, hoisted leaves, encrypted secrets. Run via
- * `./builder shared:test`.
+ * `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';

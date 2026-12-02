@@ -22,41 +22,21 @@
 // =============================================================================
 
 // =============================================================================
-// NODE-CONFIG — the shared service-configuration form
+// NODE-CONFIG — the pipeline-schema stamp and the validate-response reader
 // =============================================================================
 //
-// MULTI-TOOL by design: the pipeline canvas's config panel and sql-ui's
-// connection editor both render service configs through this module — our
-// own form handler over the engine's resolved property model (plan §5.6.5):
-// a recursive render over get/set/delete(path), ghost defaults, selector
-// recursion, descriptor validation, secret masking, `${ROCKETRIDE_*}`
-// autocomplete, upload and OAuth widgets, the expose chip. It lives in
-// shared/components — never inside a tool — and depends on no tool code;
-// hosting surfaces provide the OAuth environment through OAuthEnvContext
-// when they support consent flows.
+// What every container of the node-config form shares when it asks the
+// server about one configured component: the `.pipe` schema version its
+// validate payload carries, and the one reading of the answer, so every
+// container reports identical messages.
 // =============================================================================
 
 /**
  * The `.pipe` schema version stamped into validate payloads built from a
- * single configured component.
+ * single configured component. Must match the server's IServices::VERSION
+ * (engine-lib).
  */
 export const PIPELINE_SCHEMA_VERSION = 1;
-
-export { default as NodeConfigForm, default } from './NodeConfigForm';
-export type { INodeConfigFormProps, INodeConfigFormHandle, INodeConfigExposure } from './NodeConfigForm';
-export { OAuthEnvProvider, useOAuthEnv } from './OAuthEnvContext';
-export type { IOAuthEnv } from './OAuthEnvContext';
-export { getAtPath, setAtPath, deleteAtPath, clearSecure, splitPath, dottedNames, flattenLeaves, effectiveValue, hasConfigurableSchema, constantMarkers, paramDescriptor, isSelector, isGroup, leafKind, enumOptions, enumValues, isStoredSecurely } from './model';
-export type { IConfigTree, INodeSchema, ILeafEntry, LeafKind } from './model';
-export { validateConfig, validateLeafValue, validateLeafAt, withoutStaleCredentialValues } from './validate';
-export type { IConfigProblem } from './validate';
-export { PUBLIC_NAME_PATTERN, publicNameProblem, describeParam } from './widgets/ExposeNameDialog';
-export { oauthProviderOf } from './widgets/OAuthWidget';
-export type { OAuthProvider } from './widgets/OAuthWidget';
-// A node's `credentials` block: the reader a container builds the form's
-// schema with, and the strip that keeps the connection's fields out of it
-export { credentialsDeclOf, withoutCredentialFields } from './credentialFields';
-export type { ICredentialsDecl } from './credentialFields';
 
 // =============================================================================
 // Validation-response helper

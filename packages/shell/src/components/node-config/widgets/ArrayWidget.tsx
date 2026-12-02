@@ -35,7 +35,8 @@
 
 import { CSSProperties, ReactElement } from 'react';
 import type { ServiceProperty } from 'rocketride';
-import { Button, commonStyles } from 'shell';
+import { Button } from '../../button/Button';
+import { commonStyles } from '../../../themes/styles';
 
 import { arrayItem, enumOptions, isFlagged, isGroup } from '../model';
 import BooleanWidget from './BooleanWidget';

@@ -24,17 +24,16 @@
  * node:test suite for a node's `credentials` block: reading it, the paths its
  * fields occupy, keeping them out of the node's properties and parameters,
  * out of validation, and out of the rendered node form; and a value left
- * under one of them, which a save passes over and conversion still sees. Run
- * via `./builder shared:test`.
+ * under one of them, which a save passes over (that conversion still sees
+ * it is convertOnOpen's case, in apps/shared beside it). Run via
+ * `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ServiceProperty } from 'rocketride';
 
-import { unknownConfigKeyNodes } from '../../tools/pipelines/convertOnOpen';
 import { credentialFieldPaths, credentialFieldSchema, credentialsDeclOf, withoutCredentialFields } from './credentialFields';
 import type { ICredentialsDecl } from './credentialFields';
 import { flattenLeaves } from './model';
@@ -209,15 +208,6 @@ test("a value left under a credential's field does not keep the node's own field
 	// A config with nothing left over is returned as is
 	const untouched = { collection: 'renamed' };
 	assert.equal(withoutStaleCredentialValues(schema, untouched), untouched);
-});
-
-test("a value left under a credential's field still starts the conversion", () => {
-	const schema = { properties: NODE_PROPERTIES, credentials: QDRANT };
-	const nodes = [
-		{ id: 'stale_1', provider: 'store_qdrant', config: { collection: 'renamed', url: 'http://qdrant:6333' } },
-		{ id: 'clean_1', provider: 'store_qdrant', config: { collection: 'renamed' } },
-	];
-	assert.deepEqual(unknownConfigKeyNodes(nodes, { store_qdrant: schema }), ['stale_1']);
 });
 
 // =============================================================================

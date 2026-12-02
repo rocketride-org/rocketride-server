@@ -161,7 +161,7 @@ export function getAtPath(config: IConfigTree | undefined, path: string, dotted?
 	let current: unknown = config;
 	for (const segment of splitPath(path, dotted)) {
 		if (current === null || typeof current !== 'object' || Array.isArray(current)) return undefined;
-		if (!Object.hasOwn(current as object, segment)) return undefined;
+		if (!Object.prototype.hasOwnProperty.call(current, segment)) return undefined;
 		current = (current as Record<string, unknown>)[segment];
 	}
 	return current;

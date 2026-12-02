@@ -23,10 +23,10 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-02T17:55:47.591Z
-// Source commit: 2c51a776edf18e3c220efce25cda75595b2c7762
+// Generated:     2026-12-02T20:25:29.846Z
+// Source commit: 16d316dd2e2a87e43a30e4117e4b69d4bfce7d31
 // Generator:     dts-bundle-generator@9.5.1
-// Produced by:   ./builder shell:freeze
+// Produced by:   ./builder shell:remint
 // =============================================================================
 
 // ===== BEGIN FROZEN BUNDLE — do not edit =====
@@ -17333,6 +17333,371 @@ interface ServedEntry {
  * @returns True for a subscription app whose status is one the server does not serve.
  */
 export declare function awaitsSubscription(entry: ServedEntry | undefined): boolean;
+interface ICredentialsDecl {
+    /** The credential type: a provider of the egress catalog (`qdrant`, `google`). */
+    type: string;
+    /**
+     * The credential's own fields. The engine resolves them like a node's
+     * `properties` (each leaf with its `path`); an entry still a bare
+     * definition name was not resolved, and can be skipped but not rendered.
+     */
+    properties: Array<ServiceProperty | string>;
+}
+/**
+ * Reads the `credentials` block of a full service definition. A malformed
+ * block reads as none: the server refuses such a service when it loads, and
+ * the form never guesses at a shape.
+ *
+ * @param service - The full service definition (any object), or undefined.
+ * @returns The block, or undefined when the service declares no credential.
+ */
+export declare function credentialsDeclOf(service: unknown): ICredentialsDecl | undefined;
+/**
+ * The node's schema without the credential's fields. They belong to the
+ * credential, typed only in the Add form and kept in the keyring, so they
+ * neither render nor validate among the node's own properties. A group left
+ * with nothing is dropped; a kept selector loses the fields in its branches.
+ *
+ * @param schema - The node's resolved schema, with its `credentials` block.
+ * @returns The schema the node's own form renders (the same object when nothing is stripped).
+ */
+export declare function withoutCredentialFields(schema: INodeSchema): INodeSchema;
+/** A node's stored configuration: a tree addressed by leaf `path`. */
+export type IConfigTree = Record<string, unknown>;
+interface ISelectorBranch {
+    /** Display label of the branch. */
+    title?: string;
+    /** The branch's resolved properties (each leaf carries its own `path`). */
+    properties?: ServiceProperty[];
+}
+/** The resolved schema of one service as the form consumes it. */
+export interface INodeSchema {
+    /** The resolved property tree, every leaf with a `path`. */
+    properties: ServiceProperty[];
+    /** The `param`-flagged leaves, self-contained (plan §5.1). */
+    params?: ServiceParamDescriptor[];
+    /**
+     * The node's `credentials` block, when its service declares one: the form
+     * keeps the connection's own fields out of the node's properties (they
+     * are typed in Settings › Agent Connections).
+     */
+    credentials?: ICredentialsDecl;
+}
+/**
+ * Collects every declared name in the schema that contains a dot (group,
+ * branch or leaf names such as "gpt-5.2"), so paths can be segmented the way
+ * the server walks the stored tree: one key per declared name.
+ *
+ * @param properties - The resolved property list.
+ * @returns The dotted names; empty for the common schema.
+ */
+export declare function dottedNames(properties: ServiceProperty[] | undefined): ReadonlySet<string>;
+/**
+ * Reads the stored value at `path`.
+ *
+ * @param config - The config tree.
+ * @param path - The leaf path.
+ * @returns The stored value, or undefined when the key is absent (= default).
+ */
+export declare function getAtPath(config: IConfigTree | undefined, path: string, dotted?: ReadonlySet<string>): unknown;
+/**
+ * Writes ONE key, returning a new tree (the input is never mutated). The
+ * intermediate groups are created as needed; sibling keys are preserved,
+ * which is exactly what lets a switched-away branch's block survive.
+ *
+ * @param config - The config tree.
+ * @param path - The leaf path.
+ * @param value - The value to store.
+ * @returns The new tree.
+ */
+export declare function setAtPath(config: IConfigTree | undefined, path: string, value: unknown, dotted?: ReadonlySet<string>): IConfigTree;
+/**
+ * Removes ONE key, returning a new tree. Groups left empty by the removal are
+ * dropped too, so a fully reset block leaves no `{}` behind in the file.
+ *
+ * @param config - The config tree.
+ * @param path - The leaf path.
+ * @returns The new tree.
+ */
+export declare function deleteAtPath(config: IConfigTree | undefined, path: string, dotted?: ReadonlySet<string>): IConfigTree;
+/**
+ * The branches of a selector, in declaration order.
+ *
+ * @param property - A selector property.
+ * @returns `[value, branch]` pairs.
+ */
+export declare function selectorBranches(property: ServiceProperty): Array<[
+    string,
+    ISelectorBranch
+]>;
+/**
+ * Whether a property is flagged (`secret`, `hidden`, `readonly`, `required`).
+ *
+ * @param property - The resolved property.
+ * @param flag - The flag name.
+ * @returns True when the flag is set to true.
+ */
+export declare function isFlagged(property: Record<string, unknown>, flag: string): boolean;
+interface ILeafEntry {
+    /** The leaf's dotted path. */
+    path: string;
+    /** The resolved descriptor. */
+    property: ServiceProperty;
+    /** `[selectorPath, branchValue]` pairs that must hold for the leaf to be reachable. */
+    under: Array<[
+        string,
+        string
+    ]>;
+}
+/**
+ * Flattens a resolved property tree into its leaves — every leaf anywhere,
+ * including every branch of every selector — each with the chain of selector
+ * choices that makes it reachable. The stored value of a selector is itself a
+ * leaf. Array items are NOT leaves (an array is one leaf, plan P25).
+ *
+ * @param properties - The resolved properties.
+ * @returns The leaves, in document order.
+ */
+export declare function flattenLeaves(properties: ServiceProperty[] | undefined): ILeafEntry[];
+/**
+ * The effective value of a leaf: the stored value, else its default. A
+ * `constant` always resolves to its default (the resolver ignores a stored
+ * value for it).
+ *
+ * @param config - The config tree.
+ * @param leaf - The leaf descriptor (with `path`).
+ * @returns The effective value.
+ */
+export declare function effectiveValue(config: IConfigTree | undefined, leaf: ServiceProperty, dotted?: ReadonlySet<string>): unknown;
+/**
+ * Whether a leaf is reachable under the current selector values: every
+ * selector on its chain must hold the branch that contains it.
+ *
+ * @param config - The config tree.
+ * @param entry - The leaf entry.
+ * @param byPath - Leaf lookup by path (for the selectors' own defaults).
+ * @returns True when reachable.
+ */
+export declare function isReachable(config: IConfigTree | undefined, entry: ILeafEntry, byPath: Map<string, ILeafEntry>, dotted?: ReadonlySet<string>): boolean;
+/**
+ * Whether a service exposes a user-configurable form: at least one leaf that
+ * is neither hidden nor a constant, anywhere in the tree.
+ *
+ * @param schema - The service's resolved schema (may be a summary without properties).
+ * @returns True when the config panel has something to render.
+ */
+export declare function hasConfigurableSchema(schema: Partial<INodeSchema> | undefined): boolean;
+/**
+ * The root-level `constant` markers of a schema as `{path: default}`. The
+ * server's implied-source rule (`pipeline.py`: the component whose
+ * `config.mode == 'Source'`) and the editor's source lists read this marker
+ * from the stored config, so a new node materializes exactly these — the one
+ * exception to "defaults are never written" (plan §5.6.2), confined here.
+ *
+ * @param schema - The service's resolved schema.
+ * @returns The constant markers.
+ */
+export declare function constantMarkers(schema: Partial<INodeSchema> | undefined): IConfigTree;
+/** One validation problem, anchored to a leaf path where there is one. */
+export interface IConfigProblem {
+    /** The leaf path (empty for a problem with no single leaf, e.g. an unknown key's parent). */
+    path: string;
+    /** The human-readable message, in the server's wording. */
+    message: string;
+    /** The stored key has no place in the schema at all — the shape a
+     *  pre-format-switch config (plan B20) shows up in, which the editor
+     *  hands to the server's converter (§5.6.8) rather than the author. */
+    unknownKey?: true;
+}
+/**
+ * Validates a node's stored config against its resolved schema — the rules of
+ * `rocketlib.resolveConfig`, minus the flatten (the form never needs the view).
+ *
+ * Step 0: a declared credential's fields are the credential's, typed in its
+ * Add form and kept in the keyring, so they are not the node's to validate.
+ * Step 1: every stored key must have a place in the schema (a leaf or a
+ * group/branch prefix); root `name` and `secureParameters` are tolerated.
+ * Step 2: a reachable selector must hold a declared branch.
+ * Step 3: every reachable leaf validates against its descriptor. A secret
+ * whose value is held encrypted by the engine satisfies its requirement.
+ *
+ * @param schema - The service's resolved schema (or the full service definition).
+ * @param config - The node's stored config.
+ * @returns The problems, empty when the config is valid.
+ */
+export declare function validateConfig(schema: Partial<INodeSchema> | undefined, config: IConfigTree | undefined): IConfigProblem[];
+/**
+ * The config a save asks the server to validate: the stored config without
+ * the values {@link isStaleCredentialValue} passes over, which the server's
+ * resolver would refuse as unknown keys. The node keeps them for automatic
+ * conversion; only the check leaves them out.
+ *
+ * @param schema - The node's resolved schema (or the full service definition).
+ * @param config - The node's config.
+ * @returns The config without them (the same object when it holds none).
+ */
+export declare function withoutStaleCredentialValues(schema: Partial<INodeSchema> | undefined, config: IConfigTree): IConfigTree;
+/** Imperative handle — the container's Save button drives the submit. */
+export interface INodeConfigFormHandle {
+    /**
+     * Validates; on success calls `onSubmit`, else `onError`. Returns whether it
+     * passed. A value left under a credential's field does not fail it (see
+     * `isStaleCredentialValue`); `onSubmit` gets the config with it kept.
+     */
+    submit(): boolean;
+}
+/** The expose-chip contract the container (owner of the `parameters` map) provides. */
+export interface INodeConfigExposure {
+    /** The canvas node id — targets in the map are `nodeId.path`. */
+    nodeId: string;
+    /** The node's display title (dialog subtitle). */
+    nodeTitle: string;
+    /** The pipeline's current `parameters` map (public name → `nodeId.path`). */
+    parameters: Record<string, string>;
+    /** Exposes (or renames) a property under `name`. */
+    onExpose: (path: string, name: string) => void;
+    /** Removes a property's exposure. */
+    onUnexpose: (path: string) => void;
+    /** Renders a target for the collision message ("Depth Estimation · max_edge"). */
+    describeTarget: (target: string) => string;
+}
+interface INodeConfigFormProps {
+    /** The service's resolved schema (`properties` with paths, `params`, a `credentials` block). */
+    schema: INodeSchema;
+    /** The node's stored config — the container owns it. */
+    config: IConfigTree;
+    /** Fired with the new config on every edit. */
+    onChange: (config: IConfigTree) => void;
+    /** Fired with the config when a submit passes validation. */
+    onSubmit: (config: IConfigTree) => void;
+    /** Fired with the problems on a failed submit. Optional. */
+    onError?: (problems: IConfigProblem[]) => void;
+    /** Env-var names for the `${}` autocomplete (and the hint line). Optional. */
+    envKeys?: string[];
+    /** Disables every field (e.g. while the container saves). Optional. */
+    disabled?: boolean;
+    /** The node's logical type (OAuth scope lookup). Optional. */
+    provider?: string;
+    /** The canvas node id (OAuth state round-trips, element ids). Optional. */
+    nodeId?: string;
+    /** The node's display name (sent on the OAuth redirect). Optional. */
+    nodeName?: string;
+    /** Expose-chip support; absent → no chips (hosts without a parameters map). Optional. */
+    exposure?: INodeConfigExposure;
+}
+/**
+ * Renders the node configuration form.
+ *
+ * @param props - {@link INodeConfigFormProps}.
+ * @returns The form element.
+ */
+export declare const NodeConfigForm: import("react").ForwardRefExoticComponent<INodeConfigFormProps & import("react").RefAttributes<INodeConfigFormHandle>>;
+/** What the OAuth login widgets need from their host. */
+export interface IOAuthEnv {
+    /** The engine's OAuth2 root URL ('' = OAuth unavailable here). */
+    oauth2RootUrl: string;
+    /** The return URL the provider redirects back to. */
+    oauthReturnUrl: string;
+    /** Opens an external browser/window for the consent flow. */
+    onOpenExternal?: (url: string) => void;
+    /** Opens a plain link (providers whose flow is informational). */
+    onOpenLink?: (url: string) => void;
+}
+/** The provider a hosting surface wraps around the form when it supports
+ *  OAuth flows (the canvas config panel does; plain hosts skip it). */
+export declare const OAuthEnvProvider: import("react").Provider<IOAuthEnv>;
+/**
+ * The `.pipe` schema version stamped into validate payloads built from a
+ * single configured component. Must match the server's IServices::VERSION
+ * (engine-lib).
+ */
+export declare const PIPELINE_SCHEMA_VERSION = 1;
+/**
+ * Extracts the human-readable problem from a validate-pipeline response —
+ * shared so every NodeConfigForm container reports identical messages.
+ *
+ * @param resp - The response from `handleValidatePipeline` / the validate call.
+ * @returns The problem string, or null when the response is clean.
+ */
+export declare function validationProblemFromResponse(resp: unknown): string | null;
+/** A public name: `[A-Za-z0-9_]+` (plan §5.4 item 1). */
+export declare const PUBLIC_NAME_PATTERN: RegExp;
+/**
+ * The live collision check: the name must be well-formed and not used by a
+ * DIFFERENT target in the map.
+ *
+ * @param name - The candidate public name.
+ * @param target - This property's `nodeId.path` target.
+ * @param parameters - The pipeline's `parameters` map.
+ * @param describeTarget - Renders a target for the message.
+ * @returns The problem text, or null when the name is free.
+ */
+export declare function publicNameProblem(name: string, target: string, parameters: Record<string, string>, describeTarget: (target: string) => string): string | null;
+interface IExposeState {
+    /** The public name the property is exposed under, or undefined when not exposed. */
+    publicName?: string;
+    /** Opens the naming popup. */
+    onClick: () => void;
+}
+interface IPropertyFieldProps {
+    /** The control's element id (label `htmlFor`). */
+    id: string;
+    /** Display title. */
+    title: string;
+    /** Description (HTML allowed; sanitized). */
+    description?: string;
+    /** Required marker. */
+    required?: boolean;
+    /** Whether the shown value is the node's default (nothing stored). */
+    ghost?: boolean;
+    /** Reset-to-default handler; shown only while a value is stored and a default exists. */
+    onReset?: () => void;
+    /** Inline validation message. */
+    error?: string | null;
+    /** Expose chip (only for `param` properties). */
+    expose?: IExposeState;
+    /** The control. */
+    children: React$1.ReactNode;
+}
+/**
+ * Renders the field frame around a widget.
+ *
+ * @param props - {@link IPropertyFieldProps}.
+ * @returns The field element.
+ */
+export function PropertyField({ id, title, description, required, ghost, onReset, error, expose, children }: IPropertyFieldProps): React$1.ReactElement;
+interface IEnumWidgetProps {
+    /** The control's element id. */
+    id: string;
+    /** `[value, label]` options in declaration order. */
+    options: Array<[
+        unknown,
+        string
+    ]>;
+    /** The effective value. */
+    value: unknown;
+    /** Whether the value is the ghost default. */
+    ghost?: boolean;
+    /** Stores the chosen value. */
+    onChange: (value: unknown) => void;
+    /** Disabled state. */
+    disabled?: boolean;
+    /** Invalid state (error border). */
+    invalid?: boolean;
+    /** Ids of the message / help elements the control is described by. */
+    describedBy?: string;
+    /** Required state, announced on the control. */
+    required?: boolean;
+    /** Accessible name when no visible label targets the control (array items). */
+    label?: string;
+}
+/**
+ * Renders the select.
+ *
+ * @param props - {@link IEnumWidgetProps}.
+ * @returns The control.
+ */
+export function EnumWidget({ id, options, value, ghost, onChange, disabled, invalid, describedBy, required, label }: IEnumWidgetProps): React$1.ReactElement;
 /**
  * Formatting utilities for the Server Monitor module.
  */
@@ -18333,6 +18698,29 @@ export declare const shellApi: {
     readonly formatCategory: typeof formatCategory;
     readonly useOptionalWorkspace: typeof useOptionalWorkspace;
     readonly awaitsSubscription: typeof awaitsSubscription;
+    readonly NodeConfigForm: import("react").ForwardRefExoticComponent<INodeConfigFormProps & import("react").RefAttributes<INodeConfigFormHandle>>;
+    readonly OAuthEnvProvider: import("react").Provider<IOAuthEnv>;
+    readonly PropertyField: typeof PropertyField;
+    readonly EnumWidget: typeof EnumWidget;
+    readonly getAtPath: typeof getAtPath;
+    readonly setAtPath: typeof setAtPath;
+    readonly deleteAtPath: typeof deleteAtPath;
+    readonly dottedNames: typeof dottedNames;
+    readonly flattenLeaves: typeof flattenLeaves;
+    readonly effectiveValue: typeof effectiveValue;
+    readonly hasConfigurableSchema: typeof hasConfigurableSchema;
+    readonly constantMarkers: typeof constantMarkers;
+    readonly isFlagged: typeof isFlagged;
+    readonly selectorBranches: typeof selectorBranches;
+    readonly isReachable: typeof isReachable;
+    readonly validateConfig: typeof validateConfig;
+    readonly withoutStaleCredentialValues: typeof withoutStaleCredentialValues;
+    readonly credentialsDeclOf: typeof credentialsDeclOf;
+    readonly withoutCredentialFields: typeof withoutCredentialFields;
+    readonly PIPELINE_SCHEMA_VERSION: number;
+    readonly validationProblemFromResponse: typeof validationProblemFromResponse;
+    readonly PUBLIC_NAME_PATTERN: RegExp;
+    readonly publicNameProblem: typeof publicNameProblem;
     readonly BxPlusSquare: IconComponent;
     readonly BxPlusSquareSolid: IconComponent;
     readonly BxLock: IconComponent;

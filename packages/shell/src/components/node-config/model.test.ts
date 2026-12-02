@@ -24,7 +24,7 @@
 /**
  * node:test suite for the form model: the three path primitives, the schema
  * walk (hoisted vs branch leaves, reachability), ghost defaults and the
- * constant markers. Run via `./builder shared:test`.
+ * constant markers. Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';

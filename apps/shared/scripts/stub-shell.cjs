@@ -26,9 +26,17 @@
  * region; the section-source registry as a no-op),
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
- * serves and no copy can drift), and leaves every other export undefined,
- * matching what the tests already tolerate. Loaded via `--require` before
- * tsx starts resolving test files.
+ * serves and no copy can drift), serves the shell's REAL node-config form
+ * the same way (the form, its field frame and select widget, its OAuth
+ * environment, the model, the validator and the rest of its barrel members,
+ * each loaded from its source under packages/shell on first use: the
+ * form's own modules import the shell's controls relatively, never through
+ * 'shell', so inside the form the real Button, InputField, Modal, Chip and
+ * commonStyles draw, while a screen around it keeps the stand-ins above;
+ * React is set as a global for those sources, which compile outside this
+ * package's tsconfig and so under the classic JSX transform), and leaves
+ * every other export undefined, matching what the tests already tolerate.
+ * Loaded via `--require` before tsx starts resolving test files.
  *
  * 'rocketride' is NOT stubbed: it is a workspace dependency (the SDK's own
  * build), and pure modules under test (the Assets model's path and README
@@ -45,6 +53,38 @@ const FORMAT_CATEGORY_SOURCE = path.join(
 	__dirname,
 	'../../../packages/shell/src/modules/desktop/formatCategory.ts',
 );
+
+/** The shell's node-config form sources: the stub serves the real form. */
+const NODE_CONFIG_DIR = path.join(__dirname, '../../../packages/shell/src/components/node-config');
+
+/** The node-config components the barrel names after a module's default export: member, then its source. */
+const NODE_CONFIG_DEFAULTS = {
+	NodeConfigForm: 'NodeConfigForm.tsx',
+	PropertyField: 'widgets/PropertyField.tsx',
+	EnumWidget: 'widgets/EnumWidget.tsx',
+};
+
+/** The node-config members the barrel names as their modules do: source, then its members. */
+const NODE_CONFIG_NAMED = {
+	'OAuthEnvContext.tsx': ['OAuthEnvProvider'],
+	'model.ts': [
+		'getAtPath',
+		'setAtPath',
+		'deleteAtPath',
+		'dottedNames',
+		'flattenLeaves',
+		'effectiveValue',
+		'hasConfigurableSchema',
+		'constantMarkers',
+		'isFlagged',
+		'selectorBranches',
+		'isReachable',
+	],
+	'validate.ts': ['validateConfig', 'withoutStaleCredentialValues'],
+	'credentialFields.ts': ['credentialsDeclOf', 'withoutCredentialFields'],
+	'pipelineSchema.ts': ['PIPELINE_SCHEMA_VERSION', 'validationProblemFromResponse'],
+	'widgets/ExposeNameDialog.tsx': ['PUBLIC_NAME_PATTERN', 'publicNameProblem'],
+};
 
 const stub = {
 	// Any style-fragment lookup yields an empty, spreadable object.
@@ -156,6 +196,34 @@ const stub = {
 		return require(FORMAT_CATEGORY_SOURCE).formatCategory;
 	},
 };
+
+/**
+ * Serves one node-config member from the shell's source, read on first use.
+ *
+ * @param {string} member - The name the barrel exports it under.
+ * @param {string} source - Its module, relative to node-config/.
+ * @param {string} exported - The module's export that holds it.
+ */
+function serveNodeConfig(member, source, exported) {
+	Object.defineProperty(stub, member, {
+		enumerable: true,
+		// Loaded lazily: this preload runs before tsx registers, and tsx is what compiles the .ts/.tsx source
+		get: () => require(path.join(NODE_CONFIG_DIR, source))[exported],
+	});
+}
+
+// step: React as a global for the shell's sources. They sit outside this
+// package's tsconfig, so tsx compiles them with esbuild's classic JSX
+// transform (React.createElement on a free `React`) instead of the tsconfig's
+// automatic runtime, and the node-config modules import only named bindings
+// from 'react'. The global is the same React every test renders with.
+globalThis.React = React;
+
+// step: the real node-config form, member by member, as the barrel names it
+for (const [member, source] of Object.entries(NODE_CONFIG_DEFAULTS)) serveNodeConfig(member, source, 'default');
+for (const [source, members] of Object.entries(NODE_CONFIG_NAMED)) {
+	for (const member of members) serveNodeConfig(member, source, member);
+}
 
 // step: intercept CJS loads of the shell specifier before tsx resolves it
 const origLoad = Module._load;
