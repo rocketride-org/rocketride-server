@@ -1,0 +1,106 @@
+# Explorer Library (`shared/explorer`)
+
+`apps/shared/src/explorer` holds the layers a database explorer needs beside
+its own views: how it calls a node, where its saved connections live, how its
+sidebar and its document frames talk, what history it keeps, and how it
+speaks to a screen reader. SQL Explorer (`apps/sql-ui`) is the first user.
+Everything is a factory: an app passes its own names and creates **one
+instance per realm at module scope**, so the in-shell sidebar and frame share
+it. Apps import from the barrel, `shared/explorer`.
+
+## Endpoint and session
+
+| Export | What it is |
+|---|---|
+| `ExplorerEndpoint` | One node of a pipe: `key` (`${address}:${nodeId}`), `address`, `pipelineName`, `nodeId`, `nodeName`, optional `provider`. |
+| `ExplorerClient` | `Pick<RocketRideClient, 'tool' \| 'interfaces'>`, the client slice an explorer calls. |
+| `endpointKey`, `endpointFromChoice` | Build the key, or the endpoint of a `PipePicker` choice. |
+| `createExplorerSession(client, endpoint, options)` | `invoke(tool, input, { idempotent? })`: one tool borrow on the endpoint's address. |
+
+Session options: `addressFor(key)` returns the address an endpoint answers on
+now (a revived direct connection gets a new control id); `reviveFor(key)`
+returns the revival, if any; `idempotentTools` lists the tools that may be
+retried once after a revival. A call that is not idempotent is never re-sent.
+SQL passes its resolver's `directAddressFor` and `revivalFor`, with
+`get_schema`, `refresh_schema` and `dialect`; `execute` opts in per statement.
+
+## Saved connections
+
+`createSavedConnectionsStore({ storePath, logPrefix, accept })` keeps the
+user's list in one server-store file per app (SQL:
+`.workspace/rocketride.sql.json`). Records extend `SavedConnectionBase`
+(`id`, `name`).
+
+- Only the **owner realm** (the one rendering the sidebar list) calls
+  `load(client)`, which installs the writer. A failed read other than "file
+  not found" installs none, so nothing can overwrite the file with an empty
+  list; the newest of overlapping loads wins.
+- `upsert` before the load lands is queued and applied after it. `remove` and
+  other commits without a writer are refused and logged.
+- Document realms call `apply(list)` with the controller's published list: a
+  read-only replica. An identical list is ignored, which stops the
+  publish/apply loop when both realms share the store.
+- `reset()` is skipped while any listener remains.
+- `accept(record)` drops stored records the app can no longer use (SQL drops
+  pipeline records saved before addresses).
+
+## Bridge, ops and navigation
+
+`createExplorerBridge({ store, active, serveOps })` returns:
+
+- `createSidebarBridge(ctx)`: the controller. It publishes the retained
+  `connections` state once the list is ready and on every change, commits
+  `saveConnection` events, follows `active` and `openError`, serves the app's
+  ops, and has `dispose()`.
+- `attachDocumentHost(ctx)`: the frame side, ref-counted per realm. It applies
+  `connections` as the replica and sends `active` on change and whenever the
+  document becomes visible again.
+- `sendConnectionSave(ctx, conn)` and `createLocalSidebarBridge({ open,
+  openEditor })` for the full app, where sidebar and frame share a document.
+
+The protocol maps are `ExplorerStateMap<C>` and `ExplorerEventMap<C>`.
+Endpoint lifecycle stays in the controller realm because direct-mode temp
+pipelines are refcounted: `serveEndpointOps(channel, names, { get, resolve,
+release })` and `createEndpointOpsClient(channel, names)` take the app's op
+names (SQL: `sql.resolveEndpoint`, `sql.releaseEndpoint`). `needRealmClient()`
+returns the realm's connected client or throws `Not connected to a server.`
+Statement traffic never goes through the controller.
+
+`createActiveKeyStore()` holds which endpoint's document has focus.
+`editorDocKey` and `parseEditorDocKey` handle the `edit:<id>` /
+`edit:*new*` docKey family. `createEndpointUriReader({ verbatim, suffixed })`
+reads the endpoint key from `<scheme>:<key>` or `<scheme>:<key>:<segment>`;
+it strips exactly one trailing segment, so every suffix must be colon-free
+(percent-encode names).
+
+## History
+
+`createHistoryStore({ historyKey, recordingKey, textField, readEntry, limits,
+maxBagChars, subscribeRuns })` keeps per-connection run history in workspace
+prefs. SQL passes `sql.history`, `sql.historyRecording`, the `sql` field,
+`historyEntryReader('sql')`, `DEFAULT_HISTORY_LIMITS` (100 entries, 8 KiB
+text, 1 KiB error) and `MAX_HISTORY_BAG_CHARS` (256 KiB).
+
+- It writes only while a `HistoryPrefsBridge` is mounted (the shell files a
+  write under the app active at write time); the last detach drops a pending
+  write.
+- Writes batch for 300 ms, except the recording switch, which writes through.
+- Runs that finish before the switch is read wait until hydrate.
+- Before each write, `history/trim.ts` collapses repeats, bounds text and
+  errors, caps the count (pins go last) and keeps the bag within budget.
+
+Runs reach the store through a bus from `createRunEvents()`: the runner calls
+`emitRun(endpointKey, entry)` and never knows whether history is on.
+
+## Announcer
+
+`announce(text)` speaks a short outcome politely; repeating a sentence still
+re-announces it. Mount `LiveRegion` once per app. Errors belong in the
+shell's `Banner`, which announces assertively.
+
+## Tests
+
+The suites sit next to their source and run under `./builder shared:test`.
+The shared test stub (`apps/shared/scripts/stub-shell.cjs`) serves the
+shell's identity `typedToolChannel`, its op client and server, and a
+`ConnectionManager` with no client, so the bridge and ops run in node.

@@ -22,7 +22,7 @@ export { needRealmClient, serveEndpointOps, createEndpointOpsClient } from './op
 export type { EndpointOpNames, EndpointOpHandlers, IEndpointOpsClient } from './ops';
 export { historyEntryReader } from './history/types';
 export type { HistoryEntryBase, HistoryOutcome, HistoryTextField } from './history/types';
-export { DEFAULT_HISTORY_LIMITS, MAX_HISTORY_BAG_CHARS, bagSize, trimBag, trimHistory } from './history/trim';
+export { DEFAULT_HISTORY_LIMITS, MAX_HISTORY_BAG_CHARS } from './history/trim';
 export type { HistoryBag, HistoryLimits } from './history/trim';
 export { createRunEvents } from './history/runEvents';
 export type { IRunEvents, RunListener } from './history/runEvents';
