@@ -16,11 +16,14 @@
  * not, and seeds it from the task channel's `running` snapshot, so a panel
  * reads its run from what the server last said.
  *
+ * A `Map`, never a plain object: a source is a node id the pipeline's author
+ * chose, and one named `constructor` or `__proto__` is an ordinary source.
+ *
  * Pure (no shell import, no DOM): node:test covers it directly.
  */
 
 /** Each source's running dev controls, by control id. A source absent here has been told nothing yet. */
-export type RunningBySource = Readonly<Record<string, readonly string[]>>;
+export type RunningBySource = ReadonlyMap<string, readonly string[]>;
 
 /** The fields of an `apaevt_task` body (or a `running` snapshot row) this fold reads. */
 interface ILifecycleFields {
@@ -36,9 +39,10 @@ interface ILifecycleFields {
 /**
  * Fold one `apaevt_task` body into the project's running dev controls.
  *
- * - `running` (the snapshot a subscription is sent): the listed dev rows of
- *   the project replace every source's list; a source with no row is left
- *   untold, as before the snapshot.
+ * - `running` (the snapshot a subscription is sent) is the server's whole
+ *   answer: every source told before stays told, stopped unless the
+ *   snapshot lists it, and a listed source's controls are exactly the
+ *   listed ones.
  * - `begin` / `restart`: the control runs (a restart in place goes on).
  * - `end`: the control's run ended, whatever the reason; the source stays
  *   told, with an empty list when nothing else of it runs.
@@ -54,13 +58,14 @@ interface ILifecycleFields {
 export function foldRunningControls(running: RunningBySource, body: unknown, projectId: string): RunningBySource | null {
 	const fields = (body ?? {}) as ILifecycleFields;
 
-	// Step 1: the snapshot replaces the project's lists with its own rows
+	// Step 1: the snapshot is the whole answer: every told source stopped, then its listed controls running
 	if (fields.action === 'running') {
-		const next: Record<string, string[]> = {};
+		const next = new Map<string, string[]>();
+		for (const source of running.keys()) next.set(source, []);
 		for (const row of Array.isArray(fields.tasks) ? (fields.tasks as ILifecycleFields[]) : []) {
 			if (row.runKind === 'deploy' || row.projectId !== projectId) continue;
 			if (typeof row.source !== 'string' || typeof row.controlId !== 'string') continue;
-			(next[row.source] ??= []).push(row.controlId);
+			next.set(row.source, [...(next.get(row.source) ?? []), row.controlId]);
 		}
 		return next;
 	}
@@ -69,14 +74,22 @@ export function foldRunningControls(running: RunningBySource, body: unknown, pro
 	if (fields.action !== 'begin' && fields.action !== 'restart' && fields.action !== 'end') return null;
 	if (fields.runKind === 'deploy' || (fields.projectId ?? fields.project_id) !== projectId) return null;
 	if (typeof fields.source !== 'string' || typeof fields.controlId !== 'string') return null;
-	const current = running[fields.source] ?? [];
+	const source = fields.source;
+	const controlId = fields.controlId;
+	const current = running.get(source) ?? [];
 
 	// Step 3: it runs, or its run ended
+	const next = new Map(running);
 	if (fields.action === 'end') {
-		return { ...running, [fields.source]: current.filter((id) => id !== fields.controlId) };
+		next.set(
+			source,
+			current.filter((id) => id !== controlId)
+		);
+		return next;
 	}
-	if (current.includes(fields.controlId) && fields.source in running) return null;
-	return { ...running, [fields.source]: [...current, fields.controlId] };
+	if (running.has(source) && current.includes(controlId)) return null;
+	next.set(source, [...current, controlId]);
+	return next;
 }
 
 /**
@@ -88,6 +101,6 @@ export function foldRunningControls(running: RunningBySource, body: unknown, pro
  *   (the panel then reads its own feed and status).
  */
 export function isSourceRunning(running: RunningBySource, sourceId: string): boolean | undefined {
-	const controls = running[sourceId];
+	const controls = running.get(sourceId);
 	return controls === undefined ? undefined : controls.length > 0;
 }

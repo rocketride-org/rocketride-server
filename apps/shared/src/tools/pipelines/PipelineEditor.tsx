@@ -288,14 +288,14 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 	// The lifecycle channel beside that feed (R222): which dev controls of
 	// this project run, by source, from EVERY apaevt_task lifecycle event,
 	// stamped or the server's own, seeded by the running snapshot
-	const [runningBySource, setRunningBySource] = useState<RunningBySource>({});
+	const [runningBySource, setRunningBySource] = useState<RunningBySource>(() => new Map());
 	const [envKeys, setEnvKeys] = useState<string[]>([]);
 
 	const projectIdRef = useRef(projectId);
 	useEffect(() => {
 		projectIdRef.current = projectId;
 		// Another project's runs say nothing of this one's sources
-		setRunningBySource({});
+		setRunningBySource(new Map());
 	}, [projectId]);
 
 	useEffect(() => {
@@ -306,7 +306,7 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 				// Stale per-connection facts reset on (re)connect.
 				setStatusMap({});
 				setLiveLogEvents([]);
-				setRunningBySource({});
+				setRunningBySource(new Map());
 			}
 			setIsConnected(connected);
 			const url = cm.getHttpUrl();

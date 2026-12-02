@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import itertools
 import asyncio
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -800,6 +800,8 @@ async def test_s10_scoped_key_receives_no_events_from_runs_outside_its_scope():
         verify_permission=MagicMock(),
         send_event=AsyncMock(),
     )
+    # The real admission behind send_task_event, bound to the stand-in
+    conn._deliver_task_event = MethodType(MonitorCommands._deliver_task_event, conn)
     event = {'event': 'apaevt_task', 'body': {}}
 
     await MonitorCommands.send_task_event(conn, EVENT_TYPE.TASK, outside.key, event)

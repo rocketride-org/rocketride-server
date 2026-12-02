@@ -758,3 +758,38 @@ async def test_a_control_a_restart_moved_gets_no_end_from_the_engine_it_left(cat
         'restart',
     )
     assert [body['controlId'] for body in _bodies(listener)].count(control.key) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_lifecycle_event_queued_behind_a_snapshot_is_judged_by_the_session_it_meets(catalog, engines):
+    """The connection signed in as another account while the end waited behind its snapshot: the end is not sent."""
+    # A running control, and a subscribing connection whose snapshot delivery is held
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    listener = _task_listener(ts)
+    reached, release = asyncio.Event(), asyncio.Event()
+
+    async def held_first(event, id='', body=None):
+        """Every delivery; the first (the snapshot) held until the test lets it go."""
+        if not reached.is_set():
+            reached.set()
+            await release.wait()
+
+    listener.send_event = AsyncMock(side_effect=held_first)
+
+    # The end waits behind the snapshot, and the connection's session changes meanwhile
+    snapshot = asyncio.ensure_future(_subscribe_running(listener))
+    await asyncio.wait_for(reached.wait(), 5)
+    ended = asyncio.ensure_future(ts._announce_ended(control, 'user'))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    listener._account_info = _account('user-b')
+    release.set()
+    await asyncio.wait_for(asyncio.gather(snapshot, ended), 5)
+
+    # Only the snapshot reached it: user-b may not monitor user-a's run
+    sent = [
+        (call.kwargs.get('event') or call.args[0], (call.kwargs.get('body') or {}).get('action'))
+        for call in listener.send_event.await_args_list
+    ]
+    assert sent == [('apaevt_task', 'running')]

@@ -168,8 +168,9 @@ class MonitorCommands(DAPConn):
         # (``running``) or one task-lifecycle event (begin, end, restart), so
         # the two reach it in one order (R222): a snapshot built after an end
         # went out here never lists that run, and an event sent meanwhile
-        # follows the snapshot. Taken inside a control's lifecycle lock, never
-        # around one, so the two locks cannot wait on each other
+        # follows the snapshot and is admitted by the session it meets then.
+        # Taken inside a control's lifecycle lock, never around one, so the
+        # two locks cannot wait on each other
         self._task_order = asyncio.Lock()
 
     async def send_server_event(
@@ -246,7 +247,40 @@ class MonitorCommands(DAPConn):
         direct: bool = False,
     ) -> None:
         """
+        Forward a task event to this connection when its session admits it (``_deliver_task_event``).
+
+        A task-lifecycle event is admitted and sent in this connection's
+        lifecycle order (``_task_order``, R222): the session, permissions,
+        endpoint scope and subscription that admit it are read once the order
+        is held, with no await before the send, so an identity change while
+        it waited behind a snapshot is judged, never an earlier session's
+        answer. Every other event is delivered at once.
+
+        Args:
+            event_type (EVENT_TYPE): The type/category of the event being forwarded
+            key (str): The originating control's registry key
+            event (Dict[str, Any]): The event payload (``event`` and ``body``)
+            direct (bool): This connection OPENED the event's binding (plan 7.5)
+        """
+        if event_type & EVENT_TYPE.TASK:
+            async with self._task_order:
+                await self._deliver_task_event(event_type, key, event, direct)
+        else:
+            await self._deliver_task_event(event_type, key, event, direct)
+
+    async def _deliver_task_event(
+        self,
+        event_type: EVENT_TYPE,
+        key: str,
+        event: Dict[str, Any] = None,
+        direct: bool = False,
+    ) -> None:
+        """
         Forward a task event to subscribed monitors based on their subscription preferences.
+
+        Nothing here awaits before the send, so the checks below are the
+        session's answer when the event leaves (``send_task_event`` holds the
+        lifecycle order for a lifecycle event).
 
         This method implements the core event routing logic, checking if any
         monitors are subscribed to events for the specified task and whether
@@ -358,14 +392,10 @@ class MonitorCommands(DAPConn):
         if '*' in self._monitors:
             merged_preference |= self._monitors['*']
 
-        # Send once with the merged preference; a lifecycle event after (or
-        # before) this connection's snapshot, never across it (R222)
+        # Send once with the merged preference (a lifecycle event in this
+        # connection's order, held by send_task_event, R222)
         if merged_preference:
-            if event_type & EVENT_TYPE.TASK:
-                async with self._task_order:
-                    await _send_event(merged_preference)
-            else:
-                await _send_event(merged_preference)
+            await _send_event(merged_preference)
 
         return
 

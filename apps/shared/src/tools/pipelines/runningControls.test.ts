@@ -27,9 +27,14 @@ function lifecycle(action: string, controlId: string, extra: Record<string, unkn
 	return { action, name: 'Doc brain', projectId: PROJECT, project_id: PROJECT, source: 'chat', controlId, runKind: 'dev', ...extra };
 }
 
+/** The `running` snapshot of the given dev rows of the project. */
+function snapshot(...rows: Array<{ source: string; controlId: string; runKind?: string; projectId?: string }>): Record<string, unknown> {
+	return { action: 'running', tasks: rows.map((row) => ({ id: row.controlId, projectId: PROJECT, runKind: 'dev', ...row })) };
+}
+
 /** Fold a sequence of bodies from an empty state. */
 function foldAll(...bodies: unknown[]): RunningBySource {
-	let running: RunningBySource = {};
+	let running: RunningBySource = new Map();
 	for (const body of bodies) running = foldRunningControls(running, body, PROJECT) ?? running;
 	return running;
 }
@@ -54,7 +59,7 @@ describe('foldRunningControls', () => {
 
 	it('keeps a source running while another control of it runs', () => {
 		const running = foldAll(lifecycle('begin', 'c1'), lifecycle('begin', 'c2'), lifecycle('end', 'c1'));
-		assert.deepEqual(running.chat, ['c2']);
+		assert.deepEqual(running.get('chat'), ['c2']);
 		assert.equal(isSourceRunning(running, 'chat'), true);
 	});
 
@@ -63,25 +68,44 @@ describe('foldRunningControls', () => {
 	});
 
 	it('seeds from the running snapshot, the project\'s dev rows only', () => {
-		const snapshot = {
-			action: 'running',
-			tasks: [
-				{ id: 'a', projectId: PROJECT, source: 'chat', controlId: 'c1', runKind: 'dev' },
-				{ id: 'b', projectId: PROJECT, source: 'webhook', controlId: 'c2', runKind: 'deploy' },
-				{ id: 'c', projectId: 'other', source: 'chat', controlId: 'c3', runKind: 'dev' },
-			],
-		};
-		const running = foldAll(lifecycle('begin', 'old'), snapshot);
-		assert.deepEqual(running, { chat: ['c1'] });
+		const running = foldAll(
+			snapshot(
+				{ source: 'chat', controlId: 'c1' },
+				{ source: 'webhook', controlId: 'c2', runKind: 'deploy' },
+				{ source: 'chat', controlId: 'c3', projectId: 'other' }
+			)
+		);
+		assert.deepEqual(Object.fromEntries(running), { chat: ['c1'] });
 		assert.equal(isSourceRunning(running, 'webhook'), undefined);
+	});
+
+	it('keeps a source told stopped across a snapshot that does not list it', () => {
+		// A stamped begin, then the server's unstamped end, then an empty snapshot: still stopped, never untold
+		const running = foldAll(lifecycle('begin', 'c1'), lifecycle('end', 'c1'), snapshot());
+		assert.equal(isSourceRunning(running, 'chat'), false);
+	});
+
+	it('takes a snapshot\'s controls of a listed source as the whole list', () => {
+		const running = foldAll(lifecycle('begin', 'c1'), lifecycle('begin', 'c2'), snapshot({ source: 'chat', controlId: 'c2' }));
+		assert.deepEqual(running.get('chat'), ['c2']);
 	});
 
 	it('leaves a source it was told nothing of to the panel', () => {
 		assert.equal(isSourceRunning(foldAll(lifecycle('begin', 'c1')), 'webhook'), undefined);
 	});
 
+	it('treats sources named like object members as ordinary sources', () => {
+		for (const source of ['constructor', '__proto__', 'toString']) {
+			assert.equal(isSourceRunning(foldAll(), source), undefined, source);
+			const running = foldAll(lifecycle('begin', 'c1', { source }), lifecycle('end', 'c1', { source }));
+			assert.equal(isSourceRunning(running, source), false, source);
+			const seeded = foldAll(snapshot({ source, controlId: 'c9' }));
+			assert.deepEqual(seeded.get(source), ['c9'], source);
+		}
+	});
+
 	it('ignores deploy runs, other projects and bodies without a control', () => {
-		const running: RunningBySource = {};
+		const running: RunningBySource = new Map();
 		assert.equal(foldRunningControls(running, lifecycle('begin', 'c1', { runKind: 'deploy' }), PROJECT), null);
 		assert.equal(foldRunningControls(running, lifecycle('begin', 'c1', { projectId: 'other', project_id: 'other' }), PROJECT), null);
 		assert.equal(foldRunningControls(running, lifecycle('begin', undefined as unknown as string), PROJECT), null);
