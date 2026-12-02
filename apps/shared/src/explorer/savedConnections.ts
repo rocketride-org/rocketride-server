@@ -50,7 +50,7 @@ export type SavedConnectionsStatus = 'idle' | 'loading' | 'ready';
 
 /** What an app passes to its store. */
 export interface SavedConnectionsOptions<C extends SavedConnectionBase> {
-	/** The server-store file, e.g. `.workspace/rocketride.sql.json`; its folder is created on load. */
+	/** The server-store file, e.g. `.workspace/rocketride.sql.json`; its folder, if any, is created on load. */
 	storePath: string;
 	/** Prefix of the store's log lines, e.g. `[sql-ui]`. */
 	logPrefix: string;
@@ -118,7 +118,9 @@ export function newConnectionId(): string {
  */
 export function createSavedConnectionsStore<C extends SavedConnectionBase>(options: SavedConnectionsOptions<C>): ISavedConnectionsStore<C> {
 	const { storePath, logPrefix, accept } = options;
-	const storeDir = storePath.slice(0, storePath.lastIndexOf('/'));
+	// The file's folder; a file at the store root has none to create.
+	const slash = storePath.lastIndexOf('/');
+	const storeDir = slash > 0 ? storePath.slice(0, slash) : null;
 
 	let status: SavedConnectionsStatus = 'idle';
 	let connections: C[] = [];
@@ -183,7 +185,9 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 			status = 'loading';
 			notify();
 			// Ensure the app-data folder exists (idempotent; failure surfaces on write).
-			try { await client.fsMkdir(storeDir); } catch { /* already exists */ }
+			if (storeDir !== null) {
+				try { await client.fsMkdir(storeDir); } catch { /* already exists */ }
+			}
 			let list: C[] = [];
 			try {
 				const raw = (await client.fsReadJson(storePath)) as C[] | null | undefined;

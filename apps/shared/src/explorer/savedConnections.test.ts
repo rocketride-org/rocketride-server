@@ -151,6 +151,22 @@ describe('owner load', () => {
 		assert.equal(getSavedConnection('old'), undefined);
 	});
 
+	it('creates no folder for a file at the store root, and reads and writes that file', async () => {
+		const rootStore = createSavedConnectionsStore<SavedSqlConnection>({ storePath: 'rocketride.root.json', logPrefix: '[test]' });
+		const reads: string[] = [];
+		const fake = fakeStore([PIPE]);
+		const readJson = fake.client.fsReadJson;
+		(fake.client as { fsReadJson: (path: string) => Promise<unknown> }).fsReadJson = (path: string) => {
+			reads.push(path);
+			return readJson.call(fake.client, path);
+		};
+		await rootStore.load(fake.client);
+		assert.deepEqual(fake.mkdirs, []);
+		assert.deepEqual(reads, ['rocketride.root.json']);
+		rootStore.upsert(DIRECT);
+		assert.deepEqual(fake.writes, [['rocketride.root.json', [PIPE, DIRECT]]]);
+	});
+
 	it('lets only the newest of two overlapping loads land', async () => {
 		const older = fakeStore([PIPE], true);
 		const newer = fakeStore([DIRECT]);
