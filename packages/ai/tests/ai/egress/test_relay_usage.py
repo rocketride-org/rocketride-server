@@ -43,13 +43,14 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from ai.egress import http_relay
-from ai.egress.catalog import Catalog, Placement, Provider
 from ai.egress.core import ProxyCore
 from ai.egress.destination import DestinationRefused
 from ai.egress.http_relay import Traffic, create_http_app, create_upstream_client
 from ai.egress.identity import EngineRef, Grant, IdentityError
 from ai.egress.label import Label
 from ai.egress.usage import Usage
+
+from .types_fixture import BEARER, bearer, kind, types_of
 
 HEX = '0123456789abcdef0123456789abcdef'
 TOKEN = 'engine-token-1'
@@ -149,7 +150,7 @@ def stack():
             return EngineRef('e1')
 
         async def grant(self, engine, label, provider):
-            return Grant(label.control_id, label.account, provider, origin, 'sk-REAL')
+            return Grant(label.control_id, label.account, provider, origin, {'apikey': 'sk-REAL'})
 
     metered = []
     told = threading.Event()
@@ -164,10 +165,8 @@ def stack():
         return create_upstream_client(http2=False)
 
     client = core.call(make_client(), 5)
-    catalog = Catalog(
-        [Provider('openai', Placement('header', 'authorization', 'Bearer '), usage='openai', include_usage=True)]
-    )
-    app = create_http_app(identity=Identity(), catalog=catalog, client=client, meter=meter)
+    types = types_of(openai=bearer(usage='openai', includeUsage=True))
+    app = create_http_app(identity=Identity(), types=types, client=client, meter=meter)
     proxy = core.add_http_app('http', app, '127.0.0.1')
     try:
         yield {'proxy': f'http://127.0.0.1:{proxy.port}', 'metered': metered, 'told': told, 'origin': origin}
@@ -393,13 +392,13 @@ async def _relay_directly(mode):
             return EngineRef('e1')
 
         async def grant(self, engine, label, provider):
-            return Grant(label.control_id, label.account, provider, 'https://provider.example', 'sk-REAL')
+            return Grant(label.control_id, label.account, provider, 'https://provider.example', {'apikey': 'sk-REAL'})
 
     metered = []
     client = httpx.AsyncClient(transport=httpx.MockTransport(provider))
     app = create_http_app(
         identity=Identity(),
-        catalog=Catalog([Provider('openai', Placement('header', 'authorization', 'Bearer '), usage='openai')]),
+        types=types_of(openai=bearer(usage='openai')),
         client=client,
         meter=lambda grant, traffic: metered.append(traffic),
     )
@@ -491,7 +490,7 @@ def test_the_usage_in_a_chunk_the_engine_hung_up_on_is_still_metered():
 SECRET = 'sk-REAL-audit'
 
 
-async def _through(provider, path, *, placement, origin, headers=None, content=None, include_usage=False):
+async def _through(provider, path, *, auth, origin, headers=None, content=None, include_usage=False):
     """
     One POST through the relay's app, the provider a stand-in transport.
 
@@ -509,13 +508,13 @@ async def _through(provider, path, *, placement, origin, headers=None, content=N
             return EngineRef('e7')
 
         async def grant(self, engine, label, name):
-            return Grant(label.control_id, label.account, name, origin, SECRET)
+            return Grant(label.control_id, label.account, name, origin, {'apikey': SECRET})
 
     metered = []
     client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
     app = create_http_app(
         identity=Identity(),
-        catalog=Catalog([Provider('acme', placement, usage='openai', include_usage=include_usage)]),
+        types=types_of(acme=kind(auth, usage='openai', includeUsage=include_usage)),
         client=client,
         meter=lambda grant, traffic: metered.append(traffic),
     )
@@ -537,7 +536,7 @@ def test_the_audit_line_holds_no_key_label_query_header_or_body():
         _through(
             provider,
             f'/h/acme/v1/{label}/items?key={label}&q=private-query',
-            placement=Placement('query', 'key'),
+            auth=[{'type': 'query', 'name': 'key', 'value': '$apikey'}],
             origin='https://someone:origin-password@provider.example/base',
             headers={'x-rr-engine': TOKEN, 'x-private': 'private-header'},
             content=b'private-body',
@@ -599,7 +598,7 @@ def test_an_upstream_not_reached_is_still_metered_with_the_proxys_status(failure
         _through(
             provider,
             '/h/acme/v1/items',
-            placement=Placement('header', 'authorization', 'Bearer '),
+            auth=BEARER,
             origin='https://provider.example',
             headers={'x-rr-credential': str(Label(HEX, 'work')), 'x-rr-engine': TOKEN},
             content=b'{}',
@@ -622,7 +621,7 @@ def test_a_prepared_body_refused_before_sending_counts_no_bytes_out():
         _through(
             provider,
             '/h/acme/v1/chat/completions',
-            placement=Placement('header', 'authorization', 'Bearer '),
+            auth=BEARER,
             origin='https://provider.example',
             headers={
                 'x-rr-credential': str(Label(HEX, 'work')),

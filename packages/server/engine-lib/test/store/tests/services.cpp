@@ -682,9 +682,10 @@ TEST_CASE("store::Services::secureParameters") {
 }
 
 //-----------------------------------------------------------------------------
-// A node's "credentials" block rides the schema with its fields expanded like
-// the node's own, each at its path from the credential's root. The fields are
-// kept in the keyring, so none is the node config's secret or a parameter
+// A node's "credentials" block that declares a type of its own rides the
+// schema resolved: its fields expanded like the node's own, each at its path
+// from the credential's root. The fields are kept in the keyring, so none is
+// the node config's secret or a parameter
 //-----------------------------------------------------------------------------
 TEST_CASE("store::Services::credentials") {
     const auto definitions = R"({
@@ -711,7 +712,11 @@ TEST_CASE("store::Services::credentials") {
     auto declared = fixture(definitions, properties);
     declared["credentials"] = R"({
         "type": "fixture",
+        "label": "Fixture",
+        "description": ["A fixture ", "service."],
         "properties": ["fx.url", "fx.auth"],
+        "origin": "$url",
+        "auth": [{ "type": "header", "name": "authorization", "value": "Bearer $apikey" }],
         "scopes": ["read", { "field": "collection" }]
     })"_json;
 
@@ -720,9 +725,15 @@ TEST_CASE("store::Services::credentials") {
     const auto &schema = def->serviceSchema;
     const auto &block = schema["credentials"];
 
-    SECTION("the block rides the schema, its type and scopes as authored") {
+    SECTION(
+        "the block rides the schema: the type resolved, the scopes as "
+        "authored") {
         REQUIRE(block.isObject());
         CHECK(block["type"] == "fixture");
+        CHECK(block["label"] == "Fixture");
+        CHECK(block["description"] == "A fixture service.");
+        CHECK(block["origin"] == "$url");
+        CHECK(block["auth"] == declared["credentials"]["auth"]);
         CHECK(block["scopes"] == declared["credentials"]["scopes"]);
         REQUIRE(block["properties"].size() == 2u);
     }
@@ -784,6 +795,691 @@ TEST_CASE("store::Services::credentials") {
         twice["credentials"]["properties"].append("fx.url");
         REQUIRE_ERROR(resolveFixture(twice), Ec::InvalidParam,
                       "Duplicate property name url in");
+    }
+}
+
+//-----------------------------------------------------------------------------
+// Credential types (services.cpp, "Credential types"): the shared ones from
+// core/services.credentials.json, a node's block that references one or
+// declares its own, and the schema a type is held to
+//-----------------------------------------------------------------------------
+namespace {
+
+// A fixture node whose credentials block is the given one
+json::Value credentialNode(const json::Value &block) {
+    auto node = fixture(R"js({
+        "fx.url": { "type": "string", "title": "Server" },
+        "fx.apikey": { "type": "string", "title": "Key", "secret": true },
+        "fx.scopes": { "type": "array", "title": "Allowed", "item": { "name": "one", "type": "string" } },
+        "fx.collection": { "type": "string", "title": "Collection" }
+    })js"_json,
+                        R"js(["fx.collection"])js"_json);
+    node["credentials"] = block;
+    return node;
+}
+
+// A valid type a node declares for itself, which a test breaks one member of
+json::Value ownType() {
+    return R"js({
+        "type": "fixture_own",
+        "label": "Own",
+        "properties": ["fx.url", "fx.apikey", "fx.scopes"],
+        "origin": "$url",
+        "auth": [{ "type": "header", "name": "authorization", "value": "Bearer $apikey" }],
+        "allow": [{ "url": "^/c/($scopes)(/|$)", "method": ["GET", "POST"] }],
+        "deny": [{ "method": "DELETE", "header": { "x-mode": "^admin$" } }],
+        "scopes": [{ "field": "collection" }]
+    })js"_json;
+}
+
+// The error, if any, as text
+Text refusal(const Error &ccode) {
+    return ccode ? Text{ccode.message()} : Text{};
+}
+
+// Writes a fixture directory: file path (relative) -> its JSON text
+file::Path writeFixture(
+    const char *name,
+    std::initializer_list<std::pair<const char *, TextView>> files) {
+    const auto root = testPath() / name;
+    for (const auto &[relative, text] : files) {
+        const auto path = root / relative;
+        const auto parent = path.parent();
+        if (!file::exists(root)) REQUIRE_NO_ERROR(file::mkdir(root));
+        if (!file::exists(parent)) REQUIRE_NO_ERROR(file::mkdir(parent));
+        REQUIRE_NO_ERROR(file::put(path, text));
+    }
+    return root;
+}
+
+}  // namespace
+
+TEST_CASE("store::Services::credentialTypes") {
+    auto types = IServices::getCredentialTypes();
+    REQUIRE_NO_ERROR(types);
+
+    SECTION("the shared file loads: the 22 providers of the egress catalog") {
+        for (const auto *name : {"openai",
+                                 "anthropic",
+                                 "gemini",
+                                 "mistral",
+                                 "xai",
+                                 "perplexity",
+                                 "deepseek",
+                                 "zai",
+                                 "moonshot",
+                                 "gmi",
+                                 "minimax",
+                                 "qianfan",
+                                 "dashscope",
+                                 "nebius",
+                                 "openai_compatible",
+                                 "cohere",
+                                 "rime",
+                                 "elevenlabs",
+                                 "discord",
+                                 "discord_gateway",
+                                 "qdrant",
+                                 "pipedrive"}) {
+            INFO(name);
+            REQUIRE(types->isMember(name));
+            const auto &type = (*types)[name];
+            CHECK(type["type"] == name);
+            CHECK(type["label"].isString());
+            CHECK(type["description"].isString());
+            CHECK(type["origin"].isString());
+            CHECK(type["auth"].isArray());
+            REQUIRE(type["properties"].isArray());
+            for (const auto &field : type["properties"])
+                CHECK(field["path"].isString());
+        }
+    }
+
+    SECTION("a shared type comes back resolved") {
+        const auto &openai = (*types)["openai"];
+        CHECK(openai["label"] == "OpenAI");
+        CHECK(openai["origin"] == "https://api.openai.com");
+        CHECK(openai["clientBase"] == "/v1");
+        CHECK(openai["usage"] == "openai");
+        CHECK(openai["includeUsage"] == true);
+        REQUIRE(openai["auth"].size() == 1u);
+        CHECK(openai["auth"][0]["type"] == "header");
+        CHECK(openai["auth"][0]["name"] == "authorization");
+        CHECK(openai["auth"][0]["value"] == "Bearer $apikey");
+        REQUIRE(openai["properties"].size() == 1u);
+        const auto &apikey = openai["properties"][0];
+        CHECK(apikey["name"] == "apikey");
+        CHECK(apikey["path"] == "apikey");
+        CHECK(apikey["secret"] == true);
+        CHECK(apikey["title"] == "API key");
+
+        const auto &qdrant = (*types)["qdrant"];
+        CHECK(qdrant["origin"] == "$url");
+        REQUIRE(qdrant["properties"].size() == 3u);
+        CHECK(qdrant["properties"][0]["path"] == "url");
+        CHECK(qdrant["properties"][1]["path"] == "apikey");
+        CHECK(qdrant["properties"][2]["path"] == "scopes");
+        CHECK(qdrant["properties"][2]["item"]["path"] == "scopes[].collection");
+        REQUIRE(qdrant["allow"].size() == 1u);
+        CHECK(qdrant["allow"][0]["url"] == "^/collections/($scopes)(/|$)");
+
+        const auto &gateway = (*types)["discord_gateway"]["auth"][0];
+        CHECK(gateway["type"] == "frame");
+        CHECK(gateway["pointer"] == "/d/token");
+        CHECK(gateway["when"]["/op"] == R"js([2, 6])js"_json);
+
+        CHECK((*types)["pipedrive"]["auth"][0]["type"] == "query");
+        CHECK((*types)["pipedrive"]["auth"][0]["name"] == "api_token");
+    }
+
+    SECTION("a node that references a shared type carries it resolved") {
+        auto def = resolveDefinition(credentialNode(
+            R"js({ "type": "qdrant", "scopes": [{ "field": "collection" }] })js"_json));
+        REQUIRE_NO_ERROR(def);
+        const auto &block = def->serviceSchema["credentials"];
+        CHECK(block["type"] == "qdrant");
+        CHECK(block["label"] == "Qdrant");
+        CHECK(block["description"] == (*types)["qdrant"]["description"]);
+        CHECK(block["origin"] == "$url");
+        CHECK(block["auth"] == (*types)["qdrant"]["auth"]);
+        CHECK(block["allow"] == (*types)["qdrant"]["allow"]);
+        CHECK(block["properties"] == (*types)["qdrant"]["properties"]);
+        CHECK(block["scopes"] == R"js([{ "field": "collection" }])js"_json);
+
+        // The node's own properties are its own
+        REQUIRE(def->serviceSchema["properties"].size() == 1u);
+        CHECK(def->serviceSchema["properties"][0]["path"] == "collection");
+        CHECK(def->secureParameters.empty());
+    }
+
+    SECTION("a node that declares a type of its own carries it resolved") {
+        auto def = resolveDefinition(credentialNode(ownType()));
+        REQUIRE_NO_ERROR(def);
+        const auto &block = def->serviceSchema["credentials"];
+        CHECK(block["type"] == "fixture_own");
+        CHECK(block["label"] == "Own");
+        CHECK(block["allow"] == ownType()["allow"]);
+        CHECK(block["deny"] == ownType()["deny"]);
+        REQUIRE(block["properties"].size() == 3u);
+        CHECK(block["properties"][2]["path"] == "scopes");
+        CHECK(block["scopes"] == ownType()["scopes"]);
+    }
+
+    SECTION("a reference names a shared type and nothing else") {
+        auto unknown = resolveDefinition(
+            credentialNode(R"js({ "type": "fixture_none" })js"_json));
+        REQUIRE_ERROR(unknown, Ec::InvalidParam,
+                      "references the type fixture_none");
+
+        auto extra = resolveDefinition(
+            credentialNode(R"js({ "type": "qdrant", "bogus": 1 })js"_json));
+        REQUIRE_ERROR(extra, Ec::InvalidParam,
+                      "has the unknown member \"bogus\"");
+
+        auto badName = resolveDefinition(
+            credentialNode(R"js({ "type": "Qdrant" })js"_json));
+        REQUIRE_ERROR(badName, Ec::InvalidParam, "names no \"type\"");
+    }
+
+    SECTION("a node that declares a shared type again is refused") {
+        auto again = ownType();
+        again["type"] = "openai";
+        auto refused = resolveDefinition(credentialNode(again));
+        REQUIRE_ERROR(
+            refused, Ec::InvalidParam,
+            "The credential type openai is declared by the shared file");
+        CHECK(refusal(refused.ccode()).contains("services.credentials.json"));
+        CHECK(refusal(refused.ccode()).contains("fixture/services.json"));
+    }
+
+    SECTION("a type's schema is checked") {
+        // Each breaks one member of a valid type; the refusal says what
+        const std::vector<std::pair<json::Value, const char *>> broken{
+            {R"js({ "label": null })js"_json, "has no \"label\""},
+            {R"js({ "bogus": 1 })js"_json, "has the unknown member \"bogus\""},
+            {R"js({ "description": { "a": 1 } })js"_json,
+             "\"description\" that is not text"},
+            {R"js({ "properties": [] })js"_json, "lists no \"properties\""},
+            {R"js({ "properties": [{ "name": "url" }] })js"_json,
+             "\"properties\" that are not property definition names"},
+            {R"js({ "origin": null })js"_json, "has no \"origin\""},
+            {R"js({ "origin": "https://api.example.com/v1" })js"_json,
+             "has an origin that is neither"},
+            {R"js({ "origin": "https://user@api.example.com" })js"_json,
+             "has an origin that is neither"},
+            {R"js({ "origin": "https://api.example.com:0" })js"_json,
+             "has an origin that is neither"},
+            {R"js({ "origin": "ftp://api.example.com" })js"_json,
+             "has an origin that is neither"},
+            {R"js({ "origin": "http://api.example.com" })js"_json,
+             "is plain http"},
+            {R"js({ "origin": "$url/v1" })js"_json,
+             "has an origin that is neither"},
+            {R"js({ "origin": "$nope" })js"_json,
+             "reads $nope, which is none of its fields"},
+            {R"js({ "auth": [] })js"_json, "lists no \"auth\""},
+            {R"js({ "auth": [{ "type": "cookie", "value": "$apikey" }] })js"_json,
+             "not header, query, url, frame or sign"},
+            {R"js({ "auth": [{ "type": "header", "value": "$apikey" }] })js"_json,
+             "names no header"},
+            {R"js({ "auth": [{ "type": "header", "name": "a b", "value": "$apikey" }] })js"_json,
+             "names no header"},
+            {R"js({ "auth": [{ "type": "query", "name": "k", "value": "$apikey", "prefix": "x" }] })js"_json,
+             "has the unknown member \"prefix\""},
+            {R"js({ "auth": [{ "type": "header", "name": "a", "value": "Bearer $" }] })js"_json,
+             "has a \"$\" that names no field"},
+            {R"js({ "auth": [{ "type": "header", "name": "a", "value": "Bearer ${apikey}" }] })js"_json,
+             "has a \"$\" that names no field"},
+            {R"js({ "auth": [{ "type": "header", "name": "a", "value": "Bearer $nope" }] })js"_json,
+             "reads $nope, which is none of its fields"},
+            {R"js({ "auth": [{ "type": "frame", "pointer": "/d/token", "value": "$apikey" }] })js"_json,
+             "says in no \"when\""},
+            {R"js({ "auth": [{ "type": "frame", "pointer": "d", "value": "$apikey", "when": { "/op": [2] } }] })js"_json,
+             "names no JSON pointer"},
+            {R"js({ "auth": [{ "type": "sign", "sign": "AWS" }] })js"_json,
+             "names no signer"},
+            {R"js({ "auth": [{ "type": "sign", "sign": "aws-sigv4", "values": { "key": "$nope" } }] })js"_json,
+             "reads $nope"},
+            {R"js({ "allow": {} })js"_json, "is not a list of rules"},
+            {R"js({ "allow": [{}] })js"_json,
+             "a rule that is not {url, method, header}"},
+            {R"js({ "allow": [{ "path": "^/" }] })js"_json,
+             "has a rule with the unknown member \"path\""},
+            {R"js({ "allow": [{ "url": "/c/($scopes)" }] })js"_json,
+             "is not anchored"},
+            {R"js({ "allow": [{ "url": "^/a|/b" }] })js"_json,
+             "has an alternative outside a group"},
+            {R"js({ "allow": [{ "url": "^/(a)\\1" }] })js"_json,
+             "uses a backreference"},
+            {R"js({ "allow": [{ "url": "^/(?=a)" }] })js"_json,
+             "uses a (? form other than (?:"},
+            {R"js({ "allow": [{ "url": "^/c/$scopes" }] })js"_json,
+             "must hold $scopes as a whole group"},
+            {R"js({ "allow": [{ "url": "^/c/(x$scopes)" }] })js"_json,
+             "must hold $scopes as a whole group"},
+            {R"js({ "allow": [{ "url": "^/c/[$scopes]" }] })js"_json,
+             "must hold $scopes as a whole group"},
+            {R"js({ "allow": [{ "url": "^/c/($apikey)" }] })js"_json,
+             "a rule may name only $scopes"},
+            {R"js({ "allow": [{ "url": "^/c/(" }] })js"_json,
+             "leaves a group or a class open"},
+            {R"js({ "allow": [{ "url": "^/c/[z-a]" }] })js"_json,
+             "is not a regular expression"},
+            {R"js({ "deny": [{ "method": "delete" }] })js"_json,
+             "upper-case METHOD"},
+            {R"js({ "deny": [{ "method": [] }] })js"_json,
+             "not a METHOD or a list of them"},
+            {R"js({ "deny": [{ "header": { "x-mode": "admin" } }] })js"_json,
+             "is not anchored"},
+            {R"js({ "deny": [{ "header": { "x mode": "^admin" } }] })js"_json,
+             "which is no header name"},
+            {R"js({ "includeUsage": true })js"_json,
+             "has \"includeUsage\", which the proxy does for the openai usage "
+             "parser only"},
+            {R"js({ "usage": "Open AI" })js"_json,
+             "\"usage\" that names no usage parser the proxy runs"},
+            {R"js({ "authorize": 1 })js"_json,
+             "\"authorize\" that names no built-in"},
+            {R"js({ "clientBase": "v1" })js"_json,
+             "\"clientBase\" that is not a path"},
+            {R"js({ "scopes": "collection" })js"_json,
+             "\"scopes\" that are not a list"},
+            // What the egress proxy refuses (credential_types.py, rules.py)
+            {R"js({ "allow": [] })js"_json,
+             "names no rule - leave \"allow\" out to allow every request"},
+            {R"js({ "deny": [{ "header": { "x-mode": "^($scopes)$" } }] })js"_json,
+             "has a header x-mode that names $scopes, which stands only in a "
+             "url"},
+            {R"js({ "allow": [{ "url": "^/c/", "header": { "x-c": "^(?:$scopes)$" } }] })js"_json,
+             "has a header x-c that names $scopes"},
+            {R"js({ "auth": [{ "type": "url", "value": "bot$apikey" }] })js"_json,
+             "has the url value \"bot$apikey\", which is not a path prefix "
+             "starting with \"/\""},
+            {R"js({ "auth": [{ "type": "url", "value": "/bot$apikey?x=1" }] })js"_json,
+             "which is not a path prefix starting with \"/\" and holding no ? "
+             "or #"},
+            {R"js({ "auth": [{ "type": "url", "value": "/a$apikey" }, { "type": "url", "value": "/b$apikey" }] })js"_json,
+             "has more than one url placement"},
+            {R"js({ "auth": [{ "type": "frame", "pointer": "/d/token", "value": "$apikey", "when": { "/op": [2] } },
+                             { "type": "header", "name": "a", "value": "$apikey" }] })js"_json,
+             "takes its credential in a frame and somewhere else"},
+            {R"js({ "auth": [{ "type": "header", "name": "Host", "value": "$apikey" }] })js"_json,
+             "names the header \"Host\", which the proxy writes itself"},
+            {R"js({ "auth": [{ "type": "header", "name": "X-RR-Credential", "value": "$apikey" }] })js"_json,
+             "names the header \"X-RR-Credential\", which the proxy writes "
+             "itself"},
+            {R"js({ "auth": [{ "type": "header", "name": "proxy-authorization", "value": "$apikey" }] })js"_json,
+             "which the proxy writes itself"},
+            {R"js({ "auth": [{ "type": "frame", "pointer": "/d/token", "value": "$apikey", "when": { "/op": [2] } }] })js"_json,
+             "takes its credential in a frame, so its origin is a fixed "
+             "https://host[:port], not a \"$field\""},
+            {R"js({ "clientBase": "/v1 beta" })js"_json,
+             "\"clientBase\" that is not a path starting with / and holding no "
+             "space, ? or #"},
+            {R"js({ "clientBase": "/v1?x=1" })js"_json,
+             "holding no space, ? or #"},
+            {R"js({ "clientBase": "/v1#x" })js"_json,
+             "holding no space, ? or #"},
+            {R"js({ "clientBase": "/v1 " })js"_json,
+             "holding no space, ? or #"},
+            {R"js({ "clientBase": "/v1　" })js"_json,
+             "holding no space, ? or #"},
+            {R"js({ "usage": "cohere" })js"_json,
+             "\"usage\" that names no usage parser the proxy runs (openai, "
+             "anthropic or gemini)"},
+            {R"js({ "usage": "anthropic", "includeUsage": true })js"_json,
+             "which the proxy does for the openai usage parser only"},
+            {R"js({ "usage": "", "includeUsage": true })js"_json,
+             "which the proxy does for the openai usage parser only"},
+            {R"js({ "usage": 1 })js"_json,
+             "\"usage\" that names no usage parser the proxy runs"},
+            {R"js({ "clientBase": 1 })js"_json,
+             "\"clientBase\" that is not a path starting with /"},
+        };
+        for (const auto &[change, expected] : broken) {
+            auto type = ownType();
+            for (const auto &member : change.getMemberNames()) {
+                if (change[member].isNull())
+                    type.removeMember(member);
+                else
+                    type[member] = change[member];
+            }
+            INFO(_ts(change.toStyledString(), " -> ", expected));
+            auto refused = resolveDefinition(credentialNode(type));
+            REQUIRE_FALSE(refused);
+            CHECK(refusal(refused.ccode()).contains(expected));
+        }
+
+        // A rule's $scopes needs the connection's scopes field
+        auto unscoped = ownType();
+        unscoped["properties"] = R"js(["fx.url", "fx.apikey"])js"_json;
+        auto refused = resolveDefinition(credentialNode(unscoped));
+        REQUIRE_ERROR(refused, Ec::InvalidParam,
+                      "has a rule naming $scopes but no \"scopes\" field");
+
+        // ... at the top of the type, where the egress proxy reads it: a
+        // "scopes" inside a group (path limits.scopes) is not it
+        auto grouped = credentialNode(ownType());
+        grouped["propertyDefinitions"]["fx.limits"] =
+            R"js({ "title": "Limits", "properties": ["fx.scopes"] })js"_json;
+        grouped["credentials"]["properties"] =
+            R"js(["fx.url", "fx.apikey", "fx.limits"])js"_json;
+        auto buried = resolveDefinition(grouped);
+        REQUIRE_ERROR(buried, Ec::InvalidParam,
+                      "has a rule naming $scopes but no \"scopes\" field at "
+                      "its top level");
+
+        // What the checks accept, and the egress proxy serves: a header, a
+        // query parameter and one url placement together, an empty deny
+        // list, a header rule with no $scopes
+        auto valid = ownType();
+        valid["origin"] = "http://127.0.0.1:8080";
+        valid["allow"] = R"js([
+            { "url": "^/c/(?:$scopes)(/|$)" },
+            { "url": "^/v1/(models|embeddings)\\.json$", "header": { "x-mode": "^read$" } }
+        ])js"_json;
+        valid["deny"] = R"js([])js"_json;
+        valid["auth"] = R"js([
+            { "type": "header", "name": "authorization", "value": "Bearer $apikey" },
+            { "type": "query", "name": "key", "value": "$apikey" },
+            { "type": "url", "value": "/bot$apikey" }
+        ])js"_json;
+        valid["usage"] = "openai";
+        valid["includeUsage"] = true;
+        valid["clientBase"] = "/v1";
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(valid)));
+
+        // A frame type: its credential in frames only, from a fixed origin
+        auto framed = ownType();
+        framed["origin"] = "https://gateway.example.com";
+        framed["auth"] = R"js([
+            { "type": "frame", "pointer": "/d/token", "value": "$apikey", "when": { "/op": [2, 6] } }
+        ])js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(framed)));
+
+        // The other usage parsers the proxy runs, which ask no stream
+        for (const auto *kind : {"anthropic", "gemini"}) {
+            auto parsed = ownType();
+            parsed["usage"] = kind;
+            parsed["clientBase"] = "/api/paas/v4";
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(parsed)));
+        }
+
+        // An empty usage or base path is none, as the proxy reads it
+        auto empty = ownType();
+        empty["usage"] = "";
+        empty["clientBase"] = "";
+        auto emptyDef = resolveDefinition(credentialNode(empty));
+        REQUIRE_NO_ERROR(emptyDef);
+        CHECK(emptyDef->serviceSchema["credentials"]["usage"] == "");
+        CHECK(emptyDef->serviceSchema["credentials"]["clientBase"] == "");
+
+        // A signer and the OAuth flows are named built-ins: the engine reads
+        // their shape, and the proxy keeps a type that needs one it does not
+        // run yet out of its table, with that reason (credential_types.py)
+        auto builtins = ownType();
+        builtins["auth"] = R"js([
+            { "type": "sign", "sign": "aws-sigv4", "values": { "secret": "$apikey" } }
+        ])js"_json;
+        builtins["authorize"] = "google";
+        builtins["token"] = "google";
+        builtins["refresh"] = "google";
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(builtins)));
+    }
+
+    SECTION("a rule std::regex would compile too deep is refused first") {
+        // "^" + prefix, then count copies of c, then suffix
+        const auto pattern = [](const char *prefix, size_t count, char c,
+                                const char *suffix = "") {
+            return _ts("^", prefix, std::string(count, c), suffix);
+        };
+
+        // Longer than 1024 characters
+        auto longRule = ownType();
+        longRule["allow"][0]["url"] = pattern("/", 1100, 'a');
+        REQUIRE_ERROR(resolveDefinition(credentialNode(longRule)),
+                      Ec::InvalidParam,
+                      "has a url of 1102 characters: a pattern is at most "
+                      "1024");
+
+        // Groups nested deeper than 64
+        auto deepRule = ownType();
+        deepRule["allow"][0]["url"] =
+            pattern("", 65, '(', _ts("a", std::string(65, ')')).c_str());
+        REQUIRE_ERROR(resolveDefinition(credentialNode(deepRule)),
+                      Ec::InvalidParam, "nests groups deeper than 64 levels");
+
+        // A header's pattern is held to the same limits
+        auto longHeader = ownType();
+        longHeader["deny"][0]["header"]["x-mode"] = pattern("", 1100, 'a');
+        REQUIRE_ERROR(resolveDefinition(credentialNode(longHeader)),
+                      Ec::InvalidParam,
+                      "has a header x-mode of 1101 characters");
+
+        // At both limits a rule is accepted
+        auto atLimits = ownType();
+        atLimits["allow"] = json::Value{json::arrayValue};
+        atLimits["allow"].append(json::Value{});
+        atLimits["allow"][0]["url"] = pattern("/", 1022, 'a');
+        atLimits["allow"].append(json::Value{});
+        atLimits["allow"][1]["url"] =
+            pattern("", 64, '(', _ts("a", std::string(64, ')')).c_str());
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(atLimits)));
+
+        // And so are the shared Qdrant type's own rules
+        auto qdrantRules = ownType();
+        qdrantRules.removeMember("deny");
+        for (const auto *key : {"allow", "deny"})
+            if ((*types)["qdrant"].isMember(key))
+                qdrantRules[key] = (*types)["qdrant"][key];
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(qdrantRules)));
+    }
+
+    SECTION("custom services: a declared type is seen by its call only") {
+        auto own = customNode("custom_own");
+        own["propertyDefinitions"] =
+            credentialNode(ownType())["propertyDefinitions"];
+        own["credentials"] = ownType();
+        {
+            auto scope = IServices::withCustomServices(customList({own}));
+            REQUIRE_NO_ERROR(scope);
+            auto seen = IServices::getCredentialTypes();
+            REQUIRE_NO_ERROR(seen);
+            REQUIRE(seen->isMember("fixture_own"));
+            CHECK((*seen)["fixture_own"]["label"] == "Own");
+            CHECK_FALSE((*seen)["fixture_own"].isMember("scopes"));
+            CHECK(seen->isMember("openai"));
+        }
+        auto after = IServices::getCredentialTypes();
+        REQUIRE_NO_ERROR(after);
+        CHECK_FALSE(after->isMember("fixture_own"));
+    }
+
+    SECTION("custom services: a redeclared type is refused") {
+        // A shared one
+        auto shared = customNode("custom_shared");
+        shared["propertyDefinitions"] =
+            credentialNode(ownType())["propertyDefinitions"];
+        shared["credentials"] = ownType();
+        shared["credentials"]["type"] = "openai";
+        auto refused = IServices::withCustomServices(customList({shared}));
+        REQUIRE_FALSE(refused);
+        CHECK(refusal(refused.ccode())
+                  .contains("is declared by the shared file"));
+        CHECK(refusal(refused.ccode())
+                  .contains("the custom service custom_shared"));
+
+        // One two of them declare: both are named
+        auto first = customNode("custom_twice_a");
+        first["propertyDefinitions"] = shared["propertyDefinitions"];
+        first["credentials"] = ownType();
+        auto second = first;
+        second["protocol"] = "custom_twice_b://";
+        auto twice = IServices::withCustomServices(customList({first, second}));
+        REQUIRE_FALSE(twice);
+        CHECK(refusal(twice.ccode())
+                  .contains(
+                      "The credential type fixture_own is declared by the "
+                      "custom service "
+                      "custom_twice_a and the custom service custom_twice_b"));
+
+        // Each alone is accepted
+        REQUIRE(IServices::withCustomServices(customList({first})));
+    }
+
+    // The walk settles the types once it is done: a refused directory
+    // registers nothing, and the error names every file involved
+    SECTION("the walk: an unknown member of a property definition file") {
+        const auto root = writeFixture(
+            "credential-types-unknown",
+            {{"core/services.extra.json",
+              R"js({ "propertyDefinitions": {}, "bogus": {} })js"}});
+        const auto ccode = IServices::loadServices(root, (Text) "*");
+        REQUIRE_ERROR(ccode, Ec::InvalidJson, "Unknown member bogus");
+        CHECK(refusal(ccode).contains("services.extra.json"));
+    }
+
+    SECTION("the walk: a malformed shared type names its file") {
+        const auto root = writeFixture(
+            "credential-types-malformed",
+            {{"core/services.credentials.json",
+              R"js({ "credentials": { "fxbroken": { "label": "Broken",
+                   "properties": ["credential.apikey"], "origin": "https://x.example.com",
+                   "auth": [{ "type": "header", "name": "a", "value": "$nope" }] } } })js"}});
+        const auto ccode = IServices::loadServices(root, (Text) "*");
+        REQUIRE_ERROR(ccode, Ec::InvalidParam,
+                      "The credential type fxbroken in");
+        CHECK(refusal(ccode).contains("reads $nope"));
+        auto after = IServices::getCredentialTypes();
+        REQUIRE_NO_ERROR(after);
+        CHECK_FALSE(after->isMember("fxbroken"));
+    }
+
+    SECTION(
+        "the walk: a second shared file declaring a type is refused, naming "
+        "both") {
+        const auto root =
+            writeFixture("credential-types-shared-twice",
+                         {{"core/services.credentials.json",
+                           R"js({ "credentials": { "openai": { "label": "Again",
+                   "properties": ["credential.apikey"], "origin": "https://x.example.com",
+                   "auth": [{ "type": "header", "name": "a", "value": "$apikey" }] } } })js"}});
+        const auto ccode = IServices::loadServices(root, (Text) "*");
+        REQUIRE_ERROR(ccode, Ec::InvalidParam,
+                      "The credential type openai is declared by");
+        CHECK(refusal(ccode).contains("credential-types-shared-twice"));
+        CHECK(refusal(ccode).contains("nodes"));
+        auto after = IServices::getCredentialTypes();
+        REQUIRE_NO_ERROR(after);
+        CHECK((*after)["openai"]["label"] == "OpenAI");
+    }
+
+    SECTION(
+        "the walk: a node declaring a shared type is refused; the shared "
+        "file's "
+        "stands") {
+        const auto root = writeFixture(
+            "credential-types-node-redeclares",
+            {{"fx_node/services.json",
+              R"js({ "protocol": "fxredeclare://", "properties": [],
+                   "credentials": { "type": "openai", "label": "Mine",
+                     "properties": ["credential.apikey"], "origin": "https://x.example.com",
+                     "auth": [{ "type": "header", "name": "a", "value": "$apikey" }] } })js"}});
+        const auto ccode = IServices::loadServices(root, (Text) "*");
+        REQUIRE_ERROR(
+            ccode, Ec::InvalidParam,
+            "The credential type openai is declared by the shared file");
+        CHECK(refusal(ccode).contains("services.credentials.json"));
+        CHECK(refusal(ccode).contains("fx_node"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxredeclare"));
+    }
+
+    SECTION(
+        "the walk: two nodes declaring one new type are both refused, naming "
+        "both") {
+        const auto node = [](const char *protocol) {
+            return _ts(R"js({ "protocol": ")js", protocol,
+                       R"js(://", "properties": [],
+                   "credentials": { "type": "fxdup", "label": "Dup",
+                     "properties": ["credential.apikey"], "origin": "https://x.example.com",
+                     "auth": [{ "type": "header", "name": "a", "value": "$apikey" }] } })js");
+        };
+        const auto first = node("fxdupa"), second = node("fxdupb");
+        const auto root = writeFixture(
+            "credential-types-node-twice",
+            {{"fx_a/services.json", first}, {"fx_b/services.json", second}});
+        const auto ccode = IServices::loadServices(root, (Text) "*");
+        REQUIRE_ERROR(ccode, Ec::InvalidParam,
+                      "The credential type fxdup is declared by");
+        CHECK(refusal(ccode).contains("fx_a"));
+        CHECK(refusal(ccode).contains("fx_b"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxdupa"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxdupb"));
+        auto after = IServices::getCredentialTypes();
+        REQUIRE_NO_ERROR(after);
+        CHECK_FALSE(after->isMember("fxdup"));
+    }
+
+    SECTION(
+        "the walk: a node referencing a type no shared file declares is "
+        "refused before anything registers") {
+        // fx_a references the type the walk's own shared file declares,
+        // which holds; fx_b references one nobody declares
+        const auto root =
+            writeFixture("credential-types-node-dangling",
+                         {{"core/services.credentials.json",
+                           R"js({ "credentials": { "fxwalk": { "label": "Walk",
+                   "properties": ["credential.apikey"], "origin": "https://x.example.com",
+                   "auth": [{ "type": "header", "name": "a", "value": "$apikey" }] } } })js"},
+                          {"fx_a/services.json",
+                           R"js({ "protocol": "fxrefa://", "properties": [],
+                   "credentials": { "type": "fxwalk" } })js"},
+                          {"fx_b/services.json",
+                           R"js({ "protocol": "fxrefb://", "properties": [],
+                   "credentials": { "type": "fxnone" } })js"}});
+        const auto ccode = IServices::loadServices(root, (Text) "*");
+        REQUIRE_ERROR(ccode, Ec::InvalidParam,
+                      "references the type fxnone which no shared file");
+        CHECK(refusal(ccode).contains("fx_b"));
+        CHECK_FALSE(refusal(ccode).contains("fxwalk"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxrefa"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxrefb"));
+        auto after = IServices::getCredentialTypes();
+        REQUIRE_NO_ERROR(after);
+        CHECK_FALSE(after->isMember("fxwalk"));
+    }
+
+    SECTION(
+        "the walk: shared types come only from core/services.credentials."
+        "json") {
+        // Another file, another name in core, the same name in another
+        // directory (the walk reads one level down, so no deeper)
+        const std::vector<std::pair<const char *, const char *>> elsewhere{
+            {"credential-types-other-file", "extra/services.mine.json"},
+            {"credential-types-other-core-file", "core/services.extra.json"},
+            {"credential-types-other-dir",
+             "fx_node/services.credentials.json"}};
+        for (const auto &[name, relative] : elsewhere) {
+            INFO(relative);
+            const auto root = writeFixture(
+                name, {{relative,
+                        R"js({ "credentials": { "fxelse": { "label": "Else",
+                   "properties": ["credential.apikey"], "origin": "https://x.example.com",
+                   "auth": [{ "type": "header", "name": "a", "value": "$apikey" }] } } })js"}});
+            const auto ccode = IServices::loadServices(root, (Text) "*");
+            REQUIRE_ERROR(ccode, Ec::InvalidParam,
+                          "declares \"credentials\" - shared credential "
+                          "types are declared only in "
+                          "core/services.credentials.json");
+            CHECK(refusal(ccode).contains(name));
+            auto after = IServices::getCredentialTypes();
+            REQUIRE_NO_ERROR(after);
+            CHECK_FALSE(after->isMember("fxelse"));
+        }
+
+        // The nodes directory's own core file loaded at start-up
+        CHECK(types->isMember("qdrant"));
+        CHECK((*types)["qdrant"]["origin"] == "$url");
     }
 }
 
@@ -867,6 +1563,8 @@ TEST_CASE("store::Services::oldFormat") {
     SECTION("the new format loads") {
         REQUIRE_NO_ERROR(IServices::requireNewFormat(
             R"({ "propertyDefinitions": {} })"_json, path));
+        REQUIRE_NO_ERROR(
+            IServices::requireNewFormat(R"({ "credentials": {} })"_json, path));
         REQUIRE_NO_ERROR(IServices::requireNewFormat(
             R"({ "protocol": "fx://", "properties": [] })"_json, path));
     }
@@ -999,16 +1697,25 @@ TEST_CASE("store::Services::custom") {
         })"_json;
         declared["credentials"] = R"({
             "type": "fixture",
-            "properties": ["custom_cred.url", "custom_cred.apikey"]
+            "label": "Fixture",
+            "properties": ["custom_cred.url", "custom_cred.apikey"],
+            "origin": "$url",
+            "auth": [{ "type": "header", "name": "api-key", "value": "$apikey" }]
         })"_json;
+        auto referencing = customNode("custom_ref");
+        referencing["credentials"] = R"({ "type": "qdrant" })"_json;
         auto scope = IServices::withCustomServices(
-            customList({declared, customNode("custom_nocred")}));
+            customList({declared, referencing, customNode("custom_nocred")}));
         REQUIRE_NO_ERROR(scope);
 
         auto schemas = IServices::getServiceSchemas();
         REQUIRE_NO_ERROR(schemas);
         const auto &block = (*schemas)["services"]["custom_cred"]["credentials"];
         CHECK(block["type"] == "fixture");
+        CHECK(block["label"] == "Fixture");
+        CHECK(block["origin"] == "$url");
+        CHECK((*schemas)["services"]["custom_ref"]["credentials"]["label"] ==
+              "Qdrant");
         REQUIRE(block["properties"].size() == 2u);
         CHECK(block["properties"][0]["path"] == "url");
         CHECK(block["properties"][0]["title"] == "Server");
@@ -1247,8 +1954,11 @@ TEST_CASE("store::Services::custom") {
         badCredentials["credentials"] =
             customList({R"({"type": "x", "properties": []})"_json});
         auto badCredentialFields = customNode("custom_cf");
-        badCredentialFields["credentials"] =
-            R"({"type": "x", "properties": [{"name": "url"}]})"_json;
+        badCredentialFields["credentials"] = R"({
+            "type": "x", "label": "X", "properties": [{"name": "url"}],
+            "origin": "https://x.example.com",
+            "auth": [{"type": "header", "name": "a", "value": "$url"}]
+        })"_json;
 
         // Each group lists the next one twice: no cycle, 2^16 references
         auto fanOut = customNode("custom_r");
@@ -1353,7 +2063,7 @@ TEST_CASE("store::Services::custom") {
             auto credential = IServices::withCustomServices(custom);
             REQUIRE_FALSE(credential);
             CHECK(std::string{credential.ccode().message()}.find(
-                      "The credentials of") != std::string::npos);
+                      "The credentials block of") != std::string::npos);
         }
 
         // A property inside its own expansion is named

@@ -271,6 +271,327 @@ export interface PublicationUsage {
 }
 
 /**
+ * Result of the `subscribe` subcommand: what the browser must confirm with
+ * Stripe, if anything, to finish the checkout.
+ */
+export interface SubscribeResult {
+	/** Stripe client secret to confirm, or null when nothing is left to confirm ($0 first invoice, or a trial with a card on file). */
+	clientSecret: string | null;
+
+	/** Stripe sub_* identifier of the subscription created. */
+	subscriptionId: string;
+
+	/** Subscription status as Stripe reports it (e.g. incomplete, active, trialing). */
+	status: string;
+
+	/** What `clientSecret` confirms: a payment, or (for a free trial) the setup of the card; null when there is no secret. */
+	intentType?: 'payment' | 'setup' | null;
+
+	/** The plan's free-trial length in days (0 = no trial). */
+	trialDays?: number;
+}
+
+// =============================================================================
+// TOKEN LOTS, USAGE BY DAY AND MONTH, HISTORY
+// =============================================================================
+
+/**
+ * One lot of an org, returned by the `lots` subcommand. Tokens, and every
+ * other resource, are granted in lots and used in a fixed order: `order` says
+ * which is used next. A lot holds ONE resource, so its amounts are `units` of
+ * that resource (tokens only when `resource` is "tokens").
+ */
+export interface TokenLot {
+	/** Lot id. */
+	id: number;
+
+	/** ISO 8601 datetime (UTC) the lot was granted. */
+	grantedAt: string | null;
+
+	/** Where the lot came from. */
+	source: 'topup' | 'allowance' | 'promo' | 'trial' | 'bootstrap' | 'opening';
+
+	/** Resource the lot holds (e.g. "tokens", "video"). */
+	resource: string;
+
+	/** Units of the resource granted. */
+	units: number;
+
+	/** Units left (0 for a lot that is used up or expired). */
+	remaining: number;
+
+	/** What was paid for the lot, in cents (its share of the payment); null for a free lot. */
+	paidCents: number | null;
+
+	/** ISO 8601 datetime (UTC) the lot expires, or null when it does not. */
+	expiresAt: string | null;
+
+	/** Position in the order of use within its resource (1 = used next); null for a lot no longer open. */
+	order: number | null;
+}
+
+/** How usage is grouped: by one fact, or `detail` for one row per user, team, publication and app together. */
+export type UsageGroupBy = 'user' | 'team' | 'subject' | 'app' | 'detail';
+
+/**
+ * One group of an org's usage, returned by `usage_day` and `usage_month`.
+ *
+ * Grouped by one fact, the row carries that fact's id (`userId`, `teamId`,
+ * `subject` or `appId`), absent for the usage that has none. Grouped by
+ * `detail`, it carries all four ids (null when the usage has none) and their
+ * labels, and `key` is the four ids joined by `|`.
+ */
+export interface UsageRow {
+	/** YYYYMM month of the row (`usage_month` only). */
+	period?: number;
+
+	/** The group's key: its id, `__none__` for usage with none, or the four ids joined by `|` for `detail`. */
+	key: string;
+
+	/** Display name of the group (the user's, for `detail`). */
+	label: string;
+
+	/** The user, when grouped by user or by `detail`. */
+	userId?: string | null;
+
+	/** Display name of the user (`detail` only). */
+	userLabel?: string;
+
+	/** The team, when grouped by team or by `detail`. */
+	teamId?: string | null;
+
+	/** Display name of the team (`detail` only). */
+	teamLabel?: string;
+
+	/** Registry name of the publication that served, when grouped by subject or by `detail`. */
+	subject?: string | null;
+
+	/** Display name of the publication (`detail` only). */
+	subjectLabel?: string;
+
+	/** The app the run was made for, when grouped by app or by `detail`. */
+	appId?: string | null;
+
+	/** Display name of the app (`detail` only). */
+	appLabel?: string;
+
+	/** Requests in the group. */
+	requests: number;
+
+	/** Tokens used (the `tokens` resource). */
+	tokens: number;
+
+	/** Amount used per resource, every resource of the group. */
+	resources: Record<string, number>;
+}
+
+/**
+ * One UTC day of an org's usage, returned by `usage_day`. A day older than
+ * the detail window (180 days) has no rows and carries `detailUntil`.
+ */
+export interface UsageDayResult {
+	/** The day asked, 'YYYY-MM-DD' (UTC). */
+	day: string;
+
+	/** The day's totals. */
+	total: { tokens: number; requests: number };
+
+	/** The groups, biggest token use first. */
+	rows: UsageRow[];
+
+	/** The oldest day usage is kept for by day; present only when the day asked is older. */
+	detailUntil?: string;
+}
+
+/** One day's total of an org's usage, in `usage_days`. */
+export interface UsageDayTotal {
+	/** 'YYYY-MM-DD' (UTC). */
+	day: string;
+
+	/** Tokens used (the `tokens` resource). */
+	tokens: number;
+
+	/** Requests that day. */
+	requests: number;
+
+	/** Amount used per resource. */
+	resources: Record<string, number>;
+}
+
+/**
+ * An org's daily usage totals, returned by `usage_days`: oldest day first,
+ * days with no usage absent.
+ */
+export interface UsageDaysResult {
+	/** One entry per day with usage. */
+	days: UsageDayTotal[];
+
+	/** The oldest day usage is kept for by day; present only when the range asked starts before it. */
+	detailUntil?: string;
+}
+
+/**
+ * One line of an org's billing history, returned by `history`: a payment, a
+ * grant of tokens, a day of usage, or, for months older than the detail
+ * window, a `rollup` of one of the three for one month.
+ */
+export interface BillingHistoryItem {
+	/** Stable id of the line: `payment:<id>`, `lot:<id>`, `usage:<day>` or `rollup:<kind>:<period>`. */
+	id: string;
+
+	/** What the line is. */
+	kind: 'payment' | 'grant' | 'usage' | 'rollup';
+
+	/** What a `rollup` line rolls up. */
+	rollupKind?: 'payment' | 'grant' | 'usage';
+
+	/** ISO 8601 datetime, or 'YYYY-MM-DD' for a day of usage (absent on a rollup). */
+	date?: string;
+
+	/** YYYYMM month of a rollup (0 = usage carried from before the billing cutover). */
+	period?: number;
+
+	/** Human-readable line. */
+	description: string;
+
+	/** Requests of a day of usage; payments, grants or requests a rollup covers. */
+	count?: number;
+
+	/** Tokens granted or used (the `tokens` resource). */
+	tokens?: number;
+
+	/** Amount charged, in cents (payments and their rollups). */
+	amountCents?: number;
+
+	/** Payment status: paid, refunded, partial_refund, disputed, dispute_lost. */
+	status?: string;
+}
+
+/** One page of `history`, newest first. */
+export interface BillingHistoryPage {
+	/** The lines of the page. */
+	items: BillingHistoryItem[];
+
+	/** Cursor of the next page; absent on the last. */
+	next?: string;
+}
+
+// =============================================================================
+// PUBLISHER TYPES: EARNINGS, PAYOUTS, SHARES
+// =============================================================================
+
+/**
+ * What a publisher org earned through one published name in one month,
+ * returned by `earnings`. Rows never name who paid.
+ */
+export interface EarningsRow {
+	/** YYYYMM month. */
+	period: number;
+
+	/** Registry name of the publication or app ('' = usage through no publication). */
+	subject: string;
+
+	/** Display name of the publication or app. */
+	label: string;
+
+	/** What earned: usage through the name, or subscriptions to it. */
+	kind: 'usage' | 'subscription';
+
+	/** True when the name is an app. */
+	isApp: boolean;
+
+	/** Requests served (usage), or payments received (subscription). */
+	requests: number;
+
+	/** Units used through the name, every resource added up. */
+	units: number;
+
+	/** Net value earned on, in cents (fractions of a cent on usage rows). */
+	valueCents: number;
+
+	/** The publisher's share applied, 0-100. */
+	sharePct: number;
+
+	/** Earned, in cents (fractions of a cent on usage rows). */
+	earnedCents: number;
+
+	/** Taken back by refunds and disputes, in cents. */
+	reversedCents: number;
+
+	/** Where the month's earnings stand. */
+	state: 'accruing' | 'held' | 'payable' | 'paid';
+
+	/** 'YYYY-MM-DD' the month's earnings are due: 30 days after the month ends. */
+	payDate: string;
+}
+
+/** Result of `earnings`: the rows of the months asked, and the org's all-time totals in whole cents. */
+export interface EarningsResult {
+	/** One row per published name, kind and month, newest month first. */
+	rows: EarningsRow[];
+
+	/** ALL TIME for the org, in cents: earned (net of what was taken back), already paid, and owed (earned - paid). */
+	totals: { earnedCents: number; paidCents: number; owedCents: number };
+}
+
+/** One monthly payout to a publisher org, returned by `payouts`. */
+export interface Payout {
+	/** Payout id. */
+	id: number;
+
+	/** YYYYMM month of the earnings paid. */
+	period: number;
+
+	/** Subscription earnings of the month, in cents. */
+	subscriptionCents: number;
+
+	/** Usage earnings of the month, in cents. */
+	usageCents: number;
+
+	/** Carried in from earlier months, in cents (negative after a refund). */
+	carriedCents: number;
+
+	/** What the payout pays, in cents. */
+	amountCents: number;
+
+	/** Where the payout stands. */
+	status: 'draft' | 'approved' | 'sent' | 'failed' | 'held';
+
+	/** 'YYYY-MM-DD' the payout is due. */
+	payDate: string;
+
+	/** Stripe transfer id, once the payout was sent. */
+	transferId?: string;
+}
+
+/** The revenue shares in force for a published name, returned by `shares`. */
+export interface PublicationShares {
+	/** Registry name. */
+	appId: string;
+
+	/** Publisher share of the net value of usage through the name, 0-100. */
+	usageSharePct: number;
+
+	/** Publisher share of net subscription revenue, 0-100. */
+	developerSharePct: number;
+}
+
+/**
+ * What 1,000 requests through a published name used in the last full month,
+ * carried as `costPer1k` by catalog entries that have enough use to show it.
+ */
+export interface CatalogCost {
+	/** Tokens per 1,000 requests. */
+	tokens: number;
+
+	/** Those tokens at the floor price of a token, in cents. */
+	cents: number;
+
+	/** YYYYMM month the figure is from. */
+	period: number;
+}
+
+/**
  * Result of resolving a promo code via `promo_validate`.
  *
  * `valid: false` carries a human-readable `reason`. A grant/hackathon code

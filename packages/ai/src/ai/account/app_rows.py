@@ -153,6 +153,36 @@ def holds_required_permissions(row: Dict[str, Any], sys_perms: Any) -> bool:
     return not required or 'sys.admin' in sys_perms or all(p in sys_perms for p in required)
 
 
+#: The listing mode whose app is served only to a subscriber. ``paywall``
+#: apps open free and check their paid features themselves, inside the app.
+MODE_SUBSCRIPTION = 'subscription'
+
+
+def needs_subscription(row: Dict[str, Any], caller_org: str) -> bool:
+    """
+    Whether a publish row serves its app to ``caller_org`` only with a subscription.
+
+    THE rule for "unsubscribed", read by both doors that act on it: the
+    inventory (``app_deploy.resolve_app_pins`` marks such an internal pin
+    ``unsubscribed`` until the account layer finds the subscription) and the
+    bundle serving gate (``app_deploy.entitled_serving`` withholds the
+    version's bytes). An app needs a subscription when its listing mode is
+    ``subscription`` and the caller's org is not the org that published it:
+    nobody subscribes to their own app. ``free`` and ``paywall`` never do;
+    what a paywall app charges for is checked by the app itself.
+
+    Args:
+        row: One publish row (its ``snapshot.mode`` and publisher ``orgId``).
+        caller_org: The caller's org id ('' for an anonymous caller, who is
+            in nobody's org).
+
+    Returns:
+        True when the app is a subscription app of another organization.
+    """
+    mode = (row.get('snapshot') or {}).get('mode') or 'free'
+    return mode == MODE_SUBSCRIPTION and str(row.get('orgId') or '') != str(caller_org or '')
+
+
 async def public_winners(acct: Any) -> Tuple[str, Dict[str, Dict[str, Any]]]:
     """
     Each app's winning public binding, as the store walk resolves it for an anonymous caller.

@@ -32,6 +32,7 @@ token/project/wildcard variants, ``on_rrext_monitor`` argument parsing
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -50,6 +51,7 @@ from ai.modules.task.task_control import RESOLVE_ATTACH
 def _make_conn(*, account_info=None, server=None, monitors=None, connection_id=1):
     """Build a MonitorCommands instance with __init__ bypassed."""
     conn = MonitorCommands.__new__(MonitorCommands)
+    conn._task_order = asyncio.Lock()
     conn._account_info = account_info
     conn._server = server or MagicMock()
     conn._connection_id = connection_id
@@ -195,6 +197,10 @@ def _control(
         owner=f'={kind}/{team_id if kind == "team" else user_id}',
         caller_id=user_id,
         pinned_version=pinned_version,
+        # No end told yet: a running snapshot lists it (TaskControl.run_ended)
+        run_ended=False,
+        # Its own share of a shared engine's tokens (R107): none on these private runs
+        own_tokens=lambda: None,
     )
 
 
@@ -341,7 +347,7 @@ async def test_the_catch_up_leaves_out_an_org_run_its_caller_may_not_monitor():
     control.task.get_status = MagicMock(return_value=status)
     control.task.shared = False
     control.status_view = lambda: dict(status_dict)
-    control.project_status = lambda body, shared: body
+    control.project_status = lambda body, shared, tokens=None: body
     server = MagicMock()
     server._task_control = {'org.org-1.user-1.acme.proj-1.src-1': control}
 
@@ -398,7 +404,7 @@ async def test_send_updates_summary_with_running_control():
     # the projection unchanged
     control = _control()
     control.task = task
-    control.project_status = lambda body, shared: body
+    control.project_status = lambda body, shared, tokens=None: body
 
     conn = _make_conn(account_info=_account_info())
     await MonitorCommands._send_updates(conn, control, EVENT_TYPE.NONE, EVENT_TYPE.SUMMARY)
@@ -497,6 +503,8 @@ async def test_send_updates_task_list_sent_with_monitor_permission():
     assert kwargs['event'] == 'apaevt_task'
     assert kwargs['body']['action'] == 'running'
     assert [task['id'] for task in kwargs['body']['tasks']] == ['task-1']
+    # Each row names its control as the begin and end events do, so a client can match them (R60)
+    assert [task['controlId'] for task in kwargs['body']['tasks']] == [control.control_id]
 
 
 # ---------------------------------------------------------------------------
@@ -843,6 +851,7 @@ async def test_set_monitor_own_team_scope_allowed_before_a_run_exists():
 def test_monitor_commands_init_creates_empty_monitor_registry():
     """The constructor seeds _monitors as an empty dict."""
     conn = MonitorCommands.__new__(MonitorCommands)
+    conn._task_order = asyncio.Lock()
     MonitorCommands.__init__(conn, connection_id=1, server=None, transport=None)
     assert conn._monitors == {}
 

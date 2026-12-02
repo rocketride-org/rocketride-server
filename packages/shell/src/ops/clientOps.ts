@@ -97,6 +97,18 @@ export type ClientMonitorKey = Parameters<C['addMonitor']>[0];
 export const CLIENT_EVENT_OP = 'client.event';
 
 /**
+ * The op a root BROADCASTS when its person signs out — the sign-out EDGE a
+ * mirrored realm cannot read off the retained `shell:account` topic, which
+ * goes null on every disconnect, a dropped network included.
+ *
+ * Fire-and-forget to every attached realm, like {@link CLIENT_EVENT_OP}. Each
+ * mirrored realm's ConnectionManager clears its mirrored account and emits
+ * `shell:logout`, as the root's own `logout()` does. A realm that owns a
+ * client never registers it: its sign-out is its own `logout()`.
+ */
+export const CLIENT_LOGOUT_OP = 'client.logout';
+
+/**
  * The brokered client vocabulary, strictly typed.
  */
 export interface ClientOpMap extends ShellOpMap {

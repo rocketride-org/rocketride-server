@@ -185,6 +185,11 @@ class Chat(ChatBase):
         # Get the AWS region, save it
         self.region = config.get('region')
 
+        # The boto3 clients of the model objects built so far, by the credentials and
+        # region they were built with: a model object shares clients only with one built
+        # with the same ones (_build)
+        self._clients: Dict[tuple, tuple] = {}
+
         # The cross-region inference prefix of the region
         self._model_prefix = 'us.'
         if self.region[:2] == 'eu':
@@ -201,9 +206,18 @@ class Chat(ChatBase):
         )
 
     def _build(self, model_id: str, output_tokens: int) -> ChatBedrock:
-        """Build one model's object, sharing the boto3 clients of any object already built."""
-        shared = next((handle for handle in self._keyed.values() if isinstance(handle, ChatBedrock)), None)
-        return _ChatBedrock(
+        """Build one model's object, sharing boto3 clients only with an object built with the same credentials.
+
+        A boto3 client signs with the credentials and region it was made with, so one
+        built for other credentials must never serve this object; until credentials can
+        differ within one driver, every object here shares the first object's clients.
+        Runs under the keyed cache's lock, like every build.
+        """
+        # Step 1: the clients of an object already built with these credentials and region, if any
+        credentials = (self._access_key, self._secret_key, self.region)
+        shared = self._clients.get(credentials)
+        # Step 2: the model object; without shared clients it opens its own
+        llm = _ChatBedrock(
             model=model_id,
             aws_access_key_id=self._access_key,
             aws_secret_access_key=self._secret_key,
@@ -211,9 +225,13 @@ class Chat(ChatBase):
             temperature=0,
             max_tokens=output_tokens,
             custom_get_token_ids=self._estimate_token_ids,
-            client=shared.client if shared is not None else None,
-            bedrock_client=shared.bedrock_client if shared is not None else None,
+            client=shared[0] if shared is not None else None,
+            bedrock_client=shared[1] if shared is not None else None,
         )
+        # Step 3: the first object of these credentials lends its clients to the next ones
+        if shared is None:
+            self._clients[credentials] = (llm.client, llm.bedrock_client)
+        return llm
 
     def call_kwargs(self) -> Dict[str, Any]:
         """Return nothing to bind: the cached object already carries the call's model and output window."""

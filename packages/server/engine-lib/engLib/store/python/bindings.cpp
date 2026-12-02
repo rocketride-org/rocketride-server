@@ -612,6 +612,34 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
+    ///		Returns every credential type, resolved, by name: the
+    ///		shared ones (services.credentials.json), the ones the
+    ///		registered nodes declare for themselves, and the ones the
+    ///		caller's custom services declare, which only this call
+    ///		sees. Each is {type, label, description, properties (the
+    ///		connection's fields, expanded), origin, auth, and allow,
+    ///		deny, usage, includeUsage, clientBase, authorize, token,
+    ///		refresh when the type has them}. The engine is the one
+    ///		parser of the types: the server and the egress proxy read
+    ///		them here.
+    ///------------------------------------------------------------
+    engLib.PYBIND_FUNCTION(
+        getCredentialTypes,
+        [](py::list custom) -> py::object {
+            // The caller's custom services, for this call only; one that
+            // does not parse is the caller's to fix
+            auto scope =
+                IServices::withCustomServices(pyjson::dictToJson(custom));
+            if (!scope) throw scope.ccode();
+
+            auto result = IServices::getCredentialTypes();
+            if (!result) throw result.ccode();
+            return pyjson::jsonToDict(*result);
+        },
+        py::arg("custom") = py::list());
+
+    //-------------------------------------------------------------
+    /// @details
     ///     Get Python caller file/line so error/warning report the
     ///     .py file, not bindings.cpp
     ///------------------------------------------------------------

@@ -319,6 +319,8 @@ class _RecordingWhisper:
     """Stands in for ai.common.models.Whisper: counts loads, records each request's decode values."""
 
     built = 0
+    # The real facade's inference lock (the shared copy's lock locally, ai.common.models.shared)
+    lock = threading.Lock()
 
     def __init__(self, model_name, output_fields=None, compute_type=None, **kwargs):
         type(self).built += 1

@@ -50,7 +50,63 @@ Usage:
         # Handle any other RocketRide errors
 """
 
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, TypedDict
+
+from typing_extensions import NotRequired
+
+
+class MissingCredential(TypedDict):
+    """
+    One node a run cannot start for want of a connection: one entry of a ``TASK_AUTH_REQUIRED`` refusal's ``missing``.
+
+    Attributes:
+        node: The node's component id in the pipeline.
+        type: The credential type the node declares (a provider, such as ``qdrant``).
+        reason: Why it cannot run, in words a person reads.
+        scopes: For a connection that does not allow enough: the scope names
+            and targets it is missing.
+        credentialId: For a connection that does not allow enough: that connection's id.
+    """
+
+    node: str
+    type: str
+    reason: str
+    scopes: NotRequired[List[str]]
+    credentialId: NotRequired[str]
+
+
+def _missing_in(value: Any) -> Tuple[MissingCredential, ...]:
+    """
+    The ``missing`` entries of a packet: each with a string ``node``, ``type`` and ``reason``, copied.
+
+    Args:
+        value: The packet's ``missing`` (anything).
+
+    Returns:
+        The entries, in the server's order, with only the fields the type
+        declares; none for anything that is not a list.
+    """
+    # Step 1: only a list lists nodes
+    if not isinstance(value, (list, tuple)):
+        return ()
+
+    # Step 2: each well-formed entry, its optional fields kept only when they have their type
+    entries: List[MissingCredential] = []
+    for raw in value:
+        if not isinstance(raw, dict):
+            continue
+        node, kind, reason = raw.get('node'), raw.get('type'), raw.get('reason')
+        if not (isinstance(node, str) and isinstance(kind, str) and isinstance(reason, str)):
+            continue
+        entry: MissingCredential = {'node': node, 'type': kind, 'reason': reason}
+        scopes = raw.get('scopes')
+        if isinstance(scopes, (list, tuple)):
+            entry['scopes'] = [scope for scope in scopes if isinstance(scope, str)]
+        credential_id = raw.get('credentialId')
+        if isinstance(credential_id, str):
+            entry['credentialId'] = credential_id
+        entries.append(entry)
+    return tuple(entries)
 
 
 class DAPException(Exception):
@@ -114,8 +170,10 @@ class DAPException(Exception):
         ``use()`` of a pipeline already running with other
         ``ROCKETRIDE_*`` values is refused: restart the task to apply them,
         or pass ``use_existing``; that refusal lists the variables in
-        ``names``); classify on it rather than on the message text, which is
-        written for people.
+        ``names``; ``TASK_AUTH_REQUIRED`` when nodes have no connection to
+        use, listed in ``missing``, with ``authUrl`` and ``pipelineKey``);
+        classify on it rather than on the message text, which is written for
+        people.
         """
         code = self.dap_result.get('code')
         return code if isinstance(code, str) else None
@@ -149,6 +207,40 @@ class DAPException(Exception):
 
         # Step 2: its string entries, in the server's order
         return tuple(name for name in names if isinstance(name, str))
+
+    @property
+    def missing(self) -> Tuple[MissingCredential, ...]:
+        """
+        The nodes a ``TASK_AUTH_REQUIRED`` refusal names, so a caller asks for them all at once.
+
+        Every node of the pipeline that has no connection it may use, one
+        entry each (:class:`MissingCredential`). Empty for any other failure,
+        or a server that predates the field.
+        """
+        return _missing_in(self.dap_result.get('missing'))
+
+    @property
+    def authUrl(self) -> Optional[str]:
+        """
+        Where a person chooses the connections a ``TASK_AUTH_REQUIRED`` refusal names, or None.
+
+        The cloud's Settings, at the agent's Agent Connections page. None on
+        a server with no public web origin (OSS, desktop): open Settings ›
+        Agent Connections there instead.
+        """
+        url = self.dap_result.get('authUrl')
+        return url if isinstance(url, str) and url else None
+
+    @property
+    def pipelineKey(self) -> Optional[str]:
+        """
+        The agent (pipeline) a ``TASK_AUTH_REQUIRED`` refusal is about, or None.
+
+        Its key as its connections are kept: the ``key`` of its
+        ``AgentConnections`` entry (``client.credentials``).
+        """
+        key = self.dap_result.get('pipelineKey')
+        return key if isinstance(key, str) and key else None
 
 
 class RocketRideException(DAPException):

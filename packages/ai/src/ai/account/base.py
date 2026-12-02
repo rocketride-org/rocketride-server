@@ -508,6 +508,7 @@ class AccountBase(ABC):
         idempotency_key: str,
         context: dict,
         description: str | None = None,
+        app_id: str | None = None,
     ) -> bool:
         """
         Debit an org's ledger (UPSERT for task usage).
@@ -518,6 +519,12 @@ class AccountBase(ABC):
         The caller passes a **positive** amount; the implementation negates
         it internally.
 
+        A private engine's owner is debited through here
+        (``TaskMetrics._report_to_billing_system``). When that engine's spec
+        run was started for an app (``appId`` on ``use()`` / ``submit()``),
+        the debit names it in ``app_id`` and again in ``context``
+        (``app_id``), exactly as a usage row does (``apply_usage``).
+
         Args:
             org_id:          Organisation to debit.
             user_id:         User the burn is attributed to, or None for a run with no user (a team- or org-owned run).
@@ -527,6 +534,10 @@ class AccountBase(ABC):
             idempotency_key: Namespaced dedup key (e.g. ``task:abc123:gpu_memory``).
             context:         Human-readable audit context — pipeline name, source, etc.
             description:     Line-item detail (e.g. gpu_memory, cpu_utilization).
+            app_id:          The app the run was started for, or None: what
+                             the caller's client named, its grammar checked
+                             and nothing else. Who is paid from it is this
+                             layer's decision.
 
         Returns:
             True on success, False on duplicate or no-op.
@@ -560,6 +571,7 @@ class AccountBase(ABC):
         context: dict,
         description: str | None = None,
         increment_id: str = '',
+        app_id: str | None = None,
     ) -> bool:
         """
         Add one increment of named-pipe usage to its ledger row (plan 8.2, S11).
@@ -569,10 +581,23 @@ class AccountBase(ABC):
         ``idempotency_key`` gains ``amount`` and ``request_count``, atomically
         in the database, so any number of engines and servers may add into one
         row. The key (``task_metrics.usage_key``) is a hash of the paying
-        unit, the publication that answered and the resource, with no day in
+        unit, the publication that answered, the app a spec run was started
+        for (when there is one) and the resource, with no day in
         it: one row holds all the usage of that unit through that publication,
         and the ledger's ``modified_at`` says when it was last charged. OSS
         keeps no ledger and returns False.
+
+        A row may carry ``app_id``: the app a spec run was started for
+        (``appId`` on ``use()`` / ``submit()``). It is attribution the
+        caller's client supplied: the server checks its grammar and nothing
+        else, so it may name an app that does not exist or that the caller
+        never opened. The payer is unchanged by it: ``org_id``, ``user_id``
+        and ``team_id`` are the caller's, exactly as without an app. It is
+        None for usage through a named pipe (its publication is in
+        ``context``) and for a spec run started for no app. The server
+        decides no payout: whether ``app_id`` names a real app, who earns
+        from it, and that an organization earns nothing from its own usage,
+        belong to the implementation.
 
         Args:
             org_id:          The paying org (the caller's).
@@ -582,12 +607,15 @@ class AccountBase(ABC):
             amount:          Positive tokens to add (negated internally, like a debit).
             idempotency_key: The row's key (``task_metrics.usage_key``).
             request_count:   Requests this increment covers.
-            context:         Audit context (the publication served, source, rung).
+            context:         Audit context: ``address``, ``pipe``, ``rung``,
+                             ``team`` (the publication's audience slot),
+                             ``version`` and ``app_id``.
             description:     Line-item detail (the metric name).
             increment_id:    This increment's own id: the ledger records it with
                              the addition in one transaction and refuses a
                              second write of it, so the sender may retry an
                              unanswered write without adding twice.
+            app_id:          The app the spec run was started for, or None.
 
         Returns:
             True when a row was added to, False on a no-op (a repeated increment included).
@@ -732,8 +760,8 @@ class AccountBase(ABC):
         Default implementation (both editions): call the data-core provisioner
         configured via server-side environment —
 
-            ROCKETRIDE_DB_BROKER_URL    the /provision endpoint URL
-            ROCKETRIDE_DB_BROKER_TOKEN  its Bearer token (from ASM/k8s; never
+            RR_DB_BROKER_URL    the /provision endpoint URL
+            RR_DB_BROKER_TOKEN  its Bearer token (from ASM/k8s; never
                                         hardcoded)
 
         Org scope sends ``{"tenant_id": client_id}`` (unchanged, so existing
@@ -764,14 +792,14 @@ class AccountBase(ABC):
             RuntimeError: the broker rejected the request (HTTP 409: the
                 database is retired or being deleted) or returned no DSN.
         """
-        broker_url = os.environ.get('ROCKETRIDE_DB_BROKER_URL', '').strip()
-        broker_token = os.environ.get('ROCKETRIDE_DB_BROKER_TOKEN', '').strip()
+        broker_url = os.environ.get('RR_DB_BROKER_URL', '').strip()
+        broker_token = os.environ.get('RR_DB_BROKER_TOKEN', '').strip()
         if not broker_url or not broker_token:
             missing = [
                 name
                 for name, value in (
-                    ('ROCKETRIDE_DB_BROKER_URL', broker_url),
-                    ('ROCKETRIDE_DB_BROKER_TOKEN', broker_token),
+                    ('RR_DB_BROKER_URL', broker_url),
+                    ('RR_DB_BROKER_TOKEN', broker_token),
                 )
                 if not value
             ]
@@ -841,7 +869,7 @@ class AccountBase(ABC):
         if scheme == 'http' and host in ('localhost', '127.0.0.1', '::1'):
             return
         raise RuntimeError(
-            f'ROCKETRIDE_DB_BROKER_URL must use https (got {scheme or "no"} scheme): '
+            f'RR_DB_BROKER_URL must use https (got {scheme or "no"} scheme): '
             'the broker token must never travel unencrypted; plain http is allowed only for localhost'
         )
 
@@ -1161,6 +1189,28 @@ class AccountBase(ABC):
             debug(f'[account] the catalog lists no agents: {exc}')
             return []
 
+    async def catalog_costs(self, names: list) -> dict:
+        """
+        ``costPer1k`` of catalog entries, by registry name, in one batched call.
+
+        What ``pipe_deploy.stamp_costs`` puts on the entries of
+        ``rrext_public_catalog``: ``{tokens, cents, period}``, the tokens
+        1,000 requests through the name used in the last full month and their
+        price at the floor price of a token.
+
+        OSS default: no billing, so no name has a cost.
+        SaaS override: the billing tables, withheld below the usage
+        thresholds and kept in process for ten minutes.
+
+        Args:
+            names: Registry names (``developerId.pipeId`` or an app id).
+
+        Returns:
+            ``{name: {'tokens': float, 'cents': int, 'period': int}}`` for the
+            names that have a cost; the others are absent.
+        """
+        return {}
+
     async def desktop_pipe_tiles(self, account_info, desktop_ids: Optional[list] = None) -> list:
         """
         The agent tiles of the caller's desktop, for the sign-in payload and its pushes.
@@ -1370,6 +1420,22 @@ class AccountBase(ABC):
     async def deployments_versions(self, org_id: str, project_id: str) -> list:
         """The registry entries for a project, newest first (version strip)."""
         return await self._deployment_backend().versions(org_id, project_id)
+
+    async def deployments_version_entries(self, wanted: list) -> dict:
+        """
+        The registry entries of many versions in one read (the Catalog's listing, R16).
+
+        Args:
+            wanted: ``(org_id, project_id, version)`` triples, of any orgs.
+
+        Returns:
+            ``{(org_id, project_id, version): entry}`` for the versions the
+            registry holds; one it does not hold is absent.
+
+        Raises:
+            Exception: The registry could not be read (never read as "no such version").
+        """
+        return await self._deployment_backend().version_entries(list(wanted))
 
     async def deployments_kinds(self, org_id: str, project_ids: list) -> dict:
         """
@@ -1659,6 +1725,39 @@ class AccountBase(ABC):
             key=lambda e: (str(e.get('name') or e.get('id') or '').lower(), str(e.get('id') or '')),
         )
 
+    @staticmethod
+    def catalog_filter(entries: list, args: dict) -> list:
+        """
+        The filters ``rrext_public_catalog`` documents: a category, then a search.
+
+        Both editions' ``rrext_public_catalog`` apply this to the whole list
+        before :meth:`catalog_order` and the page cut, so ``total`` counts
+        what the filters kept. Both match by Unicode case folding ('STRASSE'
+        finds 'Straße'). A blank or absent argument filters nothing.
+
+        Args:
+            entries: The catalog entries (apps and ``kind: 'pipe'`` agents).
+            args: The command's arguments: ``category`` keeps an entry that
+                lists that category; ``search`` keeps an entry whose id,
+                name, description or tagline contains the text, inside one
+                of those fields (never across the boundary of two).
+
+        Returns:
+            A new list of the entries kept, in their order; ``entries`` is
+            left as it was.
+        """
+        kept = list(entries)
+        # Step 1: one of the entry's categories
+        category = str(args.get('category') or '').strip().casefold()
+        if category:
+            kept = [e for e in kept if category in [str(c).casefold() for c in e.get('categories') or []]]
+        # Step 2: a substring of one field
+        search = str(args.get('search') or '').strip().casefold()
+        if search:
+            fields = ('id', 'name', 'description', 'tagline')
+            kept = [e for e in kept if any(search in str(e.get(f) or '').casefold() for f in fields)]
+        return kept
+
     async def handle_public(self, conn, request):
         """
         Dispatch an ``rrext_public_*`` DAP command.
@@ -1714,6 +1813,9 @@ class AccountBase(ABC):
         shell = args.get('shell')
         if shell:
             apps = [a for a in apps if a.get('shells') is None or shell in (a.get('shells') or [])]
+
+        # The filters the command documents (category, search), before the page is cut
+        apps = self.catalog_filter(apps, args)
 
         # By name, then the page: a page is a slice of the sorted catalog
         apps = self.catalog_order(apps)

@@ -61,6 +61,7 @@ from luxor_ai import (
     CommandTimeoutError,
     FileNotFoundError as TenkiFileNotFoundError,
     InvalidStateError,
+    PauseFailedError,
     PermissionDeniedError,
     QuotaExceededError,
     ResumeWaitTimeoutError,
@@ -82,6 +83,7 @@ _MIN_RPC_TIMEOUT_SECS = 60
 # side can only bound by when it asked for the lock, and a call's answer takes time to come back.
 _LEASE_MARGIN_SECS = 5.0
 _READY_WAIT_SECS = 180  # the SDK's own readiness budget
+_PAUSE_WAIT_SECS = 180  # the SDK's own budget for a pause in flight to land
 # Measured 2026-10-05 and 2026-10-09: after a pause Luxor refuses a resume for up to about 48 s ("paused source is still
 # being torn down", "snapshot not yet durable"), so a refused resume is asked again while the session still waits.
 _RESUME_RETRY_SECS = 120
@@ -705,12 +707,13 @@ class CallerSession:
                     raise
             self.session = session
 
-            # Step 4: a session Luxor paused at max_duration is resumed now, and one another request of the caller
-            # is resuming is waited for, both through the recovery every failed call takes, rather than after a
-            # warm-up command that cannot start on it. Still under the lock, so a parallel call of this request
-            # waits at step 1 instead of warming up the session before it runs. Any call may be served by a new
-            # session here, as when the reconnect finds the session ended: this request has used nothing of it yet
-            if session.state in ('PAUSED', 'RESUMING'):
+            # Step 4: a session Luxor paused at max_duration is resumed now, one it is still pausing is resumed once
+            # the pause lands, and one another request of the caller is resuming is waited for, all through the
+            # recovery every failed call takes, rather than after a warm-up command that cannot start on it. Still
+            # under the lock, so a parallel call of this request waits at step 1 instead of warming up the session
+            # before it runs. Any call may be served by a new session here, as when the reconnect finds the session
+            # ended: this request has used nothing of it yet
+            if session.state in ('PAUSING', 'PAUSED', 'RESUMING'):
                 event = self._recover(session, self._resumes, True)
                 if event is not None:
                     events.append(event)
@@ -843,6 +846,16 @@ class CallerSession:
             if self.session is session and self._warm_id != session.id:
                 self._warm_up(session)
                 self._warm_id = session.id
+                # A resume of this session given up on has landed after all (it runs): a new running stretch
+                # that no recovery saw, so the id is saved again here, as _wait_resumed saves it (R97)
+                if self._given_up is not None and self._given_up[0] == session.id:
+                    try:
+                        self._renew(session.id, False)
+                    except Exception as e:
+                        warning(
+                            f'tool_tenki: could not keep the id of resumed session {session.id} for its new '
+                            f'lifetime: {e}'
+                        )
                 self._given_up = None  # it runs, however it got there, so a later pause gets a budget of its own
             return self._resumes
 
@@ -880,9 +893,17 @@ class CallerSession:
             if self._resumes != resumes:
                 return 'resumed'  # another call resumed it while this one failed
 
-            # Step 2: the state decides: a resume in flight is waited for, a paused session is resumed, an ended one
-            # dropped
+            # Step 2: the state decides: a pause in flight is waited for and the session then resumed (a pause that
+            # reverts leaves it running, so the call is tried again on it), a resume in flight is waited for, a paused
+            # session is resumed, an ended one dropped
             state = self._state_of(session)
+            if state == 'PAUSING':
+                state = self._wait_paused(session)
+                if state == 'RUNNING':
+                    # Counted as a resume is, so a parallel call that failed in the same pause sees it at step 1
+                    # and is sent again too
+                    self._resumes += 1
+                    return 'resumed'
             if state == 'RESUMING' or (state == 'RUNNING' and self._given_up == (session.id, resumes)):
                 # Another request of the caller is resuming it, or the ask given up on was carried out after all.
                 # The SDK resets a handle's data plane only after a resume that returns on that handle, so this one
@@ -899,6 +920,30 @@ class CallerSession:
             if state is None or state in _GONE_STATES:
                 return self._drop(session, state, replace)
             return None
+
+    def _wait_paused(self, session: Sandbox) -> str | None:
+        """Wait for the pause Luxor is putting ``session`` through; return 'PAUSED', 'RUNNING' (it reverted) or the gone state.
+
+        Luxor pauses a session when its max_duration runs out, and a call that lands during the pause fails. The
+        pause keeps memory and /home/tenki, so it is waited for and the session resumed, as one found paused is.
+
+        Raises:
+            SessionUnavailableError: The session was still pausing when the SDK's wait ran out.
+        """
+        # Step 1: the SDK's own wait for a durable pause; a pause that reverts leaves the session running
+        try:
+            session.wait_paused(timeout=_PAUSE_WAIT_SECS)
+            return 'PAUSED'
+        except PauseFailedError:
+            return 'RUNNING'
+        except (SandboxError, RuntimeError, TimeoutError) as e:
+            # Step 2: the SDK's plain errors for "went terminal while waiting" and "never paused": the state decides
+            state = self._state_of(session)
+            if state == 'PAUSING':
+                raise SessionUnavailableError(
+                    f'session {session.id} was still pausing after {_PAUSE_WAIT_SECS}s: {e}'
+                ) from e
+            return state
 
     def _resume(self, session: Sandbox, budget: float) -> str | None:
         """Ask Luxor to resume ``session`` until it takes; return 'RUNNING', or the gone state (None: unknown)."""
@@ -947,8 +992,9 @@ class CallerSession:
 
         # Step 2: a resume starts a new running stretch, which would outlive an id last saved when the request began,
         # so the id is saved again now, only while it still names this session. Every resume passes here: this
-        # request's own, another request's it waited for, and one given up on that landed after all. A failed save
-        # leaves the earlier expiry and the session in use, so it is logged rather than failing the call
+        # request's own, another request's it waited for, and one given up on that a recovery finds landed (one the
+        # next call's warm-up finds running is saved in _warm). A failed save leaves the earlier expiry and the
+        # session in use, so it is logged rather than failing the call
         try:
             self._renew(session.id, False)
         except Exception as e:

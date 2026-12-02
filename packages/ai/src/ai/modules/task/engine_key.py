@@ -94,6 +94,11 @@ CONST_REQUEST_SOURCE_KIND = 'request'
 CONST_PROPERTIES_SEPARATOR = '+'
 CONST_OWNER_SEPARATOR = ':'
 
+#: Separates the hash from the control a self-driven source's engine serves
+#: (the 32 hex of its control id), before the owner separator, so
+#: ``key_owner`` still reads the owner from the right.
+CONST_CONTROL_SEPARATOR = '~'
+
 #: Hex digits of the engine-properties digest in a key.
 CONST_PROPERTIES_DIGEST_LENGTH = 12
 
@@ -403,18 +408,28 @@ def content_hash(
     return hashlib.sha256(content.encode('utf-8')).hexdigest()
 
 
-def properties_digest(threads: Any, args: Any) -> str:
+def properties_digest(threads: Any, args: Any, app_id: str = '') -> str:
     """
-    The digest of an engine's off-policy properties: what a ``@spec`` call's ``threads``/``args`` add to its key.
+    The digest of an engine's own properties: what a ``@spec`` call's ``threads``/``args`` and its app add to its key.
+
+    A spec run started for an app gets an engine of that app's own: a
+    private engine's remainder is debited to its owner in one row per
+    engine run, so an engine serving two apps (or an app and no app) could
+    not say which app that usage belongs to.
 
     Args:
         threads: The requested thread count.
         args: The requested engine arguments, in order (order is meaning on a command line).
+        app_id: The app the spec run was started for, or '' for none. With
+            none the digest is the one of ``threads`` and ``args`` alone.
 
     Returns:
-        A short hex digest of the pair.
+        A short hex digest of the properties.
     """
-    content = json.dumps([threads, list(args or [])], default=str)
+    properties = [threads, list(args or [])]
+    if app_id:
+        properties.append(app_id)
+    content = json.dumps(properties, default=str)
     return hashlib.sha256(content.encode('utf-8')).hexdigest()[:CONST_PROPERTIES_DIGEST_LENGTH]
 
 
@@ -425,6 +440,7 @@ def qualified_key(
     owner_id: str,
     private: bool = False,
     properties: str = '',
+    control: str = '',
 ) -> str:
     """
     The registry key of an engine: the shape hash, qualified by its owner where the engine is one owner's.
@@ -438,19 +454,68 @@ def qualified_key(
         properties: ``properties_digest`` of a ``@spec`` call's off-policy
             ``threads``/``args``, or '' at policy. Ignored outside ``@spec``,
             where both are the server's.
+        control: The 32 hex of the control id for an engine that serves one
+            control only (a self-driven source: ``EngineShape.key``), or ''.
 
     Returns:
         ``hash:ownerId`` (``hash+properties:ownerId`` off policy) on a rung in
         :data:`OWNER_QUALIFIED_RUNGS`, ``hash:ownerId`` for a private shape on
-        a published rung, and the bare ``hash`` otherwise: the key every
-        control of that shape shares.
+        a published rung, ``hash~control:ownerId`` for an engine of one
+        control, and the bare ``hash`` otherwise: the key every control of
+        that shape shares.
     """
     owned = rung in OWNER_QUALIFIED_RUNGS
     if not owner_id or not (owned or private):
         return hash_value
     if owned and properties:
         hash_value = f'{hash_value}{CONST_PROPERTIES_SEPARATOR}{properties}'
+    # Step 2: an engine of one control carries that control, before the owner
+    if control:
+        hash_value = f'{hash_value}{CONST_CONTROL_SEPARATOR}{control}'
     return f'{hash_value}{CONST_OWNER_SEPARATOR}{owner_id}'
+
+
+def key_shape(key: str) -> str:
+    """
+    An engine key without the control it names: what two controls of one spec share.
+
+    A self-driven source's engine key names its one control (``hash~control:owner``),
+    so two controls of the same spec have different keys. Whether a control runs a
+    spec compares this form instead.
+
+    Args:
+        key: An engine key.
+
+    Returns:
+        The key with its control qualifier removed; any other key unchanged.
+    """
+    head, separator, owner = str(key or '').rpartition(CONST_OWNER_SEPARATOR)
+    if not separator:
+        return str(key or '')
+    hash_part, _, _ = head.partition(CONST_CONTROL_SEPARATOR)
+    return f'{hash_part}{CONST_OWNER_SEPARATOR}{owner}'
+
+
+def key_for_control(key: str, control_id: str) -> str:
+    """
+    The same engine key qualified by ``control_id`` instead of the control it names.
+
+    A spec is checked on a control of its own before it is put on the control that
+    will run it (a restart, a submit's values): an engine key that names a control
+    must then name that one. A key that names no control is returned unchanged.
+
+    Args:
+        key: An engine key.
+        control_id: The control that will run the spec (``=control/<32 hex>``).
+
+    Returns:
+        The key naming ``control_id``'s 32 hex, or ``key`` when it names no control.
+    """
+    head, separator, owner = str(key or '').rpartition(CONST_OWNER_SEPARATOR)
+    if not separator or CONST_CONTROL_SEPARATOR not in head:
+        return str(key or '')
+    hash_part, _, _ = head.partition(CONST_CONTROL_SEPARATOR)
+    return f'{hash_part}{CONST_CONTROL_SEPARATOR}{control_id.rpartition("/")[2]}{CONST_OWNER_SEPARATOR}{owner}'
 
 
 def key_owner(key: str) -> str:
@@ -601,8 +666,11 @@ class EngineContent:
         Read from the source's declared ``sourceKind``, the same kind the
         schedule rule reads (``interfaces.source_kind``). A ``listener`` or a
         ``scan`` starts inside the ``beginGlobal`` of the control that started
-        it and opens its own bindings, so its engine has exactly one control
-        by nature and stays keyed by its owner on every rung. A ``request``
+        it and opens its own bindings, so its engine serves exactly one
+        control: it is keyed by its owner and by that control on every rung
+        (``key``), so two of one owner's controls of the same shape never
+        share one (and the engine-level work of a scan, answered only on an
+        engine one control holds, is never refused for sharing). A ``request``
         source (:data:`CONST_REQUEST_SOURCE_KIND`: a webhook, a chat, the
         Pipeline Tool) receives its work from the server, each request stamped
         with its control, and shares by shape. A service that declares no kind
@@ -612,7 +680,9 @@ class EngineContent:
         """
         return self.source_kind != CONST_REQUEST_SOURCE_KIND
 
-    def key(self, *, rung: str, owner_id: str, private: bool = False, properties: str = '') -> str:
+    def key(
+        self, *, rung: str, owner_id: str, private: bool = False, properties: str = '', control_id: str = ''
+    ) -> str:
         """
         The engine key for this shape.
 
@@ -624,16 +694,22 @@ class EngineContent:
                 private by itself.
             properties: ``properties_digest`` of a ``@spec`` call's
                 off-policy ``threads``/``args``, or ''.
+            control_id: The control the key is for (``=control/<32 hex>``).
+                A self-driven source's engine is keyed by it too (its 32 hex);
+                any other shape ignores it and shares by shape.
 
         Returns:
             The engine key.
         """
+        # A self-driven source's engine is its control's alone: the control joins the key
+        control = control_id.rpartition('/')[2] if self.self_driven and control_id else ''
         return qualified_key(
             self.key_hash,
             rung=rung,
             owner_id=owner_id,
             private=private or self.self_driven,
             properties=properties,
+            control=control,
         )
 
 

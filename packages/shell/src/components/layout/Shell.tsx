@@ -62,6 +62,7 @@ import { getAppVersionOverrides, setAppVersionOverride, versionedEntryUrl } from
 import type { ServerAppEntry } from '../../util/appLoader';
 import { waitForEmbeddedSession } from '../../util/devMode';
 import { devRelayOrigin, lockedAppId, tabSession } from '../../util/devGate';
+import { holdSettingsLink } from '../../util/settingsLink';
 
 // =============================================================================
 // STYLES
@@ -259,6 +260,14 @@ const Shell: React.FC<ShellProps> = ({ config }) => {
 				setAppVersionOverride(fromUrl, { version });
 			}
 		}
+	}, []);
+
+	// Settings deep link (?settings=<section id>): held off the address bar
+	// into the tab's session BEFORE the bootstrap effect below, which may send
+	// an auth-required app's tab through a sign-in whose return drops the
+	// query. The OverlayManager takes it when it mounts (util/settingsLink).
+	useEffect(() => {
+		holdSettingsLink();
 	}, []);
 
 	// Surface a version pin dropped by the PREVIOUS document: the load

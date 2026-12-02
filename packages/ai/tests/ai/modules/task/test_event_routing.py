@@ -30,6 +30,7 @@ that opened a binding is delivered first.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -269,6 +270,37 @@ def test_project_status_scrubs_a_shared_engines_diagnostics_metrics_and_tokens()
     assert body['metrics']['cpu_percent'] == 0.0 and body['tokens']['total'] == 0.0
 
 
+def test_a_shared_engines_holder_sees_its_own_tokens_never_the_engines_sum():
+    """R107: the tokens are the holder's own share, through every projection of the status."""
+    own = {
+        'cpu_utilization': 0.2,
+        'cpu_memory': 0.0,
+        'gpu_memory': 0.0,
+        'gpu_inference': 1.0,
+        'custom': {},
+        'total': 1.2,
+    }
+    control = TaskControl()
+    control.key = 'ctrl-a'
+    control.task = SimpleNamespace(
+        dormant_reason=None,
+        state=None,
+        is_live=True,
+        shared=True,
+        control_tokens=lambda key: own if key == 'ctrl-a' else None,
+        get_status=lambda: SimpleNamespace(model_dump=lambda: {'tokens': {'total': 9.0}}),
+    )
+    control.engine_starting = False
+
+    assert control.project_status({'tokens': {'total': 9.0}}, shared=True, tokens=own)['tokens'] == own
+    assert control.own_tokens() == own
+    assert control.status_view()['tokens'] == own
+    # A private engine's tokens are its owner's own work and pass through
+    control.task.shared = False
+    assert control.own_tokens() is None
+    assert control.project_status({'tokens': {'total': 9.0}}, shared=False, tokens=own)['tokens'] == {'total': 9.0}
+
+
 def test_project_status_expands_the_notes_placeholders_with_the_controls_own_address():
     """The engine stores notes as emitted; two controls of one owner holding one
     private engine under different addresses each see their own door.
@@ -357,6 +389,7 @@ async def test_the_opener_is_delivered_first_and_skipped_in_the_fan_out():
 @pytest.mark.asyncio
 async def test_a_direct_delivery_needs_no_subscription_but_still_the_permission():
     conn = MonitorCommands.__new__(MonitorCommands)
+    conn._task_order = asyncio.Lock()
     conn._monitors = {}
     conn._server = SimpleNamespace(control_by_key=lambda key: SimpleNamespace(id='t', address='acme.p.s'))
     conn._account_info = _caller()
@@ -384,6 +417,7 @@ async def test_a_direct_delivery_needs_no_subscription_but_still_the_permission(
 @pytest.mark.asyncio
 async def test_ops_is_masked_at_delivery_for_a_non_operator():
     conn = MonitorCommands.__new__(MonitorCommands)
+    conn._task_order = asyncio.Lock()
     conn._monitors = {'*': EVENT_TYPE.OPS | EVENT_TYPE.SUMMARY}
     conn._account_info = AccountInfo(userId='u', sysPermissions=[])
     conn.send_event = AsyncMock()

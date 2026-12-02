@@ -1,0 +1,369 @@
+// MIT License
+//
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+/**
+ * ConnectionPanel — the Add / Edit connection record panel (a contained
+ * DetailPanel, per the style guide: records live in side panels, never in
+ * centred modals).
+ *
+ * The fields are generated from the credential type's property definitions
+ * by the node-config form itself, so a secret is masked with Replace, an enum
+ * opens its branch's fields, an upload takes a key file and an `oauth2`
+ * field is a sign-in button, exactly as in a node's configuration. "Test
+ * connection" is a body verb.
+ *
+ * The footer contract: [Delete] on the left (edit only); [Save] / [Add
+ * connection] appears on the first change, left of a stationary [Cancel]; a
+ * dirty Cancel, X or Escape asks "Discard changes?"; Save commits and the
+ * panel stays open; Delete is confirmed. Opened from a node-panel section,
+ * the panel stacks over the node panel and, after Add, returns there with the
+ * new connection selected for that section (`onCreated`).
+ */
+
+import { CSSProperties, ReactElement, useMemo, useRef, useState } from 'react';
+import { Banner, Button, ConfirmDialog, DetailPanel, InputField, commonStyles } from 'shell';
+
+import NodeConfigForm from '../node-config/NodeConfigForm';
+import type { INodeConfigFormHandle } from '../node-config/NodeConfigForm';
+import type { IConfigTree, INodeSchema } from '../node-config/model';
+import { OAuthEnvProvider } from '../node-config/OAuthEnvContext';
+import type { IOAuthEnv } from '../node-config/OAuthEnvContext';
+import PropertyField from '../node-config/widgets/PropertyField';
+import { ConnectionTestView } from './ConnectionTestView';
+import { CREDENTIAL_NAME_HINT, credentialNamePlaceholder, credentialNameProblem, errorMessage, signInRequired } from './connectionForm';
+import type { ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
+import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, footerVerbs, levelHeading, levelObject, shownVerdict, testVerb } from './model';
+import type { ITestRun } from './model';
+import { TypeTile } from './TypeTile';
+
+// =============================================================================
+// CONSTANTS
+// =============================================================================
+
+/** The name field's element id. */
+const NAME_ID = 'rr-connection-name';
+
+/** No OAuth environment: a sign-in's grant returns to a node, not to this panel, so its button renders disabled. */
+const NO_OAUTH: IOAuthEnv = { oauth2RootUrl: '', oauthReturnUrl: '' };
+
+/** The panel's width; stacked over a node panel, the shell widens the one below by its sliver. */
+export const RECORD_PANEL_WIDTH = 460;
+
+// =============================================================================
+// STYLES
+// =============================================================================
+
+const styles = {
+	// Opened from a node: which node and level the new connection will serve.
+	forNode: {
+		...commonStyles.textMuted,
+		marginBottom: 14,
+		padding: '8px 10px',
+		background: 'var(--rr-bg-paper)',
+		border: '1px solid var(--rr-border)',
+		borderRadius: 5,
+		lineHeight: 1.5,
+	} as CSSProperties,
+
+	// The test verb and its outcome on one line.
+	testRow: {
+		display: 'flex',
+		alignItems: 'center',
+		flexWrap: 'wrap',
+		gap: 10,
+		marginBottom: 14,
+	} as CSSProperties,
+
+	// Why Test waits: the saved connection is what it checks.
+	testHint: {
+		...commonStyles.textMuted,
+	} as CSSProperties,
+
+	// "Used by N node choice(s)."
+	usedBy: {
+		...commonStyles.textMuted,
+	} as CSSProperties,
+
+	// Space above a banner in the body.
+	bannerGap: {
+		marginTop: 12,
+	} as CSSProperties,
+
+	// The destructive verb sits at the footer's left edge.
+	footerLeft: {
+		marginRight: 'auto',
+	} as CSSProperties,
+};
+
+// =============================================================================
+// PROPS
+// =============================================================================
+
+/** What the panel may do to the keyring (the page binds these to its store). */
+export interface IConnectionActions {
+	/** Adds a connection. */
+	create(input: ICreateConnectionInput): Promise<IConnection>;
+	/** Changes one. */
+	update(connectionId: string, changes: IUpdateConnectionInput): Promise<IConnection>;
+	/** Deletes one. */
+	remove(connectionId: string): Promise<void>;
+	/** Tests a saved one, or one not added yet. */
+	test(target: ConnectionTestTarget): Promise<IConnectionTestResult>;
+}
+
+/** Props for {@link ConnectionPanel}. */
+export interface IConnectionPanelProps {
+	/** The connection's type (its fields generate the form). */
+	type: IConnectionType;
+	/** The level a new connection is added to, or the edited one's level. */
+	level: LevelRef;
+	/** The connection being edited; absent to add one. */
+	connection?: IConnection;
+	/** The caller (level names). */
+	ctx: IAgentConnectionsContext;
+	/** Opened from a node panel: the node the new connection will serve. */
+	forNode?: { agentName: string; nodeTitle: string };
+	/** The keyring operations. */
+	actions: IConnectionActions;
+	/** A new connection was added (the stacked node panel selects it). */
+	onCreated?: (connection: IConnection) => void;
+	/** The connection was deleted. */
+	onDeleted?: () => void;
+	/** Closes the panel. */
+	onClose: () => void;
+}
+
+/** Which confirmation is up. */
+type Confirm = 'discard' | 'delete' | null;
+
+// =============================================================================
+// COMPONENT
+// =============================================================================
+
+/**
+ * Renders the connection record panel.
+ *
+ * @param props - {@link IConnectionPanelProps}.
+ * @returns The panel.
+ */
+export function ConnectionPanel({ type, level, connection, ctx, forNode, actions, onCreated, onDeleted, onClose }: IConnectionPanelProps): ReactElement {
+	const formRef = useRef<INodeConfigFormHandle | null>(null);
+	const editing = connection !== undefined;
+	const fields = type.fields;
+
+	// The baseline the form opened with (moved by a Save that keeps the panel open)
+	const [baseline, setBaseline] = useState(() => ({ name: connection?.name ?? '', config: configOfConnection(connection, fields), connection }));
+	const [name, setName] = useState(baseline.name);
+	const [nameTouched, setNameTouched] = useState(false);
+	const [config, setConfig] = useState<IConfigTree>(baseline.config);
+
+	// What is happening, and what came back
+	const [busy, setBusy] = useState<'saving' | 'testing' | 'deleting' | null>(null);
+	const [error, setError] = useState<string | null>(null);
+	const [tested, setTested] = useState<ITestRun | null>(null);
+	const [confirm, setConfirm] = useState<Confirm>(null);
+
+	// The fields render through the node-config form as a schema of their own
+	const schema = useMemo((): INodeSchema => ({ properties: fields ?? [] }), [fields]);
+	const dirty = connectionDraftDirty(name, config, baseline.name, baseline.config);
+	// The last test's verdict, while the form is the one it ran against: an edit to the fields or a save retires it
+	const verdict = shownVerdict(tested, config, baseline);
+	// A saved connection is tested as saved: with unsaved edits, Test waits for the save
+	const testable = testVerb(editing, dirty);
+	const verbs = footerVerbs(editing, dirty);
+	// The name's problem shows once something is typed or a Save was tried
+	const nameProblem = nameTouched || name.length > 0 ? credentialNameProblem(name) : null;
+	// A sign-in cannot finish here: a new connection holding one cannot be added yet
+	const needsSignIn = !editing && fields !== null && signInRequired(fields, config);
+	const current = baseline.connection;
+
+	/**
+	 * Commits the validated values: adds (then returns to the opener) or saves
+	 * (the panel stays open, clean).
+	 *
+	 * @param values - The fields' config, validated by the form.
+	 */
+	const persist = async (values: IConfigTree): Promise<void> => {
+		// The name by the keyring's rule; no new sign-in connection; nothing twice
+		if (credentialNameProblem(name) !== null || busy || needsSignIn) return;
+		setBusy('saving');
+		setError(null);
+		try {
+			if (!current) {
+				// Step 1 (add): create, then hand it back; the opener closes this panel
+				if (!fields) return;
+				const created = await actions.create(buildConnectionCreate(type.type, level, name, fields, values));
+				onCreated?.(created);
+				return;
+			}
+			// Step 1 (edit): only what changed; nothing changed is already saved
+			const changes = buildConnectionUpdate(current, name, fields, values);
+			const saved = changes ? await actions.update(current.id, changes) : current;
+			// Step 2: the saved state is the new baseline, so the form is clean and stays open
+			const savedConfig = configOfConnection(saved, fields);
+			setBaseline({ name: saved.name, config: savedConfig, connection: saved });
+			setName(saved.name);
+			setConfig(savedConfig);
+		} catch (caught) {
+			setError(errorMessage(caught));
+		} finally {
+			setBusy(null);
+		}
+	};
+
+	/** Save / Add: the name and the fields validate together; the form calls persist when its fields pass. */
+	const handleSave = (): void => {
+		setNameTouched(true);
+		// A type whose fields are unknown can change only its name
+		if (!fields) {
+			void persist(config);
+			return;
+		}
+		formRef.current?.submit();
+	};
+
+	/** Test: a saved connection by id while the form is unchanged, a new one by what is typed. */
+	const handleTest = async (): Promise<void> => {
+		// One test at a time, none over unsaved edits; its earlier result cleared while it runs, and the result keeps the form it ran against
+		if (busy || !testable.enabled) return;
+		setBusy('testing');
+		setTested(null);
+		const against = { config, baseline };
+		try {
+			const target: ConnectionTestTarget = current ? { connectionId: current.id } : { input: buildConnectionCreate(type.type, level, name, fields ?? [], config) };
+			setTested({ result: await actions.test(target), ...against });
+		} catch (caught) {
+			// A test that could not run reads as a failed one, in the same words
+			setTested({ result: { ok: false, message: errorMessage(caught) }, ...against });
+		} finally {
+			setBusy(null);
+		}
+	};
+
+	/** Delete, after its confirmation: the opener closes the panel. */
+	const handleDelete = async (): Promise<void> => {
+		// The confirmation closes; the panel stays busy until the opener closes it, or shows why it could not
+		if (!current) return;
+		setConfirm(null);
+		setBusy('deleting');
+		setError(null);
+		try {
+			await actions.remove(current.id);
+			onDeleted?.();
+		} catch (caught) {
+			setError(errorMessage(caught));
+			setBusy(null);
+		}
+	};
+
+	/** Cancel: a dirty form asks first; silent discard is banned. */
+	const handleCancel = (): void => {
+		if (busy) return;
+		if (dirty) setConfirm('discard');
+		else onClose();
+	};
+
+	// --- Footer: [Delete] left · [Save]/[Add connection] on change · [Cancel] ---
+	const footer = (
+		<>
+			{verbs.del && (
+				<span style={styles.footerLeft}>
+					<Button variant="danger" small disabled={busy !== null} onClick={() => setConfirm('delete')}>
+						Delete
+					</Button>
+				</span>
+			)}
+			{verbs.primary && (
+				<Button variant="primary" small disabled={busy !== null || needsSignIn || (!editing && !fields)} onClick={handleSave}>
+					{busy === 'saving' ? 'Saving…' : verbs.primary}
+				</Button>
+			)}
+			<Button variant="ghost" small disabled={busy !== null} onClick={handleCancel}>
+				Cancel
+			</Button>
+		</>
+	);
+
+	return (
+		<>
+			<DetailPanel
+				open
+				contained
+				onClose={onClose}
+				avatar={<TypeTile label={type.label} size={28} />}
+				title={connectionPanelTitle(type.label, current)}
+				subtitle={`${type.label} · for ${levelHeading(level, ctx)}`}
+				width={RECORD_PANEL_WIDTH}
+				dirty={dirty}
+				busy={busy !== null}
+				footer={footer}
+			>
+				{/* Opened from a node: which node and level the new connection serves */}
+				{forNode && !editing && (
+					<div style={styles.forNode}>
+						When you add it, <b>{`${forNode.agentName} › ${forNode.nodeTitle}`}</b> will use it for {levelObject(level, ctx)}.
+					</div>
+				)}
+
+				<PropertyField id={NAME_ID} title="Name" description={CREDENTIAL_NAME_HINT} required error={nameProblem}>
+					<InputField id={NAME_ID} value={name} placeholder={credentialNamePlaceholder(type.type)} disabled={busy !== null} aria-invalid={nameProblem ? true : undefined} aria-describedby={nameProblem ? `${NAME_ID}-error ${NAME_ID}-help` : `${NAME_ID}-help`} data-rr-autofocus={!editing || undefined} onChange={(event) => setName(event.target.value)} />
+				</PropertyField>
+
+				{/* The type's own fields, generated from its property definitions */}
+				{fields ? (
+					<OAuthEnvProvider value={NO_OAUTH}>
+						<NodeConfigForm ref={formRef} schema={schema} config={config} onChange={setConfig} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={busy !== null} />
+					</OAuthEnvProvider>
+				) : (
+					<Banner variant="warning">The fields of a {type.label} connection are not available here yet.</Banner>
+				)}
+
+				{needsSignIn && (
+					<div style={styles.bannerGap}>
+						<Banner variant="warning">A {type.label} sign-in cannot be completed here yet, so this kind of connection cannot be added here.</Banner>
+					</div>
+				)}
+
+				{/* Test is a verb, not a field: it runs at once and changes nothing */}
+				<div style={styles.testRow}>
+					<Button variant="secondary" small disabled={busy !== null || !testable.enabled} onClick={() => void handleTest()}>
+						{busy === 'testing' ? 'Testing…' : 'Test connection'}
+					</Button>
+					{testable.hint && <span style={styles.testHint}>{testable.hint}</span>}
+					{verdict && <ConnectionTestView typeLabel={type.label} result={verdict} />}
+				</div>
+
+				{current && current.usedBy !== undefined && <div style={styles.usedBy}>Used by {current.usedBy} node choice(s).</div>}
+
+				{error && (
+					<div style={styles.bannerGap}>
+						<Banner variant="error">{error}</Banner>
+					</div>
+				)}
+			</DetailPanel>
+
+			{/* The stock confirmations, above every panel */}
+			{confirm === 'discard' && <ConfirmDialog title="Discard changes?" message="Your unsaved changes will be lost." confirmLabel="Discard" cancelLabel="Keep Editing" destructive onConfirm={onClose} onCancel={() => setConfirm(null)} />}
+			{confirm === 'delete' && current && <ConfirmDialog title="Delete connection?" message={deleteConfirmMessage(current)} confirmLabel="Delete" destructive onConfirm={() => void handleDelete()} onCancel={() => setConfirm(null)} />}
+		</>
+	);
+}

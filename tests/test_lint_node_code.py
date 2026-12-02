@@ -1336,6 +1336,100 @@ def test_a_qualified_exception_spelled_like_a_builtin_guards_nothing(tmp_path):
     assert _flagged(node) == [('close-unguarded', 'self.handle.close()'), ('close-unguarded', 'self.proc.kill()')]
 
 
+def test_a_handler_that_names_a_failure_type_guards_whatever_else_it_names(tmp_path):
+    """R97: a handler naming OSError decides, and one that may be a library's ValueError and raises nothing passes on."""
+    # Guarded both: OSError makes the first handler a guard however client_errors.ValueError resolves; in the
+    # second try the qualified handler contains the failure or passes it to the handler catching Exception
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except (OSError, client_errors.ValueError):
+                            pass
+                        try:
+                            self.proc.kill()
+                        except client_errors.ValueError:
+                            pass
+                        except Exception:
+                            pass
+            """
+        },
+    )
+    assert _flagged(node) == []
+
+
+def test_an_imported_name_spelled_like_a_builtin_may_be_a_librarys_own_exception(tmp_path):
+    """R97: ``from client_errors import ValueError`` re-raised lets a release's failure out, as the qualified name does."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from client_errors import ValueError
+
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except ValueError:
+                            raise
+                        except Exception:
+                            pass
+            """
+        },
+    )
+    assert _flagged(node) == [('close-unguarded', 'self.handle.close()')]
+
+
+def test_a_name_imported_from_builtins_is_still_the_builtin(tmp_path):
+    """CodeRabbit on #3606: ``from builtins import ValueError`` names the built-in, so the handler after it guards."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from builtins import ValueError
+
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except ValueError:
+                            raise
+                        except Exception:
+                            pass
+            """
+        },
+    )
+    assert _flagged(node) == []
+
+
+def test_an_import_in_another_function_does_not_bind_a_handlers_name(tmp_path):
+    """CodeRabbit on #3606: ``from client_errors import ValueError`` in a helper leaves close's ValueError the built-in."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                def helper():
+                    from client_errors import ValueError
+                    return ValueError
+
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except ValueError:
+                            raise
+                        except Exception:
+                            pass
+            """
+        },
+    )
+    assert _flagged(node) == []
+
+
 def test_a_match_statement_is_refused_and_not_followed(tmp_path):
     """A match anywhere in node code is one finding of its own, and the rules that follow statements do not look inside it."""
     # The param read through cfg in beginGlobal's case and the release in close's case are not followed
@@ -1533,6 +1627,95 @@ def test_a_comprehension_target_does_not_rebind_the_module_constant(tmp_path):
     findings = LINT.lint_node(node)
     assert _flagged(node) == [('state-key', 'self.state.get(KEY)')]
     assert '"legacy"' in findings[0].message
+
+
+def test_a_comprehension_target_read_inside_it_is_its_own_value(tmp_path):
+    """R97: inside the comprehension KEY is its loop variable, known only at run time, never the module's 'legacy'."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                KEY = 'legacy'
+
+                class IInstance(IInstanceBase):
+                    def run(self):
+                        return [self.state.get(KEY) for KEY in ('fixture.a', 'fixture.b')]
+            """
+        },
+    )
+    assert _flagged(node) == []
+
+
+def test_a_subscript_comprehension_target_still_writes_the_module_container(tmp_path):
+    """CodeRabbit on #3606: ``for _CLIENTS[0] in ...`` reads the module's _CLIENTS and writes into it."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from rocketlib import IGlobalBase
+
+                _CLIENTS = [0]
+
+                class IGlobal(IGlobalBase):
+                    def beginGlobal(self):
+                        self.sizes = [_CLIENTS.append(1) for _CLIENTS[0] in (2, 3)]
+
+                    def endGlobal(self):
+                        self.sizes = None
+            """
+        },
+    )
+    assert rules(node) == ['module-cache']
+
+
+def test_a_comprehension_target_expression_runs_in_the_comprehension(tmp_path):
+    """CodeRabbit on #3606: a later target's ``_CLIENTS.setdefault`` is the comprehension's own dict, not the module's."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from rocketlib import IGlobalBase
+
+                _CLIENTS = []
+
+                class IGlobal(IGlobalBase):
+                    def beginGlobal(self):
+                        self.seen = [
+                            _CLIENTS
+                            for _CLIENTS in ({},)
+                            for _CLIENTS[_CLIENTS.setdefault('seen', 0)] in (2,)
+                        ]
+
+                    def endGlobal(self):
+                        self.seen = None
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_comprehension_target_spelled_like_a_module_container_is_not_the_container(tmp_path):
+    """R97: a write to a comprehension's own loop variable is no write to the module's container of that name."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from rocketlib import IGlobalBase
+
+                _CLIENTS = []
+
+                class IGlobal(IGlobalBase):
+                    def beginGlobal(self):
+                        self.sizes = [_CLIENTS.append(1) for _CLIENTS in ([], [])]
+
+                    def endGlobal(self):
+                        self.sizes = None
+            """
+        },
+    )
+    assert rules(node) == []
 
 
 def test_a_module_constant_rebound_at_run_time_is_not_checked_at_its_old_literal(tmp_path):

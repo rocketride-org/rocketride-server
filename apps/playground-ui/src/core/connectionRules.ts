@@ -93,31 +93,3 @@ export function placeholderRemovable(tree: ReadonlyArray<Pick<ConnectionNode, 'g
 	return node.conversations.length === 0;
 }
 
-/**
- * Whether the placeholder is removed, decided in two gates. The first is
- * {@link placeholderRemovable} over the tree, synchronous: a tree that says
- * anything but "read, and empty" ends it, and the store is never asked. The
- * tree holds only the newest conversations, though, so an empty row there
- * may still have older ones stored; the second gate asks the store about
- * its whole catalog. The row goes only when that read succeeds and says
- * the connection holds none: a failed or refused read, or any answer but
- * "none", keeps it.
- *
- * @param tree - The connections as last read.
- * @param loaded - Whether a read has set the tree.
- * @param id - The address the connection moved from.
- * @param storeHolds - Asks the store whether any conversation is kept under an address.
- * @returns True when the row is to be removed.
- */
-export async function placeholderConfirmed(tree: ReadonlyArray<Pick<ConnectionNode, 'group' | 'conversations'>>, loaded: boolean, id: string, storeHolds: (id: string) => Promise<boolean>): Promise<boolean> {
-	// step: the tree's gate first: an unread tree, a row it does not hold, or a row with
-	// conversations keeps the row without asking the store
-	if (!placeholderRemovable(tree, loaded, id)) return false;
-	try {
-		// step: the store's own answer over its whole catalog; only a plain "none" removes
-		return (await storeHolds(id)) === false;
-	} catch {
-		// step: a failed or refused read is no answer, and nothing is deleted on no answer
-		return false;
-	}
-}

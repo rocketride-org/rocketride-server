@@ -90,9 +90,10 @@ Pipeline configurations may reference `${ROCKETRIDE_*}` placeholders. When you c
 **Example environment:**
 
 ```env
-ROCKETRIDE_QDRANT_HOST=qdrant.internal
-ROCKETRIDE_COLLECTION_NAME=my-documents
+ROCKETRIDE_OPENAI_KEY=sk-...
 ```
+
+**A field a credential scope reads is never a placeholder.** A node that reaches a service through a connection (Qdrant) is scoped by fields its `services.json` names, such as Qdrant's `collection`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. The service's server and key are the connection's, chosen in Settings > Agent Connections; any other config value (an LLM node's `apikey`) may still be `${ROCKETRIDE_*}`.
 
 **Example pipeline configuration (real providers):**
 
@@ -106,11 +107,8 @@ const pipeline = {
 		{
 			id: 'qdrant_1',
 			provider: 'qdrant',
-			config: {
-				profile: 'local',
-				// host and collection are substituted server-side:
-				local: { host: '${ROCKETRIDE_QDRANT_HOST}', port: 6333, collection: '${ROCKETRIDE_COLLECTION_NAME}' },
-			},
+			// The collection is the node's credential scope: written in, never ${...}
+			config: { collection: 'my_documents' },
 			input: [{ lane: 'documents', from: 'parse_1' }],
 		},
 	],
@@ -330,6 +328,22 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
 - `pipelineTraceLevel?: 'none' | 'metadata' | 'summary' | 'full'` — when set, captures every lane write and invoke call in the response under `_trace`
 - `name?: string` — display name for the task (shown in dashboards); derived from the filename when `filepath` is used
 - `env?: Record<string, string>` — per-call substitution values merged over the client's filtered `ROCKETRIDE_*` environment (per-call values are not filtered)
+- `appId?: string` — the app this pipeline is run for: its registry name `developerId.slug` (see "Running a pipeline for an app" below). Omit it outside an app
+
+#### Running a pipeline for an app (`appId`)
+
+An app that runs its own pipeline passes its own id, so the run is attributed to the app. It is attribution only: you pay for the run exactly as without it (your organization, you, your home team).
+
+```typescript
+// In an app on the shell, the id is the workspace's active app
+const { activeAppId } = useWorkspace();
+const { token } = await client.use({ pipeline, useExisting: true, appId: activeAppId });
+```
+
+- The id is the full registry name (`acme.brandy`), never the bare slug. Anything else is refused with `TASK_INVALID_ARGUMENT` (`field: 'appId'`). The grammar is the only check: the server does not look the app up, so there is no permission or subscription to hold for it.
+- The spec runs in the **app's** developer namespace: `address` reads `<app developerId>.pipelineId.source`, and the result carries `appId`. An organization that has claimed no developer id can therefore run a store app's pipeline; without `appId` such a call is refused for the missing developer id.
+- A control started for an app is that app's alone. The same spec without `appId`, or with another app's, is another control on another engine, and `useExisting` attaches only inside the same app. Keep the control id (`token`) `use()` returned: `getTaskToken()` and a bare address do not find a control started for an app, so recover it after a reload with the same `use({ ..., useExisting: true, appId })`.
+- `appId` is for spec calls. A named pipeline's usage is attributed to its own publication whoever calls it, so `submit({ name, appId })` ignores the argument and lists it in `ignored`.
 
 `use()` resolves once the run has started. A source that runs by itself (its service declares `sourceKind` `scan` or `listener`, or none, which is a scan) counts as started when its run already completed cleanly before it was seen running, as a scan of a small folder does: `use()` resolves as for any start. A request source whose run completed before it could take data rejects with code `TASK_COMPLETED`, and a run that failed rejects with its own failure.
 
@@ -377,7 +391,7 @@ if (token) {
 
 ### `submit(options): Promise<SUBMIT_RESULT>`
 
-One request through a named or inline pipeline: `use()` plus one `send()`, sharing one resolver. Options: exactly one of `name`, `pipeline` or `filepath` (Node only), plus `source?`, `params?`, `data?`, `objinfo?`, `mimetype?`, `onSSE?`, `threads?`, `args?`, `ttl?`, `env?`, `pipelineTraceLevel?`.
+One request through a named or inline pipeline: `use()` plus one `send()`, sharing one resolver. Options: exactly one of `name`, `pipeline` or `filepath` (Node only), plus `source?`, `params?`, `data?`, `objinfo?`, `mimetype?`, `onSSE?`, `threads?`, `args?`, `ttl?`, `env?`, `pipelineTraceLevel?`, `appId?` (the app a spec is run for, as on `use()`; spec calls only).
 
 - **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) parses and is permission-checked but is refused as not yet supported, and `@org/...` is refused the same way until the org rung serves. The per-call `team` option is retired: write the root instead. A published rung starts from its artifact when nothing is live. `threads`/`args`/`env`/`ttl` are ignored on a name call and listed in `ignored`.
 - **`pipeline` / `filepath`** address your own `@spec` rung. `project_id` is REQUIRED (`invalid_argument`, `field: 'project_id'`). The control with the same `project_id` and the same resolved configuration is reused (`converged: 'none'`); otherwise one is created (`converged: 'started'`). A different configuration under the same `project_id` is a new control on the same engine; nothing is stopped for anyone. When the reused control runs with other `ROCKETRIDE_*` values than this call resolves (its `env`, or a changed saved setting), they are put on it in place, as a restart would, and the request runs with them under the same `token`.
@@ -385,7 +399,7 @@ One request through a named or inline pipeline: `use()` plus one `send()`, shari
 - No timeout of its own, on either side: the request runs until the pipeline answers or fails (a request timeout configured on the client still applies, as your own bound). To stop a request, stream it through your own `pipe()` and call `cancel()` on it. The pipeline stays up afterwards and expires on its idle ttl.
 - **Paid pipes (SaaS).** On the hosted deployment, a published pipe whose store listing is `subscription` or `paywall` serves another org only while that org holds an active (or trialing) subscription to it; an OSS server has no store billing and serves every publication to every org. Without one, `submit` and a pipe's `open()` (from `send` or `pipe`) reject with a `PipeException` whose `code` is `SUBSCRIPTION_REQUIRED`, and a standalone `tool` call reject with an error whose message names the subscription, before anything runs; the HTTP door (`/webhook`, `/task/data`) answers per object instead, with the code at `data.objects.<name>.error.code`; the message names the plan and the catalog URL to subscribe at. The publisher's own org and your own `@spec`/`@me` rungs are never asked; a `free` pipe never is. A key scoped to endpoints is refused on every pipe that is not free (`permission_denied`, the message names the account key it needs): call a paid pipe with your own account key.
 
-Returns the pipe close body plus the stamps `token` (the control id that answered: opaque, transient, valid for the life of the control; never persist it), `address` (the address that answered), `resolved` (`'@spec'`, `'@me'`, `'@team'`, `'@public'`), `team` (on `@team`), `version` (not on `@spec`), `engineKey`, `converged` (`'none'`, `'started'`) and `ignored`.
+Returns the pipe close body plus the stamps `token` (the control id that answered: opaque, transient, valid for the life of the control; never persist it), `address` (the address that answered), `resolved` (`'@spec'`, `'@me'`, `'@team'`, `'@public'`), `team` (on `@team`), `version` (not on `@spec`), `engineKey`, `converged` (`'none'`, `'started'`), `ignored` (what a name call passed that the server controls: `threads`, `args`, `env`, `ttl`, `appId`) and, for a spec run started for an app, `appId`.
 
 ```typescript
 const result = await client.submit({ name: 'acme.docBrain', data: 'What is in this file?' });
@@ -427,7 +441,7 @@ const token = await client.getTaskToken({ projectId: 'proj-123', source: 'webhoo
 
 ### `getTaskPipeline(token: string): Promise<Record<string, unknown> | undefined>`
 
-Return the **unresolved** pipeline configuration for a running task — `${ROCKETRIDE_*}` placeholders are not substituted, so no secrets are included. Returns `undefined` if the task is not found.
+Return the **unresolved** pipeline configuration for a running task — `${ROCKETRIDE_*}` placeholders are not substituted, so no secrets are included. Returns `undefined` if the task is not found. A run that serves through a publication runs its publisher's pipeline, and only the publisher's organization reads it: for your run of another organization's published agent the call is refused (a `PermissionError` from the server), and the `rrext_get_tasks` row of that run carries `pipeline: null`.
 
 ### `interfaces(address: string): Promise<PipeInterfaces>`
 
@@ -759,7 +773,7 @@ if (org) {
 }
 ```
 
-- `client.log.streams({ projectId, source }): Promise<LogStreamsResult>` — the published-version continuum of that source in each scope you may read (own dev, own `@me` deploy, each team deploy you can monitor, the org's for an org admin; a pinned version's continuum is opened with `version`, not listed), each tagged with `teamId`, `teamName`, `runKind`, `ownerKind` and carrying the chapters body.
+- `client.log.streams({ projectId, source }): Promise<LogStreamsResult>` — the continua of that source in each scope you may read (own dev, own `@me` deploy, each team deploy you can monitor, the org's for an org admin), each tagged with `teamId`, `teamName`, `runKind`, `ownerKind` and `owner` and carrying the chapters body. In each scope the published version's continuum comes first, then each pinned version's, ascending, with its `version` (pass it back on the stream reference to open that one).
 - `client.log.chapters(stream): Promise<LogChaptersResult>` — the whole timeline in one small read: per-run chapters (`beginTime`, `beginSeq`, `endTime`, `outcome`), segment activity spans, the retained window, the retention horizon (`horizonSeq`), and `completed` (false while a run is writing)
 - `client.log.read(stream, params?): Promise<LogReadResult>` — read a seq/time range of events, paged. Range forms: `fromSeq`/`toSeq`, `fromTime`/`toTime` (omit the upper bound for "to now"), or `fromTime` → `toSegment`. Optional `types` filters server-side (e.g. `['output']`); `maxEvents`/`maxBytes` bound the page. When the response carries `nextSeq`, pass it back as `cursor` to continue; `truncatedAtSeq` means the request reached below the retention horizon
 - `client.log.segment(stream, segment, params?): Promise<LogSegmentResult>` — one segment's raw JSONL bytes, chunked by byte offset (the bulk replay path). Every chunk ends on a line boundary, so each parses standalone; repeat with the returned `nextOffset` until `final`. The segment table (ids + time extents) comes from `chapters()`
@@ -801,7 +815,7 @@ stream.closeEventStream();      // dispose (stops playback, releases the monitor
 
 All server events arrive through the `onEvent` constructor callback as `DAPMessage` objects (`{ type: 'event', event: string, body: {...}, seq }`).
 
-`apaevt_task` (the `task` event class; its body is the `TaskEvent` union) carries a `running` snapshot when you subscribe, then a `begin` when a control's run begins and an `end` when it ends, each with `name`, `projectId`, `source` and `controlId`, the control it is about (the `TaskEvent` union does not declare `controlId`; read it from the body). An `end` carries `reason?: string` when the run ended for one: `'restart'` when a restart moved the control off its engine (no run of it is live until its next request, which sends `begin`) or let an engine go, otherwise the stop's reason, such as `'user'` or `'ttl'`. Key a list of running pipelines by `controlId`, since several controls of one `projectId` + `source` can run at once: add the entry on `begin` and drop the one whose `controlId` an `end` names, whatever its reason. The `running` snapshot lists each active task by `id` (the control's address) with `projectId` and `source` and no `controlId`, so its rows cannot be matched to later events: to bring a list seeded from it up to date, remove the `task` monitor and add it again, which sends a new snapshot.
+`apaevt_task` (the `task` event class; its body is the `TaskEvent` union) carries a `running` snapshot when you subscribe, then a `begin` when a control's run begins and an `end` when it ends, each with `name`, `projectId`, `source` and `controlId`, the control it is about (`controlId` is optional in the `TaskEvent` union: a server that predates it sends none). A `restart` says a restart put a new spec on a control that runs on, on the engine it was running on: its run goes on, so a list of running pipelines keeps its entry; a restart that moves the control to another engine sends an `end` instead, and a restart of a control whose run already ended sends nothing. An `end` carries `reason?: string` when the run ended for one: `'restart'` when a restart moved the control off its engine (no run of it is live until its next request, which sends `begin`) or let an engine go, otherwise the stop's reason, such as `'user'` or `'ttl'` (a control terminated, expired or unpublished while its engine goes on serving other controls gets its own `end` with that reason). Key a list of running pipelines by `controlId`, since several controls of one `projectId` + `source` can run at once: add the entry on `begin` and drop the one whose `controlId` an `end` names, whatever its reason. The `running` snapshot lists each active task by `id` (the control's address) with `projectId`, `source` and `controlId`, so a list seeded from it keeps up with later events; a server that predates the row's `controlId` sends none, and then the way to bring the list up to date is to remove the `task` monitor and add it again, which sends a new snapshot.
 
 ### Monitor Subscriptions — THE Event API
 
@@ -1046,7 +1060,8 @@ Typed wrapper for subscriptions, Stripe checkout, credit wallets, and usage.
 
 - `getDetails(orgId): Promise<BillingDetail[]>` — per-app subscription rows
 - `getProductPrices(appId): Promise<AppPrice[]>` — active plans for an app, month-first
-- `createCheckoutSession(orgId, appId, priceId, promotionCode?): Promise<{ clientSecret: string | null; subscriptionId: string; status: string }>` — `clientSecret` feeds `stripe.confirmPayment()`; `null` when the first invoice is $0 (subscription already active)
+- `createCheckoutSession(orgId, appId, priceId, promotionCode?): Promise<SubscribeResult>` (`{ clientSecret: string | null; subscriptionId; status; intentType?: 'payment' | 'setup' | null; trialDays?: number }`) — `clientSecret` feeds `stripe.confirmPayment()`, or `stripe.confirmSetup()` when `intentType` is `'setup'` (a plan with a free trial: the card is saved, nothing is charged yet); `null` when the first invoice is $0 or the trial started on a card already on file
+- `confirmPending(orgId, appId, subscriptionId): Promise<{ status: string }>` — call after the browser confirmed the checkout, before Stripe's webhook lands; the server checks the subscription with Stripe and records `incomplete` (or `active` / `trialing` when Stripe already reports it)
 - `validatePromoCode(orgId, code, priceId?): Promise<PromoValidation>` — side-effect-free; unknown/expired codes return `{ valid: false, reason }`, never throw
 - `redeemPromoCode(orgId, code): Promise<PromoRedemption>` — redeem a credit-grant code ($0 subscription + immediate credits; discount-only codes are rejected — apply those at checkout)
 - `createPortalSession(orgId, returnUrl): Promise<{ url: string }>` — Stripe Billing Portal for payment methods
@@ -1054,6 +1069,10 @@ Typed wrapper for subscriptions, Stripe checkout, credit wallets, and usage.
 - `upgradeSubscription(orgId, appId, newPriceId)` — swap plans with automatic proration
 
 **Compute credits:** `purchaseTopup(orgId, priceId): Promise<{ status; clientSecret? }>` (charges the card on file; credits land immediately; `clientSecret` returned when 3DS is required) · `getCreditBalance(orgId): Promise<CreditBalance>` (cheap; safe to poll ~1 req/s) · `listCreditPacks(): Promise<CreditPack[]>` · `createCreditCheckout(orgId, packId, returnUrl): Promise<{ url }>` (Stripe-hosted checkout)
+
+**Token lots, usage by day and month, history:** `getLots(orgId, resource?): Promise<TokenLot[]>` (any member; open lots in the order they are used, `order` 1 next, then the ones used up or expired in the last 180 days; each `{ id, grantedAt, source, resource, units, remaining, paidCents, expiresAt, order }`: a lot holds ONE resource, so `units` and `remaining` are amounts of `resource`, tokens only when it is `"tokens"`; `paidCents` is `null` for a free lot) · `getUsageDay(orgId, day, groupBy): Promise<UsageDayResult>` (one UTC day `'YYYY-MM-DD'`; `groupBy` `'user' | 'team' | 'subject' | 'app' | 'detail'`; `{ day, total: { tokens, requests }, rows }`; day detail is kept 180 days, an older day answers no rows and `detailUntil`) · `getUsageDays(orgId, since, until): Promise<UsageDaysResult>` (daily totals; `since` inclusive, `until` EXCLUSIVE) · `getUsageMonth(orgId, from, to, groupBy): Promise<UsageRow[]>` (months `YYYYMM`, both inclusive; kept without limit) · `getHistory(orgId, { cursor?, limit? }): Promise<BillingHistoryPage>` (`{ items, next? }` newest first: payments, grants and days of usage for 180 days, then one `rollup` per kind (`rollupKind`) per month; items carry a stable `id`)
+
+**Publisher (earnings, payouts, shares):** `getEarnings(orgId, from, to): Promise<EarningsResult>` (`rows` per published name, `kind` `'usage' | 'subscription'` and month, with `requests`, `units` (what was used through the name, every resource added up), `state` `'accruing' | 'held' | 'payable' | 'paid'` and `payDate`; all-time `totals` `{ earnedCents, paidCents, owedCents }`; rows never name who paid) · `getPayouts(orgId): Promise<Payout[]>` (monthly payouts, newest first) · `getShares(appId): Promise<PublicationShares>` (`{ appId, usageSharePct, developerSharePct }`; any member of the publisher org)
 
 **Transactions & usage:** `getTransactions(orgId, options?): Promise<TransactionsResult>` (paginated ledger; options `{ scope?, scopeId?, page?, pageSize?, since?, sort?, filters?, search? }` per the list-API convention) · `getTransactionDistinct(orgId, field)` (distinct column values for filter checklists) · `getUsageByUser(orgId)` / `getUsageByTeam(orgId): Promise<UsageRollup[]>` (consumption rollups, highest first) · `getUsageByPublication(orgId, { since?, until? }): Promise<PublicationUsage[]>` (the org's OWN named-pipe usage per publication served: `pipe`, `rung`, `team`, `teamName`, `version`, `requestCount`, `credits`; never other orgs' calls)
 

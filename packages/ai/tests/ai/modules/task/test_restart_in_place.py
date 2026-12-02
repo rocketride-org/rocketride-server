@@ -884,6 +884,7 @@ def _task_listener(ts) -> MonitorCommands:
     """A connection of user-a subscribed to every run's task channel only, as a list of running pipelines is."""
     # The real subscription routing: '*' with the task bit, nothing else
     listener = MonitorCommands.__new__(MonitorCommands)
+    listener._task_order = asyncio.Lock()
     listener._server = ts
     listener._monitors = {'*': EVENT_TYPE.TASK}
     listener._account_info = _account('user-a')
@@ -1798,29 +1799,30 @@ async def test_a_wake_whose_account_check_a_restart_overtook_is_asked_about_the_
 
 
 @pytest.mark.asyncio
-async def test_a_moved_self_driven_control_never_joins_another_holders_engine_of_the_old_values(
+async def test_a_restarted_self_driven_control_never_shares_an_engine_with_another_holder(
     catalog, engines, deployments
 ):
-    """A listener's engine another holder keeps runs on its old values: the restarted control waits for one of its own."""
-    # Two controls of one owner on one self-driven engine, started with dry
+    """One owner's two self-driven controls of one shape run two engines (R199); a restart moves only its own.
+
+    A self-driven source's engine serves exactly one control, so a listener restarted on other values
+    never finds another holder's engine running its old values: the keeper's engine runs on untouched,
+    and the restarted control's next request runs on the new values.
+    """
+    # Two controls of one owner, one self-driven shape, both started with dry: two engines
     ts = _server()
     control = await _start_toned(ts, source='prompt_1')
     keeper = await _start_toned(ts, source='prompt_1', base=sharing._copy(instructions=['${' + TONE + '}']))
-    old = control.task
-    assert keeper.task is old and old.self_driven
+    old, kept = control.task, keeper.task
+    assert old is not kept and old.self_driven and kept.self_driven
+    assert old.holds == {control.key} and kept.holds == {keeper.key}
 
-    # Restarted with warm: the engine runs on for the keeper, and the control's next request is refused there
+    # Restarted with warm: only the control moves; the keeper's engine runs on as it was
     await _restart(ts, control, dict(_toned(), source='prompt_1'), env={TONE: 'warm'})
-    assert control.moved and old.is_live and old.holds == {keeper.key}
-    with pytest.raises(TaskError) as err:
-        await ts.ensure_engine(control)
-    assert err.value.code == TaskError.ENGINE_UNAVAILABLE and TONE in str(err.value) and 'warm' not in str(err.value)
-    assert control.moved and control.key not in old.holds
+    assert control.moved and kept.is_live and kept.holds == {keeper.key} and keeper.task is kept
 
-    # Once the keeper goes, the next request starts an engine on the new values
-    await ts.stop_task(keeper.key)
+    # The control's next request runs on the new values, on an engine of its own
     new = await ts.ensure_engine(control)
-    assert new is not old and new.started_env == {TONE: 'warm'} and new.holds == {control.key}
+    assert new is not kept and new.started_env == {TONE: 'warm'} and new.holds == {control.key}
 
 
 @pytest.mark.asyncio

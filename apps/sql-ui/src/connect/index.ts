@@ -48,4 +48,4 @@ export {
 	applySavedConnections, subscribeSavedConnections, getSavedConnections, getSavedConnectionsStatus,
 } from './savedConnections';
 export type { SavedSqlConnection, PipelineBoundConnection, DirectConnection, SavedConnectionsStatus } from './savedConnections';
-export { resolveEndpoint, endpointForConnection, endpointForOpenTool, releaseDirectEndpoint, endpointKeyForConnection, isDirectEndpointKey } from './resolver';
+export { resolveEndpoint, setDirectAppId, endpointForConnection, endpointForOpenTool, releaseDirectEndpoint, endpointKeyForConnection, isDirectEndpointKey } from './resolver';

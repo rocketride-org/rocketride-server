@@ -41,16 +41,20 @@ import pytest
 from fastapi import FastAPI, Request, WebSocket
 from httpx_ws import connect_ws
 
-from ai.egress.catalog import Catalog, Placement, Provider
 from ai.egress.client import PLACEHOLDER_KEY, ProxyEndpoints, credential, http_client
 from ai.egress.core import ProxyCore, ProxyCoreError
+from ai.egress.credential_types import CredentialTypes
 from ai.egress.identity import Grant
 from ai.egress.label import Label
 from ai.egress.service import EgressService
 
+from .types_fixture import bearer, types_of
+
 CONTROL = '0123456789abcdef0123456789abcdef'
 CONTROL_ID = f'=control/{CONTROL}'
-CATALOG = Catalog([Provider('openai', Placement('header', 'authorization', 'Bearer '))])
+
+#: The service's types: openai, the connection naming the stand-in provider's origin.
+TYPES = types_of(openai=bearer())
 
 
 class _Store:
@@ -61,11 +65,11 @@ class _Store:
         self.accounts = set(accounts)
         self.asked = []
 
-    async def lookup(self, control_id, account, provider):
+    async def lookup(self, control_id, account, provider, scopes=()):
         self.asked.append((control_id, account, provider))
         if control_id != CONTROL_ID or account not in self.accounts:
             return None
-        return Grant(control_id, account, 'openai', self.origin, 'sk-REAL')
+        return Grant(control_id, account, 'openai', self.origin, {'apikey': 'sk-REAL'})
 
 
 def _upstream(state):
@@ -106,7 +110,8 @@ def stack(upstream):
     service = EgressService(
         holds=lambda engine, control: (engine, control) in held,
         accounts=store,
-        catalog=CATALOG,
+        types=TYPES,
+        allow_private=True,
         workers=2,
         meter=lambda grant, traffic: metered.append((grant.account, traffic.provider, traffic.status)),
     )
@@ -246,15 +251,36 @@ def test_the_connect_listener_refuses_a_label_for_a_control_the_engine_does_not_
 
 
 def test_stopping_drops_every_cached_grant(upstream):
-    service = EgressService(holds=lambda engine, control: True, catalog=CATALOG, workers=1)
+    service = EgressService(holds=lambda engine, control: True, types=TYPES, allow_private=True, workers=1)
     service.start()
     service._identity._grants[('e1', 'label', 'openai')] = (float('inf'), object())
     service.stop()
     assert not service._identity._grants
 
 
+def test_by_default_a_connection_cannot_aim_the_proxy_at_its_own_machine(upstream):
+    # no doors setting reaches the service: a private or loopback origin is refused
+    held = {('e1', CONTROL_ID)}
+    service = EgressService(
+        holds=lambda engine, control: (engine, control) in held,
+        accounts=_Store(upstream['origin'], {'work'}),
+        types=TYPES,
+        workers=1,
+    )
+    service.start()
+    try:
+        hits = upstream['state']['hits']
+        with _engine_client(service, service.register_engine('e1')) as client:
+            response = client.get('/echo/x')
+        assert response.status_code == 403
+        assert response.json()['error'] == 'destination_refused'
+        assert upstream['state']['hits'] == hits
+    finally:
+        service.stop()
+
+
 def test_with_no_account_store_every_label_is_refused(upstream):
-    service = EgressService(holds=lambda engine, control: True, catalog=CATALOG, workers=1)
+    service = EgressService(holds=lambda engine, control: True, types=TYPES, allow_private=True, workers=1)
     service.start()
     try:
         hits = upstream['state']['hits']
@@ -397,3 +423,14 @@ def test_a_credentials_resolved_value_names_the_proxy_the_control_and_the_node(s
 def test_a_value_the_proxy_could_not_serve_is_refused(stack, arguments, error):
     with pytest.raises(ValueError, match=error):
         stack['service'].credential_value(*arguments)
+
+
+def test_a_value_for_a_declared_type_the_proxy_cannot_serve_says_why():
+    types = CredentialTypes(refused={'s3': 'Credential type s3 needs the aws-sigv4 signer'})
+    service = EgressService(holds=lambda engine, control: False, types=types, workers=1)
+    service.start()
+    try:
+        with pytest.raises(ValueError, match='aws-sigv4'):
+            service.credential_value(CONTROL_ID, 'store_1', 's3')
+    finally:
+        service.stop()

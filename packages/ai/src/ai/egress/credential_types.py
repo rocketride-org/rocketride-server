@@ -1,0 +1,948 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+Credential types: what a connection of each type is, and how the proxy uses one (plan Appendix M.3.3).
+
+The engine is the only parser of the types' file
+(``nodes/src/nodes/core/services.credentials.json``) and of a type a node
+declares for itself. It hands the proxy ``{type: resolved type}``
+(``rocketlib.getCredentialTypes``), which :func:`load_credential_types`
+asks for and keeps from its first answer that holds a type (the engine
+reads its services once, as it starts). This module checks each type again
+for what the proxy relies on (RE2 compiles every rule, the engine checks
+their shape only) and builds the proxy's table from it once:
+:func:`credential_types`, one object every holder keeps. A type
+the proxy cannot serve (a signer or an OAuth flow it does not run yet, a rule
+RE2 refuses) is kept out of the table with its reason, so a node that names
+it is refused with that reason.
+
+A resolved type holds, as the engine hands it over:
+
+- ``type``: its name. ``label`` and ``description``: text for people.
+- ``properties``: the connection's fields, expanded as in a resolved schema
+  (``name``, ``path``, ``type``, ``secret`` ...), in declaration order. A
+  field at ``scopes`` (``<type>.scopes``) makes the type one with scopes:
+  what a connection allows (empty allows nothing).
+- ``origin``: a fixed ``https://host[:port]`` URL, or exactly ``$field``: the
+  connection's field holding it. The node never chooses it.
+- ``auth``: where the credential goes, a list of placements. ``header``
+  (``name``, ``value``), ``query`` (``name``, ``value``), ``url`` (``value``, a
+  path prefix such as ``/bot$token``), ``frame`` (``pointer``, ``value``,
+  ``when``: a WebSocket frame, Discord's IDENTIFY) and ``sign`` (``sign``, a
+  named signer, and ``values``). A value such as ``"Bearer $apikey"`` names a
+  connection's field by its short name after each ``$``, secret or not;
+  there is no escape.
+- ``allow`` and ``deny``: rules over the requests the proxy sends on
+  (:mod:`ai.egress.rules`).
+- ``usage``: the named parser reading the provider's token counts;
+  ``includeUsage``: whether the relay asks a stream to report them.
+- ``clientBase``: the path a client's base URL ends with (``/v1``), so the
+  value a node's config carries is a URL its SDK uses as it is.
+- ``authorize``, ``token``, ``refresh``: the named OAuth flows.
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Tuple
+from urllib.parse import urlsplit
+
+from .rules import SCOPES, RuleError, RuleSet, parse_rules
+from .usage import USAGE_KINDS
+
+#: A type's name: a path segment of ``/h/<type>/`` and a scope-short name, as a node's block names it.
+TYPE_NAME = re.compile(r'[a-z0-9_]{1,64}')
+
+#: A field a placement's value names: the field's short name.
+FIELD_NAME = r'[A-Za-z_][A-Za-z0-9_]*'
+
+#: The keys a resolved type may hold.
+SCHEMA_KEYS = frozenset(
+    {
+        'type',
+        'label',
+        'description',
+        'properties',
+        'origin',
+        'auth',
+        'allow',
+        'deny',
+        'usage',
+        'includeUsage',
+        'clientBase',
+        'authorize',
+        'token',
+        'refresh',
+    }
+)
+
+#: The keys each kind of placement holds.
+PLACEMENT_KEYS: Mapping[str, FrozenSet[str]] = {
+    'header': frozenset({'type', 'name', 'value'}),
+    'query': frozenset({'type', 'name', 'value'}),
+    'url': frozenset({'type', 'value'}),
+    'frame': frozenset({'type', 'pointer', 'when', 'value'}),
+    'sign': frozenset({'type', 'sign', 'values'}),
+}
+
+#: The usage parser that may ask a stream for its usage
+#: (``stream_options.include_usage``, ``includeUsage``): OpenAI-compatible
+#: streams only, the one the relay knows how to ask.
+INCLUDE_USAGE_PARSER = 'openai'
+
+#: The OAuth flows the proxy runs (``authorize``, ``token``, ``refresh``):
+#: none yet (plan §15, E3), so a type that names one is refused, saying which.
+OAUTH_FLOWS: FrozenSet[str] = frozenset()
+
+#: The signers the proxy knows of. None is built yet (plan §15, E3), so a
+#: type that names one is refused, saying which.
+SIGNERS = frozenset({'aws-sigv4'})
+
+#: Headers a placement may never write: the request's own framing, and the proxy's.
+_RESERVED_HEADERS = frozenset(
+    {
+        'host',
+        'connection',
+        'content-length',
+        'transfer-encoding',
+        'upgrade',
+        'te',
+        'trailer',
+        'keep-alive',
+        'proxy-authorization',
+        'proxy-connection',
+        'x-rr-credential',
+        'x-rr-engine',
+    }
+)
+
+#: A header's and a query parameter's name, as the engine allows them.
+_HEADER_NAME = re.compile(r'[A-Za-z0-9._-]{1,128}')
+_QUERY_NAME = re.compile(r'[A-Za-z0-9._~-]{1,128}')
+_TEMPLATE = re.compile(r'\$(' + FIELD_NAME + r')?')
+_ORIGIN_FIELD = re.compile(r'\$(' + FIELD_NAME + r')')
+_LOOPBACK = ('127.0.0.1', 'localhost', '::1')
+
+
+class CredentialTypeError(ValueError):
+    """A credential type the proxy cannot serve, or a name no type has; the message says why, never a secret."""
+
+
+class FieldMissing(Exception):
+    """
+    A placement names a field the connection does not hold.
+
+    Attributes:
+        name: The field's short name; a name, never a value.
+    """
+
+    def __init__(self, name: str) -> None:
+        """
+        Args:
+            name: The field's short name.
+        """
+        super().__init__(name)
+        self.name = name
+
+
+# ==== Values ==========================================================================
+
+
+@dataclass(frozen=True)
+class Template:
+    """
+    A placement's value: literal text and the fields it names, ``"Bearer $apikey"``.
+
+    Attributes:
+        text: The value as declared.
+        literals: The literal text around the fields: one more than ``names``.
+        names: The fields, by short name, in order.
+    """
+
+    text: str
+    literals: Tuple[str, ...]
+    names: Tuple[str, ...]
+
+    @classmethod
+    def parse(cls, text: Any, where: str) -> 'Template':
+        """
+        Read a placement's value.
+
+        Args:
+            text: The value as declared.
+            where: What a refusal names.
+
+        Returns:
+            The template.
+
+        Raises:
+            CredentialTypeError: Not text, or a ``$`` that names no field (there is no escape).
+        """
+        if not isinstance(text, str) or not text:
+            raise CredentialTypeError(f'{where} is text, such as "Bearer $apikey"')
+        literals: List[str] = []
+        names: List[str] = []
+        position = 0
+        for found in _TEMPLATE.finditer(text):
+            if not found.group(1):
+                raise CredentialTypeError(f'{where} has a "$" that names no field')
+            literals.append(text[position : found.start()])
+            names.append(found.group(1))
+            position = found.end()
+        literals.append(text[position:])
+        return cls(text, tuple(literals), tuple(names))
+
+    def render(self, value_of: Callable[[str], Optional[str]]) -> str:
+        """
+        The value with every field filled in.
+
+        Args:
+            value_of: A field's value by short name, or None when the connection has none.
+
+        Returns:
+            The text.
+
+        Raises:
+            FieldMissing: A field the connection does not hold.
+        """
+        parts = [self.literals[0]]
+        for name, literal in zip(self.names, self.literals[1:]):
+            value = value_of(name)
+            if value is None:
+                raise FieldMissing(name)
+            parts.append(value)
+            parts.append(literal)
+        return ''.join(parts)
+
+    def label_in(self, text: Optional[str]) -> Optional[str]:
+        """
+        The label a client with no hook sent where this value's one field goes.
+
+        The literal text around the field is taken off when it is there
+        (compared without case, as ``Bearer`` is), and the rest is the label.
+
+        Args:
+            text: What the request carries in the placement's slot.
+
+        Returns:
+            The label's text, or None when the slot is empty or the value names more than one field.
+        """
+        if text is None or len(self.names) != 1:
+            return None
+        prefix, suffix = self.literals
+        if prefix and text[: len(prefix)].lower() == prefix.lower():
+            text = text[len(prefix) :]
+        if suffix and text[-len(suffix) :].lower() == suffix.lower():
+            text = text[: -len(suffix)]
+        return text.strip() or None
+
+
+@dataclass(frozen=True)
+class Placement:
+    """
+    One place a type's credential goes.
+
+    Attributes:
+        kind: ``header``, ``query``, ``url`` or ``frame``.
+        value: What is written there.
+        name: The header's or the query parameter's name.
+        pointer: For ``frame``, the JSON pointer (RFC 6901) of the value in the frame.
+        when: For ``frame``, the frames it goes into: pairs of a JSON pointer
+            and the values it may hold (Discord: ``(('/op', (2, 6)),)``).
+    """
+
+    kind: str
+    value: Template
+    name: str = ''
+    pointer: str = ''
+    when: Tuple[Tuple[str, Tuple[Any, ...]], ...] = ()
+
+    def split_path(self, path: str) -> Optional[Tuple[str, str]]:
+        """
+        For a ``url`` placement, the label a client put in the path where the key goes, and the path without it.
+
+        ``/bot$token`` reads ``/bot<label>/sendMessage`` as the label and
+        ``/sendMessage``. The label runs to the next ``/`` (or the value's
+        literal end), and only text a label can be is taken.
+
+        Args:
+            path: The request's path after ``/h/<type>``, from its first ``/``.
+
+        Returns:
+            ``(label text, the rest of the path)``, or None when the path does not start with the slot.
+        """
+        # Step 1: one field, its prefix where the path starts
+        if self.kind != 'url' or len(self.value.names) != 1:
+            return None
+        prefix, suffix = self.value.literals
+        if not path.startswith(prefix):
+            return None
+
+        # Step 2: the label, to the literal end or the next "/"
+        rest = path[len(prefix) :]
+        end = rest.find(suffix) if suffix else rest.find('/')
+        end = len(rest) if end < 0 else end
+        text, rest = rest[:end], rest[end + len(suffix) if suffix else end :]
+        if not _LABEL_SHAPED.fullmatch(text):
+            return None
+        return text, rest if rest.startswith('/') else '/' + rest
+
+
+#: Text a label can be (``label.py``'s three parts): a url slot holds nothing else.
+_LABEL_SHAPED = re.compile(r'[0-9a-f]{32}~[A-Za-z0-9_-]{1,64}~[a-z0-9_.]*')
+
+
+# ==== Types ===========================================================================
+
+
+@dataclass(frozen=True)
+class CredentialType:
+    """
+    One credential type, as the proxy serves it.
+
+    Attributes:
+        name: The type's name: ``/h/<name>/`` and what a node's block names.
+        auth: Where its credential goes.
+        rules: Its allow and deny rules, and whether it has scopes.
+        origin: The fixed upstream origin, or ``''`` when a connection's field holds it.
+        origin_field: The field holding a connection's origin; ``''`` with a fixed origin.
+        client_base: The path a client's base URL ends with (``/v1``).
+        usage: The tap reading its token counts (``openai``, ``anthropic``, ``gemini``), or ``''``.
+        include_usage: Whether the relay asks its streams to report their usage.
+        label: Its name for people.
+        description: A sentence for people.
+        fields: Its fields' short names, in declaration order.
+    """
+
+    name: str
+    auth: Tuple[Placement, ...]
+    rules: RuleSet = field(default_factory=RuleSet)
+    origin: str = ''
+    origin_field: str = ''
+    client_base: str = ''
+    usage: str = ''
+    include_usage: bool = False
+    label: str = ''
+    description: str = ''
+    fields: Tuple[str, ...] = ()
+
+    @property
+    def scoped(self) -> bool:
+        """Whether a connection of this type holds scopes: what it allows."""
+        return self.rules.scoped
+
+    @property
+    def frames(self) -> Tuple[Placement, ...]:
+        """Its ``frame`` placements: a type with any takes its credential inside a WebSocket's frames only."""
+        return tuple(p for p in self.auth if p.kind == 'frame')
+
+    def placements(self, kind: str) -> Tuple[Placement, ...]:
+        """
+        Its placements of one kind.
+
+        Args:
+            kind: ``header``, ``query``, ``url`` or ``frame``.
+
+        Returns:
+            Those placements, in declaration order.
+        """
+        return tuple(p for p in self.auth if p.kind == kind)
+
+
+def check_fixed_origin(origin: Any, where: str = 'origin') -> str:
+    """
+    A type's fixed origin: exactly ``https://host[:port]``, plain http on loopback only.
+
+    Judged by the parsed host: in ``http://127.0.0.1:80@api.example.com`` the
+    text before ``@`` is user information and the host is ``api.example.com``.
+
+    Args:
+        origin: The origin as declared.
+        where: What a refusal names.
+
+    Returns:
+        The origin.
+
+    Raises:
+        CredentialTypeError: Anything else: user information, a path, a query,
+            a fragment, a port that is not one, plain http elsewhere.
+    """
+    message = f'{where} is https://host[:port] or $field, not {origin!r}'
+    if not isinstance(origin, str):
+        raise CredentialTypeError(message)
+    try:
+        url = urlsplit(origin)
+        port = url.port
+    except ValueError:
+        raise CredentialTypeError(message) from None
+    loopback = url.hostname in _LOOPBACK
+    if (
+        not url.hostname
+        or '@' in url.netloc
+        or port == 0
+        or origin != f'{url.scheme}://{url.netloc}'
+        or not (url.scheme == 'https' or (url.scheme == 'http' and loopback))
+    ):
+        raise CredentialTypeError(message)
+    return origin
+
+
+def check_connection_origin(origin: Any) -> Optional[str]:
+    """
+    A connection's own origin, as a person typed it: ``http(s)://host[:port][/base path]``.
+
+    Where the origin may lead (no metadata or link-local address, a private
+    one only where allowed, TLS to a public one) is checked when the proxy
+    connects, at the address it connects to (``http_relay._PublicBackend``).
+
+    Args:
+        origin: The field's value.
+
+    Returns:
+        The origin without a trailing ``/``, or None when it is not one:
+        not text, another scheme, no host, user information, a query, a
+        fragment, a port that is not one, a space or a control character.
+    """
+    if not isinstance(origin, str) or not origin or any(c.isspace() or ord(c) < 0x20 for c in origin):
+        return None
+    try:
+        url = urlsplit(origin)
+        port = url.port
+    except ValueError:
+        return None
+    if url.scheme not in ('http', 'https') or not url.hostname or '@' in url.netloc or port == 0:
+        return None
+    if url.query or url.fragment or '?' in origin or '#' in origin:
+        return None
+    return origin.rstrip('/')
+
+
+def allowed_scopes(ctype: CredentialType, scopes: Iterable[str]) -> FrozenSet[str]:
+    """
+    What a connection of a type allows: its scopes for a type that has them, nothing for one that has none.
+
+    Args:
+        ctype: The connection's type.
+        scopes: The connection's scopes (``AccountRef.scopes``).
+
+    Returns:
+        The names and targets it allows.
+    """
+    return frozenset(scopes) if ctype.scoped else frozenset()
+
+
+# ==== Reading a schema ================================================================
+
+
+def _text(schema: Mapping[str, Any], key: str, where: str) -> str:
+    """A schema's optional text member, a list of lines joined; ``''`` when absent."""
+    value = schema.get(key, '')
+    if isinstance(value, list) and all(isinstance(line, str) for line in value):
+        value = ' '.join(value)
+    if not isinstance(value, str):
+        raise CredentialTypeError(f'{where}: {key} is text')
+    return value
+
+
+def _field_names(properties: Any, names: List[str], where: str) -> None:
+    """
+    Collect the short names of a type's expanded fields that hold a value, as the engine does.
+
+    Every field with a ``path``, inside groups and selector branches; an
+    array's item is not one (the array is the value).
+
+    Raises:
+        CredentialTypeError: A field that is not an object, or names nothing.
+    """
+    for prop in properties:
+        if not isinstance(prop, Mapping):
+            raise CredentialTypeError(f'{where}: properties lists the expanded fields as objects')
+        if 'path' in prop:
+            if not isinstance(prop.get('name'), str) or not prop['name']:
+                raise CredentialTypeError(f'{where}: a field has a path and no name')
+            names.append(prop['name'])
+        if isinstance(prop.get('properties'), list):
+            _field_names(prop['properties'], names, where)
+        branches = prop.get('enum')
+        if isinstance(branches, Mapping):
+            for branch in branches.values():
+                if isinstance(branch, Mapping) and isinstance(branch.get('properties'), list):
+                    _field_names(branch['properties'], names, where)
+
+
+def _fields(raw: Any, where: str) -> Tuple[Tuple[str, ...], bool]:
+    """
+    A type's fields, expanded by the engine: their short names, and whether one is the type's scopes.
+
+    Args:
+        raw: ``properties`` as the engine hands it over: a list of expanded fields.
+        where: What a refusal names.
+
+    Returns:
+        ``(short names, scoped)``: scoped when a top-level field's path is
+        ``scopes`` (``<type>.scopes``, what a connection allows).
+
+    Raises:
+        CredentialTypeError: Not a non-empty list of field objects.
+    """
+    if not isinstance(raw, list) or not raw:
+        raise CredentialTypeError(f"{where}: properties lists the connection's fields")
+    names: List[str] = []
+    _field_names(raw, names, where)
+    scoped = any(isinstance(prop, Mapping) and prop.get('path') == 'scopes' for prop in raw)
+    return tuple(names), scoped
+
+
+def _builtin(schema: Mapping[str, Any], key: str, where: str, known: FrozenSet[str], what: str) -> str:
+    """
+    A named built-in the type relies on (an OAuth flow), refused unless the proxy runs it.
+
+    Returns:
+        The name; ``''`` when the type names none.
+
+    Raises:
+        CredentialTypeError: A name that is not text, or one the proxy does not run, saying which.
+    """
+    # Text before the lookup: a list would raise TypeError, which
+    # from_mapping(strict=False) does not catch
+    name = schema.get(key, '')
+    if not isinstance(name, str) or (name and name not in known):
+        raise CredentialTypeError(f'{where}: {key} names {name!r}, which is no {what} the proxy runs yet')
+    return name
+
+
+def _when(raw: Any, where: str) -> Tuple[Tuple[str, Tuple[Any, ...]], ...]:
+    """
+    A frame placement's condition: ``{pointer: [values]}``, held as pairs of tuples so the type stays hashable.
+
+    Raises:
+        CredentialTypeError: Not a non-empty object of JSON pointers to non-empty lists of JSON scalars.
+    """
+    if not isinstance(raw, Mapping) or not raw:
+        raise CredentialTypeError(f'{where} names the frames the key goes into: {{"/op": [2, 6]}}')
+    pairs = []
+    for pointer, values in raw.items():
+        if not isinstance(pointer, str) or not pointer.startswith('/'):
+            raise CredentialTypeError(f'{where} names frames by JSON pointer, not {pointer!r}')
+        if (
+            not isinstance(values, list)
+            or not values
+            or not all(v is None or isinstance(v, (str, int, float, bool)) for v in values)
+        ):
+            raise CredentialTypeError(f'{where} lists the values {pointer} may hold')
+        pairs.append((pointer, tuple(values)))
+    return tuple(pairs)
+
+
+def _placement(raw: Any, where: str, fields: Tuple[str, ...]) -> Placement:
+    """
+    Read one ``auth`` entry.
+
+    Args:
+        raw: The entry.
+        where: What a refusal names.
+        fields: The type's fields' short names: the only names a value may read.
+
+    Raises:
+        CredentialTypeError: An entry the proxy cannot apply.
+    """
+    # Step 1: an object of a known kind, holding only that kind's keys; the
+    # kind is text before the lookup, which a list would make raise TypeError
+    if not isinstance(raw, Mapping):
+        raise CredentialTypeError(f'{where} is an object')
+    kind = raw.get('type')
+    if not isinstance(kind, str) or kind not in PLACEMENT_KEYS:
+        raise CredentialTypeError(f'{where} is of type {", ".join(sorted(PLACEMENT_KEYS))}, not {kind!r}')
+    unknown = sorted(str(key) for key in raw if key not in PLACEMENT_KEYS[kind])
+    if unknown:
+        raise CredentialTypeError(f'{where} holds {", ".join(unknown)}, which a {kind} placement does not take')
+
+    # Step 2: a signer, which the proxy does not have yet
+    if kind == 'sign':
+        signer = raw.get('sign')
+        if isinstance(signer, str) and signer in SIGNERS:
+            raise CredentialTypeError(
+                f'{where} needs the {signer} signer, which the proxy does not have yet: this type cannot be used'
+            )
+        raise CredentialTypeError(f'{where} names {signer!r}, which is no signer the proxy knows')
+
+    # Step 3: the value, reading only the type's fields, then where it goes
+    value = Template.parse(raw.get('value'), f"{where}'s value")
+    unknown = sorted(set(value.names) - set(fields))
+    if unknown:
+        raise CredentialTypeError(f"{where}'s value reads {', '.join(unknown)}, which is no field of the type")
+    if kind in ('header', 'query'):
+        name = raw.get('name')
+        if not isinstance(name, str) or not name:
+            raise CredentialTypeError(f'{where} names its {kind}')
+        if kind == 'query' and not _QUERY_NAME.fullmatch(name):
+            raise CredentialTypeError(f'{where} names {name!r}, which is not a query parameter name')
+        if kind == 'header':
+            if not _HEADER_NAME.fullmatch(name):
+                raise CredentialTypeError(f'{where} names {name!r}, which is not a header name')
+            if name.lower() in _RESERVED_HEADERS:
+                raise CredentialTypeError(f'{where} names {name!r}, a header the proxy writes itself')
+            name = name.lower()
+        return Placement(kind, value, name=name)
+    if kind == 'url':
+        if not value.text.startswith('/') or any(c in value.text for c in '?#'):
+            raise CredentialTypeError(f'{where}\'s value is a path prefix starting with "/", such as "/bot$token"')
+        return Placement(kind, value)
+    pointer = raw.get('pointer')
+    if not isinstance(pointer, str) or not pointer.startswith('/'):
+        raise CredentialTypeError(f'{where} names a JSON pointer, such as "/d/token", not {pointer!r}')
+    return Placement(kind, value, pointer=pointer, when=_when(raw.get('when'), where))
+
+
+def parse_type(name: Any, schema: Any) -> CredentialType:
+    """
+    Read one type's schema, as the engine hands it over.
+
+    Args:
+        name: The type's name.
+        schema: Its schema.
+
+    Returns:
+        The type.
+
+    Raises:
+        CredentialTypeError: A schema the proxy cannot serve; the message names
+            the type and what is wrong, never a value of a connection.
+    """
+    # Step 1: a name and an object of known keys, naming itself if it names a type
+    if not isinstance(name, str) or not TYPE_NAME.fullmatch(name):
+        raise CredentialTypeError(
+            f'A credential type is named by 1 to 64 lowercase letters, digits or "_", not {name!r}'
+        )
+    where = f'Credential type {name!r}'
+    if not isinstance(schema, Mapping):
+        raise CredentialTypeError(f'{where} is an object')
+    unknown = sorted(str(key) for key in schema if key not in SCHEMA_KEYS)
+    if unknown:
+        raise CredentialTypeError(f'{where} holds {", ".join(unknown)}, which a credential type does not take')
+    if schema.get('type', name) != name:
+        raise CredentialTypeError(f'{where} names itself {schema.get("type")!r}')
+
+    # Step 2: its fields; one at "scopes" makes it a type with scopes
+    fields, scoped = _fields(schema.get('properties'), where)
+
+    # Step 3: where its credential goes
+    auth = schema.get('auth')
+    if not isinstance(auth, list) or not auth:
+        raise CredentialTypeError(f'{where}: auth lists where the credential goes')
+    placements = tuple(
+        _placement(entry, f'{where}: auth entry {index + 1}', fields) for index, entry in enumerate(auth)
+    )
+    frames = [p for p in placements if p.kind == 'frame']
+    if frames and len(frames) != len(placements):
+        raise CredentialTypeError(f'{where}: a type that takes its credential in a frame takes it nowhere else')
+    if len([p for p in placements if p.kind == 'url']) > 1:
+        raise CredentialTypeError(f'{where}: auth holds one url placement at most')
+
+    # Step 4: its origin, fixed or a connection's field; a frame socket opens before any grant, so it is fixed
+    origin = schema.get('origin')
+    field_match = _ORIGIN_FIELD.fullmatch(origin) if isinstance(origin, str) else None
+    if field_match is not None:
+        if frames:
+            raise CredentialTypeError(f'{where}: a type that takes its credential in a frame has a fixed origin')
+        fixed, origin_field = '', field_match.group(1)
+        if origin_field not in fields:
+            raise CredentialTypeError(f'{where}: origin reads {origin_field}, which is no field of the type')
+    else:
+        fixed, origin_field = check_fixed_origin(origin, f'{where}: origin'), ''
+
+    # Step 5: the client's base path
+    client_base = _text(schema, 'clientBase', where)
+    if client_base and (not client_base.startswith('/') or any(c.isspace() or c in '?#' for c in client_base)):
+        raise CredentialTypeError(f'{where}: clientBase is a path starting with "/", not {client_base!r}')
+
+    # Step 6: its rules; $scopes only where there are scopes to stand for
+    try:
+        allow = parse_rules(schema['allow'], 'allow', allow=True) if 'allow' in schema else None
+        deny = parse_rules(schema.get('deny', []), 'deny', allow=False)
+    except RuleError as error:
+        raise CredentialTypeError(f'{where}: {error}') from None
+    if not scoped and any(rule.url and SCOPES in rule.url for rule in (*(allow or ()), *deny)):
+        raise CredentialTypeError(f'{where}: a rule names {SCOPES}, but the type has no {name}.scopes')
+
+    # Step 7: the named built-ins: its usage parser, whether it asks a stream
+    # for its usage, and its OAuth flows
+    usage = schema.get('usage', '')
+    if not isinstance(usage, str) or (usage and usage not in USAGE_KINDS):
+        raise CredentialTypeError(f'{where}: usage names {usage!r}, which is no usage parser the proxy runs')
+    include_usage = schema.get('includeUsage', False)
+    if not isinstance(include_usage, bool):
+        raise CredentialTypeError(f'{where}: includeUsage is true or false')
+    if include_usage and usage != INCLUDE_USAGE_PARSER:
+        raise CredentialTypeError(
+            f'{where}: includeUsage asks a stream for its usage, which the proxy does for {INCLUDE_USAGE_PARSER} only'
+        )
+    for key in ('authorize', 'token', 'refresh'):
+        _builtin(schema, key, where, OAUTH_FLOWS, 'OAuth flow')
+
+    return CredentialType(
+        name=name,
+        auth=placements,
+        rules=RuleSet(allow, deny, scoped),
+        origin=fixed,
+        origin_field=origin_field,
+        client_base=client_base,
+        usage=usage,
+        include_usage=include_usage,
+        label=_text(schema, 'label', where),
+        description=_text(schema, 'description', where),
+        fields=fields,
+    )
+
+
+class CredentialTypes:
+    """The proxy's table of credential types by name, and why each declared type it cannot serve is left out."""
+
+    def __init__(self, types: Iterable[CredentialType] = (), refused: Optional[Mapping[str, str]] = None) -> None:
+        """
+        Args:
+            types: The types; a name may appear once.
+            refused: Declared types left out, each with its reason.
+
+        Raises:
+            CredentialTypeError: A name appears twice.
+        """
+        self._types: Dict[str, CredentialType] = {}
+        for ctype in types:
+            if ctype.name in self._types:
+                raise CredentialTypeError(f'Credential type {ctype.name!r} is declared twice')
+            self._types[ctype.name] = ctype
+        self._refused: Dict[str, str] = dict(refused or {})
+
+    @classmethod
+    def from_mapping(cls, raw: Any, *, strict: bool = False) -> 'CredentialTypes':
+        """
+        Build the table from ``{type: schema}``, as the engine hands it over.
+
+        Args:
+            raw: The schemas by type name.
+            strict: Raise at the first type that cannot be served, rather
+                than leave it out with its reason.
+
+        Returns:
+            The table.
+
+        Raises:
+            CredentialTypeError: ``raw`` is not an object; with ``strict``, a type the proxy cannot serve.
+        """
+        if not isinstance(raw, Mapping):
+            raise CredentialTypeError('The credential types are an object of schemas by type name')
+        types: List[CredentialType] = []
+        refused: Dict[str, str] = {}
+        for name, schema in raw.items():
+            try:
+                types.append(parse_type(name, schema))
+            except CredentialTypeError as error:
+                if strict:
+                    raise
+                refused[str(name)] = str(error)
+        return cls(types, refused)
+
+    def get(self, name: str) -> Optional[CredentialType]:
+        """
+        The type of that name, or None when it is unknown or cannot be served.
+
+        Args:
+            name: The type's name.
+
+        Returns:
+            The type, or None.
+        """
+        return self._types.get(name)
+
+    def refusal(self, name: str) -> Optional[str]:
+        """
+        Why a declared type is left out of the table, or None when it is in it or not declared.
+
+        Args:
+            name: The type's name.
+
+        Returns:
+            The reason.
+        """
+        return self._refused.get(name)
+
+    def __contains__(self, name: object) -> bool:
+        """Whether the table serves the type."""
+        return name in self._types
+
+    def __iter__(self) -> Iterator[CredentialType]:
+        """The types, in the order they were declared."""
+        return iter(self._types.values())
+
+
+# ==== The engine's types ==============================================================
+
+# The engine reads its services, the shared types' file and each node's own,
+# as it starts (``IServices::init``, in ``engine::init``, before any Python
+# script runs) and never again, so its answer and the table built from it
+# stand for the process. An empty answer is never kept: it is what a process
+# with no engine gets, or one whose registry is not filled, and it is asked
+# again at the next lookup, so a table taken too early can never stand for
+# the process. Reentrant: building the table reads the answer under the same lock
+_cache_lock = threading.RLock()
+_answer: Optional[Mapping[str, Any]] = None
+_built: Optional[CredentialTypes] = None
+
+
+def _ask_engine() -> Mapping[str, Any]:
+    """
+    Ask the engine for its credential types: the one place that does.
+
+    Returns:
+        ``rocketlib.getCredentialTypes([])`` as plain dicts; ``{}`` in a
+        process with no engine (the egress package run on its own).
+    """
+    # Imported here: the egress package stands alone, and rocketlib's binding
+    # exists only inside the engine's process
+    try:
+        from rocketlib import IJson, getCredentialTypes
+    except ImportError:
+        return {}
+    return IJson.toDict(getCredentialTypes([]))
+
+
+def load_credential_types() -> Mapping[str, Any]:
+    """
+    The credential types the engine declares, ``{type: resolved type}``, asked for once per process.
+
+    The engine parses ``services.credentials.json`` and the types the
+    registered nodes declare for themselves (``rocketlib.getCredentialTypes``).
+    A call's custom services are not asked for: the proxy serves the types
+    every caller sees. Kept beside the table, so a caller that reads a type
+    as the engine resolved it (each node's scope rule at every start,
+    validation and requirements read) costs a lookup, not an engine call.
+    An empty answer is not kept: the engine is asked again next time.
+
+    Returns:
+        The resolved types by name, shared by every caller: a read-only
+        mapping whose types are read, never changed. Empty in a process
+        with no engine, so every credential fails closed there.
+    """
+    global _answer
+    with _cache_lock:
+        if _answer is not None:
+            return _answer
+        answer = MappingProxyType(dict(_ask_engine()))
+        if answer:
+            _answer = answer
+        return answer
+
+
+def _engine_table() -> CredentialTypes:
+    """
+    The table built from the engine's answer: once, from the first answer that holds a type.
+
+    Returns:
+        The table; built afresh (and not kept) while the engine answers none.
+    """
+    global _built
+    with _cache_lock:
+        if _built is not None:
+            return _built
+        answer = load_credential_types()
+        table = CredentialTypes.from_mapping(answer)
+        if answer:
+            _built = table
+        return table
+
+
+class _EngineTypes(CredentialTypes):
+    """
+    The engine's table as :func:`credential_types` hands it out: one object for the process, read at each lookup.
+
+    A holder built as the server starts (the egress proxy, its relays and its
+    account store) keeps this object, never a copy of the table, so it serves
+    what the engine declares however early it was built: each lookup reads
+    the table :func:`_engine_table` holds, built once from the first answer
+    that holds a type.
+    """
+
+    def __init__(self) -> None:
+        """Hold no types of its own: every lookup reads the engine's table."""
+        super().__init__()
+
+    def get(self, name: str) -> Optional[CredentialType]:
+        """
+        The type of that name in the engine's table, or None when it is unknown or cannot be served.
+
+        Args:
+            name: The type's name.
+
+        Returns:
+            The type, or None.
+        """
+        return _engine_table().get(name)
+
+    def refusal(self, name: str) -> Optional[str]:
+        """
+        Why the engine's table leaves a declared type out, or None.
+
+        Args:
+            name: The type's name.
+
+        Returns:
+            The reason.
+        """
+        return _engine_table().refusal(name)
+
+    def __contains__(self, name: object) -> bool:
+        """Whether the engine's table serves the type."""
+        return name in _engine_table()
+
+    def __iter__(self) -> Iterator[CredentialType]:
+        """The engine's types, in the order they were declared."""
+        return iter(_engine_table())
+
+
+#: The one table object every holder keeps.
+_ENGINE_TYPES = _EngineTypes()
+
+
+def credential_types() -> CredentialTypes:
+    """
+    The engine's credential types: one object for the process, built once from :func:`load_credential_types`.
+
+    Returns:
+        The table: the same object for the life of the process, which reads
+        the engine's types at each lookup until they hold one, and keeps
+        them from then on.
+    """
+    return _ENGINE_TYPES
+
+
+def forget_credential_types() -> None:
+    """Drop the engine's answer and the table built from it, so the next lookup asks the engine again."""
+    global _answer, _built
+    with _cache_lock:
+        _answer = None
+        _built = None

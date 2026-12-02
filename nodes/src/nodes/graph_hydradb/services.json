@@ -86,13 +86,20 @@
 			"maximum": 100,
 			"description": "Default maximum number of results returned by recall_memory.",
 			"param": true
+		},
+		"hydradb.base_url": {
+			"type": "string",
+			"title": "API URL",
+			"description": "HydraDB API endpoint. The default is HydraDB's public endpoint.",
+			"default": "https://api.hydradb.com",
+			"minLength": 1
 		}
 	},
 	//
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": ["hydradb.api_key", "hydradb.database", "hydradb.collection", "hydradb.max_results"],
+	"properties": ["hydradb.api_key", "hydradb.database", "hydradb.collection", "hydradb.max_results", "hydradb.base_url"],
 	"legacy": {
 		"selector": "profile",
 		"default": "default",

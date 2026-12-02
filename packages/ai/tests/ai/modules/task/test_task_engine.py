@@ -123,6 +123,8 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t._last_pipeline_event = 0.0
     t._status_updated = False
     t.info = {}
+    # No metrics until a start sets them up, as __init__ leaves it
+    t._task_metrics = None
     # Run-log continuum state consulted by _forward_task_event's stamping
     # safety net (see TaskEngine.stamp_log_event): fresh-stream counter + no writer.
     t._log_seq_next = 1
@@ -854,16 +856,16 @@ async def test_subprocess_env_scrubs_broker_credentials(monkeypatch):
     """The broker credential can mint ANY tenant's DSN — it must never reach
     node subprocesses, and neither may a parent-level DSN or stale error.
     """
-    monkeypatch.setenv('ROCKETRIDE_DB_BROKER_URL', 'https://broker.example')
-    monkeypatch.setenv('ROCKETRIDE_DB_BROKER_TOKEN', 'super-secret')
+    monkeypatch.setenv('RR_DB_BROKER_URL', 'https://broker.example')
+    monkeypatch.setenv('RR_DB_BROKER_TOKEN', 'super-secret')
     monkeypatch.setenv('ROCKETRIDE_DB_DSN', 'postgresql://stale@parent/db')
     monkeypatch.setenv('ROCKETRIDE_DB_DSNS', '{"org": "postgresql://stale@parent/db"}')
     monkeypatch.setenv('ROCKETRIDE_DB_RESOLVE_ERROR', 'stale reason')
 
     env = await _build_env(_env_task())  # no DB nodes
 
-    assert 'ROCKETRIDE_DB_BROKER_URL' not in env
-    assert 'ROCKETRIDE_DB_BROKER_TOKEN' not in env
+    assert 'RR_DB_BROKER_URL' not in env
+    assert 'RR_DB_BROKER_TOKEN' not in env
     assert 'ROCKETRIDE_DB_DSN' not in env
     assert 'ROCKETRIDE_DB_DSNS' not in env
     assert 'ROCKETRIDE_DB_RESOLVE_ERROR' not in env
@@ -989,15 +991,15 @@ async def test_subprocess_env_hosted_missing_broker_warns_and_directs_to_operato
     warn = MagicMock()
     monkeypatch.setattr(engine, 'warning', warn)
     monkeypatch.setenv('ROCKETRIDE_DB_DSN', 'postgresql://stale@parent/other-tenant')
-    monkeypatch.setenv('ROCKETRIDE_DB_BROKER_URL', 'https://broker.example/provision')
-    monkeypatch.setenv('ROCKETRIDE_DB_BROKER_TOKEN', 'secret-test-token')
+    monkeypatch.setenv('RR_DB_BROKER_URL', 'https://broker.example/provision')
+    monkeypatch.setenv('RR_DB_BROKER_TOKEN', 'secret-test-token')
     t = _env_task(pipeline=_DB_PIPELINE)
     env = await _build_env(t)
     reason = env['ROCKETRIDE_DB_RESOLVE_ERROR']
     assert reason == TaskEngine._CLOUD_DB_CONFIG_ERROR_REASON
     assert 'Contact the server operator' in reason
     assert 'db_postgres' not in reason
-    for name in ('ROCKETRIDE_DB_DSN', 'ROCKETRIDE_DB_BROKER_URL', 'ROCKETRIDE_DB_BROKER_TOKEN'):
+    for name in ('ROCKETRIDE_DB_DSN', 'RR_DB_BROKER_URL', 'RR_DB_BROKER_TOKEN'):
         assert name not in env
     warn.assert_called_once_with(f'RocketRide DB DSN not resolved: {reason}')
     t.debug_message.assert_not_called()
@@ -1521,18 +1523,32 @@ def test_filter_subprocess_env_passes_the_mocks_and_not_the_servers_own_keys():
 _OPT_INS = ['', 'RR_*', '*', 'ROCKETRIDE_*']
 
 
-@pytest.mark.parametrize('opt_in', _OPT_INS + ['RR_DATACORE_GRANT_KEY,RR_DB_BROKER_TOKEN,ROCKETRIDE_DB_BROKER_TOKEN'])
+@pytest.mark.parametrize(
+    'opt_in',
+    _OPT_INS
+    + ['RR_DATACORE_GRANT_KEY,RR_DB_BROKER_TOKEN,RR_DB_BROKER_URL,ROCKETRIDE_DB_BROKER_TOKEN,ROCKETRIDE_DB_BROKER_URL'],
+)
 def test_no_opt_in_forwards_a_datacore_credential(opt_in):
     """The datacore grant key mints a grant for ANY tenant and the broker
     token is the provisioner's bearer (rocketride-saas #975): no operator
-    opt-in hands either to pipeline code.
+    opt-in hands either to pipeline code. The broker's retired ROCKETRIDE_
+    spellings (R29) are kept out too, though the server refuses to start with
+    them: a process started without that check must not pass them on.
     """
-    secrets = {'RR_DATACORE_GRANT_KEY', 'RR_DB_BROKER_TOKEN', 'ROCKETRIDE_DB_BROKER_TOKEN'}
+    secrets = {
+        'RR_DATACORE_GRANT_KEY',
+        'RR_DB_BROKER_TOKEN',
+        'RR_DB_BROKER_URL',
+        'ROCKETRIDE_DB_BROKER_TOKEN',
+        'ROCKETRIDE_DB_BROKER_URL',
+    }
     env = filter_subprocess_env(
         {
             'RR_DATACORE_GRANT_KEY': 'grant-key',
             'RR_DB_BROKER_TOKEN': 'broker-token',
+            'RR_DB_BROKER_URL': 'https://user:pass@broker.example/provision',
             'ROCKETRIDE_DB_BROKER_TOKEN': 'broker-token',
+            'ROCKETRIDE_DB_BROKER_URL': 'https://broker.example/provision',
             'rocketride_db_broker_token': 'broker-token',
             'ROCKETRIDE_X': '1',
             'RR_OTHER': 'x',
@@ -2468,13 +2484,14 @@ def _exit_task(exit_event_seen=False):
     t._stop_reason = None
     t._crash = None
     t._process_killed = False
+    t._start_failed = False
     return t
 
 
 def test_process_exit_code_used_when_no_exit_event():
     """A task that exits before it can report (a refusal) is not recorded as exit 0."""
     t = _exit_task()
-    TaskEngine._apply_process_exit_code(t, 1)
+    TaskEngine._apply_process_exit_code(t, 1, t._stop_reason)
     assert t._status.exitCode == 1
     assert t._status.exitMessage == 'Stopped'
 
@@ -2482,7 +2499,7 @@ def test_process_exit_code_used_when_no_exit_event():
 def test_exit_event_wins_over_process_exit_code():
     t = _exit_task(exit_event_seen=True)
     t._status.exitMessage = 'Completed'
-    TaskEngine._apply_process_exit_code(t, 1)
+    TaskEngine._apply_process_exit_code(t, 1, t._stop_reason)
     assert (t._status.exitCode, t._status.exitMessage) == (0, 'Completed')
 
 
@@ -2490,14 +2507,14 @@ def test_requested_stop_keeps_its_exit_code():
     """The kill signal of a user stop is not a task failure (no dashboard task_error)."""
     t = _exit_task()
     t._stop_reason = 'user'
-    TaskEngine._apply_process_exit_code(t, -9)
+    TaskEngine._apply_process_exit_code(t, -9, t._stop_reason)
     assert t._status.exitCode == 0
 
 
 def test_unknown_process_exit_code_is_not_success():
     """The process did not exit in time: that is not a completed task."""
     t = _exit_task()
-    TaskEngine._apply_process_exit_code(t, None)
+    TaskEngine._apply_process_exit_code(t, None, t._stop_reason)
     assert t._status.exitCode == 1
 
 
@@ -2577,7 +2594,7 @@ async def test_a_process_that_does_not_exit_is_killed_and_reaped(monkeypatch):
     assert t._launch.killed
 
     # The server's own kill is not a crash
-    TaskEngine._apply_process_exit_code(t, -9)
+    TaskEngine._apply_process_exit_code(t, -9, t._stop_reason)
     assert t._crash is None
 
 
@@ -2654,6 +2671,153 @@ async def test_a_crash_before_running_is_a_failed_start():
     assert t.state is EngineState.FAILED
     assert t.dormant_reason is None
     t._server.engine_crashed.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_start_that_failed_never_completes_whatever_its_exit_code():
+    """The start failed after launching a child that exited 0 by itself: the run failed, it never completed."""
+    # The start's handler marked the failure; the child had already exited with 0
+    t = _ending_task(0, was_running=False)
+    t._start_failed = True
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    await TaskEngine._terminated(t)
+
+    # A failed start, as one with another exit code ends: not retried, its run log closed as an error
+    assert (t._status.status, t._status.state) == ('Failed to start', TASK_STATE.CANCELLED.value)
+    assert t.state is EngineState.FAILED and t.dormant_reason is None
+    assert run_log.end_run.await_args.args[0] == 'error'
+    t._server.engine_crashed.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_exits_0_after_its_start_completes():
+    """The same exit with no failed start is a run that completed: its run log closes ok."""
+    t = _ending_task(0)
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    await TaskEngine._terminated(t)
+
+    assert (t._status.status, t._status.state) == ('Completed', TASK_STATE.COMPLETED.value)
+    assert t.state is EngineState.STOPPED
+    assert run_log.end_run.await_args.args[0] == 'ok'
+
+
+@pytest.mark.asyncio
+async def test_a_start_cancelled_while_a_completed_run_tears_down_leaves_it_completed():
+    """The run read as completed keeps that reading: the run log closes ok even if the start marks itself failed
+    while the teardown still sends its final events.
+    """
+    # A run that exited 0; its start is cancelled (marking it failed) while the final status goes out
+    t = _ending_task(0)
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    async def cancelled_meanwhile(*args, **kwargs):
+        """The final status on its way, with the start's cancellation marking it failed during the await."""
+        t._start_failed = True
+
+    t._forward_task_event = AsyncMock(side_effect=cancelled_meanwhile)
+
+    await TaskEngine._terminated(t)
+
+    # One classification for both: completed, and the run log says ok
+    assert (t._status.status, t._status.state) == ('Completed', TASK_STATE.COMPLETED.value)
+    assert run_log.end_run.await_args.args[0] == 'ok'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('start_failed', 'status', 'outcome'),
+    [(True, 'Failed to start', 'error'), (False, 'Completed', 'ok')],
+    ids=['failed-start', 'completed'],
+)
+async def test_a_stop_recorded_while_the_run_tears_down_changes_nothing_of_its_end(start_failed, status, outcome):
+    """R219: the stop's reason is read once with the final state: one recorded during the final events (an idle expiry
+    here) gives neither the end event a reason nor the run log another outcome or reason.
+    """
+    # A run that exited 0, its start failed or not; a stop is recorded while the final status goes out
+    t = _ending_task(0, was_running=not start_failed)
+    t._start_failed = start_failed
+    t._final_events_sent = False
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    async def stopped_meanwhile(*args, **kwargs):
+        """The final events on their way, with a stop recorded during the first of them."""
+        t._stop_reason = 'ttl'
+
+    t._forward_task_event = AsyncMock(side_effect=stopped_meanwhile)
+
+    await TaskEngine._terminated(t)
+
+    # One reading for all: the final status, the end event with no reason, and the run log's outcome and reason
+    assert t._status.status == status
+    ends = [
+        call.args[1]['body']
+        for call in t._forward_task_event.await_args_list
+        if call.args[1].get('event') == 'apaevt_task' and call.args[1]['body'].get('action') == 'end'
+    ]
+    assert len(ends) == 1 and 'reason' not in ends[0]
+    assert run_log.end_run.await_args.args[0] == outcome
+    assert run_log.end_run.await_args.kwargs['reason'] is None
+
+
+@pytest.mark.asyncio
+async def test_a_stop_recorded_after_a_crash_leaves_it_a_crash():
+    """R219: the run ended by a crash; an idle expiry recorded while it tears down does not make it a clean stop."""
+    # A running engine whose process died of a segfault; a stop arrives while the teardown reads its exit code
+    t = _ending_task(-11)
+    exit_code = t._process_exit_code
+
+    async def stopped_meanwhile():
+        """The exit code, with an idle expiry recorded while it was read."""
+        t._stop_reason = 'ttl'
+        return await exit_code()
+
+    t._process_exit_code = stopped_meanwhile
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    await TaskEngine._terminated(t)
+
+    # A crash: the holders dormant, the server told, the run log closed as an error with no stop reason
+    assert t._status.status == 'Stopped unexpectedly' and t.dormant_reason == 'crash'
+    t._server.engine_crashed.assert_called_once_with(t)
+    assert run_log.end_run.await_args.args[0] == 'error'
+    assert run_log.end_run.await_args.kwargs['reason'] is None
+
+
+@pytest.mark.asyncio
+async def test_a_stop_that_ends_a_process_still_alive_at_the_teardown_is_why_it_ended():
+    """R219: the teardown began with the process alive (a failed start); an idle expiry ends it during the exit wait,
+    so the run ended by that stop, not by a crash.
+    """
+    # A start that failed with its process still alive; the idle expiry terminates it while the teardown waits
+    t = _ending_task(-15, was_running=False)
+    t._launch = SimpleNamespace(returncode=None)
+    exit_code = t._process_exit_code
+
+    async def stopped_meanwhile():
+        """The exit wait, during which the stop is recorded and ends the process."""
+        t._stop_reason = 'ttl'
+        t._launch.returncode = -15
+        return await exit_code()
+
+    t._process_exit_code = stopped_meanwhile
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    await TaskEngine._terminated(t)
+
+    # The requested stop: no crash, the run log closed ok with the stop's reason
+    assert (t._status.status, t._status.state) == ('Stopped', TASK_STATE.CANCELLED.value)
+    assert t._crash is None and t.dormant_reason is None
+    t._server.engine_crashed.assert_not_called()
+    assert run_log.end_run.await_args.args[0] == 'ok'
+    assert run_log.end_run.await_args.kwargs['reason'] == 'ttl'
 
 
 @pytest.mark.asyncio
@@ -3033,3 +3197,160 @@ async def test_an_engine_that_ends_while_the_run_log_opens_ends_the_start(monkey
     assert sent == [TASK_STATE.STARTING.value]
     # The stubbed _terminated() released nothing: remove the task file the runtime wrote
     await t._launch.cleanup()
+
+
+@pytest.mark.parametrize(
+    ('stdio', 'error'),
+    [
+        # The reader cannot be built: the runtime's process is not one it can read
+        (MagicMock(side_effect=TypeError('DbgStdio requires an asyncio subprocess.Process instance')), TypeError),
+        # The reader is built, but refuses to start before it watches the process
+        (
+            MagicMock(return_value=SimpleNamespace(connect=AsyncMock(side_effect=ValueError('not a process')))),
+            ValueError,
+        ),
+    ],
+    ids=['build', 'connect'],
+)
+async def test_a_start_whose_stdio_cannot_be_read_ends_its_run(monkeypatch, stdio, error):
+    """A start that cannot read the engine's stdio fails, and its run ends through _terminated().
+
+    The stdio reader's end is what ends a run. A start that went on without it would leave the process
+    unread, and the process's exit would end nothing: the launch would keep its port, its task file and
+    its egress token, and a stop would wait for an end that never comes.
+    """
+    from ai.modules.task import task_engine
+
+    # An engine whose runtime launches a stand-in process. Its run ends through the real
+    # _terminated(), with the teardown stubbed and the egress revocation recorded
+    t, _ = _startable_task(monkeypatch)
+    t._status.name = ''
+    del t._terminated
+    t._teardown = AsyncMock()
+    t._server.egress_revoke = MagicMock()
+    spawn = AsyncMock(return_value=SimpleNamespace(pid=4321))
+    monkeypatch.setattr(task_engine.asyncio, 'create_subprocess_exec', spawn)
+
+    # The reader under test, and stand-ins for what a running engine starts after it
+    monkeypatch.setattr(TaskEngine, 'TaskDbgStdio', stdio)
+    metrics = MagicMock()
+    monkeypatch.setattr(task_engine, 'TaskMetrics', metrics)
+    t._status_update_loop = AsyncMock()
+    t._forward_task_event = AsyncMock()
+
+    # The start fails with the reader's own error, after the process was launched
+    with pytest.raises(error):
+        await TaskEngine.start_task(t)
+    spawn.assert_awaited_once()
+
+    # The run ended as a failed start: the egress token is revoked and the teardown ran, once each
+    assert t._start_failed is True
+    t._server.egress_revoke.assert_called_once_with(t)
+    t._teardown.assert_awaited_once()
+
+    # Nothing of a running engine was started: no metrics, no status loop, no begin event
+    metrics.assert_not_called()
+    t._status_update_loop.assert_not_called()
+    t._forward_task_event.assert_not_awaited()
+
+    # The stubbed teardown released nothing: remove the task file the runtime wrote
+    await t._launch.cleanup()
+
+
+def _reader_parent() -> tuple:
+    """A stand-in engine for a stdio reader: what its start-failure mark was each time the reader ended the run."""
+    parent = SimpleNamespace(_start_failed=False, _debug_stdio=None)
+    marks: list = []
+    ended = asyncio.Event()
+
+    async def terminated():
+        """The run's end, noting whether the start was marked failed by then."""
+        marks.append(parent._start_failed)
+        ended.set()
+
+    parent._terminated = terminated
+    return parent, marks, ended
+
+
+@pytest.mark.asyncio
+async def test_a_reader_whose_connect_fails_marks_the_failed_start_before_it_ends_the_run():
+    """The reader ends the run from inside connect() before it raises: the failed start is marked by then."""
+    # A child with no stdout or stderr to read: the transport refuses it, ending the run, then raises
+    parent, marks, _ = _reader_parent()
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, '-c', 'pass', stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
+    )
+    reader = TaskEngine.TaskDbgStdio(parent_task=parent, id='task-test', process=process)
+
+    with pytest.raises(ConnectionError):
+        await reader.connect()
+    await process.wait()
+
+    # The run ended once, the failed start marked before it did
+    assert marks == [True] and not reader.connecting
+
+
+@pytest.mark.asyncio
+async def test_a_reader_whose_child_exits_0_ends_a_run_that_did_not_fail_to_start():
+    """A child that exits 0 at once ends its run cleanly through the reader: nothing marks its start failed."""
+    parent, marks, ended = _reader_parent()
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, '-c', 'pass', stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    reader = TaskEngine.TaskDbgStdio(parent_task=parent, id='task-test', process=process)
+
+    await reader.connect()
+    await asyncio.wait_for(ended.wait(), 30)
+    await process.wait()
+
+    assert marks == [False] and not reader.connecting
+
+
+# ---------------------------------------------------------------------------
+# The metrics of a launch: who a control is, its own share, its hold
+# ---------------------------------------------------------------------------
+
+
+def test_usage_for_a_control_with_no_request_is_attributed_as_its_trees_are():
+    """R90: a control's own attribution (the one its trees are claimed with), or None for no such control."""
+    from ai.modules.task.types import TaskError
+
+    billing = SimpleNamespace(org_id='org-1', user_id='user-1', team_id='team-1')
+    control = SimpleNamespace(
+        key='ctrl-1',
+        billing=billing,
+        address='acme.proj.src',
+        rung='team',
+        app_id='app-1',
+        publication=lambda: ('=team/team-1', 3),
+    )
+
+    def control_by_key(key):
+        if key != 'ctrl-1':
+            raise TaskError(TaskError.NOT_REGISTERED, 'gone')
+        return control
+
+    t = _task()
+    t._server.control_by_key = control_by_key
+
+    usage = t._attribute_control('ctrl-1')
+    assert (usage.control_key, usage.billing, usage.address, usage.rung) == ('ctrl-1', billing, 'acme.proj.src', 'team')
+    assert (usage.team, usage.version, usage.app_id) == ('=team/team-1', 3, 'app-1')
+    assert t._attribute_control('gone') is None
+
+
+def test_a_hold_and_its_release_reach_the_launchs_metrics():
+    """The metrics keep a control's entry while it holds the engine and drop it after; no metrics, nothing to tell."""
+    t = _task()
+    assert t.control_tokens('ctrl-1') is None  # no metrics yet
+    t.acquire('ctrl-1', ttl=60, ages=True)  # before the start: nothing to tell
+    t._task_metrics = MagicMock()
+    t._task_metrics.control_tokens.return_value = {'total': 1.2}
+
+    t.acquire('ctrl-1', ttl=60, ages=True)
+    t.release('ctrl-1')
+    t.release('ctrl-1')  # holds nothing now: nothing more to tell
+
+    t._task_metrics.hold_control.assert_called_once_with('ctrl-1')
+    t._task_metrics.release_control.assert_called_once_with('ctrl-1')
+    assert t.control_tokens('ctrl-1') == {'total': 1.2}

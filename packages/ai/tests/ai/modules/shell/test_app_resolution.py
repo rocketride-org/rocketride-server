@@ -92,7 +92,9 @@ def _client(monkeypatch, apps=(HOME,), servable=(7,), pin=PIN, pipe_servable=(4,
             capture.append(token)
         return list(apps)
 
-    async def fake_version_dirs_for(token: str, kind: str, artifact_id: str, want: int | None = None) -> dict:
+    async def fake_version_dirs_for(
+        token: str, kind: str, artifact_id: str, want: int | None = None, path: str | None = None
+    ) -> dict:
         versions = servable if kind == 'app' else pipe_servable
         return {version: f'{kind}/{artifact_id}/v{version}/dir' for version in versions}
 

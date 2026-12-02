@@ -399,6 +399,29 @@ require `^[a-z][a-zA-Z0-9_-]*$` (a lowercase first letter: `s3-explorer`,
 `^[A-Za-z][A-Za-z0-9_-]*$`, so a hand-written `Reports` deploys. The store
 derives the publisher from the registry name; the manifest never names one.
 
+**Who enforces each billing mode.** The two paid modes are enforced in two
+different places, and your app must know which is which:
+
+- `subscription`: the **server** enforces it, before your app is served.
+  A user of another organization gets your app's bundle only while their
+  organization holds an active or trialing subscription to it. Without one
+  the bundle route answers as it does for any app the user cannot open (a
+  404), the shell shows the app as `unsubscribed` and opens checkout, and
+  none of your code runs. Your own organization is always served its own
+  app. There is nothing for your app to check.
+- `paywall`: **your app** enforces it. The bundle is served to everyone
+  who can open the app, as a `free` app's is, and the server never asks
+  for a subscription. Which features are paid is your decision, checked in
+  your own code: read the user's status with `useSubscriptions().getStatus(appId)`
+  and open checkout with `shell:subscribe`. Anything you ship in the
+  bundle reaches a user who has not paid, so keep a paid capability behind
+  a call the server can refuse (a published pipeline with its own paid
+  listing), never only behind a hidden button.
+- `free`: nobody checks anything.
+
+A self-hosted (OSS) server has no store billing and serves every app in
+every mode.
+
 ### Declaring settings (`contributes.configuration`)
 
 Apps declare user-editable settings exactly like a VS Code extension does —
@@ -1057,11 +1080,47 @@ build to import it directly:
 // The rsbuild config treats .pipe as JSON, and src/global.d.ts declares the
 // module type — both scaffolded for you.
 import summarizer from './summarizer.pipe';
-import { useShellConnection } from 'shell';
+import { useShellConnection, useWorkspace } from 'shell';
 
 const { client } = useShellConnection();
-const { token } = await client.use({ pipeline: summarizer });
+const { activeAppId } = useWorkspace();
+const { token } = await client.use({ pipeline: summarizer, appId: activeAppId });
 ```
+
+### Pass your app id: `appId`
+
+Every `use()` and every spec `submit()` your app makes passes the app's own id
+as `appId`. The shell adds nothing for you: the client is shared by every app
+on the page, so only your call knows which app it is made for.
+
+- **Where the id comes from.** `useWorkspace().activeAppId` is your app's
+  registry name, `<developerId>.<slug>` (`acme.brandy`), while your app is the
+  one on screen, which is when its components run. It is the deployed name, so
+  the same source deployed by two organizations passes two different ids, and
+  a dev preview passes the id of the organization developing it. Never
+  hard-code the slug from `AppDescriptor.ts`: a bare slug is refused
+  (`TASK_INVALID_ARGUMENT`, `field: 'appId'`). Outside React, read the id once
+  in your root component and hand it to the module that starts the pipeline.
+- **What it does.** It attributes the run's usage to your app: on RocketRide
+  Cloud that is what pays your organization its usage share. It is
+  attribution only. The server checks that the id is well formed and nothing
+  else, and the user's organization pays for the run exactly as without it;
+  your own organization's usage of your own app earns nothing.
+- **It runs in your namespace.** With `appId` the task address is
+  `<your developerId>.<pipelineId>.<source>` whoever the user is, so a user
+  whose organization has never claimed a developer id can run your app's
+  pipeline. Without `appId` that same call is refused for the missing
+  developer id, which is the usual reason a store app works for its author and
+  fails for its first customer.
+- **Named pipelines need none.** `submit({ name })`, `send()` and `pipe()` on an
+  address run a published pipeline, and its usage is attributed to that
+  publication, whoever calls it. An `appId` there is ignored (`submit` lists it
+  in `ignored`).
+- **One control per app.** A control started for your app is your app's alone:
+  `useExisting` attaches to it only when the call passes the same `appId`, and
+  `getTaskToken()` does not find it. Recover the control id after a reload by
+  calling `use({ pipeline, useExisting: true, appId })` again, which returns
+  the live control.
 
 The browser has no filesystem — always pass `pipeline:` (the imported
 object), never `filepath:` (Node-only). Read
@@ -1102,18 +1161,20 @@ your app bundle or `.pipe` file.
 the CONTROL ID, the handle for everything that follows. It is opaque and
 transient: valid for the life of the control, dead once the control stops,
 and kept by a restart. Never persist it (not in storage, not in a URL);
-recover it from `getTaskToken()` after a reload. The task address
+recover it after a reload as shown below. The task address
 `developerId.pipelineId[.source]` rides beside it as `address` and is the
 stable identity. The spec's `project_id` is required.
 
 ```typescript
 // Start once, reuse: the same spec (project_id + configuration) returns the
 // same control id; useExisting attaches to the control already live for the
-// project_id whatever its configuration.
-const { token } = await client.use({ pipeline, useExisting: true, ttl: 900 });
+// project_id whatever its configuration. An app passes its own appId on every
+// spec call (see "Pass your app id" above).
+const { token } = await client.use({ pipeline, useExisting: true, ttl: 900, appId });
 
-// Recover the control id after a reload (project_id + source identify the task):
-const existing = await client.getTaskToken({ projectId, source: 'input' });
+// Recover the control id after a reload: the same call returns the live control.
+// (getTaskToken({ projectId, source }) finds a task started WITHOUT an appId only.)
+const again = await client.use({ pipeline, useExisting: true, ttl: 900, appId });
 
 // Pre-flight check, restart with a new config (the SAME control id), stop:
 await client.validate({ pipeline });

@@ -36,14 +36,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { DevToolProps, ShellAppProps } from 'shell';
-import { DocTabs, DocSplitLayout, AppLayout, useShellConnection } from 'shell';
+import { DocTabs, DocSplitLayout, AppLayout, useShellConnection, useWorkspace } from 'shell';
 import type { Documents } from 'shell';
 import { EmptyState } from 'shell';
 import { commonStyles } from 'shell';
 import { closeDocumentByUri, connectionEditorIdFromUri, createDocs, destroyDocs, endpointKeyFromAnyUri, endpointKeyFromUri, getDocs, isConnectionEditorUri, isDesignUri, isDiagramUri, isQueryUri, isTableDataUri, parseConnectionEditorDocKey } from './docs';
 import type { QueryDocPayload } from './docs';
 import { setActiveConnection } from './navigation';
-import { loadSavedConnections, resetSavedConnections, endpointForOpenTool, isDirectEndpointKey, useSavedConnections, useSavedConnectionsStatus } from './connect';
+import { loadSavedConnections, resetSavedConnections, endpointForOpenTool, isDirectEndpointKey, setDirectAppId, useSavedConnections, useSavedConnectionsStatus } from './connect';
 import { parseToolDocKey } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import type { SavedSqlConnection } from './connect';
 import { createSqlOpsClient } from './ops';
@@ -131,7 +131,16 @@ const styles = {
  */
 const SqlApp: React.FC<ShellAppProps> = (_props) => {
 	const { client, isConnected } = useShellConnection();
+	const { activeAppId } = useWorkspace();
 	const [ready, setReady] = useState(false);
+
+	// The app the user has open rides every temp pipeline this realm starts
+	// (use()'s appId). Declared first so it is set before the Documents
+	// instance exists and any connection can be opened.
+	useEffect(() => {
+		setDirectAppId(activeAppId);
+		return () => setDirectAppId(undefined);
+	}, [activeAppId]);
 
 	// Create the Documents instance once.
 	useEffect(() => {

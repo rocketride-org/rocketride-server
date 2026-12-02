@@ -130,6 +130,11 @@ export interface LogStreamEntry extends LogChaptersResult {
 	ownerKind: 'user' | 'team';
 	/** The owner string to pass back as `LogStreamRef.owner`. */
 	owner: string;
+	/**
+	 * A pinned version's continuum (C.36): the version to pass back as
+	 * `LogStreamRef.version`. Absent on the published version's continuum.
+	 */
+	version?: number;
 }
 
 /** Response of `client.log.streams()`; never-logged scopes are absent. */

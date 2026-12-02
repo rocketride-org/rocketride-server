@@ -58,8 +58,8 @@ from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
 
 import httpx
 
-from .catalog import DEFAULT_CATALOG, Catalog
 from .connect import DefaultPolicy, connect_handler
+from .credential_types import CredentialTypes, credential_types
 from .core import DEFAULT_WORKERS, ProxyCore, ProxyCoreError
 from .http_relay import Meter, create_http_app, create_upstream_client
 from .identity import CachedIdentity
@@ -119,11 +119,12 @@ class EgressService:
         *,
         holds: Holds,
         accounts: Optional[AccountStore] = None,
-        catalog: Catalog = DEFAULT_CATALOG,
+        types: Optional[CredentialTypes] = None,
         host: str = '127.0.0.1',
         ports: Optional[Mapping[str, int]] = None,
         workers: int = DEFAULT_WORKERS,
         meter: Optional[Meter] = None,
+        allow_private: bool = False,
     ) -> None:
         """
         Args:
@@ -132,7 +133,8 @@ class EgressService:
                 block and must be safe to call from the proxy's thread.
             accounts: The account store (the keyring), or None until it exists;
                 without one every label is refused.
-            catalog: Where each provider's key goes.
+            types: The credential types: where each one's credential goes and
+                what it allows. The engine's when None, read once, here.
             host: The address the listeners bind. Under spawn engines connect
                 from this machine, so it is a loopback or a wildcard address.
             ports: A port per listener (``http``, ``connect``); a listener not
@@ -141,6 +143,11 @@ class EgressService:
             meter: Called once per HTTP request sent on, when its response ends
                 or the upstream could not be reached, on the proxy's thread
                 (``http_relay.Meter``).
+            allow_private: Let a connection reach loopback and the private
+                ranges (a local model server, a Qdrant on the LAN): where the
+                workspace's doors allow it. Off, every upstream is a public
+                address reached over TLS. Link-local and metadata addresses
+                are refused either way.
 
         Raises:
             ValueError: ``ports`` names a listener this service does not open,
@@ -152,7 +159,8 @@ class EgressService:
         if unknown:
             raise ValueError(f'The egress service opens only {", ".join(LISTENERS)}, not {", ".join(unknown)}')
 
-        self._catalog = catalog
+        self._types = types if types is not None else credential_types()
+        self._allow_private = allow_private
         self._host = host
         # Checked here, so a bad setting is a proxy that does not start (the
         # server logs it), not one whose every engine request gets a 401
@@ -195,9 +203,14 @@ class EgressService:
 
                 # Step 2: the upstream clients, built on the proxy's loop where
                 # they are used: HTTP/2 for the HTTP relay, HTTP/1.1 for the
-                # WebSocket relay (an upgrade needs HTTP/1.1)
+                # WebSocket relay (an upgrade needs HTTP/1.1). Each checks the
+                # address it connects to: a connection may name its own origin
                 async def make_clients() -> Tuple[httpx.AsyncClient, httpx.AsyncClient]:
-                    return create_upstream_client(), create_upstream_client(http2=False)
+                    private = self._allow_private
+                    return (
+                        create_upstream_client(public_only=True, allow_private=private),
+                        create_upstream_client(http2=False, public_only=True, allow_private=private),
+                    )
 
                 http_client, ws_client = core.call(make_clients(), _CALL_WAIT)
                 self._clients = (http_client, ws_client)
@@ -210,10 +223,8 @@ class EgressService:
                 self._sweeper = core.call(start_sweeper(), _CALL_WAIT)
 
                 # Step 3: the HTTP listener, the HTTP and WebSocket relays on one app
-                app = create_http_app(
-                    identity=self._identity, catalog=self._catalog, client=http_client, meter=self._meter
-                )
-                install_websocket_relay(app, identity=self._identity, catalog=self._catalog, client=ws_client)
+                app = create_http_app(identity=self._identity, types=self._types, client=http_client, meter=self._meter)
+                install_websocket_relay(app, identity=self._identity, types=self._types, client=ws_client)
                 http = core.add_http_app('http', app, self._host, self._configured['http'])
 
                 # Step 4: the CONNECT listener for open egress, under the default
@@ -342,24 +353,24 @@ class EgressService:
         """
         The resolved value of one node's credential: what its config carries under ``credential`` (plan §4).
 
-        Computed here, from the catalog and the address an engine of
-        ``runtime`` reaches the proxy at, so the engine needs no catalog. It
-        names the control, so a node with a credential gets an IGlobal of its
-        own control: the global key hashes it.
+        Computed here, from the credential types and the address an engine of
+        ``runtime`` reaches the proxy at, so the engine needs no table of its
+        own. It names the control, so a node with a credential gets an IGlobal
+        of its own control: the global key hashes it.
 
         Args:
             control_id: The control the node runs under (``=control/<hex>``).
             node_id: The node's id: the label's account part.
-            provider: The credential type: a catalog provider.
+            provider: The credential type.
             scopes: The node's scope names, resolved from its declaration:
-                catalog short names, which its label carries. A name read
-                from the node's config (a collection's) is never one; the
-                server keeps those on the control for the approval.
+                short names, which its label carries. A target read from the
+                node's config (a collection's) is never one; the server keeps
+                those on the control, for the type's rules.
             runtime: The engine's runtime.
 
         Returns:
             ``{node, control, url, host, port, user, verify, scopes}``:
-            ``url`` is the proxy's ``/h/<provider>`` path with the provider's
+            ``url`` is the proxy's ``/h/<type>`` path with the type's
             client base; ``host`` and ``port`` the HTTP listener; ``user`` is
             empty until the login lane (E6) names a database login; ``verify``
             is None, since the hop under spawn is plain loopback (under k8s it
@@ -368,17 +379,19 @@ class EgressService:
         Raises:
             LabelError: The control id, the node id or a scope name cannot be
                 part of a label.
-            ValueError: The catalog knows no such provider, or the runtime is
-                not wired to the proxy.
+            ValueError: The proxy serves no such type (with the reason, for a
+                declared type it cannot serve), or the runtime is not wired
+                to the proxy.
             ProxyCoreError: The service is not running.
         """
         # Step 1: a node whose id or scopes cannot be a label's could never
         # use what this returns; refused here, where the control can say so
         scopes = tuple(scopes)
         Label.for_control(control_id, node_id, scopes)
-        entry = self._catalog.get(provider)
+        entry = self._types.get(provider)
         if entry is None:
-            raise ValueError(f'The egress proxy knows no {provider!r} credential type')
+            refusal = self._types.refusal(provider)
+            raise ValueError(refusal or f'The egress proxy knows no {provider!r} credential type')
 
         # Step 2: where an engine of this runtime reaches the HTTP listener
         host, ports = self._reach(runtime)

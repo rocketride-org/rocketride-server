@@ -352,6 +352,27 @@ def getServiceDefinitions(custom: list = [], internal: bool = False) -> Dict:
 getServiceDefinitions = engLib.getServiceDefinitions  # noqa
 
 
+def getCredentialTypes(custom: list = []) -> Dict[str, Dict]:
+    """
+    Return every credential type, resolved, by name.
+
+    The shared types (``services.credentials.json``), the ones registered
+    nodes declare for themselves, and the ones the ``custom`` service
+    definitions declare (seen by this call only). Each is a dict:
+    ``type``, ``label``, ``description``, ``properties`` (the connection's
+    fields, expanded as in a resolved schema: ``name``, ``path``, ``type``,
+    ``title``, ``secret`` ...), ``origin`` (a fixed URL or ``$field``),
+    ``auth`` (where the credential goes), and ``allow``, ``deny``,
+    ``usage``, ``includeUsage``, ``clientBase``, ``authorize``, ``token``
+    and ``refresh`` when the type has them. The engine is the one parser of
+    the types; a custom service that does not parse raises.
+    """
+    ...
+
+
+getCredentialTypes = engLib.getCredentialTypes  # noqa
+
+
 def getVersion() -> dict:
     """
     Return Engine version information.

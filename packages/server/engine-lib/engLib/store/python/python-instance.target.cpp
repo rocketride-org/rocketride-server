@@ -163,8 +163,16 @@ Error IPythonInstanceBase::close() noexcept {
     m_targetObjectUrl = {};
     m_targetObjectPath.clear();
 
+    // A node that took the close over (PreventDefault) skips the nodes
+    // below; checkCallParent answers it as success
+    const bool prevented = ccode.code() == Ec::PreventDefault;
     if (checkCallParent(ccode)) return Parent::close();
+    if (prevented) return ccode;
 
+    // A close that failed still lets the nodes below close, so each
+    // releases what it holds (R223); this node's error, the first, is the
+    // answer
+    (void)Parent::close();
     return ccode;
 }
 }  // namespace engine::store::pythonBase

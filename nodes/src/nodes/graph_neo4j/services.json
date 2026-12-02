@@ -145,6 +145,16 @@
 			"param": true,
 			"tool": false,
 			"description": "Permit QuestionType.EXECUTE callers to run raw Cypher without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue Cypher directly."
+		},
+		"graph_neo4j.max_execute_rows": {
+			"type": "integer",
+			"title": "Max execute rows",
+			"default": 25000,
+			"minimum": 1,
+			"maximum": 25000,
+			"param": true,
+			"tool": false,
+			"description": "Upper cap on rows returned by raw Cypher execution (the execute tool and QuestionType.EXECUTE). A result over the cap fails and its statement is rolled back, so nothing of it is saved; Neo4J commits a batched statement (CALL { ... } IN TRANSACTIONS) batch by batch, so the cap cannot undo it. Generated read queries are cut at this cap too."
 		}
 	},
 	//
@@ -172,7 +182,8 @@
 		},
 		"graph_neo4j.database",
 		"graph_neo4j.max_attempts",
-		"graph_neo4j.allow_execute"
+		"graph_neo4j.allow_execute",
+		"graph_neo4j.max_execute_rows"
 	],
 	"legacy": {
 		"selector": "profile",

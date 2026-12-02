@@ -46,6 +46,8 @@ Types:
 
 from typing import Any, Dict, List, Literal, Optional, TypedDict
 
+from typing_extensions import NotRequired
+
 # The two run kinds — separate continua per task identity.
 LogRunKind = Literal['dev', 'deploy']
 
@@ -105,6 +107,9 @@ class LogStreamEntry(LogChaptersResult):
     ownerKind: Literal['user', 'team', 'org']
     # The owner string to pass back as ``owner`` to the log verbs.
     owner: str
+    # A pinned version's continuum (C.36): the version to pass back as ``version``
+    # to the log verbs. Absent on the published version's continuum.
+    version: NotRequired[int]
 
 
 class LogStreamsResult(TypedDict):

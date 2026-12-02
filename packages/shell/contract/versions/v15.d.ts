@@ -23,10 +23,10 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-11-30T23:31:32.030Z
-// Source commit: d66a5ba5cf085f22c641e411b1385e674b7e6544
+// Generated:     2026-12-02T13:48:29.034Z
+// Source commit: 15d86a0e652230a95dc588ca4e19662d0a3568a2
 // Generator:     dts-bundle-generator@9.5.1
-// Produced by:   ./builder shell:remint
+// Produced by:   ./builder shell:freeze
 // =============================================================================
 
 // ===== BEGIN FROZEN BUNDLE — do not edit =====
@@ -116,6 +116,22 @@ export declare const commonStyles: {
  * SOFTWARE.
  */
 /**
+ * One node a run cannot start for want of a connection: one entry of a
+ * `TASK_AUTH_REQUIRED` refusal's `missing`.
+ */
+export interface MissingCredential {
+    /** The node's component id in the pipeline. */
+    node: string;
+    /** The credential type the node declares (a provider, such as `qdrant`). */
+    type: string;
+    /** Why it cannot run, in words a person reads (no connection chosen, needs additional access, ...). */
+    reason: string;
+    /** For a connection that does not allow enough: the scope names and targets it is missing. */
+    scopes?: string[];
+    /** For a connection that does not allow enough: that connection's id. */
+    credentialId?: string;
+}
+/**
  * Base exception class for Debug Adapter Protocol (DAP) errors.
  *
  * This exception wraps DAP error responses to provide structured access to
@@ -131,8 +147,10 @@ export declare class DAPException extends Error {
      * `TASK_COMPLETED`, `TASK_STOPPED`, and `TASK_ENV_CHANGED` when a `use()`
      * of a pipeline already running with other `ROCKETRIDE_*` values is
      * refused: restart the task to apply them, or pass `useExisting`; that
-     * refusal lists the variables in `names`); classify on it rather than on
-     * the message text, which is written for people and may be reworded.
+     * refusal lists the variables in `names`; `TASK_AUTH_REQUIRED` when nodes
+     * have no connection to use, listed in `missing`, with `authUrl` and
+     * `pipelineKey`); classify on it rather than on the message text, which
+     * is written for people and may be reworded.
      */
     readonly code?: string;
     /**
@@ -157,8 +175,29 @@ export declare class DAPException extends Error {
      */
     readonly names?: readonly string[];
     /**
+     * The nodes a `TASK_AUTH_REQUIRED` refusal names: every node of the
+     * pipeline that has no connection it may use, one entry each, so a caller
+     * asks for them all at once. Every exception this SDK constructs sets the
+     * field: an empty array for any other failure. Optional in the type for
+     * the same older contracts as `names`; read it as `err.missing ?? []`.
+     */
+    readonly missing?: readonly MissingCredential[];
+    /**
+     * Where a person chooses the connections a `TASK_AUTH_REQUIRED` refusal
+     * names: the cloud's Settings, at the agent's Agent Connections page.
+     * Absent on a server with no public web origin (OSS, desktop): open
+     * Settings › Agent Connections there instead.
+     */
+    readonly authUrl?: string;
+    /**
+     * The agent (pipeline) a `TASK_AUTH_REQUIRED` refusal is about, as its
+     * connections are kept: the `key` of its `AgentConnections` entry.
+     */
+    readonly pipelineKey?: string;
+    /**
      * Wraps a DAP error packet: its `message` becomes the error message, and
-     * its `code`, `hint` and `names` are read into typed fields.
+     * its `code`, `hint`, `names`, `missing`, `authUrl` and `pipelineKey` are
+     * read into typed fields.
      *
      * @param dapResult - The server's error packet (or one the SDK built).
      */
@@ -1308,6 +1347,245 @@ export interface PublicationUsage {
     /** Consumption per resource type (absolute values — always positive). */
     credits: Record<string, number>;
 }
+/**
+ * Result of the `subscribe` subcommand: what the browser must confirm with
+ * Stripe, if anything, to finish the checkout.
+ */
+export interface SubscribeResult {
+    /** Stripe client secret to confirm, or null when nothing is left to confirm ($0 first invoice, or a trial with a card on file). */
+    clientSecret: string | null;
+    /** Stripe sub_* identifier of the subscription created. */
+    subscriptionId: string;
+    /** Subscription status as Stripe reports it (e.g. incomplete, active, trialing). */
+    status: string;
+    /** What `clientSecret` confirms: a payment, or (for a free trial) the setup of the card; null when there is no secret. */
+    intentType?: "payment" | "setup" | null;
+    /** The plan's free-trial length in days (0 = no trial). */
+    trialDays?: number;
+}
+/**
+ * One lot of an org, returned by the `lots` subcommand. Tokens, and every
+ * other resource, are granted in lots and used in a fixed order: `order` says
+ * which is used next. A lot holds ONE resource, so its amounts are `units` of
+ * that resource (tokens only when `resource` is "tokens").
+ */
+export interface TokenLot {
+    /** Lot id. */
+    id: number;
+    /** ISO 8601 datetime (UTC) the lot was granted. */
+    grantedAt: string | null;
+    /** Where the lot came from. */
+    source: "topup" | "allowance" | "promo" | "trial" | "bootstrap" | "opening";
+    /** Resource the lot holds (e.g. "tokens", "video"). */
+    resource: string;
+    /** Units of the resource granted. */
+    units: number;
+    /** Units left (0 for a lot that is used up or expired). */
+    remaining: number;
+    /** What was paid for the lot, in cents (its share of the payment); null for a free lot. */
+    paidCents: number | null;
+    /** ISO 8601 datetime (UTC) the lot expires, or null when it does not. */
+    expiresAt: string | null;
+    /** Position in the order of use within its resource (1 = used next); null for a lot no longer open. */
+    order: number | null;
+}
+/** How usage is grouped: by one fact, or `detail` for one row per user, team, publication and app together. */
+export type UsageGroupBy = "user" | "team" | "subject" | "app" | "detail";
+/**
+ * One group of an org's usage, returned by `usage_day` and `usage_month`.
+ *
+ * Grouped by one fact, the row carries that fact's id (`userId`, `teamId`,
+ * `subject` or `appId`), absent for the usage that has none. Grouped by
+ * `detail`, it carries all four ids (null when the usage has none) and their
+ * labels, and `key` is the four ids joined by `|`.
+ */
+export interface UsageRow {
+    /** YYYYMM month of the row (`usage_month` only). */
+    period?: number;
+    /** The group's key: its id, `__none__` for usage with none, or the four ids joined by `|` for `detail`. */
+    key: string;
+    /** Display name of the group (the user's, for `detail`). */
+    label: string;
+    /** The user, when grouped by user or by `detail`. */
+    userId?: string | null;
+    /** Display name of the user (`detail` only). */
+    userLabel?: string;
+    /** The team, when grouped by team or by `detail`. */
+    teamId?: string | null;
+    /** Display name of the team (`detail` only). */
+    teamLabel?: string;
+    /** Registry name of the publication that served, when grouped by subject or by `detail`. */
+    subject?: string | null;
+    /** Display name of the publication (`detail` only). */
+    subjectLabel?: string;
+    /** The app the run was made for, when grouped by app or by `detail`. */
+    appId?: string | null;
+    /** Display name of the app (`detail` only). */
+    appLabel?: string;
+    /** Requests in the group. */
+    requests: number;
+    /** Tokens used (the `tokens` resource). */
+    tokens: number;
+    /** Amount used per resource, every resource of the group. */
+    resources: Record<string, number>;
+}
+/**
+ * One UTC day of an org's usage, returned by `usage_day`. A day older than
+ * the detail window (180 days) has no rows and carries `detailUntil`.
+ */
+export interface UsageDayResult {
+    /** The day asked, 'YYYY-MM-DD' (UTC). */
+    day: string;
+    /** The day's totals. */
+    total: {
+        tokens: number;
+        requests: number;
+    };
+    /** The groups, biggest token use first. */
+    rows: UsageRow[];
+    /** The oldest day usage is kept for by day; present only when the day asked is older. */
+    detailUntil?: string;
+}
+/** One day's total of an org's usage, in `usage_days`. */
+export interface UsageDayTotal {
+    /** 'YYYY-MM-DD' (UTC). */
+    day: string;
+    /** Tokens used (the `tokens` resource). */
+    tokens: number;
+    /** Requests that day. */
+    requests: number;
+    /** Amount used per resource. */
+    resources: Record<string, number>;
+}
+/**
+ * An org's daily usage totals, returned by `usage_days`: oldest day first,
+ * days with no usage absent.
+ */
+export interface UsageDaysResult {
+    /** One entry per day with usage. */
+    days: UsageDayTotal[];
+    /** The oldest day usage is kept for by day; present only when the range asked starts before it. */
+    detailUntil?: string;
+}
+/**
+ * One line of an org's billing history, returned by `history`: a payment, a
+ * grant of tokens, a day of usage, or, for months older than the detail
+ * window, a `rollup` of one of the three for one month.
+ */
+export interface BillingHistoryItem {
+    /** Stable id of the line: `payment:<id>`, `lot:<id>`, `usage:<day>` or `rollup:<kind>:<period>`. */
+    id: string;
+    /** What the line is. */
+    kind: "payment" | "grant" | "usage" | "rollup";
+    /** What a `rollup` line rolls up. */
+    rollupKind?: "payment" | "grant" | "usage";
+    /** ISO 8601 datetime, or 'YYYY-MM-DD' for a day of usage (absent on a rollup). */
+    date?: string;
+    /** YYYYMM month of a rollup (0 = usage carried from before the billing cutover). */
+    period?: number;
+    /** Human-readable line. */
+    description: string;
+    /** Requests of a day of usage; payments, grants or requests a rollup covers. */
+    count?: number;
+    /** Tokens granted or used (the `tokens` resource). */
+    tokens?: number;
+    /** Amount charged, in cents (payments and their rollups). */
+    amountCents?: number;
+    /** Payment status: paid, refunded, partial_refund, disputed, dispute_lost. */
+    status?: string;
+}
+/** One page of `history`, newest first. */
+export interface BillingHistoryPage {
+    /** The lines of the page. */
+    items: BillingHistoryItem[];
+    /** Cursor of the next page; absent on the last. */
+    next?: string;
+}
+/**
+ * What a publisher org earned through one published name in one month,
+ * returned by `earnings`. Rows never name who paid.
+ */
+export interface EarningsRow {
+    /** YYYYMM month. */
+    period: number;
+    /** Registry name of the publication or app ('' = usage through no publication). */
+    subject: string;
+    /** Display name of the publication or app. */
+    label: string;
+    /** What earned: usage through the name, or subscriptions to it. */
+    kind: "usage" | "subscription";
+    /** True when the name is an app. */
+    isApp: boolean;
+    /** Requests served (usage), or payments received (subscription). */
+    requests: number;
+    /** Units used through the name, every resource added up. */
+    units: number;
+    /** Net value earned on, in cents (fractions of a cent on usage rows). */
+    valueCents: number;
+    /** The publisher's share applied, 0-100. */
+    sharePct: number;
+    /** Earned, in cents (fractions of a cent on usage rows). */
+    earnedCents: number;
+    /** Taken back by refunds and disputes, in cents. */
+    reversedCents: number;
+    /** Where the month's earnings stand. */
+    state: "accruing" | "held" | "payable" | "paid";
+    /** 'YYYY-MM-DD' the month's earnings are due: 30 days after the month ends. */
+    payDate: string;
+}
+/** Result of `earnings`: the rows of the months asked, and the org's all-time totals in whole cents. */
+export interface EarningsResult {
+    /** One row per published name, kind and month, newest month first. */
+    rows: EarningsRow[];
+    /** ALL TIME for the org, in cents: earned (net of what was taken back), already paid, and owed (earned - paid). */
+    totals: {
+        earnedCents: number;
+        paidCents: number;
+        owedCents: number;
+    };
+}
+/** One monthly payout to a publisher org, returned by `payouts`. */
+export interface Payout {
+    /** Payout id. */
+    id: number;
+    /** YYYYMM month of the earnings paid. */
+    period: number;
+    /** Subscription earnings of the month, in cents. */
+    subscriptionCents: number;
+    /** Usage earnings of the month, in cents. */
+    usageCents: number;
+    /** Carried in from earlier months, in cents (negative after a refund). */
+    carriedCents: number;
+    /** What the payout pays, in cents. */
+    amountCents: number;
+    /** Where the payout stands. */
+    status: "draft" | "approved" | "sent" | "failed" | "held";
+    /** 'YYYY-MM-DD' the payout is due. */
+    payDate: string;
+    /** Stripe transfer id, once the payout was sent. */
+    transferId?: string;
+}
+/** The revenue shares in force for a published name, returned by `shares`. */
+export interface PublicationShares {
+    /** Registry name. */
+    appId: string;
+    /** Publisher share of the net value of usage through the name, 0-100. */
+    usageSharePct: number;
+    /** Publisher share of net subscription revenue, 0-100. */
+    developerSharePct: number;
+}
+/**
+ * What 1,000 requests through a published name used in the last full month,
+ * carried as `costPer1k` by catalog entries that have enough use to show it.
+ */
+export interface CatalogCost {
+    /** Tokens per 1,000 requests. */
+    tokens: number;
+    /** Those tokens at the floor price of a token, in cents. */
+    cents: number;
+    /** YYYYMM month the figure is from. */
+    period: number;
+}
 interface PromoValidation {
     /** Whether the code resolved to an active Stripe promotion code. */
     valid: boolean;
@@ -1366,6 +1644,209 @@ export interface CreditPack {
     credits: number;
     /** Human-readable label, e.g. "55k credits (10% bonus)". */
     nickname: string;
+}
+/**
+ * MIT License
+ *
+ * Copyright (c) 2026 Aparavi Software AG
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+/**
+ * Keyring credential type definitions for the RocketRide TypeScript SDK.
+ *
+ * A node that reaches an outside service declares a credential type. A
+ * connection is a keyring credential owned by one level (a person, a team or
+ * the org); each level chooses one of its own connections per node of an
+ * agent (a pipeline), and the `.pipe` names none. These are the shapes the `rrext_credentials` command's
+ * subcommands take and answer with. No answer here ever carries a secret;
+ * only the secret fields a person sends to `create` or `update` do.
+ */
+/** Whose credential it is: the person's own, a team's, or the org's. */
+export type CredentialScope = "user" | "team" | "org";
+/** Whether a credential can be used now: an OAuth credential may need a new sign-in. */
+export type CredentialStatus = "active" | "disabled" | "auth_required";
+/** A keyring credential as a person may see it: everything but its fields and secret. */
+export interface CredentialSummary {
+    /** The keyring row id; choices point at it, so a rename changes nothing. */
+    id: string;
+    /** Whose credential it is. */
+    scope: CredentialScope;
+    /** The owner's id: the person's, the team's (which team) or the org's. */
+    scopeId: string;
+    /** The owner's display name (the person, the team or the org), or its id when the server has no name for it. */
+    scopeName: string;
+    /** The credential type (a provider of the egress catalog, such as `qdrant`). */
+    type: string;
+    /** The name its owner gave it. */
+    name: string;
+    /** The upstream origin it names, or '' when the provider's fixed origin applies. */
+    origin: string;
+    /** Whether it can be used now. */
+    status: CredentialStatus;
+}
+/** What adding a credential sends: non-secret fields and secret fields apart. Its origin is its type's: none is sent. */
+export interface CreateCredentialParams {
+    /** The credential type. */
+    type: string;
+    /** Whose credential it becomes: the caller, a team they administer, or their org. */
+    scope: CredentialScope;
+    /** For `team`: the team, one the caller administers; their home team when omitted. */
+    teamId?: string;
+    /** The name people choose it by. */
+    name: string;
+    /** The non-secret fields, keyed by the field's path; for a type with scopes, `scopes` among them is what the connection allows. */
+    fields?: Record<string, unknown>;
+    /** The secret fields, keyed by the field's path, each non-empty; the keyring seals them together. */
+    secretFields: Record<string, string>;
+}
+/** A credential as the person's credential list shows it: the summary, its non-secret fields, and whether they may change it. */
+export interface CredentialRecord extends CredentialSummary {
+    /** The non-secret fields, keyed by the field's path; for a type with scopes they also hold them, as `scopes`. */
+    fields: Record<string, unknown>;
+    /** What the credential allows: scope names and targets (a collection's name). */
+    scopes: string[];
+    /** When it was added, ISO 8601 in UTC, or null when the keyring does not know. */
+    createdAt: string | null;
+    /** When it last changed, ISO 8601 in UTC, or null when the keyring does not know. */
+    updatedAt: string | null;
+    /** Whether the person may change or delete it: their own always, a team's as its team admin, the org's as an org admin. */
+    canEdit: boolean;
+    /** How many node choices (any level's, in any agent) name it; `list` answers it. */
+    usedBy?: number;
+}
+/** Which of the person's credentials a list answers: each filter is optional. */
+export interface CredentialListFilter {
+    /** Only credentials of this type. */
+    type?: string;
+    /** Only the person's own, their teams' or the org's. */
+    scope?: CredentialScope;
+    /** Only credentials in this status. */
+    status?: CredentialStatus;
+}
+/** What changing a credential sends: each change is optional, at least one is given. */
+export interface UpdateCredentialParams {
+    /** A new name. */
+    name?: string;
+    /** New non-secret fields, replacing the old; for a type with scopes, `scopes` among them replaces what it allows. */
+    fields?: Record<string, unknown>;
+    /** New secret fields, replacing the old, each non-empty; the keyring seals them together. */
+    secretFields?: Record<string, string>;
+    /** Enable or disable it (`auth_required` is the keyring's to set). */
+    status?: "active" | "disabled";
+}
+/** The result of a credential's test: one cheap request the keyring runs against the provider. */
+export interface CredentialTestResult {
+    /** Whether the provider accepted the credential (no verdict when `available` is false). */
+    ok: boolean;
+    /**
+     * Whether the credential's type has a test at all: false while the catalog
+     * names none, and `ok` then says nothing about the credential. Absent from
+     * a server that predates it.
+     */
+    available?: boolean;
+    /** What the test found or why it failed, in words a person reads. */
+    message?: string;
+}
+/** A team, as the Agent Connections screens name it. */
+export interface ConnectionsTeam {
+    /** The team's id. */
+    id: string;
+    /** Its display name, or its id when the server has no name for it. */
+    name: string;
+}
+/** Who the person is to the Agent Connections screens (`context`). */
+export interface ConnectionsContext {
+    /** The person. */
+    user: {
+        id: string;
+        name: string;
+    };
+    /** Their home team, whose choices their runs fall back to; null without one. */
+    homeTeam: ConnectionsTeam | null;
+    /** The teams they administer, in their team order. */
+    teamsAdministered: ConnectionsTeam[];
+    /** The workspace (the org). */
+    workspace: {
+        id: string;
+        name: string;
+    };
+    /** Whether they administer the workspace. */
+    workspaceAdmin: boolean;
+}
+/** A credential type: what a connection of it is made of (`types`). */
+export interface CredentialTypeInfo {
+    /** The type's id (`qdrant`). */
+    type: string;
+    /** Its display name (`Qdrant`). */
+    label: string;
+    /** A sentence for people. */
+    description: string;
+    /** Its resolved property definitions, each with its `name` and `path`; `secret` is true on a secret one. */
+    fields: Record<string, unknown>[];
+}
+/** One level, addressed: a team level names its team. */
+export type ConnectionLevel = {
+    kind: "user";
+} | {
+    kind: "team";
+    teamId: string;
+} | {
+    kind: "org";
+};
+/** The choices made for one node, by level: connection ids. A level absent here chose none. */
+export interface NodeChoices {
+    /** The person's own choice. */
+    user?: string;
+    /** Each team's choice, by team id: their home team's and those of the teams they administer. */
+    teams: Record<string, string>;
+    /** The workspace's choice. */
+    org?: string;
+}
+/** One level's change to one node's choice (`choose`). */
+export interface NodeChoiceChange {
+    /** The level whose choice changes. */
+    level: ConnectionLevel;
+    /** One of that level's own connections, or null to clear its choice. */
+    connectionId: string | null;
+}
+/** One node of an agent that needs a connection. */
+export interface AgentNode {
+    /** The node's component id in the `.pipe`. */
+    nodeId: string;
+    /** Its display title, or its id when none is recorded. */
+    title: string;
+    /** The credential type it declares. */
+    type: string;
+    /** What it needs, resolved from its config: scope names and targets (a collection's name); a connection must allow each. */
+    scopes: string[];
+    /** The choices made for it. */
+    choices: NodeChoices;
+}
+/** An agent (a pipeline) with the nodes that need a connection (`agents`). */
+export interface AgentConnections {
+    /** The agent's key, as its run reads its choices. */
+    key: string;
+    /** Its display name, or its key when none is recorded. */
+    name: string;
+    /** Its credentialed nodes, in pipeline order. */
+    nodes: AgentNode[];
 }
 /**
  * One billing plan of a listing's `billing.plans` — the Stripe-shaped pricing
@@ -1644,8 +2125,10 @@ export interface SUBMIT_RESULT {
     engineKey: string;
     /** `'none'` when an existing control answered, `'started'` when this call created one */
     converged: "none" | "started";
-    /** Server-controlled arguments a name call passed (threads/args/env/ttl) */
+    /** Server-controlled arguments a name call passed (threads/args/env/ttl/appId) */
     ignored: string[];
+    /** The app the spec run was started for (absent for a name call and for a spec run started for no app) */
+    appId?: string;
     /** The close body's fields */
     [key: string]: unknown;
 }
@@ -2031,6 +2514,11 @@ export interface LogStreamEntry extends LogChaptersResult {
     ownerKind: "user" | "team";
     /** The owner string to pass back as `LogStreamRef.owner`. */
     owner: string;
+    /**
+     * A pinned version's continuum (C.36): the version to pass back as
+     * `LogStreamRef.version`. Absent on the published version's continuum.
+     */
+    version?: number;
 }
 /** Response of `client.log.streams()`; never-logged scopes are absent. */
 export interface LogStreamsResult {
@@ -2575,6 +3063,15 @@ interface AppManifestEntry {
     seatsUsed?: number;
     /** Feature flags enabled by the subscribed plan (only for subscribed paid apps). */
     features?: string[];
+    /**
+     * The app's settings contribution, in the VS Code `contributes.configuration`
+     * shape (`{ title, properties }`): a permission-gated desktop app, which
+     * never appears in the public probe, still delivers its settings schema.
+     */
+    configuration?: {
+        title?: string;
+        properties: Record<string, unknown>;
+    };
     /** `'pipe'` on an agent entry: a published pipeline in the catalog or on the desktop. Absent on an app. */
     kind?: "app" | "pipe";
     /** An agent entry's address `developerId.pipeId`; `id` carries the same name. Absent on an app. */
@@ -3191,6 +3688,13 @@ interface TaskRunningEntry {
     projectId: string;
     /** Source component entry point. */
     source: string;
+    /**
+     * The control the row is about (its registry key, the `token` its calls
+     * send): the `controlId` its later `begin`, `end` and `restart` carry, so
+     * a list seeded from the snapshot keeps up with them. Absent from a server
+     * that predates it.
+     */
+    controlId?: string;
 }
 interface TaskEventRunning {
     action: "running";
@@ -3204,6 +3708,12 @@ interface TaskEventBegin {
     projectId: string;
     /** Source component identifier. */
     source: string;
+    /**
+     * The control whose run began: one copy is sent per receiving control,
+     * stamped with it. Key a list of running controls by it, since one
+     * `projectId` + `source` can have several live controls at once.
+     */
+    controlId?: string;
 }
 interface TaskEventEnd {
     action: "end";
@@ -3222,6 +3732,8 @@ interface TaskEventEnd {
      * last hold go). Absent when the run ended on its own.
      */
     reason?: string;
+    /** The control whose run ended: drop the running entry it names, whatever the reason. */
+    controlId?: string;
 }
 interface TaskEventRestart {
     action: "restart";
@@ -3231,6 +3743,8 @@ interface TaskEventRestart {
     projectId: string;
     /** Source component identifier. */
     source: string;
+    /** The control that was restarted. */
+    controlId?: string;
 }
 /** Discriminated union of all apaevt_task event body shapes. */
 export type TaskEvent = TaskEventRunning | TaskEventBegin | TaskEventEnd | TaskEventRestart;
@@ -4591,15 +5105,33 @@ declare class BillingApi {
      * promotion code) — the subscription is already active and no payment
      * step is needed.
      *
+     * `intentType` says what the secret confirms: `'payment'`
+     * (`stripe.confirmPayment()`), or `'setup'` for a plan with a free trial,
+     * where the card is saved and nothing is charged yet
+     * (`stripe.confirmSetup()`). `trialDays` is the plan's trial length (0 for
+     * none); with a trial and a card already on file `clientSecret` is `null`
+     * and the trial has started.
+     *
      * @param orgId         - Organisation UUID to subscribe.
      * @param appId         - App being subscribed (e.g. "brandi").
      * @param priceId       - Stripe price_* identifier for the plan.
      * @param promotionCode - Optional promo code to apply (validated server-side).
-     * @returns Object with client_secret (or null), subscription_id, and status.
+     * @returns The client secret (or null), what it confirms, the subscription id, its status and the trial length.
      */
-    createCheckoutSession(orgId: string, appId: string, priceId: string, promotionCode?: string): Promise<{
-        clientSecret: string | null;
-        subscriptionId: string;
+    createCheckoutSession(orgId: string, appId: string, priceId: string, promotionCode?: string): Promise<SubscribeResult>;
+    /**
+     * Tells the server the checkout was confirmed in the browser, before
+     * Stripe's webhook lands, so the app shows as pending (or active, or
+     * trialing, when Stripe already reports that) at once. The server checks
+     * with Stripe that the subscription belongs to this org and app. Org
+     * admins only.
+     *
+     * @param orgId          - Organisation UUID that subscribed.
+     * @param appId          - App that was subscribed.
+     * @param subscriptionId - The `subscriptionId` {@link createCheckoutSession} returned.
+     * @returns The subscription's status as recorded: `incomplete`, `active`, `trialing` or `past_due`.
+     */
+    confirmPending(orgId: string, appId: string, subscriptionId: string): Promise<{
         status: string;
     }>;
     /**
@@ -4772,6 +5304,88 @@ declare class BillingApi {
         until?: string;
     }): Promise<PublicationUsage[]>;
     /**
+     * Fetches the org's token lots: the open ones in the order they are used
+     * (`order` 1 is used next), then the ones used up or expired in the last
+     * 180 days. Any org member may read them.
+     *
+     * @param orgId    - Organisation UUID.
+     * @param resource - Only this resource (e.g. "tokens"); every resource when omitted.
+     * @returns The lots.
+     */
+    getLots(orgId: string, resource?: string): Promise<TokenLot[]>;
+    /**
+     * Fetches one UTC day of the org's usage, grouped, biggest token use first.
+     * A day older than the detail window (180 days) answers no rows and
+     * `detailUntil`, the oldest day kept. Org admins only.
+     *
+     * @param orgId   - Organisation UUID.
+     * @param day     - The day, 'YYYY-MM-DD' (UTC).
+     * @param groupBy - 'user', 'team', 'subject' (the publication), 'app', or 'detail' (one row per user, team, publication and app).
+     * @returns The day, its totals and its rows.
+     */
+    getUsageDay(orgId: string, day: string, groupBy: UsageGroupBy): Promise<UsageDayResult>;
+    /**
+     * Fetches the org's daily usage totals over a range of UTC days, oldest
+     * first; days with no usage are absent. Org admins only.
+     *
+     * @param orgId - Organisation UUID.
+     * @param since - First day, 'YYYY-MM-DD' (inclusive).
+     * @param until - The day after the last one, 'YYYY-MM-DD' (exclusive).
+     * @returns The days, and `detailUntil` when the range starts before the detail window.
+     */
+    getUsageDays(orgId: string, since: string, until: string): Promise<UsageDaysResult>;
+    /**
+     * Fetches the org's usage per month and group over a range of months,
+     * newest month first. Monthly totals are kept without limit. Org admins only.
+     *
+     * @param orgId   - Organisation UUID.
+     * @param from    - First month, YYYYMM (inclusive; 0 includes usage from before the billing cutover).
+     * @param to      - Last month, YYYYMM (inclusive).
+     * @param groupBy - 'user', 'team', 'subject', 'app' or 'detail'.
+     * @returns One row per month and group.
+     */
+    getUsageMonth(orgId: string, from: number, to: number, groupBy: UsageGroupBy): Promise<UsageRow[]>;
+    /**
+     * Fetches one page of the org's billing history, newest first: payments,
+     * token grants and days of usage for the last 180 days, then one `rollup`
+     * line per kind per month before that. Org admins only.
+     *
+     * @param orgId   - Organisation UUID.
+     * @param options - `cursor` (the `next` of the previous page) and `limit` (default 50, at most 200).
+     * @returns The page's lines, and `next` when there are more.
+     */
+    getHistory(orgId: string, options?: {
+        cursor?: string;
+        limit?: number;
+    }): Promise<BillingHistoryPage>;
+    /**
+     * Fetches what the org earned as a publisher over a range of months: one
+     * row per published name, kind (usage or subscription) and month, with
+     * where each stands (accruing, held, payable, paid) and its pay date.
+     * Rows never name who paid. Org admins only.
+     *
+     * @param orgId - The publisher's organisation UUID.
+     * @param from  - First month, YYYYMM (inclusive).
+     * @param to    - Last month, YYYYMM (inclusive).
+     * @returns The rows and their totals.
+     */
+    getEarnings(orgId: string, from: number, to: number): Promise<EarningsResult>;
+    /**
+     * Fetches the org's payouts as a publisher, newest month first. Org admins only.
+     *
+     * @param orgId - The publisher's organisation UUID.
+     * @returns The payouts.
+     */
+    getPayouts(orgId: string): Promise<Payout[]>;
+    /**
+     * Fetches the revenue shares in force for a name the caller's org
+     * publishes (read-only). Any member of the publisher org may read them.
+     *
+     * @param appId - Registry name (an app id, or a pipe's `developerId.pipeId`).
+     * @returns The usage share and the subscription share, in percent.
+     */
+    getShares(appId: string): Promise<PublicationShares>;
+    /**
      * Creates a one-off Stripe Checkout session for a credit pack purchase
      * and returns the redirect URL.
      *
@@ -4787,6 +5401,94 @@ declare class BillingApi {
     createCreditCheckout(orgId: string, packId: string, returnUrl: string): Promise<{
         url: string;
     }>;
+}
+declare class CredentialsApi {
+    /** @param client - The parent RocketRideClient that owns this namespace. */
+    constructor(client: RocketRideClient);
+    /**
+     * Reads who the person is to the Agent Connections screens.
+     *
+     * @returns The person, their home team, the teams they administer, the workspace and whether they administer it.
+     */
+    context(): Promise<ConnectionsContext>;
+    /**
+     * Lists the credential types a connection can be of.
+     *
+     * @returns Each type with its label, description and resolved fields, by label.
+     */
+    types(): Promise<CredentialTypeInfo[]>;
+    /**
+     * Lists the agents (pipelines) with a node that needs a connection: every
+     * published agent of the org, and the person's own dev pipelines (never
+     * another person's).
+     *
+     * @returns Each agent with its credentialed nodes: what each needs and the choices of the levels the person sees.
+     */
+    agents(): Promise<AgentConnections[]>;
+    /**
+     * Sets or clears the choices of one node of one agent, one change per level.
+     * Each level takes only its own connections. The person changes their own
+     * level, a team's as its team admin, the workspace's as an org admin; the
+     * server refuses any other.
+     *
+     * @param agentKey - The agent's key, from {@link agents}.
+     * @param nodeId - The node's component id in the pipeline.
+     * @param changes - One change per level; `connectionId: null` clears the level's choice.
+     * @returns The node's choices as they now are.
+     */
+    choose(agentKey: string, nodeId: string, changes: NodeChoiceChange[]): Promise<NodeChoices>;
+    /**
+     * Adds scopes or targets (a collection's name) to what a connection allows.
+     * What a refused run names as needing additional access is what this takes.
+     * The same roles as {@link update}.
+     *
+     * @param credentialId - The connection's id, from {@link list}.
+     * @param scopes - The names and targets to add, at least one.
+     * @returns The connection as it now is; it never carries a secret.
+     */
+    allow(credentialId: string, scopes: string[]): Promise<CredentialRecord>;
+    /**
+     * Runs a credential's test: one cheap request to its provider.
+     *
+     * @param credentialId - An active connection of one of the person's levels.
+     * @returns Whether the provider accepted it, and why not; `available: false` when its type has no test yet.
+     */
+    test(credentialId: string): Promise<CredentialTestResult>;
+    /**
+     * Adds a connection for the person, a team they administer or their org. A
+     * team connection needs `team.admin` on that team, an org connection an org admin.
+     * Its origin is its type's: the server takes none from the call.
+     *
+     * @param params - The type, scope (and team), name, non-secret fields and secret fields.
+     * @returns The new credential's summary; it never carries a secret.
+     */
+    create(params: CreateCredentialParams): Promise<CredentialSummary>;
+    /**
+     * Lists every connection the person can see, whatever its status: their own,
+     * their home team's, those of the teams they administer and the org's, with
+     * whether they may change each and how many node choices name it.
+     *
+     * @param filter - Only this type, scope or status; each optional.
+     * @returns Their own first, then each team's, then the org's; none carries a secret.
+     */
+    list(filter?: CredentialListFilter): Promise<CredentialRecord[]>;
+    /**
+     * Changes a credential: renames it, seals new secret fields, changes its
+     * fields, or enables or disables it. Their own needs no role,
+     * a team's `team.admin` on it, the org's an org admin; the server refuses
+     * any other with one message.
+     *
+     * @param credentialId - The credential's id, from {@link list}.
+     * @param changes - What changes; at least one.
+     * @returns The credential as it now is; it never carries a secret.
+     */
+    update(credentialId: string, changes: UpdateCredentialParams): Promise<CredentialRecord>;
+    /**
+     * Deletes a credential and every choice of it. The same roles as {@link update}.
+     *
+     * @param credentialId - The credential's id, from {@link list}.
+     */
+    delete(credentialId: string): Promise<void>;
 }
 /**
  * Constructor shape of the `Sequelize` class, injected by the caller so the
@@ -5825,16 +6527,17 @@ declare class LogApi {
      */
     chapters(stream: LogStreamRef): Promise<LogChaptersResult>;
     /**
-     * Lists the published-version continuum of one source in each scope you may read, each with its chapters.
+     * Lists the continua of one source in each scope you may read, each with its chapters.
      *
      * Covers your own dev stream, your own @me deploy stream, the deploy
      * stream of each team you can monitor, and the organization's for an org
      * admin. A pinned version's run (`:<version>`) logs into a continuum of
-     * its own, which this does not list: open it with `version` on the
-     * stream reference. Never-logged scopes are absent.
+     * its own: each scope lists its published version's continuum first,
+     * then each pinned version's, ascending, carrying `version` (pass it back
+     * on the stream reference to open that one). Never-logged streams are absent.
      *
      * @param identity - Source identity (projectId + source); the scopes come from your permissions.
-     * @returns One entry per readable stream: the `chapters()` body tagged with `teamId`, `teamName`, `runKind` and `ownerKind`.
+     * @returns One entry per readable stream: the `chapters()` body tagged with `teamId`, `teamName`, `runKind`, `ownerKind` and `owner`, and `version` on a pinned version's.
      */
     streams(identity: LogStreamIdentity): Promise<LogStreamsResult>;
     /**
@@ -6403,6 +7106,15 @@ export declare class RocketRideClient extends DAPClient {
      * on the same engine, and the earlier one lives until it is stopped or its
      * idle ttl ends.
      *
+     * An app that runs its own pipeline passes its `appId` (its registry name,
+     * `developerId.slug`). It is attribution only: the server checks its
+     * grammar, runs the spec in the APP's developer namespace (so `address`
+     * reads `<app developerId>.pipelineId.source`, and an organization that
+     * has claimed no developer id can still run a store app's pipeline) and
+     * stamps the usage with the app. You pay for the run exactly as without
+     * it. A control started for an app is that app's alone: the same spec
+     * without `appId`, or with another one, is another control.
+     *
      * @param options - Pipeline execution options
      * @param options.token - Overrides the pipeline-id segment of the task address (the `project_id` of the spec): the run is addressed `developerId.<token>.source`. One segment of letters, digits, `_` and `-`. Not a credential, and NOT the value the result's `token` carries: the developer id and the owner come from the account
      * @param options.filepath - Path to a `.pipe` or JSON file containing pipeline configuration (Node.js only)
@@ -6413,9 +7125,11 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.args - Command line arguments to pass to pipeline
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
      * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set, captures every lane write and invoke call in the response under '_trace'.
+     * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, `useWorkspace().activeAppId`). Omit it outside an app
      *
-     * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`
+     * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app
      * @throws Error if neither pipeline nor filepath is provided
+     * @throws CommandException with code `TASK_INVALID_ARGUMENT` when `appId` is not `developerId.slug`
      *
      * @example
      * ```typescript
@@ -6446,6 +7160,8 @@ export declare class RocketRideClient extends DAPClient {
         name?: string;
         /** Unfiltered per-use values merged over the filtered `ROCKETRIDE_*` client environment. */
         env?: Record<string, string>;
+        /** The app this pipeline is run for (`developerId.slug`), attribution only: the server runs the spec in the app's namespace and stamps the usage with it; you pay as without it. */
+        appId?: string;
     }): Promise<Record<string, unknown> & {
         token: string;
     }>;
@@ -6465,8 +7181,12 @@ export declare class RocketRideClient extends DAPClient {
      * is REQUIRED on a spec call (`invalid_argument` naming the field).
      *
      * The pipeline stays up after the call and expires on its idle ttl.
-     * `threads`/`args`/`env`/`ttl` apply to spec calls only; a name call ignores
-     * them and lists them in `ignored`. Data up to `SUBMIT_INLINE_MAX` bytes
+     * `threads`/`args`/`env`/`ttl`/`appId` apply to spec calls only; a name call
+     * ignores them and lists them in `ignored`. `appId` names the app a spec is
+     * run for, exactly as on `use()`: attribution only, the server runs the
+     * spec in the app's namespace and stamps the usage with it; a named
+     * pipeline's usage is attributed to its own publication, whoever calls it.
+     * Data up to `SUBMIT_INLINE_MAX` bytes
      * travels inline in the one request; larger data, and every call with
      * `onSSE`, streams through a pipe on the control the server answered with.
      *
@@ -6484,7 +7204,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.ttl - Idle ttl in seconds (spec calls only)
      * @param options.env - `ROCKETRIDE_*` overrides (spec calls only)
      * @param options.pipelineTraceLevel - Trace level for this pipeline's requests
-     * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged` and `ignored`
+     * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
+     * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`
      * @throws Error when not exactly one of name/pipeline/filepath is given, when the retired `team` option is passed, when the server refuses, or when the server does not support `submit`
      *
      * @example
@@ -6508,6 +7229,8 @@ export declare class RocketRideClient extends DAPClient {
         ttl?: number;
         env?: Record<string, string>;
         pipelineTraceLevel?: PipelineTraceLevel;
+        /** The app the spec is run for (`developerId.slug`); spec calls only, a name call lists it in `ignored`. */
+        appId?: string;
     }): Promise<SUBMIT_RESULT>;
     /**
      * Terminate a running pipeline.
@@ -6602,6 +7325,9 @@ export declare class RocketRideClient extends DAPClient {
      * NOT substituted, so no secrets are included in the response.
      *
      * @param token - The control id returned by {@link getTaskToken} or a `use()` result.
+     * A run of another organization's published pipeline is refused: only the
+     * publisher's organization reads a published pipeline's source.
+     *
      * @returns The unresolved pipeline dict, or undefined if the task is not found.
      */
     getTaskPipeline(token: string): Promise<Record<string, unknown> | undefined>;
@@ -7443,6 +8169,19 @@ export declare class RocketRideClient extends DAPClient {
      * ```
      */
     get billing(): BillingApi;
+    /**
+     * Lazily-initialised credentials API namespace: the signed-in person's
+     * keyring, choosing a connection per node at each level and managing
+     * their connections.
+     *
+     * @example
+     * ```typescript
+     * const [agent] = await client.credentials.agents();
+     * const [mine] = await client.credentials.list({ scope: 'user' });
+     * await client.credentials.choose(agent.key, 'qdrant_1', [{ level: { kind: 'user' }, connectionId: mine.id }]);
+     * ```
+     */
+    get credentials(): CredentialsApi;
     /**
      * Lazily-initialised database API namespace.
      *
@@ -8350,6 +9089,17 @@ interface AppManifestEntry$1 {
     /** The app an agent entry opens with `?pipe=<address>`; `moduleId` is that app's module. */
     hostAppId?: string;
     /**
+     * What 1,000 requests cost on average across every customer in the last
+     * full month (`period`, `YYYYMM`): `tokens`, and `cents` at the floor price
+     * of a token. The catalog sends it only above its usage thresholds (100
+     * requests from 3 customers); absent otherwise, and the stat is left out.
+     */
+    costPer1k?: {
+        tokens: number;
+        cents: number;
+        period?: number;
+    };
+    /**
      * The shell-api contract version this app was built against (stamped into
      * apps.json by the registration step from shell's apiver.ts). The lowest
      * value across all registered apps is the oldest frozen version still in use,
@@ -9099,12 +9849,21 @@ interface CheckoutModalBaseProps {
      *
      * `clientSecret` is `null` when the first invoice is $0 (e.g. a 100%-off
      * promotion code) — the subscription is already active and the payment
-     * step is skipped entirely.
+     * step is skipped entirely. It is also `null` for a trial when the
+     * customer's card is already on file: the trial has started.
      */
     onCreateCheckout: (priceId: string, promotionCode?: string) => Promise<{
         clientSecret: string | null;
         subscriptionId: string;
         status?: string;
+        /**
+         * What `clientSecret` belongs to: `payment` (a paid start, confirmed
+         * with `confirmPayment`) or `setup` (a trial: the pending SetupIntent,
+         * confirmed with `confirmSetup`). Absent or null reads as `payment`.
+         */
+        intentType?: "payment" | "setup" | null;
+        /** The trial length in days when the plan starts with a trial. */
+        trialDays?: number;
     }>;
     /**
      * Notifies the server that payment was confirmed client-side.
@@ -9374,6 +10133,18 @@ interface ShellConnectionEventMap {
         app: ShellAppEntry;
         plan?: CheckoutPlan;
         promo?: PromoValidation$1 | null;
+    };
+    /**
+     * The user closed the CheckoutModal for `appId` without subscribing.
+     *
+     * Emitted by the checkout flow, which renders outside the workspace and
+     * does not know the active app. The layout uses it to leave a
+     * subscription app that has no bundle to show (the server withholds it
+     * until the organization subscribes): back to the last app that was
+     * served, or home. A completed purchase does not emit it.
+     */
+    "shell:checkoutDismissed": {
+        appId: string;
     };
     /**
      * User cancelled a subscription for an app from the account/billing UI.
@@ -9726,6 +10497,14 @@ on(event: 'shell:subscribe', handler: (payload: ShellConnectionEventMap['shell:s
  * @param handler - Callback invoked when the event fires.
  * @returns An unsubscribe function — call it to remove the handler.
  */
+on(event: 'shell:checkoutDismissed', handler: (payload: ShellConnectionEventMap['shell:checkoutDismissed']) => void): () => void;
+/**
+ * Registers a handler for a typed shell event.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function — call it to remove the handler.
+ */
 on(event: 'shell:unsubscribe', handler: (payload: ShellConnectionEventMap['shell:unsubscribe']) => void): () => void;
 /**
  * Registers a handler for a typed shell event.
@@ -10043,6 +10822,16 @@ emit(event: 'shell:subscribe', payload: ShellConnectionEventMap['shell:subscribe
  * @param event   - The event name from `ShellConnectionEventMap`.
  * @param payload - The payload matching the event's type.
  */
+emit(event: 'shell:checkoutDismissed', payload: ShellConnectionEventMap['shell:checkoutDismissed']): void;
+/**
+ * Emits a typed shell event, dispatching to all registered handlers.
+ *
+ * Public so that any code (sidebar, home app, plugins) can fire UI
+ * coordination events through the connection manager.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param payload - The payload matching the event's type.
+ */
 emit(event: 'shell:unsubscribe', payload: ShellConnectionEventMap['shell:unsubscribe']): void;
 /**
  * Emits a typed shell event, dispatching to all registered handlers.
@@ -10257,7 +11046,7 @@ export interface IWorkspaceContext {
     }) => void;
     /** Emit a named event to all subscribers. Does NOT mutate workspace state. */
     /** Emit a named event to all subscribers. Does NOT mutate workspace state. */
-emit: ((event: 'shell:connected', payload: ShellConnectionEventMap['shell:connected']) => void) & ((event: 'shell:disconnected', payload: ShellConnectionEventMap['shell:disconnected']) => void) & ((event: 'shell:statusMessage', payload: ShellConnectionEventMap['shell:statusMessage']) => void) & ((event: 'shell:statusChange', payload: ShellConnectionEventMap['shell:statusChange']) => void) & ((event: 'shell:error', payload: ShellConnectionEventMap['shell:error']) => void) & ((event: 'shell:event', payload: ShellConnectionEventMap['shell:event']) => void) & ((event: 'shell:accountUpdate', payload: ShellConnectionEventMap['shell:accountUpdate']) => void) & ((event: 'shell:orgChanged', payload: ShellConnectionEventMap['shell:orgChanged']) => void) & ((event: 'shell:workspaceWillChange', payload: ShellConnectionEventMap['shell:workspaceWillChange']) => void) & ((event: 'shell:workspaceChanged', payload: ShellConnectionEventMap['shell:workspaceChanged']) => void) & ((event: 'shell:servicesUpdated', payload: ShellConnectionEventMap['shell:servicesUpdated']) => void) & ((event: 'shell:appsUpdated', payload: ShellConnectionEventMap['shell:appsUpdated']) => void) & ((event: 'shell:notify', payload: ShellConnectionEventMap['shell:notify']) => void) & ((event: 'shell:toolSidebarActivated', payload: ShellConnectionEventMap['shell:toolSidebarActivated']) => void) & ((event: 'shell:toolSidebarDeactivated', payload: ShellConnectionEventMap['shell:toolSidebarDeactivated']) => void) & ((event: 'shell:login', payload: ShellConnectionEventMap['shell:login']) => void) & ((event: 'shell:logout', payload: ShellConnectionEventMap['shell:logout']) => void) & ((event: 'shell:loginRequest', payload: ShellConnectionEventMap['shell:loginRequest']) => void) & ((event: 'shell:logoutRequest', payload: ShellConnectionEventMap['shell:logoutRequest']) => void) & ((event: 'shell:switchApp', payload: ShellConnectionEventMap['shell:switchApp']) => void) & ((event: 'shell:subscribe', payload: ShellConnectionEventMap['shell:subscribe']) => void) & ((event: 'shell:unsubscribe', payload: ShellConnectionEventMap['shell:unsubscribe']) => void) & ((event: 'shell:myApps', payload: ShellConnectionEventMap['shell:myApps']) => void) & ((event: 'shell:telemetry', payload: ShellConnectionEventMap['shell:telemetry']) => void) & ((event: 'shell:consentChange', payload: ShellConnectionEventMap['shell:consentChange']) => void) & ((event: 'shell:openOverlay', payload: ShellConnectionEventMap['shell:openOverlay']) => void) & ((event: 'shell:sidebarCollapsing', payload: ShellConnectionEventMap['shell:sidebarCollapsing']) => void) & ((event: 'shell:setSidebarCollapsed', payload: ShellConnectionEventMap['shell:setSidebarCollapsed']) => void) & ((event: 'shell:themeChange', payload: ShellConnectionEventMap['shell:themeChange']) => void) & ((event: 'shell:viewActivated', payload: ShellConnectionEventMap['shell:viewActivated']) => void) & ((event: 'shell:manifestRefresh', payload: ShellConnectionEventMap['shell:manifestRefresh']) => void) & ((event: 'app:statusChanged', payload: ShellConnectionEventMap['app:statusChanged']) => void) & ((event: 'store:changed', payload: ShellConnectionEventMap['store:changed']) => void);
+emit: ((event: 'shell:connected', payload: ShellConnectionEventMap['shell:connected']) => void) & ((event: 'shell:disconnected', payload: ShellConnectionEventMap['shell:disconnected']) => void) & ((event: 'shell:statusMessage', payload: ShellConnectionEventMap['shell:statusMessage']) => void) & ((event: 'shell:statusChange', payload: ShellConnectionEventMap['shell:statusChange']) => void) & ((event: 'shell:error', payload: ShellConnectionEventMap['shell:error']) => void) & ((event: 'shell:event', payload: ShellConnectionEventMap['shell:event']) => void) & ((event: 'shell:accountUpdate', payload: ShellConnectionEventMap['shell:accountUpdate']) => void) & ((event: 'shell:orgChanged', payload: ShellConnectionEventMap['shell:orgChanged']) => void) & ((event: 'shell:workspaceWillChange', payload: ShellConnectionEventMap['shell:workspaceWillChange']) => void) & ((event: 'shell:workspaceChanged', payload: ShellConnectionEventMap['shell:workspaceChanged']) => void) & ((event: 'shell:servicesUpdated', payload: ShellConnectionEventMap['shell:servicesUpdated']) => void) & ((event: 'shell:appsUpdated', payload: ShellConnectionEventMap['shell:appsUpdated']) => void) & ((event: 'shell:notify', payload: ShellConnectionEventMap['shell:notify']) => void) & ((event: 'shell:toolSidebarActivated', payload: ShellConnectionEventMap['shell:toolSidebarActivated']) => void) & ((event: 'shell:toolSidebarDeactivated', payload: ShellConnectionEventMap['shell:toolSidebarDeactivated']) => void) & ((event: 'shell:login', payload: ShellConnectionEventMap['shell:login']) => void) & ((event: 'shell:logout', payload: ShellConnectionEventMap['shell:logout']) => void) & ((event: 'shell:loginRequest', payload: ShellConnectionEventMap['shell:loginRequest']) => void) & ((event: 'shell:logoutRequest', payload: ShellConnectionEventMap['shell:logoutRequest']) => void) & ((event: 'shell:switchApp', payload: ShellConnectionEventMap['shell:switchApp']) => void) & ((event: 'shell:subscribe', payload: ShellConnectionEventMap['shell:subscribe']) => void) & ((event: 'shell:checkoutDismissed', payload: ShellConnectionEventMap['shell:checkoutDismissed']) => void) & ((event: 'shell:unsubscribe', payload: ShellConnectionEventMap['shell:unsubscribe']) => void) & ((event: 'shell:myApps', payload: ShellConnectionEventMap['shell:myApps']) => void) & ((event: 'shell:telemetry', payload: ShellConnectionEventMap['shell:telemetry']) => void) & ((event: 'shell:consentChange', payload: ShellConnectionEventMap['shell:consentChange']) => void) & ((event: 'shell:openOverlay', payload: ShellConnectionEventMap['shell:openOverlay']) => void) & ((event: 'shell:sidebarCollapsing', payload: ShellConnectionEventMap['shell:sidebarCollapsing']) => void) & ((event: 'shell:setSidebarCollapsed', payload: ShellConnectionEventMap['shell:setSidebarCollapsed']) => void) & ((event: 'shell:themeChange', payload: ShellConnectionEventMap['shell:themeChange']) => void) & ((event: 'shell:viewActivated', payload: ShellConnectionEventMap['shell:viewActivated']) => void) & ((event: 'shell:manifestRefresh', payload: ShellConnectionEventMap['shell:manifestRefresh']) => void) & ((event: 'app:statusChanged', payload: ShellConnectionEventMap['app:statusChanged']) => void) & ((event: 'store:changed', payload: ShellConnectionEventMap['store:changed']) => void);
     /** Subscribe to a named event. Returns an unsubscribe function. */
     /** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:connected', handler: (payload: ShellConnectionEventMap['shell:connected']) => void): () => void;
@@ -10301,6 +11090,8 @@ on(event: 'shell:logoutRequest', handler: (payload: ShellConnectionEventMap['she
 on(event: 'shell:switchApp', handler: (payload: ShellConnectionEventMap['shell:switchApp']) => void): () => void;
 /** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:subscribe', handler: (payload: ShellConnectionEventMap['shell:subscribe']) => void): () => void;
+/** Subscribe to a named event. Returns an unsubscribe function. */
+on(event: 'shell:checkoutDismissed', handler: (payload: ShellConnectionEventMap['shell:checkoutDismissed']) => void): () => void;
 /** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:unsubscribe', handler: (payload: ShellConnectionEventMap['shell:unsubscribe']) => void): () => void;
 /** Subscribe to a named event. Returns an unsubscribe function. */
@@ -10374,6 +11165,21 @@ export declare const WorkspaceProvider: React$1.FC<IWorkspaceProviderProps>;
  * @returns The current workspace context value.
  */
 export declare function useWorkspace(): IWorkspaceContext;
+/**
+ * The workspace, or null where there is none.
+ *
+ * `useWorkspace` throwing is right for the shell's own chrome: inside the shell
+ * a missing provider is a wiring mistake, and failing loudly is how it gets
+ * found. But some components in this package are SHARED with hosts that have no
+ * workspace at all — the VS Code sidebar renders `SidebarFooter` from 'shell'
+ * with no `WorkspaceProvider` in its tree, and the app-gallery previews render
+ * single components standalone. For those, absence is the normal case and not
+ * an error, so they read the context this way and fall back to host-neutral
+ * behaviour.
+ *
+ * @returns The current workspace context value, or null outside a provider.
+ */
+export declare function useOptionalWorkspace(): IWorkspaceContext | null;
 /**
  * Returns the RocketRideClient if connected, or null if not.
  *
@@ -11184,6 +11990,14 @@ emit(event: 'shell:subscribe', payload: ShellConnectionEventMap['shell:subscribe
  * @param event   - The event name from ShellConnectionEventMap.
  * @param payload - The payload matching the event's type.
  */
+emit(event: 'shell:checkoutDismissed', payload: ShellConnectionEventMap['shell:checkoutDismissed']): void;
+/**
+ * Emit a typed shell event, dispatching to all registered handlers.
+ * Also pushes to the debug log for the ALT+D panel.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param payload - The payload matching the event's type.
+ */
 emit(event: 'shell:unsubscribe', payload: ShellConnectionEventMap['shell:unsubscribe']): void;
 /**
  * Emit a typed shell event, dispatching to all registered handlers.
@@ -11448,6 +12262,14 @@ on(event: 'shell:switchApp', handler: (payload: ShellConnectionEventMap['shell:s
  * @returns An unsubscribe function.
  */
 on(event: 'shell:subscribe', handler: (payload: ShellConnectionEventMap['shell:subscribe']) => void): () => void;
+/**
+ * Register a typed handler for a shell event.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function.
+ */
+on(event: 'shell:checkoutDismissed', handler: (payload: ShellConnectionEventMap['shell:checkoutDismissed']) => void): () => void;
 /**
  * Register a typed handler for a shell event.
  *
@@ -11994,6 +12816,62 @@ export declare function createPrefsHub(bus: IPrefsBus): IPrefsHub;
  * @returns The current value, or undefined before hydration / when unset.
  */
 export declare function usePref<M, K extends keyof M & string>(store: TypedPrefsStore<M>, key: K): M[K] | undefined;
+/** Prefs key: the one ordered toolbar list. */
+export declare const DEV_TOOL_PINS_KEY = "devToolPins";
+/**
+ * The chrome container id for a pin id — the inverse of {@link pinIdOf}.
+ *
+ * @param pinId - A `builtin.<id>` or a store tool's app id.
+ * @returns The container id.
+ */
+export declare function containerIdOf(pinId: string): string;
+/**
+ * Reads the list out of a prefs bag, tolerating anything that is not one.
+ *
+ * @param prefs - A shell-partition prefs snapshot.
+ * @returns The pins, or an empty list.
+ */
+export declare function readDevToolPins(prefs: Record<string, unknown> | undefined): string[];
+/**
+ * Reads the list a host shows: the stored one, or, while the workspace has
+ * none, today's default with the default store tools added where a first
+ * install puts them (the host's builtins first, as that install materialises
+ * them, then {@link DEFAULT_STORE_TOOL_PINS}).
+ *
+ * @param prefs - A HYDRATED prefs snapshot (see {@link hasDevToolPins}).
+ * @param builtinPins - This host's builtin pin ids in registration order;
+ *                      empty for a host that cannot know them.
+ * @returns The pins.
+ */
+export declare function readDevToolPinsOrDefault(prefs: Record<string, unknown> | undefined, builtinPins: readonly string[]): string[];
+/**
+ * The store-tool app ids in the list, in order — what a host must load.
+ *
+ * @param pins - The pin list.
+ * @returns The store tool app ids.
+ */
+export declare function storeToolIds(pins: readonly string[]): string[];
+/**
+ * Folds a chrome's new container order back into the full pin list.
+ *
+ * Only the containers THIS chrome declares were draggable, so every other
+ * entry (a store tool the server has not listed, a container belonging to a
+ * different app) is preserved at its existing index rather than dropped.
+ *
+ * @param orderedContainerIds - The chrome's containers, in their new order.
+ * @param pins - The current pin list.
+ * @returns The list to persist.
+ */
+export declare function applyContainerOrder(orderedContainerIds: readonly string[], pins: readonly string[]): string[];
+type Partition = string;
+/**
+ * The partition an app's state lives in.
+ *
+ * @param appId - The app id.
+ * @param preview - True when this is an App Builder preview of the app.
+ * @returns The partition name.
+ */
+export declare function appPartition(appId: string, preview?: boolean): Partition;
 /** How a path differs from the base, for badges and review. */
 export type ChangeKind = "added" | "modified" | "deleted";
 /** One commit/undo blocker: the base moved underneath a staged change. */
@@ -13963,6 +14841,14 @@ export interface SettingsRichSection {
     order?: number;
     /** Renders the section's whole pane. */
     render: (ctx?: ISettingsRichContext) => React$1.ReactNode;
+    /** Count badge on the section's nav entry (absent = no badge). A group's
+     *  header shows the sum of its members' counts while it is closed. */
+    count?: number;
+    /** 'error' draws the count badge in --rr-color-error (a group's header
+     *  takes it when any member has it). */
+    severity?: "error";
+    /** Leading nav icon (also the glyph the collapsed icon rail shows). */
+    icon?: React$1.ReactNode;
 }
 /** Props for {@link SettingsPage} — everything a host feeds the page. */
 export interface SettingsPageProps {
@@ -14008,6 +14894,32 @@ interface CheckoutFlowProps {
  * billing API.
  */
 export declare const CheckoutFlow: React$1.FC<CheckoutFlowProps>;
+/** A registered source of rich settings sections. */
+export interface SettingsSectionSource {
+    /** Stable id; registering the same id again replaces the earlier source. */
+    id: string;
+    /** The source's sections right now (read again after every change it reports). */
+    getSections(): readonly SettingsRichSection[];
+    /**
+     * Starts listening for changes to {@link getSections}; called when the
+     * first settings page mounts (or when the source registers while one is
+     * mounted).
+     *
+     * @param onChange - Called whenever the sections change.
+     * @returns Stops listening (the last settings page unmounted, or the source left).
+     */
+    subscribe(onChange: () => void): () => void;
+}
+/**
+ * Registers a source of rich settings sections. Re-registering an id
+ * replaces the previous source (idempotent for module-scope registrations
+ * that run again on a remount).
+ *
+ * @param source - The source.
+ * @returns Unregister function: removes the source and its sections, or
+ *   nothing once a later registration of the same id replaced this one.
+ */
+export declare function registerSettingsSections(source: SettingsSectionSource): () => void;
 /** The bus surface the client needs (realm or root ConnectionManager). */
 export interface IWorkspaceFsBus {
     request(op: string, params: unknown): Promise<unknown>;
@@ -16402,6 +17314,19 @@ export declare function switchAppRequestOf(entry: LaunchableEntry): ShellConnect
  * @returns The display label (e.g. "Tools", "Agents").
  */
 export declare function formatCategory(cat: string): string;
+interface ServedEntry {
+    /** The app's monetization model: 'free' | 'paywall' | 'subscription'. */
+    mode?: string;
+    /** This account's relationship to the app, as the server stated it. */
+    appStatus?: string;
+}
+/**
+ * Whether an app's bundle is withheld from this account until it subscribes.
+ *
+ * @param entry - The app's manifest entry, or undefined for an unknown app.
+ * @returns True for a subscription app whose status is one the server does not serve.
+ */
+export declare function awaitsSubscription(entry: ServedEntry | undefined): boolean;
 /**
  * Formatting utilities for the Server Monitor module.
  */
@@ -16422,6 +17347,185 @@ export declare function formatDayTime(timestamp: number): string;
 export declare function formatTimeAgo(timestamp: number): string;
 /** Format a number with locale-appropriate thousands separators. */
 export declare function formatNumber(n: number): string;
+type UsageGroupBy$1 = "detail" | "user" | "team" | "subject" | "app";
+interface TokenLot$1 {
+    /** Lot id. */
+    id: string | number;
+    /** When the lot was granted (wire datetime, UTC). */
+    grantedAt: string | null;
+    /** Where it came from: topup, allowance, promo, trial, bootstrap, opening. */
+    source: string;
+    /** Metered resource the lot holds. */
+    resource: string;
+    /** Units of the resource granted. */
+    units: number;
+    /** Units not yet used. */
+    remaining: number;
+    /** What the customer paid for the lot, in cents; null for a free lot. */
+    paidCents: number | null;
+    /** When an allowance lot expires (wire datetime, UTC), else null. */
+    expiresAt: string | null;
+    /** Draw order: 1 is used next; null on a lot with nothing left to draw. */
+    order: number | null;
+}
+interface UsageRow$1 {
+    /** Group key (a user id, team id, registry name or app id; may be empty). */
+    key: string;
+    /** Display name of the group, resolved by the server. */
+    label: string;
+    /** User the row belongs to, when the grouping names one. */
+    userId?: string | null;
+    /** The user's display name (`detail` rows). */
+    userLabel?: string | null;
+    /** Team the row belongs to, when the grouping names one. */
+    teamId?: string | null;
+    /** The team's display name (`detail` rows). */
+    teamLabel?: string | null;
+    /** Publication (registry name) that served the usage, when known. */
+    subject?: string | null;
+    /** The publication's display name (`detail` rows). */
+    subjectLabel?: string | null;
+    /** App the run was started for, when one passed its app id. */
+    appId?: string | null;
+    /** Requests served. */
+    requests: number;
+    /** Tokens used. */
+    tokens: number;
+}
+interface UsageDayReply {
+    /** The day answered, `YYYY-MM-DD` (UTC). */
+    day: string;
+    /** The day's totals. */
+    total: {
+        tokens: number;
+        requests: number;
+    };
+    /** Groups, largest first. */
+    rows: UsageRow$1[];
+    /** Oldest day still kept in daily detail; sent when the day asked is older. */
+    detailUntil?: string;
+}
+interface UsageDayTotal$1 {
+    /** The day, `YYYY-MM-DD` (UTC). */
+    day: string;
+    /** Tokens used that day. */
+    tokens: number;
+    /** Requests served that day. */
+    requests: number;
+}
+interface UsageDaysReply {
+    /** One entry per day that had usage. */
+    days: UsageDayTotal$1[];
+    /** Oldest day still kept in daily detail; sent when the range starts before it. */
+    detailUntil?: string;
+}
+interface UsageMonthRow extends UsageRow$1 {
+    /** The month, `YYYYMM`. */
+    period: number;
+}
+interface UsageMonthReply {
+    /** One row per month and group. */
+    rows: UsageMonthRow[];
+}
+interface HistoryItem {
+    /** A payment, a grant of tokens, usage, or a monthly rollup of an old month. */
+    kind: "payment" | "grant" | "usage" | "rollup";
+    /** When it happened (wire datetime or day, UTC); absent on a rollup. */
+    date?: string | null;
+    /** The month a rollup covers, `YYYYMM`. */
+    period?: number | null;
+    /** What the line is, in the server's words. */
+    description: string;
+    /** What a rollup line totals: payments, grants or usage. */
+    rollupKind?: "payment" | "grant" | "usage" | null;
+    /** How many records a rollup stands for. */
+    count?: number | null;
+    /** Tokens added (positive) or used (negative). */
+    tokens?: number | null;
+    /** Money charged, in cents. */
+    amountCents?: number | null;
+    /** Payment status (paid, refunded, ...). */
+    status?: string | null;
+}
+interface HistoryReply {
+    /** The page's lines. */
+    items: HistoryItem[];
+    /** Cursor of the next page; absent on the last one. */
+    next?: string | null;
+}
+type EarningsState = "accruing" | "held" | "payable" | "paid";
+interface EarningsRow$1 {
+    /** The month, `YYYYMM`. */
+    period: number;
+    /** The publication (registry name) that earned. */
+    subject: string;
+    /** Usage share, or a subscription's net. */
+    kind: "usage" | "subscription";
+    /** True when the publication is an app. */
+    isApp: boolean;
+    /** Requests served. */
+    requests: number;
+    /** Units used, every resource added up. */
+    units: number;
+    /** Net value earned on, in cents. */
+    valueCents: number;
+    /** Share of net in force, in percent. */
+    sharePct: number;
+    /** Earned, in cents. */
+    earnedCents: number;
+    /** Taken back by refunds and disputes, in cents. */
+    reversedCents: number;
+    /** Where the month stands. */
+    state: EarningsState;
+    /** The day the month is paid (`YYYY-MM-DD`), when known. */
+    payDate: string | null;
+}
+interface EarningsReply {
+    /** One row per month, publication and kind. */
+    rows: EarningsRow$1[];
+    /** Earned, paid and still owed, in cents. */
+    totals: {
+        earnedCents: number;
+        paidCents: number;
+        owedCents: number;
+    };
+}
+interface Payout$1 {
+    /** Payout id. */
+    id: string | number;
+    /** The earnings month paid, `YYYYMM`. */
+    period: number;
+    /** Subscription earnings in the transfer, in cents. */
+    subscriptionCents: number;
+    /** Usage share in the transfer, in cents. */
+    usageCents: number;
+    /** Carried from earlier runs (refunds after a payout, failed transfers), in cents. */
+    carriedCents: number;
+    /** The transfer's amount, in cents. */
+    amountCents: number;
+    /** draft, approved, sent, failed or held. */
+    status: string;
+    /** The day the transfer is due or was sent (`YYYY-MM-DD`). */
+    payDate: string | null;
+    /** Stripe transfer id, once sent. */
+    transferId?: string | null;
+}
+interface IBillingReads {
+    /** The org's token lots, in draw order. */
+    lots(resource?: string): Promise<TokenLot$1[]>;
+    /** One UTC day of usage, grouped. */
+    usageDay(day: string, groupBy: UsageGroupBy$1): Promise<UsageDayReply>;
+    /** Daily totals from `since` up to, not including, `until` (days, UTC). */
+    usageDays(since: string, until: string): Promise<UsageDaysReply>;
+    /** Monthly totals from `from` through `to` (periods), grouped. */
+    usageMonth(from: number, to: number, groupBy: UsageGroupBy$1): Promise<UsageMonthReply>;
+    /** One page of billing history, newest first. */
+    history(cursor?: string, limit?: number): Promise<HistoryReply>;
+    /** What the org's publications earned from `from` through `to` (periods). */
+    earnings(from: number, to: number): Promise<EarningsReply>;
+    /** The org's payouts, newest first. */
+    payouts(): Promise<Payout$1[]>;
+}
 interface ActiveTask {
     /** Task identifier. */
     taskId: string;
@@ -16509,6 +17613,13 @@ interface IAccountViewProps {
     }>;
     /** Called when the user confirms a plan upgrade/downgrade from the billing panel. */
     onUpgradeSubscription?: (appId: string, newPriceId: string) => Promise<void>;
+    /**
+     * The on-demand billing reads (token lots, usage by day and by month,
+     * history, earnings, payouts), bound by the host to its client and org.
+     * Optional so a host written for an earlier contract still compiles:
+     * without them the Billing pane renders as it did before.
+     */
+    billingReads?: IBillingReads;
     /** The currently active section / tab. */
     section: AccountSection;
     /** Called when the user switches tabs. */
@@ -17115,6 +18226,13 @@ export declare const shellApi: {
     readonly createPrefsHub: typeof createPrefsHub;
     readonly realmPrefsHub: typeof realmPrefsHub;
     readonly usePref: typeof usePref;
+    readonly applyContainerOrder: typeof applyContainerOrder;
+    readonly containerIdOf: typeof containerIdOf;
+    readonly readDevToolPins: typeof readDevToolPins;
+    readonly readDevToolPinsOrDefault: typeof readDevToolPinsOrDefault;
+    readonly storeToolIds: typeof storeToolIds;
+    readonly DEV_TOOL_PINS_KEY: string;
+    readonly appPartition: typeof appPartition;
     readonly ToolHostProvider: import("react").Provider<ToolHostServices | null>;
     readonly useToolHost: typeof useToolHost;
     readonly createLoopbackPeer: typeof createLoopbackPeer;
@@ -17207,6 +18325,8 @@ export declare const shellApi: {
     readonly isAgent: typeof isAgent;
     readonly switchAppRequestOf: typeof switchAppRequestOf;
     readonly formatCategory: typeof formatCategory;
+    readonly useOptionalWorkspace: typeof useOptionalWorkspace;
+    readonly awaitsSubscription: typeof awaitsSubscription;
     readonly BxPlusSquare: IconComponent;
     readonly BxPlusSquareSolid: IconComponent;
     readonly BxLock: IconComponent;

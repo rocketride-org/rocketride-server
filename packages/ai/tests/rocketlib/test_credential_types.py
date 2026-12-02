@@ -1,0 +1,191 @@
+# =============================================================================
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""``getCredentialTypes(custom)``: the credential types, resolved by the engine, the one parser of them.
+
+The egress proxy and the server read the types here: the shared ones of
+``nodes/src/nodes/core/services.credentials.json``, the ones a node declares
+for itself, and those of a call's custom services. These run inside the
+engine (``engine.exe -m pytest``), against the real registry.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip('engLib')
+
+from rocketlib import IJson, getCredentialTypes  # noqa: E402
+
+#: The engine's types as the egress tests read them outside the engine (``types_fixture.py``).
+SNAPSHOT = Path(__file__).resolve().parents[1] / 'ai' / 'egress' / 'credential_types.json'
+
+#: The providers of the egress catalog, ported to services.credentials.json.
+PORTED = (
+    'openai',
+    'anthropic',
+    'gemini',
+    'mistral',
+    'xai',
+    'perplexity',
+    'deepseek',
+    'zai',
+    'moonshot',
+    'gmi',
+    'minimax',
+    'qianfan',
+    'dashscope',
+    'nebius',
+    'openai_compatible',
+    'cohere',
+    'rime',
+    'elevenlabs',
+    'discord',
+    'discord_gateway',
+    'qdrant',
+    'pipedrive',
+)
+
+
+def _types(custom: list = ()) -> dict:
+    return IJson.toDict(getCredentialTypes(list(custom)))
+
+
+def _custom(name: str, credentials: dict) -> dict:
+    """A custom service whose credentials block is the given one."""
+    return {
+        'title': name,
+        'protocol': f'{name}://',
+        'path': f'nodes.{name}',
+        'prefix': name,
+        'register': 'filter',
+        'node': 'python',
+        'classType': ['text'],
+        'capabilities': [],
+        'lanes': {'text': ['text']},
+        'propertyDefinitions': {
+            f'{name}.url': {'type': 'string', 'title': 'Server'},
+            f'{name}.apikey': {'type': 'string', 'title': 'Key', 'secret': True},
+        },
+        'properties': [],
+        'icon': 'data:image/svg+xml;base64,PHN2Zy8+',
+        'credentials': credentials,
+    }
+
+
+def _declared(name: str, kind: str) -> dict:
+    """A custom service that declares the type ``kind`` for itself."""
+    return _custom(
+        name,
+        {
+            'type': kind,
+            'label': 'Own',
+            'properties': [f'{name}.url', f'{name}.apikey'],
+            'origin': '$url',
+            'auth': [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}],
+        },
+    )
+
+
+def test_the_egress_tests_snapshot_is_what_the_engine_resolves():
+    """
+    The snapshot the egress tests run on cannot drift from ``services.credentials.json``.
+
+    It is exactly what the engine answers with no custom services: the
+    shared types, and none a node declares for itself yet. Rewritten with
+    ``json.dumps(types, indent='\\t', sort_keys=True) + '\\n'`` (LF) from
+    this test's ``_types()``.
+    """
+    snapshot = json.loads(SNAPSHOT.read_text(encoding='utf-8'))
+    assert snapshot == _types(), f'{SNAPSHOT.name} differs from what the engine resolves: rewrite it'
+
+
+def test_every_ported_provider_is_a_type():
+    types = _types()
+    assert set(PORTED) <= set(types)
+    for name in PORTED:
+        kind = types[name]
+        assert kind['type'] == name
+        assert kind['label'] and isinstance(kind['description'], str)
+        assert kind['origin'] and kind['auth']
+        # Every field is expanded: a name and the path its value is kept under
+        assert all(field['name'] and field['path'] for field in kind['properties'])
+
+
+def test_a_type_comes_back_resolved():
+    types = _types()
+
+    openai = types['openai']
+    assert openai['origin'] == 'https://api.openai.com'
+    assert openai['auth'] == [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
+    assert (openai['clientBase'], openai['usage'], openai['includeUsage']) == ('/v1', 'openai', True)
+    (apikey,) = openai['properties']
+    assert (apikey['name'], apikey['path'], apikey['type'], apikey['secret']) == ('apikey', 'apikey', 'string', True)
+
+    qdrant = types['qdrant']
+    assert qdrant['origin'] == '$url'
+    assert [field['path'] for field in qdrant['properties']] == ['url', 'apikey', 'scopes']
+    assert qdrant['properties'][2]['type'] == 'array'
+    # Its own collections only: the cluster's listing would name every collection on it
+    assert qdrant['allow'] == [{'url': '^/collections/($scopes)(/|$)'}]
+    assert qdrant['deny'] == [
+        {'url': '^/collections/[^/]+/points/(recommend|discover)(/|$)'},
+        {'url': '^/collections/[^/]+/points/(search/groups|query/batch|query/groups)(/|$)'},
+        {'url': '^/collections/[^/]+/(shards/[^/]+/)?snapshots(/|$)'},
+        {'url': '^/collections/[^/]+/[^%]*%'},
+    ]
+    assert 'usage' not in qdrant
+
+    assert types['discord_gateway']['auth'] == [
+        {'type': 'frame', 'pointer': '/d/token', 'value': '$token', 'when': {'/op': [2, 6]}}
+    ]
+    assert types['pipedrive']['auth'] == [{'type': 'query', 'name': 'api_token', 'value': '$apikey'}]
+    assert types['anthropic']['auth'] == [{'type': 'header', 'name': 'x-api-key', 'value': '$apikey'}]
+
+
+def test_a_type_a_custom_service_declares_is_seen_by_its_call_only():
+    seen = _types([_declared('types_own', 'types_own')])
+    assert seen['types_own']['label'] == 'Own'
+    assert [field['path'] for field in seen['types_own']['properties']] == ['url', 'apikey']
+    assert 'openai' in seen
+    assert 'types_own' not in _types()
+
+
+def test_a_custom_service_that_redeclares_a_shared_type_is_refused():
+    with pytest.raises(Exception, match='declared by the shared file'):
+        getCredentialTypes([_declared('types_again', 'openai')])
+
+
+def test_two_custom_services_declaring_one_type_are_both_refused_naming_both():
+    with pytest.raises(Exception, match='types_a and the custom service types_b'):
+        getCredentialTypes([_declared('types_a', 'types_twice'), _declared('types_b', 'types_twice')])
+
+
+def test_a_reference_carries_no_declaration_of_its_own():
+    """A custom service that references a shared type adds nothing to the types."""
+    referencing = _custom('types_ref', {'type': 'qdrant', 'scopes': [{'field': 'collection'}]})
+    assert _types([referencing]) == _types()

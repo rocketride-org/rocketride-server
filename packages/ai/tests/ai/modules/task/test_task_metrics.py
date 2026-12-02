@@ -876,6 +876,198 @@ def test_a_failed_usage_write_is_logged_as_an_error(monkeypatch):
     assert len(sink.unconfirmed) == 1
 
 
+# ---------------------------------------------------------------------------
+# A spec run started for an app: the key, the rows and the owner's debit
+# ---------------------------------------------------------------------------
+
+
+def _app_usage(app_id='store.viewer', project='docBrain'):
+    """A spec run's tree in an app's namespace, started for that app ('' for none)."""
+    return task_metrics.TraceUsage(
+        control_key='=control/1',
+        billing=_attribution(),
+        address=f'store.{project}.chat',
+        rung='spec',
+        app_id=app_id,
+    )
+
+
+def test_the_usage_key_without_an_app_is_the_key_of_before():
+    """No app hashes exactly the eight facts it always did: the ledger's existing rows keep their keys."""
+    import hashlib
+
+    facts = ('org-1', 'user-a', 'team-home', 'acme.docBrain', 'spec', '', '', 'tokens')
+    expected = 'usage:' + hashlib.sha256('\x1f'.join(facts).encode('utf-8')).hexdigest()
+    plain = task_metrics.usage_key('org-1', 'user-a', 'team-home', 'acme.docBrain', 'spec', None, None, 'tokens')
+    assert plain == expected
+    for absent in (None, ''):
+        assert (
+            task_metrics.usage_key(
+                'org-1', 'user-a', 'team-home', 'acme.docBrain', 'spec', None, None, 'tokens', absent
+            )
+            == expected
+        )
+
+
+def test_the_usage_key_changes_with_the_app():
+    """An app is a fact of the key: two apps, and an app and none, are different rows of one fixed length."""
+    args = ('org-1', 'user-a', 'team-home', 'store.docBrain', 'spec', None, None, 'tokens')
+    keys = {
+        task_metrics.usage_key(*args),
+        task_metrics.usage_key(*args, 'store.viewer'),
+        task_metrics.usage_key(*args, 'store.editor'),
+    }
+    assert len(keys) == 3 and all(len(key) == 70 and key.startswith('usage:') for key in keys)
+    # The app never runs into the resource before it
+    assert task_metrics.usage_key(*args[:7], 'tok', 'ens') != task_metrics.usage_key(*args[:7], 'tokens')
+
+
+def test_a_row_carries_the_app_beside_the_callers_own_columns():
+    """The row names the app as attribution; the payer columns are the caller's org, user and team, unchanged."""
+    sink = task_metrics.UsageSink(post=None)
+    sink.post(_app_usage(), {'tokens': 2.0})
+    [pending] = sink.pending.values()
+    row = pending['row']
+    assert row['app_id'] == 'store.viewer'
+    assert (row['org_id'], row['user_id'], row['team_id']) == ('org-1', 'user-a', 'team-home')
+    assert row['idempotency_key'] == task_metrics.usage_key(
+        'org-1', 'user-a', 'team-home', 'store.docBrain', 'spec', None, None, 'tokens', 'store.viewer'
+    )
+    assert row['context'] == {
+        'address': 'store.docBrain.chat',
+        'pipe': 'store.docBrain',
+        'rung': 'spec',
+        'team': None,
+        'version': None,
+        'app_id': 'store.viewer',
+    }
+
+
+def test_a_row_without_an_app_carries_none():
+    """A named pipe's usage, and a spec run for no app: the write has no app_id argument, and the context says None.
+
+    The argument is left out rather than passed as None so a ledger that
+    predates app attribution still takes the write (the server can land
+    before or after it).
+    """
+    sink = task_metrics.UsageSink(post=None)
+    sink.post(_usage(1), {'hold_time': 0.5})
+    sink.post(_app_usage(app_id=''), {'tokens': 1.0})
+    rows = [pending['row'] for pending in sink.pending.values()]
+    assert ['app_id' in row for row in rows] == [False, False]
+    assert [row['context']['app_id'] for row in rows] == [None, None]
+    # The named pipe's key is the one it had before the app existed
+    assert rows[0]['idempotency_key'] == _key()
+
+
+def test_the_same_spec_for_two_apps_is_two_rows():
+    """One caller, one pipe, two apps: each app's usage adds into its own row and never into the other's."""
+    sink = task_metrics.UsageSink(post=None)
+    sink.post(_app_usage('store.viewer'), {'tokens': 1.0})
+    sink.post(_app_usage('store.editor'), {'tokens': 2.0})
+    sink.post(_app_usage('store.viewer'), {'tokens': 4.0})
+    sink.post(_app_usage(''), {'tokens': 8.0})
+    amounts = {
+        pending['row'].get('app_id'): (pending['amount'], pending['request_count']) for pending in sink.pending.values()
+    }
+    assert amounts == {'store.viewer': (5.0, 2), 'store.editor': (2.0, 1), None: (8.0, 1)}
+
+
+def test_the_write_is_handed_the_app(monkeypatch):
+    """The account's apply_usage receives app_id as its own argument when there is an app, and no such argument otherwise."""
+    writes = []
+
+    async def post(**row):
+        writes.append(row)
+        return True
+
+    sink = task_metrics.UsageSink(post=post)
+    sink.post(_app_usage(), {'tokens': 2.0})
+    sink.post(_usage(1), {'hold_time': 0.5})
+    asyncio.run(sink.flush())
+    assert sorted((w['resource'], w.get('app_id')) for w in writes) == [
+        ('hold_time', None),
+        ('tokens', 'store.viewer'),
+    ]
+    base = {
+        'org_id',
+        'user_id',
+        'team_id',
+        'resource',
+        'amount',
+        'idempotency_key',
+        'request_count',
+        'context',
+        'description',
+        'increment_id',
+    }
+    assert sorted((w['resource'], set(w) - base) for w in writes) == [
+        ('hold_time', set()),
+        ('tokens', {'app_id'}),
+    ]
+
+
+def test_a_ledger_that_predates_app_attribution_takes_the_write_without_an_app():
+    """A write with no app passes no app_id, so an apply_usage without that parameter still takes it (either repo may land first)."""
+    writes = []
+
+    async def post(
+        *,
+        org_id,
+        user_id,
+        team_id,
+        resource,
+        amount,
+        idempotency_key,
+        request_count,
+        context,
+        description,
+        increment_id,
+    ):
+        writes.append(resource)
+        return True
+
+    sink = task_metrics.UsageSink(post=post)
+    sink.post(_usage(1), {'hold_time': 0.5})
+    asyncio.run(sink.flush())
+    assert writes == ['hold_time'] and not sink._unconfirmed
+
+
+def test_the_engine_debit_names_the_app_its_run_was_started_for(fake_psutil, no_gpu, monkeypatch):
+    """A private engine's owner debit carries the app, as an argument and in its context; None for no app."""
+    import sys
+
+    rows = []
+
+    async def apply_debit(**row):
+        rows.append(row)
+        return True
+
+    monkeypatch.setattr(sys.modules['ai.account'].account, 'apply_debit', apply_debit)
+    for app_id in ('store.viewer', ''):
+        tm, status = _make_metrics(fake_psutil)
+        tm.org_id, tm.user_id, tm.team_id, tm.billing_run_id = 'org-1', 'user-a', 'team-1', 'run-1'
+        tm.app_id = app_id
+        status.tokens.cpu_utilization = 2.0
+        asyncio.run(tm._report_to_billing_system())
+
+    # Always named (None for no app): the SaaS debit contract test reads this call's keywords
+    assert [(row['app_id'], row['context']['app_id']) for row in rows] == [
+        ('store.viewer', 'store.viewer'),
+        (None, None),
+    ]
+    # The owner who is debited is the same with and without an app
+    assert [(row['org_id'], row['user_id'], row['team_id']) for row in rows] == [('org-1', 'user-a', 'team-1')] * 2
+
+
+def test_the_metrics_take_the_app_from_the_engines_identity(fake_psutil):
+    """The engine names its app when it builds its metrics; absent, there is none."""
+    named = task_metrics.TaskMetrics(pid=1234, task_status=make_status(), app_id='store.viewer')
+    assert named.app_id == 'store.viewer'
+    plain, _ = _make_metrics(fake_psutil)
+    assert plain.app_id == ''
+
+
 def test_the_engine_debit_of_a_run_with_no_user_names_its_team(fake_psutil, no_gpu, monkeypatch):
     """A team-owned run's engine line is written with the team and no user (plan 8.3)."""
     import sys
@@ -1246,7 +1438,7 @@ def test_an_open_trees_child_cpu_waits_for_its_claim(fake_psutil, no_gpu, monkey
 
 
 def test_the_child_cpu_held_for_a_tree_given_up_joins_the_split(fake_psutil, no_gpu, monkeypatch):
-    """An orphan past its grace is the engine's own work: the 500 ms held for it is split with the rest then."""
+    """An orphan past its grace is the engine's own work: the 500 ms held for it goes to the window's caller, A."""
     tm, _, posts = _engine_metrics(fake_psutil, {2: 'a'})
     tm.merge_subprocess_metrics(_snapshot(100.0, 500.0, t2=(100.0, 0.0, 0.0, False), t3=(0.0, 500.0, 0.0, True)))
     _report(tm, monkeypatch)
@@ -1350,7 +1542,7 @@ def test_an_open_trees_busy_cpu_waits_for_its_claim(fake_psutil, no_gpu, monkeyp
 
 
 def test_the_busy_cpu_held_for_a_tree_given_up_joins_the_split(fake_psutil, no_gpu, monkeypatch):
-    """An orphan past its grace is the engine's own work: the 500 ms of busy CPU held for it is split then."""
+    """An orphan past its grace is the engine's own work: the 500 ms of busy CPU held for it goes to the window's caller."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
     tm.merge_subprocess_metrics(_snapshot(600.0, 0.0, t1=(100.0, 0.0, 0.0, False), t2=(500.0, 0.0, 0.0, True)))
     _report(tm, monkeypatch)
@@ -1373,6 +1565,144 @@ def test_the_final_report_splits_the_busy_cpu_held_for_trees_still_unclaimed(fak
     tm.merge_subprocess_metrics(_snapshot(700.0, 0.0, t1=(200.0, 0.0, 0.0, True)))
     asyncio.run(tm.stop_monitoring())
     assert _cpu_shares(posts) == pytest.approx({'a': 0.6})
+
+
+def test_a_tree_given_up_is_charged_to_the_callers_of_its_window_not_a_later_one(fake_psutil, no_gpu, monkeypatch):
+    """R97: A and the never-claimed S each measure 100 ms of 1 s; later only B works. B never pays S's window."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 3: 'b'})
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(100.0, 0.0, 0.0, True), t2=(100.0, 0.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.5})
+    posts.clear()
+
+    # S's grace lapses; B's request is the only one of the next window
+    bucket, arrived = tm._orphans[2]
+    tm._orphans[2] = (bucket, arrived - task_metrics.CONST_ORPHAN_BUCKET_SECONDS - 1.0)
+    tm.merge_subprocess_metrics(_snapshot(1100.0, 0.0, t3=(100.0, 0.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.5, 'b': 0.1})
+
+
+@pytest.mark.parametrize('claimed_first', [False, True], ids=['claim_after_report', 'claim_before_report'])
+def test_who_pays_for_a_tree_given_up_does_not_depend_on_when_a_claim_lands(
+    fake_psutil, no_gpu, monkeypatch, claimed_first
+):
+    """CodeRabbit on #3606: A, B and the never-claimed S each measure 100 ms of a 900 ms window: A and B pay 450 each."""
+    owners = {1: 'a'}
+    tm, _, posts = _engine_metrics(fake_psutil, owners)
+    if claimed_first:
+        owners[2] = 'b'
+    tm.merge_subprocess_metrics(
+        _snapshot(900.0, 0.0, t1=(100.0, 0.0, 0.0, True), t2=(100.0, 0.0, 0.0, True), t3=(100.0, 0.0, 0.0, True))
+    )
+    _report(tm, monkeypatch)
+
+    # B's claim lands (if it had not), and S's grace lapses
+    owners[2] = 'b'
+    bucket, arrived = tm._orphans[3]
+    tm._orphans[3] = (bucket, arrived - task_metrics.CONST_ORPHAN_BUCKET_SECONDS - 1.0)
+    tm.merge_subprocess_metrics(_snapshot(900.0, 0.0))
+    _report(tm, monkeypatch)
+
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.45, 'b': 0.45})
+    assert tm._windows == {} and tm._held == {}
+
+
+def _lapse(tm, trace_id):
+    """The orphan's grace lapses: the next report gives it up."""
+    bucket, arrived = tm._orphans[trace_id]
+    tm._orphans[trace_id] = (bucket, arrived - task_metrics.CONST_ORPHAN_BUCKET_SECONDS - 1.0)
+
+
+def test_a_tree_given_up_is_split_with_a_co_tree_claimed_after_the_report(fake_psutil, no_gpu, monkeypatch):
+    """Status on #3606: A, S1 (claimed by X after the report) and S2 (given up) each 100 ms of 1.5 s: A and X 750 each."""
+    owners = {1: 'a'}
+    tm, _, posts = _engine_metrics(fake_psutil, owners)
+    tm.merge_subprocess_metrics(
+        _snapshot(1500.0, 0.0, t1=(100.0, 0.0, 0.0, True), t2=(100.0, 0.0, 0.0, True), t3=(100.0, 0.0, 0.0, True))
+    )
+    _report(tm, monkeypatch)
+
+    owners[2] = 'x'
+    _lapse(tm, 3)
+    tm.merge_subprocess_metrics(_snapshot(1500.0, 0.0))
+    _report(tm, monkeypatch)
+
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.75, 'x': 0.75})
+
+
+def test_a_tree_given_up_beside_only_a_co_tree_goes_to_that_co_trees_claimer(fake_psutil, no_gpu, monkeypatch):
+    """Status on #3606: only S1 (later X's) and S2 (given up) ran in a 1 s window; X pays all of it, D its own 100 ms."""
+    owners = {4: 'd'}
+    tm, _, posts = _engine_metrics(fake_psutil, owners)
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t2=(100.0, 0.0, 0.0, True), t3=(100.0, 0.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == {}
+
+    owners[2] = 'x'
+    _lapse(tm, 3)
+    tm.merge_subprocess_metrics(_snapshot(1100.0, 0.0, t4=(100.0, 0.0, 0.0, True)))
+    _report(tm, monkeypatch)
+
+    # Nothing of the engine's 1.1 s is lost or charged to a party that was not there
+    assert _cpu_shares(posts) == pytest.approx({'x': 1.0, 'd': 0.1})
+
+
+def test_a_control_that_released_the_engine_stays_until_its_part_of_a_tree_given_up_is_posted(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """A ended while S's window still names it: A's entry survives the prune, pays its part, then goes (R111)."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(100.0, 0.0, 0.0, True), t2=(100.0, 0.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    tm.release_control('a')
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0))
+    _report(tm, monkeypatch)
+    assert 'a' in tm._controls
+
+    _lapse(tm, 2)
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 1.0})
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0))
+    _report(tm, monkeypatch)
+    assert 'a' not in tm._controls and tm._windows == {}
+
+
+def test_a_late_copy_of_a_tree_given_up_is_never_billed_again(fake_psutil, no_gpu, monkeypatch):
+    """Status on #3606: S's closed bucket arrives again after it was given up; A pays the engine's 900 ms, once."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_snapshot(100.0, 500.0, t1=(100.0, 0.0, 0.0, False), t2=(0.0, 500.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    _lapse(tm, 2)
+    tm.merge_subprocess_metrics(_snapshot(200.0, 500.0, t1=(200.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+
+    # The late copy, then more of A's work
+    tm.merge_subprocess_metrics(_snapshot(300.0, 500.0, t1=(300.0, 0.0, 0.0, False), t2=(0.0, 500.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert 2 not in tm._orphans
+    tm.merge_subprocess_metrics(_snapshot(400.0, 500.0, t1=(400.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.9})
+
+
+def test_a_tree_given_up_whose_windows_had_no_caller_is_charged_to_nobody(fake_psutil, no_gpu, monkeypatch):
+    """R97: S runs alone for two windows and is never claimed; C, in a later window, pays only its own 100 ms."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'c'})
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 400.0, t2=(100.0, 400.0, 0.0, False)))
+    _report(tm, monkeypatch)
+    tm.merge_subprocess_metrics(_snapshot(2000.0, 400.0, t2=(200.0, 400.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == {}
+
+    # S's grace lapses; C's request is the only one of the next window, with no CPU of S's in it
+    bucket, arrived = tm._orphans[2]
+    tm._orphans[2] = (bucket, arrived - task_metrics.CONST_ORPHAN_BUCKET_SECONDS - 1.0)
+    tm.merge_subprocess_metrics(_snapshot(2100.0, 400.0, t1=(100.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'c': 0.1})
 
 
 def test_the_tasks_shared_cpu_tokens_keep_the_rate_each_share_was_posted_at(fake_psutil, no_gpu, monkeypatch):
@@ -1455,6 +1785,86 @@ def test_usage_added_for_a_control_is_posted_at_the_next_report(fake_psutil, no_
     assert [p for p in posts if p[2] == 0] == []  # posted once
 
 
+def test_usage_for_a_control_with_no_request_yet_is_booked_to_the_controls_attribution(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """R90: a listener's own-loop provider calls have no request on the engine; they are booked, not dropped."""
+    tm, _, posts = _engine_metrics(fake_psutil, {}, shared=False)
+    asked = []
+    tm._attribute_control = lambda key: asked.append(key) or (_owned_by(key) if key == 'listener' else None)
+
+    assert tm.add_control_usage('listener', timers={'gpu_compute': 100.0}) is True
+    assert tm.add_control_usage('listener', timers={'gpu_compute': 100.0}) is True  # known from now on
+    assert tm.add_control_usage('nobody', timers={'gpu_compute': 100.0}) is False  # not a control
+    _report(tm, monkeypatch)
+
+    assert asked == ['listener', 'nobody']
+    assert posts == [('listener', {'tokens': 1.0}, 0)]  # 200 ms at 0.005 tokens/ms, under its own row
+
+
+def test_a_shared_engines_status_shows_the_viewers_own_share(fake_psutil, no_gpu, monkeypatch):
+    """R107: each control's status shows what it was charged (its tree's GPU, its CPU share), not the sum."""
+    tm, status, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
+    snapshot = _snapshot(1000.0, 0.0, t1=(200.0, 0.0, 0.0, True), t2=(800.0, 0.0, 0.0, False))
+    snapshot['traces']['1']['timers']['gpu_compute'] = 200.0  # A's request ran 200 ms on the GPU
+    tm.merge_subprocess_metrics(snapshot)
+    _report(tm, monkeypatch)
+
+    a, b = tm.control_tokens('a'), tm.control_tokens('b')
+    assert a['cpu_utilization'] == pytest.approx(0.2) and a['gpu_inference'] == pytest.approx(1.0)
+    assert a['total'] == pytest.approx(1.2)
+    assert b['cpu_utilization'] == pytest.approx(0.8) and b['gpu_inference'] == 0.0 and b['total'] == pytest.approx(0.8)
+    assert status.tokens.cpu_utilization == pytest.approx(1.0)  # the engine's own view: the sum
+    assert tm.control_tokens('nobody') is None
+
+
+def test_a_share_whose_control_has_no_org_is_not_in_the_tasks_tokens(fake_psutil, no_gpu, monkeypatch):
+    """R107, N2: the sink drops a share with no org to charge; the task's tokens and that control's status leave it out."""
+    tm, status, _ = _engine_metrics(fake_psutil, {})
+    tm.usage_sink = task_metrics.UsageSink(post=AsyncMock())
+    orgless = task_metrics.TraceUsage(control_key='b', billing=SimpleNamespace(org_id='', user_id='u-b', team_id=''))
+    tm._attribute = lambda trace_id: {1: _owned_by('a'), 2: orgless}.get(trace_id)
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(500.0, 0.0, 0.0, False), t2=(500.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+
+    (pending,) = tm.usage_sink.pending.values()  # only A's share reached a row
+    assert pending['row']['user_id'] == 'user-a' and pending['amount'] == pytest.approx(0.5)
+    assert status.tokens.cpu_utilization == pytest.approx(0.5)  # B's 0.5 was charged to nobody
+    assert tm.control_tokens('b')['total'] == 0.0
+
+
+def test_a_control_that_released_the_engine_is_forgotten_once_its_usage_is_posted(fake_psutil, no_gpu, monkeypatch):
+    """A long-lived shared engine keeps no entry per caller it ever served; a control still holding it keeps its own."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b', 3: 'a'})
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(500.0, 0.0, 0.0, False), t2=(500.0, 0.0, 0.0, True)))
+    tm.release_control('a')  # its tree 1 is still open
+    tm.release_control('b')  # its tree closed; its last window is not split yet
+    tm.add_control_usage('b', timers={'gpu_compute': 100.0})
+    _report(tm, monkeypatch)
+
+    assert set(tm._controls) == {'a'}  # B's share and added usage are posted, then B goes; A's tree is open
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.5, 'b': 0.5 + 0.5})
+    tm.merge_subprocess_metrics(_snapshot(1500.0, 0.0, t1=(700.0, 0.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert tm._controls == {}
+
+    # A claim that lands late for a control that ended is posted, and its entry goes with the next report
+    tm.merge_subprocess_metrics(_snapshot(1500.0, 0.0, t3=(10.0, 0.0, 0.0, True)))
+    assert 'a' in tm._controls and tm._controls['a'].ended
+    _report(tm, monkeypatch)
+    assert tm._controls == {}
+
+
+def test_a_control_that_holds_the_engine_again_keeps_its_entry(fake_psutil, no_gpu, monkeypatch):
+    tm, _, _ = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(500.0, 0.0, 0.0, True)))
+    tm.release_control('a')
+    tm.hold_control('a')
+    _report(tm, monkeypatch)
+
+    assert set(tm._controls) == {'a'} and tm.control_tokens('a')['cpu_utilization'] == pytest.approx(1.0)
+
+
 def test_a_share_posted_with_no_request_leaves_the_request_count_alone():
     sink = task_metrics.UsageSink(post=AsyncMock())
     usage = _owned_by('a')
@@ -1526,6 +1936,51 @@ def test_a_health_line_goes_out_once_per_report(fake_psutil, no_gpu, monkeypatch
     _report(tm, monkeypatch)  # no CPU since the last report
 
     assert len(lines) == 1
+
+
+def _with_unheld(snapshot, unheld_ms):
+    """A snapshot whose engine block also carries the busy CPU counted while no request held a pipe."""
+    snapshot['engine']['unheld_busy_ms'] = unheld_ms
+    return snapshot
+
+
+def test_a_busy_window_open_with_no_request_pipe_held_puts_a_line_on_the_ops_stream(fake_psutil, no_gpu, monkeypatch):
+    """R106: 400 ms counted busy while the engine held no pipe for a request: a pipe nobody put back."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    lines = _ops_lines(tm)
+    tm.merge_subprocess_metrics(_with_unheld(_snapshot(1000.0, 0.0, t1=(900.0, 0.0, 0.0, False)), 400.0))
+    _report(tm, monkeypatch)
+
+    assert lines == [('cpu_busy_unheld', {'unheldBusyMs': 400.0, 'engineCpuMs': 1000.0})]
+    assert _cpu_shares(posts) == pytest.approx({'a': 1.0})  # a diagnostic: the billing is unchanged
+
+    tm.merge_subprocess_metrics(_with_unheld(_snapshot(1500.0, 0.0, t1=(1400.0, 0.0, 0.0, False)), 400.0))
+    _report(tm, monkeypatch)
+    assert len(lines) == 1  # nothing more counted with no pipe held: no second line
+
+
+def test_no_busy_window_line_on_an_engine_that_takes_pipes_of_its_own(fake_psutil, no_gpu, monkeypatch):
+    """A listener's or a scan's engine holds pipes no request holds: its own work, not a pipe left out."""
+    tm, _, _ = _engine_metrics(fake_psutil, {}, shared=False)
+    tm._own_pipes = True
+    lines = _ops_lines(tm)
+    tm.merge_subprocess_metrics(_with_unheld(_snapshot(900.0, 0.0), 800.0))
+    _report(tm, monkeypatch)
+
+    assert lines == []
+
+
+def test_busy_cpu_with_no_request_pipe_held_while_starting_up_puts_no_line(fake_psutil, no_gpu, monkeypatch):
+    """What the engine counted before its CPU's starting point is startup: taken as seen, never judged."""
+    tm, _, _ = _engine_metrics(fake_psutil, {}, start=False)
+    lines = _ops_lines(tm)
+    tm.merge_subprocess_metrics(_with_unheld(_snapshot(0.0, 0.0), 500.0))
+    tm.set_service_up(True)
+    tm.merge_subprocess_metrics(_with_unheld(_snapshot(0.0, 0.0), 500.0))
+    tm.merge_subprocess_metrics(_with_unheld(_snapshot(900.0, 0.0), 550.0))
+    _report(tm, monkeypatch)
+
+    assert lines == []  # 50 ms since the starting point: under the line's floor
 
 
 def test_a_failed_health_line_is_logged_and_the_report_still_bills(fake_psutil, no_gpu, monkeypatch):

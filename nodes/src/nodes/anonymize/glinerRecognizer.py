@@ -28,7 +28,6 @@ from typing import Any, Dict, Mapping
 
 from rocketlib import debug, expand
 from ai.common.models import GLiNER
-from ai.common.models.base import make_device_lock
 from .Ruleparser import RuleParser
 from .anonymize import (
     anonymize as _anonymize,
@@ -69,11 +68,12 @@ class GliNERRecognizer:
         # forward passes: doing so corrupts the CUDA heap and aborts the worker. With
         # --modelserver the forward pass runs in the model server, which has its own
         # workers, so a node-side lock would only hold the chunk workers
-        # below to one request in flight: make_device_lock() is that lock in-process
+        # below to one request in flight: the facade's lock is the shared copy's own lock
+        # in-process (one copy serves every control naming the model: ai.common.models.shared)
         # and a no-op in proxy mode. predict() holds it around the predict_entities
         # call only, so chunking, offset arithmetic and the overlap filter still run
         # concurrently.
-        self._predict_lock = make_device_lock()
+        self._predict_lock = self.model.lock
 
     def extract_keywords_from_xml(self, data):
         """

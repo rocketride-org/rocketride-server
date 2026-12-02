@@ -47,7 +47,8 @@ import asyncio
 import hashlib
 import time
 from dataclasses import dataclass, field
-from typing import Callable, Dict, Optional, Protocol, Tuple
+from types import MappingProxyType
+from typing import Callable, Dict, Mapping, Optional, Protocol, Tuple
 
 from .label import Label
 
@@ -88,23 +89,53 @@ class EngineRef:
 @dataclass(frozen=True)
 class Grant:
     """
-    What one label may reach: the upstream and the real key.
+    What one label may reach: the upstream, the connection's fields and the scopes granted.
 
     Attributes:
         control_id: The control the label names (``=control/<hex>``).
-        account: The account's name.
-        provider: The provider the account belongs to.
-        origin: The upstream origin the request goes to (``https://host[:port]``).
-        secret: The real key. It exists only inside the proxy's process.
-        scopes: The scopes granted.
+        account: The label's account part: the node whose credential it names.
+        provider: The connection's credential type.
+        origin: The upstream origin the request goes to (``https://host[:port]``,
+            a connection's own origin with its base path).
+        secrets: The connection's secret fields by short name (``{"apikey": ...}``).
+            They exist only inside the proxy's process and never print.
+        scopes: The scope names granted: what the label asked for, within
+            what the node declares and the connection allows.
+        fields: The connection's plain fields by short name, which a
+            placement's value may name as it names a secret one.
+        targets: The node's targets the connection allows (its collections):
+            what a rule's ``$scopes`` stands for. Never in the label.
     """
 
     control_id: str
     account: str
     provider: str
     origin: str
-    secret: str = field(repr=False)
+    # Not hashed: a mapping is not hashable, and the other parts tell two grants apart
+    secrets: Mapping[str, str] = field(repr=False, hash=False)
     scopes: Tuple[str, ...] = ()
+    fields: Mapping[str, str] = field(default_factory=dict, hash=False)
+    targets: Tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Freeze the fields and secrets, so a grant the cache shares cannot change under a request."""
+        object.__setattr__(self, 'secrets', MappingProxyType(dict(self.secrets)))
+        object.__setattr__(self, 'fields', MappingProxyType(dict(self.fields)))
+        object.__setattr__(self, 'scopes', tuple(self.scopes))
+        object.__setattr__(self, 'targets', tuple(self.targets))
+
+    def value(self, name: str) -> Optional[str]:
+        """
+        A field's value for a placement: the secret field of that name, else the plain one.
+
+        Args:
+            name: The field's short name.
+
+        Returns:
+            The value, or None when the connection holds no such field.
+        """
+        found = self.secrets.get(name)
+        return found if found is not None else self.fields.get(name)
 
 
 class Identity(Protocol):

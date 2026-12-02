@@ -35,7 +35,7 @@ from ai.egress.label import Label
 CONTROL = '0123456789abcdef0123456789abcdef'
 LABEL = Label(CONTROL, 'work')
 ENGINE = EngineRef('e1')
-GRANT = Grant(f'=control/{CONTROL}', 'work', 'openai', 'https://api.openai.com', 'sk-real')
+GRANT = Grant(f'=control/{CONTROL}', 'work', 'openai', 'https://api.openai.com', {'apikey': 'sk-real'})
 
 
 class _Inner:
@@ -255,3 +255,18 @@ async def test_an_unknown_engine_is_refused_and_not_remembered():
 
 def test_a_grant_never_prints_its_secret():
     assert 'sk-real' not in repr(GRANT)
+
+
+def test_a_grants_fields_are_frozen_and_a_secret_field_wins_over_a_plain_one():
+    secrets, fields = {'apikey': 'sk-real'}, {'apikey': 'plain', 'project': 'p7'}
+    grant = Grant('=control/x', 'work', 'openai', 'https://api.openai.com', secrets, ('read',), fields, ('docs',))
+    secrets['apikey'] = 'changed'
+    assert (grant.value('apikey'), grant.value('project'), grant.value('nothing')) == ('sk-real', 'p7', None)
+    with pytest.raises(TypeError):
+        grant.secrets['apikey'] = 'x'
+    assert grant.targets == ('docs',) and 'sk-real' not in repr(grant)
+
+
+def test_a_grant_takes_its_secrets_as_fields_never_a_bare_key():
+    with pytest.raises(ValueError):
+        Grant('=control/x', 'work', 'openai', 'https://api.openai.com', 'sk-real')

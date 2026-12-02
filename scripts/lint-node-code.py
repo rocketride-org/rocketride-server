@@ -74,8 +74,9 @@ directory and never imports it. One check per rule of the contract:
                    with a reason, is exempt.
   close-unguarded  a release call in a node's ``close`` (or a method it calls
                    through ``self.<m>()``) that no ``try``/``except`` guards:
-                   a ``close`` that raises stops the close pass of every node
-                   after it, so each release is guarded and its failure
+                   a ``close`` that raises skips its own releases after the
+                   raise and fails the object's close (the nodes after it
+                   still close), so each release is guarded and its failure
                    logged. A guard's handler catches the release's failure
                    (not only exceptions no release raises, such as
                    ``ValueError``) and raises nothing; a handler naming a
@@ -101,7 +102,7 @@ import sys
 import tokenize
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, FrozenSet, Iterable, Iterator, List, Optional, Set
+from typing import AbstractSet, Dict, FrozenSet, Iterable, Iterator, List, Optional, Set
 
 # =============================================================================
 # Vocabulary
@@ -521,6 +522,38 @@ def comprehension_targets(scope: ast.AST) -> Set[int]:
     return {id(name) for sub in ast.walk(scope) if isinstance(sub, ast.comprehension) for name in ast.walk(sub.target)}
 
 
+def comprehension_bound(scope: ast.AST) -> Dict[int, Set[str]]:
+    """
+    For each node inside a comprehension under ``scope``, the names that comprehension's ``for`` clauses bind there.
+
+    A comprehension's targets bind only inside it, so a read of one of those
+    names there is the comprehension's own value, never the module's of that
+    spelling. Its first iterable runs in the enclosing scope, so the nodes of
+    that iterable are left out. A node inside nested comprehensions has the
+    names of each.
+    """
+    bound: Dict[int, Set[str]] = {}
+    for comp in own_nodes(scope):
+        # Step 1: a comprehension and the names all its for clauses bind
+        if not isinstance(comp, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            continue
+        # (only the names a target binds: ``for KEY[0] in ...`` reads KEY, it binds nothing)
+        names = set().union(*(_bound_names(gen.target) for gen in comp.generators))
+
+        # Step 2: every node it runs in its own scope: the element (or key and value), every target (a target
+        # like ``KEY[KEY.get('n')]`` evaluates there), the conditions and every iterable after the first
+        inside: List[ast.AST] = [getattr(comp, field) for field in ('elt', 'key', 'value') if hasattr(comp, field)]
+        for index, gen in enumerate(comp.generators):
+            inside.append(gen.target)
+            inside.extend(gen.ifs)
+            if index:
+                inside.append(gen.iter)
+        for root in inside:
+            for node in ast.walk(root):
+                bound.setdefault(id(node), set()).update(names)
+    return bound
+
+
 def local_names(func: ast.AST) -> Set[str]:
     """Return the names ``func`` binds in its own scope: parameters, assignments, imports, defs."""
     # Step 1: its parameters
@@ -531,8 +564,8 @@ def local_names(func: ast.AST) -> Set[str]:
             names.add(a.arg)
 
     # Step 2: every name its own body binds; a comprehension's target binds only inside the comprehension,
-    # so it does not hide the module's name of that spelling from the function (a read of it inside the
-    # comprehension is then taken as the module's, which can add a finding, never hide one)
+    # so it does not hide the module's name of that spelling from the rest of the function (a read inside
+    # the comprehension is its own: comprehension_bound)
     inner = comprehension_targets(func)
     declared: Set[str] = set()
     for sub in own_nodes(func):
@@ -1103,7 +1136,7 @@ def handler_types(handler: ast.ExceptHandler) -> Optional[List[str]]:
     return names
 
 
-def guards_releases(handlers: List[ast.ExceptHandler]) -> bool:
+def guards_releases(handlers: List[ast.ExceptHandler], imported: AbstractSet[str] = frozenset()) -> bool:
     """
     Whether a ``try`` with ``handlers`` contains a release's failure raised in its body.
 
@@ -1111,33 +1144,75 @@ def guards_releases(handlers: List[ast.ExceptHandler]) -> bool:
     a driver's or an SDK's own error), so a handler may receive one unless
     every type it names is a built-in exception no release raises
     (``NOT_RELEASE_FAILURES``). Python hands an exception to the first
-    handler that matches it, so the first handler that may receive the
-    failure decides: it contains it when it raises nothing, and one with a
-    ``raise`` in it, a re-raise included, lets the failure out of ``close``
-    again whatever a later handler would have done. A qualified name spelled
-    like one of those built-ins (``client_errors.ValueError``) may be the
-    built-in or a library's own error; the lint cannot tell which, so a try
-    whose handlers reach one guards nothing.
+    handler that matches it, so the first handler that surely may receive the
+    failure (one catching everything, or naming another type) decides: it
+    contains it when it raises nothing, and one with a ``raise`` in it, a
+    re-raise included, lets the failure out of ``close`` again whatever a
+    later handler would have done.
+
+    A name spelled like one of those built-ins that may be a library's own
+    error (qualified, ``client_errors.ValueError``, or bound by an import in
+    the file, ``from client_errors import ValueError``) cannot be told apart
+    from the built-in: a handler naming only such names and listed built-ins
+    may receive the failure or not. Re-raising, it may let the failure out,
+    so the try guards nothing; raising nothing, it contains the failure if it
+    receives it and passes it on if not, so the next handler decides.
+
+    Args:
+        handlers: The try's handlers, in order.
+        imported: The names the file binds by import (a bare name among them
+            that spells a listed built-in may be a library's own error).
     """
     for handler in handlers:
-        # Step 1: a qualified name spelled like a listed built-in cannot be told apart from it: no guard
         names = handler_types(handler)
-        last_names = [name.rsplit('.', 1)[1] for name in names or () if '.' in name]
-        if any(name in NOT_RELEASE_FAILURES for name in last_names):
+        raises = any(isinstance(sub, ast.Raise) for statement in handler.body for sub in _own_walk(statement))
+
+        # Step 1: a handler catching everything receives the failure and decides
+        if names is None:
+            return not raises
+
+        # Step 2: each type named: a listed built-in, a name that may be one or a library's own, or another
+        ambiguous = [
+            name
+            for name in names
+            if ('.' in name and name.rsplit('.', 1)[1] in NOT_RELEASE_FAILURES)
+            or (name in imported and name in NOT_RELEASE_FAILURES)
+        ]
+        builtin = [name for name in names if name in NOT_RELEASE_FAILURES and name not in imported]
+
+        # Step 3: another type may be the release's failure: this handler decides, containing it unless it raises
+        if len(ambiguous) + len(builtin) < len(names):
+            return not raises
+
+        # Step 4: one that may be a library's own error, re-raising, may let the failure out: no guard
+        if ambiguous and raises:
             return False
 
-        # Step 2: a handler naming only exceptions no release raises never receives one; the next is tried
-        if names is not None and all(name in NOT_RELEASE_FAILURES for name in names):
-            continue
+        # Step 5: otherwise the failure is contained here or passes on: the next handler decides
 
-        # Step 3: the first handler that may receive the failure decides: it contains it unless it raises
-        return not any(isinstance(sub, ast.Raise) for statement in handler.body for sub in _own_walk(statement))
-
-    # Step 4: no handler may receive a release's failure, so it leaves the try
+    # Step 6: no handler surely receives a release's failure, so it may leave the try
     return False
 
 
-def unguarded_releases(method: ast.AST, methods: Dict[str, ast.AST]) -> Iterator[tuple]:
+def imported_names(scope: ast.AST) -> Set[str]:
+    """
+    The names the imports of ``scope``'s own body bind (not a nested function's or class's).
+
+    A name imported from ``builtins`` is the built-in itself, so it is left out:
+    only an import from elsewhere may stand for a library's own exception.
+    """
+    return {
+        (alias.asname or alias.name).split('.')[0]
+        for sub in own_nodes(scope)
+        if isinstance(sub, (ast.Import, ast.ImportFrom))
+        and not (isinstance(sub, ast.ImportFrom) and sub.module == 'builtins' and not sub.level)
+        for alias in sub.names
+    }
+
+
+def unguarded_releases(
+    method: ast.AST, methods: Dict[str, ast.AST], imported: AbstractSet[str] = frozenset()
+) -> Iterator[tuple]:
     """
     Yield ``(node, release, method name)`` for each release call ``method`` runs outside a guard.
 
@@ -1153,6 +1228,13 @@ def unguarded_releases(method: ast.AST, methods: Dict[str, ast.AST]) -> Iterator
     is not a release that fails.
     """
     seen: Set[str] = {method.name}
+    local_imports: Dict[str, Set[str]] = {}
+
+    def visible(owner: str) -> Set[str]:
+        """The names the imports of method ``owner`` bind, read once."""
+        if owner not in local_imports:
+            local_imports[owner] = imported_names(methods[owner]) if owner in methods else set()
+        return local_imports[owner]
 
     def scan(expr: ast.AST, owner: str) -> Iterator[tuple]:
         """Yield the releases ``expr`` runs, following the self-calls it makes."""
@@ -1182,7 +1264,8 @@ def unguarded_releases(method: ast.AST, methods: Dict[str, ast.AST]) -> Iterator
             # its body; the rest of the try, and the body of a try whose handlers let the failure
             # through, are not guarded
             if isinstance(stmt, ast.Try):
-                if not guards_releases(stmt.handlers):
+                # The names a handler sees bound by imports: the module's, and its own method's
+                if not guards_releases(stmt.handlers, imported | visible(owner)):
                     yield from block(stmt.body, owner)
                 for handler in stmt.handlers:
                     # A handler's type is evaluated as an exception reaches it, outside this try's guard
@@ -1380,6 +1463,7 @@ class FileLint:
         # A name the function (or an enclosing one) binds itself is not the module's.
         reported: Set[str] = set()
         for func, bound in function_scopes(self.tree):
+            inner = comprehension_bound(func)
             for sub in own_nodes(func):
                 written = [
                     t.value.id
@@ -1393,8 +1477,10 @@ class FileLint:
                     and isinstance(sub.func.value, ast.Name)
                 ):
                     written.append(sub.func.value.id)
+                # A comprehension's own target of that spelling is not the module's container
+                local = inner.get(id(sub), ())
                 for name in written:
-                    if name in containers and name not in bound and name not in reported:
+                    if name in containers and name not in bound and name not in local and name not in reported:
                         reported.add(name)
                         self.add(
                             'module-cache',
@@ -1775,6 +1861,7 @@ class FileLint:
         scopes = [(self.tree, frozenset())] + list(function_scopes(self.tree))
         for scope, bound in scopes:
             visible = {name: text for name, text in constants.items() if name not in bound}
+            inner = comprehension_bound(scope)
 
             # Step 3: every call of a key method on the state door, scoped or not, and the key it names
             for call in own_nodes(scope):
@@ -1783,7 +1870,10 @@ class FileLint:
                 if call.func.attr not in STATE_KEY_METHODS or not is_state_door(call.func.value):
                     continue
                 key = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == 'key'), None)
-                text, whole = static_text(key, visible)
+                # A comprehension's own target of a constant's spelling is its own value, known only at run time
+                local = inner.get(id(call))
+                names = {name: text for name, text in visible.items() if name not in local} if local else visible
+                text, whole = static_text(key, names)
 
                 # Step 4: a known start that opens with a provider and a dot passes; so does a key
                 # whose known start a provider's prefix can still follow (an unknown key's start is
@@ -1871,14 +1961,17 @@ class FileLint:
             if 'close' not in methods:
                 continue
 
-            # Step 2: each release close runs outside a guard, in its body or in a method it reaches
-            for sub, what, owner in unguarded_releases(methods['close'], methods):
+            # Step 2: each release close runs outside a guard, in its body or in a method it reaches; a bare
+            # name the module imports (or the handler's own method does) may be a library's own exception
+            # (guards_releases); an import in an unrelated function binds nothing the handler sees
+            imported = imported_names(self.tree)
+            for sub, what, owner in unguarded_releases(methods['close'], methods, imported):
                 where = 'close' if owner == 'close' else f'{owner}, which close calls'
                 self.add(
                     'close-unguarded',
                     sub,
-                    f'{what} in {where} is outside try/except: a close that raises stops the close pass '
-                    'of every node after it; guard each release and log its failure',
+                    f'{what} in {where} is outside try/except: a close that raises skips its own releases '
+                    "after the raise and fails the object's close; guard each release and log its failure",
                 )
 
     # -------------------------------------------------------------------------

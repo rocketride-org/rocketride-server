@@ -21,7 +21,7 @@
 // it records of the viewer's actions (`onEvent`).
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, EmptyState, formatCategory, getShellApi } from 'shell';
+import { Button, EmptyState, awaitsSubscription, formatCategory, getShellApi } from 'shell';
 import type { AppManifestEntry } from 'shell';
 import { AppDetailPanel } from './AppDetailPanel';
 import { AppListRowSkeleton } from './AppListRowSkeleton';
@@ -254,6 +254,15 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 			onEvent?.({ type: 'signin', appId: app.id });
 			if (onSignIn) onSignIn(app);
 			else cm.emit('shell:loginRequest', {});
+			return;
+		}
+		// A subscription app whose subscription lapsed or never completed
+		// (past due, canceled, first payment not made) is not served: the
+		// click goes to checkout exactly as an unsubscribed one does, on the
+		// desktop or off it.
+		if (status !== 'unsubscribed' && awaitsSubscription(app)) {
+			onEvent?.({ type: 'subscribe', appId: app.id });
+			cm.emit('shell:subscribe', { app });
 			return;
 		}
 		if (status === 'past_due' || status === 'canceled') return;

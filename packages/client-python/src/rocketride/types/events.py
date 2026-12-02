@@ -230,6 +230,7 @@ class TASK_RUNNING_ENTRY(TypedDict):
     name: str  # Display name of the task (e.g. 'Parser1.Chat')
     projectId: str  # Project identifier
     source: str  # Source component entry point
+    controlId: NotRequired[str]  # The control the row is about: the controlId its later begin, end and restart carry
 
 
 class TASK_EVENT_RUNNING(TypedDict):
@@ -246,6 +247,7 @@ class TASK_EVENT_BEGIN(TypedDict):
     name: str  # Display name of the task
     projectId: str  # Project identifier
     source: str  # Source component identifier
+    controlId: NotRequired[str]  # The control whose run began: key a list of running controls by it
 
 
 class TASK_EVENT_END(TypedDict):
@@ -265,15 +267,24 @@ class TASK_EVENT_END(TypedDict):
     projectId: str  # Project identifier
     source: str  # Source component identifier
     reason: NotRequired[str]  # Why the run ended: 'restart' for a control a restart moved off its engine
+    controlId: NotRequired[str]  # The control whose run ended: drop the running entry it names, whatever the reason
 
 
 class TASK_EVENT_RESTART(TypedDict):
-    """A task has been restarted."""
+    """
+    A restart put a new spec on a control that runs on.
+
+    The control stays on the engine it was running on, so its run goes on,
+    now with the new spec. A restart that moves the control to another engine
+    sends ``end`` (reason ``'restart'``) instead, and its next request sends
+    ``begin``.
+    """
 
     action: Literal['restart']
     name: str  # Display name of the task
     projectId: str  # Project identifier
     source: str  # Source component identifier
+    controlId: NotRequired[str]  # The control that was restarted
 
 
 TASK_EVENT = Union[TASK_EVENT_RUNNING, TASK_EVENT_BEGIN, TASK_EVENT_END, TASK_EVENT_RESTART]

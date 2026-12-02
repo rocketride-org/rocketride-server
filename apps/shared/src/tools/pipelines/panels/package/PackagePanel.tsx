@@ -77,6 +77,7 @@ import type { IAssetPaths, IAssetsHost } from '../../../../components/assets';
 import { README_WRITE_DEBOUNCE_MS } from '../../../../components/assets/assetsModel';
 import { RequirementsChecklist } from '../../../../components/requirements';
 import { PlanPanel } from '../../../appdev/views/builder/panels/store/PlanPanel';
+import { RevenueShareBlock } from '../../../appdev/views/builder/panels/store/RevenueShareBlock';
 import { ReviewView } from '../../../appdev/views/builder/panels/review/ReviewView';
 import type { IReviewHost } from '../../../appdev/views/builder/panels/review/ReviewView';
 import { ParamsPanel } from '../params';
@@ -544,14 +545,17 @@ function IdentitySection(props: IPackagePanelProps): React.ReactElement {
 /**
  * The Store pane: the block's commerce posture — mode and, when not Free, the
  * pricing plans (the same card and record panel an app's Store tab uses),
- * written through the document.
+ * written through the document; then the read-only revenue share RocketRide
+ * set for the published name.
  *
  * @param props - The panel props.
  * @returns The Store pane.
  */
 function StoreSection(props: IPackagePanelProps): React.ReactElement {
-	const { project } = props;
+	const { project, developerId } = props;
 	const { readonly, writeStore } = documentWriter(props);
+	// The name the pipeline publishes under; '' until both halves exist.
+	const publishedName = developerId && project.project_id ? `${developerId}.${project.project_id}` : '';
 	// Plan record panel — a row click opens the record; "Add plan" opens the
 	// same panel empty. idx null = Create mode.
 	const [planPanel, setPlanPanel] = useState<{ idx: number | null } | null>(null);
@@ -621,6 +625,8 @@ function StoreSection(props: IPackagePanelProps): React.ReactElement {
 						)}
 					</div>
 				)}
+				{/* What the publisher receives: read-only, set by RocketRide. */}
+				<RevenueShareBlock appId={publishedName} noun="agent" />
 			</Card>
 			{/* Plan record panel (stock DetailPanel): its Save writes the block through the document. */}
 			{planPanel && <PlanPanel open plan={planPanel.idx === null ? null : (plans[planPanel.idx] ?? null)} appName={project.name || project.project_id || 'this pipeline'} onSave={(p) => writePlans(planPanel.idx === null ? [...plans, p] : plans.map((x, i) => (i === planPanel.idx ? p : x)))} onRemove={planPanel.idx === null ? undefined : () => writePlans(plans.filter((_, i) => i !== planPanel.idx))} onClose={() => setPlanPanel(null)} />}
