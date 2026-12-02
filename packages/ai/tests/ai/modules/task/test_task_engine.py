@@ -2713,6 +2713,43 @@ async def test_a_start_cancelled_while_a_completed_run_tears_down_leaves_it_comp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('start_failed', 'status', 'outcome'),
+    [(True, 'Failed to start', 'error'), (False, 'Completed', 'ok')],
+    ids=['failed-start', 'completed'],
+)
+async def test_a_stop_recorded_while_the_run_tears_down_changes_nothing_of_its_end(start_failed, status, outcome):
+    """R219: the stop's reason is read once with the final state: one recorded during the final events (an idle expiry
+    here) gives neither the end event a reason nor the run log another outcome or reason.
+    """
+    # A run that exited 0, its start failed or not; a stop is recorded while the final status goes out
+    t = _ending_task(0, was_running=not start_failed)
+    t._start_failed = start_failed
+    t._final_events_sent = False
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    async def stopped_meanwhile(*args, **kwargs):
+        """The final events on their way, with a stop recorded during the first of them."""
+        t._stop_reason = 'ttl'
+
+    t._forward_task_event = AsyncMock(side_effect=stopped_meanwhile)
+
+    await TaskEngine._terminated(t)
+
+    # One reading for all: the final status, the end event with no reason, and the run log's outcome and reason
+    assert t._status.status == status
+    ends = [
+        call.args[1]['body']
+        for call in t._forward_task_event.await_args_list
+        if call.args[1].get('event') == 'apaevt_task' and call.args[1]['body'].get('action') == 'end'
+    ]
+    assert len(ends) == 1 and 'reason' not in ends[0]
+    assert run_log.end_run.await_args.args[0] == outcome
+    assert run_log.end_run.await_args.kwargs['reason'] is None
+
+
+@pytest.mark.asyncio
 async def test_a_crash_the_engine_did_not_report_reaches_the_console():
     """A process ended by a crash signal with no >EXIT gets its console line from the server, through the engine-level route."""
     import signal as signal_module

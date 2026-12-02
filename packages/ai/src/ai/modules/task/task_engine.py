@@ -2522,16 +2522,18 @@ class TaskEngine(DAPBase):
         except Exception as e:
             self.debug_message(f'Error cleaning up update task: {e}')
 
-        # Set final state. Whether the start failed is read once, here: the
-        # run-log outcome below follows this classification, and a start that
-        # is cancelled while the awaits below run (marking itself failed then)
-        # cannot turn a run this step read as completed into an error
+        # Set final state. Whether the start failed, and whether a stop was
+        # asked for (and why), are read once, here: the end event's reason and
+        # the run-log outcome below follow this classification, so a start
+        # cancelled, or a stop recorded, while the awaits below run (R219)
+        # cannot give the run's end another reading than its final status
         start_failed = self._start_failed
-        if self._stop_reason is not None:
+        stop_reason = self._stop_reason
+        if stop_reason is not None:
             self._status.status = 'Stopped'
             self._status.state = TASK_STATE.CANCELLED.value
             self.state = EngineState.STOPPED
-            self.debug_task_message('stopped', reason=self._stop_reason)
+            self.debug_task_message('stopped', reason=stop_reason)
         elif self._status.exitCode == 0 and not self._crash and not start_failed:
             self._status.status = 'Completed'
             self._status.state = TASK_STATE.COMPLETED.value
@@ -2628,7 +2630,7 @@ class TaskEngine(DAPBase):
                     'name': self._status.name,
                     'projectId': self.project_id,
                     'source': self.source,
-                    **({'reason': self._stop_reason} if self._stop_reason else {}),
+                    **({'reason': stop_reason} if stop_reason else {}),
                 },
                 id=self.id,
             )
@@ -2668,10 +2670,10 @@ class TaskEngine(DAPBase):
             # A ttl-window expiry is SUCCESS: the run stayed up exactly as
             # configured, then shut down. Only a real stop (or abnormal exit)
             # reads as cancelled; a crash, or a start that failed, is an error.
-            if (self._crash or start_failed) and self._stop_reason is None:
+            if (self._crash or start_failed) and stop_reason is None:
                 outcome = 'error'
             elif self._status.state == TASK_STATE.CANCELLED.value:
-                outcome = 'ok' if self._stop_reason == 'ttl' else 'cancelled'
+                outcome = 'ok' if stop_reason == 'ttl' else 'cancelled'
             elif self._status.exitCode == 0:
                 outcome = 'ok'
             else:
@@ -2684,7 +2686,7 @@ class TaskEngine(DAPBase):
                     continue
                 ended.add(id(writer))
                 try:
-                    await writer.end_run(outcome, self._status.exitMessage or '', reason=self._stop_reason)
+                    await writer.end_run(outcome, self._status.exitMessage or '', reason=stop_reason)
                 except Exception as e:
                     self.debug_message(f'Run-log close failed for {key}: {e}')
             self._run_logs.clear()
