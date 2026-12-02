@@ -76,6 +76,7 @@ from ai.egress.login.lane import (
     Upstream,
 )
 from ai.egress.login.postgres import (
+    BUSY,
     BUSY_SQLSTATE,
     CANCEL_REQUEST,
     GSSENC_REQUEST,
@@ -406,6 +407,11 @@ class FakeLane(LoginLane):
         self.on_authorize = on_authorize
         self.logins: List[Tuple[str, str, str, str]] = []
         self.peers: List[Optional[str]] = []
+        self.pending_taken = 0
+
+    def pending_login(self, writer):
+        self.pending_taken += 1
+        return super().pending_login(writer)
 
     async def engine_by_token(self, token, peer):
         self.peers.append(peer)
@@ -1110,6 +1116,8 @@ def test_a_login_from_another_machine_is_refused_before_the_token_is_asked_for()
         assert sent[:1] == b'E' and len(sent) == 1 + struct.unpack('!I', sent[1:5])[0] and remote.closed
         assert b'28000' in sent and b'from this machine only' in sent
         assert lane.peers == [] and lane.logins == []
+        # refused at accept: no pending place taken, nothing read
+        assert lane.pending_taken == 0 and reader._buffer
 
     run(scenario())
 
@@ -1147,9 +1155,12 @@ def test_a_cancel_from_another_machine_is_never_forwarded():
             reader.feed_data(struct.pack('!IIII', 16, CANCEL_REQUEST, 222, 0xBBBB))
             reader.feed_eof()
             remote = RemoteWriter()
+            taken = lane.pending_taken
             await terminator.handle(reader, remote)
             await asyncio.sleep(0.1)
             assert b.cancels == [] and remote.closed
+            # dropped at accept, unread, with no pending place taken
+            assert lane.pending_taken == taken and reader._buffer
             writer_b.close()
         finally:
             listener.close()
@@ -1301,27 +1312,40 @@ def test_at_most_four_derivations_run_at_once(monkeypatch):
 # =============================================================================
 
 
-def test_the_129th_pending_login_is_refused_at_once():
+def test_past_the_pending_cap_the_oldest_pending_connection_is_cut_and_never_a_proven_login():
     async def scenario():
-        async with stack(login_timeout=30, pre_proof_timeout=30) as s:
-            # 128 connections that never send a startup: every pending slot held
+        gate = asyncio.Event()
+
+        async def hold(lane, engine):
+            await gate.wait()
+
+        async with stack(login_timeout=60, pre_proof_timeout=60, on_authorize=hold) as s:
+            # a proven login, held in authorize: past its proof it holds no pending place
+            proven = asyncio.ensure_future(node_login(s.port))
+            await eventually(lambda: len(s.lane.logins) == 1)
+
+            # every pending place held by connections that never send a startup
             held = [await asyncio.open_connection('127.0.0.1', s.port) for _ in range(MAX_PENDING_LOGINS)]
-            await eventually(lambda: s.lane._pending == MAX_PENDING_LOGINS)
+            await eventually(lambda: len(s.lane._pending) == MAX_PENDING_LOGINS)
+            oldest = next(iter(s.lane._pending.values()))
+            oldest_port = oldest.get_extra_info('peername')[1]
 
-            started = asyncio.get_running_loop().time()
-            _, writer, messages = await node_login(s.port)
-            assert error_of(messages)['C'] == BUSY_SQLSTATE
-            assert asyncio.get_running_loop().time() - started < 1
-            assert s.lane.peers == []
-            writer.close()
+            # the 513th: the oldest pending connection is cut to admit it, and it proves its engine
+            newest = asyncio.ensure_future(node_login(s.port))
+            await eventually(lambda: len(s.lane.logins) == 2)
+            assert oldest.transport.is_closing() and oldest not in s.lane._pending.values()
+            [cut] = [reader for reader, writer in held if writer.get_extra_info('sockname')[1] == oldest_port]
+            assert await read_to_end(cut) == b''
+            assert len(s.lane._pending) == MAX_PENDING_LOGINS - 1
 
-            # the slots come back with their connections
+            # both proven logins complete: neither was ever a candidate for the cut
+            gate.set()
+            for _, writer, messages in await asyncio.gather(proven, newest):
+                assert logged_in(messages)
+                writer.close()
             for _, held_writer in held:
                 held_writer.close()
-            await eventually(lambda: s.lane._pending == 0)
-            _, writer, messages = await node_login(s.port)
-            assert logged_in(messages)
-            writer.close()
+            await eventually(lambda: len(s.lane._pending) == 0)
 
     run(scenario())
 
@@ -1338,42 +1362,111 @@ def test_a_connection_that_does_not_prove_its_engine_in_time_is_cut(sends):
             assert kind == b'E'
             assert fields_of(body)['C'] == '08P01' and fields_of(body)['M'] == PRE_PROOF_CUT
             assert await read_to_end(reader) == b''
-            assert s.lane._pending == 0 and s.lane.peers == []
+            assert len(s.lane._pending) == 0 and s.lane.peers == []
             writer.close()
 
     run(scenario())
 
 
-def test_one_engine_holds_at_most_32_logins_while_another_engines_passes():
+def test_relaying_sessions_hold_no_engine_place():
     async def scenario():
-        gate = asyncio.Event()
+        async with stack(login_timeout=30) as s:
+            # as many sessions of one engine as it has places, all relaying
+            sessions = await asyncio.gather(*(node_login(s.port) for _ in range(MAX_ENGINE_LOGINS)))
+            assert all(logged_in(messages) for _, _, messages in sessions)
+            assert s.lane.open_sessions() == 2 * MAX_ENGINE_LOGINS
+            assert ENGINE not in s.lane._engine_gates
+
+            # one more login of that engine goes straight through
+            started = asyncio.get_running_loop().time()
+            reader, writer, messages = await node_login(s.port)
+            assert logged_in(messages)
+            assert asyncio.get_running_loop().time() - started < 1
+            for session_reader, session_writer, _ in sessions + [(reader, writer, messages)]:
+                session_writer.write(b'ping')
+                assert await asyncio.wait_for(session_reader.readexactly(4), 5) == b'ping'
+                session_writer.close()
+
+    run(scenario())
+
+
+def test_the_33rd_login_in_progress_waits_for_a_place_and_another_engines_never_does():
+    async def scenario():
+        # each held login of ENGINE waits for its own release; the 33rd, once in, is not held
+        releases = [asyncio.Event() for _ in range(MAX_ENGINE_LOGINS + 1)]
+        releases[MAX_ENGINE_LOGINS].set()
+        arrived: List[int] = []
 
         async def hold(lane, engine):
             if engine.engine_id == ENGINE:
-                await gate.wait()
+                index = len(arrived)
+                arrived.append(index)
+                await releases[index].wait()
 
         tokens = {TOKEN: ENGINE, OTHER_TOKEN: OTHER_ENGINE}
         async with stack(login_timeout=30, tokens=tokens, on_authorize=hold) as s:
-            # 32 logins of one engine, each held in authorize with its engine slot
+            # 32 logins of one engine in progress, each holding a place
             held = [asyncio.ensure_future(node_login(s.port)) for _ in range(MAX_ENGINE_LOGINS)]
-            await eventually(lambda: len(s.lane.logins) == MAX_ENGINE_LOGINS)
+            await eventually(lambda: len(arrived) == MAX_ENGINE_LOGINS)
 
-            # the 33rd of that engine: refused at once, after its proof and before any grant
-            _, writer, messages = await node_login(s.port)
-            assert error_of(messages)['C'] == BUSY_SQLSTATE
-            assert len(s.lane.logins) == MAX_ENGINE_LOGINS
-            writer.close()
+            # the 33rd proves its engine, then waits for a place: no grant asked, not refused
+            waiting = asyncio.ensure_future(node_login(s.port))
+            await eventually(lambda: len(s.lane.peers) == MAX_ENGINE_LOGINS + 1)
+            await asyncio.sleep(0.2)
+            assert not waiting.done() and len(arrived) == MAX_ENGINE_LOGINS
 
-            # another engine's login passes meanwhile
+            # another engine's login is never held up
             _, writer, messages = await node_login(s.port, token=OTHER_TOKEN)
             assert logged_in(messages)
             writer.close()
 
-            # the held logins finish once let go
+            # one of the 32 finishes its login (its session relays on): the 33rd takes its place
+            releases[0].set()
+            _, writer, messages = await asyncio.wait_for(waiting, 5)
+            assert logged_in(messages) and len(arrived) == MAX_ENGINE_LOGINS + 1
+            writer.close()
+
+            for release in releases:
+                release.set()
+            for _, held_writer, held_messages in await asyncio.gather(*held):
+                assert logged_in(held_messages)
+                held_writer.close()
+
+    run(scenario())
+
+
+def test_a_login_whose_timeout_runs_out_waiting_for_a_place_is_told_53300():
+    # two listeners on one lane: the engine's places are the lane's, the timeouts each terminator's
+    async def scenario():
+        gate = asyncio.Event()
+
+        async def hold(lane, engine):
+            await gate.wait()
+
+        server = await FakePostgres().start()
+        lane = FakeLane(server.port, on_authorize=hold)
+        patient = PostgresTerminator(lane, login_timeout=30)
+        hasty = PostgresTerminator(lane, login_timeout=0.5)
+        patient_listener = await asyncio.start_server(patient.handle, '127.0.0.1', 0)
+        hasty_listener = await asyncio.start_server(hasty.handle, '127.0.0.1', 0)
+        try:
+            patient_port = patient_listener.sockets[0].getsockname()[1]
+            held = [asyncio.ensure_future(node_login(patient_port)) for _ in range(MAX_ENGINE_LOGINS)]
+            await eventually(lambda: len(lane.logins) == MAX_ENGINE_LOGINS)
+
+            _, writer, messages = await node_login(hasty_listener.sockets[0].getsockname()[1])
+            assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': BUSY_SQLSTATE, 'M': BUSY}
+            assert len(lane.logins) == MAX_ENGINE_LOGINS
+            writer.close()
+
             gate.set()
             for _, held_writer, held_messages in await asyncio.gather(*held):
                 assert logged_in(held_messages)
                 held_writer.close()
+        finally:
+            patient_listener.close()
+            hasty_listener.close()
+            server.close()
 
     run(scenario())
 

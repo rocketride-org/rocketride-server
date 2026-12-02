@@ -28,10 +28,18 @@ A database node's driver (PyMySQL) connects to the ``mysql`` or ``mariadb``
 listener on loopback and logs in as ``<type>/<label>``, with the engine's
 per-launch token as its password. Toward the node the proxy is the server:
 
-0. Until the engine is proven a connection holds one of the lane's pending
-   login slots, for :data:`~.lane.PRE_PROOF_TIMEOUT` at most; after it, one
-   of its engine's slots until the login ends. Full slots refuse the login
-   as 1040 / ``08004`` (too many connections: drivers and pools retry later).
+0. It takes connections from this machine only: one from any other address
+   gets ERR 1045 / ``28000`` at accept, before any greeting and before the
+   lane is asked anything. The lane is loopback-only until it speaks TLS
+   toward the node and k8s is wired. Until the engine is proven, a
+   connection holds a place among the lane's pending logins, for
+   :data:`~.lane.PRE_PROOF_TIMEOUT` at most (when every place is held the
+   oldest pending connection is cut, never a proven one). From the proof
+   until the node's OK, the login holds one of its engine's places, waiting
+   for one when the engine has :data:`~.lane.MAX_ENGINE_LOGINS` logins in
+   progress; a session that relays holds none. A login whose timeout runs
+   out while it waits for a place gets 1040 / ``08004`` (too many
+   connections); nothing else is refused for being busy.
 1. It greets (protocol 10) with a fixed version, ``8.0.40-rocketride-login``,
    or ``5.5.5-10.6.0-MariaDB-rocketride-login`` on the ``mariadb`` listener
    (the proxy greets before it knows the upstream, D3), a connection id, a
@@ -113,7 +121,7 @@ from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Tuple
 
 from ..identity import EngineRef
-from .lane import PRE_PROOF_TIMEOUT, LoginLane, LoginRefused, Upstream, buffered
+from .lane import PRE_PROOF_TIMEOUT, LoginLane, LoginRefused, Upstream, buffered, is_loopback
 
 _log = logging.getLogger(__name__)
 
@@ -217,11 +225,14 @@ MAX_LOGIN_PACKET = 128 * 1024
 LOGIN_TIMEOUT = 30.0
 
 #: The node's errors: a login refused, a handshake the lane does not speak,
-#: and the lane's login slots full (``busy``: "too many connections", which
-#: drivers and pools understand as try again later)
+#: and a login that timed out waiting for one of its engine's places ("too
+#: many connections": the engine's other logins held them all)
 ER_ACCESS_DENIED = (1045, '28000')
 ER_HANDSHAKE_ERROR = (1043, '08S01')
 ER_CON_COUNT = (1040, '08004')
+
+#: What a connection from another machine is told, at accept
+NOT_LOCAL = 'The login lane takes MySQL logins from this machine only'
 
 #: The command byte of COM_CHANGE_USER, which closes a session on the lane
 _COM_CHANGE_USER = b'\x11'
@@ -509,6 +520,7 @@ class _Session:
         self._node = _Channel(reader, writer)
         self._upstream: Optional[_Channel] = None
         self._untrack: Optional[Callable[[], None]] = None
+        self._waiting_for_place = False
         peer = writer.get_extra_info('peername')
         self._peer: Optional[str] = peer[0] if peer else None
 
@@ -516,6 +528,14 @@ class _Session:
         """The login, bounded in time; on success the relay; the sockets closed and untracked at the end."""
         protocol = self._terminator.protocol
         try:
+            # Step 1: this machine only, refused at accept: no greeting, no
+            # pending place, nothing asked of the lane
+            if not is_loopback(self._peer):
+                _log.info('A %s connection from %s was refused: not from this machine', protocol, self._peer)
+                await self._refuse(ER_ACCESS_DENIED, NOT_LOCAL)
+                return
+
+            # Step 2: the login, bounded in time
             try:
                 await asyncio.wait_for(self._login(), self._terminator.login_timeout)
             except LoginRefused as refusal:
@@ -527,8 +547,13 @@ class _Session:
                 await self._refuse(ER_HANDSHAKE_ERROR, bad.message)
                 return
             except asyncio.TimeoutError:
-                _log.info('A %s login was refused (login_timeout)', protocol)
-                await self._refuse(ER_ACCESS_DENIED, 'The login did not finish in time')
+                if self._waiting_for_place:
+                    # the engine's other logins held every place until this one's time ran out
+                    _log.info('A %s login was refused (login_timeout, waiting for a place)', protocol)
+                    await self._refuse(ER_CON_COUNT, 'Too many logins of this engine are in progress; try again')
+                else:
+                    _log.info('A %s login was refused (login_timeout)', protocol)
+                    await self._refuse(ER_ACCESS_DENIED, 'The login did not finish in time')
                 return
             except (asyncio.IncompleteReadError, ConnectionError, OSError):
                 # The node went away during the login: nobody to tell
@@ -538,6 +563,7 @@ class _Session:
                 _log.exception('The %s login lane failed', protocol)
                 await self._refuse(ER_ACCESS_DENIED, 'The login lane failed; the server log has the cause')
                 return
+            # Step 3: the relay, holding no login place
             if self._upstream is not None:
                 await self._relay(self._upstream)
         finally:
@@ -555,23 +581,33 @@ class _Session:
 
         Raises:
             LoginRefused: Any refusal; its message is what the node is told
-                (``busy`` when the lane's login slots are full,
-                ``proof_timeout``, ``revoked`` when the engine or its control
+                (``proof_timeout``, ``revoked`` when the engine or its control
                 was cut during the login).
             _BadHandshake: The node's handshake is not one the lane speaks.
+            ConnectionError: The lane cut the connection while it proved its
+                engine (the oldest pending one, to make room).
         """
         terminator = self._terminator
 
-        # Step 1: the engine's proof, holding one of the lane's pending slots
-        # and within the pre-proof timeout, so a stranger holds neither for long
-        with self._lane.pending_login():
+        # Step 1: the engine's proof, holding a place among the lane's pending
+        # logins and within the pre-proof timeout, so a stranger holds neither
+        # for long. When the places are full the lane cuts the oldest pending
+        # connection: one cut while its proof was in flight goes no further
+        with self._lane.pending_login(self._node.writer):
             try:
                 login, engine, since = await asyncio.wait_for(self._prove(), terminator.pre_proof_timeout)
             except asyncio.TimeoutError:
                 raise LoginRefused('proof_timeout', 'The login did not prove its engine in time') from None
+        if self._node.writer.is_closing():
+            raise ConnectionError('the lane cut the connection before its proof was done')
 
-        # Step 2: the rest of the login, holding one of the engine's own slots
-        with self._lane.engine_login(engine.engine_id):
+        # Step 2: the rest of the login, holding one of its engine's places
+        # (waiting for one when the engine has its fill of logins in
+        # progress), released once the node has its OK: the relay holds none
+        self._waiting_for_place = True
+        async with self._lane.engine_login(engine.engine_id):
+            self._waiting_for_place = False
+
             # the grant names the upstream: its user, host, database and TLS
             _grant, upstream = await self._lane.authorize(terminator.protocol, login.user, login.database, engine)
 
@@ -1341,14 +1377,10 @@ def _node_error(refusal: LoginRefused) -> Tuple[int, str]:
         refusal: The refusal.
 
     Returns:
-        The database's own for its refusal (D6); 1040 / ``08004`` (too many
-        connections) when the lane's login slots are full (``busy``); else
-        1045 / ``28000``.
+        The database's own for its refusal (D6); else 1045 / ``28000``.
     """
     if isinstance(refusal, _UpstreamRefused):
         return refusal.error
-    if refusal.code == 'busy':
-        return ER_CON_COUNT
     return ER_ACCESS_DENIED
 
 

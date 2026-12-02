@@ -34,6 +34,8 @@ handed is checked without a database.
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from ai.egress.client import (
@@ -132,8 +134,15 @@ def test_postgres_params_name_the_listener_the_login_and_the_database_and_no_pas
         'port': 7481,
         'user': f'postgres/{HEX}~db_1~write',
         'dbname': 'sales',
-        # The hop is loopback: libpq is told not to ask for TLS
+        # Every libpq parameter the engine's environment could set to change
+        # where it connects or how it logs in is given, since explicit wins:
+        # PGHOSTADDR, PGSSLMODE (the hop is loopback, no TLS), PGGSSENCMODE,
+        # PGOPTIONS and PGPASSFILE
+        'hostaddr': '127.0.0.1',
         'sslmode': 'disable',
+        'gssencmode': 'disable',
+        'options': '',
+        'passfile': os.devnull,
     }
     assert 'password' not in params and TOKEN not in repr(params)
 
@@ -197,7 +206,13 @@ def test_the_drivers_are_the_ones_each_listener_greets_as():
 
 
 def test_a_postgres_engine_asks_for_no_tls_on_the_loopback_hop_and_a_mysql_one_sets_nothing():
-    assert dict(db_engine(_endpoints(), _login(), 'sales').url.query) == {'sslmode': 'disable'}
+    assert dict(db_engine(_endpoints(), _login(), 'sales').url.query) == {
+        'hostaddr': '127.0.0.1',
+        'sslmode': 'disable',
+        'gssencmode': 'disable',
+        'options': '',
+        'passfile': os.devnull,
+    }
     assert dict(db_engine(_endpoints(), _login('mysql'), 'sales').url.query) == {}
 
 
@@ -267,7 +282,11 @@ def test_a_raw_connection_gets_the_params_and_under_spawn_the_token_as_password(
             'port': 7481,
             'user': f'postgres/{HEX}~db_1~write',
             'dbname': 'sales',
+            'hostaddr': '127.0.0.1',
             'sslmode': 'disable',
+            'gssencmode': 'disable',
+            'options': '',
+            'passfile': os.devnull,
             'connect_timeout': 3,
             'password': TOKEN,
         }

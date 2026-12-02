@@ -607,7 +607,7 @@ class FakeLane(LoginLane):
 
     A test can park logins at a gate: in ``authorize`` (before the grant) or
     in ``open`` (once the database's socket is connected), for every engine
-    or the ones named.
+    or the ones named, and let them on one by one or all at once.
     """
 
     def __init__(
@@ -626,15 +626,23 @@ class FakeLane(LoginLane):
             else digests
         )
         self.authorized: List[Tuple[str, str, str, str]] = []
-        self.gate: Optional[asyncio.Event] = None
+        self.gate: Optional[asyncio.Semaphore] = None
         self.gate_in: Optional[str] = None
         self.gated_engines: Optional[set] = None
         self.waiting = 0
 
-    def park(self, where: str, engines: Optional[set] = None) -> asyncio.Event:
-        """Park logins at a gate; set the event to let them on."""
-        self.gate, self.gate_in, self.gated_engines = asyncio.Event(), where, engines
-        return self.gate
+    def park(self, where: str, engines: Optional[set] = None) -> None:
+        """Park logins at a gate, until let_on."""
+        self.gate, self.gate_in, self.gated_engines = asyncio.Semaphore(0), where, engines
+
+    def let_on(self, count: int = 10_000) -> None:
+        """Let that many parked logins (and later arrivals) through the gate."""
+        assert self.gate is not None
+        for _ in range(count):
+            self.gate.release()
+
+    def authorized_for(self, engine_id: str) -> int:
+        return sum(1 for entry in self.authorized if entry[3] == engine_id)
 
     async def _at_gate(self, where: str, engine_id: str) -> None:
         if self.gate is None or self.gate_in != where:
@@ -643,7 +651,7 @@ class FakeLane(LoginLane):
             return
         self.waiting += 1
         try:
-            await self.gate.wait()
+            await self.gate.acquire()
         finally:
             self.waiting -= 1
 
@@ -1428,7 +1436,7 @@ async def test_a_cut_during_the_login_refuses_it(where, cut):
     fake = FakeMySql()
     async with running(fake) as stack:
         lane = stack.lane
-        gate = lane.park(where)
+        lane.park(where)
         node = await RawNode.open(stack.port)
         try:
             await node.prove()
@@ -1439,7 +1447,7 @@ async def test_a_cut_during_the_login_refuses_it(where, cut):
                 lane.close_engine(ENGINE_ID)
             else:
                 lane.close_control(CONTROL_ID)
-            gate.set()
+            lane.let_on()
 
             seq, error = await node.read()
             assert seq == 2
@@ -1551,32 +1559,93 @@ async def test_a_split_packet_passes_intact_with_0x11_starting_its_continuation(
 # =============================================================================
 
 
-async def test_the_pending_login_past_the_limit_is_refused_at_once():
+class RemoteWriter:
+    """A node's writer whose peer is another machine (or unknown); it records what is written."""
+
+    def __init__(self, peer: Optional[str]) -> None:
+        self.peer = peer
+        self.written = bytearray()
+        self.closed = False
+
+    def get_extra_info(self, name: str, default: Any = None) -> Any:
+        if name == 'peername':
+            return (self.peer, 40000) if self.peer is not None else None
+        return default
+
+    def write(self, data: bytes) -> None:
+        self.written += data
+
+    async def drain(self) -> None:
+        return None
+
+    def is_closing(self) -> bool:
+        return self.closed
+
+    def close(self) -> None:
+        self.closed = True
+
+    async def wait_closed(self) -> None:
+        return None
+
+
+class UntouchableLane:
+    """A lane that fails the test if anything of it is used."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f'the lane was asked for {name}')
+
+
+@pytest.mark.parametrize('peer', ['10.0.0.5', '192.168.1.9', '2001:db8::7', '::ffff:10.0.0.5', None])
+async def test_a_connection_from_another_machine_is_refused_at_accept(peer):
+    writer = RemoteWriter(peer)
+    terminator = MySqlTerminator(UntouchableLane())  # type: ignore[arg-type]
+    await terminator.handle(asyncio.StreamReader(), writer)  # type: ignore[arg-type]
+
+    # one ERR in place of the greeting (sequence 0), then closed; no greeting ever sent
+    assert bytes(writer.written) == frame(0, err_packet(1045, '28000', terminator_module.NOT_LOCAL))
+    assert writer.written[4] == 0xFF
+    assert writer.closed
+
+
+async def test_the_pending_login_past_the_limit_cuts_the_oldest_pending_one_and_is_admitted():
     async with running(pre_proof_timeout=60.0) as stack:
-        holders = []
+        lane = stack.lane
+        lane.park('authorize', {ENGINE_ID})
+        proven = await RawNode.open(stack.port)
+        holders: List[RawNode] = []
         try:
-            # every pending slot held by a connection that never proves its engine
+            # a login past its proof, parked: never evicted
+            await proven.prove()
+            assert await eventually(lambda: lane.waiting == 1)
+
+            # every pending place held by a connection that never proves its engine
             for _ in range(MAX_PENDING_LOGINS):
                 holder = await RawNode.open(stack.port)
                 holders.append(holder)
                 await holder.greeting()
+            assert len(lane._pending) == MAX_PENDING_LOGINS
 
-            # the next is refused before any greeting: too many connections
-            loop = asyncio.get_running_loop()
-            started = loop.time()
+            # one more is admitted (greeted, and it logs in) ...
             late = await RawNode.open(stack.port)
             try:
-                seq, error = await late.read()
+                await late.log_in(OTHER_TOKEN)
             finally:
                 late.close()
-            assert loop.time() - started < 2.0
-            assert seq == 0
-            assert parse_err(error) == (1040, '08004', 'Too many logins are in progress; try again')
+
+            # ... the oldest pending one was cut to make room, the next oldest was not
+            assert await holders[0].ended()
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(read_packet(holders[1].reader), 0.2)
+
+            # and the proven login, let on, completes
+            lane.let_on()
+            assert await proven.read() == (2, b'\x01\x03')
         finally:
+            proven.close()
             for holder in holders:
                 holder.close()
-        assert await stack.sessions.idle()
-        assert stack.lane._pending == 0
+        assert await stack.sessions.idle(15.0)
+        assert not lane._pending
 
 
 async def test_a_silent_client_is_cut_at_the_pre_proof_timeout():
@@ -1592,51 +1661,118 @@ async def test_a_silent_client_is_cut_at_the_pre_proof_timeout():
         finally:
             node.close()
         assert await stack.sessions.idle()
-        assert stack.lane._pending == 0
+        assert not stack.lane._pending
     assert seq == 1
     assert parse_err(error) == (1045, '28000', 'The login did not prove its engine in time')
 
 
-async def test_one_engine_past_its_login_limit_is_refused_while_another_engine_logs_in():
+async def test_sessions_that_relay_hold_no_login_place():
     async with running() as stack:
         lane = stack.lane
-        gate = lane.park('authorize', {ENGINE_ID})
-        parked = []
+        nodes: List[RawNode] = []
         try:
-            # every slot of one engine held by a login parked after its proof
+            # an engine's full count of sessions, logged in and relaying
+            for _ in range(MAX_ENGINE_LOGINS):
+                node = await RawNode.open(stack.port)
+                nodes.append(node)
+                await node.log_in()
+            assert await eventually(lambda: not lane._engine_gates)
+            assert lane.open_sessions() == 2 * MAX_ENGINE_LOGINS
+
+            # one more login of that engine: at once
+            late = await RawNode.open(stack.port)
+            nodes.append(late)
+            await asyncio.wait_for(late.log_in(), 2.0)
+
+            # and every session still relays
+            for node in nodes:
+                await node.send(0, b'\x0e')
+                assert (await node.read())[1][:1] == b'\x00'
+        finally:
+            for node in nodes:
+                node.close()
+        assert await stack.sessions.idle()
+        assert lane.open_sessions() == 0
+
+
+async def test_a_login_past_its_engines_places_waits_then_completes_and_another_engine_passes():
+    async with running() as stack:
+        lane = stack.lane
+        lane.park('authorize', {ENGINE_ID})
+        parked: List[RawNode] = []
+        late = other = None
+        try:
+            # every place of one engine held by a login in progress, parked after its proof
             for _ in range(MAX_ENGINE_LOGINS):
                 node = await RawNode.open(stack.port)
                 parked.append(node)
                 await node.prove()
             assert await eventually(lambda: lane.waiting == MAX_ENGINE_LOGINS)
 
-            # its next login is refused after the proof, before the grant
+            # its next login waits for a place: not refused, not yet asked for its grant
             late = await RawNode.open(stack.port)
+            await late.prove()
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(read_packet(late.reader), 0.3)
+            assert lane.authorized_for(ENGINE_ID) == MAX_ENGINE_LOGINS
+
+            # another engine's login is not held up
+            other = await RawNode.open(stack.port)
+            await asyncio.wait_for(other.log_in(OTHER_TOKEN), 2.0)
+
+            # one of the parked logins ends: the waiting one takes its place
+            lane.let_on(1)
+            assert await eventually(lambda: lane.authorized_for(ENGINE_ID) == MAX_ENGINE_LOGINS + 1)
+
+            # and, let on, every one completes
+            lane.let_on()
+            assert await late.read() == (2, b'\x01\x03')
+            assert (await late.read())[1][:1] == b'\x00'
+            for node in parked:
+                assert await node.read() == (2, b'\x01\x03')
+        finally:
+            for node in [*parked, late, other]:
+                if node is not None:
+                    node.close()
+        assert await stack.sessions.idle()
+        assert not lane._engine_gates
+
+
+async def test_a_login_whose_time_runs_out_waiting_for_a_place_gets_1040():
+    async with running() as stack:
+        lane = stack.lane
+        lane.park('authorize', {ENGINE_ID})
+
+        # a second listener on the same lane, with a short login timeout
+        hasty = MySqlTerminator(lane, login_timeout=0.5)
+        server = await asyncio.start_server(stack.sessions.wrap(hasty.handle), '127.0.0.1', 0)
+        parked: List[RawNode] = []
+        try:
+            for _ in range(MAX_ENGINE_LOGINS):
+                node = await RawNode.open(stack.port)
+                parked.append(node)
+                await node.prove()
+            assert await eventually(lambda: lane.waiting == MAX_ENGINE_LOGINS)
+
+            late = await RawNode.open(server.sockets[0].getsockname()[1])
             try:
                 await late.prove()
                 seq, error = await late.read()
             finally:
                 late.close()
             assert seq == 2
-            assert parse_err(error) == (1040, '08004', 'This engine has too many logins in progress; try again')
-            assert sum(1 for entry in lane.authorized if entry[3] == ENGINE_ID) == MAX_ENGINE_LOGINS
+            assert parse_err(error) == (1040, '08004', 'Too many logins of this engine are in progress; try again')
+            assert lane.authorized_for(ENGINE_ID) == MAX_ENGINE_LOGINS
 
-            # another engine's login passes
-            other = await RawNode.open(stack.port)
-            try:
-                await other.log_in(OTHER_TOKEN)
-            finally:
-                other.close()
-
-            # and the parked ones finish once let on
-            gate.set()
+            lane.let_on()
             for node in parked:
                 assert await node.read() == (2, b'\x01\x03')
         finally:
             for node in parked:
                 node.close()
+            server.close()
         assert await stack.sessions.idle()
-        assert not lane._engine_logins
+        assert not lane._engine_gates
 
 
 # =============================================================================

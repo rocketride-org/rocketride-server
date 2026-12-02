@@ -361,32 +361,48 @@ def test_a_revocation_before_the_login_began_or_of_another_does_not_refuse_it():
     assert lane.open_sessions() == 2
 
 
-def test_the_pending_logins_are_capped_and_each_engine_has_its_own_cap():
+def test_a_full_pending_pool_cuts_its_oldest_connection_and_never_refuses():
+    """Idle sockets cannot lock anyone out: the oldest one still proving its engine is cut to admit the newest."""
     from ai.egress.login import lane as module
 
     lane = _lane()
+    writers = [_Writer() for _ in range(module.MAX_PENDING_LOGINS + 2)]
     with contextlib.ExitStack() as held:
-        for _ in range(module.MAX_PENDING_LOGINS):
-            held.enter_context(lane.pending_login())
-        with pytest.raises(LoginRefused) as info:
-            with lane.pending_login():
-                pass
-        assert info.value.code == 'busy'
-    # Released: there is room again
-    with lane.pending_login():
-        pass
+        for writer in writers:
+            held.enter_context(lane.pending_login(writer))
+        # The two oldest were cut to admit the last two; the rest are held
+        assert [writer.transport.aborted for writer in writers[:2]] == [True, True]
+        assert not any(writer.transport.aborted for writer in writers[2:])
+        assert len(lane._pending) == module.MAX_PENDING_LOGINS
+    assert lane._pending == {}
 
-    with contextlib.ExitStack() as held:
-        for _ in range(module.MAX_ENGINE_LOGINS):
-            held.enter_context(lane.engine_login('e1'))
-        with pytest.raises(LoginRefused) as info:
-            with lane.engine_login('e1'):
-                pass
-        assert info.value.code == 'busy'
-        # Another engine's logins are not held up by e1's
-        with lane.engine_login('e2'):
-            pass
-    assert lane._engine_logins == {}
+
+async def test_an_engines_logins_past_its_cap_wait_their_turn_and_another_engines_do_not():
+    """Never a refusal (the drivers do not retry): the 33rd waits for one of the 32 to end."""
+    from ai.egress.login import lane as module
+
+    lane = _lane()
+    release = asyncio.Event()
+    entered = []
+
+    async def login(engine_id, index):
+        async with lane.engine_login(engine_id):
+            entered.append((engine_id, index))
+            if engine_id == 'e1':
+                await release.wait()
+
+    held = [asyncio.create_task(login('e1', index)) for index in range(module.MAX_ENGINE_LOGINS)]
+    await asyncio.sleep(0)
+    waiting = asyncio.create_task(login('e1', 'next'))
+    other = asyncio.create_task(login('e2', 0))
+    await asyncio.wait_for(other, 1)
+    await asyncio.sleep(0.05)
+    assert ('e2', 0) in entered and ('e1', 'next') not in entered
+
+    release.set()
+    await asyncio.wait_for(asyncio.gather(*held, waiting), 2)
+    assert ('e1', 'next') in entered
+    assert lane._engine_gates == {}
 
 
 @pytest.mark.parametrize(
@@ -445,9 +461,15 @@ def test_a_connections_root_certificate_is_trusted_by_its_own_context_only():
 
     ca = TlsPolicy.for_upstream('10.0.0.7', PRIVATE, 'verify-ca', False, root)
     assert _trusts(ca, 'Provider Root CA')
-    # Where nothing is checked, a root certificate changes nothing
-    loose = TlsPolicy.for_upstream('10.0.0.7', PRIVATE, 'require', False, root)
+    # require with a root certificate checks the CA, as libpq reads it; prefer still checks nothing
+    required = TlsPolicy.for_upstream('10.0.0.7', PRIVATE, 'require', False, root)
+    assert required.mode == 'verify-ca' and _trusts(required, 'Provider Root CA')
+    loose = TlsPolicy.for_upstream('10.0.0.7', PRIVATE, 'prefer', False, root)
     assert loose.context.verify_mode == ssl.CERT_NONE
+
+    # A login with no root certificate of its own shares its mode's one context, which holds no custom root
+    again = TlsPolicy.for_upstream('db.other.example', PUBLIC, 'verify-full', True, None)
+    assert again.context is theirs.context and not _trusts(again, 'Provider Root CA')
 
 
 @pytest.mark.parametrize(

@@ -57,7 +57,7 @@ import ipaddress
 import socket
 import ssl
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from ..credential_types import CredentialType, CredentialTypes, FieldMissing
@@ -93,16 +93,21 @@ LOGIN_TIER_REFUSAL = (
 #: Seconds to reach one upstream address before trying the next
 CONNECT_TIMEOUT = 10.0
 
-#: Logins not yet proven to come from an engine, across every listener: past
-#: this a new connection is refused at once (no fd held by a stranger for long)
-MAX_PENDING_LOGINS = 128
+#: Logins not yet proven to come from an engine, across every listener. Past
+#: this the OLDEST such connection is cut to admit a new one (never a refusal,
+#: and never a proven login): idle sockets cannot lock anyone out, and the file
+#: descriptors held stay bounded. RESIDUAL: a local process flooding connects
+#: faster than a real login proves its engine (milliseconds) can still evict
+#: one; at 512 a flood has to be four times faster than at 128 (Status)
+MAX_PENDING_LOGINS = 512
 
 #: Seconds a connection has to prove its engine (startup through the token or
 #: scramble check) before it is cut: a half-open login holds a slot this long at most
 PRE_PROOF_TIMEOUT = 5.0
 
-#: Logins one proven engine may have in progress at once, so one tenant's
-#: logins cannot hold every slot another's need
+#: Logins one proven engine may have IN PROGRESS at once (from its proof to
+#: the database's login, never its open sessions): one past it waits its turn,
+#: within the login's timeout, so one tenant's logins cannot hold up another's
 MAX_ENGINE_LOGINS = 32
 
 #: The largest root certificate a connection may carry (PEM text)
@@ -211,6 +216,9 @@ class TlsPolicy:
             raise LoginRefused('bad_sslmode', f"The connection's sslmode {mode!r} is not one of {', '.join(SSLMODES)}")
         if hosted and any(address.is_global for address in addresses):
             mode = 'verify-full'
+        # A root certificate given with require means the CA is checked, as libpq reads it
+        if mode == 'require' and rootcert:
+            mode = 'verify-ca'
         return cls(mode, _context(mode, rootcert), host if mode != 'disable' else None)
 
 
@@ -232,12 +240,40 @@ def _context(mode: str, rootcert: Optional[str] = None) -> Optional[ssl.SSLConte
     """
     if mode == 'disable':
         return None
-    context = ssl.create_default_context()
-    if rootcert and mode in ('verify-ca', 'verify-full'):
-        problem = rootcert_problem(rootcert)
-        if problem is not None:
-            raise LoginRefused('bad_sslrootcert', problem)
+    # Without a root certificate of its own, a login shares the mode's one
+    # context, built once (loading the system's roots costs milliseconds on
+    # the proxy's loop); one with its own gets a context of its own, never shared
+    if not rootcert or mode not in ('verify-ca', 'verify-full'):
+        shared = _SHARED_CONTEXTS.get(mode)
+        if shared is None:
+            shared = _SHARED_CONTEXTS[mode] = _build_context(mode)
+        return shared
+    if not isinstance(rootcert, str) or len(rootcert) > MAX_ROOTCERT:
+        raise LoginRefused('bad_sslrootcert', rootcert_problem(rootcert) or 'sslrootcert is not usable')
+    context = _build_context(mode)
+    try:
         context.load_verify_locations(cadata=rootcert)
+    except (ssl.SSLError, ValueError):
+        raise LoginRefused('bad_sslrootcert', 'sslrootcert is not the PEM text of a certificate') from None
+    return context
+
+
+#: The one context per mode for logins with no root certificate of their own (never holds a custom root)
+_SHARED_CONTEXTS: Dict[str, ssl.SSLContext] = {}
+
+
+def _build_context(mode: str) -> ssl.SSLContext:
+    """
+    A new SSL context for one sslmode that uses TLS, with the system's roots.
+
+    Args:
+        mode: One of :data:`SSLMODES` but ``disable``.
+
+    Returns:
+        ``verify-full``: the certificate and its name checked. ``verify-ca``:
+        the certificate checked, not its name. Others: encryption, no check.
+    """
+    context = ssl.create_default_context()
     if mode == 'verify-full':
         return context
     context.check_hostname = False
@@ -324,8 +360,9 @@ class LoginLane:
         self._cut_engine: Dict[str, int] = {}
         self._cut_control: Dict[str, int] = {}
         # Logins in progress: not yet proven (all listeners), and per proven engine
-        self._pending = 0
-        self._engine_logins: Dict[str, int] = {}
+        self._pending: Dict[int, asyncio.StreamWriter] = {}
+        self._pending_seq = 0
+        self._engine_gates: Dict[str, List[Any]] = {}
 
     # -------------------------------------------------------------------------
     # The engine
@@ -533,44 +570,52 @@ class LoginLane:
         return self._epoch
 
     @contextlib.contextmanager
-    def pending_login(self) -> Iterator[None]:
+    def pending_login(self, writer: asyncio.StreamWriter) -> Iterator[None]:
         """
-        Hold one of the :data:`MAX_PENDING_LOGINS` slots while a connection proves its engine.
+        Hold a place among the :data:`MAX_PENDING_LOGINS` connections proving their engine.
 
-        Raises:
-            LoginRefused: ``busy`` when every slot is taken.
+        Never a refusal: when every place is held, the OLDEST pending
+        connection is cut to make room. Idle sockets (a stranger's, or one
+        tenant's) therefore cannot lock anyone out, since a real login proves
+        its engine in milliseconds, while the file descriptors held stay bounded.
+
+        Args:
+            writer: The connection's writer, cut if it is the oldest when room is needed.
         """
-        if self._pending >= MAX_PENDING_LOGINS:
-            raise LoginRefused('busy', 'Too many logins are in progress; try again')
-        self._pending += 1
+        while len(self._pending) >= MAX_PENDING_LOGINS:
+            oldest = next(iter(self._pending))
+            _abort((self._pending.pop(oldest),))
+        self._pending_seq += 1
+        key = self._pending_seq
+        self._pending[key] = writer
         try:
             yield
         finally:
-            self._pending -= 1
+            self._pending.pop(key, None)
 
-    @contextlib.contextmanager
-    def engine_login(self, engine_id: str) -> Iterator[None]:
+    @contextlib.asynccontextmanager
+    async def engine_login(self, engine_id: str) -> AsyncIterator[None]:
         """
-        Hold one of a proven engine's :data:`MAX_ENGINE_LOGINS` slots for the rest of its login.
+        Hold one of a proven engine's :data:`MAX_ENGINE_LOGINS` places for the rest of its login, waiting for one.
+
+        Never a refusal (the drivers do not retry): a login past the cap
+        waits until one of the engine's logins ends, within the login's own
+        timeout. One engine's logins never hold up another's.
 
         Args:
             engine_id: The engine the login was proven to come from.
-
-        Raises:
-            LoginRefused: ``busy`` when the engine already has that many logins in progress.
         """
-        held = self._engine_logins.get(engine_id, 0)
-        if held >= MAX_ENGINE_LOGINS:
-            raise LoginRefused('busy', 'This engine has too many logins in progress; try again')
-        self._engine_logins[engine_id] = held + 1
+        gate = self._engine_gates.get(engine_id)
+        if gate is None:
+            gate = self._engine_gates[engine_id] = [asyncio.Semaphore(MAX_ENGINE_LOGINS), 0]
+        gate[1] += 1
         try:
-            yield
+            async with gate[0]:
+                yield
         finally:
-            left = self._engine_logins.get(engine_id, 1) - 1
-            if left > 0:
-                self._engine_logins[engine_id] = left
-            else:
-                self._engine_logins.pop(engine_id, None)
+            gate[1] -= 1
+            if gate[1] == 0 and self._engine_gates.get(engine_id) is gate:
+                del self._engine_gates[engine_id]
 
     def track(
         self, engine_id: str, control_id: str, *writers: asyncio.StreamWriter, since: Optional[int] = None

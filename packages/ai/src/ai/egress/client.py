@@ -54,6 +54,8 @@ build their clients in ``beginGlobal`` (plan §5); ``self.server`` exposes
 
 from __future__ import annotations
 
+import ipaddress
+import os
 import ssl
 import threading
 from dataclasses import dataclass, field
@@ -340,7 +342,22 @@ LOGIN_DRIVERS = {'postgres': 'postgresql+psycopg2', 'mysql': 'mysql+pymysql', 'm
 #: who logs in, and the password (the engine's token under spawn). ``passwd`` is PyMySQL's old name for it;
 #: libpq's ``hostaddr`` (an address used instead of the host's), ``dsn`` and ``service`` (a pg_service.conf
 #: entry) could each send the token somewhere else, and ``unix_socket`` (PyMySQL) another way in
-_LOGIN_KEYS = frozenset({'host', 'port', 'user', 'password', 'passwd', 'hostaddr', 'dsn', 'service', 'unix_socket'})
+_LOGIN_KEYS = frozenset(
+    {
+        'host',
+        'port',
+        'user',
+        'password',
+        'passwd',
+        'hostaddr',
+        'dsn',
+        'service',
+        'unix_socket',
+        # PyMySQL reads an option file only when told to, and one could name a unix_socket that wins over host
+        'read_default_file',
+        'read_default_group',
+    }
+)
 
 
 def _login_protocol(account_value: Mapping[str, Any], protocol: Optional[str] = None) -> str:
@@ -412,10 +429,29 @@ def db_params(
     if not isinstance(host, str) or not host or not isinstance(user, str) or not user:
         raise EgressConfigError("The credential's resolved value names no listener host or login user")
 
-    # Step 3: the database under each driver's own name for it; no password, ever
+    # Step 3: the database under each driver's own name for it; no password, ever.
+    # For libpq, every parameter the engine's environment could otherwise set
+    # to change where it connects or how it logs in is given here, since an
+    # explicit one wins: PGHOSTADDR (hostaddr, the listener's own address),
+    # PGSSLMODE and PGGSSENCMODE (the hop is plain loopback), PGOPTIONS
+    # (startup options, none), PGPASSFILE (no password file is read; under
+    # spawn the token is the password)
     if protocol == 'postgres':
-        return {'host': host, 'port': port, 'user': user, 'dbname': database, 'sslmode': 'disable'}
+        params = {'host': host, 'port': port, 'user': user, 'dbname': database}
+        if _is_ip(host):
+            params['hostaddr'] = host
+        params.update(sslmode='disable', gssencmode='disable', options='', passfile=os.devnull)
+        return params
     return {'host': host, 'port': port, 'user': user, 'database': database}
+
+
+def _is_ip(host: str) -> bool:
+    """True when a host is an IP address (libpq's hostaddr takes one), not a name."""
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
 
 
 def db_engine(
@@ -458,7 +494,10 @@ def db_engine(
     # Step 1: the login lane's arguments, and the dialect the listener's greeting fits
     protocol = _login_protocol(account_value)
     params = db_params(endpoints, account_value, database, protocol=protocol)
-    query = {'sslmode': params['sslmode']} if 'sslmode' in params else {}
+    # Every libpq parameter db_params pins (sslmode, hostaddr, gssencmode, options, passfile) rides the URL's query
+    query = {
+        name: str(value) for name, value in params.items() if name not in ('host', 'port', 'user', 'dbname', 'database')
+    }
     url = URL.create(
         driver or LOGIN_DRIVERS[protocol],
         username=params['user'],

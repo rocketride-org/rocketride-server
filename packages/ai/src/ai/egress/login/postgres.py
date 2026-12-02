@@ -29,32 +29,43 @@ on loopback and logs in as ``<type>/<label>``, with its engine's per-launch
 token as the password. The terminator plays the server to the node and the
 client to the database, and once both logins are done it relays bytes.
 
+The lane is loopback-only until it speaks TLS toward the node and the k8s
+runtime is wired: the password is the engine's token, in clear text. A peer
+that is not loopback (a wildcard bind) is refused ``28000`` (:data:`NOT_LOCAL`)
+the moment it is accepted, before it takes a pending place and before
+anything is read: no ``AuthenticationCleartextPassword`` ever reaches it, and
+a cancel request from it is dropped unread.
+
 Toward the node (the proxy as the server):
 
 1. The startup packet. Until its engine is proven (step 2) a connection
-   holds one of the lane's pending slots (:data:`~.lane.MAX_PENDING_LOGINS`,
-   across every listener) for :data:`~.lane.PRE_PROOF_TIMEOUT` at most: past the slots it
-   is refused at once, and one that has not proven its engine in time is cut
-   ``08P01`` (:data:`PRE_PROOF_CUT`). An ``SSLRequest`` or ``GSSENCRequest``
-   is answered ``N`` (the hop is loopback) and the startup is read again. A
-   ``CancelRequest`` is looked up in this terminator's cancel map (its own
-   sessions only), forwarded to that session's database under the session's
-   TLS policy within the same window, and the connection closes. Only
-   protocol 3.0 is spoken: another version is refused ``08P01``, a
-   ``replication`` parameter or a protocol extension (``_pq_.``) ``0A000``.
+   holds one of the lane's pending places (:data:`~.lane.MAX_PENDING_LOGINS`,
+   across every listener) for :data:`~.lane.PRE_PROOF_TIMEOUT` at most. The
+   lane never refuses one: past the cap it cuts the OLDEST pending connection
+   (never a proven login) to admit the new one. One that has not proven its
+   engine in time is cut ``08P01`` (:data:`PRE_PROOF_CUT`). An ``SSLRequest``
+   or ``GSSENCRequest`` is answered ``N`` (the hop is loopback) and the
+   startup is read again. A ``CancelRequest`` is looked up in this
+   terminator's cancel map (its own sessions only) and, once its pending
+   place is released, forwarded to that session's database under the
+   session's TLS policy (within :meth:`LoginLane.open`'s own timeout, not
+   the pre-proof window); the connection then closes. Only protocol 3.0 is
+   spoken: another version is refused ``08P01``, a ``replication`` parameter
+   or a protocol extension (``_pq_.``) ``0A000``.
 2. ``AuthenticationCleartextPassword``; the ``PasswordMessage`` is the
-   engine's token, which :meth:`LoginLane.engine_by_token` checks. The token
-   travels in clear text, so until the lane speaks TLS toward the node a
-   login from any address but loopback (a wildcard bind) is refused
-   ``28000`` BEFORE the password is asked for: it never crosses a network.
-   The lane's revocation epoch is taken before this proof.
-3. From the proof to ``ReadyForQuery`` the login holds one of its engine's
-   slots (:data:`~.lane.MAX_ENGINE_LOGINS`), so one engine's logins cannot take
-   every slot. :meth:`LoginLane.authorize` turns the login user and the
-   database into the upstream to log in to. A :class:`LoginRefused` reaches
-   the node as SQLSTATE ``28000`` with the refusal's message, except a full
-   lane (``busy``: no pending or engine slot), which is ``53300``
-   (too_many_connections, which drivers understand as "try again").
+   engine's token, which :meth:`LoginLane.engine_by_token` checks. The
+   lane's revocation epoch is taken before this proof.
+3. From the proof until the database's login is done (``ReadyForQuery``
+   passed to the node) the login holds one of its engine's places
+   (:data:`~.lane.MAX_ENGINE_LOGINS`); never while its session relays. Past
+   the cap a login WAITS for one of that engine's logins to finish, within
+   its own login timeout; another engine's logins are never held up. A login
+   whose timeout runs out while it waits is told ``53300``
+   (:data:`BUSY_SQLSTATE`, too_many_connections, which drivers understand as
+   "try again"); one that runs out at any other point is closed without a
+   word. :meth:`LoginLane.authorize` turns the login user and the database
+   into the upstream to log in to. A :class:`LoginRefused` reaches the node
+   as SQLSTATE ``28000`` with the refusal's message.
 
 Toward the database (the proxy as the client):
 
@@ -116,7 +127,7 @@ import stringprep
 import struct
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Awaitable, Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple, Union
 
 from ..identity import EngineRef
 from .lane import PRE_PROOF_TIMEOUT, LoginLane, LoginRefused, Upstream, buffered, is_loopback
@@ -153,16 +164,20 @@ LOGIN_TIMEOUT = 60.0
 #: What the node is told when the database refuses the login (D6); the database's own text names the real user
 LOGIN_FAILED = "the database refused the connection's login"
 
-#: Why a login from another machine is refused before its password is asked
-#: for: the password is the engine's token, sent in clear text, which only a
-#: loopback connection may carry until the lane speaks TLS toward the node
+#: Why a connection from another machine is refused at accept (28000): the
+#: password is the engine's token, sent in clear text, which only a loopback
+#: connection may carry until the lane speaks TLS toward the node and k8s is wired
 NOT_LOCAL = 'the login lane takes Postgres logins from this machine only'
 
 #: The SQLSTATE the node gets when the database's refusal carries no usable one
 LOGIN_FAILED_SQLSTATE = '28P01'
 
-#: The SQLSTATE of a lane with no slot free (``busy``): too_many_connections, which drivers retry
+#: The SQLSTATE of a login whose timeout ran out while it waited for one of its
+#: engine's places: too_many_connections, which drivers understand as "try again"
 BUSY_SQLSTATE = '53300'
+
+#: What that login is told
+BUSY = 'this engine had too many logins in progress for the whole login timeout; try again'
 
 #: What a connection that has not proven its engine within PRE_PROOF_TIMEOUT is told (08P01)
 PRE_PROOF_CUT = 'the connection did not prove its engine in time'
@@ -262,6 +277,7 @@ class _Session:
         cancel_target: The upstream that key forwards a cancel to (without its password).
         secrets: The token and the upstream password, scrubbed from every message
             and log line while the login lasts, and dropped when it ends.
+        waiting: True while the login waits for one of its engine's places.
     """
 
     reader: asyncio.StreamReader
@@ -274,6 +290,24 @@ class _Session:
     cancel_key: Optional[Tuple[int, bytes]] = None
     cancel_target: Optional[Upstream] = None
     secrets: List[str] = field(default_factory=list, repr=False)
+    waiting: bool = False
+
+
+class _Proof(NamedTuple):
+    """
+    A login's first half, done: the engine it proved and what its startup asked for.
+
+    Attributes:
+        engine: The engine the token proved.
+        user: The login user (``<type>/<label>``).
+        database: The database the node named.
+        params: The node's startup parameters.
+    """
+
+    engine: EngineRef
+    user: str
+    database: str
+    params: Dict[str, str]
 
 
 class PostgresTerminator:
@@ -326,26 +360,38 @@ class PostgresTerminator:
         """
         peer = writer.get_extra_info('peername')
         session = _Session(reader, writer, peer=peer[0] if peer else None)
+
+        # Step 1: loopback only, decided at accept: a remote peer takes no
+        # pending place, has nothing read, and is never asked for its token
+        # (a cancel request from it is dropped unread)
+        if not is_loopback(session.peer):
+            self._refuse(session, '28000', NOT_LOCAL, 'not_local')
+            self._close(session)
+            return
         try:
-            # Step 1: the login, bounded in time as a whole
+            # Step 2: the login, bounded in time as a whole
             try:
                 ready = await asyncio.wait_for(self._login(session), self._login_timeout)
             except LoginRefused as refusal:
-                sqlstate = BUSY_SQLSTATE if refusal.code == 'busy' else '28000'
-                self._refuse(session, sqlstate, refusal.message, refusal.code)
+                self._refuse(session, '28000', refusal.message, refusal.code)
                 return
             except _Fail as fail:
                 self._refuse(session, fail.sqlstate, fail.message, fail.sqlstate, fail.severity)
                 return
             except asyncio.TimeoutError:
-                _log.info('A postgres login from %s ran out of time', session.peer)
+                # Out of time waiting for one of its engine's places: try again
+                # later; out of time anywhere else: closed without a word
+                if session.waiting:
+                    self._refuse(session, BUSY_SQLSTATE, BUSY, 'busy')
+                else:
+                    _log.info('A postgres login from %s ran out of time', session.peer)
                 return
             except (asyncio.IncompleteReadError, ConnectionError, OSError):
                 # The node went away during its login
                 return
 
-            # Step 2: the login is over, and no secret outlives it; a logged-in
-            # session relays, a cancel request is done
+            # Step 3: the login is over, and no secret outlives it; a logged-in
+            # session relays (holding no engine place), a cancel request is done
             _forget_secrets(session)
             if ready:
                 await self._relay(session)
@@ -362,66 +408,70 @@ class PostgresTerminator:
 
     async def _login(self, session: _Session) -> bool:
         """
-        Log a node in: its engine proven in a pending slot, then the rest in one of the engine's slots.
+        Log a node in: its engine proven in a pending place, then the rest in one of the engine's places.
 
         Args:
-            session: The connection.
+            session: The connection, from loopback.
 
         Returns:
             True when the session is ready to relay; False for a cancel request, already forwarded.
 
         Raises:
-            LoginRefused: The lane refused the engine or the login (``busy``
-                when no slot is free, ``revoked`` when the engine or the
-                control was cut during it), or the database could not be
-                reached as the policy says.
+            LoginRefused: The lane refused the engine or the login
+                (``revoked`` when the engine or the control was cut during
+                it), or the database could not be reached as the policy says.
             _Fail: A protocol error, no proof in time, or the database refused the login.
         """
         # Step 1: the revocation epoch, BEFORE the engine is proven: a cut
         # from here on refuses the login when its sockets are tracked
         since = self._lane.epoch()
 
-        # Step 2: a pending slot while the connection proves its engine, for
-        # the pre-proof window at most (a cancel is forwarded within it)
-        with self._lane.pending_login():
+        # Step 2: a pending place while the connection proves its engine, for
+        # the pre-proof window at most (past the lane's cap, the oldest
+        # pending connection is cut to admit this one)
+        with self._lane.pending_login(session.writer):
             try:
                 proof = await asyncio.wait_for(self._prove(session), self._pre_proof_timeout)
             except asyncio.TimeoutError:
                 raise _Fail('08P01', PRE_PROOF_CUT) from None
-        if proof is None:
+
+        # Step 3: a cancel request, forwarded now that its pending place is
+        # released, under the lane's own connect timeout
+        if isinstance(proof, bytes):
+            await self._cancel(proof)
             return False
 
-        # Step 3: the rest of the login in one of the engine's own slots
-        engine, user, database, params = proof
-        with self._lane.engine_login(engine.engine_id):
-            await self._connect(session, engine, user, database, params, since)
+        # Step 4: the rest of the login in one of its engine's places, waiting
+        # for one past the cap; the place is given back at ReadyForQuery,
+        # before the session relays
+        session.waiting = True
+        async with self._lane.engine_login(proof.engine.engine_id):
+            session.waiting = False
+            await self._connect(session, proof, since)
         return True
 
-    async def _prove(self, session: _Session) -> Optional[Tuple[EngineRef, str, str, Dict[str, str]]]:
+    async def _prove(self, session: _Session) -> Union[_Proof, bytes]:
         """
-        The login's first half: its startup packet and its engine's proof (a cancel request is forwarded here).
+        The login's first half: its startup packet and its engine's proof.
 
         Args:
-            session: The connection.
+            session: The connection, from loopback.
 
         Returns:
-            ``(engine, login user, database, startup parameters)``, or None for a cancel request.
+            The proof, or a cancel request's packet (after its length) to forward.
 
         Raises:
-            LoginRefused: A login from another machine, or a token the lane does not know.
+            LoginRefused: A token the lane does not know.
             _Fail: A protocol error.
         """
         reader, writer = session.reader, session.writer
 
         # Step 1: the startup packet, past any encryption request; a cancel
-        # request is forwarded and the connection ends
+        # request goes back to be forwarded outside the pending place
         body = await _read_startup(reader, writer)
         code = _int32(body, 0)
         if code == CANCEL_REQUEST:
-            # A cancel proves no engine: only one from this machine is forwarded
-            if is_loopback(session.peer):
-                await self._cancel(body)
-            return None
+            return bytes(body)
         if code != PROTOCOL_3_0:
             raise _Fail(
                 '08P01', f'unsupported frontend protocol {code >> 16}.{code & 0xFFFF}: the login lane speaks 3.0'
@@ -434,12 +484,8 @@ class PostgresTerminator:
         user = params.get('user', '')
         database = params.get('database') or user
 
-        # Step 2: the password is the engine's token, asked for in clear text,
-        # which is safe on loopback only: until the lane speaks TLS toward the
-        # node, a login from any other address (a wildcard bind) is refused
-        # BEFORE the token is asked for, so it never crosses a network
-        if not is_loopback(session.peer):
-            raise LoginRefused('not_local', NOT_LOCAL)
+        # Step 2: the password is the engine's token, asked for in clear text
+        # (the peer is loopback: handle() refused any other at accept)
         writer.write(_message(b'R', struct.pack('!i', AUTH_CLEARTEXT)))
         await writer.drain()
         kind, body = await _read_message(reader, MAX_PASSWORD, 'the password message is too long')
@@ -448,20 +494,15 @@ class PostgresTerminator:
         token = _password(body)
         session.secrets.append(token)
         engine = await self._lane.engine_by_token(token, session.peer)
-        return engine, user, database, params
+        return _Proof(engine, user, database, params)
 
-    async def _connect(
-        self, session: _Session, engine: EngineRef, user: str, database: str, params: Dict[str, str], since: int
-    ) -> None:
+    async def _connect(self, session: _Session, proof: _Proof, since: int) -> None:
         """
         The login's second half: the grant, the database's own login, and its messages up to ReadyForQuery.
 
         Args:
             session: The connection, its engine proven.
-            engine: The engine.
-            user: The login user (``<type>/<label>``).
-            database: The database the node named.
-            params: The node's startup parameters.
+            proof: The engine and what the startup asked for.
             since: The revocation epoch taken before the engine was proven.
 
         Raises:
@@ -469,10 +510,10 @@ class PostgresTerminator:
                 codes), or the database could not be reached as the policy says.
             _Fail: A protocol error, or the database refused the login.
         """
-        writer = session.writer
+        writer, params = session.writer, proof.params
 
         # Step 1: the grant names the upstream and the user to log in as
-        _grant, upstream = await self._lane.authorize(PROTOCOL, user, database, engine)
+        _grant, upstream = await self._lane.authorize(PROTOCOL, proof.user, proof.database, proof.engine)
         session.secrets.append(upstream.password)
         session.upstream = upstream
 
@@ -634,6 +675,11 @@ class PostgresTerminator:
     async def _cancel(self, body: bytes) -> None:
         """
         Forward a CancelRequest to the database of the session it names; say nothing back, as Postgres does.
+
+        Called once the request's pending place is released (a cancel proves
+        no engine, and it comes from loopback only): the hop is bounded by
+        :meth:`LoginLane.open`'s connect timeout and the login timeout, not the
+        pre-proof window.
 
         Args:
             body: The startup packet after its length: the code, the process id and the secret key.
@@ -1335,6 +1381,7 @@ __all__: List[str] = [
     'AUTH_SASL',
     'AUTH_SASL_CONTINUE',
     'AUTH_SASL_FINAL',
+    'BUSY',
     'BUSY_SQLSTATE',
     'CANCEL_REQUEST',
     'GSSENC_REQUEST',

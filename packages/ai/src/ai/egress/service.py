@@ -113,6 +113,29 @@ def _engine_host(host: str) -> str:
     return host
 
 
+def _raise_open_files() -> None:
+    """
+    Raise this process's soft open-file limit to its hard one, where there is one to raise (POSIX).
+
+    The login lane holds up to ``MAX_PENDING_LOGINS`` connections still
+    proving their engine, plus every session's two sockets: a default soft
+    limit of 1024 would be met long before the hard one. Best effort: a limit
+    that cannot be raised is left as it is, and Windows has none to raise.
+    """
+    try:
+        import resource
+    except ImportError:
+        return
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        # An unlimited hard limit is not a value setrlimit takes everywhere (macOS): a large finite one is
+        target = hard if hard != resource.RLIM_INFINITY else max(soft, 1 << 20)
+        if soft != resource.RLIM_INFINITY and soft < target:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+    except (ValueError, OSError):
+        pass
+
+
 def _terminator(protocol: str, lane: LoginLane) -> Any:
     """
     The terminator a login-lane listener runs: its ``handle(reader, writer)`` serves each connection.
@@ -225,6 +248,7 @@ class EgressService:
             if self._core is not None:
                 raise ProxyCoreError('The egress service is already started')
             core = self._core = ProxyCore(workers=self._workers, name='egress')
+            _raise_open_files()
 
             try:
                 core.start()
