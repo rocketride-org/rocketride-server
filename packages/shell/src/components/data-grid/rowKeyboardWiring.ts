@@ -119,21 +119,31 @@ export function rowFocusOf<R extends IKeyRow>(target: unknown, rows: readonly R[
 	return index < 0 ? null : { el: target, index, key: rows[index].getIndex(), order: all.indexOf(rows[index]) };
 }
 
+/** How focusRow focuses a row. */
+export interface IFocusRowOptions {
+	/**
+	 * Scroll the row into view first (default true). A key move scrolls; the
+	 * focus keeper's refocus after a redraw does not, so a data update never
+	 * moves the viewport of a user who scrolled away from the focused row.
+	 */
+	scroll?: boolean;
+}
+
 /**
- * Scroll a row into view, then give it DOM focus. Rows are focusable but
- * never tab stops: the grid's one tab stop stays Tabulator's row holder.
+ * Give a row DOM focus, scrolling it into view first unless `scroll` is
+ * false. Rows are focusable but never tab stops (tabIndex -1).
  *
  * @param row - The row to focus.
+ * @param options - Whether to scroll the row in.
  */
-export function focusRow(row: { scrollTo(position: 'nearest', ifVisible: boolean): Promise<unknown>; getElement(): { tabIndex: number; focus(options?: { preventScroll?: boolean }): void } }): void {
-	void row.scrollTo('nearest', false).then(
-		() => {
-			const el = row.getElement();
-			el.tabIndex = -1;
-			el.focus({ preventScroll: true });
-		},
-		() => undefined
-	);
+export function focusRow(row: { scrollTo(position: 'nearest', ifVisible: boolean): Promise<unknown>; getElement(): { tabIndex: number; focus(options?: { preventScroll?: boolean }): void } }, options: IFocusRowOptions = {}): void {
+	const focus = (): void => {
+		const el = row.getElement();
+		el.tabIndex = -1;
+		el.focus({ preventScroll: true });
+	};
+	if (options.scroll === false) focus();
+	else void row.scrollTo('nearest', false).then(focus, () => undefined);
 }
 
 /** What the focus keeper reads from and does to the grid. */
@@ -148,7 +158,8 @@ export interface IRowFocusHost<R extends IKeyRow> {
 	rows(): readonly R[];
 	/** All the grid's rows in display order, across pages. */
 	activeRows(): readonly R[];
-	focusRow(row: R): void;
+	/** Focus a row; the keeper passes `{ scroll: false }`. */
+	focusRow(row: R, options: IFocusRowOptions): void;
 	focusHolder(): void;
 }
 
@@ -161,7 +172,8 @@ export interface IRowFocusHost<R extends IKeyRow> {
  * left. When that render shows an empty page while rows remain (deleteRow of
  * the last page's only row, before Tabulator falls back a page), it waits
  * for the next render, once. It leaves focus alone when it has moved
- * elsewhere meanwhile.
+ * elsewhere meanwhile, and it never scrolls: the viewport stays where the
+ * user left it.
  *
  * @param host - The grid.
  * @returns Handlers for Tabulator's dataProcessing (capture), renderStarted and renderComplete.
@@ -205,8 +217,14 @@ export function createRowFocusKeeper<R extends IKeyRow>(host: IRowFocusHost<R>):
 				return;
 			}
 			waited = false;
-			if (index !== 'wait' && index >= 0) host.focusRow(rows[index]);
-			else host.focusHolder();
+			if (index !== 'wait' && index >= 0) {
+				// Unscrolled, a row the virtual renderer has not drawn (the user
+				// scrolled far away) cannot take focus; the holder then keeps
+				// the keys, which resume from the remembered row.
+				const row = rows[index];
+				host.focusRow(row, { scroll: false });
+				if (!host.hasFocus(row.getElement())) host.focusHolder();
+			} else host.focusHolder();
 		},
 	};
 }

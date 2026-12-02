@@ -132,7 +132,7 @@ export function useRowKeyboard<Row>(opts: IRowKeyboardOptions<Row>): IRowKeyboar
 		const container = containerRef.current;
 		if (!table || !container || !builtRef.current) return;
 		const ctx = rowKeyContext(table, container, e.target as HTMLElement, rowFocusRef.current, { activatable: rowActivateRef.current !== undefined, selectable: selectableBuiltRef.current });
-		if (ctx) runRowKey<RowComponent>(e, ctx, { focus: focusRow, activate: (row) => rowActivateRef.current?.(row.getData() as Row) });
+		if (ctx) runRowKey<RowComponent>(e, ctx, { focus: (row) => focusRow(row), activate: (row) => rowActivateRef.current?.(row.getData() as Row) });
 	};
 
 	/**
@@ -151,7 +151,7 @@ export function useRowKeyboard<Row>(opts: IRowKeyboardOptions<Row>): IRowKeyboar
 			rows: () => displayRows(table),
 			activeRows: () => table.getRows('active'),
 			focusRow,
-			focusHolder: () => containerRef.current?.querySelector<HTMLElement>(':scope > .tabulator-tableholder')?.focus(),
+			focusHolder: () => containerRef.current?.querySelector<HTMLElement>(':scope > .tabulator-tableholder')?.focus({ preventScroll: true }),
 		});
 		table.on('dataProcessing', focusKeeper.capture);
 		table.on('renderStarted', focusKeeper.renderStarted);

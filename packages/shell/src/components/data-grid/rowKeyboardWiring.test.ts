@@ -20,7 +20,9 @@ interface IFakeElement {
 	tabIndex: number;
 	focused: number;
 	attrs: Record<string, string>;
-	focus(): void;
+	/** The options of the last focus() call. */
+	focusOptions: { preventScroll?: boolean } | undefined;
+	focus(options?: { preventScroll?: boolean }): void;
 	setAttribute(name: string, value: string): void;
 }
 
@@ -30,6 +32,8 @@ interface IFakeRow extends IKeyRow {
 	selected: boolean;
 	getElement(): IFakeElement;
 	isSelected(): boolean;
+	/** How many times scrollTo was called. */
+	scrolled: number;
 	scrollTo(): Promise<void>;
 }
 
@@ -39,8 +43,10 @@ function fakeElement(name: string): IFakeElement {
 		tabIndex: 0,
 		focused: 0,
 		attrs: {},
-		focus() {
+		focusOptions: undefined,
+		focus(options?: { preventScroll?: boolean }) {
 			this.focused++;
+			this.focusOptions = options;
 		},
 		setAttribute(attr: string, value: string) {
 			this.attrs[attr] = value;
@@ -60,7 +66,11 @@ function fakeRow(key: unknown, selected = false): IFakeRow {
 			row.selected = !row.selected;
 		},
 		isSelected: () => row.selected,
-		scrollTo: () => Promise.resolve(),
+		scrolled: 0,
+		scrollTo: () => {
+			row.scrolled++;
+			return Promise.resolve();
+		},
 	};
 	return row;
 }
@@ -240,6 +250,16 @@ test('focusRow scrolls the row in, then focuses it without making it a tab stop'
 	await Promise.resolve();
 	assert.equal(row.el.focused, 1);
 	assert.equal(row.el.tabIndex, -1);
+	assert.equal(row.scrolled, 1);
+});
+
+test('focusRow with scroll off focuses the row where it is, without scrolling it in', () => {
+	const row = fakeRow(1);
+	focusRow(row, { scroll: false });
+	assert.equal(row.scrolled, 0);
+	assert.equal(row.el.focused, 1);
+	assert.deepEqual(row.el.focusOptions, { preventScroll: true });
+	assert.equal(row.el.tabIndex, -1);
 });
 
 // ── createRowFocusKeeper ────────────────────────────────────────────────────
@@ -256,6 +276,9 @@ function keeperHost(initial: IFakeRow[], focusedIndex: number, all: IFakeRow[] =
 		remembered: (focused ? { el: focused.el, index: focusedIndex, key: focused.key, order: all.indexOf(focused) } : null) as RememberedRowFocus | null,
 		active: (focused ? focused.el : null) as unknown,
 		calls: [] as string[],
+		focusOptions: [] as ({ scroll?: boolean } | undefined)[],
+		/** Rows the virtual renderer has not drawn: they cannot take focus. */
+		undrawn: [] as IFakeRow[],
 	};
 	const host = {
 		remembered: () => state.remembered,
@@ -263,7 +286,11 @@ function keeperHost(initial: IFakeRow[], focusedIndex: number, all: IFakeRow[] =
 		focusIsFree: () => state.active === null,
 		rows: () => state.rows,
 		activeRows: () => state.all,
-		focusRow: (row: IFakeRow) => state.calls.push(`row:${String(row.key)}`),
+		focusRow: (row: IFakeRow, options?: { scroll?: boolean }) => {
+			state.calls.push(`row:${String(row.key)}`);
+			state.focusOptions.push(options);
+			if (!state.undrawn.includes(row)) state.active = row.el;
+		},
 		focusHolder: () => state.calls.push('holder'),
 	};
 	return { state, host };
@@ -293,6 +320,21 @@ test('replacing the rows without the row alone on the last page focuses the row 
 	// The replace falls back to page 2 in the same render.
 	redraw(createRowFocusKeeper(host), state, all.slice(10, 20), all.slice(0, 20));
 	assert.deepEqual(state.calls, ['row:20']);
+});
+
+test('the keeper refocuses a row after a redraw without scrolling it, so a user who scrolled away keeps the viewport', () => {
+	const { state, host } = keeperHost(fakeRows(1, 2, 3), 1);
+	redraw(createRowFocusKeeper(host), state, fakeRows(1, 2, 3));
+	assert.deepEqual(state.calls, ['row:2']);
+	assert.deepEqual(state.focusOptions, [{ scroll: false }]);
+});
+
+test('when the row to refocus is not drawn (scrolled far off), the keeper focuses the row holder instead', () => {
+	const { state, host } = keeperHost(fakeRows(1, 2, 3), 1);
+	const next = fakeRows(1, 2, 3);
+	state.undrawn = [next[1]];
+	redraw(createRowFocusKeeper(host), state, next);
+	assert.deepEqual(state.calls, ['row:2', 'holder']);
 });
 
 test('deleting the row alone on the last page waits for the page fallback, then focuses the row before it', () => {
