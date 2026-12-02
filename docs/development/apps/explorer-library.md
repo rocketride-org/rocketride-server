@@ -101,7 +101,9 @@ shell's `Banner`, which announces assertively.
 
 ## Tests
 
-The suites sit next to their source and run under `./builder shared:test`.
+The suites sit next to their source and run under `./builder shared:test`,
+which first typechecks them with `apps/shared/tsconfig.test.json` (the
+package's own `tsconfig.json` excludes test files).
 The shared test stub (`apps/shared/scripts/stub-shell.cjs`) serves the
 shell's identity `typedToolChannel`, its op client and server, and a
 `ConnectionManager` with no client, so the bridge and ops run in node.

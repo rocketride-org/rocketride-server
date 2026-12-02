@@ -281,7 +281,7 @@ describe('log', () => {
 		await loadSavedConnections(fakeStore(readError).client);
 		const writeError = new Error('disk full');
 		const fake = fakeStore([]);
-		(fake.client as { fsWriteJson: () => Promise<void> }).fsWriteJson = async () => { throw writeError; };
+		fake.client.fsWriteJson = async () => { throw writeError; };
 		await loadSavedConnections(fake.client);
 		upsertSavedConnection(PIPE);
 		await new Promise((resolve) => setImmediate(resolve));
