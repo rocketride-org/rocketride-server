@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-11-30T23:31:32.030Z
-// Source commit: d66a5ba5cf085f22c641e411b1385e674b7e6544
+// Generated:     2026-12-02T01:14:20.201Z
+// Source commit: 35980340382fb29f00bd4ad8a259dfe9daf38353
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -1366,6 +1366,135 @@ export interface CreditPack {
     credits: number;
     /** Human-readable label, e.g. "55k credits (10% bonus)". */
     nickname: string;
+}
+/**
+ * MIT License
+ *
+ * Copyright (c) 2026 Aparavi Software AG
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+/**
+ * Keyring credential type definitions for the RocketRide TypeScript SDK.
+ *
+ * A node that reaches an outside service declares a credential type; each
+ * person picks one keyring credential per node of a pipeline, and the
+ * `.pipe` names none. These are the shapes the `rrext_credentials` command's
+ * subcommands take and answer with. No answer here ever carries a secret;
+ * only the secret fields a person sends to `create` or `update` do.
+ */
+/** Whose credential it is: the person's own, their home team's, or the org's. */
+export type CredentialScope = "user" | "team" | "org";
+/** Whether a credential can be used now: an OAuth credential may need a new sign-in. */
+export type CredentialStatus = "active" | "disabled" | "auth_required";
+/** A keyring credential as a person may see it: everything but its fields and secret. */
+export interface CredentialSummary {
+    /** The keyring row id; picks point at it, so a rename changes nothing. */
+    id: string;
+    /** Whose credential it is. */
+    scope: CredentialScope;
+    /** The owner's display name (the person, the team or the org), or its id when the server has no name for it. */
+    scopeName: string;
+    /** The credential type (a provider of the egress catalog, such as `qdrant`). */
+    type: string;
+    /** The name its owner gave it. */
+    name: string;
+    /** The upstream origin it names, or '' when the provider's fixed origin applies. */
+    origin: string;
+    /** Whether it can be used now. */
+    status: CredentialStatus;
+}
+/** One node's credential for the calling person, as the server resolves it. */
+export interface NodeCredentialState {
+    /** The node's component id in the `.pipe`. */
+    nodeId: string;
+    /** The credential type the node declares. */
+    type: string;
+    /** The credential the person picked for this node, when they picked one (`state` says whether it is usable). */
+    pickId?: string;
+    /** The scopes the node asks for, resolved from its config (empty until approvals arrive). */
+    scopes: string[];
+    /** Picked and usable; nothing usable picked; or picked with scopes beyond the approval. */
+    state: "satisfied" | "missing" | "scope_upgrade";
+}
+/** What adding a credential sends: non-secret fields and secret fields apart. */
+export interface CreateCredentialParams {
+    /** The credential type. */
+    type: string;
+    /** Whose credential it becomes: `team` is the caller's home team, `org` their org. */
+    scope: CredentialScope;
+    /** The name people choose it by. */
+    name: string;
+    /** The non-secret fields, keyed by the field's path. */
+    fields?: Record<string, unknown>;
+    /** The secret fields, keyed by the field's path, each non-empty; the keyring seals them together. */
+    secretFields: Record<string, string>;
+    /** The upstream origin it names (`https://host[:port]`), when the type has no fixed one. */
+    origin?: string;
+}
+/** A credential as the person's credential list shows it: the summary, its non-secret fields, and whether they may change it. */
+export interface CredentialRecord extends CredentialSummary {
+    /** The non-secret fields, keyed by the field's path. */
+    fields: Record<string, unknown>;
+    /** The scopes the credential holds (an OAuth grant's, a key's tier). */
+    scopes: string[];
+    /** When it was added, ISO 8601 in UTC, or null when the keyring does not know. */
+    createdAt: string | null;
+    /** When it last changed, ISO 8601 in UTC, or null when the keyring does not know. */
+    updatedAt: string | null;
+    /** Whether the person may change or delete it: their own always, their home team's as its team admin, the org's as an org admin. */
+    canEdit: boolean;
+}
+/** Which of the person's credentials a list answers: each filter is optional. */
+export interface CredentialListFilter {
+    /** Only credentials of this type. */
+    type?: string;
+    /** Only the person's own, their home team's or the org's. */
+    scope?: CredentialScope;
+    /** Only credentials in this status. */
+    status?: CredentialStatus;
+}
+/** What changing a credential sends: each change is optional, at least one is given. */
+export interface UpdateCredentialParams {
+    /** A new name. */
+    name?: string;
+    /** New non-secret fields, replacing the old. */
+    fields?: Record<string, unknown>;
+    /** New secret fields, replacing the old, each non-empty; the keyring seals them together. */
+    secretFields?: Record<string, string>;
+    /** A new upstream origin; '' is the type's fixed one. */
+    origin?: string;
+    /** Enable or disable it (`auth_required` is the keyring's to set). */
+    status?: "active" | "disabled";
+}
+/** The result of a credential's test: one cheap request the keyring runs against the provider. */
+export interface CredentialTestResult {
+    /** Whether the provider accepted the credential (no verdict when `available` is false). */
+    ok: boolean;
+    /**
+     * Whether the credential's type has a test at all: false while the catalog
+     * names none, and `ok` then says nothing about the credential. Absent from
+     * a server that predates it.
+     */
+    available?: boolean;
+    /** What the test found or why it failed, in words a person reads. */
+    message?: string;
 }
 /**
  * One billing plan of a listing's `billing.plans` — the Stripe-shaped pricing
@@ -4788,6 +4917,75 @@ declare class BillingApi {
         url: string;
     }>;
 }
+declare class CredentialsApi {
+    /** @param client - The parent RocketRideClient that owns this namespace. */
+    constructor(client: RocketRideClient);
+    /**
+     * Lists the active credentials of one type the person may pick.
+     *
+     * @param type - The credential type a node declares (such as `qdrant`).
+     * @returns Their own credentials first, then their home team's, then the org's.
+     */
+    usable(type: string): Promise<CredentialSummary[]>;
+    /**
+     * Reads the person's credential for one node of a dev pipeline.
+     *
+     * @param projectId - The pipeline's project id.
+     * @param nodeId - The node's component id in the pipeline.
+     * @param type - The credential type the node declares.
+     * @returns The node's state: `satisfied` when a usable credential is picked, else `missing`.
+     */
+    state(projectId: string, nodeId: string, type: string): Promise<NodeCredentialState>;
+    /**
+     * Picks a credential for the person's use of one node of a dev pipeline, replacing an earlier pick.
+     * The server refuses a credential the person may not use.
+     *
+     * @param projectId - The pipeline's project id.
+     * @param nodeId - The node's component id in the pipeline.
+     * @param credentialId - The credential's id, from {@link usable}.
+     */
+    pick(projectId: string, nodeId: string, credentialId: string): Promise<void>;
+    /**
+     * Runs a credential's test: one cheap request to its provider.
+     *
+     * @param credentialId - A credential the person may use.
+     * @returns Whether the provider accepted it, and why not; `available: false` when its type has no test yet.
+     */
+    test(credentialId: string): Promise<CredentialTestResult>;
+    /**
+     * Adds a credential for the person, their home team or their org. A team
+     * credential needs `team.admin` on the home team, an org credential an org admin.
+     *
+     * @param params - The type, scope, name, non-secret fields and secret fields.
+     * @returns The new credential's summary; it never carries a secret.
+     */
+    create(params: CreateCredentialParams): Promise<CredentialSummary>;
+    /**
+     * Lists every credential the person can see, whatever its status: their own,
+     * their home team's and the org's, with whether they may change each.
+     *
+     * @param filter - Only this type, scope or status; each optional.
+     * @returns Their own first, then their home team's, then the org's; none carries a secret.
+     */
+    list(filter?: CredentialListFilter): Promise<CredentialRecord[]>;
+    /**
+     * Changes a credential: renames it, seals new secret fields, changes its
+     * destination or fields, or enables or disables it. Their own needs no role,
+     * the home team's `team.admin` on it, the org's an org admin; the server
+     * refuses any other with one message.
+     *
+     * @param credentialId - The credential's id, from {@link list}.
+     * @param changes - What changes; at least one.
+     * @returns The credential as it now is; it never carries a secret.
+     */
+    update(credentialId: string, changes: UpdateCredentialParams): Promise<CredentialRecord>;
+    /**
+     * Deletes a credential and every pick of it. The same roles as {@link update}.
+     *
+     * @param credentialId - The credential's id, from {@link list}.
+     */
+    delete(credentialId: string): Promise<void>;
+}
 /**
  * Constructor shape of the `Sequelize` class, injected by the caller so the
  * RocketRide client never statically (runtime) imports the `sequelize`
@@ -7443,6 +7641,17 @@ export declare class RocketRideClient extends DAPClient {
      * ```
      */
     get billing(): BillingApi;
+    /**
+     * Lazily-initialised credentials API namespace: the signed-in person's
+     * keyring, picking a credential per node and managing their credentials.
+     *
+     * @example
+     * ```typescript
+     * const usable = await client.credentials.usable('qdrant');
+     * await client.credentials.pick(projectId, 'qdrant_1', usable[0].id);
+     * ```
+     */
+    get credentials(): CredentialsApi;
     /**
      * Lazily-initialised database API namespace.
      *
@@ -13963,6 +14172,14 @@ export interface SettingsRichSection {
     order?: number;
     /** Renders the section's whole pane. */
     render: (ctx?: ISettingsRichContext) => React$1.ReactNode;
+    /** Count badge on the section's nav entry (absent = no badge). A group's
+     *  header shows the sum of its members' counts while it is closed. */
+    count?: number;
+    /** 'error' draws the count badge in --rr-color-error (a group's header
+     *  takes it when any member has it). */
+    severity?: "error";
+    /** Leading nav icon (also the glyph the collapsed icon rail shows). */
+    icon?: React$1.ReactNode;
 }
 /** Props for {@link SettingsPage} — everything a host feeds the page. */
 export interface SettingsPageProps {
@@ -14008,6 +14225,46 @@ interface CheckoutFlowProps {
  * billing API.
  */
 export declare const CheckoutFlow: React$1.FC<CheckoutFlowProps>;
+/** A registered source of rich settings sections. */
+export interface SettingsSectionSource {
+    /** Stable id; registering the same id again replaces the earlier source. */
+    id: string;
+    /** The source's sections right now (read again after every change it reports). */
+    getSections(): readonly SettingsRichSection[];
+    /**
+     * Starts listening for changes to {@link getSections}; called when the
+     * first settings page mounts (or when the source registers while one is
+     * mounted).
+     *
+     * @param onChange - Called whenever the sections change.
+     * @returns Stops listening (the last settings page unmounted, or the source left).
+     */
+    subscribe(onChange: () => void): () => void;
+}
+/**
+ * Registers a source of rich settings sections. Re-registering an id
+ * replaces the previous source (idempotent for module-scope registrations
+ * that run again on a remount).
+ *
+ * @param source - The source.
+ * @returns Unregister function: removes the source and its sections.
+ */
+export declare function registerSettingsSections(source: SettingsSectionSource): () => void;
+/**
+ * Every registered source's sections, merged in registration order. The
+ * array is stable between changes (a `useSyncExternalStore` snapshot).
+ *
+ * @returns The merged sections.
+ */
+export declare function getRegisteredSettingsSections(): readonly SettingsRichSection[];
+/**
+ * Subscribes a settings page to section changes. The first subscriber
+ * attaches every source; the last one leaving detaches them.
+ *
+ * @param onChange - Called whenever any source's sections change.
+ * @returns Unsubscribe function.
+ */
+export declare function onRegisteredSettingsSectionsChanged(onChange: () => void): () => void;
 /** The bus surface the client needs (realm or root ConnectionManager). */
 export interface IWorkspaceFsBus {
     request(op: string, params: unknown): Promise<unknown>;
