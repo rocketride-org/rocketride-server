@@ -1189,3 +1189,49 @@ class TestReasoningLookup:
     def test_candidates_are_ordered_and_unique(self):
         assert merger._openrouter_name_candidates('openai/gpt-5.2') == ['openai/gpt-5.2', 'gpt-5.2']
         assert merger._openrouter_name_candidates('claude-opus-4-5') == ['claude-opus-4-5', 'claude-opus-4.5']
+
+
+# =============================================================================
+# R270: a node converted to the egress proxy never gets its dropped fields back
+# =============================================================================
+
+
+def _services(tmp_path: Path, text: str) -> Path:
+    """A services file with ``text`` (JSONC, as the real ones are)."""
+    path = tmp_path / 'services.json'
+    path.write_text(text, encoding='utf-8')
+    return path
+
+
+class TestNewProfileFields:
+    def test_a_node_with_a_credentials_block_gets_no_apikey(self, tmp_path):
+        path = _services(
+            tmp_path,
+            '{"credentials": {"type": "xai"}, // the key is the connection\'s\n "preconfig": {"profiles": {}}}',
+        )
+        assert 'apikey' not in sync_models.new_profile_fields({}, path)
+
+    def test_even_a_provider_config_that_names_apikey_does_not_bring_it_back(self, tmp_path):
+        path = _services(tmp_path, '{"credentials": {"type": "nebius"}, "legacy": {"dropped": ["apikey", "base_url"]}}')
+        config = {
+            'extra_profile_fields': {
+                'base_url': 'https://api.tokenfactory.nebius.com/v1/',
+                'apikey': '${ROCKETRIDE_NEBIUS_KEY}',
+                'tier': 'x',
+            }
+        }
+        fields = sync_models.new_profile_fields(config, path)
+        # base_url went into the connection too (legacy.dropped); an unrelated field stays
+        assert fields == {'tier': 'x'}
+
+    def test_a_node_without_credentials_keeps_the_key_placeholder(self, tmp_path):
+        path = _services(tmp_path, '{"preconfig": {"profiles": {}}}')
+        assert sync_models.new_profile_fields({}, path) == {'apikey': ''}
+
+    def test_every_converted_shipped_node_gets_no_apikey_from_a_sync(self):
+        # #3615 converted llm_openai and llm_anthropic; a sync must not re-add their key field
+        repo = Path(__file__).resolve().parents[3]
+        for provider in ('llm_openai', 'llm_anthropic'):
+            path = repo / sync_models._SERVICES_JSON_PATHS[provider]
+            fields = sync_models.new_profile_fields({}, path)
+            assert 'apikey' not in fields, provider
