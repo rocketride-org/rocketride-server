@@ -61,7 +61,13 @@ class IGlobal(IGlobalBase):
 
         self.database = config.database.strip()
 
-        self.client = HydraDBClient(config.api_key.strip(), self.database, base_url=config.base_url.strip())
+        # An API URL of spaces passes the schema's length check: refuse it rather than
+        # quietly calling the default endpoint the caller did not ask for
+        base_url = config.base_url.strip()
+        if not base_url:
+            raise ValueError('hydradb.base_url is blank: set the API URL, or leave it at its default')
+
+        self.client = HydraDBClient(config.api_key.strip(), self.database, base_url=base_url)
 
     def endGlobal(self) -> None:
         """Clear the API key from memory and drop the client."""

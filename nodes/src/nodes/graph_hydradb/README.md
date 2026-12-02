@@ -85,6 +85,15 @@ call may send its own value, which replaces the configured one for that call.
 Separately, `recall_memory` takes its own `max_results` tool argument; when the
 agent passes it, it overrides both and is subject to the same clamp.
 
+### API URL
+
+**API URL** is the HydraDB endpoint the node calls, `https://api.hydradb.com` by
+default. Change it only to reach a HydraDB endpoint other than the public one,
+for example a private deployment at `https://hydradb.example.internal`. It is the
+control's own setting: the engine's environment is never read for it. A value
+that is blank after trimming fails the node's start rather than falling back to
+the default.
+
 ## Authentication
 
 Provide a HydraDB API key in **API Key**, or make `HYDRA_DB_API_KEY` available

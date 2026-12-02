@@ -311,6 +311,16 @@ def test_iglobal_takes_the_api_url_from_its_config(node, monkeypatch):
     assert g.client.base_url == 'https://eu.hydradb.example'
 
 
+def test_iglobal_refuses_a_blank_api_url(node):
+    """An API URL of spaces is refused at start; it never falls back to the default endpoint."""
+    g = node.iglobal_mod.IGlobal()
+    g.glb = SimpleNamespace(
+        logicalType='db_hydradb', connConfig={'api_key': 'k', 'database': 'acme', 'base_url': '   '}
+    )
+    with pytest.raises(ValueError, match='base_url is blank'):
+        g.beginGlobal()
+
+
 def test_iglobal_defaults_to_the_public_api_whatever_the_environment(node, monkeypatch):
     """With no API URL configured the client talks to HydraDB's public endpoint; the env is not read."""
     monkeypatch.setenv('HYDRA_DB_BASE_URL', 'https://from-the-engine-env.example')
