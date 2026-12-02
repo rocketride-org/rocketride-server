@@ -26,6 +26,9 @@ import pytest
 from rocketlib.config import ConfigError
 
 from ai.common.schema import Question
+from ai.egress.client import PLACEHOLDER_KEY
+
+from test._egress import egress_credential
 
 from test.framework.replicas import NODES_DIR, Call, Owner, Replica, ReplicaServer, run
 
@@ -33,7 +36,10 @@ from test.framework.replicas import NODES_DIR, Call, Owner, Replica, ReplicaServ
 
 NODE_DIR = NODES_DIR / 'llm_openai'
 NODE_ID = 'llm_1'
-ALICE = Owner(orgId='org-a', userId='alice', config=(('model', 'gpt-4o'), ('apikey', 'sk-test')))
+ALICE = Owner(orgId='org-a', userId='alice', config=(('model', 'gpt-4o'),))
+
+#: The node's connection at the egress proxy, as the IGlobal's ``self.server.credential()`` returns it
+CREDENTIAL = egress_credential('http://127.0.0.1:7480/h/openai/v1')
 
 #: Every request the provider received: the values the call bound
 SENT: list = []
@@ -109,9 +115,15 @@ def _answers(outputs):
 
 
 def _replica(server):
-    """A replica of the node; its IGlobal's endpoint bag is the harness's (the chat never writes it)."""
+    """
+    A replica of the node; its IGlobal's endpoint bag is the harness's (the chat never writes it).
+
+    The harness runs no egress proxy, so the IGlobal's ``self.server`` hands
+    out the tests' connection, as the engine's does for a node with a credential.
+    """
     replica = Replica(server, NODE_DIR, 'llm_openai', NODE_ID)
     replica._global_class.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
+    replica._global_class.server = SimpleNamespace(credential=lambda: CREDENTIAL)
     return replica
 
 
@@ -141,7 +153,9 @@ def test_one_control_serves_two_models_and_two_temperatures_without_a_rebuild():
         {'model': 'gpt-4o', 'max_tokens': 16384, 'temperature': 0},
     ]
     assert len(BUILT) == 1, 'the client is built once, from the environment'
-    assert BUILT[0].kwargs['api_key'] == 'sk-test'
+    # On the connection at the proxy, with no key of the node's own
+    assert BUILT[0].kwargs['base_url'] == CREDENTIAL.url
+    assert BUILT[0].kwargs['api_key'] == PLACEHOLDER_KEY
 
 
 def test_two_replicas_answer_as_one_does():
@@ -173,7 +187,5 @@ def test_a_parameter_read_through_the_control_config_raises():
             for key in ('model', 'temperature'):
                 with pytest.raises(ConfigError, match=f'"{key}" is a parameter'):
                     glb.config[key]
-            # What the environment decides stays the control's
-            assert glb.config['apikey'] == 'sk-test'
         finally:
             replica.end()

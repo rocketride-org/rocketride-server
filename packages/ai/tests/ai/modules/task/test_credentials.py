@@ -216,13 +216,16 @@ class _Keyring:
 class _Egress:
     """The running egress service, as far as a control reads it: each node's value, and every forget."""
 
+    #: The types it serves: the tests' store's, and the LLM nodes'
+    SERVED = ('qdrant', 'openai', 'anthropic')
+
     def __init__(self) -> None:
         self.forgotten: List[str] = []
 
     def credential_value(self, control_id, node_id, provider, scopes=(), runtime='spawn'):
         # A node whose id or scopes no label carries, refused as the service refuses it
         Label.for_control(control_id, node_id, tuple(scopes))
-        if provider != 'qdrant':
+        if provider not in self.SERVED:
             raise ValueError(f'The egress proxy knows no {provider!r} credential type')
         return {
             'node': node_id,
@@ -1492,3 +1495,52 @@ async def test_a_literal_scope_field_runs_end_to_end_beside_a_field_no_scope_rea
         await _start(_proxied(), pipeline, user='user-b')
     assert refused.value.code == TaskError.AUTH_REQUIRED
     assert refused.value.wire_fields()['missing'][0]['scopes'] == ['stinky']
+
+
+# =============================================================================
+# THE LLM NODES: A KEY OF THEIR CONNECTION'S, NEVER THEIR OWN
+# =============================================================================
+
+#: The LLM nodes that reach their providers through a connection, and the type each declares
+#: (``"credentials": {"type": ...}`` in nodes/src/nodes/<node>/services.json): no scopes.
+LLMS = {'llm_openai': 'openai', 'llm_anthropic': 'anthropic'}
+
+
+@pytest.fixture
+def llms(catalog, monkeypatch):
+    """The two LLM nodes beside the catalog's: a model leaf and the credentials block of their service."""
+    for provider in LLMS:
+        monkeypatch.setitem(sharing.DEFAULTS, provider, {'model': 'gpt-4o'})
+        monkeypatch.setitem(sharing.PATHS, provider, f'nodes.{provider}')
+        monkeypatch.setitem(sharing.CLASSES, provider, ['llm'])
+    base = rocketlib.getServiceDefinition
+
+    def definition(provider):
+        declared = base(provider)
+        if provider in LLMS:
+            declared['credentials'] = {'type': LLMS[provider]}
+        return declared
+
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', definition)
+    monkeypatch.setattr(node_config, 'node_schema', lambda provider: None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('provider, kind', sorted(LLMS.items()))
+async def test_an_llm_node_with_no_connection_chosen_cannot_start(catalog, engines, llms, provider, kind):
+    """A connection of the node's type exists and nobody chose it: the run is refused naming the node."""
+    ring = _Keyring(AccountRef('row-9', 'user', kind, 'llm', '', {}, ()))
+    set_keyring_backend(ring)
+    llm = {'id': 'llm_1', 'provider': provider, 'config': {}, 'input': [{'lane': 'questions', 'from': 'webhook_1'}]}
+    ts = _proxied()
+    try:
+        with pytest.raises(TaskError) as refused:
+            await _start(ts, _pipeline(extra=llm))
+    finally:
+        set_keyring_backend(None)
+
+    assert refused.value.code == TaskError.AUTH_REQUIRED
+    missing = [{'node': 'llm_1', 'type': kind, 'reason': REASON_NOT_CHOSEN, 'scopes': []}]
+    assert refused.value.wire_fields() == {'missing': missing, 'pipelineKey': DEV_KEY}
+    assert '"llm_1"' in str(refused.value) and REASON_NOT_CHOSEN in str(refused.value)
+    assert len(ts._task_control) == 0 and len(ts._engines) == 0

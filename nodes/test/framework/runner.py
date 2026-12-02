@@ -22,6 +22,8 @@
 # =============================================================================
 
 import json
+import os
+import re
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -29,6 +31,29 @@ from typing import Any, Dict, List, Optional, Tuple
 from .discovery import NodeTestConfig, TestCase, get_node_test_config
 from .pipeline import PipelineBuilder
 from .expectations import ExpectationValidator, ExpectationError
+
+#: A field value naming an environment variable: ``${NAME}``, the whole value.
+_ENV_VALUE = re.compile(r'^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$')
+
+
+def _from_env(fields: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Read a connection's fields, a ``${NAME}`` value from the environment.
+
+    A live test's key is the tester's own, so ``test.connection`` names its
+    variable; the test group's ``requires`` skips the group when it is unset.
+
+    Args:
+        fields: The fields as ``test.connection`` writes them.
+
+    Returns:
+        The fields, each ``${NAME}`` replaced by the variable's value ('' when unset).
+    """
+    resolved = {}
+    for name, value in fields.items():
+        match = _ENV_VALUE.match(value) if isinstance(value, str) else None
+        resolved[name] = os.environ.get(match.group(1), '') if match else value
+    return resolved
 
 
 class NodeTestRunner:
@@ -109,8 +134,9 @@ class NodeTestRunner:
         A node's config names no connection: each level chooses one per
         node, and a run with none is refused. So the test adds a connection
         of the node's type to the keyring (its fields and secret fields are
-        the node's ``test.connection``) and chooses it at the person's own
-        level, under the key the pipeline's dev run reads its choices under.
+        the node's ``test.connection``, a ``${NAME}`` value read from the
+        environment) and chooses it at the person's own level, under the key
+        the pipeline's dev run reads its choices under.
 
         Args:
             pipeline: The pipeline about to start (``project_id``, ``components``).
@@ -126,8 +152,8 @@ class NodeTestRunner:
                 type=block['type'],
                 scope='user',
                 name=f'test-{uuid.uuid4().hex[:12]}',
-                fields=connection.get('fields') or {},
-                secret_fields=connection.get('secretFields') or {},
+                fields=_from_env(connection.get('fields') or {}),
+                secret_fields=_from_env(connection.get('secretFields') or {}),
             )
             self._connections.append(created['id'])
             await self.client.credentials.choose(

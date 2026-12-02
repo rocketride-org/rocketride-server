@@ -617,11 +617,16 @@ def _validate_conn(monkeypatch, env=None, schemas=False):
     return _make_conn(account_info=SimpleNamespace(userId='user-1', devTeam='', organization=None))
 
 
-def _openai(component_id, model_ref, apikey_ref):
-    """An llm_openai component in the property model: a custom model id and a key, both references."""
+def _keyed_llm(component_id, model_ref, apikey_ref):
+    """
+    An llm_xai component in the property model: a custom model id and a key, both references.
+
+    A node whose key is a secret leaf of its own config (llm_openai's is its
+    connection's, so its config holds none).
+    """
     return {
         'id': component_id,
-        'provider': 'llm_openai',
+        'provider': 'llm_xai',
         'config': {'model': 'custom', 'custom': {'customModel': model_ref}, 'apikey': apikey_ref},
     }
 
@@ -1111,15 +1116,15 @@ def _spy_validator(monkeypatch):
 @pytest.mark.asyncio
 async def test_on_rrext_validate_engine_returns_submitted_config(monkeypatch):
     """The engine's own validator: the reply matches validating the submitted config directly."""
-    if not cmd_misc.node_schema('llm_openai'):
-        pytest.skip('llm_openai service definition is not loaded')
+    if not cmd_misc.node_schema('llm_xai'):
+        pytest.skip('llm_xai service definition is not loaded')
     from rocketlib import resolveSecureParameters
 
     direct = cmd_misc.validatePipeline
     calls = _spy_validator(monkeypatch)
     conn = _validate_conn(monkeypatch, schemas=True)
-    literal = {'id': 'llm_3', 'provider': 'llm_openai', 'config': {'model': 'gpt-5.4', 'apikey': 'typed-literal'}}
-    components = [_openai('llm_1', CUSTOM_MODEL_REF, SERVICE_TOKEN_REF), _llm('llm_2', 'llm_opnai'), literal]
+    literal = {'id': 'llm_3', 'provider': 'llm_xai', 'config': {'model': 'grok-3', 'apikey': 'typed-literal'}}
+    components = [_keyed_llm('llm_1', CUSTOM_MODEL_REF, SERVICE_TOKEN_REF), _llm('llm_2', 'llm_opnai'), literal]
 
     reply = await _reply(conn, {'version': 1, 'components': components})
 
@@ -1145,20 +1150,20 @@ async def test_on_rrext_validate_engine_returns_submitted_config(monkeypatch):
     assert llm_1['config']['custom']['customModel'] == CUSTOM_MODEL_REF
     assert llm_2['config']['openai-4o-mini']['apikey'] == SERVICE_TOKEN_REF
     assert llm_2['config']['note'] == f'served from {SERVICE_TOKEN_REF}'
-    assert llm_3['config']['model'] == 'gpt-5.4'
+    assert llm_3['config']['model'] == 'grok-3'
 
 
 @pytest.mark.asyncio
 async def test_on_rrext_validate_engine_single_component_returns_submitted_config(monkeypatch):
     """The engine's single-component validator, stopped by an unknown model id before any node code runs."""
-    if not cmd_misc.node_schema('llm_openai'):
-        pytest.skip('llm_openai service definition is not loaded')
+    if not cmd_misc.node_schema('llm_xai'):
+        pytest.skip('llm_xai service definition is not loaded')
     from rocketlib import resolveSecureParameters
 
     direct = cmd_misc.validatePipeline
     calls = _spy_validator(monkeypatch)
     conn = _validate_conn(monkeypatch, schemas=True)
-    component = _openai('llm_1', CUSTOM_MODEL_REF, SERVICE_TOKEN_REF)
+    component = _keyed_llm('llm_1', CUSTOM_MODEL_REF, SERVICE_TOKEN_REF)
     component['config']['model'] = 'no-such-model'
 
     reply = await _reply(conn, {'version': 1, 'component': component})

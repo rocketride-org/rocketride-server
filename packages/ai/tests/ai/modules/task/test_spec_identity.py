@@ -44,9 +44,11 @@ from typing import Any, Dict, Tuple
 import pytest
 import rocketlib
 
+from ai.egress.keyring import AccountRef, set_keyring_backend
 from ai.modules.task.task_server import _require_converted
 
 from . import test_task_engine_sharing as sharing
+from .test_credentials import _Egress, _Keyring
 from .test_stack_index import _renamed, needs_engine
 from .test_task_engine_sharing import _pipeline, _server, _start
 
@@ -140,13 +142,46 @@ async def _control_with_env(merged_env: Dict[str, str], pipeline: Dict[str, Any]
 # =============================================================================
 
 #: The current flat form of an OpenAI LLM on GPT-5.4: the selector value at its path, defaults never written.
-CURRENT_LLM = {'model': 'gpt-5.4', 'apikey': 'sk-test'}
+#: It holds no key: the node reaches OpenAI through its connection.
+CURRENT_LLM = {'model': 'gpt-5.4'}
 
-#: The same configuration as the old editor stored it: a profile name and a profile-named block.
+#: The same configuration as the old editor stored it: a profile name and a profile-named block,
+#: with the key the node held then, which the conversion drops.
 LEGACY_LLM_BLOCK = {'profile': 'openai-5-4', 'openai-5-4': {'apikey': 'sk-test'}}
 
 #: The same again with the profile's key written flat beside the profile name.
 LEGACY_LLM_FLAT = {'profile': 'openai-5-4', 'apikey': 'sk-test'}
+
+#: The connection every person chose for the LLM node.
+OPENAI_ROW = AccountRef('row-openai', 'user', 'openai', 'llm', '', {}, ())
+
+
+@pytest.fixture
+def openai_connection():
+    """A keyring in which every person chose OPENAI_ROW for every node; removed after."""
+    ring = _Keyring(OPENAI_ROW, everyone=OPENAI_ROW.row_id)
+    set_keyring_backend(ring)
+    yield ring
+    set_keyring_backend(None)
+
+
+async def _proxied_keys(ts, pipeline: Dict[str, Any]) -> Tuple[str, str]:
+    """
+    The engine key and the global key a start on ``ts`` computes for ``pipeline``.
+
+    The LLM node declares a credential, whose value names its control, so
+    the global key of each control is its own: the forms are started on one
+    server, where the same spec is the same control.
+
+    Args:
+        ts: A server running the egress proxy.
+        pipeline: The spec.
+
+    Returns:
+        ``(engine key, global key)``.
+    """
+    control = await _start(ts, pipeline)
+    return control.task.engine_key, control.global_key
 
 
 def _llm_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
@@ -179,7 +214,7 @@ def _llm_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
 
 @needs_definitions
 @pytest.mark.asyncio
-async def test_an_old_format_spec_converts_to_the_current_ones_engine_key_and_global_key(engines):
+async def test_an_old_format_spec_converts_to_the_current_ones_engine_key_and_global_key(engines, openai_connection):
     """The start door converts the old format first: what runs, and both keys, are the current spec's."""
     # The old forms are old (the door rewrites them) and the current form is
     # current (left as written), each converting to the current config
@@ -191,9 +226,11 @@ async def test_an_old_format_spec_converts_to_the_current_ones_engine_key_and_gl
         assert converted.pipeline['components'][1]['config'] == CURRENT_LLM
 
     # Started, every form computes the current spec's two keys
-    expected = await _keys(current)
-    assert await _keys(_llm_pipeline(LEGACY_LLM_BLOCK)) == expected
-    assert await _keys(_llm_pipeline(LEGACY_LLM_FLAT)) == expected
+    ts = _server()
+    ts._egress = _Egress()
+    expected = await _proxied_keys(ts, current)
+    assert await _proxied_keys(ts, _llm_pipeline(LEGACY_LLM_BLOCK)) == expected
+    assert await _proxied_keys(ts, _llm_pipeline(LEGACY_LLM_FLAT)) == expected
 
 
 # =============================================================================
