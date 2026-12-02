@@ -15,17 +15,25 @@ const both = { activatable: true, selectable: true };
 
 // ── keyboardGridAttributes ───────────────────────────────────────────────────
 
-test('a grid without keyboard props keeps a plain container', () => {
+test('a grid without keyboard props adds no container attributes', () => {
 	assert.deepEqual(keyboardGridAttributes({ activatable: false, selectable: false, label: 'People' }), {});
 });
 
-test('an activate handler makes the container a grid named by its title', () => {
-	assert.deepEqual(keyboardGridAttributes({ activatable: true, selectable: false, label: 'People' }), { role: 'grid', 'aria-label': 'People' });
-	assert.deepEqual(keyboardGridAttributes({ activatable: true, selectable: false }), { role: 'grid' });
+test('an activate handler names the grid by its title', () => {
+	assert.deepEqual(keyboardGridAttributes({ activatable: true, selectable: false, label: 'People' }), { 'aria-label': 'People' });
+	assert.deepEqual(keyboardGridAttributes({ activatable: true, selectable: false }), {});
 });
 
-test('a selectable grid is a multiselectable grid', () => {
-	assert.deepEqual(keyboardGridAttributes({ activatable: false, selectable: true }), { role: 'grid', 'aria-multiselectable': true });
+test('a selectable grid is multiselectable', () => {
+	assert.deepEqual(keyboardGridAttributes({ activatable: false, selectable: true }), { 'aria-multiselectable': true });
+});
+
+test('the attributes never set role: Tabulator owns role="grid", and React removing it would strip the grid role', () => {
+	for (const activatable of [false, true]) {
+		for (const selectable of [false, true]) {
+			assert.equal('role' in keyboardGridAttributes({ activatable, selectable, label: 'People' }), false);
+		}
+	}
 });
 
 // ── classifyRowKey ───────────────────────────────────────────────────────────

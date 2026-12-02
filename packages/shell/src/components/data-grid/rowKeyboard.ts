@@ -38,9 +38,12 @@ export interface IRowFocus {
 	key: unknown;
 }
 
-/** Container attributes of a grid with keyboard rows. */
+/**
+ * Container attributes of a grid with keyboard rows. No `role`: Tabulator
+ * sets role="grid" on every grid element itself, and a role React set would
+ * be removed again (taking Tabulator's with it) once the props went away.
+ */
 export interface IKeyboardGridAttributes {
-	role?: 'grid';
 	'aria-label'?: string;
 	'aria-multiselectable'?: true;
 }
@@ -48,8 +51,9 @@ export interface IKeyboardGridAttributes {
 const MOVE_KEYS: readonly string[] = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'];
 
 /**
- * The grid container's ARIA attributes. Keyboard rows are opt-in: a grid
- * with neither an activate handler nor selection keeps a plain container.
+ * The grid container's ARIA attributes beyond Tabulator's role="grid".
+ * Keyboard rows are opt-in: a grid with neither an activate handler nor
+ * selection gets none.
  *
  * @param opts - Whether Enter activates, whether rows are selectable, and the grid's title.
  * @returns The attributes to spread on the container (empty for a plain grid).
@@ -57,7 +61,6 @@ const MOVE_KEYS: readonly string[] = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDow
 export function keyboardGridAttributes(opts: { activatable: boolean; selectable: boolean; label?: string }): IKeyboardGridAttributes {
 	if (!opts.activatable && !opts.selectable) return {};
 	return {
-		role: 'grid',
 		...(opts.label !== undefined ? { 'aria-label': opts.label } : {}),
 		...(opts.selectable ? { 'aria-multiselectable': true } : {}),
 	};

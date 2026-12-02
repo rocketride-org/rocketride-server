@@ -69,8 +69,9 @@ import { FilterStrip } from './FilterStrip';
 import type { IGridFilterDef } from './FilterStrip';
 import type { IDataGridPersistence } from './persistence';
 import { createMessageGridPersistence } from './gridConfigChannel';
-import { classifyRowKey, keyboardGridAttributes, nextRowIndex, pageStep, resolveFocusIndex, retainedRowIndexes } from './rowKeyboard';
-import type { IRowFocus } from './rowKeyboard';
+import { keyboardGridAttributes, pageStep } from './rowKeyboard';
+import { createRowFocusKeeper, createSelectionSync, focusRow, rowFocusOf, runRowKey, selectableRowFormatter } from './rowKeyboardWiring';
+import type { IRowKeyContext, RememberedRowFocus } from './rowKeyboardWiring';
 
 // One lazy shared message adapter backs every grid that supplies only a
 // tableId — the adapter caches per table, so sharing is safe, and laziness
@@ -224,10 +225,10 @@ export interface IDataGridProps<Row extends Record<string, unknown>> {
 	onRowClick?: (row: Row) => void;
 	/**
 	 * Enter on the focused row. Setting this or `selectable` turns on
-	 * keyboard rows: the grid takes role="grid", and Arrow Up/Down, Page
-	 * Up/Down and Home/End (also with Ctrl) move focus between the displayed
-	 * rows. Pass the `onRowClick` handler too when Enter should do what a
-	 * click does.
+	 * keyboard rows: Arrow Up/Down, Page Up/Down and Home/End (also with
+	 * Ctrl) move focus between the displayed rows, a click focuses its row,
+	 * and tabbing back into the grid resumes from the row focused last. Pass
+	 * the `onRowClick` handler too when Enter should do what a click does.
 	 */
 	onRowActivate?: (row: Row) => void;
 	/**
@@ -239,7 +240,9 @@ export interface IDataGridProps<Row extends Record<string, unknown>> {
 	/**
 	 * The selected rows after each change. A data replace keeps the rows
 	 * whose Tabulator index value (`id` unless `options.index` names another
-	 * field) is still present, and reports only when the set changed.
+	 * field) is still present, and reports only when the set changed. A
+	 * local page turn keeps the selection; a remote (`fetchPage`) page turn
+	 * replaces the rows, so it reports the selection empty.
 	 */
 	onSelectionChange?: (rows: Row[]) => void;
 	/** Remote load failure (prior rows are kept; an overlay shows briefly). */
@@ -569,20 +572,22 @@ function displayRows(table: Tabulator): RowComponent[] {
 }
 
 /**
- * Scroll a row into view, then give it DOM focus. Rows are focusable but
- * never tab stops: the grid's one tab stop stays Tabulator's row holder.
+ * What a key press on the grid sees, for the keyboard-row dispatch.
  *
- * @param row - The row to focus.
+ * @param table - The grid's Tabulator instance.
+ * @param container - The grid element.
+ * @param target - The element the key was pressed on.
+ * @param remembered - The row that last took focus.
+ * @param opts - Whether Enter activates and Space toggles.
+ * @returns The context, or null when the target is neither a row nor the row holder.
  */
-function focusRow(row: RowComponent): void {
-	void row.scrollTo('nearest', false).then(
-		() => {
-			const el = row.getElement();
-			el.tabIndex = -1;
-			el.focus({ preventScroll: true });
-		},
-		() => undefined
-	);
+function rowKeyContext(table: Tabulator, container: HTMLElement, target: HTMLElement, remembered: RememberedRowFocus | null, opts: { activatable: boolean; selectable: boolean }): IRowKeyContext<RowComponent> | null {
+	const holder = container.querySelector<HTMLElement>(':scope > .tabulator-tableholder');
+	const isRow = target.classList.contains('tabulator-row');
+	if (!isRow && target !== holder) return null;
+	const rows = displayRows(table);
+	const rowHeight = (isRow ? target : rows[0]?.getElement())?.offsetHeight ?? 0;
+	return { rows, target, isRow, isHolder: !isRow, remembered, ...opts, step: pageStep(holder?.clientHeight ?? 0, rowHeight) };
 }
 
 /**
@@ -634,7 +639,7 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 	// `selectable` as the current instance was built with it.
 	const selectableBuiltRef = useRef(selectable);
 	// The row that last took focus (keyboard rows only).
-	const rowFocusRef = useRef<(IRowFocus & { el: HTMLElement }) | null>(null);
+	const rowFocusRef = useRef<RememberedRowFocus | null>(null);
 	const loadErrorRef = useRef(onLoadError);
 	loadErrorRef.current = onLoadError;
 	// An explicit adapter wins; with only a tableId the grid persists over
@@ -1483,6 +1488,7 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 		const remote = !!fetchRef.current;
 		const persist = !!(tableId && persistenceRef.current);
 		selectableBuiltRef.current = selectable;
+		rowFocusRef.current = null;
 
 		// Seed the display-format map from its persisted blob (Reset layout's
 		// clear() deleted it -> {} -> declared rendering; Clear's sort-only
@@ -1627,14 +1633,7 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 			// Selectable rows carry aria-selected from their first render; the
 			// rowSelected / rowDeselected handlers below keep it current. A
 			// caller's rowFormatter still runs.
-			...(selectable
-				? {
-						rowFormatter: (row: RowComponent) => {
-							row.getElement().setAttribute('aria-selected', String(row.isSelected()));
-							options?.rowFormatter?.(row);
-						},
-					}
-				: {}),
+			...(selectable ? { rowFormatter: selectableRowFormatter<RowComponent>(options?.rowFormatter) } : {}),
 		} as Options;
 
 		// Step 2: create the instance and wire events.
@@ -1742,74 +1741,41 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 		table.on('rowClick', (e, row) => {
 			if (isActionTarget(e as UIEvent)) return;
 			if (selectable) row.toggleSelect();
+			// Keyboard rows: the clicked row becomes the focused row, unless
+			// the click focused a control inside it.
+			const rowEl = row.getElement();
+			if ((selectable || rowActivateRef.current) && !rowEl.contains(document.activeElement)) {
+				rowEl.tabIndex = -1;
+				rowEl.focus({ preventScroll: true });
+			}
 			rowClickRef.current?.(row.getData() as Row);
 		});
 
-		// Keyboard rows: a redraw detaches row elements, so a focused row
-		// loses DOM focus on every data replace, sort, filter, page turn or
-		// deleteRow. Remember it when a render starts and, once the outermost
-		// render completes, refocus the same row by key or its neighbour.
-		let renderDepth = 0;
-		let pendingFocus: IRowFocus | null = null;
-		const captureFocus = (): void => {
-			const focused = rowFocusRef.current;
-			if (!pendingFocus && focused && document.activeElement === focused.el) pendingFocus = { index: focused.index, key: focused.key };
-		};
-		const restoreFocus = (): void => {
-			const prev = pendingFocus;
-			pendingFocus = null;
-			const active = document.activeElement;
-			if (!prev || (active && active !== document.body)) return;
-			const rows = displayRows(table);
-			const keys = rows.map((r) => r.getIndex());
-			const index = resolveFocusIndex(prev, keys);
-			if (index >= 0) focusRow(rows[index]);
-			else containerRef.current?.querySelector<HTMLElement>(':scope > .tabulator-tableholder')?.focus();
-		};
-		table.on('dataProcessing', captureFocus);
-		table.on('renderStarted', () => {
-			renderDepth++;
-			captureFocus();
+		// Keyboard rows: refocus the focused row (or its neighbour) after a
+		// redraw detaches it, and keep the selection across data replaces
+		// (handlers in rowKeyboardWiring.ts).
+		const focusKeeper = createRowFocusKeeper<RowComponent>({
+			remembered: () => rowFocusRef.current,
+			hasFocus: (el) => document.activeElement === el,
+			focusIsFree: () => !document.activeElement || document.activeElement === document.body,
+			rows: () => displayRows(table),
+			focusRow,
+			focusHolder: () => containerRef.current?.querySelector<HTMLElement>(':scope > .tabulator-tableholder')?.focus(),
 		});
-		table.on('renderComplete', () => {
-			renderDepth = Math.max(0, renderDepth - 1);
-			if (renderDepth === 0) restoreFocus();
-		});
-
-		// Selection: Tabulator drops the whole selection when rows are
-		// replaced. Re-select the rows whose key survived and report once,
-		// only when the selected set changed.
+		table.on('dataProcessing', focusKeeper.capture);
+		table.on('renderStarted', focusKeeper.renderStarted);
+		table.on('renderComplete', focusKeeper.renderComplete);
 		if (selectable) {
-			let replacedKeys: unknown[] | null = null;
-			let reportedCount = 0;
-			const reportSelection = (): void => {
-				const selected = table.getSelectedData() as Row[];
-				reportedCount = selected.length;
-				selectionChangeRef.current?.(selected);
-			};
-			table.on('rowSelectionChanged', () => {
-				if (replacedKeys === null) reportSelection();
+			const selection = createSelectionSync<RowComponent>({
+				selectedRows: () => table.getSelectedRows(),
+				allRows: () => table.getRows(),
+				select: (rows) => table.selectRow(rows),
+				report: (rows) => selectionChangeRef.current?.(rows.map((r) => r.getData() as Row)),
 			});
-			table.on('dataProcessing', () => {
-				replacedKeys = table.getSelectedRows().map((r) => r.getIndex());
-			});
-			table.on('dataProcessed', () => {
-				const prevKeys = replacedKeys ?? [];
-				let kept = 0;
-				if (prevKeys.length > 0) {
-					const rows = table.getRows();
-					const keys = rows.map((r) => r.getIndex());
-					const keep = retainedRowIndexes(prevKeys, keys).map((i) => rows[i]);
-					if (keep.length > 0) table.selectRow(keep);
-					kept = keep.length;
-				}
-				replacedKeys = null;
-				if (kept !== prevKeys.length) reportSelection();
-			});
-			// deleteRow deselects silently.
-			table.on('rowDeleted', () => {
-				if (table.getSelectedRows().length !== reportedCount) reportSelection();
-			});
+			table.on('rowSelectionChanged', selection.selectionChanged);
+			table.on('dataProcessing', selection.dataProcessing);
+			table.on('dataProcessed', selection.dataProcessed);
+			table.on('rowDeleted', selection.rowDeleted);
 			table.on('rowSelected', (row) => row.getElement().setAttribute('aria-selected', 'true'));
 			table.on('rowDeselected', (row) => row.getElement().setAttribute('aria-selected', 'false'));
 		}
@@ -1958,7 +1924,7 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 
 	// ── Keyboard rows (opt-in) ──────────────────────────────────────────────
 	const gridAttributes = keyboardGridAttributes({ activatable: onRowActivate !== undefined, selectable, label: title });
-	const keyboardRows = gridAttributes.role === 'grid';
+	const keyboardRows = onRowActivate !== undefined || selectable;
 
 	// Focus ring and selected-row styles, via classList like the display
 	// classes above.
@@ -1971,40 +1937,16 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 		const table = tableRef.current;
 		const target = e.target as HTMLElement;
 		if (!table || !target.classList.contains('tabulator-row')) return;
-		const rows = displayRows(table);
-		const index = rows.findIndex((r) => r.getElement() === target);
-		if (index >= 0) rowFocusRef.current = { el: target, index, key: rows[index].getIndex() };
+		rowFocusRef.current = rowFocusOf(target, displayRows(table)) ?? rowFocusRef.current;
 	};
 
-	/**
-	 * Row keys, handled only on a focused row or on the row holder (the
-	 * grid's tab stop), never on controls inside a row: move keys focus
-	 * another row, Enter activates, Space toggles selection.
-	 */
+	/** Row keys on a focused row or the row holder (rowKeyboardWiring.ts). */
 	const handleRowKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>): void => {
 		const table = tableRef.current;
 		const container = containerRef.current;
 		if (!table || !container || !builtRef.current) return;
-		const target = e.target as HTMLElement;
-		const holder = container.querySelector<HTMLElement>(':scope > .tabulator-tableholder');
-		const onRow = target.classList.contains('tabulator-row');
-		if (!onRow && target !== holder) return;
-		const action = classifyRowKey(e, { activatable: rowActivateRef.current !== undefined, selectable: selectableBuiltRef.current });
-		if (!action) return;
-		const rows = displayRows(table);
-		const current = onRow ? rows.findIndex((r) => r.getElement() === target) : -1;
-		if (onRow && current < 0) return;
-		if (action.kind === 'move') {
-			e.preventDefault();
-			const rowHeight = (onRow ? target : rows[0]?.getElement())?.offsetHeight ?? 0;
-			const next = rows[nextRowIndex(action.key, current, rows.length, pageStep(holder?.clientHeight ?? 0, rowHeight))];
-			if (next) focusRow(next);
-			return;
-		}
-		if (current < 0) return;
-		e.preventDefault();
-		if (action.kind === 'activate') rowActivateRef.current?.(rows[current].getData() as Row);
-		else rows[current].toggleSelect();
+		const ctx = rowKeyContext(table, container, e.target as HTMLElement, rowFocusRef.current, { activatable: rowActivateRef.current !== undefined, selectable: selectableBuiltRef.current });
+		if (ctx) runRowKey<RowComponent>(e, ctx, { focus: focusRow, activate: (row) => rowActivateRef.current?.(row.getData() as Row) });
 	};
 
 	// ── Imperative handle ───────────────────────────────────────────────────
