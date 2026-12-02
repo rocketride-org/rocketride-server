@@ -475,7 +475,9 @@ class TestLiveUvicorn:
         assert all('code=[redacted]&state=[redacted]&x=1' in line for line in lines[:3]), lines
         assert all('/task/fetch/[redacted]/remoteEntry.js' in line for line in lines[3:]), lines
         if http == 'h11':  # h11 logs the absolute form, userinfo included; httptools logs the path only
-            assert 'http%3A//[redacted]%40localhost/oauth/callback' in lines[2], lines
+            # uvicorn before 0.55 percent-encodes that target, 0.55 logs it plain: the userinfo is redacted in both
+            absolute = ('http%3A//[redacted]%40localhost/oauth/callback', 'http://[redacted]@localhost/oauth/callback')
+            assert any(form in lines[2] for form in absolute), lines
 
     @pytest.mark.parametrize(
         'ws',
