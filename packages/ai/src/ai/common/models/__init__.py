@@ -43,6 +43,8 @@ from .vision import (
     CLIPModel,
     ViTModel,
     ImageEmbedding,
+    FaceDetectorLoader,
+    FaceDetector,
     DepthEstimatorLoader,
     DepthEstimator,
     DetectorLoader,
@@ -96,6 +98,8 @@ __all__ = [
     'CLIPModel',
     'ViTModel',
     'ImageEmbedding',
+    'FaceDetectorLoader',
+    'FaceDetector',
     # Depth
     'DepthEstimatorLoader',
     'DepthEstimator',

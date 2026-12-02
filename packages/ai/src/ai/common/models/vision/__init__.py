@@ -8,12 +8,15 @@ from .segmentation import SegmenterLoader, Segmenter
 from .caption import CaptionerLoader, Captioner
 from .background import BackgroundRemoverLoader, BackgroundRemover
 from .pose import PoseEstimatorLoader, PoseEstimator
+from .face import FaceDetectorLoader, FaceDetector
 
 __all__ = [
     'VisionLoader',
     'CLIPModel',
     'ViTModel',
     'ImageEmbedding',
+    'FaceDetectorLoader',
+    'FaceDetector',
     'DepthEstimatorLoader',
     'DepthEstimator',
     'DetectorLoader',

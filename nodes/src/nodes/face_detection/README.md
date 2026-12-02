@@ -4,7 +4,7 @@ A RocketRide image node that finds faces in each frame with MediaPipe BlazeFace 
 
 ## About MediaPipe
 
-MediaPipe Tasks is the local face-detection runtime used by this node. The implementation uses its FaceDetector interface with a cached BlazeFace model artifact.
+MediaPipe Tasks is the face-detection runtime behind this node, reached through the `FaceDetector` model facade (`ai.common.models`). With a model server configured the detector runs there, like every other model; without one the engine loads it once per threshold and shares it among the pipelines that use it. It uses MediaPipe's FaceDetector interface with a cached BlazeFace model artifact.
 
 ## What it does
 
@@ -56,7 +56,7 @@ The node writes its text and image results only if the corresponding output lane
 
 ## Dependencies
 
-- `mediapipe` `>=0.10.35`
+- `mediapipe` `>=0.10.35`, installed by the face-detection model loader where the detector runs (the model server, or the engine when none is configured)
 - `Pillow`
 - `numpy`
 
