@@ -589,6 +589,9 @@ def test_a_request_with_no_x_ms_version_is_refused_unsigned(live_signer):
         # an emulator puts the account before every container, as Azurite does
         'http://127.0.0.1:10000/acct',
         'http://127.0.0.1:10000/acct/',
+        'http://azurite:10000/acct',
+        'http://localhost/acct',
+        'http://[::1]:10000/acct',
     ],
 )
 def test_the_service_root_or_the_accounts_own_path_is_an_origin_the_signer_takes(origin):
@@ -603,6 +606,13 @@ def test_the_service_root_or_the_accounts_own_path_is_an_origin_the_signer_takes
         'http://127.0.0.1:10000/acct/other-container',
         # another account's name in the path
         'http://127.0.0.1:10000/other',
+        # off an emulator's host the account is in the host: /<account> is a container of that name
+        'https://acct.blob.core.windows.net/acct',
+        'https://acct.blob.core.windows.net/acct/',
+        'https://ACCT.BLOB.CORE.WINDOWS.NET./acct',
+        'https://acct.blob.core.chinacloudapi.cn/acct',
+        # a custom domain mapped to the account: no list could name it
+        'https://files.contoso.com/acct',
     ],
 )
 def test_an_endpoint_with_any_other_path_is_refused(origin):
@@ -628,3 +638,26 @@ def test_a_ms_headers_whitespace_runs_are_signed_as_one_space_outside_its_quoted
     ]
     text = string_to_sign('PUT', url, headers, 'acct', '2026-06-06')
     assert b'\nx-ms-meta-title:Quarterly report "kept  as  is" end\n' in text
+
+
+@pytest.mark.parametrize(
+    ('value', 'signed'),
+    [
+        # an escaped quote does not end the quoted string: the spaces after it are inside
+        (r'"a\"  b"   c', r'"a\"  b" c'),
+        # an escaped backslash does not escape the closing quote
+        (r'"a\\"   b', r'"a\\" b'),
+        # an unterminated quote is no quoted string: its runs are collapsed
+        ('"a   b', '"a b'),
+    ],
+    ids=['escaped-quote', 'escaped-backslash', 'unterminated'],
+)
+def test_a_quoted_strings_escapes_are_read_as_quoted_pairs(value, signed):
+    url = httpx.URL('https://acct.blob.core.windows.net/c/b')
+    headers = [
+        ('x-ms-date', 'Wed, 02 Dec 2026 12:00:00 GMT'),
+        ('x-ms-version', '2026-06-06'),
+        ('x-ms-meta-title', value),
+    ]
+    text = string_to_sign('PUT', url, headers, 'acct', '2026-06-06')
+    assert f'\nx-ms-meta-title:{signed}\n'.encode() in text

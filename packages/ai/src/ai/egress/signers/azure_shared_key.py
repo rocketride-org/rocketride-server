@@ -72,6 +72,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import ipaddress
 import re
 import time
 from email.utils import formatdate
@@ -111,8 +112,10 @@ _VERSION = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
 EMPTY_SIGNED_FROM = '2016-05-31'
 
 #: A canonical header value's linear whitespace (spaces, tabs, line breaks)
-#: outside its quoted strings, and each quoted string, taken whole.
-_UNQUOTED_SPACE = re.compile(r'("[^"]*")|[ \t\r\n]+')
+#: outside its quoted strings, and each quoted string, taken whole. Inside
+#: one, a backslash takes the character after it (an HTTP quoted-pair), so an
+#: escaped quote does not end the string.
+_UNQUOTED_SPACE = re.compile(r'("(?:[^"\\]|\\.)*")|[ \t\r\n]+', re.DOTALL)
 
 #: A storage account's name: 3 to 24 lower-case letters and digits. It is
 #: written into the Authorization header, so nothing else may pass.
@@ -183,6 +186,30 @@ def _canonicalized_resource(url: httpx.URL, account: str) -> str:
     for name in sorted(values):
         resource += f'\n{name}:{",".join(sorted(values[name]))}'
     return resource
+
+
+def _emulator_host(host: str) -> bool:
+    """
+    Whether an emulator may be what answers at a host: ``localhost``, an IP literal, or a single label (a docker service).
+
+    Args:
+        host: The origin's host, as ``urlsplit`` reads it.
+
+    Returns:
+        True for those; False for any dotted name, where the real service or a
+        custom domain mapped to it may answer.
+    """
+    # A fully qualified name's trailing dot names the same host
+    host = host.lower().rstrip('.')
+    if not host:
+        return False
+    if host == 'localhost' or '.' not in host:
+        return True
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
 
 
 def _canonical_value(value: str) -> str:
@@ -303,23 +330,29 @@ class AzureSharedKey(Signer):
 
     def check_origin(self, origin: str, values: Mapping[str, str]) -> None:
         """
-        Refuse an origin with a path, but for the account's own name: an emulator's (Azurite's) form.
+        Refuse an origin with a path, but for the account's own name where an emulator runs: Azurite's form.
 
         A container's name is the first segment of the path the rules judge;
         an origin with a path of its own (``/other-container``) would put it in
         front upstream. The one path taken is ``/<account>``, which an
         emulator puts before every container and signs as part of the
-        resource, as the real service puts the account in the host.
+        resource, as the real service puts the account in the host. It is
+        taken only on an emulator's host (``localhost``, an IP literal, or a
+        single label such as a docker service's ``azurite``): on Azure's
+        domains, and on a custom domain mapped to an account, the account is
+        in the host and ``/<account>`` is a container of that name, and no
+        list could name every such domain, so it fails closed.
 
         Args:
             origin: The grant's origin, as the request is sent to it.
             values: ``account`` and ``accountKey``, rendered.
 
         Raises:
-            SigningError: An origin with any other path.
+            SigningError: An origin with any other path, or with any path on a host no emulator runs on.
         """
-        path = urlsplit(origin).path.rstrip('/')
-        if path and path != '/' + values.get('account', ''):
+        parts = urlsplit(origin)
+        path = parts.path.rstrip('/')
+        if path and (not _emulator_host(parts.hostname or '') or path != '/' + values.get('account', '')):
             raise SigningError(
                 "the connection's endpoint holds a path: name the Blob service's root, with no container or path"
             )
