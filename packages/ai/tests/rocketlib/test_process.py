@@ -1215,6 +1215,26 @@ class TestNodeApi:
                 taken[0].kill()
                 taken[0].wait()
 
+    def test_a_begin_global_that_ends_itself_then_fails_still_ends_what_it_took(self, meter):
+        """R97: its endGlobal closed the pools without abandon; the abandon after the failure still reaches them."""
+        taken = []
+
+        class Global(IGlobalBase):
+            def beginGlobal(self):
+                pools = self.process.iglobal
+                pools.define_pool('w', create=_Thing, max_items=1)
+                taken.append(pools.get('w'))  # taken with no request, never put back
+                self.endGlobal()  # its own undo first, as tool_redis does
+                raise RuntimeError('cannot start')
+
+            def endGlobal(self):
+                pass
+
+        node_global = Global()
+        with pytest.raises(RuntimeError, match='cannot start'):
+            node_global.beginGlobal()
+        assert taken[0].closed
+
     def test_abandoning_a_pool_leaves_the_items_a_request_holds(self, meter):
         pool = process.ProcessPool('w', _Thing, 2, None)
         unheld = pool.get()  # no request: what a failed beginGlobal took

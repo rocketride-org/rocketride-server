@@ -1412,11 +1412,21 @@ def test_create_table_from_data_non_dict_first_row_returns_none(base):
         assert base._createTableFromData(conn, 'badshape', [['a', 'b']]) is None
 
 
-def test_create_table_from_data_returns_none_when_the_ddl_fails(base):
-    """A connection that cannot run the DDL yields None, logged, not an exception."""
+def test_create_table_from_data_returns_none_when_the_ddl_fails(base, monkeypatch):
+    """A connection that cannot run the DDL yields None and a warning with its reason, not an exception.
+
+    A warning, not an error (R97): the insert lane looks again, and a table another pipe created meanwhile
+    serves the batch; one that still does not exist fails it with its own error.
+    """
+    import ai.common.database.db_global_base as db_global_base
+
+    warned = []
+    monkeypatch.setattr(db_global_base, 'warning', warned.append)
     conn = base.engine.connect()
     conn.close()
     assert base._createTableFromData(conn, 'x', [{'a': 1}]) is None
+    assert len(warned) == 1 and warned[0].startswith('Could not create table "x" (')
+    assert 'checking whether another pipe created it' in warned[0]
 
 
 def test_create_table_from_data_returns_the_column_map_and_publishes_nothing(base):

@@ -1438,7 +1438,7 @@ def test_an_open_trees_child_cpu_waits_for_its_claim(fake_psutil, no_gpu, monkey
 
 
 def test_the_child_cpu_held_for_a_tree_given_up_joins_the_split(fake_psutil, no_gpu, monkeypatch):
-    """An orphan past its grace is the engine's own work: the 500 ms held for it is split with the rest then."""
+    """An orphan past its grace is the engine's own work: the 500 ms held for it goes to the window's caller, A."""
     tm, _, posts = _engine_metrics(fake_psutil, {2: 'a'})
     tm.merge_subprocess_metrics(_snapshot(100.0, 500.0, t2=(100.0, 0.0, 0.0, False), t3=(0.0, 500.0, 0.0, True)))
     _report(tm, monkeypatch)
@@ -1542,7 +1542,7 @@ def test_an_open_trees_busy_cpu_waits_for_its_claim(fake_psutil, no_gpu, monkeyp
 
 
 def test_the_busy_cpu_held_for_a_tree_given_up_joins_the_split(fake_psutil, no_gpu, monkeypatch):
-    """An orphan past its grace is the engine's own work: the 500 ms of busy CPU held for it is split then."""
+    """An orphan past its grace is the engine's own work: the 500 ms of busy CPU held for it goes to the window's caller."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
     tm.merge_subprocess_metrics(_snapshot(600.0, 0.0, t1=(100.0, 0.0, 0.0, False), t2=(500.0, 0.0, 0.0, True)))
     _report(tm, monkeypatch)
@@ -1565,6 +1565,144 @@ def test_the_final_report_splits_the_busy_cpu_held_for_trees_still_unclaimed(fak
     tm.merge_subprocess_metrics(_snapshot(700.0, 0.0, t1=(200.0, 0.0, 0.0, True)))
     asyncio.run(tm.stop_monitoring())
     assert _cpu_shares(posts) == pytest.approx({'a': 0.6})
+
+
+def test_a_tree_given_up_is_charged_to_the_callers_of_its_window_not_a_later_one(fake_psutil, no_gpu, monkeypatch):
+    """R97: A and the never-claimed S each measure 100 ms of 1 s; later only B works. B never pays S's window."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 3: 'b'})
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(100.0, 0.0, 0.0, True), t2=(100.0, 0.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.5})
+    posts.clear()
+
+    # S's grace lapses; B's request is the only one of the next window
+    bucket, arrived = tm._orphans[2]
+    tm._orphans[2] = (bucket, arrived - task_metrics.CONST_ORPHAN_BUCKET_SECONDS - 1.0)
+    tm.merge_subprocess_metrics(_snapshot(1100.0, 0.0, t3=(100.0, 0.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.5, 'b': 0.1})
+
+
+@pytest.mark.parametrize('claimed_first', [False, True], ids=['claim_after_report', 'claim_before_report'])
+def test_who_pays_for_a_tree_given_up_does_not_depend_on_when_a_claim_lands(
+    fake_psutil, no_gpu, monkeypatch, claimed_first
+):
+    """CodeRabbit on #3606: A, B and the never-claimed S each measure 100 ms of a 900 ms window: A and B pay 450 each."""
+    owners = {1: 'a'}
+    tm, _, posts = _engine_metrics(fake_psutil, owners)
+    if claimed_first:
+        owners[2] = 'b'
+    tm.merge_subprocess_metrics(
+        _snapshot(900.0, 0.0, t1=(100.0, 0.0, 0.0, True), t2=(100.0, 0.0, 0.0, True), t3=(100.0, 0.0, 0.0, True))
+    )
+    _report(tm, monkeypatch)
+
+    # B's claim lands (if it had not), and S's grace lapses
+    owners[2] = 'b'
+    bucket, arrived = tm._orphans[3]
+    tm._orphans[3] = (bucket, arrived - task_metrics.CONST_ORPHAN_BUCKET_SECONDS - 1.0)
+    tm.merge_subprocess_metrics(_snapshot(900.0, 0.0))
+    _report(tm, monkeypatch)
+
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.45, 'b': 0.45})
+    assert tm._windows == {} and tm._held == {}
+
+
+def _lapse(tm, trace_id):
+    """The orphan's grace lapses: the next report gives it up."""
+    bucket, arrived = tm._orphans[trace_id]
+    tm._orphans[trace_id] = (bucket, arrived - task_metrics.CONST_ORPHAN_BUCKET_SECONDS - 1.0)
+
+
+def test_a_tree_given_up_is_split_with_a_co_tree_claimed_after_the_report(fake_psutil, no_gpu, monkeypatch):
+    """Status on #3606: A, S1 (claimed by X after the report) and S2 (given up) each 100 ms of 1.5 s: A and X 750 each."""
+    owners = {1: 'a'}
+    tm, _, posts = _engine_metrics(fake_psutil, owners)
+    tm.merge_subprocess_metrics(
+        _snapshot(1500.0, 0.0, t1=(100.0, 0.0, 0.0, True), t2=(100.0, 0.0, 0.0, True), t3=(100.0, 0.0, 0.0, True))
+    )
+    _report(tm, monkeypatch)
+
+    owners[2] = 'x'
+    _lapse(tm, 3)
+    tm.merge_subprocess_metrics(_snapshot(1500.0, 0.0))
+    _report(tm, monkeypatch)
+
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.75, 'x': 0.75})
+
+
+def test_a_tree_given_up_beside_only_a_co_tree_goes_to_that_co_trees_claimer(fake_psutil, no_gpu, monkeypatch):
+    """Status on #3606: only S1 (later X's) and S2 (given up) ran in a 1 s window; X pays all of it, D its own 100 ms."""
+    owners = {4: 'd'}
+    tm, _, posts = _engine_metrics(fake_psutil, owners)
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t2=(100.0, 0.0, 0.0, True), t3=(100.0, 0.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == {}
+
+    owners[2] = 'x'
+    _lapse(tm, 3)
+    tm.merge_subprocess_metrics(_snapshot(1100.0, 0.0, t4=(100.0, 0.0, 0.0, True)))
+    _report(tm, monkeypatch)
+
+    # Nothing of the engine's 1.1 s is lost or charged to a party that was not there
+    assert _cpu_shares(posts) == pytest.approx({'x': 1.0, 'd': 0.1})
+
+
+def test_a_control_that_released_the_engine_stays_until_its_part_of_a_tree_given_up_is_posted(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """A ended while S's window still names it: A's entry survives the prune, pays its part, then goes (R111)."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(100.0, 0.0, 0.0, True), t2=(100.0, 0.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    tm.release_control('a')
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0))
+    _report(tm, monkeypatch)
+    assert 'a' in tm._controls
+
+    _lapse(tm, 2)
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 1.0})
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0))
+    _report(tm, monkeypatch)
+    assert 'a' not in tm._controls and tm._windows == {}
+
+
+def test_a_late_copy_of_a_tree_given_up_is_never_billed_again(fake_psutil, no_gpu, monkeypatch):
+    """Status on #3606: S's closed bucket arrives again after it was given up; A pays the engine's 900 ms, once."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_snapshot(100.0, 500.0, t1=(100.0, 0.0, 0.0, False), t2=(0.0, 500.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    _lapse(tm, 2)
+    tm.merge_subprocess_metrics(_snapshot(200.0, 500.0, t1=(200.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+
+    # The late copy, then more of A's work
+    tm.merge_subprocess_metrics(_snapshot(300.0, 500.0, t1=(300.0, 0.0, 0.0, False), t2=(0.0, 500.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert 2 not in tm._orphans
+    tm.merge_subprocess_metrics(_snapshot(400.0, 500.0, t1=(400.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.9})
+
+
+def test_a_tree_given_up_whose_windows_had_no_caller_is_charged_to_nobody(fake_psutil, no_gpu, monkeypatch):
+    """R97: S runs alone for two windows and is never claimed; C, in a later window, pays only its own 100 ms."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'c'})
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 400.0, t2=(100.0, 400.0, 0.0, False)))
+    _report(tm, monkeypatch)
+    tm.merge_subprocess_metrics(_snapshot(2000.0, 400.0, t2=(200.0, 400.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == {}
+
+    # S's grace lapses; C's request is the only one of the next window, with no CPU of S's in it
+    bucket, arrived = tm._orphans[2]
+    tm._orphans[2] = (bucket, arrived - task_metrics.CONST_ORPHAN_BUCKET_SECONDS - 1.0)
+    tm.merge_subprocess_metrics(_snapshot(2100.0, 400.0, t1=(100.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'c': 0.1})
 
 
 def test_the_tasks_shared_cpu_tokens_keep_the_rate_each_share_was_posted_at(fake_psutil, no_gpu, monkeypatch):

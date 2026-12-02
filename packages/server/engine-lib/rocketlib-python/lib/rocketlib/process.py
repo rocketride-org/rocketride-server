@@ -1254,15 +1254,21 @@ class PoolScope:
 
         Args:
             abandon: Also close the items taken with no request and still out
-                (``ProcessPool.retire``): a ``beginGlobal`` that failed.
+                (``ProcessPool.retire``): a ``beginGlobal`` that failed. The
+                pools an earlier close already closed are included: a
+                ``beginGlobal`` that ended its global itself (its
+                ``endGlobal`` closed the pools, without abandon) and then
+                raised left out the items it took.
         """
         with self._lock:
             pools, self._pools = list(self._pools.values()), {}
+            earlier = list(self._closed) if abandon else []
             self._closed.extend(pools)
             # Every pool stops handing out items before any item's teardown,
             # which may take a while: nothing is taken once the close has begun
-            idle = [pool.retire(abandon) for pool in pools]
-        for pool, items in zip(pools, idle):
+            closing = pools + earlier
+            idle = [pool.retire(abandon) for pool in closing]
+        for pool, items in zip(closing, idle):
             pool.close_idle(items)
 
 
