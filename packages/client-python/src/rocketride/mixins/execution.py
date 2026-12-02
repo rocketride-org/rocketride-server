@@ -352,6 +352,11 @@ class ExecutionMixin(DAPClient):
         app's alone: the same spec without ``app_id``, or with another one,
         is another control.
 
+        This client never adds ``app_id`` itself: pass it on every spec call
+        made for an app. (In a browser app on the shell, the TypeScript client
+        the app gets from ``useShellConnection()`` adds it; a Python client has
+        no app to take it from.)
+
         Args:
             token: Overrides the pipeline-id segment of the task address (the
                 ``project_id`` of the spec): the run is addressed

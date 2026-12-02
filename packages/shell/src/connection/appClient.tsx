@@ -1,0 +1,225 @@
+// MIT License
+//
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+// =============================================================================
+// APP CLIENT — an app's spec runs carry the app's id
+// =============================================================================
+//
+// Every app on the page shares ONE client (useShellConnection() returns the
+// ConnectionManager's), so a call cannot tell which app made it. A spec run
+// without `appId` runs in the CALLER's developer namespace, and an
+// organization that has claimed no developer id is refused: a store app
+// worked for its author and failed for its first customer, and its usage was
+// never attributed to it (R257).
+//
+// The shell therefore scopes each app: ShellLayout puts <AppClientScope>
+// around the mounted app, and AppLayout carries the same scope onto the
+// sidebar and status-bar nodes it hands the shell chrome (they render
+// outside the app's subtree). Inside a scope, useShellConnection().client is a
+// VIEW of the shared client whose use() and submit() add the app's id to a
+// spec call that sets none. Everything else is the shared client's own:
+// there is no second socket, and monitors, events and identity are unchanged.
+//
+// Only a registry name stamps (`developerId.slug`, the form the server
+// takes). First-party apps carry bare ids and a dev preview of an
+// organization without a developer id runs as `local.<slug>`, which never
+// goes on the rail; neither is stamped, so their runs stay the caller's.
+// The shell's own screens (Home, Settings) sit outside every scope.
+//
+// getClient() and ConnectionManager.getInstance().getClient() cannot see a
+// React scope and stay unstamped: a module-level "current app" would stamp a
+// backgrounded app's late call with another app's id.
+// =============================================================================
+
+import React, { createContext, useContext } from 'react';
+import type { ReactNode } from 'react';
+import type { RocketRideClient } from 'rocketride';
+
+// =============================================================================
+// TYPES
+// =============================================================================
+
+/** The options a spec call takes: just the members the stamp reads or adds. */
+interface ISpecOptions {
+	appId?: string;
+	pipeline?: unknown;
+	filepath?: string;
+}
+
+/** Props for {@link AppClientScope}. */
+export interface AppClientScopeProps {
+	/** The id the shell loaded the app under (its manifest entry's id). */
+	appId: string;
+	/** The app's nodes. */
+	children: ReactNode;
+}
+
+// =============================================================================
+// THE STAMPABLE ID
+// =============================================================================
+
+/** The reserved namespace of a dev preview without a developer id. */
+const LOCAL_NAMESPACE = 'local';
+
+/**
+ * The id an app's runs are stamped with, or null when they are not stamped.
+ *
+ * A registry name (`developerId.slug`, at least one dot) outside the reserved
+ * `local` namespace. A bare id is a first-party app's and the server refuses
+ * it; `local.*` is a dev preview's scratch name.
+ *
+ * @param appId - The id the shell loaded the app under.
+ * @returns The id to stamp, or null.
+ */
+export function stampableAppId(appId: string): string | null {
+	const dot = appId.indexOf('.');
+	if (dot <= 0) return null;
+	return appId.slice(0, dot) === LOCAL_NAMESPACE ? null : appId;
+}
+
+// =============================================================================
+// THE STAMPED VIEW
+// =============================================================================
+
+/**
+ * The options with the app's id added, when the call is a spec call that sets
+ * none. A call's own `appId` wins, and a name call (`submit({ name })`) is left
+ * alone: its usage belongs to the named publication, and the server would
+ * list the id in `ignored`.
+ *
+ * @param options - The call's options.
+ * @param appId - The app's id.
+ * @returns The options to send.
+ */
+function stamped<T extends ISpecOptions>(options: T | undefined, appId: string): T | undefined {
+	if (!options || options.appId !== undefined) return options;
+	if (options.pipeline === undefined && options.filepath === undefined) return options;
+	return { ...options, appId };
+}
+
+/** One view per (client, app id), so an app's client keeps its identity across renders. */
+const views = new WeakMap<RocketRideClient, Map<string, RocketRideClient>>();
+
+/**
+ * A view of `client` that stamps `appId` on its spec runs.
+ *
+ * `use()` and `submit()` add the id; every other member is the client's own,
+ * bound to it, so state, monitors and events stay the shared client's.
+ *
+ * @param client - The shared client.
+ * @param appId - A stampable app id (see {@link stampableAppId}).
+ * @returns The view, the same one for the same client and id.
+ */
+export function appClientView(client: RocketRideClient, appId: string): RocketRideClient {
+	let byApp = views.get(client);
+	if (!byApp) {
+		byApp = new Map();
+		views.set(client, byApp);
+	}
+	let view = byApp.get(appId);
+	if (!view) {
+		view = createView(client, appId);
+		byApp.set(appId, view);
+	}
+	return view;
+}
+
+/**
+ * Builds the view {@link appClientView} caches.
+ *
+ * @param client - The shared client.
+ * @param appId - The app's id.
+ * @returns The view.
+ */
+function createView(client: RocketRideClient, appId: string): RocketRideClient {
+	const use: RocketRideClient['use'] = (options) => client.use(stamped(options, appId));
+	const submit: RocketRideClient['submit'] = (options) => client.submit(stamped(options, appId));
+
+	// Each method bound once, so `view.on === view.on` holds as it does on the client
+	const bound = new WeakMap<object, unknown>();
+
+	return new Proxy(client, {
+		get(target, prop) {
+			if (prop === 'use') return use;
+			if (prop === 'submit') return submit;
+			const value: unknown = Reflect.get(target, prop, target);
+			if (typeof value !== 'function') return value;
+			let method = bound.get(value);
+			if (!method) {
+				method = value.bind(target);
+				bound.set(value, method);
+			}
+			return method;
+		},
+	});
+}
+
+// =============================================================================
+// THE SCOPE
+// =============================================================================
+
+/** The stampable id of the app whose subtree this is; null outside an app or for an unstamped one. */
+const AppIdContext = createContext<string | null>(null);
+
+/**
+ * Scopes an app's nodes to the app: inside, the shell client stamps the app's
+ * id on its spec runs (when the id is stampable).
+ *
+ * @param props - See {@link AppClientScopeProps}.
+ */
+export const AppClientScope: React.FC<AppClientScopeProps> = ({ appId, children }) => (
+	<AppIdContext.Provider value={stampableAppId(appId)}>{children}</AppIdContext.Provider>
+);
+
+/**
+ * The stampable id of the app this component belongs to, or null.
+ *
+ * @returns The id, or null outside an app or for an app that is not stamped.
+ */
+export function useStampedAppId(): string | null {
+	return useContext(AppIdContext);
+}
+
+/**
+ * `node` carrying the current app scope, for nodes the shell renders outside
+ * the app's subtree (AppLayout's sidebar and status bar).
+ *
+ * @param node - The node to carry the scope.
+ * @param appId - The stampable id from {@link useStampedAppId}.
+ * @returns The node, wrapped when there is a scope to carry.
+ */
+export function withAppScope(node: ReactNode, appId: string | null): ReactNode {
+	if (node == null || appId === null) return node;
+	return <AppIdContext.Provider value={appId}>{node}</AppIdContext.Provider>;
+}
+
+/**
+ * The client this component should use: the stamped view inside an app's
+ * scope, the client itself elsewhere.
+ *
+ * @param client - The shared client, or null.
+ * @returns The client to hand the caller.
+ */
+export function useAppClient(client: RocketRideClient | null): RocketRideClient | null {
+	const appId = useStampedAppId();
+	return client && appId ? appClientView(client, appId) : client;
+}
