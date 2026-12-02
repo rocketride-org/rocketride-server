@@ -972,6 +972,8 @@ import type { CreatedPipe as Frozen_CreatedPipe } from '../contract/versions/v15
 import type { CreatedPipe as Current_CreatedPipe } from './api';
 import type { SettingsSectionSource as Frozen_SettingsSectionSource } from '../contract/versions/v15';
 import type { SettingsSectionSource as Current_SettingsSectionSource } from './api';
+import type { IDroppedFile as Frozen_IDroppedFile } from '../contract/versions/v15';
+import type { IDroppedFile as Current_IDroppedFile } from './api';
 import type { ChatMessageBody as Frozen_ChatMessageBody } from '../contract/versions/v15';
 import type { ChatMessageBody as Current_ChatMessageBody } from './api';
 import type { ChatMessageBodyRenderer as Frozen_ChatMessageBodyRenderer } from '../contract/versions/v15';
@@ -1960,6 +1962,8 @@ const _t_CreatedPipe: Frozen_CreatedPipe = {} as Current_CreatedPipe;
 void _t_CreatedPipe;
 const _t_SettingsSectionSource: Frozen_SettingsSectionSource = {} as Current_SettingsSectionSource;
 void _t_SettingsSectionSource;
+const _t_IDroppedFile: Frozen_IDroppedFile = {} as Current_IDroppedFile;
+void _t_IDroppedFile;
 const _t_ChatMessageBody: Frozen_ChatMessageBody = {} as Current_ChatMessageBody;
 void _t_ChatMessageBody;
 const _t_ChatMessageBodyRenderer: Frozen_ChatMessageBodyRenderer = {} as Current_ChatMessageBodyRenderer;
