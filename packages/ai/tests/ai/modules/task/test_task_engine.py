@@ -2468,6 +2468,7 @@ def _exit_task(exit_event_seen=False):
     t._stop_reason = None
     t._crash = None
     t._process_killed = False
+    t._start_failed = False
     return t
 
 
@@ -2654,6 +2655,38 @@ async def test_a_crash_before_running_is_a_failed_start():
     assert t.state is EngineState.FAILED
     assert t.dormant_reason is None
     t._server.engine_crashed.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_start_that_failed_never_completes_whatever_its_exit_code():
+    """The start failed after launching a child that exited 0 by itself: the run failed, it never completed."""
+    # The start's handler marked the failure; the child had already exited with 0
+    t = _ending_task(0, was_running=False)
+    t._start_failed = True
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    await TaskEngine._terminated(t)
+
+    # A failed start, as one with another exit code ends: not retried, its run log closed as an error
+    assert (t._status.status, t._status.state) == ('Failed to start', TASK_STATE.CANCELLED.value)
+    assert t.state is EngineState.FAILED and t.dormant_reason is None
+    assert run_log.end_run.await_args.args[0] == 'error'
+    t._server.engine_crashed.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_exits_0_after_its_start_completes():
+    """The same exit with no failed start is a run that completed: its run log closes ok."""
+    t = _ending_task(0)
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    await TaskEngine._terminated(t)
+
+    assert (t._status.status, t._status.state) == ('Completed', TASK_STATE.COMPLETED.value)
+    assert t.state is EngineState.STOPPED
+    assert run_log.end_run.await_args.args[0] == 'ok'
 
 
 @pytest.mark.asyncio
@@ -3079,7 +3112,8 @@ async def test_a_start_whose_stdio_cannot_be_read_ends_its_run(monkeypatch, stdi
         await TaskEngine.start_task(t)
     spawn.assert_awaited_once()
 
-    # The run ended: the egress token is revoked and the teardown ran, once each
+    # The run ended as a failed start: the egress token is revoked and the teardown ran, once each
+    assert t._start_failed is True
     t._server.egress_revoke.assert_called_once_with(t)
     t._teardown.assert_awaited_once()
 

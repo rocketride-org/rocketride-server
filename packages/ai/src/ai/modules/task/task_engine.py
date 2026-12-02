@@ -1249,6 +1249,10 @@ class TaskEngine(DAPBase):
         self._crash: Optional[str] = None
         self._process_killed = False
 
+        # Whether this run's start failed after it began (start_task's
+        # handler ends the run): it never completes, whatever its exit code
+        self._start_failed = False
+
         # Server reference, and the runtime it starts tasks with
         self._server = server
         self._launcher: Launcher = server.launcher()
@@ -2504,7 +2508,7 @@ class TaskEngine(DAPBase):
             self._status.state = TASK_STATE.CANCELLED.value
             self.state = EngineState.STOPPED
             self.debug_task_message('stopped', reason=self._stop_reason)
-        elif self._status.exitCode == 0 and not self._crash:
+        elif self._status.exitCode == 0 and not self._crash and not self._start_failed:
             self._status.status = 'Completed'
             self._status.state = TASK_STATE.COMPLETED.value
             self.state = EngineState.STOPPED
@@ -2515,6 +2519,10 @@ class TaskEngine(DAPBase):
                 self._status.status = 'Stopped unexpectedly'
                 self._status.exitMessage = self._status.status
                 self.debug_task_message('crashed', reason=self._crash)
+            elif self._start_failed:
+                # Its start failed after it began; the process ended with it, whatever its code
+                self._status.status = 'Failed to start'
+                self.debug_task_message(f'failed to start (exit code {exit_code})')
             else:
                 self._status.status = 'Stopped'
                 self.debug_task_message(f'terminated abnormally with exit code {exit_code}')
@@ -2635,8 +2643,8 @@ class TaskEngine(DAPBase):
         if self._run_logs:
             # A ttl-window expiry is SUCCESS: the run stayed up exactly as
             # configured, then shut down. Only a real stop (or abnormal exit)
-            # reads as cancelled; a crash is an error.
-            if self._crash and self._stop_reason is None:
+            # reads as cancelled; a crash, or a start that failed, is an error.
+            if (self._crash or self._start_failed) and self._stop_reason is None:
                 outcome = 'error'
             elif self._status.state == TASK_STATE.CANCELLED.value:
                 outcome = 'ok' if self._stop_reason == 'ttl' else 'cancelled'
@@ -4049,6 +4057,7 @@ class TaskEngine(DAPBase):
             # and one that crashes must be classified on its own exit
             self._crash = None
             self._process_killed = False
+            self._start_failed = False
             self._stop_reason = None
             self.dormant_reason = None
             self.db_approved = {}
@@ -4289,7 +4298,9 @@ class TaskEngine(DAPBase):
             # way (the server stopping): nothing else would end it, so it would
             # stay STARTING for good, and a stop that arrived meanwhile would
             # wait for an end that never comes. A process it already launched
-            # is ended by the teardown
+            # is ended by the teardown, which records a failed start: a child
+            # that exited 0 by itself meanwhile did not complete a run
+            self._start_failed = True
             await self._terminated()
             self.debug_message(f'Task startup failed: {e!r}')
             raise
