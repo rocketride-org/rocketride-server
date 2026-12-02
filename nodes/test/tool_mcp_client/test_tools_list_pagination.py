@@ -136,23 +136,48 @@ class TestFetchAllToolEntries:
         assert fetch_all_tool_entries(request) == ['a', 'b']
         assert request.calls[1] == ('tools/list', {'cursor': cursor})
 
-    def test_empty_string_next_cursor_ends_traversal(self):
+    def test_empty_cursor_answered_with_page_one_again_ends_traversal(self):
         request = _Scripted(
             {
                 None: {'tools': ['a'], 'nextCursor': 'c1'},
                 'c1': {'tools': ['b'], 'nextCursor': ''},
-                '': {'tools': ['a'], 'nextCursor': ''},
+                '': {'tools': ['a'], 'nextCursor': 'c1'},
             }
         )
 
         assert fetch_all_tool_entries(request) == ['a', 'b']
-        assert request.calls == [('tools/list', {}), ('tools/list', {'cursor': 'c1'})]
+        assert request.calls == [
+            ('tools/list', {}),
+            ('tools/list', {'cursor': 'c1'}),
+            ('tools/list', {'cursor': ''}),
+        ]
 
-    def test_empty_string_next_cursor_on_the_first_page_ends_traversal(self):
-        request = _Scripted({None: {'tools': ['a'], 'nextCursor': ''}})
+    def test_empty_cursor_on_the_first_page_answered_with_page_one_again_ends_traversal(self):
+        request = _Scripted(
+            {None: {'tools': [{'name': 'a'}], 'nextCursor': ''}, '': {'tools': [{'name': 'a'}], 'nextCursor': ''}}
+        )
 
-        assert fetch_all_tool_entries(request) == ['a']
-        assert request.calls == [('tools/list', {})]
+        assert fetch_all_tool_entries(request) == [{'name': 'a'}]
+        assert request.calls == [('tools/list', {}), ('tools/list', {'cursor': ''})]
+
+    def test_empty_cursor_is_a_cursor_when_it_names_another_page(self):
+        # The MCP pagination spec: '' is a valid cursor and must not be taken as the end of results
+        request = _Scripted(
+            {
+                None: {'tools': [{'name': 'a'}], 'nextCursor': ''},
+                '': {'tools': [{'name': 'b'}], 'nextCursor': 'c2'},
+                'c2': {'tools': [{'name': 'c'}]},
+            }
+        )
+
+        assert fetch_all_tool_entries(request) == [{'name': 'a'}, {'name': 'b'}, {'name': 'c'}]
+        assert request.calls[1] == ('tools/list', {'cursor': ''})
+
+    def test_page_one_repeated_behind_a_non_empty_cursor_still_raises(self):
+        request = _Scripted({None: {'tools': [{'name': 'a'}], 'nextCursor': 'c1'}, 'c1': {'tools': [{'name': 'a'}]}})
+
+        with pytest.raises(ValueError, match='again from an earlier page'):
+            fetch_all_tool_entries(request, error_cls=ValueError)
 
     def test_empty_page_with_cursor_continues(self):
         request = _Scripted(

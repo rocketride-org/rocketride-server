@@ -32,8 +32,11 @@ organization setup and sign-in fixes.
 
 Run `/mcp` in Claude Code to sign in.
 
-To share the server with your team, commit a `.mcp.json` at the project root
-instead:
+A team that cannot use a claude.ai connector can share the server by
+committing a `.mcp.json` at the project root instead. Don't do this in an
+organization that has the RocketRide connector: like any server added in
+Claude Code, the project server hides the connector in that project, and your
+owner's tool settings no longer apply there.
 
 ```json
 {
