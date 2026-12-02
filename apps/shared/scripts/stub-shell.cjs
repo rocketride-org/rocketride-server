@@ -26,7 +26,8 @@
  * region; the section-source registry as a no-op),
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
- * serves and no copy can drift), serves the shell's REAL node-config form
+ * serves and no copy can drift) and its README image rule the same way,
+ * stands in getShellApi as a connection that is never up, serves the shell's REAL node-config form
  * the same way (the form, its field frame and select widget, its OAuth
  * environment, the model, the validator and the rest of its barrel members,
  * each loaded from its source under packages/shell on first use: the
@@ -54,6 +55,8 @@ const FORMAT_CATEGORY_SOURCE = path.join(
 	'../../../packages/shell/src/modules/desktop/formatCategory.ts',
 );
 
+/** The shell's artifact-URL rules (the README image rule): pure, so the stub serves the real one. */
+const ARTIFACT_URL_SOURCE = path.join(__dirname, '../../../packages/shell/src/util/artifactUrl.ts');
 /** The shell's node-config form sources: the stub serves the real form. */
 const NODE_CONFIG_DIR = path.join(__dirname, '../../../packages/shell/src/components/node-config');
 
@@ -195,6 +198,25 @@ const stub = {
 		// Loaded lazily: this preload runs before tsx registers, and tsx is what compiles the .ts source
 		return require(FORMAT_CATEGORY_SOURCE).formatCategory;
 	},
+	/**
+	 * The shell's README image rule, read from its source on first use (pure),
+	 * so the catalog's README tests apply the rule the shell serves.
+	 *
+	 * @returns The real readmeImageAllowed.
+	 */
+	get readmeImageAllowed() {
+		return require(ARTIFACT_URL_SOURCE).readmeImageAllowed;
+	},
+	/**
+	 * The curated accessor, for modules that take ConnectionManager from it at
+	 * load: a connection that is never up (no client, a fixed local server URL, events
+	 * dropped), so a smoke render reaches nothing.
+	 *
+	 * @returns The stand-in API.
+	 */
+	getShellApi: () => ({
+		ConnectionManager: { getInstance: () => ({ getClient: () => null, emit: () => {}, getHttpUrl: () => 'http://localhost:5565' }) },
+	}),
 };
 
 /**

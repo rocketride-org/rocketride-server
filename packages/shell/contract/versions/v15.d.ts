@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-02T20:56:08.571Z
-// Source commit: ac9a57c65e565bb858570b4e0ae79336ae1788f1
+// Generated:     2026-12-02T21:24:51.913Z
+// Source commit: 6cef9da84a36751f45bf44e9fd95f949113458fa
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -16652,6 +16652,17 @@ export interface ChatInputFieldProps {
  * @returns The composer element.
  */
 export declare const ChatInputField: React$1.FC<ChatInputFieldProps>;
+/**
+ * Whether a published document's image may load: only from our own artifact
+ * store (a same-origin `/apps/…` or `/pipelines/…` path, the document's own
+ * relative images once resolved against its base) or inlined as a
+ * `data:image`. A remote image would tell its host who opened the document,
+ * so it shows as its alt text instead.
+ *
+ * @param src - The image's source, as resolved.
+ * @returns True when the image may load.
+ */
+export declare function readmeImageAllowed(src: string | undefined): boolean;
 interface MarkdownRendererProps {
     content: string;
     /**
@@ -16673,6 +16684,13 @@ interface MarkdownRendererProps {
      * a code block keeps its typeface but not its size.
      */
     inheritText?: boolean;
+    /**
+     * A document a third party published (a store listing's README): its HTML
+     * renders sanitized, but an image loads only from our artifact store or as
+     * an inline data:image (any other shows its alt text), and html blocks show
+     * as code. Charts still draw. `untrusted`, when also set, wins.
+     */
+    readme?: boolean;
 }
 export declare const MarkdownRenderer: React$1.FC<MarkdownRendererProps>;
 interface UseChatMessagesReturn {
@@ -18735,6 +18753,7 @@ export declare const shellApi: {
     readonly validationProblemFromResponse: typeof validationProblemFromResponse;
     readonly PUBLIC_NAME_PATTERN: RegExp;
     readonly publicNameProblem: typeof publicNameProblem;
+    readonly readmeImageAllowed: typeof readmeImageAllowed;
     readonly BxPlusSquare: IconComponent;
     readonly BxPlusSquareSolid: IconComponent;
     readonly BxLock: IconComponent;
