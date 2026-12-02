@@ -1117,7 +1117,11 @@ class TaskMetrics:
         and not yet posted, stays. The end of a control is remembered while a
         late claim of one of its trees can still land (an orphaned bucket's
         grace, then the closed-tree window), so an entry that claim makes
-        again is dropped in turn.
+        again is dropped in turn. Two consequences, both display-only: a
+        pruned control that holds the engine again starts its "so far"
+        tokens at 0 (everything before was posted), and an entry a claim
+        rebuilds after that window is not marked ended, so it stays until the
+        engine ends (one small entry; nothing in it is charged twice).
         """
         now = time.time()
         window = CONST_ORPHAN_BUCKET_SECONDS + CONST_CLOSED_TREE_SECONDS

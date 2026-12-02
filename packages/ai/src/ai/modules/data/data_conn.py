@@ -1978,14 +1978,22 @@ class DataConn(DAPConn):
             raise
         finally:
             set_pending_caller(None)
-        pipe.caller = caller
         try:
+            # Inside the try: stamping the caller or reading the traceId can
+            # raise, and the pipe is taken already, so it must still go back
+            # and its hold be booked (and the request's held-pipe count released)
+            pipe.caller = caller
             return self._exec_request(pipe.traceId, lambda: self._tool_exec(pipe, call, None))
         finally:
             # Read before putPipe: the slot may be re-stamped by another binding at once.
             # Its endInstance pass is the call's work, booked before the hold closes the tree;
-            # a put-back that fails still ends the request, and its error then propagates
-            trace_id = pipe.traceId
+            # a put-back that fails still ends the request, and its error then propagates.
+            # A traceId that cannot be read sends the pipe back unbound, its hold still booked
+            trace_id = None
+            try:
+                trace_id = pipe.traceId
+            except Exception as e:
+                self.debug_message(f'Borrowed pipe has no readable traceId at put-back: {e}')
             try:
                 self._put_back(self._target, pipe, trace_id)
             finally:

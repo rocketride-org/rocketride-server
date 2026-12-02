@@ -165,6 +165,10 @@ class RequestPipes:
         """A request's pipe went back (called after its ``putPipe``), or its ``getPipe`` failed."""
         with self._lock:
             if self._held <= 0:
+                # A return with nothing held is a double return somewhere: said, not hidden
+                from rocketlib import debug
+
+                debug('[RequestPipes] a request pipe came back while none was held (a double return)')
                 return
             self._held -= 1
             if self._held == 0:

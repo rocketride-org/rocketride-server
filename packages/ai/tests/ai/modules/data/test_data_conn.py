@@ -2198,6 +2198,63 @@ async def test_a_get_pipe_that_fails_leaves_no_request_pipe_held(fresh_metrics, 
     assert pipes.unheld_busy_ms() == pytest.approx(10.0)  # let go: nothing is held
 
 
+class _UnstampablePipe:
+    """A borrowed pipe whose caller cannot be stamped (the attribute write raises)."""
+
+    pipeId = 2
+    traceId = 21
+    next = None
+
+    def __setattr__(self, name, value):
+        if name == 'caller':
+            raise RuntimeError('caller not writable')
+        object.__setattr__(self, name, value)
+
+
+class _UnreadablePipe:
+    """A borrowed pipe whose traceId cannot be read (the attribute read raises)."""
+
+    pipeId = 2
+    next = None
+
+    @property
+    def traceId(self):
+        raise RuntimeError('traceId not readable')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'pipe_cls', [_UnstampablePipe, _UnreadablePipe], ids=['caller-stamp-raises', 'traceid-read-raises']
+)
+async def test_a_borrowed_pipe_goes_back_and_its_hold_is_booked_when_stamping_or_reading_it_raises(
+    fresh_metrics, monkeypatch, pipe_cls
+):
+    """Between getPipe and the call, stamping the caller or reading the traceId can raise: the pipe is
+    taken, so it still goes back, its hold is booked and the request's held-pipe count is released.
+    """
+    busy, pipes = _busy_counter()
+    monkeypatch.setattr(data_conn, 'REQUEST_PIPES', pipes)
+    events = []
+    conn, _ = _tool_conn(events, lambda param: None)
+    pipe = pipe_cls()
+    conn._server._target.getPipe.return_value = pipe
+    conn._server._target.getPipe.side_effect = None
+    conn._record_hold = lambda started, bytes_in, trace_id=None: (events.append(('hold', trace_id)), pipes.returned())
+
+    with pytest.raises(RuntimeError, match='not (writable|readable)'):
+        await conn._tool(
+            {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+            {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1'}},
+        )
+
+    assert 'put' in events
+    assert [e for e in events if isinstance(e, tuple) and e[0] == 'hold'] == [
+        ('hold', None if pipe_cls is _UnreadablePipe else 21)
+    ]
+    busy['ms'] += 10.0
+    assert pipes.unheld_busy_ms() == pytest.approx(10.0)  # released: nothing is held
+
+
 # ---------------------------------------------------------------------------
 # release — the server ends a global key's IGlobals on every node
 # ---------------------------------------------------------------------------
