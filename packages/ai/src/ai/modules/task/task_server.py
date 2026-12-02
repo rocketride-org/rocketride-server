@@ -3631,25 +3631,28 @@ class TaskServer(DAPBase):
                 f'engine launch {traffic.engine_id} has no metrics'
             )
 
-    def _egress_credential(self, control_id: str, node_id: str) -> Optional[Tuple['AccountRef', Tuple[str, ...]]]:
+    def _egress_credential(
+        self, control_id: str, node_id: str
+    ) -> Optional[Tuple['AccountRef', Tuple[str, ...], Tuple[str, ...]]]:
         """
-        The egress proxy's account question: the keyring row and scope names a live control resolved for one node.
+        The egress proxy's account question: the keyring row, scope names and targets a live control resolved for one node.
 
         Runs on the proxy's own thread, so it only reads, as ``_egress_holds``
         does: one lookup in the registry and one in the control's
         credentials. A spec put on the control (``put_spec``) replaces that
         map whole in one assignment and never changes a record in place, so
-        the row and the scope names come from one record of one spec. It
-        takes no lock and never waits.
+        the row, the names and the targets come from one record of one spec.
+        It takes no lock and never waits.
 
         Args:
             control_id: The control the label names (its registry key).
             node_id: The label's account part: a node of that control.
 
         Returns:
-            ``(row, scope names)``: the names are the catalog short names the
-            node's label may carry. None when no such control is registered
-            or the node has no credential.
+            ``(row, scope names, targets)``: the names are the short names
+            the node's label may carry; the targets (its collections) never
+            travel in a label, and the proxy reads them for the type's rules.
+            None when no such control is registered or the node has no credential.
         """
         control = self._task_control.get(control_id)
         if control is None:
@@ -3657,7 +3660,7 @@ class TaskServer(DAPBase):
         credential = control.credentials.get(node_id)
         if credential is None:
             return None
-        return credential.account, credential.scopes.names
+        return credential.account, credential.scopes.names, credential.scopes.targets
 
     def _credential_value_of(self) -> Optional[Callable[[str, str, str, Tuple[str, ...]], Dict[str, Any]]]:
         """

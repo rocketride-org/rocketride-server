@@ -40,12 +40,13 @@ from httpx_ws import WebSocketDisconnect, WebSocketUpgradeError, connect_ws
 from websockets.sync.client import connect as ws_connect
 from websockets.sync.server import serve as ws_serve
 
-from ai.egress.catalog import Catalog, Placement, Provider
 from ai.egress.core import ProxyCore
 from ai.egress.http_relay import create_http_app, create_upstream_client
 from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
 from ai.egress.label import Label
 from ai.egress.ws_relay import install_websocket_relay, sendable_close_code
+
+from .types_fixture import bearer, kind, types_of
 
 HEX = '0123456789abcdef0123456789abcdef'
 OTHER = 'fedcba9876543210fedcba9876543210'
@@ -127,18 +128,17 @@ def stack():
                 raise IdentityError(403, 'not_granted', 'no')
             # 'elsewhere' is an account that names its own origin
             where = 'https://elsewhere.example' if label.account == 'elsewhere' else origin
-            return Grant(label.control_id, label.account, provider, where, 'sk-REAL')
+            return Grant(label.control_id, label.account, provider, where, {'apikey': 'sk-REAL', 'token': 'sk-REAL'})
 
-    catalog = Catalog(
-        [
-            Provider('realtime', Placement('header', 'authorization', 'Bearer ')),
-            Provider('gw', Placement('frame', '/d/token', when=(('/op', (2, 6)),)), origin=origin),
-            Provider(
-                'vanishing',
-                Placement('frame', '/d/token', when=(('/op', (2,)),)),
-                origin=f'http://127.0.0.1:{vanishing.socket.getsockname()[1]}',
-            ),
-        ]
+    def frame(*ops):
+        return {'type': 'frame', 'pointer': '/d/token', 'when': {'/op': list(ops)}, 'value': '$token'}
+
+    types = types_of(
+        realtime=bearer(),
+        # the same API, its connect URL held to one path
+        locked=bearer(allow=[{'url': '^/v1/realtime$', 'method': 'GET'}]),
+        gw=kind([frame(2, 6)], origin, ('token',)),
+        vanishing=kind([frame(2)], f'http://127.0.0.1:{vanishing.socket.getsockname()[1]}', ('token',)),
     )
 
     async def make_clients():
@@ -147,8 +147,8 @@ def stack():
     # the WebSocket relay asks through a cache, so a forget can be seen reaching an open socket
     cached = CachedIdentity(Identity())
     http_client, ws_client = core.call(make_clients(), 5)
-    app = create_http_app(identity=Identity(), catalog=catalog, client=http_client)
-    install_websocket_relay(app, identity=cached, catalog=catalog, client=ws_client)
+    app = create_http_app(identity=Identity(), types=types, client=http_client)
+    install_websocket_relay(app, identity=cached, types=types, client=ws_client)
     proxy = core.add_http_app('http', app, '127.0.0.1')
     try:
         yield {'proxy': f'http://127.0.0.1:{proxy.port}', 'state': state, 'core': core, 'identity': cached}
@@ -255,7 +255,25 @@ def test_a_handshake_that_does_not_check_out_is_refused_before_the_provider(stac
                 ws.receive_text()
 
 
-def test_a_frame_key_goes_only_into_the_frames_and_pointer_the_catalog_names(stack):
+def test_a_connect_url_the_type_allows_opens(stack):
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/locked/v1/realtime', client, headers=_hooks()) as ws:
+            seen = json.loads(ws.receive_text())
+    assert seen['headers']['authorization'] == 'Bearer sk-REAL'
+
+
+@pytest.mark.parametrize('path', ['/raw/x', '/v1/realtime/more', '/v1/realtime%2F', '/v1//realtime'])
+def test_a_connect_url_the_type_does_not_allow_is_refused_before_the_provider(stack, path):
+    with httpx.Client() as client:
+        with pytest.raises((WebSocketUpgradeError, WebSocketDisconnect)) as refused:
+            with connect_ws(f'{stack["proxy"]}/ws/locked{path}', client, headers=_hooks()) as ws:
+                ws.receive_text()
+    # the upgrade is answered 403 before any socket is accepted
+    if isinstance(refused.value, WebSocketUpgradeError):
+        assert refused.value.response.status_code == 403
+
+
+def test_a_frame_key_goes_only_into_the_frames_and_pointer_the_type_names(stack):
     frames = stack['state']['frames']
     frames.clear()
     identify = {'op': 2, 'd': {'token': LABEL, 'properties': {'note': LABEL}}}
@@ -270,7 +288,7 @@ def test_a_frame_key_goes_only_into_the_frames_and_pointer_the_catalog_names(sta
             assert ws.receive_text() == 'ack'
     sent_identify, sent_heartbeat, sent_text = (json.loads(frames[0]), json.loads(frames[1]), frames[2])
     assert sent_identify['d']['token'] == 'sk-REAL'
-    # the same label elsewhere in the same frame, and in a frame the catalog does not name, stays a label
+    # the same label elsewhere in the same frame, and in a frame the type does not name, stays a label
     assert sent_identify['d']['properties']['note'] == LABEL
     assert sent_heartbeat['d']['token'] == LABEL
     assert sent_text == 'not json'

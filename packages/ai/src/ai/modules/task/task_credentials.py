@@ -23,27 +23,33 @@
 """
 A node's credential: what its service declares, which keyring row it runs on, and the value it reads.
 
-The format is the credentials add-on spec (``credentials-addon-spec.md``,
-DRAFT 1) on the egress proxy plan §4. A node that reaches an outside service
-with a key declares it in its ``services.json``, in a top-level block beside
-``properties``::
+The format is the credentials add-on spec (``credentials-addon-spec.md``) on
+the egress proxy plan §4, as Appendix M.3.3 settles it. A node that reaches an
+outside service with a key says so in its ``services.json``, in a top-level
+block beside ``properties``, which references a shared credential type
+(``nodes/src/nodes/core/services.credentials.json``)::
 
     "credentials": {
         "type": "qdrant",
-        "properties": ["qdrant.url", "qdrant.apikey"],
         "scopes": ["read", {"field": "collection"},
                    {"field": "access", "map": {"readonly": ["calendar_readonly"], "write": ["calendar"]}}]
     }
 
-``type`` is the credential type (a provider of the egress catalog);
-``properties`` names the credential's own fields, property definitions the
-keyring renders when one is added and never the node's; ``scopes`` holds
-fixed names, field values (a collection) and field maps (the names listed for
-an enum field's current value). Fixed names and map values are catalog short
-names and travel in the label; a field value never does, it is kept on the
-control for the approval. :func:`credential_decl` is the one place that reads
-the block and enforces the spec's loader rules (§2): its key names are not
-final.
+or declares a type only that node uses: the same block with the type's own
+members (``label``, ``properties``, ``origin``, ``auth`` ...) beside
+``type`` and ``scopes``. The engine is the one parser of a type; this module
+reads only the block's ``type``, which must be one the egress proxy serves
+(``ai.egress.credential_types``), and ``scopes``: fixed names, field values
+(a collection) and field maps (the names listed for an enum field's current
+value). Fixed names and map values are short names and travel in the label;
+a field value (a target) never does, it is kept on the control, where the
+proxy reads it for the type's rules. :func:`credential_decl` is the one place
+that reads the block and enforces the spec's loader rules for scopes (§2).
+
+Every name and target a node needs must be among its connection's scopes (a
+type with no scopes allows none): a node whose needs are not is one entry of
+the run's refusal, ``needs additional access``, naming what is missing and the
+connection, so a client can offer to allow it.
 
 The ``.pipe`` names no credential. A person picks a keyring row per node,
 kept by the keyring as ``(person, pipeline, node id)``. :func:`select_account`
@@ -69,7 +75,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, 
 from rocketlib.config import CREDENTIAL_KEY, _enum_values, _index_schema, _param_paths
 
 from ai.common import node_config
-from ai.egress.catalog import DEFAULT_CATALOG, Catalog
+from ai.egress.credential_types import CredentialType, CredentialTypes, allowed_scopes, credential_types
 from ai.egress.keyring import AccountRef, KeyringBackend, keyring_backend
 
 from .pipeline import resolve_pipeline_env
@@ -81,15 +87,16 @@ if TYPE_CHECKING:
 #: The ``services.json`` top-level block a node declares its credential in.
 CREDENTIALS_BLOCK = 'credentials'
 
-#: A credential type, a fixed scope name and a map's scope name: catalog short
-#: names, the label's scope rule (``ai.egress.label``), since they travel in it.
+#: A credential type, a fixed scope name and a map's scope name: short names,
+#: the label's scope rule (``ai.egress.label``), since they travel in it.
 SHORT_NAME = re.compile(r'[a-z0-9_]{1,64}')
 
-#: Why a node has no row, as a refusal's ``missing`` entry says it.
+#: Why a node cannot run, as a refusal's ``missing`` entry says it.
 REASON_NOT_PICKED = 'no credential picked'
 REASON_PICK_UNUSABLE = 'picked credential no longer usable'
 REASON_NONE = 'no credential of this type'
 REASON_NO_KEYRING = 'no keyring on this server'
+REASON_NEEDS_ACCESS = 'needs additional access'
 
 #: ``(control_id, node_id, credential type, label scopes) -> the node's
 #: resolved value``: the server's egress service computes it (``credential_value``).
@@ -148,16 +155,14 @@ Scope = Union[str, ScopeField, ScopeMap]
 @dataclass(frozen=True)
 class CredentialDecl:
     """
-    What a node's service declares of its credential.
+    What a node's service says of its credential: the type it references or declares, and what it asks of it.
 
     Attributes:
-        type: The credential type: a provider of the egress catalog.
-        properties: The credential's own fields (property definitions), never the node's.
+        type: The credential type: one the egress proxy serves.
         scopes: Fixed names, field values and field maps, in declaration order.
     """
 
     type: str
-    properties: Tuple[str, ...] = ()
     scopes: Tuple[Scope, ...] = ()
 
 
@@ -171,32 +176,6 @@ def _short_name(value: Any, what: str) -> str:
     if not isinstance(value, str) or not SHORT_NAME.fullmatch(value):
         raise ValueError(f'{what} is 1 to 64 lowercase letters, digits or "_", not {value!r}')
     return value
-
-
-def _named_definitions(specifiers: Any) -> Set[str]:
-    """
-    Every property definition a node's ``properties`` names, at any depth: by name, as a ``base``, inside groups and branches.
-
-    Args:
-        specifiers: A ``properties`` array as authored.
-
-    Returns:
-        The definition names.
-    """
-    found: Set[str] = set()
-    for specifier in specifiers if isinstance(specifiers, list) else []:
-        if isinstance(specifier, str):
-            found.add(specifier)
-        elif isinstance(specifier, Mapping):
-            if isinstance(specifier.get('base'), str):
-                found.add(specifier['base'])
-            found |= _named_definitions(specifier.get('properties'))
-            enum = specifier.get('enum')
-            if isinstance(enum, Mapping):
-                for branch in enum.values():
-                    if isinstance(branch, Mapping):
-                        found |= _named_definitions(branch.get('properties'))
-    return found
 
 
 def _check_field(field: str, schema: Mapping[str, Any], *, needs_enum: Optional[Iterable[str]] = None) -> None:
@@ -255,27 +234,33 @@ def _check_field(field: str, schema: Mapping[str, Any], *, needs_enum: Optional[
 def credential_decl(
     service: Optional[Mapping[str, Any]],
     schema: Optional[Mapping[str, Any]] = None,
-    catalog: Catalog = DEFAULT_CATALOG,
+    types: Optional[CredentialTypes] = None,
 ) -> Optional[CredentialDecl]:
     """
-    Read a service definition's ``credentials`` block, enforcing the spec's loader rules (§2): the one place that knows its shape.
+    Read a service definition's ``credentials`` block, enforcing the spec's loader rules for scopes (§2).
+
+    The block references a shared type (``{type, scopes?}``) or declares one
+    of the node's own (the type's members beside ``type`` and ``scopes``).
+    The engine reads the type's members and refuses a block that breaks its
+    rules; here only ``type`` and ``scopes`` are read: the one place that
+    knows the scopes' shape.
 
     Args:
         service: The service definition as authored (``getServiceDefinition``), or None.
         schema: The node's engine-resolved schema (``node_config.node_schema``),
             for the rules about the node's own fields; None skips them.
-        catalog: The egress catalog the type must be in.
+        types: The credential types the type must be one of; the engine's when None.
 
     Returns:
         The declaration, or None when the service declares no credential.
 
     Raises:
         ValueError: The block breaks a rule: not one object (a node has at
-            most one credential), a type the catalog does not know, a name
-            that cannot travel in a label, a credential field that is also
-            the node's, or a scope field that is missing, a parameter or
-            under a selector that is one, or a map that does not cover its
-            enum.
+            most one credential), a type the egress proxy does not serve
+            (with the reason, for a declared type it cannot), a name that
+            cannot travel in a label, or a scope field that is missing, a
+            parameter or under a selector that is one, or a map that does
+            not cover its enum.
     """
     # Step 1: no block, no credential; one block, an object (two credentials is open item O3)
     block = (service or {}).get(CREDENTIALS_BLOCK)
@@ -284,22 +269,18 @@ def credential_decl(
     if not isinstance(block, Mapping):
         raise ValueError(f'"{CREDENTIALS_BLOCK}" is one object (a node has at most one credential)')
 
-    # Step 2: the type, which the egress catalog must know. TODO: check each
-    # fixed name and map value is a scope that type knows, once the catalog
-    # lists its types' scopes (spec §2 rule 3)
+    # Step 2: the type, which the egress proxy must serve. TODO: check each
+    # fixed name and map value is a scope that type knows, once the types
+    # list their scopes (spec §2 rule 3)
     kind = _short_name(block.get('type'), f'"{CREDENTIALS_BLOCK}.type"')
-    if kind not in catalog:
-        raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which the egress catalog does not know')
+    table = types if types is not None else credential_types()
+    if kind not in table:
+        refusal = table.refusal(kind)
+        if refusal is not None:
+            raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which the egress proxy cannot serve: {refusal}')
+        raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which is no credential type the egress proxy knows')
 
-    # Step 3: the credential's own fields, never also the node's
-    properties = block.get('properties')
-    if not isinstance(properties, list) or not all(isinstance(name, str) and name for name in properties):
-        raise ValueError(f'"{CREDENTIALS_BLOCK}.properties" is a list of property definition names')
-    shared = sorted(set(properties) & _named_definitions((service or {}).get('properties')))
-    if shared:
-        raise ValueError(f"{', '.join(shared)} is a credential field and cannot also be one of the node's properties")
-
-    # Step 4: the scopes, each a fixed name, a field value or a field map.
+    # Step 3: the scopes, each a fixed name, a field value or a field map.
     # Omitted is none; present, a list: a string would iterate as its
     # letters, and a number would fail outside the loader's own refusal
     declared = block.get('scopes', [])
@@ -329,7 +310,7 @@ def credential_decl(
         if schema is not None:
             _check_field(field, schema, needs_enum=[value for value, _ in pairs])
         scopes.append(ScopeMap(field, tuple(pairs)))
-    return CredentialDecl(kind, tuple(properties), tuple(scopes))
+    return CredentialDecl(kind, tuple(scopes))
 
 
 def service_credential(provider: str) -> Optional[CredentialDecl]:
@@ -367,10 +348,11 @@ class NodeScopes:
     One node's scopes, resolved from its config.
 
     Attributes:
-        names: Catalog short names (fixed names and map values): they travel
-            in the label, and the node's credential value carries them.
+        names: Short names (fixed names and map values): they travel in the
+            label, and the node's credential value carries them.
         targets: Names read from the node's config (a collection): never in
-            the label; kept on the control for the approval (egress §9).
+            the label; kept on the control, where the egress proxy reads them
+            for the type's rules (``$scopes``).
     """
 
     names: Tuple[str, ...] = ()
@@ -432,21 +414,61 @@ def node_scopes(decl: CredentialDecl, values: Mapping[str, Any], node_id: str) -
 
 class CredentialMissing(Exception):
     """
-    No keyring row can be chosen for one node: one entry of a run's ``TASK_AUTH_REQUIRED``.
+    One node a run cannot start: one entry of its ``TASK_AUTH_REQUIRED``.
 
     Attributes:
-        entry: ``{node, type, reason}``, as the refusal's ``missing`` lists it.
+        entry: ``{node, type, reason}``, as the refusal's ``missing`` lists
+            it; for ``needs additional access``, also ``scopes`` (the names
+            and targets its connection does not allow) and ``credentialId``
+            (the connection, which ``rrext_credentials`` ``update`` takes).
     """
 
-    def __init__(self, node_id: str, kind: str, reason: str) -> None:
+    def __init__(
+        self,
+        node_id: str,
+        kind: str,
+        reason: str,
+        *,
+        scopes: Optional[Iterable[str]] = None,
+        credential_id: Optional[str] = None,
+    ) -> None:
         """
         Args:
             node_id: The node's id.
             kind: The credential type.
             reason: Why, one of the ``REASON_*`` texts.
+            scopes: For ``needs additional access``, what the connection does not allow.
+            credential_id: For ``needs additional access``, the connection's id.
         """
         super().__init__(f'{node_id}: {reason}')
-        self.entry = {'node': node_id, 'type': kind, 'reason': reason}
+        self.entry: Dict[str, Any] = {'node': node_id, 'type': kind, 'reason': reason}
+        if scopes is not None:
+            self.entry['scopes'] = list(scopes)
+        if credential_id is not None:
+            self.entry['credentialId'] = credential_id
+
+
+def needs_beyond(ctype: CredentialType, allowed: Iterable[str], scopes: NodeScopes) -> List[str]:
+    """
+    What a node needs that its connection does not allow: names first, then targets, each once.
+
+    The egress proxy grants the same intersection at each request
+    (``task_identity.granted_scopes``); this is the run's start saying so first.
+
+    Args:
+        ctype: The connection's type; a connection of one with no scopes allows nothing.
+        allowed: The connection's scopes.
+        scopes: The node's resolved scopes.
+
+    Returns:
+        The names and targets beyond the connection, in the node's order.
+    """
+    allows = allowed_scopes(ctype, allowed)
+    beyond: List[str] = []
+    for need in (*scopes.names, *scopes.targets):
+        if need not in allows and need not in beyond:
+            beyond.append(need)
+    return beyond
 
 
 def dev_pipeline_key(project_id: Optional[str]) -> str:
@@ -726,7 +748,8 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
     Sets ``control.credentials`` (``{node id: NodeCredential}``) to a new
     dict in one assignment, so a reader on another thread (the egress proxy)
     never sees it half built nor one node's row beside another spec's
-    scopes. Every node no row can be chosen for is named in one refusal.
+    scopes. Every node no row can be chosen for, and every node whose needs
+    its connection does not allow, is named in one refusal.
 
     Args:
         control: The control, its env, config and caller set.
@@ -737,12 +760,14 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
         TaskError: TASK_INVALID_ARGUMENT for a pipeline that writes the
             reserved ``credential`` key, or a scope its node's config cannot
             give; TASK_AUTH_REQUIRED (``missing``: ``{node, type, reason}``
-            per node) for the nodes no row can be chosen for.
+            per node, with ``scopes`` and ``credentialId`` for one that needs
+            additional access) for the nodes that cannot run.
         ValueError: A ``credentials`` block that breaks a loader rule, no
             egress proxy to reach, or a node id or type the proxy cannot serve.
     """
     credentials: Dict[str, NodeCredential] = {}
     missing: List[Dict[str, Any]] = []
+    types = credential_types()
     components = control.index_map.order((control.pipeline or {}).get('components', []) or [])
     for component, stored in zip(components, control.config):
         node_id = str(component.get('id') or '')
@@ -787,16 +812,30 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
         except CredentialMissing as exc:
             missing.append(exc.entry)
             continue
+
+        # Step 6: every name and target it needs within what that connection
+        # allows (the proxy grants no more at a request); a node that needs
+        # more joins the refusal with what is missing, so a client can offer
+        # to allow it
+        ctype = types.get(decl.type)
+        if ctype is None:
+            raise ValueError(f'Node "{node_id}" needs a {decl.type} credential, which the egress proxy does not serve')
+        beyond = needs_beyond(ctype, account.scopes, scopes)
+        if beyond:
+            missing.append(
+                CredentialMissing(
+                    node_id, decl.type, REASON_NEEDS_ACCESS, scopes=beyond, credential_id=account.row_id
+                ).entry
+            )
+            continue
         credentials[node_id] = NodeCredential(account, scopes, value)
 
-    # Step 6: one refusal naming every node without a row, so a client asks for them together
+    # Step 7: one refusal naming every node that cannot run, so a client asks for them together
     if missing:
         nodes = ', '.join(f'"{entry["node"]}" ({entry["type"]}: {entry["reason"]})' for entry in missing)
         raise TaskError(TaskError.AUTH_REQUIRED, f'The pipeline needs a credential for {nodes}', missing=missing)
 
-    # Step 7: every node's record at once, as a new dict.
-    # TODO(E7): check each node's scopes (names and targets) lie within the
-    # caller's approval for that node, and for an OAuth type within what the
-    # provider granted the row; a node outside is a `missing` entry with its
-    # `scopes` (spec §6 run rules 2 and 3)
+    # Step 8: every node's record at once, as a new dict.
+    # TODO(E7): check each node's scopes also lie within the caller's
+    # approval for that node (spec §6 run rule 2)
     control.credentials = credentials

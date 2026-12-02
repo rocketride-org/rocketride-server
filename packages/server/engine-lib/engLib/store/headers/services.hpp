@@ -195,10 +195,13 @@ public:
     //-----------------------------------------------------------------
     ///	@details
     ///		Walks one directory of service definitions: every
-    ///		services.*json under it (recursively) is parsed, refused
-    ///		if still in the old format, resolved and registered.
-    ///		init() runs it over the nodes tree; public
-    ///		so a fixture directory can be loaded in a test
+    ///		services.*json under it (recursively) is parsed and refused
+    ///		if still in the old format. Once the walk is done the
+    ///		credential types are settled (the shared ones resolved, a
+    ///		redeclared type refused) and only then is anything
+    ///		registered, so a refused directory registers nothing.
+    ///		init() runs it over the nodes tree; public so a fixture
+    ///		directory can be loaded in a test
     //-----------------------------------------------------------------
     static Error loadServices(const Path &path, const Text &mask) noexcept;
 
@@ -208,6 +211,19 @@ public:
     getServiceDefinitionFromService(const json::Value &service) noexcept;
     static ErrorOr<json::Value> getServiceSchemas(
         bool includeInternal = false) noexcept;
+
+    //-----------------------------------------------------------------
+    ///	@details
+    ///		Every credential type this thread can see, resolved, by
+    ///		name: the shared ones (services.credentials.json), the ones a
+    ///		registered node declares for itself, and the ones the
+    ///		calling thread's custom services declare. Each is
+    ///		{type, label, description, properties (expanded), origin,
+    ///		auth, allow, deny, usage, includeUsage, clientBase,
+    ///		authorize, token, refresh}, the optional members only when
+    ///		the type has them. See "Credential types" in services.cpp
+    //-----------------------------------------------------------------
+    static ErrorOr<json::Value> getCredentialTypes() noexcept;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -254,11 +270,12 @@ public:
     ///		carries its "path", "params" lists the flat descriptors of
     ///		the "param"-flagged properties, "capabilities" is the
     ///		node's PROTOCOL_CAPS bitmask, and a "credentials" block
-    ///		carries its fields resolved the same way. Public so a
-    ///		fixture definition can be resolved without being loaded.
-    ///		total, when given, accumulates the JSON values expanded by
-    ///		every definition of one call (custom services). A
-    ///		definition of the wrong JSON shape may throw
+    ///		carries the credential type it names or declares, resolved
+    ///		(its fields expanded the same way). Public so a fixture
+    ///		definition can be resolved without being loaded. total,
+    ///		when given, accumulates the JSON values expanded by every
+    ///		definition of one call (custom services). A definition of
+    ///		the wrong JSON shape may throw
     //-----------------------------------------------------------------
     static Error buildSchema(ServiceDefinition &def, size_t *total = nullptr);
 
@@ -278,6 +295,31 @@ private:
     //-----------------------------------------------------------------
     using ServiceField = json::Value;
     using ServiceFields = std::map<iText, json::Value>;
+
+    //-----------------------------------------------------------------
+    ///	@details
+    ///		A shared credential type: its resolved schema and the file
+    ///		that declares it, which a redeclaration's error names
+    //-----------------------------------------------------------------
+    struct CredentialType {
+        json::Value schema;
+        Path definitionPath;
+    };
+    using CredentialTypes = std::map<Text, CredentialType>;
+
+    //-----------------------------------------------------------------
+    ///	@details
+    ///		What one directory walk found, registered only once the
+    ///		credential types are settled: the global property
+    ///		definitions, the shared credential type declarations (every
+    ///		file that declares a name, so a second one is named in the
+    ///		error) and the service definitions
+    //-----------------------------------------------------------------
+    struct Scan {
+        ServiceFields fields;
+        std::map<Text, std::vector<std::pair<Path, json::Value>>> types;
+        ServiceDefinitions services;
+    };
 
     //-------------------------------------------------------------
     // This is the context used to pass to the recursive functions
@@ -335,7 +377,16 @@ private:
     // Private API
     //-------------------------------------------------------------
     static Error declareDefaultUrlMappers() noexcept;
-    static Error loadGlobalFields(json::Value &definition) noexcept;
+    static Error scanServices(const Path &path, const Text &mask, Scan &scan);
+    static Error readSharedFile(const json::Value &definition,
+                                const Path &definitionPath, Scan &scan);
+    static Error settleCredentialTypes(Scan &scan);
+    static Error checkDeclarations(const ServiceDefinitions &services,
+                                   const CredentialTypes &pending = {});
+    static ErrorOr<json::Value> resolveCredentialType(ServiceContext &context,
+                                                      const Text &name,
+                                                      const json::Value &decl,
+                                                      bool inNode);
     static ErrorOr<json::Value> lookupField(ServiceContext &context,
                                             TextView fieldId);
     static ErrorOr<json::Value> expandProperty(ServiceContext &context,
@@ -369,6 +420,13 @@ private:
     ///		Our list of global field defintions
     //-----------------------------------------------------------------
     inline static ServiceFields m_fields{};
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The shared credential types (services.credentials.json),
+    ///		resolved, by name
+    //-----------------------------------------------------------------
+    inline static CredentialTypes m_credentialTypes{};
 
     //-----------------------------------------------------------------
     /// @details

@@ -24,42 +24,49 @@
 """
 The HTTP relay: a request from an engine, sent on with the real key (egress proxy plan §6.1).
 
-``/h/<provider>/<path>`` is relayed to the provider's upstream with the label
-swapped for the account's real key. What it guarantees:
+``/h/<type>/<path>`` is relayed to the type's upstream with the label
+swapped for the connection's real credential. What it guarantees:
 
 - **The node never holds a key.** The label arrives in ``x-rr-credential``
   (from the base classes' client hooks) or, for a client with no hook, in the
-  provider's own slot. The relay deletes every credential-shaped header the
-  engine sent and writes the real key into the provider's slot. A label
-  anywhere else (a body, another header) is sent on as it is, so a node cannot
-  get a key written into a message it sends.
+  type's own slot (a header, a query parameter, a path prefix). The relay
+  deletes every credential-shaped header the engine sent and writes the
+  connection's fields into every placement the type names. A label anywhere
+  else (a body, another header) is sent on as it is, so a node cannot get a
+  key written into a message it sends.
+- **Only what the type allows goes on.** A type's allow and deny rules are
+  matched against the raw path the relay forwards (:mod:`ai.egress.rules`),
+  ``$scopes`` standing for the node's granted targets; a path a server could
+  read another way is refused before any rule is tried.
 - **Nothing is buffered.** The request body streams upstream as it arrives and
   the response streams back as it arrives, each SSE event on its own; bodies
   are relayed as raw bytes, never decoded or re-encoded.
-- **A refusal never reaches the upstream.** An unknown provider, a missing or
-  malformed label, an engine the proxy does not recognise, or a label its
-  engine may not use is answered here with a JSON error, before anything is
-  sent on.
-- **An account cannot aim the proxy inward.** In the cloud the upstream client
-  is built ``public_only``: an account's origin is reached over TLS, at a
-  public address checked as the CONNECT listener checks one, and connected to
-  at the address that passed.
+- **A refusal never reaches the upstream.** An unknown type, a missing or
+  malformed label, an engine the proxy does not recognise, a label its engine
+  may not use, or a request the type's rules refuse is answered here with a
+  JSON error, before anything is sent on.
+- **A connection cannot aim the proxy inward.** The server's upstream client
+  is built ``public_only``: an origin is reached over TLS, at a public address
+  checked as the CONNECT listener checks one, and connected to at the address
+  that passed. Where private addresses are allowed, loopback and the private
+  ranges pass as well (plain http to those only); link-local and metadata
+  addresses never do.
 
-Redirect rewriting, the usage taps, ``stream_options.include_usage``, OAuth
-refresh and re-signing are added with E3 (plan §15).
+OAuth refresh and re-signing are added with E3 (plan §15).
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import re
 import socket
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterable, List, Optional, Tuple
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 import anyio
 import httpcore
@@ -68,10 +75,11 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-from .catalog import Catalog, Provider
-from .destination import DestinationRefused, Resolver, resolve_destination
+from .credential_types import CredentialType, CredentialTypes, FieldMissing
+from .destination import DestinationRefused, Resolver, is_private, resolve_destination
 from .identity import Grant, Identity, IdentityError
 from .label import LabelError, parse_label
+from .rules import PATH_SAFE, RuleError, path_ambiguity
 from .usage import MAX_JSON, Usage, add_stream_usage, make_tap
 
 _log = logging.getLogger(__name__)
@@ -119,6 +127,17 @@ _LABEL_SHAPED = re.compile(r'[0-9a-f]{32}(?:~|%7e)[A-Za-z0-9_-]{1,64}(?:~|%7e)[a
 #: The longest text one audit field keeps.
 _AUDIT_FIELD_MAX = 1024
 
+#: What a header value may not hold: a substituted field that does is refused.
+_HEADER_UNSAFE = re.compile(r'[\r\n\x00]')
+
+#: The shortest secret a response header is searched for: a shorter one
+#: would turn up by chance in ordinary headers.
+_LEAK_MIN = 8
+
+#: The scheme of the request a connection is opened for, set by the public
+#: transport around each request and read where the connection is opened.
+_SCHEME: contextvars.ContextVar[str] = contextvars.ContextVar('egress_upstream_scheme', default='https')
+
 
 def _printable(text: str) -> str:
     """
@@ -165,7 +184,7 @@ class Traffic:
     no label, no header and no body.
 
     Attributes:
-        provider: The provider's catalog name.
+        provider: The credential type's name.
         status: The status the engine got: the upstream's, or the proxy's own
             when the upstream was not reached.
         bytes_out: Request body bytes sent upstream.
@@ -268,75 +287,240 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse({'error': code, 'message': message}, status_code=status, headers={'x-rr-proxy': 'refused'})
 
 
-def _label_from_slot(provider: Provider, request: Request) -> Optional[str]:
+class Refused(Exception):
     """
-    The label a client with no hook carries in the provider's own slot.
+    A request the relay refuses before anything is sent: an HTTP status, a stable code and a sentence naming nothing secret.
+
+    Attributes:
+        status: The HTTP status.
+        code: A stable error code.
+    """
+
+    def __init__(self, status: int, code: str, message: str) -> None:
+        """
+        Args:
+            status: The HTTP status.
+            code: The error code.
+            message: A sentence for the user; never a key, a label or a target.
+        """
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+@dataclass(frozen=True)
+class Rendered:
+    """
+    A type's handshake placements with a connection's fields written in: what a request carries upstream.
+
+    Attributes:
+        headers: ``(name, value)`` per header placement.
+        query: ``(name, value)`` per query placement.
+        path_prefix: The url placement's path prefix (``/bot<key>``), or ``''``.
+    """
+
+    headers: Tuple[Tuple[str, str], ...] = ()
+    query: Tuple[Tuple[str, str], ...] = ()
+    path_prefix: str = ''
+
+
+def label_and_path(
+    ctype: CredentialType, header: Callable[[str], Optional[str]], query: Callable[[str], Optional[str]], path: str
+) -> Tuple[Optional[str], str]:
+    """
+    The label a request carries, and its path with a url placement's slot taken out.
+
+    The hooks' ``x-rr-credential`` comes first; a client with no hook carries
+    the label in the type's own slot: a header or query parameter, read
+    without the value's literal text (``Bearer``), or the path where a url
+    placement puts the key (``/bot<label>/...``). That path slot is taken out
+    whichever way the label came, so the key is never written beside it.
 
     Args:
-        provider: The provider's catalog entry.
-        request: The engine's request.
+        ctype: The credential type.
+        header: A request header's value by name.
+        query: A query parameter's value by name.
+        path: The path after ``/h/<type>``, from its first ``/``, raw.
 
     Returns:
-        The label's text, or None when the slot is empty.
+        ``(label text or None, the path the type's rules and the upstream see)``.
     """
-    placement = provider.placement
-    if placement.kind == 'header':
-        value = request.headers.get(placement.name)
-        if value is None:
-            return None
-        if placement.prefix and value[: len(placement.prefix)].lower() == placement.prefix.lower():
-            value = value[len(placement.prefix) :]
-        return value.strip() or None
-    return request.query_params.get(placement.name) or None
+    # Step 1: a url slot leaves the path, whatever carries the label
+    slot = None
+    for placement in ctype.placements('url'):
+        split = placement.split_path(path)
+        if split is not None:
+            slot, path = split
+
+    # Step 2: the hook's header, else the first slot that holds one
+    hooked = header(CREDENTIAL_HEADER)
+    if hooked:
+        return hooked, path
+    for placement in ctype.auth:
+        if placement.kind == 'header':
+            found = placement.value.label_in(header(placement.name))
+        elif placement.kind == 'query':
+            found = placement.value.label_in(query(placement.name))
+        elif placement.kind == 'url':
+            found = slot
+        else:
+            continue
+        if found:
+            return found, path
+    return None, path
 
 
-def _upstream_headers(request: Request, provider: Provider, secret: str) -> List[Tuple[str, str]]:
+def check_request(
+    ctype: CredentialType,
+    targets: Sequence[str],
+    method: str,
+    path: str,
+    header_values: Callable[[str], Sequence[str]],
+) -> None:
     """
-    The headers sent upstream: the engine's, less hop-by-hop and credential-shaped ones, plus the key.
+    Refuse a request the type's rules do not let through.
+
+    Args:
+        ctype: The credential type.
+        targets: The grant's targets, which a rule's ``$scopes`` stands for.
+        method: The request's method (``GET`` for a WebSocket's connect).
+        path: The raw path the relay forwards, from its first ``/``, without the query.
+        header_values: Every value the request carries for a header name.
+
+    Raises:
+        Refused: 403 ``request_not_allowed`` for an ambiguous path, or one the
+            rules refuse. The message names the type, never the path or a target.
+    """
+    # Step 1: a type with no rule and no scopes lets every request through
+    rules = ctype.rules
+    if not rules.enforced:
+        return
+
+    # Step 2: a path a server could read as something no rule saw
+    reason = path_ambiguity(path)
+    if reason is not None:
+        raise Refused(
+            403,
+            'request_not_allowed',
+            f'The path holds {reason}, which a server may read another way: the {ctype.name} credential is not used for it',
+        )
+
+    # Step 3: deny wins; an allow list must match; scopes with no allow list allow nothing
+    try:
+        permitted = rules.matcher(targets).permits(method, path, header_values)
+    except RuleError:
+        permitted = False
+    if not permitted:
+        raise Refused(403, 'request_not_allowed', f'The {ctype.name} credential does not allow this request')
+
+
+def _path_value(value: Optional[str]) -> Optional[str]:
+    """A field's value as a path carries it: escaped, so it stays inside one segment."""
+    return None if value is None else quote(value, safe=PATH_SAFE)
+
+
+def render_auth(ctype: CredentialType, grant: Grant) -> Rendered:
+    """
+    The type's header, query and url placements, with the connection's fields written in.
+
+    Args:
+        ctype: The credential type.
+        grant: The connection's fields, secret and plain.
+
+    Returns:
+        The rendered placements.
+
+    Raises:
+        Refused: 403 ``credential_incomplete`` for a field the connection
+            does not hold (named, never a value), 403
+            ``unsupported_credential`` for a value no header can carry.
+    """
+    headers: List[Tuple[str, str]] = []
+    query: List[Tuple[str, str]] = []
+    prefix = ''
+    try:
+        for placement in ctype.auth:
+            if placement.kind == 'header':
+                value = placement.value.render(grant.value)
+                if _HEADER_UNSAFE.search(value):
+                    raise Refused(
+                        403, 'unsupported_credential', f'The {ctype.name} connection holds a value no header can carry'
+                    )
+                headers.append((placement.name, value))
+            elif placement.kind == 'query':
+                query.append((placement.name, placement.value.render(grant.value)))
+            elif placement.kind == 'url':
+                prefix = placement.value.render(lambda name: _path_value(grant.value(name)))
+    except FieldMissing as missing:
+        raise Refused(
+            403, 'credential_incomplete', f'The {ctype.name} connection has no {missing.name} field'
+        ) from None
+    return Rendered(tuple(headers), tuple(query), prefix)
+
+
+def secret_texts(grant: Grant) -> FrozenSet[str]:
+    """
+    The forms a connection's secrets travel in, to keep any of them out of what goes back to the engine.
+
+    Args:
+        grant: The grant.
+
+    Returns:
+        Each secret field's value, and its path-escaped form, when long enough to search for.
+    """
+    texts = set()
+    for value in grant.secrets.values():
+        if len(value) >= _LEAK_MIN:
+            texts.add(value)
+            texts.add(quote(value, safe=PATH_SAFE))
+    return frozenset(texts)
+
+
+def _upstream_headers(request: Request, ctype: CredentialType, rendered: Rendered) -> List[Tuple[str, str]]:
+    """
+    The headers sent upstream: the engine's, less hop-by-hop and credential-shaped ones, plus the type's.
 
     Args:
         request: The engine's request.
-        provider: The provider's catalog entry.
-        secret: The real key.
+        ctype: The credential type.
+        rendered: Its placements, written.
 
     Returns:
         The header list.
     """
     # Step 1: everything the engine sent that is neither hop-by-hop, nor a
-    # credential, nor the provider's own slot, nor ``host`` (httpx sets it)
-    drop = HOP_BY_HOP | CREDENTIAL_SHAPED | {'host'}
-    if provider.placement.kind == 'header':
-        drop = drop | {provider.placement.name.lower()}
+    # credential, nor one of the type's own slots, nor ``host`` (httpx sets it)
+    drop = HOP_BY_HOP | CREDENTIAL_SHAPED | {'host'} | {p.name for p in ctype.placements('header')}
     headers = [(k, v) for k, v in request.headers.items() if k.lower() not in drop]
 
-    # Step 2: the real key in the provider's header slot
-    if provider.placement.kind == 'header':
-        headers.append((provider.placement.name, f'{provider.placement.prefix}{secret}'))
+    # Step 2: the connection's credential in the type's header slots
+    headers.extend(rendered.headers)
     return headers
 
 
-def _upstream_query(request: Request, provider: Provider, secret: str) -> str:
+def _upstream_query(request: Request, ctype: CredentialType, rendered: Rendered) -> str:
     """
-    The query string sent upstream, with the key in the provider's query slot.
+    The query string sent upstream, with the connection's credential in the type's query slots.
 
     Args:
         request: The engine's request.
-        provider: The provider's catalog entry.
-        secret: The real key.
+        ctype: The credential type.
+        rendered: Its placements, written.
 
     Returns:
         The encoded query string, without its ``?``.
     """
     # Step 1: the query as the engine sent it, from the scope: ``request.url``
     # is rebuilt from the decoded path, so a %3F in the path would move into
-    # its query. A header placement leaves it exactly as it came
+    # its query. A type with no query placement leaves it exactly as it came
     query = (request.scope.get('query_string') or b'').decode('latin-1')
-    if provider.placement.kind != 'query':
+    if not rendered.query:
         return query
 
-    # Step 2: a query placement replaces whatever the engine put in the slot
-    pairs = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k != provider.placement.name]
-    pairs.append((provider.placement.name, secret))
+    # Step 2: a query placement replaces whatever the engine put in its slot
+    slots = {p.name for p in ctype.placements('query')}
+    pairs = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k not in slots]
+    pairs.extend(rendered.query)
     return urlencode(pairs)
 
 
@@ -385,24 +569,34 @@ def _takes_include_usage(upstream_path: str) -> bool:
     return path.rsplit('/', 1)[-1] == _INCLUDE_USAGE_ENDPOINT
 
 
-def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str) -> str:
+def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str, key_prefix: str = '') -> str:
     """
-    Point a redirect on the account's own origin back through the proxy.
+    Point a redirect on the connection's own origin back through the proxy.
 
     A redirect to any other origin is left as it is: the engine follows it
     through open egress, without a key.
 
     Args:
         value: The upstream's ``Location``.
-        origin: The account's upstream origin.
-        provider: The provider's catalog name.
+        origin: The connection's upstream origin.
+        provider: The credential type's name.
         proxy_base: The proxy's base URL as the engine reached it.
+        key_prefix: The url placement's path prefix with the key in it
+            (``/bot<key>``): taken out of a path that starts with it, so the
+            engine is pointed at the proxy's path, never at the key.
 
     Returns:
         The ``Location`` to relay: as it came when it does not parse
         (``http://a]b/x``, which httpx accepts and ``urlsplit`` refuses).
     """
-    # Step 1: an absolute URL on the account's own origin goes through the
+
+    def keyless(path: str) -> str:
+        # A path under the key's prefix is the proxy's path below it
+        if key_prefix and path.startswith(key_prefix):
+            path = path[len(key_prefix) :]
+        return path
+
+    # Step 1: an absolute URL on the connection's own origin goes through the
     # proxy. A scheme-relative one (``//host/path``) is on the origin's scheme,
     # so it is the same origin when its host is
     try:
@@ -415,14 +609,14 @@ def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str) -
         if (scheme.lower(), parts.netloc.lower()) != (own.scheme.lower(), own.netloc.lower()):
             return value
         lead = f'{parts.scheme}:' if parts.scheme else ''
-        rest = value[len(f'{lead}//{parts.netloc}') :]
+        rest = keyless('/' + value[len(f'{lead}//{parts.netloc}') :].lstrip('/'))
         return f'{proxy_base.rstrip("/")}/h/{provider}/{rest.lstrip("/")}'
 
-    # Step 2: a path on the upstream's root is a path under the provider's prefix
+    # Step 2: a path on the upstream's root is a path under the type's prefix
     if value.startswith('/') and not value.startswith('//'):
-        return f'/h/{provider}{value}'
+        return f'/h/{provider}{keyless(value)}'
 
-    # Step 3: a relative path already resolves under the provider's prefix
+    # Step 3: a relative path already resolves under the type's prefix
     return value
 
 
@@ -464,7 +658,7 @@ class _RelayedResponse(StreamingResponse):
 def create_http_app(
     *,
     identity: Identity,
-    catalog: Catalog,
+    types: CredentialTypes,
     client: httpx.AsyncClient,
     peer_of: Callable[[Request], Optional[str]] = lambda request: request.client.host if request.client else None,
     meter: Optional[Meter] = None,
@@ -474,7 +668,7 @@ def create_http_app(
 
     Args:
         identity: Recognises the calling engine and resolves its labels.
-        catalog: Where each provider's key goes.
+        types: The credential types: where each one's credential goes and what it allows.
         client: The upstream client, shared by every request: its pool holds
             the expensive connections to providers. Built with
             ``follow_redirects=False`` and no automatic decompression in play,
@@ -495,15 +689,23 @@ def create_http_app(
         '/h/{provider_name}/{path:path}', methods=['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
     )
     async def relay(provider_name: str, path: str, request: Request) -> Response:
-        """Relay one request to its provider with the real key."""
-        # Step 1: the provider; the request's time and duration start here
+        """Relay one request to its type's upstream with the connection's credential."""
+        # Step 1: the type; the request's time and duration start here
         started, clock = time.time(), time.perf_counter()
-        provider = catalog.get(provider_name)
+        provider = types.get(provider_name)
         if provider is None:
-            return _error(404, 'unknown_provider', f'The proxy knows no provider named {provider_name!r}')
+            refusal = types.refusal(provider_name)
+            if refusal is not None:
+                return _error(403, 'unsupported_credential_type', refusal)
+            return _error(404, 'unknown_provider', f'The proxy knows no credential type named {provider_name!r}')
 
-        # Step 2: the label, from the hook's header or the provider's slot
-        text = request.headers.get(CREDENTIAL_HEADER) or _label_from_slot(provider, request)
+        # Step 2: the label, from the hook's header or the type's slot, and the
+        # path, taken raw, so an escaped character (a %2F in an object key)
+        # reaches the upstream as the engine sent it
+        raw_path = request.scope.get('raw_path', b'').decode('latin-1') or request.url.path
+        prefix = f'/h/{provider.name}/'
+        rest = raw_path[len(prefix) :] if raw_path.startswith(prefix) else path
+        text, node_path = label_and_path(provider, request.headers.get, request.query_params.get, '/' + rest)
         if not text:
             return _error(401, 'no_credential', 'The request carries no credential label')
         try:
@@ -520,23 +722,27 @@ def create_http_app(
         if grant.provider != provider.name:
             return _error(403, 'wrong_provider', f'Account {label.account!r} is not a {provider.name} account')
 
-        # Step 4: the upstream request. The path is taken raw, so an escaped
-        # character (a %2F in an object key) reaches the upstream as the engine
-        # sent it; a body streams only when the engine sends one
-        raw_path = request.scope.get('raw_path', b'').decode('latin-1') or request.url.path
-        prefix = f'/h/{provider.name}/'
-        upstream_path = raw_path[len(prefix) :] if raw_path.startswith(prefix) else path
-        query = _upstream_query(request, provider, grant.secret)
-        url = f'{grant.origin.rstrip("/")}/{upstream_path}' + (f'?{query}' if query else '')
+        # Step 4: what the type's rules allow, matched on the path as it is
+        # forwarded, then the connection's fields in the type's placements
+        try:
+            check_request(provider, grant.targets, request.method, node_path, request.headers.getlist)
+            rendered = render_auth(provider, grant)
+        except Refused as refused:
+            return _error(refused.status, refused.code, str(refused))
+
+        # Step 5: the upstream request; a body streams only when the engine sends one
+        query = _upstream_query(request, provider, rendered)
+        url = f'{grant.origin.rstrip("/")}{rendered.path_prefix}{node_path}' + (f'?{query}' if query else '')
         has_body = (
             request.method not in _BODYLESS
             or 'content-length' in request.headers
             or 'transfer-encoding' in request.headers
         )
-        headers = _upstream_headers(request, provider, grant.secret)
+        headers = _upstream_headers(request, provider, rendered)
         # What the meter books and the audit line names: the control and node
-        # from the grant, the target without its query (a query slot holds the key)
-        origin, audit_path = _audit_target(url)
+        # from the grant, the target without its query (a query slot holds the
+        # key) and without a url placement's prefix (it holds the key too)
+        origin, audit_path = _audit_target(f'{grant.origin.rstrip("/")}{node_path}')
         traffic = Traffic(
             provider.name,
             0,
@@ -579,7 +785,7 @@ def create_http_app(
         if (
             provider.include_usage
             and request.method == 'POST'
-            and _takes_include_usage(upstream_path)
+            and _takes_include_usage(node_path)
             and request.headers.get('content-type', '').split(';', 1)[0].strip().lower() == 'application/json'
             and length.isdigit()
             and int(length) <= MAX_JSON
@@ -602,7 +808,7 @@ def create_http_app(
 
         upstream = client.build_request(request.method, url, headers=headers, content=content)
 
-        # Step 5: send; a failure to reach the upstream is the proxy's to report,
+        # Step 6: send; a failure to reach the upstream is the proxy's to report,
         # and still metered and audited: part of the body may have gone out
         try:
             response = await client.send(upstream, stream=True)
@@ -615,7 +821,7 @@ def create_http_app(
         except httpx.TransportError:
             return unreached(_error(502, 'upstream_unreachable', f'{provider.name} could not be reached'))
 
-        # Step 6: the response, relayed raw as it arrives. The tap reads each
+        # Step 7: the response, relayed raw as it arrives. The tap reads each
         # chunk before it is sent on; the upstream connection is released
         # and the meter told however the engine's side ends
         traffic.status = response.status_code
@@ -664,15 +870,24 @@ def create_http_app(
             )
 
             # Repeated headers (several Set-Cookie) are kept: the raw list, not a dict;
-            # a redirect on the account's own origin comes back through the proxy
+            # a redirect on the connection's own origin comes back through the
+            # proxy, and a header that still holds a secret (an upstream echoing
+            # its key) never reaches the engine
             raw = _response_headers(response.headers.raw)
             proxy_base = str(request.base_url)
             raw = [
-                (k, _rewrite_location(v.decode('latin-1'), grant.origin, provider.name, proxy_base).encode('latin-1'))
+                (
+                    k,
+                    _rewrite_location(
+                        v.decode('latin-1'), grant.origin, provider.name, proxy_base, rendered.path_prefix
+                    ).encode('latin-1'),
+                )
                 if k == b'location'
                 else (k, v)
                 for k, v in raw
             ]
+            leaks = secret_texts(grant)
+            raw = [(k, v) for k, v in raw if not any(text in v.decode('latin-1') for text in leaks)]
             relayed = _RelayedResponse(body(), release, status_code=response.status_code)
             relayed.raw_headers = raw
         except BaseException:
@@ -694,6 +909,11 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
     to an address that passed, so a name cannot be re-pointed between the
     check and the connection. TLS still names and verifies the URL's host:
     httpcore starts it on the returned stream with that name.
+
+    Where private addresses are allowed, loopback and the private ranges pass
+    as well, and a request in plain http (which the transport then lets
+    through) is connected only when every address the name resolves to is
+    one of those: a key never crosses a public network in the clear.
     """
 
     def __init__(
@@ -702,16 +922,20 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
         *,
         resolver: Resolver = socket.getaddrinfo,
         inner: Optional[httpcore.AsyncNetworkBackend] = None,
+        allow_private: bool = False,
     ) -> None:
         """
         Args:
             extra_refused: The cluster's pod and service ranges, refused as well.
             resolver: ``socket.getaddrinfo`` or a stand-in.
             inner: The backend that opens the connection; httpcore's anyio one by default.
+            allow_private: Let loopback and the private ranges through (never
+                link-local or a metadata address).
         """
         self._refused = tuple(extra_refused)
         self._resolver = resolver
         self._inner = inner or httpcore.AnyIOBackend()
+        self._allow_private = allow_private
 
     async def connect_tcp(
         self,
@@ -736,7 +960,9 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
             The connected stream.
 
         Raises:
-            DestinationRefused: The host does not resolve, or an address it resolves to is refused.
+            DestinationRefused: The host does not resolve, an address it
+                resolves to is refused, or a plain-http request would reach a
+                public address.
             httpcore.ConnectTimeout: The host did not resolve within the timeout,
                 or the last address tried did not answer within what remained.
             httpcore.ConnectError: No address answered.
@@ -750,7 +976,14 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
         try:
             addresses = await asyncio.wait_for(
                 loop.run_in_executor(
-                    None, lambda: resolve_destination(host, port, extra_refused=self._refused, resolver=self._resolver)
+                    None,
+                    lambda: resolve_destination(
+                        host,
+                        port,
+                        extra_refused=self._refused,
+                        resolver=self._resolver,
+                        allow_private=self._allow_private,
+                    ),
                 ),
                 timeout,
             )
@@ -758,7 +991,11 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
             raise httpcore.ConnectTimeout(f'{host} did not resolve within the connect timeout') from None
         remaining = None if timeout is None else max(timeout - (loop.time() - started), 0.0)
 
-        # Step 2: connect to a checked address, never to the name again
+        # Step 2: plain http only to a private address, never across a public network
+        if _SCHEME.get() in ('http', 'ws') and not all(is_private(address) for address in addresses):
+            raise DestinationRefused(f'The proxy sends a key to a public address over TLS only, not to http://{host}')
+
+        # Step 3: connect to a checked address, never to the name again
         failure: Optional[Exception] = None
         for address in addresses:
             try:
@@ -786,17 +1023,28 @@ class _PublicBackend(httpcore.AsyncNetworkBackend):
 
 
 class _PublicTransport(httpx.AsyncHTTPTransport):
-    """The upstream transport when only public addresses may be reached, and only over TLS."""
+    """The upstream transport when only public addresses may be reached (or private ones, where allowed), and a public one only over TLS."""
 
-    def __init__(self, *, http2: bool, verify: object, limits: httpx.Limits, extra_refused: Iterable[str]) -> None:
+    def __init__(
+        self,
+        *,
+        http2: bool,
+        verify: object,
+        limits: httpx.Limits,
+        extra_refused: Iterable[str],
+        allow_private: bool = False,
+    ) -> None:
         """
         Args:
             http2: Use HTTP/2 where the provider offers it.
             verify: TLS verification: True, or an ``ssl.SSLContext``.
             limits: The pool's limits.
             extra_refused: The cluster's pod and service ranges, refused as well.
+            allow_private: Let loopback and the private ranges through, plain
+                http included; never link-local or a metadata address.
         """
         super().__init__(verify=verify, http2=http2, limits=limits, trust_env=False)
+        self._allow_private = allow_private
         # httpx's transport takes no network backend: its pool is built again,
         # with the same settings and the checking backend
         self._pool = httpcore.AsyncConnectionPool(
@@ -806,21 +1054,28 @@ class _PublicTransport(httpx.AsyncHTTPTransport):
             keepalive_expiry=limits.keepalive_expiry,
             http1=True,
             http2=http2,
-            network_backend=_PublicBackend(extra_refused),
+            network_backend=_PublicBackend(extra_refused, allow_private=allow_private),
         )
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         """
         Send a request over TLS; plain http would carry the real key in the clear.
 
+        Where private addresses are allowed, plain http goes on to the backend,
+        which connects it only to a private address.
+
         Raises:
-            DestinationRefused: The URL is not https (or wss).
+            DestinationRefused: The URL is not https (or wss), and private addresses are not allowed.
         """
-        if request.url.scheme not in ('https', 'wss'):
-            raise DestinationRefused(
-                f'The proxy sends a key over TLS only, not to {request.url.scheme}://{request.url.host}'
-            )
-        return await super().handle_async_request(request)
+        scheme = request.url.scheme
+        if scheme not in ('https', 'wss') and not self._allow_private:
+            raise DestinationRefused(f'The proxy sends a key over TLS only, not to {scheme}://{request.url.host}')
+        # The backend opens this request's connection in this task: it reads the scheme here
+        token = _SCHEME.set(scheme)
+        try:
+            return await super().handle_async_request(request)
+        finally:
+            _SCHEME.reset(token)
 
 
 def create_upstream_client(
@@ -829,6 +1084,7 @@ def create_upstream_client(
     verify: object = True,
     public_only: bool = False,
     extra_refused: Iterable[str] = (),
+    allow_private: bool = False,
 ) -> httpx.AsyncClient:
     """
     The client the relay sends upstream with, one per proxy.
@@ -836,16 +1092,20 @@ def create_upstream_client(
     Args:
         http2: Use HTTP/2 where the provider offers it (needs the ``h2`` package).
         verify: TLS verification: True, or an ``ssl.SSLContext`` shared by the process.
-        public_only: Reach public addresses only, over TLS. The server turns it
-            on in the cloud, where an account names its own origin and the
-            proxy's pod can reach the metadata address and the cluster's own
-            services. Each host is resolved once, checked as the CONNECT
-            listener checks one, and connected to at an address that passed;
-            a refusal reaches the engine as ``403 destination_refused``. Off,
-            an OSS or on-prem install's accounts may name a server on its own
-            network (a local model server, a Qdrant on the LAN).
+        public_only: Check every upstream address: the server's service turns
+            it on, since a connection may name its own origin and the proxy
+            can reach the metadata address and its own network. Each host is
+            resolved once, checked as the CONNECT listener checks one, and
+            connected to at an address that passed; a refusal reaches the
+            engine as ``403 destination_refused``. Public addresses only,
+            over TLS, unless ``allow_private``.
         extra_refused: With ``public_only``, the cluster's pod and service
             ranges, refused as well.
+        allow_private: With ``public_only``, let loopback and the private
+            ranges through too, in plain http as well (a local model server,
+            a Qdrant on the LAN): where the workspace's doors allow its
+            connections its own network. Link-local and metadata addresses
+            are refused all the same, and plain http to a public address.
 
     Returns:
         The client.
@@ -856,7 +1116,9 @@ def create_upstream_client(
         http2 = False
     limits = httpx.Limits(max_connections=None, max_keepalive_connections=200, keepalive_expiry=60.0)
     transport = (
-        _PublicTransport(http2=http2, verify=verify, limits=limits, extra_refused=extra_refused)
+        _PublicTransport(
+            http2=http2, verify=verify, limits=limits, extra_refused=extra_refused, allow_private=allow_private
+        )
         if public_only
         else None
     )

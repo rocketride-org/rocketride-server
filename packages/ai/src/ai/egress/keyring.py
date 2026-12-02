@@ -75,11 +75,12 @@ class AccountRef:
     Attributes:
         row_id: The row's id in the keyring.
         scope: Whose row it is: ``user``, ``team`` or ``org``.
-        provider: The credential type (``qdrant``, ``openai``): the provider
-            catalog's name, which the proxy's path ``/h/<provider>/`` names.
+        provider: The credential type (``qdrant``, ``openai``): the type's
+            name, which the proxy's path ``/h/<provider>/`` names.
         name: The name its owner gave it, for people to choose by.
         origin: The upstream origin the row names (``https://host[:port]``),
-            or ``''`` when the provider catalog's fixed origin applies.
+            or ``''``. The proxy does not read it: a type's origin is fixed or
+            one of the connection's fields.
         fields: The row's other non-secret fields (host, region, tenant,
             database user), read-only.
         scopes: The scopes the row holds (an OAuth grant's, a key's tier).
@@ -241,7 +242,7 @@ class StoredRow(CreatedRow, Protocol):
 
     @property
     def origin(self) -> str:
-        """The upstream origin it names, or ``''`` for the provider catalog's fixed one."""
+        """The upstream origin it names, or ``''``; the proxy reads a type's origin field instead."""
         ...
 
     @property
@@ -318,8 +319,8 @@ class KeyringAdmin(Protocol):
                 field for now: the proxy places one key per request, so a
                 store refuses a secret with several rather than keep one no
                 request can use.
-            origin: The upstream origin it names, or ``''`` for the provider
-                catalog's fixed one.
+            origin: The upstream origin it names, or ``''``; the proxy reads
+                a type's origin field instead.
             fields: Its non-secret fields.
             scopes: The scopes it holds.
 

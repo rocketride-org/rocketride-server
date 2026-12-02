@@ -186,3 +186,34 @@ def test_a_literal_address_is_checked_without_resolving():
 def test_a_scoped_link_local_answer_is_refused():
     with pytest.raises(DestinationRefused):
         resolve_destination('printer.local', 80, resolver=_answers('fe80::1%eth0'))
+
+
+@pytest.mark.parametrize('address', ['127.0.0.1', '::1', '10.0.0.1', '172.16.5.4', '192.168.1.1', 'fd12:3456::1'])
+def test_where_private_addresses_are_allowed_loopback_and_the_private_ranges_pass(address):
+    found = resolve_destination('lan.example', 80, resolver=_answers(address), allow_private=True)
+    assert found == [ipaddress.ip_address(address)]
+
+
+@pytest.mark.parametrize(
+    'address',
+    [
+        '169.254.169.254',  # the cloud metadata address: link-local
+        'fd00:ec2::254',  # AWS's IPv6 metadata address, a unique local one
+        'fe80::1',
+        '100.100.100.200',  # carrier-grade NAT, where Alibaba's metadata sits
+        '0.0.0.0',
+        '224.0.0.1',
+        '192.0.0.192',  # IETF protocol assignments, where Oracle's metadata sits
+        '::ffff:10.0.0.1',  # a private address carried in IPv6 is not let through as one
+    ],
+)
+def test_where_private_addresses_are_allowed_metadata_and_link_local_still_are_not(address):
+    with pytest.raises(DestinationRefused):
+        resolve_destination('inward.example', 80, resolver=_answers(address), allow_private=True)
+
+
+def test_where_private_addresses_are_allowed_the_cluster_ranges_are_still_refused():
+    with pytest.raises(DestinationRefused, match='cluster'):
+        resolve_destination(
+            'pod.example', 80, resolver=_answers('10.1.2.3'), extra_refused=['10.0.0.0/8'], allow_private=True
+        )

@@ -86,7 +86,7 @@ def test_a_custom_service_is_seen_by_its_own_call_only():
 
 
 def test_a_credentials_block_is_listed_with_its_fields_resolved_like_the_properties():
-    """The node config form renders the Add credential form from the listing: each field with its `path`."""
+    """The node config form renders the Add connection form from the listing: each field with its `path`."""
     declared = _custom('listing_cred')
     declared['propertyDefinitions'] = {
         'listing_cred.host': {'type': 'string', 'title': 'Host'},
@@ -95,19 +95,41 @@ def test_a_credentials_block_is_listed_with_its_fields_resolved_like_the_propert
         'listing_cred.collection': {'type': 'string', 'title': 'Collection'},
     }
     declared['properties'] = ['listing_cred.collection']
+    # A type only this node uses, declared in its block
     declared['credentials'] = {
-        'type': 'qdrant',
+        'type': 'listing_cred',
+        'label': 'Listing',
         'properties': ['listing_cred.url', 'listing_cred.apikey'],
+        'origin': '$url',
+        'auth': [{'type': 'header', 'name': 'api-key', 'value': '$apikey'}],
         'scopes': [{'field': 'collection'}],
     }
 
     listed = _listed([declared, _custom('listing_plain')])
 
     block = listed['listing_cred']['credentials']
-    assert block['type'] == 'qdrant' and block['scopes'] == [{'field': 'collection'}]
+    assert block['type'] == 'listing_cred' and block['scopes'] == [{'field': 'collection'}]
+    assert (block['label'], block['origin']) == ('Listing', '$url')
+    assert block['auth'] == [{'type': 'header', 'name': 'api-key', 'value': '$apikey'}]
     url, apikey = block['properties']
     assert (url['name'], url['path'], url['type'], url['title']) == ('url', 'url', 'string', 'Server')
     assert (apikey['path'], apikey['secret']) == ('apikey', True)
     # The node's own properties hold only its own field
     assert [prop['path'] for prop in listed['listing_cred']['properties']] == ['collection']
     assert 'credentials' not in listed['listing_plain']
+
+
+def test_a_credentials_block_that_references_a_shared_type_is_listed_with_the_type_resolved():
+    """`{type, scopes}` names a type of services.credentials.json: the listing carries the whole type for the UI and server."""
+    referencing = _custom('listing_ref')
+    referencing['propertyDefinitions'] = {'listing_ref.collection': {'type': 'string', 'title': 'Collection'}}
+    referencing['properties'] = ['listing_ref.collection']
+    referencing['credentials'] = {'type': 'qdrant', 'scopes': [{'field': 'collection'}]}
+
+    block = _listed([referencing])['listing_ref']['credentials']
+
+    assert block['type'] == 'qdrant' and block['scopes'] == [{'field': 'collection'}]
+    assert block['label'] == 'Qdrant' and block['origin'] == '$url'
+    assert [field['path'] for field in block['properties']] == ['url', 'apikey', 'scopes']
+    assert block['auth'] == [{'type': 'header', 'name': 'api-key', 'value': '$apikey'}]
+    assert block['allow'] == [{'url': '^/collections/($scopes)(/|$)'}]

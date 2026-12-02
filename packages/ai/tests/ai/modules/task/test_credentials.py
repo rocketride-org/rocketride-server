@@ -45,10 +45,12 @@ import pytest
 import rocketlib
 
 from ai.common import node_config
+from ai.egress.credential_types import CredentialTypes
 from ai.egress.credentials_file import AccountNotFound
 from ai.egress.keyring import AccountRef, set_keyring_backend
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
+    REASON_NEEDS_ACCESS,
     REASON_NO_KEYRING,
     REASON_NONE,
     REASON_NOT_PICKED,
@@ -84,10 +86,9 @@ released = global_key_tests.released
 #: A vector store whose service declares a qdrant credential.
 STORE = 'store_q'
 
-#: Its credentials block: a fixed name, a field value and a field map.
+#: Its credentials block, a reference to the shared qdrant type: a fixed name, a field value and a field map.
 BLOCK = {
     'type': 'qdrant',
-    'properties': ['qdrant.url', 'qdrant.apikey'],
     'scopes': [
         'read',
         {'field': 'collection'},
@@ -111,15 +112,18 @@ SCHEMA = {
     'params': [{'field': 'k'}],
 }
 
-#: Its service as authored: the credential's fields are not among its own.
+#: Its service as authored.
 SERVICE = {
     'credentials': BLOCK,
     'properties': ['vector.collection', 'store.access', {'base': 'vector.k', 'param': True}],
 }
 
+#: What the tests' connections allow: every name the node may ask for, and the collections the tests use.
+ALLOWED = ('read', 'points_read', 'points_write', 'docs', 'stinky', 'other')
+
 #: The two rows the tests' keyring holds.
-ROW = AccountRef('row-1', 'user', 'qdrant', 'work', 'https://q.example.com', {}, ())
-OTHER_ROW = AccountRef('row-2', 'team', 'qdrant', 'team-store', 'https://t.example.com', {}, ())
+ROW = AccountRef('row-1', 'user', 'qdrant', 'work', '', {'url': 'https://q.example.com'}, ALLOWED)
+OTHER_ROW = AccountRef('row-2', 'team', 'qdrant', 'team-store', '', {'url': 'https://t.example.com'}, ALLOWED)
 
 #: The key a person's picks on a dev run of the tests' pipeline are kept under.
 DEV_KEY = 'dev:docBrain'
@@ -252,12 +256,11 @@ def _control(*nodes: Dict[str, Any], user: str = 'user-a') -> TaskControl:
 # =============================================================================
 
 
-def test_a_block_reads_into_its_type_its_fields_and_three_forms_of_scope():
+def test_a_block_reads_into_its_type_and_three_forms_of_scope():
     decl = credential_decl(SERVICE, SCHEMA)
 
     assert decl == CredentialDecl(
         'qdrant',
-        ('qdrant.url', 'qdrant.apikey'),
         (
             'read',
             ScopeField('collection'),
@@ -265,6 +268,34 @@ def test_a_block_reads_into_its_type_its_fields_and_three_forms_of_scope():
         ),
     )
     assert credential_decl({'properties': []}, SCHEMA) is None and credential_decl(None) is None
+
+
+def test_a_block_declaring_a_type_of_its_own_is_read_for_its_type_and_scopes_only():
+    """The engine reads a declared type's members; the server reads which type, and what the node asks of it."""
+    declared = {
+        'type': 'acme',
+        'label': 'Acme',
+        'properties': ['acme.url', 'acme.apikey'],
+        'origin': '$url',
+        'auth': [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}],
+        'scopes': ['read'],
+    }
+    acme = {
+        'label': 'Acme',
+        'properties': [{'name': 'url', 'path': 'url'}, {'name': 'apikey', 'path': 'apikey', 'secret': True}],
+        'origin': '$url',
+        'auth': declared['auth'],
+    }
+    types = CredentialTypes.from_mapping({'acme': acme}, strict=True)
+
+    assert credential_decl({'credentials': declared}, SCHEMA, types) == CredentialDecl('acme', ('read',))
+
+
+def test_a_type_the_proxy_cannot_serve_is_refused_saying_why():
+    types = CredentialTypes(refused={'qdrant': 'Credential type qdrant needs the aws-sigv4 signer'})
+
+    with pytest.raises(ValueError, match='cannot serve: .*aws-sigv4'):
+        credential_decl(SERVICE, SCHEMA, types)
 
 
 def _breaking(**changes: Any) -> Dict[str, Any]:
@@ -279,14 +310,8 @@ def _breaking(**changes: Any) -> Dict[str, Any]:
     'service, error',
     [
         ({'credentials': [BLOCK, BLOCK]}, 'at most one credential'),
-        (_breaking(type='nosuch'), 'egress catalog does not know'),
+        (_breaking(type='nosuch'), 'no credential type the egress proxy knows'),
         (_breaking(type='Qdrant'), 'lowercase'),
-        (_breaking(properties=None), 'list of property definition names'),
-        (_breaking(service={'properties': ['qdrant.url']}), 'qdrant.url is a credential field'),
-        (
-            _breaking(service={'properties': [{'name': 'g', 'properties': [{'base': 'qdrant.apikey'}]}]}),
-            'qdrant.apikey',
-        ),
         (_breaking(scopes=['Read.All']), 'lowercase'),
         (_breaking(scopes=[{'field': 'access', 'map': {'readonly': ['Bad-Name'], 'write': []}}]), 'lowercase'),
         (_breaking(scopes=[{'field': 'nosuch'}]), 'no field of the node'),
@@ -299,11 +324,8 @@ def _breaking(**changes: Any) -> Dict[str, Any]:
     ],
     ids=[
         'two blocks',
-        'a type the catalog does not know',
+        'a type the proxy does not know',
         'a type no label carries',
-        'no credential fields',
-        "a credential field that is also the node's",
-        'one named as a base inside a group',
         'a fixed name no label carries',
         'a map name no label carries',
         'a field the node does not have',
@@ -395,7 +417,7 @@ def test_scope_names_travel_and_targets_are_kept_each_in_order_without_repeats()
         ('read', 'points_read', 'points_write'), ('stinky',)
     )
     # A field holding several targets gives each once
-    listed = CredentialDecl('qdrant', (), (ScopeField('collection'), ScopeField('collection')))
+    listed = CredentialDecl('qdrant', (ScopeField('collection'), ScopeField('collection')))
     assert node_scopes(listed, {'collection': ['a', 'b', 'a']}, 'store_1') == NodeScopes((), ('a', 'b'))
 
 
@@ -789,8 +811,8 @@ async def test_a_spec_swap_never_pairs_one_specs_row_with_the_others_scopes(
     keyring.rows['row-2'] = OTHER_ROW
     keyring.picks[('org-1', 'user-a', 'dev:docBrainCopy', 'store_1')] = 'row-2'
     checked = await _start(ts, _stored(_node(access='write'), project_id='docBrainCopy'))
-    before = (ROW, ('read', 'points_read'))
-    after = (OTHER_ROW, ('read', 'points_read', 'points_write'))
+    before = (ROW, ('read', 'points_read'), ('docs',))
+    after = (OTHER_ROW, ('read', 'points_read', 'points_write'), ('docs',))
     assert ts._egress_credential(live.control_id, 'store_1') == before
 
     # What the proxy would read between any two of put_spec's statements
@@ -809,10 +831,63 @@ async def test_a_spec_swap_never_pairs_one_specs_row_with_the_others_scopes(
 
 
 @pytest.mark.asyncio
-async def test_the_proxy_reads_a_live_controls_row_and_scope_names_by_node(catalog, engines, stores, keyring):
+async def test_the_proxy_reads_a_live_controls_row_scope_names_and_targets_by_node(catalog, engines, stores, keyring):
     ts = _proxied()
     control = await _start(ts, _stored())
 
-    assert ts._egress_credential(control.control_id, 'store_1') == (ROW, ('read', 'points_read'))
+    assert ts._egress_credential(control.control_id, 'store_1') == (ROW, ('read', 'points_read'), ('docs',))
     assert ts._egress_credential(control.control_id, 'prompt_1') is None
     assert ts._egress_credential('=control/' + 'f' * 32, 'store_1') is None
+
+
+# =============================================================================
+# WHAT THE CONNECTION ALLOWS (Appendix M.3.3)
+# =============================================================================
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'allowed, beyond',
+    [
+        (('read', 'points_read'), ['docs']),
+        (('docs',), ['read', 'points_read']),
+        ((), ['read', 'points_read', 'docs']),
+    ],
+    ids=['a collection it does not allow', 'names it does not allow', 'a connection that allows nothing'],
+)
+async def test_a_node_needing_more_than_its_connection_allows_is_a_missing_entry_to_allow(
+    catalog, engines, stores, keyring, allowed, beyond
+):
+    """The run's one refusal names what is missing and the connection, so a client can offer "Allow"."""
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, allowed)
+    ts = _proxied()
+
+    with pytest.raises(TaskError) as refused:
+        await _start(ts, _stored())
+
+    assert refused.value.code == TaskError.AUTH_REQUIRED
+    entry = {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_NEEDS_ACCESS, 'scopes': beyond}
+    assert refused.value.wire_fields() == {'missing': [{**entry, 'credentialId': 'row-1'}]}
+    assert 'needs additional access' in str(refused.value)
+    assert len(ts._task_control) == 0
+
+
+@pytest.mark.asyncio
+async def test_nodes_without_a_row_and_nodes_needing_access_are_named_in_one_refusal(catalog, engines, stores, keyring):
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read'))
+    keyring.picks[('org-1', 'user-a', DEV_KEY, 'store_2')] = 'row-gone'
+    ts = _proxied()
+
+    with pytest.raises(TaskError) as refused:
+        await _start(ts, _stored(_node('store_1'), _node('store_2')))
+
+    assert refused.value.wire_fields()['missing'] == [
+        {
+            'node': 'store_1',
+            'type': 'qdrant',
+            'reason': REASON_NEEDS_ACCESS,
+            'scopes': ['docs'],
+            'credentialId': 'row-1',
+        },
+        {'node': 'store_2', 'type': 'qdrant', 'reason': REASON_PICK_UNUSABLE},
+    ]

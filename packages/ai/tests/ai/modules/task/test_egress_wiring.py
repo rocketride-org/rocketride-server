@@ -404,7 +404,7 @@ async def test_a_proxy_that_cannot_start_leaves_the_server_running_without_it(mo
 # The meter: usage booked on the calling engine's metrics, on the server's loop
 # ---------------------------------------------------------------------------
 
-GRANT = Grant(CONTROL_ID, 'work', 'openai', 'https://api.openai.com', 'sk-REAL-wiring')
+GRANT = Grant(CONTROL_ID, 'work', 'openai', 'https://api.openai.com', {'apikey': 'sk-REAL-wiring'})
 
 
 def _metered_launch(ts: TaskServer) -> TaskEngine:
@@ -526,7 +526,7 @@ async def test_each_request_writes_one_audit_line_with_no_key(monkeypatch):
 
     audit = [line for line in lines if line.startswith('[egress] time=')]
     assert len(audit) == 2
-    assert all(GRANT.secret not in line for line in lines)
+    assert all(GRANT.secrets['apikey'] not in line for line in lines)
     fields = audit[0].split(' ')
     for field in (f'control={CONTROL_ID}', 'node=work', 'provider=openai', 'status=200', 'duration_ms=250'):
         assert field in fields
