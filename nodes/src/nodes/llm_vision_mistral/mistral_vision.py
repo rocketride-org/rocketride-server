@@ -159,7 +159,7 @@ class Chat(EgressChat, ChatBase):
         """Convert API error messages to user-friendly format."""
         error_lower = error_msg.lower()
         if any(phrase in error_lower for phrase in ['unauthorized', 'invalid api key', 'authentication']):
-            return 'Authentication failed. Please check your Mistral AI API key.'
+            return "Authentication failed. Please check the Mistral AI API key of the node's Mistral connection."
         if any(phrase in error_lower for phrase in ['rate limit', 'too many requests', '429']):
             return 'Rate limit exceeded. Please wait a moment before trying again.'
         if any(phrase in error_lower for phrase in ['quota', 'billing', 'insufficient', 'credits']):
