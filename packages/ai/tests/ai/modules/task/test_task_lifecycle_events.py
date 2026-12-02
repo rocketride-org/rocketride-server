@@ -39,13 +39,16 @@ hears is what the server sends.
 from __future__ import annotations
 
 import asyncio
+from types import MethodType
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from rocketride import EVENT_TYPE
 
+from ai.modules.task import task_server as task_server_module
 from ai.modules.task.commands.cmd_monitor import MonitorCommands
 from ai.modules.task.task_engine import TaskEngine
+from ai.modules.task.task_server import TaskServer
 from ai.modules.task.types import EngineState
 
 from . import test_task_engine_sharing as sharing
@@ -528,3 +531,56 @@ async def test_an_unlogged_holders_begin_names_no_other_holders_chapter(catalog,
     sent = {call.kwargs['key']: call.kwargs['event']['body'] for call in ts.broadcast_task_event.await_args_list}
     assert sent[logged.key]['beginSeq'] == 41
     assert 'beginSeq' not in sent[unlogged.key]
+
+
+# =============================================================================
+# A SUBSCRIBER THAT NEVER ANSWERS (R220)
+# =============================================================================
+
+
+async def _never(*args, **kwargs) -> None:
+    """A send that never completes: a client that stopped reading its socket."""
+    await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+async def test_a_subscriber_that_never_answers_holds_back_no_removal_and_no_next_event(catalog, engines, monkeypatch):
+    """The ttl pass's stop and the next control's event go through within the deadline; the others still hear them."""
+    # Two controls of one engine; a hung subscriber of the task channel and the dashboard, and a healthy one
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 0.05)
+    ts = _server()
+    leaving = await _start(ts, _pipeline())
+    staying = await _start(ts, _copy())
+    hung = _task_listener(ts)
+    hung._monitors = {'*': EVENT_TYPE.TASK | EVENT_TYPE.DASHBOARD}
+    hung._is_platform_operator = lambda: True  # the dashboard stream is an operator's
+    hung.send_event = AsyncMock(side_effect=_never)
+    healthy = _second_listener(ts)
+    ts.broadcast_server_event = MethodType(TaskServer.broadcast_server_event, ts)
+
+    # The idle expiry's stop (its end, then the dashboard's task_removed) and the other control's next event
+    await asyncio.wait_for(ts.stop_task(leaving.key, reason='ttl'), 2)
+    await asyncio.wait_for(ts._task_lifecycle(staying, 'restart'), 2)
+
+    # Both went out to the healthy subscriber; the hung one lost them, each named in the log
+    assert _task_events(healthy) == [('end', leaving.key, None), ('restart', staying.key, None)]
+    assert leaving.key not in ts._task_control
+    dropped = [call.args[0] for call in ts.debug_message.call_args_list if str(call.args[0]).startswith('Dropped')]
+    assert len(dropped) == 3 and all('connection 1' in line for line in dropped)
+
+
+@pytest.mark.asyncio
+async def test_a_server_event_goes_on_past_a_connection_that_never_answers(monkeypatch):
+    """The broadcast drops the event for the hung connection, logs it, and reaches the next one."""
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 0.05)
+    ts = _server()
+    hung, healthy = MagicMock(), MagicMock()
+    hung.send_server_event = AsyncMock(side_effect=_never)
+    healthy.send_server_event = AsyncMock()
+    ts._connections = {7: hung, 8: healthy}
+    event = {'event': 'apaevt_dashboard', 'body': {}}
+
+    await asyncio.wait_for(TaskServer.broadcast_server_event(ts, EVENT_TYPE.DASHBOARD, event), 2)
+
+    healthy.send_server_event.assert_awaited_once()
+    assert any('connection 7' in str(call.args[0]) for call in ts.debug_message.call_args_list)

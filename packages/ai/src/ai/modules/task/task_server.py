@@ -664,6 +664,15 @@ class Resolution(NamedTuple):
 # connection, a revocation included.
 IDENTITY_PUSH_SEND_TIMEOUT = 1.0
 
+# How long one connection may take to take one broadcast event (R220). A
+# broadcast reaches its connections in turn, and a task-lifecycle one holds the
+# control's lifecycle lock while it does: a client that stopped reading its
+# socket would otherwise hold back the next connection, the control's next
+# lifecycle event, and a removal (the ttl pass stops controls one at a time).
+# A connection that misses it loses that event; its own transport handles a
+# dead peer.
+CONST_EVENT_SEND_TIMEOUT = 5.0
+
 # The ``reason`` of the ``apaevt_task`` end a control's listeners get when a
 # restart moves it off its engine: its run ended because it was restarted, and
 # its next request starts or joins the engine of its new spec. The same word an
@@ -2576,6 +2585,9 @@ class TaskServer(DAPBase):
         """
         Broadcast a server-level event to all connections subscribed via the '*' wildcard.
 
+        Each connection's send is bounded (``CONST_EVENT_SEND_TIMEOUT``, R220): a
+        client that stopped reading loses the event and holds back no other.
+
         Iterates over every active connection and calls send_server_event on each one.
         Delivery failures for individual connections are silently swallowed so that a
         single bad connection cannot interrupt the broadcast to others.
@@ -2590,9 +2602,12 @@ class TaskServer(DAPBase):
             org_id (str, optional): When provided, restricts delivery to connections
                 whose primary org matches this value (org scoping for billing events).
         """
-        for conn in list(self._connections.values()):
+        what = f'server event {event.get("event", "?")!r}'
+        for conn_id, conn in list(self._connections.items()):
             try:
-                await conn.send_server_event(type, event=event, user_id=user_id, org_id=org_id)
+                await self._send_within(
+                    conn_id, conn.send_server_event(type, event=event, user_id=user_id, org_id=org_id), what
+                )
             except Exception as e:
                 self.debug_message(f'Failed to broadcast server event to connection: {e}')
 
@@ -2766,7 +2781,10 @@ class TaskServer(DAPBase):
         Iterates over every active connection and calls send_task_event on each one.
         PermissionError is treated as a normal condition (a connection that does not
         hold task.monitor on the run) and silently skipped. All other exceptions are
-        logged but do not abort the broadcast to remaining connections.
+        logged but do not abort the broadcast to remaining connections. Each
+        connection's send is bounded (``CONST_EVENT_SEND_TIMEOUT``, R220): a client
+        that stopped reading loses the event and holds back no other connection,
+        and no lifecycle event or removal of the control.
 
         OPENER FIRST (plan 7.5): when ``opener`` names the connection that opened
         the binding the event belongs to, it is delivered there before the
@@ -2822,6 +2840,27 @@ class TaskServer(DAPBase):
             return
         await self._fan_out_task_event(event_type, key, event, opener)
 
+    async def _send_within(self, conn_id: Any, send: Awaitable[None], what: str) -> None:
+        """
+        One connection's delivery of one broadcast event, within ``CONST_EVENT_SEND_TIMEOUT`` (R220).
+
+        A connection that does not take the event in time loses it, with a log
+        line naming it, and the broadcast goes on to the next. The connection
+        is not closed: its own transport handles a dead peer. Any other failure
+        reaches the caller as before.
+
+        Args:
+            conn_id: The connection's id, for the log line.
+            send: The delivery (the connection's ``send_task_event`` or ``send_server_event``).
+            what: The event, for the log line.
+        """
+        try:
+            await asyncio.wait_for(send, CONST_EVENT_SEND_TIMEOUT)
+        except asyncio.TimeoutError:
+            self.debug_message(
+                f'Dropped {what} for connection {conn_id}: it did not take it within {CONST_EVENT_SEND_TIMEOUT:g}s'
+            )
+
     async def _fan_out_task_event(
         self, event_type: EVENT_TYPE, key: str, event: Dict[str, Any], opener: Optional[int]
     ) -> None:
@@ -2836,10 +2875,13 @@ class TaskServer(DAPBase):
         """
         # Step 1: the opener, directly (its own permission checks still run
         # inside send_task_event; a connection that left is simply gone)
+        what = f'task event {event.get("event", "?")!r} of {key}'
         opener_conn = self._connections.get(opener) if opener is not None else None
         if opener_conn is not None:
             try:
-                await opener_conn.send_task_event(event_type, key=key, event=event, direct=True)
+                await self._send_within(
+                    opener, opener_conn.send_task_event(event_type, key=key, event=event, direct=True), what
+                )
             except PermissionError:
                 pass
             except Exception as e:
@@ -2848,11 +2890,11 @@ class TaskServer(DAPBase):
         # Step 2: everyone else, by subscription. Snapshot to list() so a
         # connection joining or dropping mid-broadcast does not raise
         # RuntimeError on the next iteration; matches broadcast_server_event.
-        for conn in list(self._connections.values()):
+        for conn_id, conn in list(self._connections.items()):
             if conn is opener_conn:
                 continue
             try:
-                await conn.send_task_event(event_type, key=key, event=event)
+                await self._send_within(conn_id, conn.send_task_event(event_type, key=key, event=event), what)
 
             except PermissionError:
                 # A normal outcome: the connection may not see this run

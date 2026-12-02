@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 3d87549c5a7a7b0e1493127a7ceb7ab08ea2b3f6
+// Source commit: e6a81afe87e0a449597c35623a41fb5b39c6886a
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -3602,13 +3602,6 @@ interface TaskRunningEntry {
     projectId: string;
     /** Source component entry point. */
     source: string;
-    /**
-     * The control the row is about (its registry key, the `token` its calls
-     * send): the `controlId` its later `begin`, `end` and `restart` carry, so
-     * a list seeded from the snapshot keeps up with them. Absent from a server
-     * that predates it.
-     */
-    controlId?: string;
 }
 interface TaskEventRunning {
     action: "running";
@@ -3622,12 +3615,6 @@ interface TaskEventBegin {
     projectId: string;
     /** Source component identifier. */
     source: string;
-    /**
-     * The control whose run began: one copy is sent per receiving control,
-     * stamped with it. Key a list of running controls by it, since one
-     * `projectId` + `source` can have several live controls at once.
-     */
-    controlId?: string;
 }
 interface TaskEventEnd {
     action: "end";
@@ -3646,8 +3633,6 @@ interface TaskEventEnd {
      * last hold go). Absent when the run ended on its own.
      */
     reason?: string;
-    /** The control whose run ended: drop the running entry it names, whatever the reason. */
-    controlId?: string;
 }
 interface TaskEventRestart {
     action: "restart";
@@ -3657,8 +3642,6 @@ interface TaskEventRestart {
     projectId: string;
     /** Source component identifier. */
     source: string;
-    /** The control that was restarted. */
-    controlId?: string;
 }
 /** Discriminated union of all apaevt_task event body shapes. */
 export type TaskEvent = TaskEventRunning | TaskEventBegin | TaskEventEnd | TaskEventRestart;
