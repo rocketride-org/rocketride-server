@@ -45,6 +45,15 @@
 // lost if the user switches apps immediately after a run, and that is the
 // honest trade against writing into another app's preferences.
 //
+// MORE THAN ONE REALM WRITES THE SAME KEY. A dev-tool frame and the full app
+// (or two frames) each hold their own copy of this store, and the prefs
+// mirrors replace a key wholesale — last writer wins. So every write first
+// re-reads the stored bag and keeps what another realm changed since this
+// store last read or wrote it: entries it added, entries it removed, switches
+// it flipped. A shared entry keeps this realm's copy (a pin or note made in
+// the other realm meanwhile is lost), and a write still in flight from the
+// other realm when this one re-reads can still be lost.
+//
 // THE RECORDING SWITCH IS EXEMPT from that trade. Losing a run costs a row;
 // losing a switch-OFF costs the user their decision not to have their text
 // written down, and they would never know. So `setRecording` writes through
@@ -171,6 +180,53 @@ function readStoredFlags(raw: unknown): Record<string, boolean> {
 		if (typeof value === 'boolean') flags[key] = value;
 	}
 	return flags;
+}
+
+/**
+ * Merges what another realm changed in the stored bag into this realm's.
+ *
+ * An entry the stored bag gained since `base` was added elsewhere and is
+ * kept; one it lost was removed elsewhere and is dropped. Everything else is
+ * this realm's own state, which wins.
+ *
+ * @param mine - This realm's bag.
+ * @param stored - The bag as stored now.
+ * @param base - Ids per connection as this realm last read or wrote them.
+ * @param textField - The entry's text field.
+ * @param limits - The per-connection bounds.
+ * @returns The merged bag.
+ */
+function mergeStoredBag<E extends HistoryEntryBase>(
+	mine: HistoryBag<E>,
+	stored: HistoryBag<E>,
+	base: Record<string, Set<string>>,
+	textField: HistoryTextField<E>,
+	limits: HistoryLimits,
+): HistoryBag<E> {
+	const merged: HistoryBag<E> = {};
+	for (const key of new Set([...Object.keys(mine), ...Object.keys(stored)])) {
+		const seen = base[key] ?? new Set<string>();
+		const theirs = stored[key] ?? [];
+		const theirIds = new Set(theirs.map((entry) => entry.id));
+		const kept = (mine[key] ?? []).filter((entry) => !seen.has(entry.id) || theirIds.has(entry.id));
+		const keptIds = new Set(kept.map((entry) => entry.id));
+		const added = theirs.filter((entry) => !seen.has(entry.id) && !keptIds.has(entry.id));
+		const entries = [...kept, ...added].sort((a, b) => b.at - a.at);
+		if (entries.length > 0) merged[key] = trimHistory(entries, textField, limits);
+	}
+	return merged;
+}
+
+/**
+ * Ids per connection in a bag.
+ *
+ * @param bag - The bag.
+ * @returns Each connection's entry ids.
+ */
+function idsOf(bag: HistoryBag): Record<string, Set<string>> {
+	const ids: Record<string, Set<string>> = {};
+	for (const [key, entries] of Object.entries(bag)) ids[key] = new Set(entries.map((entry) => entry.id));
+	return ids;
 }
 
 // =============================================================================
@@ -348,6 +404,10 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	 */
 	let pendingRuns: { key: string; entry: E }[] = [];
 
+	/** Both keys as this store last read or wrote them: what a write merges against. */
+	let storedIds: Record<string, Set<string>> = {};
+	let storedFlags: Record<string, boolean> = {};
+
 	const listeners = new Set<() => void>();
 
 	/** Notify every subscribed component that the store changed. */
@@ -372,6 +432,7 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	 */
 	const hydrate = (): void => {
 		const next = readStoredBag(seam.current()?.getPref(historyKey), readEntry, textField, limits);
+		storedIds = idsOf(next);
 
 		const pendingKeys = Object.keys(bag);
 		for (const key of pendingKeys) {
@@ -385,6 +446,7 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 		bag = next;
 
 		const flags = readStoredFlags(seam.current()?.getPref(recordingKey));
+		storedFlags = flags;
 		// A switch flipped before the bridge mounted outranks the stored one —
 		// but only while it is still UNSAVED. Rebuilding from the stored flags
 		// rather than layering onto the previous in-memory map is what keeps a
@@ -406,17 +468,29 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	};
 
 	/**
-	 * Write both preference keys now, applying the whole-bag budget first.
+	 * Write both preference keys now, merging what another realm stored since
+	 * the last read or write (see the file header), then applying the
+	 * whole-bag budget.
 	 *
 	 * @param prefs - The mounted accessor.
 	 */
 	const flush = (prefs: IPrefsApi): void => {
-		const trimmed = trimBag(bag, maxBagChars);
-		// Only re-notify when the budget actually dropped something.
-		const changed = JSON.stringify(trimmed) !== JSON.stringify(bag);
+		const merged = mergeStoredBag(bag, readStoredBag(prefs.getPref(historyKey), readEntry, textField, limits), storedIds, textField, limits);
+		const trimmed = trimBag(merged, maxBagChars);
+		// A switch the other realm flipped is taken unless this one flipped it
+		// too; a switch absent from the stored map is kept, never reset to on.
+		const flags = { ...recording };
+		for (const [key, on] of Object.entries(readStoredFlags(prefs.getPref(recordingKey)))) {
+			if (on !== storedFlags[key] && !(key in unsavedRecording)) flags[key] = on;
+		}
+		// Only re-notify when the merge or the budget changed something.
+		const changed = JSON.stringify(trimmed) !== JSON.stringify(bag) || JSON.stringify(flags) !== JSON.stringify(recording);
 		bag = trimmed;
+		recording = flags;
 		prefs.setPref(historyKey, bag);
 		prefs.setPref(recordingKey, recording);
+		storedIds = idsOf(bag);
+		storedFlags = recording;
 		// The switches are on disk now, so nothing in memory outranks them.
 		unsavedRecording = {};
 		if (changed) notify();
