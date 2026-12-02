@@ -25,7 +25,7 @@
 // =============================================================================
 //
 // The CredentialsApi the picker talks to, implemented over the connected
-// client's `client.credentials` (the `rrext_credentials_*` commands). Each
+// client's `client.credentials` (the `rrext_credentials` command). Each
 // operation maps one to one: the same arguments, the same shapes, copied
 // field by field so nothing the seam does not name reaches the UI.
 //

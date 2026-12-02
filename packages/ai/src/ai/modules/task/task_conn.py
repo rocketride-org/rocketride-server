@@ -215,7 +215,7 @@ class TaskConn(
     - CProfileCommands: cProfile process profiling (start, stop, status, report)
     - AccountCommands: Account management (profile, keys, organizations, teams, billing)
     - AppCommands: App marketplace (developer, submission, catalog, admin, pricing)
-    - CredentialsCommands: The per-node credential picker's keyring (usable, state, pick, create, test)
+    - CredentialsCommands: rrext_credentials, the caller's keyring (picking and managing credentials)
     - DAPConn: Base DAP protocol implementation and transport handling
 
     Attributes:

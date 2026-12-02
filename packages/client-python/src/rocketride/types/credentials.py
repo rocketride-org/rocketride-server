@@ -25,19 +25,20 @@ Keyring credential type definitions for the RocketRide Python SDK.
 
 A node that reaches an outside service declares a credential type; each
 person picks one keyring credential per node of a pipeline, and the ``.pipe``
-names none. These are the shapes the ``rrext_credentials_*`` commands answer
-with, and they mirror the TypeScript SDK's ``types/credentials.ts``. No shape
-here ever carries a secret.
+names none. These are the shapes the ``rrext_credentials`` command's
+subcommands answer with, and they mirror the TypeScript SDK's
+``types/credentials.ts``. No shape here ever carries a secret.
 
 Types Defined:
     CredentialScope: Whose credential it is.
     CredentialStatus: Whether a credential can be used now.
     CredentialSummary: A credential as a person may see it.
+    CredentialRecord: A credential as the person's credential list shows it.
     NodeCredentialState: One node's credential for the calling person.
     CredentialTestResult: The result of a credential's test.
 """
 
-from typing import Literal, TypedDict
+from typing import Any, Literal, Optional, TypedDict
 
 from typing_extensions import NotRequired
 
@@ -70,6 +71,26 @@ class CredentialSummary(TypedDict):
     name: str
     origin: str
     status: CredentialStatus
+
+
+class CredentialRecord(CredentialSummary):
+    """
+    A credential as the credential list shows it: its summary, non-secret fields and whether the person may change it.
+
+    Attributes:
+        fields: The non-secret fields, keyed by the field's path.
+        scopes: The scopes the credential holds (an OAuth grant's, a key's tier).
+        createdAt: When it was added, ISO 8601 in UTC, or None when the keyring does not know.
+        updatedAt: When it last changed, ISO 8601 in UTC, or None when the keyring does not know.
+        canEdit: Whether the person may change or delete it: their own
+            always, their home team's as its team admin, the org's as an org admin.
+    """
+
+    fields: dict[str, Any]
+    scopes: list[str]
+    createdAt: Optional[str]
+    updatedAt: Optional[str]
+    canEdit: bool
 
 
 class NodeCredentialState(TypedDict):

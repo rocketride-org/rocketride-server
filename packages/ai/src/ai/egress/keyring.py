@@ -36,9 +36,12 @@ engine. This module is the one door between the server and that store:
   already registered. With none registered, no node can have a credential:
   every one fails closed.
 - :class:`KeyringAdmin`: what a store implements beside :class:`KeyringBackend`
-  so a person can add a credential to it (the picker's Add credential form,
-  ``rrext_credentials_create``). Optional: a registered backend that does not
-  implement it serves every other command, and adding a credential is refused.
+  so people can manage their credentials in it: add, change, delete and list
+  (``rrext_credentials`` ``create``, ``update``, ``delete`` and ``list``; the
+  picker's Add credential form is ``create``). Optional, and checked per
+  subcommand: a registered backend serves picking (``usable``, ``state``,
+  ``pick``, ``test``) with none of the four, and each management subcommand
+  whose calls it lacks is refused.
 - :func:`set_keyring_backend` and :func:`keyring_backend`: registration. The
   backend may be registered after the server starts, so every caller reads it
   at the moment it needs it.
@@ -49,7 +52,9 @@ engine. This module is the one door between the server and that store:
 Every backend method is synchronous and may block on a database or a file.
 Server code calls them off its event loop (``asyncio.to_thread``), and the
 proxy off its own (its worker pool). Only :meth:`KeyringBackend.secret`
-returns plaintext, and only the proxy calls it.
+returns plaintext. The proxy calls it to place a credential; the server
+only to read the names of a credential's secret fields (``rrext_credentials``
+``update``), dropping the text at once.
 """
 
 from __future__ import annotations
@@ -57,8 +62,9 @@ from __future__ import annotations
 import json
 import threading
 from dataclasses import dataclass, field
+from datetime import datetime
 from types import MappingProxyType
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Protocol, Tuple, runtime_checkable
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, Tuple, Union, runtime_checkable
 
 
 @dataclass(frozen=True)
@@ -132,9 +138,12 @@ class KeyringBackend(Protocol):
 
     def secret(self, row_id: str) -> str:
         """
-        A row's secret, decrypted: the only plaintext. Called by the proxy alone.
+        A row's secret, decrypted: the only plaintext.
 
-        The proxy reads :meth:`get` before and after it and uses the pair only
+        The proxy calls it to place the credential. The server calls it only
+        to read the names of the row's secret fields, so an ``update`` never
+        leaves a field both secret and not; it keeps no value. The proxy
+        reads :meth:`get` before and after it and uses the pair only
         when the row did not change between, so a backend need not read the
         row and its secret in one transaction.
 
@@ -197,15 +206,90 @@ class CreatedRow(Protocol):
         ...
 
 
+class StoredRow(CreatedRow, Protocol):
+    """
+    One row as :meth:`KeyringAdmin.update` and :meth:`KeyringAdmin.list` answer it: everything but its secret, whatever its status.
+
+    The OSS file keyring's ``StoredAccount`` and the SaaS store's
+    ``KeyringAccount`` are both this shape.
+    """
+
+    @property
+    def org_id(self) -> str:
+        """The org the row lives in, whatever its scope."""
+        ...
+
+    @property
+    def scope_kind(self) -> str:
+        """``user``, ``team`` or ``org``."""
+        ...
+
+    @property
+    def scope_id(self) -> str:
+        """The user's, team's or org's id (an org row's is ``org_id``)."""
+        ...
+
+    @property
+    def provider(self) -> str:
+        """The credential type."""
+        ...
+
+    @property
+    def name(self) -> str:
+        """The name its owner gave it."""
+        ...
+
+    @property
+    def origin(self) -> str:
+        """The upstream origin it names, or ``''`` for the provider catalog's fixed one."""
+        ...
+
+    @property
+    def fields(self) -> Mapping[str, Any]:
+        """Its non-secret fields."""
+        ...
+
+    @property
+    def scopes(self) -> Sequence[str]:
+        """The scopes it holds."""
+        ...
+
+    @property
+    def status(self) -> str:
+        """``active``, ``disabled`` or ``auth_required``."""
+        ...
+
+    @property
+    def created_at(self) -> Union[str, datetime, None]:
+        """When it was added: ISO 8601 text in UTC, a datetime (UTC when naive), or None when not known."""
+        ...
+
+    @property
+    def updated_at(self) -> Union[str, datetime, None]:
+        """When it last changed, in the same forms as ``created_at``."""
+        ...
+
+
 @runtime_checkable
 class KeyringAdmin(Protocol):
     """
-    A keyring a person can add a credential to: implemented beside :class:`KeyringBackend` by the same store.
+    A keyring people can manage credentials in: implemented beside :class:`KeyringBackend` by the same store.
 
-    The server calls it with keyword arguments only, off its event loop, once
-    it has checked that the caller may add a credential at that scope (their
-    own, their home team's or their org's); the store checks the arguments'
-    form and refuses a name already taken. Its errors never quote the secret.
+    Four calls: :meth:`create`, :meth:`update`, :meth:`delete` and
+    :meth:`list`. The server checks, per subcommand, for the calls that
+    subcommand makes (``create``; ``list``; ``list`` and ``update``; ``list``
+    and ``delete``), so a store with ``create`` alone still adds credentials.
+    The server calls them with keyword arguments only (``row_id`` aside), off
+    its event loop. :meth:`list` is asked for everything the caller can see
+    in their org (their own, their home team's and the org's), with no role
+    check; the command, not the store, decides each row's ``canEdit``.
+    :meth:`create`, :meth:`update` and :meth:`delete` are called once the
+    command has checked that the caller may change at that scope (and, for
+    a row, that they see it), under the roles of
+    ``account.credential_scope_refusal``. The store checks no role: it checks
+    the arguments' form and refuses a name already taken. Every call takes
+    ``org_id``, the caller's org, and never reaches a row of another org. No
+    call returns a secret, and no error quotes one.
     """
 
     def create(
@@ -245,6 +329,80 @@ class KeyringAdmin(Protocol):
         Raises:
             ValueError: An argument is not well formed (a secret with several
                 fields included), or the name is taken.
+        """
+        ...
+
+    def update(
+        self,
+        row_id: str,
+        *,
+        org_id: str,
+        name: Optional[str] = None,
+        secret: Optional[str] = None,
+        origin: Optional[str] = None,
+        fields: Optional[Mapping[str, Any]] = None,
+        scopes: Optional[Iterable[str]] = None,
+        status: Optional[str] = None,
+    ) -> StoredRow:
+        """
+        Change a row. Each argument left as None keeps its value.
+
+        A row never moves to another org, scope or type: those are created
+        there and this one deleted. A new name, origin or fields seal the
+        current secret again when the store binds them into its seal.
+
+        Args:
+            row_id: The row's id.
+            org_id: The caller's org: a row of another org is not found.
+            name: A new name, unique for the row's scope and type.
+            secret: New secret fields (a rotation), as one JSON object's text
+                in :meth:`create`'s form.
+            origin: A new origin; ``''`` clears it.
+            fields: New non-secret fields, replacing the old; ``{}`` clears them.
+            scopes: New scopes, replacing the old.
+            status: A new status: ``active``, ``disabled`` or ``auth_required``.
+
+        Returns:
+            The row as it is now.
+
+        Raises:
+            KeyError: No row of that org has this id.
+            ValueError: An argument is not well formed, or the new name is taken.
+        """
+        ...
+
+    def delete(self, row_id: str, *, org_id: str) -> None:
+        """
+        Remove a row and every pick of it.
+
+        Args:
+            row_id: The row's id.
+            org_id: The caller's org: a row of another org is left alone.
+
+        Raises:
+            KeyError: No row of that org has this id.
+        """
+        ...
+
+    def list(
+        self,
+        *,
+        org_id: str,
+        scope_kind: Optional[str] = None,
+        scope_id: Optional[str] = None,
+        provider: Optional[str] = None,
+    ) -> List[StoredRow]:
+        """
+        One org's rows that match every filter given, whatever their status, never with a secret.
+
+        Args:
+            org_id: The org; nothing of another org is listed.
+            scope_kind: Only rows of this scope kind.
+            scope_id: Only rows of this user, team or org.
+            provider: Only rows of this credential type.
+
+        Returns:
+            The rows, in any order.
         """
         ...
 

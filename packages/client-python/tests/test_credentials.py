@@ -20,7 +20,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""Unit tests for CredentialsApi: the request each method sends and the shape it returns, as the TypeScript SDK's."""
+"""Unit tests for CredentialsApi: the ``rrext_credentials`` subcommand each method sends and the shape it returns, as the TypeScript SDK's."""
 
 import pytest
 
@@ -34,6 +34,15 @@ SUMMARY = {
     'name': 'prod-vectors',
     'origin': 'https://q.example.com',
     'status': 'active',
+}
+
+RECORD = {
+    **SUMMARY,
+    'fields': {'qdrant.url': 'https://q.example.com'},
+    'scopes': [],
+    'createdAt': '2026-11-30T18:04:05Z',
+    'updatedAt': '2026-11-30T18:04:05Z',
+    'canEdit': True,
 }
 
 
@@ -51,10 +60,10 @@ class FakeClient:
 
 
 @pytest.mark.asyncio
-async def test_usable_sends_the_type_and_unwraps_the_list():
+async def test_usable_sends_the_usable_subcommand_with_the_type_and_unwraps_the_list():
     fake = FakeClient({'credentials': [SUMMARY]})
     assert await CredentialsApi(fake).usable('qdrant') == [SUMMARY]
-    assert fake.calls == [('rrext_credentials_usable', {'type': 'qdrant'})]
+    assert fake.calls == [('rrext_credentials', {'subcommand': 'usable', 'type': 'qdrant'})]
 
 
 @pytest.mark.asyncio
@@ -68,7 +77,10 @@ async def test_state_sends_the_project_node_and_type_on_the_wire_names():
     fake = FakeClient(state)
     assert await CredentialsApi(fake).state('docBrain', 'qdrant_1', 'qdrant') == state
     assert fake.calls == [
-        ('rrext_credentials_state', {'projectId': 'docBrain', 'nodeId': 'qdrant_1', 'type': 'qdrant'})
+        (
+            'rrext_credentials',
+            {'subcommand': 'state', 'projectId': 'docBrain', 'nodeId': 'qdrant_1', 'type': 'qdrant'},
+        )
     ]
 
 
@@ -77,7 +89,10 @@ async def test_pick_sends_the_project_node_and_credential_and_returns_none():
     fake = FakeClient({'nodeId': 'qdrant_1', 'pickId': 'row-1'})
     assert await CredentialsApi(fake).pick('docBrain', 'qdrant_1', 'row-1') is None
     assert fake.calls == [
-        ('rrext_credentials_pick', {'projectId': 'docBrain', 'nodeId': 'qdrant_1', 'credentialId': 'row-1'})
+        (
+            'rrext_credentials',
+            {'subcommand': 'pick', 'projectId': 'docBrain', 'nodeId': 'qdrant_1', 'credentialId': 'row-1'},
+        )
     ]
 
 
@@ -94,8 +109,9 @@ async def test_create_sends_fields_and_secret_fields_apart_and_returns_the_summa
     assert created == SUMMARY
     assert fake.calls == [
         (
-            'rrext_credentials_create',
+            'rrext_credentials',
             {
+                'subcommand': 'create',
                 'type': 'qdrant',
                 'scope': 'user',
                 'name': 'prod-vectors',
@@ -113,6 +129,7 @@ async def test_create_sends_an_origin_only_when_one_is_given_and_empty_fields_wh
         type='qdrant', scope='team', name='shared', secret_fields={'qdrant.apikey': 'k'}, origin='https://q.example.com'
     )
     assert fake.calls[0][1] == {
+        'subcommand': 'create',
         'type': 'qdrant',
         'scope': 'team',
         'name': 'shared',
@@ -127,4 +144,57 @@ async def test_test_sends_the_credential_and_returns_the_result():
     result = {'ok': False, 'available': False, 'message': 'Testing is not available for qdrant yet'}
     fake = FakeClient(result)
     assert await CredentialsApi(fake).test('row-1') == result
-    assert fake.calls == [('rrext_credentials_test', {'credentialId': 'row-1'})]
+    assert fake.calls == [('rrext_credentials', {'subcommand': 'test', 'credentialId': 'row-1'})]
+
+
+@pytest.mark.asyncio
+async def test_list_sends_no_filter_by_default_and_unwraps_the_list():
+    fake = FakeClient({'credentials': [RECORD]})
+    assert await CredentialsApi(fake).list() == [RECORD]
+    assert fake.calls == [('rrext_credentials', {'subcommand': 'list'})]
+
+
+@pytest.mark.asyncio
+async def test_list_sends_only_the_filters_given_and_answers_an_empty_list_when_the_server_sends_none():
+    fake = FakeClient({})
+    assert await CredentialsApi(fake).list(type='qdrant', status='disabled') == []
+    await CredentialsApi(fake).list(scope='team')
+    assert [kwargs for _, kwargs in fake.calls] == [
+        {'subcommand': 'list', 'type': 'qdrant', 'status': 'disabled'},
+        {'subcommand': 'list', 'scope': 'team'},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_update_sends_the_credential_and_only_the_changes_given_and_returns_the_record():
+    fake = FakeClient({**RECORD, 'status': 'disabled'})
+    updated = await CredentialsApi(fake).update('row-1', status='disabled', origin='')
+    assert updated['status'] == 'disabled'
+    assert fake.calls == [
+        ('rrext_credentials', {'subcommand': 'update', 'credentialId': 'row-1', 'origin': '', 'status': 'disabled'})
+    ]
+
+
+@pytest.mark.asyncio
+async def test_update_sends_a_rename_new_fields_and_new_secret_fields_apart():
+    fake = FakeClient(RECORD)
+    await CredentialsApi(fake).update(
+        'row-1',
+        name='renamed',
+        fields={'qdrant.url': 'https://q2.example.com'},
+        secret_fields={'qdrant.apikey': 'k2'},
+    )
+    assert fake.calls[0][1] == {
+        'subcommand': 'update',
+        'credentialId': 'row-1',
+        'name': 'renamed',
+        'fields': {'qdrant.url': 'https://q2.example.com'},
+        'secretFields': {'qdrant.apikey': 'k2'},
+    }
+
+
+@pytest.mark.asyncio
+async def test_delete_sends_the_credential_and_returns_none():
+    fake = FakeClient({'id': 'row-1'})
+    assert await CredentialsApi(fake).delete('row-1') is None
+    assert fake.calls == [('rrext_credentials', {'subcommand': 'delete', 'credentialId': 'row-1'})]

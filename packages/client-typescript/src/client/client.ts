@@ -3964,8 +3964,8 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	/**
-	 * Lazily-initialised credentials API namespace: the per-node credential
-	 * picker's keyring, for the signed-in person.
+	 * Lazily-initialised credentials API namespace: the signed-in person's
+	 * keyring, picking a credential per node and managing their credentials.
 	 *
 	 * @example
 	 * ```typescript

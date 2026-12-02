@@ -276,12 +276,14 @@ class AccountBase(ABC):
 
     async def credential_scope_refusal(self, conn, scope_kind: str, scope_id: str) -> Optional[str]:
         """
-        Why the caller may not add a keyring credential at a scope; None when they may.
+        Why the caller may not add or change a keyring credential at a scope; None when they may.
 
-        ``rrext_credentials_create`` asks this before a credential is added
-        for the caller's home team or org: every member's runs may use such a
-        credential, as they use the team's or org's environment, so the same
-        roles write both. A person's own credential needs no role.
+        ``rrext_credentials`` asks this before a credential is added
+        (``create``), changed (``update``) or deleted (``delete``) for the
+        caller's own scope, home team or org, and for the ``canEdit`` of each
+        credential ``list`` answers: every member's runs may use a team's or
+        org's credential, as they use the team's or org's environment, so the
+        same roles write both. A person's own credential needs no role.
 
         This default reads the session's roles: ``org.admin`` for the org
         (``resolve_org_permissions``), ``team.admin`` on the team

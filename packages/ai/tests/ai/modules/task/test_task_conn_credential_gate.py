@@ -97,12 +97,8 @@ DENIED = [
     'rrext_saas',
     'rrext_billing_rates',
     'rrext_store',
-    # The owner's keyring: a key bound to addresses never picks or adds a credential
-    'rrext_credentials_usable',
-    'rrext_credentials_state',
-    'rrext_credentials_pick',
-    'rrext_credentials_create',
-    'rrext_credentials_test',
+    # The owner's keyring: a key bound to addresses never picks, adds or changes a credential
+    'rrext_credentials',
     'rrext_get_token',  # resolves by project/source without the scope
     'rrext_dashboard',  # lists the owner's connections
     'rrext_list_connections',  # lists the owner's connections

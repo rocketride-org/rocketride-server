@@ -23,23 +23,33 @@
 """
 Credentials API namespace for the RocketRide Python SDK.
 
-The per-node credential picker's keyring, for the signed-in person: the
-credentials of a type they may pick, their pick for one node of a dev
-pipeline, keeping a pick, adding a credential and testing one. Every command
-acts for the connection's own person, org and home team; none returns a
-secret.
+The signed-in person's keyring: the credentials of a type they may pick,
+their pick for one node of a dev pipeline, keeping a pick and testing a
+credential; and managing their credentials: adding, listing, changing and
+deleting them. Every method sends one subcommand of the ``rrext_credentials``
+command and acts for the connection's own person, org and home team; none
+returns a secret.
 
 Usage:
     usable = await client.credentials.usable('qdrant')
     await client.credentials.pick('docBrain', 'qdrant_1', usable[0]['id'])
     state = await client.credentials.state('docBrain', 'qdrant_1', 'qdrant')
+    mine = await client.credentials.list(scope='user')
+    await client.credentials.update(mine[0]['id'], status='disabled')
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Literal, Mapping
 
-from .types.credentials import CredentialScope, CredentialSummary, CredentialTestResult, NodeCredentialState
+from .types.credentials import (
+    CredentialRecord,
+    CredentialScope,
+    CredentialStatus,
+    CredentialSummary,
+    CredentialTestResult,
+    NodeCredentialState,
+)
 
 if TYPE_CHECKING:
     from .client import RocketRideClient
@@ -47,7 +57,7 @@ if TYPE_CHECKING:
 
 class CredentialsApi:
     """
-    The ``rrext_credentials_*`` commands on RocketRideClient.
+    The ``rrext_credentials`` command and its subcommands on RocketRideClient.
 
     Accessed via ``client.credentials`` -- not instantiated directly. All
     methods delegate to the parent client's ``call()`` method which handles
@@ -69,7 +79,7 @@ class CredentialsApi:
 
     async def usable(self, type: str) -> list[CredentialSummary]:
         """
-        List the credentials of one type the person may pick.
+        List the active credentials of one type the person may pick.
 
         Args:
             type: The credential type a node declares (such as ``qdrant``).
@@ -77,7 +87,7 @@ class CredentialsApi:
         Returns:
             Their own credentials first, then their home team's, then the org's.
         """
-        body = await self._client.call('rrext_credentials_usable', type=type)
+        body = await self._client.call('rrext_credentials', subcommand='usable', type=type)
         return body.get('credentials', [])
 
     async def state(self, project_id: str, node_id: str, type: str) -> NodeCredentialState:
@@ -92,7 +102,9 @@ class CredentialsApi:
         Returns:
             The node's state: ``satisfied`` when a usable credential is picked, else ``missing``.
         """
-        return await self._client.call('rrext_credentials_state', projectId=project_id, nodeId=node_id, type=type)
+        return await self._client.call(
+            'rrext_credentials', subcommand='state', projectId=project_id, nodeId=node_id, type=type
+        )
 
     async def pick(self, project_id: str, node_id: str, credential_id: str) -> None:
         """
@@ -106,8 +118,21 @@ class CredentialsApi:
             credential_id: The credential's id, from :meth:`usable`.
         """
         await self._client.call(
-            'rrext_credentials_pick', projectId=project_id, nodeId=node_id, credentialId=credential_id
+            'rrext_credentials', subcommand='pick', projectId=project_id, nodeId=node_id, credentialId=credential_id
         )
+
+    async def test(self, credential_id: str) -> CredentialTestResult:
+        """
+        Run a credential's test: one cheap request to its provider.
+
+        Args:
+            credential_id: A credential the person may use.
+
+        Returns:
+            Whether the provider accepted it, and why not; ``available`` is
+            False when its type has no test yet.
+        """
+        return await self._client.call('rrext_credentials', subcommand='test', credentialId=credential_id)
 
     # =========================================================================
     # MANAGING
@@ -143,6 +168,7 @@ class CredentialsApi:
             The new credential's summary; it never carries a secret.
         """
         kwargs: dict = {
+            'subcommand': 'create',
             'type': type,
             'scope': scope,
             'name': name,
@@ -151,17 +177,80 @@ class CredentialsApi:
         }
         if origin is not None:
             kwargs['origin'] = origin
-        return await self._client.call('rrext_credentials_create', **kwargs)
+        return await self._client.call('rrext_credentials', **kwargs)
 
-    async def test(self, credential_id: str) -> CredentialTestResult:
+    async def list(
+        self,
+        *,
+        type: str | None = None,
+        scope: CredentialScope | None = None,
+        status: CredentialStatus | None = None,
+    ) -> list[CredentialRecord]:
         """
-        Run a credential's test: one cheap request to its provider.
+        List every credential the person can see, whatever its status, with whether they may change each.
+
+        Their own, their home team's and the org's; never a secret.
 
         Args:
-            credential_id: A credential the person may use.
+            type: Only credentials of this type.
+            scope: Only ``user`` (their own), ``team`` (their home team's) or ``org``.
+            status: Only credentials in this status.
 
         Returns:
-            Whether the provider accepted it, and why not; ``available`` is
-            False when its type has no test yet.
+            Their own first, then their home team's, then the org's.
         """
-        return await self._client.call('rrext_credentials_test', credentialId=credential_id)
+        filters = {'type': type, 'scope': scope, 'status': status}
+        kwargs: dict = {name: value for name, value in filters.items() if value is not None}
+        body = await self._client.call('rrext_credentials', subcommand='list', **kwargs)
+        return body.get('credentials', [])
+
+    async def update(
+        self,
+        credential_id: str,
+        *,
+        name: str | None = None,
+        fields: Mapping[str, Any] | None = None,
+        secret_fields: Mapping[str, str] | None = None,
+        origin: str | None = None,
+        status: Literal['active', 'disabled'] | None = None,
+    ) -> CredentialRecord:
+        """
+        Change a credential: rename it, seal new secret fields, change its destination or fields, or enable or disable it.
+
+        Their own needs no role, their home team's ``team.admin`` on it, the
+        org's an org admin; the server refuses any other with one message.
+        Only the changes given are sent; at least one is needed.
+
+        Args:
+            credential_id: The credential's id, from :meth:`list`.
+            name: A new name.
+            fields: New non-secret fields, replacing the old.
+            secret_fields: New secret fields, replacing the old, each
+                non-empty; the keyring seals them together.
+            origin: A new upstream origin; ``''`` is the type's fixed one.
+            status: ``active`` or ``disabled``.
+
+        Returns:
+            The credential as it now is; it never carries a secret.
+        """
+        kwargs: dict = {'subcommand': 'update', 'credentialId': credential_id}
+        if name is not None:
+            kwargs['name'] = name
+        if fields is not None:
+            kwargs['fields'] = dict(fields)
+        if secret_fields is not None:
+            kwargs['secretFields'] = dict(secret_fields)
+        if origin is not None:
+            kwargs['origin'] = origin
+        if status is not None:
+            kwargs['status'] = status
+        return await self._client.call('rrext_credentials', **kwargs)
+
+    async def delete(self, credential_id: str) -> None:
+        """
+        Delete a credential and every pick of it; the same roles as :meth:`update`.
+
+        Args:
+            credential_id: The credential's id, from :meth:`list`.
+        """
+        await self._client.call('rrext_credentials', subcommand='delete', credentialId=credential_id)

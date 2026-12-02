@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: b3e627486fa4855de9c07dc48248a044413a13f8
+// Source commit: 0f0cbd13aa45f74cd53beed7a8a1a475bc995e4b
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -1366,8 +1366,9 @@ export interface CreditPack {
  *
  * A node that reaches an outside service declares a credential type; each
  * person picks one keyring credential per node of a pipeline, and the
- * `.pipe` names none. These are the shapes the `rrext_credentials_*`
- * commands answer with. No shape here ever carries a secret.
+ * `.pipe` names none. These are the shapes the `rrext_credentials` command's
+ * subcommands take and answer with. No answer here ever carries a secret;
+ * only the secret fields a person sends to `create` or `update` do.
  */
 /** Whose credential it is: the person's own, their home team's, or the org's. */
 export type CredentialScope = "user" | "team" | "org";
@@ -1417,6 +1418,41 @@ export interface CreateCredentialParams {
     secretFields: Record<string, string>;
     /** The upstream origin it names (`https://host[:port]`), when the type has no fixed one. */
     origin?: string;
+}
+/** A credential as the person's credential list shows it: the summary, its non-secret fields, and whether they may change it. */
+export interface CredentialRecord extends CredentialSummary {
+    /** The non-secret fields, keyed by the field's path. */
+    fields: Record<string, unknown>;
+    /** The scopes the credential holds (an OAuth grant's, a key's tier). */
+    scopes: string[];
+    /** When it was added, ISO 8601 in UTC, or null when the keyring does not know. */
+    createdAt: string | null;
+    /** When it last changed, ISO 8601 in UTC, or null when the keyring does not know. */
+    updatedAt: string | null;
+    /** Whether the person may change or delete it: their own always, their home team's as its team admin, the org's as an org admin. */
+    canEdit: boolean;
+}
+/** Which of the person's credentials a list answers: each filter is optional. */
+export interface CredentialListFilter {
+    /** Only credentials of this type. */
+    type?: string;
+    /** Only the person's own, their home team's or the org's. */
+    scope?: CredentialScope;
+    /** Only credentials in this status. */
+    status?: CredentialStatus;
+}
+/** What changing a credential sends: each change is optional, at least one is given. */
+export interface UpdateCredentialParams {
+    /** A new name. */
+    name?: string;
+    /** New non-secret fields, replacing the old. */
+    fields?: Record<string, unknown>;
+    /** New secret fields, replacing the old, each non-empty; the keyring seals them together. */
+    secretFields?: Record<string, string>;
+    /** A new upstream origin; '' is the type's fixed one. */
+    origin?: string;
+    /** Enable or disable it (`auth_required` is the keyring's to set). */
+    status?: "active" | "disabled";
 }
 /** The result of a credential's test: one cheap request the keyring runs against the provider. */
 export interface CredentialTestResult {
@@ -4824,7 +4860,7 @@ declare class CredentialsApi {
     /** @param client - The parent RocketRideClient that owns this namespace. */
     constructor(client: RocketRideClient);
     /**
-     * Lists the credentials of one type the person may pick.
+     * Lists the active credentials of one type the person may pick.
      *
      * @param type - The credential type a node declares (such as `qdrant`).
      * @returns Their own credentials first, then their home team's, then the org's.
@@ -4849,6 +4885,13 @@ declare class CredentialsApi {
      */
     pick(projectId: string, nodeId: string, credentialId: string): Promise<void>;
     /**
+     * Runs a credential's test: one cheap request to its provider.
+     *
+     * @param credentialId - A credential the person may use.
+     * @returns Whether the provider accepted it, and why not; `available: false` when its type has no test yet.
+     */
+    test(credentialId: string): Promise<CredentialTestResult>;
+    /**
      * Adds a credential for the person, their home team or their org. A team
      * credential needs `team.admin` on the home team, an org credential an org admin.
      *
@@ -4857,12 +4900,30 @@ declare class CredentialsApi {
      */
     create(params: CreateCredentialParams): Promise<CredentialSummary>;
     /**
-     * Runs a credential's test: one cheap request to its provider.
+     * Lists every credential the person can see, whatever its status: their own,
+     * their home team's and the org's, with whether they may change each.
      *
-     * @param credentialId - A credential the person may use.
-     * @returns Whether the provider accepted it, and why not; `available: false` when its type has no test yet.
+     * @param filter - Only this type, scope or status; each optional.
+     * @returns Their own first, then their home team's, then the org's; none carries a secret.
      */
-    test(credentialId: string): Promise<CredentialTestResult>;
+    list(filter?: CredentialListFilter): Promise<CredentialRecord[]>;
+    /**
+     * Changes a credential: renames it, seals new secret fields, changes its
+     * destination or fields, or enables or disables it. Their own needs no role,
+     * the home team's `team.admin` on it, the org's an org admin; the server
+     * refuses any other with one message.
+     *
+     * @param credentialId - The credential's id, from {@link list}.
+     * @param changes - What changes; at least one.
+     * @returns The credential as it now is; it never carries a secret.
+     */
+    update(credentialId: string, changes: UpdateCredentialParams): Promise<CredentialRecord>;
+    /**
+     * Deletes a credential and every pick of it. The same roles as {@link update}.
+     *
+     * @param credentialId - The credential's id, from {@link list}.
+     */
+    delete(credentialId: string): Promise<void>;
 }
 /**
  * Constructor shape of the `Sequelize` class, injected by the caller so the
@@ -7521,8 +7582,8 @@ export declare class RocketRideClient extends DAPClient {
      */
     get billing(): BillingApi;
     /**
-     * Lazily-initialised credentials API namespace: the per-node credential
-     * picker's keyring, for the signed-in person.
+     * Lazily-initialised credentials API namespace: the signed-in person's
+     * keyring, picking a credential per node and managing their credentials.
      *
      * @example
      * ```typescript
