@@ -45,6 +45,7 @@ from core.merger import (
     is_openrouter_available,
 )
 from core.patcher import get_profiles
+from core.patcher import load as load_services
 from core.reporter import SyncReport, format_console, format_pr_body
 from providers.base import _active_protected_profiles
 
@@ -106,7 +107,39 @@ _SERVICES_JSON_PATHS: Dict[str, str] = {
 
 # Default extra fields added to every new profile (placeholder for API key).
 # A provider's "extra_profile_fields" config entry adds to or replaces these.
+# new_profile_fields leaves out any the node no longer takes.
 _DEFAULT_EXTRA_FIELDS: Dict[str, Any] = {'apikey': ''}
+
+
+def new_profile_fields(provider_config: Dict[str, Any], services_path: Path) -> Dict[str, Any]:
+    """
+    The extra fields every NEW profile gets, less any the node no longer takes (R270).
+
+    A node whose service declares a ``credentials`` block (converted to the
+    egress proxy) holds no key: its key is the connection's, kept in the
+    keyring, so a profile must never get an ``apikey`` field again. And a
+    field the node's ``legacy.dropped`` lists (``apikey``, a ``base_url`` or
+    ``serverbase`` that moved into the connection) is gone from its schema,
+    so writing it into a profile would bring it back. Both are left out,
+    whatever the defaults or the provider's ``extra_profile_fields`` say.
+
+    Args:
+        provider_config: The provider's entry in sync_models.config.json.
+        services_path: The node's services file.
+
+    Returns:
+        The fields to add to every new profile.
+    """
+    fields = {**_DEFAULT_EXTRA_FIELDS, **provider_config.get('extra_profile_fields', {})}
+    service = load_services(str(services_path))
+    gone = set()
+    if isinstance(service, dict):
+        if isinstance(service.get('credentials'), dict):
+            gone.add('apikey')
+        legacy = service.get('legacy')
+        if isinstance(legacy, dict):
+            gone.update(str(name).split('.')[-1] for name in legacy.get('dropped') or [])
+    return {name: value for name, value in fields.items() if name.split('.')[-1] not in gone}
 
 
 def _load_config() -> Dict[str, Any]:
@@ -250,7 +283,7 @@ def sync_provider(
         title_mappings=title_mappings,
         output_token_overrides=output_token_overrides,
         default_output_tokens=default_output_tokens,
-        extra_profile_fields={**_DEFAULT_EXTRA_FIELDS, **provider_config.get('extra_profile_fields', {})},
+        extra_profile_fields=new_profile_fields(provider_config, services_path),
         apply=apply,
         services_json_path=str(services_path),
         model_sources=model_sources,
