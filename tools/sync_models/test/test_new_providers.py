@@ -126,14 +126,9 @@ class TestProviderWiring:
     @pytest.mark.parametrize(
         'provider, expected',
         [
-            # Nebius pins its endpoint and the env-var key reference its seeded profiles use.
-            (
-                'llm_nebius',
-                {
-                    'apikey': '${ROCKETRIDE_NEBIUS_KEY}',
-                    'base_url': 'https://api.tokenfactory.nebius.com/v1/',
-                },
-            ),
+            # Nebius reaches its API on a nebius connection, which holds the URL and the
+            # key: new profiles carry neither (the default key placeholder is dropped too)
+            ('llm_nebius', {}),
             # GMI Cloud's driver refuses to start without an endpoint in the profile.
             (
                 'llm_gmi_cloud',
