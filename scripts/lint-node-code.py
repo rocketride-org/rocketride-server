@@ -80,8 +80,23 @@ directory and never imports it. One check per rule of the contract:
                    logged. A guard's handler catches the release's failure
                    (not only exceptions no release raises, such as
                    ``ValueError``) and raises nothing; a handler naming a
-                   qualified exception spelled like one of those
-                   (``client_errors.ValueError``) leaves its try unguarded.
+                   name spelled like one of those that may be a library's own
+                   (``client_errors.ValueError``, or one the module or method
+                   imports from anywhere but ``builtins``) leaves its try
+                   unguarded when it raises, and passes the failure on to the
+                   next handler when it does not.
+  model-load       an import of a model library or tensor runtime (``torch``,
+                   ``transformers``, ``mediapipe``, ``kokoro`` and the rest of
+                   ``MODEL_LIBRARIES``, by ``import``, ``from ... import``,
+                   ``importlib.import_module`` or ``__import__``), or a
+                   ``from_pretrained`` call on anything not imported from
+                   ``ai.common.models``: a model loads only through
+                   ``ai.common.models``, which keeps one copy per process and
+                   runs it on the model server when one is configured (R27).
+  other-node-import  an import of another node's code (``nodes.<other>``, or a
+                   relative import that climbs out of the node's package).
+                   Code two nodes share lives in ``nodes.core`` or
+                   ``ai.common``.
   unsupported-construct  a ``match`` statement or a ``try`` with ``except*``
                    anywhere in node code, and a function, lambda or class
                    defined in a node's ``close`` or a method it calls through
@@ -238,6 +253,38 @@ RELEASE_FUNCTIONS = {'os': {'remove', 'removedirs', 'rmdir', 'unlink'}, 'shutil'
 
 #: The same functions called by a bare imported name.
 RELEASE_NAMES = {'rmtree'}
+
+#: Model libraries and tensor runtimes no node imports (model-load): a model loads only through
+#: ai.common.models (R27), and a tensor runtime is what an engine with a model server never loads.
+#: spaCy is absent on purpose: preprocessor_langchain's small pipeline runs on thinc/numpy, no tensor runtime.
+MODEL_LIBRARIES = frozenset(
+    {
+        'accelerate',
+        'ctranslate2',
+        'cupy',
+        'diffusers',
+        'doctr',
+        'easyocr',
+        'faster_whisper',
+        'gliner',
+        'jax',
+        'keras',
+        'kokoro',
+        'mediapipe',
+        'onnxruntime',
+        'rfdetr',
+        'sentence_transformers',
+        'surya',
+        'tensorflow',
+        'timm',
+        'torch',
+        'torchaudio',
+        'torchvision',
+        'transformers',
+        'ultralytics',
+        'whisper',
+    }
+)
 
 #: Built-in exceptions a release does not raise. An ``except`` naming only these
 #: (``except ValueError``) lets a release's own failure (an ``OSError``, a driver's
@@ -1210,6 +1257,73 @@ def imported_names(scope: ast.AST) -> Set[str]:
     }
 
 
+def _imports_by_name(func: ast.AST, aliases: AbstractSet[str] = frozenset()) -> bool:
+    """
+    Whether a call's function imports a module named by a string.
+
+    ``importlib.import_module`` (through any name the module is bound to),
+    ``__import__``, ``import_module``, and each of ``aliases``: the names a
+    ``from importlib import import_module as <name>`` binds.
+    """
+    if isinstance(func, ast.Name):
+        return func.id in ('__import__', 'import_module') or func.id in aliases
+    return isinstance(func, ast.Attribute) and func.attr == 'import_module'
+
+
+def _dotted(expr: ast.AST) -> str:
+    """``a.b.c`` for a chain of attributes on a name; '' for any other expression."""
+    parts: List[str] = []
+    while isinstance(expr, ast.Attribute):
+        parts.append(expr.attr)
+        expr = expr.value
+    if not isinstance(expr, ast.Name):
+        return ''
+    parts.append(expr.id)
+    return '.'.join(reversed(parts))
+
+
+def _is_models_module(name: str) -> bool:
+    """Whether ``name`` is ``ai.common.models`` or a module inside it."""
+    return name == 'ai.common.models' or name.startswith('ai.common.models.')
+
+
+def facade_bindings(scope: ast.AST) -> Dict[str, str]:
+    """
+    What each name the imports of ``scope``'s own body bind stands for, for the model-load rule.
+
+    ``facade``: a name imported from ai.common.models (``from ai.common.models import CLIPModel``).
+    ``facade-module``: ai.common.models itself, or a module inside it, under a name
+    (``import ai.common.models as models``, ``from ai.common import models``).
+    ``ai-package``: the ``ai`` an ``import ai.common.models`` binds; only a chain that
+    goes on through ``ai.common.models.`` reaches a facade through it.
+    ``other``: anything else.
+    """
+    found: Dict[str, str] = {}
+    for sub in own_nodes(scope):
+        if isinstance(sub, ast.ImportFrom):
+            module = '' if sub.level else (sub.module or '')
+            for alias in sub.names:
+                if _is_models_module(module):
+                    kind = 'facade'
+                elif _is_models_module(f'{module}.{alias.name}'):
+                    kind = 'facade-module'
+                else:
+                    kind = 'other'
+                found[alias.asname or alias.name] = kind
+        elif isinstance(sub, ast.Import):
+            for alias in sub.names:
+                if alias.asname:
+                    found[alias.asname] = 'facade-module' if _is_models_module(alias.name) else 'other'
+                    continue
+                # `import a.b.c` binds `a`; for `ai` the chain at the call decides
+                root = alias.name.split('.')[0]
+                if _is_models_module(alias.name):
+                    found[root] = 'ai-package'
+                else:
+                    found.setdefault(root, 'other')
+    return found
+
+
 def unguarded_releases(
     method: ast.AST, methods: Dict[str, ast.AST], imported: AbstractSet[str] = frozenset()
 ) -> Iterator[tuple]:
@@ -1439,6 +1553,8 @@ class FileLint:
         self.closing_hook()
         self.flush_release()
         self.close_unguarded()
+        self.model_load()
+        self.other_node_import()
         self.unsupported_construct()
         return sorted(self.findings, key=lambda f: (f.line, f.rule))
 
@@ -1972,6 +2088,112 @@ class FileLint:
                     sub,
                     f'{what} in {where} is outside try/except: a close that raises skips its own releases '
                     "after the raise and fails the object's close; guard each release and log its failure",
+                )
+
+    # -------------------------------------------------------------------------
+    # model-load
+    # -------------------------------------------------------------------------
+
+    def model_load(self) -> None:
+        """An import of a model library or tensor runtime, or a ``from_pretrained`` not on an ai.common.models facade."""
+        # Step 1: every name the file binds to importlib.import_module, in any scope: a call through one
+        # imports by name as surely as import_module itself
+        importers: Set[str] = {
+            alias.asname or alias.name
+            for sub in ast.walk(self.tree)
+            if isinstance(sub, ast.ImportFrom) and not sub.level and sub.module == 'importlib'
+            for alias in sub.names
+            if alias.name == 'import_module'
+        }
+
+        # Step 2: what a name stands for at a call: the import of the innermost function around it (or of the
+        # module) that binds it; an import in another function binds nothing there
+        parents = {child: parent for parent in ast.walk(self.tree) for child in ast.iter_child_nodes(parent)}
+        bound: Dict[ast.AST, Dict[str, str]] = {}
+
+        def visible(node: ast.AST, name: str) -> str:
+            scope = parents.get(node)
+            while scope is not None:
+                if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+                    if scope not in bound:
+                        bound[scope] = facade_bindings(scope)
+                    if name in bound[scope]:
+                        return bound[scope][name]
+                scope = parents.get(scope)
+            return 'none'
+
+        for sub in ast.walk(self.tree):
+            # Step 3: a model library imported by statement, or by name through importlib / __import__
+            roots: List[str] = []
+            if isinstance(sub, ast.Import):
+                roots = [alias.name.split('.')[0] for alias in sub.names]
+            elif isinstance(sub, ast.ImportFrom) and not sub.level and sub.module:
+                roots = [sub.module.split('.')[0]]
+            elif isinstance(sub, ast.Call) and _imports_by_name(sub.func, importers) and sub.args:
+                first = sub.args[0]
+                if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                    roots = [first.value.split('.')[0]]
+            for root in roots:
+                if root in MODEL_LIBRARIES:
+                    self.add(
+                        'model-load',
+                        sub,
+                        f'{root} is imported in node code: a model loads only through ai.common.models, which keeps '
+                        'one copy per process and runs it on the model server when one is configured',
+                    )
+
+            # Step 4: from_pretrained on anything but an ai.common.models facade, as the binding visible at
+            # the call names it: a facade imported by name, or one reached through the module
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == 'from_pretrained':
+                chain = _dotted(sub.func.value)
+                kind = visible(sub, chain.split('.')[0]) if chain else 'none'
+                facade = kind in ('facade', 'facade-module') or (
+                    kind == 'ai-package' and chain.startswith('ai.common.models.')
+                )
+                if not facade:
+                    self.add(
+                        'model-load',
+                        sub,
+                        'from_pretrained in node code loads a model directly: load it through an ai.common.models '
+                        'facade',
+                    )
+
+    # -------------------------------------------------------------------------
+    # other-node-import
+    # -------------------------------------------------------------------------
+
+    def other_node_import(self) -> None:
+        """An import of another node's code: ``nodes.<other>``, or a relative import out of the node's package."""
+        # Step 1: the node's own package, and how deep this file sits in it
+        parts = self.rel.split('/')
+        own, depth = parts[0], len(parts) - 1
+
+        for sub in ast.walk(self.tree):
+            # Step 2: an absolute import of a node other than this one (nodes.core is the nodes' shared library)
+            names: List[str] = []
+            if isinstance(sub, ast.Import):
+                names = [alias.name for alias in sub.names]
+            elif isinstance(sub, ast.ImportFrom) and not sub.level and sub.module == 'nodes':
+                # `from nodes import <node>` names the node in what it imports
+                names = [f'nodes.{alias.name}' for alias in sub.names]
+            elif isinstance(sub, ast.ImportFrom) and not sub.level and sub.module:
+                names = [sub.module]
+            for name in names:
+                segments = name.split('.')
+                if segments[0] == 'nodes' and len(segments) > 1 and segments[1] not in (own, 'core'):
+                    self.add(
+                        'other-node-import',
+                        sub,
+                        f"{name} is another node's code: code two nodes share lives in nodes.core or ai.common",
+                    )
+
+            # Step 3: a relative import that climbs out of the node's package
+            if isinstance(sub, ast.ImportFrom) and sub.level > depth:
+                self.add(
+                    'other-node-import',
+                    sub,
+                    "a relative import out of the node's package reaches another node's code: code two nodes "
+                    'share lives in nodes.core or ai.common',
                 )
 
     # -------------------------------------------------------------------------

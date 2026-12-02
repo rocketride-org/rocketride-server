@@ -468,6 +468,18 @@ standalone catalog nodes.
    The node lint refuses the native calls in node code (ruff `TID251`,
    `nodes/ruff.toml`), naming the `self.process` call to use.
 
+   A model loads only through `ai.common.models`. Its facade (`Detector`,
+   `Whisper`, `Kokoro`, `FaceDetector`, `ImageEmbedding`, …) runs it on the
+   model server when one is configured; otherwise the engine keeps one copy per
+   model, device and options, shared by every control that names it
+   (`ai.common.models.shared`), with one inference lock per copy
+   (`facade.lock`, a no-op under a model server). A node that calls its facade
+   from several threads takes that lock around the call, unless the facade
+   takes it itself. The node lint refuses a model library or tensor runtime
+   imported in node code and a `from_pretrained` on anything but a facade
+   (`model-load`), and an import of another node's code (`other-node-import`):
+   code two nodes share lives in `nodes.core` or `ai.common`.
+
    The node test framework's two-replica harness (`nodes/test/framework/replicas.py`)
    runs a node's calls alternately on two independent replicas sharing only the
    server's state and files, and checks the answers match a single replica's.
