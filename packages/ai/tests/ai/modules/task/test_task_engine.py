@@ -854,16 +854,16 @@ async def test_subprocess_env_scrubs_broker_credentials(monkeypatch):
     """The broker credential can mint ANY tenant's DSN — it must never reach
     node subprocesses, and neither may a parent-level DSN or stale error.
     """
-    monkeypatch.setenv('ROCKETRIDE_DB_BROKER_URL', 'https://broker.example')
-    monkeypatch.setenv('ROCKETRIDE_DB_BROKER_TOKEN', 'super-secret')
+    monkeypatch.setenv('RR_DB_BROKER_URL', 'https://broker.example')
+    monkeypatch.setenv('RR_DB_BROKER_TOKEN', 'super-secret')
     monkeypatch.setenv('ROCKETRIDE_DB_DSN', 'postgresql://stale@parent/db')
     monkeypatch.setenv('ROCKETRIDE_DB_DSNS', '{"org": "postgresql://stale@parent/db"}')
     monkeypatch.setenv('ROCKETRIDE_DB_RESOLVE_ERROR', 'stale reason')
 
     env = await _build_env(_env_task())  # no DB nodes
 
-    assert 'ROCKETRIDE_DB_BROKER_URL' not in env
-    assert 'ROCKETRIDE_DB_BROKER_TOKEN' not in env
+    assert 'RR_DB_BROKER_URL' not in env
+    assert 'RR_DB_BROKER_TOKEN' not in env
     assert 'ROCKETRIDE_DB_DSN' not in env
     assert 'ROCKETRIDE_DB_DSNS' not in env
     assert 'ROCKETRIDE_DB_RESOLVE_ERROR' not in env
@@ -989,15 +989,15 @@ async def test_subprocess_env_hosted_missing_broker_warns_and_directs_to_operato
     warn = MagicMock()
     monkeypatch.setattr(engine, 'warning', warn)
     monkeypatch.setenv('ROCKETRIDE_DB_DSN', 'postgresql://stale@parent/other-tenant')
-    monkeypatch.setenv('ROCKETRIDE_DB_BROKER_URL', 'https://broker.example/provision')
-    monkeypatch.setenv('ROCKETRIDE_DB_BROKER_TOKEN', 'secret-test-token')
+    monkeypatch.setenv('RR_DB_BROKER_URL', 'https://broker.example/provision')
+    monkeypatch.setenv('RR_DB_BROKER_TOKEN', 'secret-test-token')
     t = _env_task(pipeline=_DB_PIPELINE)
     env = await _build_env(t)
     reason = env['ROCKETRIDE_DB_RESOLVE_ERROR']
     assert reason == TaskEngine._CLOUD_DB_CONFIG_ERROR_REASON
     assert 'Contact the server operator' in reason
     assert 'db_postgres' not in reason
-    for name in ('ROCKETRIDE_DB_DSN', 'ROCKETRIDE_DB_BROKER_URL', 'ROCKETRIDE_DB_BROKER_TOKEN'):
+    for name in ('ROCKETRIDE_DB_DSN', 'RR_DB_BROKER_URL', 'RR_DB_BROKER_TOKEN'):
         assert name not in env
     warn.assert_called_once_with(f'RocketRide DB DSN not resolved: {reason}')
     t.debug_message.assert_not_called()
@@ -1521,18 +1521,17 @@ def test_filter_subprocess_env_passes_the_mocks_and_not_the_servers_own_keys():
 _OPT_INS = ['', 'RR_*', '*', 'ROCKETRIDE_*']
 
 
-@pytest.mark.parametrize('opt_in', _OPT_INS + ['RR_DATACORE_GRANT_KEY,RR_DB_BROKER_TOKEN,ROCKETRIDE_DB_BROKER_TOKEN'])
+@pytest.mark.parametrize('opt_in', _OPT_INS + ['RR_DATACORE_GRANT_KEY,RR_DB_BROKER_TOKEN'])
 def test_no_opt_in_forwards_a_datacore_credential(opt_in):
     """The datacore grant key mints a grant for ANY tenant and the broker
     token is the provisioner's bearer (rocketride-saas #975): no operator
     opt-in hands either to pipeline code.
     """
-    secrets = {'RR_DATACORE_GRANT_KEY', 'RR_DB_BROKER_TOKEN', 'ROCKETRIDE_DB_BROKER_TOKEN'}
+    secrets = {'RR_DATACORE_GRANT_KEY', 'RR_DB_BROKER_TOKEN'}
     env = filter_subprocess_env(
         {
             'RR_DATACORE_GRANT_KEY': 'grant-key',
             'RR_DB_BROKER_TOKEN': 'broker-token',
-            'ROCKETRIDE_DB_BROKER_TOKEN': 'broker-token',
             'rocketride_db_broker_token': 'broker-token',
             'ROCKETRIDE_X': '1',
             'RR_OTHER': 'x',
