@@ -169,11 +169,11 @@ standalone catalog nodes.
    - **`IInstance` is required.** `IPythonInstanceBase` does
      `m_pyModule.attr("IInstance")` with no guard, so a module that does not
      export it fails to load
-     (`packages/server/infra/src/store/python/python-instance.cpp`).
+     (`packages/server/infra/src/store/python/python_instance.cpp`).
    - **`IGlobal` is optional.** `IPythonGlobalBase` guards it with
      `py::hasattr(m_pyModule, "IGlobal")`. When present the engine instantiates it
      once per pipeline, injects `IEndpoint` and `glb`, and calls `beginGlobal()` /
-     `endGlobal()` around the run (`python-global.cpp`). After a successful
+     `endGlobal()` around the run (`python_global.cpp`). After a successful
      task initialization, teardown runs even when execution fails or is
      cancelled; an execution error takes precedence over a teardown error.
      Long-running Python sources must return from `scanObjects` on cancellation:

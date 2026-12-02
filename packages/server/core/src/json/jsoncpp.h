@@ -638,7 +638,7 @@ public:
     static const UInt64 maxUInt64;
 #endif  // defined(JSON_HAS_INT64)
 
-#include "jsonCpp_Ext.h"
+#include "jsoncpp_ext.h"
 
 private:
 #ifndef JSONCPP_DOC_EXCLUDE_IMPLEMENTATION

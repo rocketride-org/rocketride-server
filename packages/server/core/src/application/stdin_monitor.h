@@ -119,10 +119,10 @@ void triggerStdinClosed() noexcept;
 /// - Windows: Uses PeekNamedPipe() to detect ERROR_BROKEN_PIPE (1 second
 /// polling)
 ///
-/// Called by the common monitoring thread in stdinMonitor.cpp.
+/// Called by the common monitoring thread in stdin_monitor.cpp.
 ///
-/// @note Platform-specific implementation in win/readLine.hpp or
-/// unx/readLine.hpp
+/// @note Platform-specific implementation in win/read_line.hpp or
+/// unx/read_line.hpp
 //-----------------------------------------------------------------------------
 void readMonitor() noexcept;
 

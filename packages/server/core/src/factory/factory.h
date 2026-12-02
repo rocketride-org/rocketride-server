@@ -197,7 +197,7 @@ public:
     }
 
 private:
-    // Shared mutable state, safe only under the locks Factory.cpp holds.
+    // Shared mutable state, safe only under the locks factory.cpp holds.
     // The entry points stay exported: a node instantiates the templates
     // above and links them out of engine_abi
     static Set &factories() noexcept;

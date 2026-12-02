@@ -37,7 +37,7 @@
 // These need to go after catch/test.h. Without this comment
 // the vscode reformatter puts these above
 #include <engine.h>
-#include <testMain.ipp>
+#include <test_main.ipp>
 
 namespace {
 //-------------------------------------------------------------------------

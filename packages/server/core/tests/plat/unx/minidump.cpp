@@ -42,7 +42,7 @@ static std::set<std::filesystem::path> dumpsIn(
 }
 
 // Re-exec this test binary as a fresh process (RR_CRASH_CHILD handled in
-// testMain.ipp) so the child registers Crashpad and faults/exits without the
+// test_main.ipp) so the child registers Crashpad and faults/exits without the
 // fork-in-a-threaded-process deadlock a plain fork() would hit. Returns the
 // child's wait status. `crashDb` overrides the child's crash DB directory --
 // the parent has already resolved (and cached) its own. `dumpsFlag` is the
