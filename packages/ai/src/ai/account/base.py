@@ -1421,6 +1421,22 @@ class AccountBase(ABC):
         """The registry entries for a project, newest first (version strip)."""
         return await self._deployment_backend().versions(org_id, project_id)
 
+    async def deployments_version_entries(self, wanted: list) -> dict:
+        """
+        The registry entries of many versions in one read (the Catalog's listing, R16).
+
+        Args:
+            wanted: ``(org_id, project_id, version)`` triples, of any orgs.
+
+        Returns:
+            ``{(org_id, project_id, version): entry}`` for the versions the
+            registry holds; one it does not hold is absent.
+
+        Raises:
+            Exception: The registry could not be read (never read as "no such version").
+        """
+        return await self._deployment_backend().version_entries(list(wanted))
+
     async def deployments_kinds(self, org_id: str, project_ids: list) -> dict:
         """
         The registry kind of each name that has a name row (plan 9.1, G2).
