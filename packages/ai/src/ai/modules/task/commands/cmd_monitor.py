@@ -53,6 +53,7 @@ hub that respects access permissions and client preferences.
 """
 
 import time
+import asyncio
 from typing import TYPE_CHECKING, Dict, Any, List, Optional
 from ai.common.dap import DAPConn, TransportBase
 from ai.account.audience import deploy_scope_of, parse_audience
@@ -162,6 +163,14 @@ class MonitorCommands(DAPConn):
         # Initialize the monitor subscription registry
         # Format: "apikey:token" -> EVENT_TYPE mapping
         self._monitors: Dict[str, EVENT_TYPE] = {}
+
+        # Held while this connection is sent its task-channel snapshot
+        # (``running``) or one task-lifecycle event (begin, end, restart), so
+        # the two reach it in one order (R222): a snapshot built after an end
+        # went out here never lists that run, and an event sent meanwhile
+        # follows the snapshot. Taken inside a control's lifecycle lock, never
+        # around one, so the two locks cannot wait on each other
+        self._task_order = asyncio.Lock()
 
     async def send_server_event(
         self,
@@ -349,9 +358,14 @@ class MonitorCommands(DAPConn):
         if '*' in self._monitors:
             merged_preference |= self._monitors['*']
 
-        # Send once with the merged preference
+        # Send once with the merged preference; a lifecycle event after (or
+        # before) this connection's snapshot, never across it (R222)
         if merged_preference:
-            await _send_event(merged_preference)
+            if event_type & EVENT_TYPE.TASK:
+                async with self._task_order:
+                    await _send_event(merged_preference)
+            else:
+                await _send_event(merged_preference)
 
         return
 
@@ -453,74 +467,94 @@ class MonitorCommands(DAPConn):
             except Exception:
                 pass
 
-        # If we just turned on task (same permission as a live task event)
+        # If we just turned on task (same permission as a live task event).
+        # The snapshot is built and sent in this connection's lifecycle order
+        # (R222): an end that reached it first leaves that run out (its
+        # control is told ended, run_ended), and a begin or end sent while it
+        # is built follows it
         if new & EVENT_TYPE.TASK and self._may_monitor():
             try:
-                # Loop through all active tasks the caller has access to
-                tasks: List[Dict[str, Any]] = []
-                endpoints = getattr(self._account_info, 'endpoints', None)
-                for token, target in self._server._task_control.items():
-                    # Skip runs the caller may not monitor (run-scoped:
-                    # user-owned runs are owner-only; team runs need the
-                    # permission on their team; org runs are their admins';
-                    # a scoped key sees only the runs inside its endpoints)
-                    if 'task.monitor' not in resolve_run_permissions(self._account_info, target):
-                        continue
-                    if not in_endpoint_scope(endpoints, target.address):
-                        continue
-
-                    # Get the task status once
-                    status = target.status_view()
-
-                    # Only include tasks that are "active" (not idle, not completed)
-                    # Active states: STARTING(1), INITIALIZING(2), RUNNING(3), STOPPING(4)
-                    # Exclude: NONE(0), COMPLETED(5), CANCELLED(6)
-                    if status.get('state') in [
-                        TASK_STATE.STARTING.value,
-                        TASK_STATE.INITIALIZING.value,
-                        TASK_STATE.RUNNING.value,
-                        TASK_STATE.STOPPING.value,
-                    ]:
-                        tasks.append(
-                            {
-                                'id': target.id,
-                                'name': status.get('name'),
-                                'projectId': target.project_id,
-                                'source': target.source,
-                                # Identity stamps (parity with the per-event
-                                # _forward_task_event stamp): clients attribute
-                                # deploy runs to DEPLOYMENTS, never ad-hoc.
-                                # Read from the CONTROL — the previous getattr
-                                # fallbacks targeted fields that never existed
-                                # on TaskControl, so every row reported a dev
-                                # run with no team.
-                                'runKind': target.run_kind,
-                                'teamId': target.teamId if target.run_kind == 'deploy' else '',
-                                # Where the run lives (plan 7.5): the owner a
-                                # log reader passes back unchanged, and the
-                                # pinned version of a pinned run (C.36)
-                                'owner': target.owner,
-                                'version': target.pinned_version,
-                                # The control's handle, as every begin and end
-                                # names it, so a client matches this row to the
-                                # events that follow (R60)
-                                'controlId': target.control_id,
-                            }
-                        )
-
-                # We use the standard send event since we may not have a control
-                await self.send_event(
-                    event='apaevt_task',
-                    body={
-                        'action': 'running',
-                        'tasks': tasks,
-                    },
-                )
+                async with self._task_order:
+                    await self._send_running_snapshot()
             except Exception:
                 pass
 
         # And done
         return
+
+    async def _send_running_snapshot(self) -> None:
+        """
+        Send this connection the task channel's ``running`` snapshot: every active run it may monitor.
+
+        The caller holds this connection's lifecycle order (``_task_order``),
+        so no begin or end reaches it while the snapshot is built and sent. A
+        run whose end already went out (``TaskControl.run_ended``) is not
+        listed, whatever its status still reads.
+        """
+        # Loop through all active tasks the caller has access to
+        tasks: List[Dict[str, Any]] = []
+        endpoints = getattr(self._account_info, 'endpoints', None)
+        for token, target in self._server._task_control.items():
+            # Skip runs the caller may not monitor (run-scoped:
+            # user-owned runs are owner-only; team runs need the
+            # permission on their team; org runs are their admins';
+            # a scoped key sees only the runs inside its endpoints)
+            if 'task.monitor' not in resolve_run_permissions(self._account_info, target):
+                continue
+            if not in_endpoint_scope(endpoints, target.address):
+                continue
+
+            # A run whose end already went out is over for every listener
+            if target.run_ended:
+                continue
+
+            # Get the task status once
+            status = target.status_view()
+
+            # Only include tasks that are "active" (not idle, not completed)
+            # Active states: STARTING(1), INITIALIZING(2), RUNNING(3), STOPPING(4)
+            # Exclude: NONE(0), COMPLETED(5), CANCELLED(6)
+            if status.get('state') in [
+                TASK_STATE.STARTING.value,
+                TASK_STATE.INITIALIZING.value,
+                TASK_STATE.RUNNING.value,
+                TASK_STATE.STOPPING.value,
+            ]:
+                tasks.append(
+                    {
+                        'id': target.id,
+                        'name': status.get('name'),
+                        'projectId': target.project_id,
+                        'source': target.source,
+                        # Identity stamps (parity with the per-event
+                        # _forward_task_event stamp): clients attribute
+                        # deploy runs to DEPLOYMENTS, never ad-hoc.
+                        # Read from the CONTROL — the previous getattr
+                        # fallbacks targeted fields that never existed
+                        # on TaskControl, so every row reported a dev
+                        # run with no team.
+                        'runKind': target.run_kind,
+                        'teamId': target.teamId if target.run_kind == 'deploy' else '',
+                        # Where the run lives (plan 7.5): the owner a
+                        # log reader passes back unchanged, and the
+                        # pinned version of a pinned run (C.36)
+                        'owner': target.owner,
+                        'version': target.pinned_version,
+                        # The control's handle, as every begin and end
+                        # names it, so a client matches this row to the
+                        # events that follow (R60)
+                        'controlId': target.control_id,
+                    }
+                )
+
+        # We use the standard send event since we may not have a control
+        await self.send_event(
+            event='apaevt_task',
+            body={
+                'action': 'running',
+                'tasks': tasks,
+            },
+        )
 
     async def set_monitor(
         self,

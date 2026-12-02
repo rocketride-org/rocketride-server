@@ -73,6 +73,7 @@ def _bodies(listener) -> list:
 def _second_listener(ts) -> MonitorCommands:
     """Another connection of user-a on every run's task channel, beside the one ``_task_listener`` installed."""
     listener = MonitorCommands.__new__(MonitorCommands)
+    listener._task_order = asyncio.Lock()
     listener._server = ts
     listener._monitors = {'*': EVENT_TYPE.TASK}
     listener._account_info = _account('user-a')
@@ -609,3 +610,71 @@ async def test_a_server_event_goes_on_past_a_connection_that_never_answers(monke
 
     healthy.send_server_event.assert_awaited_once()
     assert any('connection 7' in str(call.args[0]) for call in ts.debug_message.call_args_list)
+
+
+# =============================================================================
+# THE RUNNING SNAPSHOT IN A CONNECTION'S LIFECYCLE ORDER (R222 d)
+# =============================================================================
+
+
+async def _subscribe_running(listener) -> None:
+    """The catch-up a client gets when it turns the task channel on: the ``running`` snapshot."""
+    await listener._send_updates(None, EVENT_TYPE(0), EVENT_TYPE.TASK)
+
+
+def _running_rows(listener) -> list:
+    """The control ids of the last ``running`` snapshot ``listener`` was sent."""
+    sent = [
+        (call.kwargs.get('event') or call.args[0], call.kwargs['body']) for call in listener.send_event.await_args_list
+    ]
+    snapshots = [body for name, body in sent if name == 'apaevt_task' and body['action'] == 'running']
+    return [row['controlId'] for row in snapshots[-1]['tasks']]
+
+
+@pytest.mark.asyncio
+async def test_a_snapshot_leaves_out_a_run_whose_end_already_went_out(catalog, engines):
+    """The control is still registered and its status still reads running, but its listeners heard it end."""
+    # Two running controls; the first is told ended (a removal that has not unregistered it yet)
+    ts = _server()
+    ended = await _start(ts, _pipeline())
+    running = await _start(ts, _copy())
+    _task_listener(ts)
+    await ts._announce_ended(ended, 'user')
+
+    # A connection subscribing now is sent the one still running
+    late = _second_listener(ts)
+    late._monitors = {}
+    await _subscribe_running(late)
+
+    assert _running_rows(late) == [running.key]
+
+
+@pytest.mark.asyncio
+async def test_an_end_sent_while_a_snapshot_goes_out_reaches_the_connection_after_it(catalog, engines):
+    """The snapshot lists the run, and the end that went out meanwhile follows it, so the client applies the end last."""
+    # A running control and a subscribing connection whose snapshot delivery is held
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    listener = _task_listener(ts)
+    delivered, reached, release = [], asyncio.Event(), asyncio.Event()
+
+    async def held_first(event, id='', body=None):
+        """Every delivery, recorded when it completes; the first (the snapshot) held until the test lets it go."""
+        if not reached.is_set():
+            reached.set()
+            await release.wait()
+        delivered.append(body['action'])
+
+    listener.send_event = AsyncMock(side_effect=held_first)
+
+    # The snapshot is being sent when the control's end goes out
+    snapshot = asyncio.ensure_future(_subscribe_running(listener))
+    await asyncio.wait_for(reached.wait(), 5)
+    ended = asyncio.ensure_future(ts._announce_ended(control, 'user'))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    release.set()
+    await asyncio.wait_for(asyncio.gather(snapshot, ended), 5)
+
+    # The snapshot first, then the end
+    assert delivered == ['running', 'end']
