@@ -191,6 +191,14 @@ fronted document's row, and clear the highlight and any dependent panels on
 `null` (meaning the active editor is *not* one of your documents). It is
 `undefined` on hosts that cannot tell, and on frame mounts.
 
+**Prefs.** Inside either mount, `usePrefs()` reads and writes your app's own
+partition, `app:<appId>`: the same bag your full app uses, on every host, so a
+value written in one is read in the other. The host mounts your surface only
+once that partition's first snapshot has arrived, so a synchronous read at
+mount sees what is stored. A write replaces the whole key (last writer wins
+across realms); if two realms append to one key, re-read it before you write
+and merge, as the shared explorer history store does.
+
 ---
 
 ## The three bus lanes

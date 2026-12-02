@@ -28,7 +28,9 @@
  * source on first use, so the catalog's tests read the labels the shell
  * serves and no copy can drift), serves the tool-channel plumbing the
  * explorer bridge drives (`typedToolChannel` as the shell's identity cast,
- * the op client and server from the shell's pure toolOps source, and
+ * the op client and server from the shell's pure toolOps source,
+ * `PrefsProvider` and `usePrefs` from the shell's own PrefsContext source
+ * (so a provider a test mounts is the one its components read), and
  * `ConnectionManager` as a realm with no connected client), and leaves every
  * other export undefined,
  * matching what the tests already tolerate. Loaded via `--require` before
@@ -52,6 +54,9 @@ const FORMAT_CATEGORY_SOURCE = path.join(
 
 /** The shell's op client and server source: pure, so the stub serves the real one. */
 const TOOL_OPS_SOURCE = path.join(__dirname, '../../../packages/shell/src/components/workspace/toolOps.ts');
+
+/** The shell's prefs context source: pure, so the stub serves the real one. */
+const PREFS_CONTEXT_SOURCE = path.join(__dirname, '../../../packages/shell/src/components/contexts/PrefsContext.tsx');
 
 const stub = {
 	// Any style-fragment lookup yields an empty, spreadable object.
@@ -186,6 +191,22 @@ const stub = {
 	 */
 	get createToolOpClient() {
 		return require(TOOL_OPS_SOURCE).createToolOpClient;
+	},
+	/**
+	 * The shell's prefs provider, read from its source on first use.
+	 *
+	 * @returns The real PrefsProvider.
+	 */
+	get PrefsProvider() {
+		return require(PREFS_CONTEXT_SOURCE).PrefsProvider;
+	},
+	/**
+	 * The shell's prefs hook, read from its source on first use.
+	 *
+	 * @returns The real usePrefs.
+	 */
+	get usePrefs() {
+		return require(PREFS_CONTEXT_SOURCE).usePrefs;
 	},
 };
 
