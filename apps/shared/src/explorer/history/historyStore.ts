@@ -54,8 +54,12 @@
 // this realm recorded on that connection since it last read or wrote: it took
 // them while it still read the switch as on. A shared entry keeps this
 // realm's copy (a pin or note made in the other realm meanwhile is lost), and
-// a write still in flight from the other realm when this one re-reads can
-// still be lost.
+// an entry written by the other realm and still in flight when this one
+// re-reads can still be lost. The switches are written only by a realm that
+// flipped one, so a realm that only recorded runs never writes a stale map
+// over a switch-off still in flight. What this store last read or wrote
+// outlives a detach, so a store re-attaching after a disconnect drops the
+// entries removed elsewhere meanwhile instead of writing them back.
 //
 // THE RECORDING SWITCH IS EXEMPT from that trade. Losing a run costs a row;
 // losing a switch-OFF costs the user their decision not to have their text
@@ -230,6 +234,48 @@ function idsOf(bag: HistoryBag): Record<string, Set<string>> {
 	const ids: Record<string, Set<string>> = {};
 	for (const [key, entries] of Object.entries(bag)) ids[key] = new Set(entries.map((entry) => entry.id));
 	return ids;
+}
+
+/** Both keys as a store last read or wrote them: what its next write merges against. */
+interface IStoredBase {
+	/** Entry ids per connection. */
+	ids: Record<string, Set<string>>;
+	/** Recording switches per connection. */
+	flags: Record<string, boolean>;
+}
+
+/**
+ * Takes the switches another realm flipped since `base` into this realm's.
+ *
+ * A switch is taken unless this realm flipped it too (it is in `unsaved`); a
+ * switch absent from the stored map is kept, never reset to on. A switch-off
+ * taken this way also drops the runs this realm recorded on that connection
+ * since `base`: it took them while it still read the switch as on, and
+ * writing their text now would be the loss the file header forbids.
+ *
+ * @param mine - This realm's bag and switches.
+ * @param stored - The switches as stored now.
+ * @param base - Both keys as this realm last read or wrote them.
+ * @param unsaved - The switches this realm flipped and has not written.
+ * @returns This realm's bag and switches with the other realm's flips taken.
+ */
+function takeStoredFlags<E extends HistoryEntryBase>(
+	mine: { bag: HistoryBag<E>; recording: Record<string, boolean> },
+	stored: Record<string, boolean>,
+	base: IStoredBase,
+	unsaved: Record<string, boolean>,
+): { bag: HistoryBag<E>; recording: Record<string, boolean> } {
+	const recording = { ...mine.recording };
+	let bag = mine.bag;
+	for (const [key, on] of Object.entries(stored)) {
+		if (on === base.flags[key] || key in unsaved) continue;
+		recording[key] = on;
+		if (!on && bag[key]) {
+			const seen = base.ids[key] ?? new Set<string>();
+			bag = { ...bag, [key]: bag[key].filter((entry) => seen.has(entry.id)) };
+		}
+	}
+	return { bag, recording };
 }
 
 // =============================================================================
@@ -407,9 +453,12 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	 */
 	let pendingRuns: { key: string; entry: E }[] = [];
 
-	/** Both keys as this store last read or wrote them: what a write merges against. */
-	let storedIds: Record<string, Set<string>> = {};
-	let storedFlags: Record<string, boolean> = {};
+	/**
+	 * Both keys as this store last read or wrote them: what a write merges
+	 * against. Kept across a detach, so the next hydrate can tell an entry
+	 * removed elsewhere meanwhile from one this realm recorded.
+	 */
+	let base: IStoredBase = { ids: {}, flags: {} };
 
 	const listeners = new Set<() => void>();
 
@@ -428,28 +477,21 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	 * last bridge detaches. Replacing the bag wholesale would throw them away
 	 * at the moment persistence became possible, which is the one moment they
 	 * could have been saved — so the in-memory entry wins on a shared id and
-	 * the two lists are merged by age. Unknown connections read as empty.
+	 * the two lists are merged by age. An in-memory entry this store last read
+	 * or wrote that the file no longer holds was removed or cleared in another
+	 * realm meanwhile, and is dropped rather than written back. Unknown
+	 * connections read as empty.
 	 *
 	 * Runs that finished while the recording switch was unknown are decided
 	 * at the END of this function, once the stored flags are in hand.
 	 */
 	const hydrate = (): void => {
-		const next = readStoredBag(seam.current()?.getPref(historyKey), readEntry, textField, limits);
-		storedIds = idsOf(next);
-
+		const stored = readStoredBag(seam.current()?.getPref(historyKey), readEntry, textField, limits);
 		const pendingKeys = Object.keys(bag);
-		for (const key of pendingKeys) {
-			const pending = bag[key] ?? [];
-			const stored = next[key] ?? [];
-			const known = new Set(pending.map((entry) => entry.id));
-			const merged = [...pending, ...stored.filter((entry) => !known.has(entry.id))]
-				.sort((a, b) => b.at - a.at);
-			next[key] = trimHistory(merged, textField, limits);
-		}
-		bag = next;
+		bag = mergeStoredBag(bag, stored, base.ids, textField, limits);
 
 		const flags = readStoredFlags(seam.current()?.getPref(recordingKey));
-		storedFlags = flags;
+		base = { ids: idsOf(stored), flags };
 		// A switch flipped before the bridge mounted outranks the stored one —
 		// but only while it is still UNSAVED. Rebuilding from the stored flags
 		// rather than layering onto the previous in-memory map is what keeps a
@@ -478,31 +520,21 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	 * @param prefs - The mounted accessor.
 	 */
 	const flush = (prefs: IPrefsApi): void => {
-		// A switch the other realm flipped is taken unless this one flipped it
-		// too; a switch absent from the stored map is kept, never reset to on.
-		const flags = { ...recording };
-		let mine = bag;
-		for (const [key, on] of Object.entries(readStoredFlags(prefs.getPref(recordingKey)))) {
-			if (on === storedFlags[key] || key in unsavedRecording) continue;
-			flags[key] = on;
-			// Switched off over there: runs this realm took since its last read
-			// or write were recorded while it still read the switch as on, and
-			// writing their text now would be the loss the header forbids.
-			if (!on && mine[key]) {
-				const seen = storedIds[key] ?? new Set<string>();
-				mine = { ...mine, [key]: mine[key].filter((entry) => seen.has(entry.id)) };
-			}
-		}
-		const merged = mergeStoredBag(mine, readStoredBag(prefs.getPref(historyKey), readEntry, textField, limits), storedIds, textField, limits);
+		const storedFlags = readStoredFlags(prefs.getPref(recordingKey));
+		const mine = takeStoredFlags({ bag, recording }, storedFlags, base, unsavedRecording);
+		const merged = mergeStoredBag(mine.bag, readStoredBag(prefs.getPref(historyKey), readEntry, textField, limits), base.ids, textField, limits);
 		const trimmed = trimBag(merged, maxBagChars);
 		// Only re-notify when the merge or the budget changed something.
-		const changed = JSON.stringify(trimmed) !== JSON.stringify(bag) || JSON.stringify(flags) !== JSON.stringify(recording);
+		const changed = JSON.stringify(trimmed) !== JSON.stringify(bag) || JSON.stringify(mine.recording) !== JSON.stringify(recording);
 		bag = trimmed;
-		recording = flags;
+		recording = mine.recording;
 		prefs.setPref(historyKey, bag);
-		prefs.setPref(recordingKey, recording);
-		storedIds = idsOf(bag);
-		storedFlags = recording;
+		// The switches are written only when this realm flipped one: writing
+		// them otherwise could put back, over the other realm's switch-off
+		// still in flight, the map this realm last read.
+		const flipped = Object.keys(unsavedRecording).length > 0;
+		if (flipped) prefs.setPref(recordingKey, recording);
+		base = { ids: idsOf(bag), flags: flipped ? recording : storedFlags };
 		// The switches are on disk now, so nothing in memory outranks them.
 		unsavedRecording = {};
 		if (changed) notify();

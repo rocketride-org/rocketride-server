@@ -29,14 +29,13 @@
 // of the store and write the WHOLE history bag under one key. The prefs
 // mirrors replace a key wholesale, so each write must carry what the other
 // realm wrote since this one last read the key. The 300 ms write batch runs
-// on mocked timers, so each step settles deterministically.
+// on mocked timers.
 // =============================================================================
 
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import type { IPrefsApi } from 'shell';
-import type { HistoryEntryBase } from './types';
-import { historyEntryReader } from './types';
+import { historyEntryReader, type HistoryEntryBase } from './types';
 import { createHistoryStore } from './historyStore';
 import { createRunEvents } from './runEvents';
 
@@ -72,9 +71,7 @@ function run(id: string, at: number): Entry {
 }
 
 /** Runs the store's 300 ms write batch, if one is queued. */
-function settle(): void {
-	mock.timers.tick(300);
-}
+const settle = (): void => mock.timers.tick(300);
 
 function storedIds(prefs: { values: Record<string, unknown> }, key: string): string[] {
 	const bag = prefs.values['sql.history'] as Record<string, Entry[]> | undefined;
@@ -82,74 +79,75 @@ function storedIds(prefs: { values: Record<string, unknown> }, key: string): str
 }
 
 describe('history store — two realms, one key', () => {
+	const detach: (() => void)[] = [];
 	beforeEach(() => mock.timers.enable({ apis: ['setTimeout'] }));
-	afterEach(() => mock.timers.reset());
+	afterEach(() => {
+		detach.splice(0).forEach((off) => off());
+		mock.timers.reset();
+	});
+
+	/** Realms attached to one partition; detached after the test. */
+	function attached(api: IPrefsApi, count: number): ReturnType<typeof realm>[] {
+		const realms = Array.from({ length: count }, realm);
+		realms.forEach((r) => detach.push(r.store.attachPrefs(api)));
+		return realms;
+	}
 
 	it('keeps the entry each realm appended', () => {
 		const prefs = sharedPrefs();
-		const a = realm();
-		const b = realm();
-		const detach = [a.store.attachPrefs(prefs.api), b.store.attachPrefs(prefs.api)];
-		try {
-			a.emitRun('conn', run('from-a', 1));
-			b.emitRun('conn', run('from-b', 2));
-			settle();
-			assert.deepEqual(storedIds(prefs, 'conn'), ['from-b', 'from-a']);
-		} finally {
-			detach.forEach((off) => off());
-		}
+		const [a, b] = attached(prefs.api, 2);
+		a.emitRun('conn', run('from-a', 1));
+		b.emitRun('conn', run('from-b', 2));
+		settle();
+		assert.deepEqual(storedIds(prefs, 'conn'), ['from-b', 'from-a']);
 	});
 
 	it('does not bring back an entry the other realm removed', () => {
 		const prefs = sharedPrefs({ 'sql.history': { conn: [run('old', 1)] } });
-		const a = realm();
+		const [a, b] = attached(prefs.api, 2);
+		a.store.removeEntry('conn', 'old');
+		settle();
+		b.emitRun('conn', run('new', 2));
+		settle();
+		assert.deepEqual(storedIds(prefs, 'conn'), ['new']);
+	});
+
+	it('does not bring back an entry the other realm removed while this one was detached', () => {
+		const prefs = sharedPrefs({ 'sql.history': { conn: [run('x', 1)] } });
+		const [a] = attached(prefs.api, 1);
 		const b = realm();
-		const detach = [a.store.attachPrefs(prefs.api), b.store.attachPrefs(prefs.api)];
-		try {
-			a.store.removeEntry('conn', 'old');
-			settle();
-			b.emitRun('conn', run('new', 2));
-			settle();
-			assert.deepEqual(storedIds(prefs, 'conn'), ['new']);
-		} finally {
-			detach.forEach((off) => off());
-		}
+		b.store.attachPrefs(prefs.api)();
+		a.store.removeEntry('conn', 'x');
+		settle();
+
+		// A dev-tool frame reconnecting re-attaches the store it kept in memory.
+		detach.push(b.store.attachPrefs(prefs.api));
+		settle();
+		assert.deepEqual(storedIds(prefs, 'conn'), []);
 	});
 
 	it('keeps a switch-off the other realm wrote', () => {
 		const prefs = sharedPrefs();
-		const a = realm();
-		const b = realm();
-		const detach = [a.store.attachPrefs(prefs.api), b.store.attachPrefs(prefs.api)];
-		try {
-			a.store.setRecording('private', false);
-			b.emitRun('other', run('elsewhere', 1));
-			settle();
-			assert.deepEqual(prefs.values['sql.historyRecording'], { private: false });
+		const [a, b] = attached(prefs.api, 2);
+		a.store.setRecording('private', false);
+		b.emitRun('other', run('elsewhere', 1));
+		settle();
+		assert.deepEqual(prefs.values['sql.historyRecording'], { private: false });
 
-			// The realm that wrote over it now honours it too.
-			b.emitRun('private', run('secret', 2));
-			settle();
-			assert.deepEqual(storedIds(prefs, 'private'), []);
-		} finally {
-			detach.forEach((off) => off());
-		}
+		// The realm that wrote over it now honours it too.
+		b.emitRun('private', run('secret', 2));
+		settle();
+		assert.deepEqual(storedIds(prefs, 'private'), []);
 	});
 
 	it('does not write a run taken before a switch-off from the other realm reached it', () => {
 		const prefs = sharedPrefs();
-		const a = realm();
-		const b = realm();
-		const detach = [a.store.attachPrefs(prefs.api), b.store.attachPrefs(prefs.api)];
-		try {
-			// B still reads recording as on for 'private' when this run lands.
-			a.store.setRecording('private', false);
-			b.emitRun('private', run('secret', 1));
-			settle();
-			assert.deepEqual(prefs.values['sql.historyRecording'], { private: false });
-			assert.deepEqual(storedIds(prefs, 'private'), []);
-		} finally {
-			detach.forEach((off) => off());
-		}
+		const [a, b] = attached(prefs.api, 2);
+		// B still reads recording as on for 'private' when this run lands.
+		a.store.setRecording('private', false);
+		b.emitRun('private', run('secret', 1));
+		settle();
+		assert.deepEqual(prefs.values['sql.historyRecording'], { private: false });
+		assert.deepEqual(storedIds(prefs, 'private'), []);
 	});
 });
