@@ -346,7 +346,10 @@ export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, proj
 			const message = liveEvents[i];
 			if (message.event === 'apaevt_task') {
 				const action = (message.body as Record<string, unknown> | undefined)?.action;
-				if (action === 'begin') setRunActive(true);
+				// A begin replayed from before a restart moved the control (a
+				// remount, a reconnect) is not a run: the control waits for its
+				// next request, and its status says so
+				if (action === 'begin' && !awaitingNextRequest) setRunActive(true);
 				else if (action === 'end') setRunActive(false);
 				// FIX UP the local timeline from the announcement itself —
 				// the event carries the chapter identity (eventTime=begin,
@@ -387,7 +390,7 @@ export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, proj
 			ingestLive(message);
 		}
 		fedCountRef.current = liveEvents.length;
-	}, [liveEvents, ingestLive]);
+	}, [liveEvents, ingestLive, awaitingNextRequest]);
 
 	// --- Position-shaped reads ------------------------------------------------
 	const isReplay = player.mode === 'replay';

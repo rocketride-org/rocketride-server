@@ -2810,6 +2810,14 @@ class TaskServer(DAPBase):
             async with control.lifecycle:
                 if self._task_control.get(key) is not control or (delivers is not None and not delivers()):
                     return
+                # What the control's listeners hear last decides whether its run
+                # still needs an end (TaskControl.run_ended)
+                body = event.get('body') if isinstance(event, dict) else None
+                action = body.get('action') if isinstance(body, dict) else None
+                if action == 'end':
+                    control.run_ended = True
+                elif action in ('begin', 'restart'):
+                    control.run_ended = False
                 await self._fan_out_task_event(event_type, key, event, opener)
             return
         await self._fan_out_task_event(event_type, key, event, opener)
@@ -3297,8 +3305,9 @@ class TaskServer(DAPBase):
         When this was the engine's LAST hold the engine stops at once, with
         no linger (plan 7.2); an engine other controls hold keeps serving
         them. An engine that already stopped is left as it is. A control
-        whose run was still going is told ended first (``_announce_ended``),
-        since its engine's own ``end`` can no longer reach it.
+        whose listeners have not heard its run end is told ended first
+        (``_announce_ended``), since its engine's own ``end`` can no longer
+        reach it.
 
         Args:
             key (str): The control's registry key
@@ -3316,14 +3325,14 @@ class TaskServer(DAPBase):
         if not control:
             raise TaskError(TaskError.NOT_REGISTERED, 'Your pipeline is not running')
 
-        # Its run ends here for its task-channel listeners when its engine will
-        # not say so (R58): the engine goes on serving other holders, or stops
+        # Its run ends here for its task-channel listeners unless an end already
+        # reached them (R58): its engine goes on serving other holders, stops
         # only below, once the control has left the registry and its end
-        # reaches nobody. A dormant control's run already ended (its engine's
-        # end, or a restart's move), and so did one whose engine is stopping
-        # or stopped. The control is told while it is still registered, and a
-        # removal that finished meanwhile leaves this one nothing to remove
-        if not control.dormant and control.task is not None and control.task.is_live:
+        # reaches nobody, or is still tearing down. Whether one did is the
+        # control's own record (_announce_ended), not the engine's state. The
+        # control is told while it is still registered, and a removal that
+        # finished meanwhile leaves this one nothing to remove
+        if control.task is not None:
             await self._announce_ended(control, reason)
             if self._task_control.get(key) is not control:
                 raise TaskError(TaskError.NOT_REGISTERED, 'Your pipeline is not running')
@@ -5084,13 +5093,16 @@ class TaskServer(DAPBase):
             identity['audience'] = control.audience
         return identity
 
-    async def _task_lifecycle(self, control: TaskControl, action: str, **fields: Any) -> None:
+    async def _task_lifecycle(
+        self, control: TaskControl, action: str, *, delivers: Optional[Callable[[], bool]] = None, **fields: Any
+    ) -> None:
         """
         Send one of the control's own task-lifecycle events, in the shape its engine sends them.
 
         Args:
             control: The registered control.
             action: ``'begin'``, ``'end'`` or ``'restart'``.
+            delivers: Whether the control still takes the event, asked under its lifecycle lock.
             **fields: What this action adds (``reason``, ``engineKey``).
         """
         # Step 1: the engine's lifecycle body, with the identity every task event body carries
@@ -5104,24 +5116,31 @@ class TaskServer(DAPBase):
         }
 
         # Step 2: on the task channel, after any lifecycle event of the control still going out
-        await self.broadcast_task_event(EVENT_TYPE.TASK, key=control.key, event={'event': 'apaevt_task', 'body': body})
+        await self.broadcast_task_event(
+            EVENT_TYPE.TASK, key=control.key, event={'event': 'apaevt_task', 'body': body}, delivers=delivers
+        )
 
     async def _announce_ended(self, control: TaskControl, reason: str) -> None:
         """
-        Tell the control's task-channel listeners its run ended, when its engine will not tell them.
+        Tell the control's task-channel listeners its run ended, when no end has reached them yet.
 
         An engine that stops tells every holder its run ended (``apaevt_task``
         ``end``, ``TaskEngine``'s teardown). Two runs end without it: a control
         a restart moved off its engine (``_announce_moved``), and a control
-        removed while its engine goes on serving other holders, or stops only
-        after the control left the registry (``remove_task``: a terminate, an
-        idle expiry, a closed connection, an unpublish).
+        removed before its engine's end reached it (``remove_task``: a
+        terminate, an idle expiry, a closed connection, an unpublish), its
+        engine going on for other holders, stopping only once the control is
+        gone, or still tearing down. Whether an end already reached the
+        listeners is read under the control's lifecycle lock
+        (``TaskControl.run_ended``), never from the engine's state, so a run
+        is told ended once: a restart of a run that already ended sends no
+        second one.
 
         Args:
             control: The registered control.
             reason: Why the run ended (``'restart'`` for a move, else the removal's reason).
         """
-        await self._task_lifecycle(control, 'end', reason=reason)
+        await self._task_lifecycle(control, 'end', reason=reason, delivers=lambda: not control.run_ended)
 
     async def _announce_restarted(self, control: TaskControl) -> None:
         """

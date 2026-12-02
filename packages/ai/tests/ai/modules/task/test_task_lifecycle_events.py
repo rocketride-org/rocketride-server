@@ -45,6 +45,8 @@ import pytest
 from rocketride import EVENT_TYPE
 
 from ai.modules.task.commands.cmd_monitor import MonitorCommands
+from ai.modules.task.task_engine import TaskEngine
+from ai.modules.task.types import EngineState
 
 from . import test_task_engine_sharing as sharing
 from .test_restart_in_place import _restart, _rewired, _task_events, _task_listener
@@ -53,6 +55,7 @@ from .test_task_engine_sharing import _account, _copy, _pipeline, _server, _star
 # The runtime-model fixtures, under their own names
 catalog = sharing.catalog
 engines = sharing.engines
+clock = sharing.clock
 
 # =============================================================================
 # HELPERS
@@ -74,6 +77,14 @@ def _second_listener(ts) -> MonitorCommands:
     listener.send_event = AsyncMock()
     ts._connections[2] = listener
     return listener
+
+
+async def _engine_says(engine, action: str, **fields) -> None:
+    """The engine's own lifecycle event, through the engine's real delivery to its holders."""
+    event = engine.build_event(
+        'apaevt_task', body={'action': action, 'name': 'x', 'projectId': 'docBrain', **fields}, id=engine.id
+    )
+    await engine._forward_task_event(EVENT_TYPE.TASK, event)
 
 
 class _Writer:
@@ -234,15 +245,61 @@ async def test_a_control_removed_with_its_engines_last_hold_is_told_ended_before
 
 
 @pytest.mark.asyncio
-async def test_a_control_stopped_with_its_engine_hears_only_the_engines_end(catalog, engines):
+async def test_a_control_stopped_with_its_engine_hears_only_the_engines_end(catalog, engines, monkeypatch):
     """The last hold's terminate stops the engine while the control is registered: the server adds no end."""
+    # The engine's stop tells its holders the run ended, as a real one does
     ts = _server()
     control = await _start(ts, _pipeline())
+    engine = control.task
     listener = _task_listener(ts)
+    stop = TaskEngine.stop_task
+
+    async def stop_telling_the_end(self, reason='user'):
+        """The stop, then the engine's end to every holder."""
+        await stop(self, reason)
+        await _engine_says(self, 'end', reason=reason)
+
+    monkeypatch.setattr(TaskEngine, 'stop_task', stop_telling_the_end)
 
     await ts.stop_task(control.key)
 
-    assert _task_events(listener) == [] and control.key not in ts._task_control
+    # The engine's end alone, and the control is gone
+    assert _task_events(listener) == [('end', control.key, engine.engine_key)]
+    assert control.key not in ts._task_control
+
+
+@pytest.mark.asyncio
+async def test_a_control_removed_while_its_engine_tears_down_is_told_ended_once(catalog, engines):
+    """The engine is stopping and has not sent its end: the removal tells it, and the engine's later end reaches
+    nobody, so the run ends once.
+    """
+    # Two holders of an engine that has started to stop
+    ts = _server()
+    leaving = await _start(ts, _pipeline())
+    staying = await _start(ts, _copy())
+    engine = leaving.task
+    listener = _task_listener(ts)
+    engine.state = EngineState.STOPPING
+
+    await ts.remove_task(leaving.key)
+    await _engine_says(engine, 'end', reason='user')
+
+    # One end for the removed control (the server's), one for the other holder (the engine's)
+    assert _task_events(listener) == [('end', leaving.key, None), ('end', staying.key, engine.engine_key)]
+
+
+@pytest.mark.asyncio
+async def test_a_control_whose_engine_already_told_its_end_is_removed_without_a_second(catalog, engines):
+    """The engine's end reached the control's listeners first: the removal adds none, whatever the engine's state."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    listener = _task_listener(ts)
+
+    await _engine_says(engine, 'end', reason='ttl')
+    await ts.remove_task(control.key)
+
+    assert _task_events(listener) == [('end', control.key, engine.engine_key)]
 
 
 @pytest.mark.asyncio
@@ -302,6 +359,29 @@ async def test_a_restart_that_changes_nothing_the_engine_runs_is_told_as_a_resta
     await _restart(ts, control, _pipeline(name='Renamed'))
 
     assert _task_events(listener) == [('restart', control.key, control.task.engine_key)]
+
+
+@pytest.mark.asyncio
+async def test_a_restart_that_moves_a_control_whose_run_already_ended_tells_no_second_end(catalog, engines, clock):
+    """Its engine stopped on its timer and told the end: a restart onto the same spec moves it (the engine is not
+    running) and its status says so, but no listener hears that run end again.
+    """
+    # A control whose engine stopped on its inactivity timer, its end told by the engine
+    ts = _server()
+    control = await _start(ts, _pipeline(), ttl=3600)
+    engine = control.task
+    await sharing._idle_out(ts, clock)
+    assert control.dormant
+    await _engine_says(engine, 'end', reason='ttl')
+    listener = _task_listener(ts)
+    listener._monitors = {'*': EVENT_TYPE.TASK | EVENT_TYPE.SUMMARY}
+
+    await _restart(ts, control, _pipeline())
+
+    # The status of the moved control went out; no second end did
+    sent = [(call.args[0], call.kwargs['body']) for call in listener.send_event.await_args_list]
+    assert [name for name, _ in sent] == ['apaevt_status_update']
+    assert sent[0][1]['awaitingRequestAfterRestart'] is True
 
 
 @pytest.mark.asyncio
