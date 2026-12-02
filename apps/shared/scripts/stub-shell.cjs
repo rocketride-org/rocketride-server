@@ -102,8 +102,16 @@ const stub = {
 		),
 	// The connected client: the one a test installs on globalThis.__shellTestClient, none by default.
 	getClient: () => globalThis.__shellTestClient,
-	// The bus: a test's emits (file-change notices and the like) go nowhere.
-	ConnectionManager: { getInstance: () => ({ emit: () => {}, on: () => () => {} }) },
+	// The bus: a test's emits (file-change notices and the like) go nowhere, and
+	// the realm has no connected client (the explorer bridge reads that).
+	ConnectionManager: {
+		getInstance: () => ({
+			emit: () => {},
+			on: () => () => {},
+			getClient: () => null,
+			isConnected: () => false,
+		}),
+	},
 	// registerBuiltinTool contributes settings for builtins that declare a
 	// configuration; the test runner has no settings registry to receive them.
 	registerSettings: () => () => {},
@@ -163,10 +171,6 @@ const stub = {
 	},
 	// The shell's typed channel view is a cast: the same channel object.
 	typedToolChannel: (channel) => channel,
-	// A realm with no connected client.
-	ConnectionManager: {
-		getInstance: () => ({ getClient: () => null, isConnected: () => false }),
-	},
 	/**
 	 * The shell's op server, read from its source on first use.
 	 *
