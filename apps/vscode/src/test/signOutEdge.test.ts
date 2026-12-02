@@ -89,34 +89,99 @@ test('no account held, no edge; the next account arms it again', async () => {
 	assert.equal(sent(), 1);
 });
 
-test('a check still running for the old account never ends a newer one', async () => {
-	let release: (present: boolean) => void = () => {};
-	let count = 0;
+/**
+ * The realms as the host feeds them: the account they hold now, and, for
+ * each broadcast, the account it ended (the last one published, which a
+ * realm still holding it clears). Credential reads wait until the test
+ * releases them.
+ */
+function realmsHarness(): {
+	publish: (account: string | null) => Promise<void>;
+	credentialChanged: () => Promise<void>;
+	release: (present: boolean) => void;
+	held: () => string | null;
+	ended: string[];
+} {
+	let held: string | null = null;
+	let last: string | null = null;
+	const ended: string[] = [];
+	const pending: Array<(present: boolean) => void> = [];
 	const edge = createSignOutEdge({
-		credentialPresent: () =>
-			new Promise<boolean>((resolve) => {
-				release = resolve;
-			}),
+		credentialPresent: () => new Promise<boolean>((resolve) => pending.push(resolve)),
 		broadcast: () => {
-			count += 1;
+			ended.push(last ?? '(none)');
+			held = null;
 		},
 	});
-	await edge.accountPublished(true);
+	return {
+		publish: (account) => {
+			held = account;
+			if (account !== null) last = account;
+			return edge.accountPublished(account !== null);
+		},
+		credentialChanged: () => edge.credentialChanged(),
+		release: (present) => pending.shift()?.(present),
+		held: () => held,
+		ended,
+	};
+}
 
-	// The sign-out's check reads the store, and a new sign-in lands meanwhile
-	const signOut = edge.accountPublished(false);
-	const signIn = edge.accountPublished(true);
-	await new Promise((r) => setTimeout(r, 0));
-	release(false);
-	await Promise.all([signOut, signIn]);
-	assert.equal(count, 1, 'the old account ended once');
+/** Lets queued checks start their credential reads. */
+const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
-	// The new account is armed: its own sign-out is its own edge
-	const next = edge.credentialChanged();
-	await new Promise((r) => setTimeout(r, 0));
-	release(false);
-	await next;
-	assert.equal(count, 2);
+test("a check still reading the store when a new account is published never ends the new account", async () => {
+	const realms = realmsHarness();
+	await realms.publish('ada');
+
+	// Ada's connection drops and her check reads the store; Bob signs in meanwhile
+	const adaCheck = realms.publish(null);
+	await settle();
+	await realms.publish('bob');
+	realms.release(false);
+	await adaCheck;
+
+	assert.equal(realms.held(), 'bob', 'the realms keep Bob');
+	assert.deepEqual(realms.ended, [], 'the stale check ended no one');
+
+	// Bob's own sign-out ends Bob
+	const bobCheck = realms.credentialChanged();
+	await settle();
+	realms.release(false);
+	await bobCheck;
+	assert.deepEqual(realms.ended, ['bob']);
+});
+
+test('a check asked for before a new account, and run after it, sends nothing', async () => {
+	const realms = realmsHarness();
+	await realms.publish('ada');
+
+	// Two checks for Ada queue; Bob is published while the first one reads
+	const first = realms.credentialChanged();
+	const second = realms.credentialChanged();
+	await settle();
+	await realms.publish('bob');
+	realms.release(true);
+	await first;
+	await settle();
+	realms.release(false);
+	await second;
+
+	assert.equal(realms.held(), 'bob');
+	assert.deepEqual(realms.ended, []);
+});
+
+test('a sign-out with no newer account ends the account the realms held', async () => {
+	const realms = realmsHarness();
+	await realms.publish('ada');
+
+	// Ada signs out: her connection drops, and the store has no credential
+	const check = realms.publish(null);
+	await settle();
+	realms.release(false);
+	await check;
+
+	assert.deepEqual(realms.ended, ['ada']);
+	assert.equal(realms.held(), null);
 });
 
 test('an unreadable credential store is no evidence of a sign-out', async () => {

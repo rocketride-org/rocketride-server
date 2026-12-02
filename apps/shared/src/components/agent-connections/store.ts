@@ -355,7 +355,10 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 			set({ phase: 'loading', error: null });
 			return;
 		}
-		set({ phase: 'loading', error: null });
+		// A known identity other than the data's (a Retry or an operation's reload after a switch, with or
+		// without a session event) drops that data first, so a failed read never leaves it on screen
+		const foreign = state.data !== null && state.data.identity !== identity;
+		set({ phase: 'loading', error: null, ...(foreign ? { data: null } : {}) });
 
 		// Step 2: the four reads together; the data stays on screen while they run, and keeps whom it was read for
 		try {

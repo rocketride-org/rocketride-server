@@ -483,13 +483,15 @@ def test_without_the_engine_there_is_no_type_so_every_credential_fails_closed(mo
     # the egress package on its own: no rocketlib binding to ask
     monkeypatch.setitem(__import__('sys').modules, 'rocketlib', None)
     monkeypatch.setattr(module, '_answer', None)
+    monkeypatch.setattr(module, '_built', None)
     assert load_credential_types() == {}
+    assert 'openai' not in credential_types() and credential_types().get('qdrant') is None
 
 
-def test_the_engine_is_asked_once_per_process_and_its_answer_is_kept_beside_the_table(monkeypatch):
+def test_the_engine_is_asked_once_it_declares_types_and_its_answer_is_kept_beside_the_table(monkeypatch):
     # The engine reads its services once, as it starts: nothing is asked or compared again on a request
     monkeypatch.setattr(module, '_answer', None)
-    monkeypatch.setattr(module, '_table', None)
+    monkeypatch.setattr(module, '_built', None)
     asked = []
     schemas = fixture_schemas()
 
@@ -498,18 +500,44 @@ def test_the_engine_is_asked_once_per_process_and_its_answer_is_kept_beside_the_
         return schemas
 
     monkeypatch.setattr(module, '_ask_engine', ask)
-    first = credential_types()
+    table = credential_types()
     answer = load_credential_types()
+    assert 'qdrant' in table
     schemas['acme'] = bearer()
-    assert credential_types() is first and load_credential_types() is answer
-    assert 'acme' not in first and 'acme' not in answer
+    assert credential_types() is table and load_credential_types() is answer
+    assert 'acme' not in table and 'acme' not in answer
     assert len(asked) == 1
     # Shared by every caller, so none can change it for the others
     with pytest.raises(TypeError):
         answer['acme'] = bearer()
 
-    # Forgotten, both are built again from what the engine declares then
+    # Forgotten, both are built again from what the engine declares then, in the object every holder keeps
     forget_credential_types()
-    second = credential_types()
-    assert second is not first and 'acme' in second and 'acme' in load_credential_types()
+    assert 'acme' in table and 'acme' in load_credential_types() and credential_types() is table
     assert len(asked) == 2
+
+
+def test_an_empty_answer_is_not_kept_so_a_table_held_from_before_the_registry_fills_serves_it(monkeypatch):
+    # The proxy is built as the server starts and keeps the table it is handed: had the engine
+    # answered none by then, the same object must serve the engine's types once it declares them
+    monkeypatch.setattr(module, '_answer', None)
+    monkeypatch.setattr(module, '_built', None)
+    registry = {}
+    asked = []
+
+    def ask():
+        asked.append(1)
+        return registry
+
+    monkeypatch.setattr(module, '_ask_engine', ask)
+    held = credential_types()
+    assert held.get('qdrant') is None and 'qdrant' not in held and load_credential_types() == {}
+    # Each empty answer is asked again
+    assert len(asked) == 3
+
+    # The registry fills: the object held all along serves it, and it is kept from then on
+    registry.update(fixture_schemas())
+    assert held.get('qdrant').scoped and 'qdrant' in load_credential_types()
+    kept = len(asked)
+    assert 'openai' in held and held.refusal('openai') is None and len(list(held)) == len(registry)
+    assert len(asked) == kept

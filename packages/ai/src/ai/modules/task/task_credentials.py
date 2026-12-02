@@ -1119,7 +1119,9 @@ async def check_credentials(
                     'message': f'The pipeline needs a credential for {missing_text(entry)}: {", ".join(beyond)}',
                 }
             )
-    return errors + found
+    # Every way out, a keyring that failed included: what the lookups found
+    # is answered only while the session is still this person's
+    return errors + found if current() else errors
 
 
 # ==== The control's credentials =================================================

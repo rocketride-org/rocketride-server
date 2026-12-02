@@ -570,11 +570,9 @@ class MiscCommands(DAPConn):
             # Credentials (spec §6), from the SUBMITTED text: each field a
             # scope reads a literal (rule 6), V1 to V3, then the person's
             # connection for each node (V4) and what it allows. No message
-            # quotes an environment value: scopes are literals of the .pipe
+            # quotes an environment value: scopes are literals of the .pipe.
+            # Added to the reply after the last await below
             credential_errors = await self._credential_errors(submitted, identity, ladder_team)
-            if credential_errors:
-                data = dict(data)
-                data['errors'] = list(data.get('errors') or []) + credential_errors
 
             if conversion is not None:
                 data = dict(data)
@@ -594,6 +592,16 @@ class MiscCommands(DAPConn):
             if 'components' in submitted:
                 await self._record_validated_requirements(submitted, identity)
 
+            # The last await is behind: the credential errors were read from
+            # the validating person's keyring, so a session that has become
+            # another person's or org's since is answered the .pipe's own
+            # checks only, never what that keyring held
+            if _session_identity(getattr(self, '_account_info', None)) != identity:
+                credential_errors = await self._credential_errors(submitted, None)
+            if credential_errors:
+                data = dict(data)
+                data['errors'] = list(data.get('errors') or []) + credential_errors
+
             # Return the results
             return self.build_response(request, body=data)
 
@@ -607,7 +615,7 @@ class MiscCommands(DAPConn):
             raise
 
     async def _credential_errors(
-        self, submitted: Dict[str, Any], identity: Tuple[str, str], team_id: str
+        self, submitted: Dict[str, Any], identity: Optional[Tuple[str, str]], team_id: str = ''
     ) -> List[Dict[str, Any]]:
         """
         A validation's credential errors, for the person validating (``task_credentials.check_credentials``).
@@ -623,7 +631,8 @@ class MiscCommands(DAPConn):
 
         Args:
             submitted: The pipeline as submitted (after conversion), or the single-component form.
-            identity: ``(user id, org id)`` of the session the validation began for.
+            identity: ``(user id, org id)`` of the session the validation
+                began for; None for the ``.pipe``'s own checks alone, no keyring read.
             team_id: That person's home team, the ladder's team level.
 
         Returns:
@@ -631,7 +640,7 @@ class MiscCommands(DAPConn):
         """
         full = 'components' in submitted
         components = submitted.get('components') if full else [submitted.get('component') or {}]
-        user_id, org_id = identity
+        user_id, org_id = identity or ('', '')
         project_id = submitted.get('project_id')
         key = ''
         if full and isinstance(project_id, str) and SEGMENT_PATTERN.fullmatch(project_id):

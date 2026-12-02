@@ -1823,28 +1823,65 @@ async def test_an_update_that_changes_nothing_is_refused(keyring, over):
     assert keyring.updated == []
 
 
+#: One call of each subcommand that writes, and the keyring call it makes.
+_WRITES = [
+    (
+        'choose',
+        {'agentKey': AGENT, 'nodeId': 'qdrant_1', 'changes': [{'level': {'kind': 'user'}, 'connectionId': 'own'}]},
+        'set_choice',
+    ),
+    ('allow', {'credentialId': 'own', 'scopes': ['docs']}, 'update'),
+    ('create', _create_args(), 'create'),
+    ('update', {'credentialId': 'own', 'name': 'renamed'}, 'update'),
+    ('update', {'credentialId': 'own', 'status': 'disabled'}, 'update'),
+]
+
+
+class _Refused(ValueError):
+    """A store's refusal that names its field, as the file keyring's ``CredentialsInvalid`` does."""
+
+    def __init__(self, field: Any, message: str) -> None:
+        super().__init__(message)
+        self.field = field
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'subcommand, arguments, call, field',
-    [
-        (
-            'choose',
-            {'agentKey': AGENT, 'nodeId': 'qdrant_1', 'changes': [{'level': {'kind': 'user'}, 'connectionId': 'own'}]},
-            'set_choice',
-            'agentKey and nodeId',
-        ),
-        ('allow', {'credentialId': 'own', 'scopes': ['docs']}, 'update', 'scopes'),
-        ('create', _create_args(), 'create', 'name'),
-        ('update', {'credentialId': 'own', 'name': 'renamed'}, 'update', 'name'),
-        ('update', {'credentialId': 'own', 'status': 'disabled'}, 'update', 'status'),
-    ],
-)
-async def test_a_value_the_keyring_does_not_keep_is_the_commands_refusal_never_the_stores_text(
+@pytest.mark.parametrize('subcommand, arguments, call', _WRITES)
+@pytest.mark.parametrize('field', [None, ['name'], 'origin'], ids=['none', 'not-text', 'no-such-argument'])
+async def test_a_refusal_naming_no_argument_of_the_request_names_none_and_never_the_stores_text(
     keyring, subcommand, arguments, call, field
 ):
     def refuse(*_, **__):
-        # As the SaaS store refuses: a ValueError naming no field, its text quoting a value
-        raise ValueError('pipeline_key must be 1-255 characters, not dev:' + 'x' * 300)
+        # As the SaaS store refuses: a ValueError naming no field the request has, its text quoting a value
+        error = ValueError('pipeline_key must be 1-255 characters, not dev:' + 'x' * 300)
+        raise error if field is None else _Refused(field, str(error))
+
+    setattr(keyring, call, refuse)
+
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), subcommand, **arguments)
+
+    # No guess: a refusal that named "name" would send a person to change the wrong argument
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and getattr(refused.value, 'field', None) is None
+    assert str(refused.value) == 'The keyring does not keep a value this request gives it'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand, arguments, call', _WRITES)
+@pytest.mark.parametrize(
+    'named, field, message',
+    [
+        ('name', 'name', 'The keyring does not keep the name given: a name is 1 to 64 letters'),
+        ('scopes', 'scopes', 'The keyring does not keep the scopes given'),
+        ('secret', 'secretFields', 'The keyring does not keep the secretFields given'),
+        ('node_id', 'nodeId', 'The keyring does not keep the nodeId given'),
+    ],
+)
+async def test_a_refusal_naming_its_field_names_the_requests_argument_never_the_stores_text(
+    keyring, subcommand, arguments, call, named, field, message
+):
+    def refuse(*_, **__):
+        raise _Refused(named, f'{named} is not kept: ' + 'x' * 300)
 
     setattr(keyring, call, refuse)
 
@@ -1852,8 +1889,7 @@ async def test_a_value_the_keyring_does_not_keep_is_the_commands_refusal_never_t
         await _call(_conn(), subcommand, **arguments)
 
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
-    assert str(refused.value).startswith('The keyring does not keep the ')
-    assert 'pipeline_key' not in str(refused.value) and 'xxx' not in str(refused.value)
+    assert str(refused.value).startswith(message) and 'xxx' not in str(refused.value)
 
 
 @pytest.mark.asyncio

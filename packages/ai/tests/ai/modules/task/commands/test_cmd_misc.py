@@ -2381,6 +2381,29 @@ async def test_on_rrext_validate_answers_nothing_a_lookup_found_once_the_session
 
 
 @pytest.mark.asyncio
+async def test_on_rrext_validate_answers_no_keyring_finding_when_the_session_changes_while_requirements_are_recorded(
+    monkeypatch, connections
+):
+    """The last await is the requirements' write: a sign-in that lands during it gets the .pipe's own checks only."""
+    conn = _validate_conn(monkeypatch, env={}, schemas=True)
+    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
+
+    async def signed_in_again(org_id, key, nodes, user_id=None):
+        conn._account_info = SimpleNamespace(userId='user-2', devTeam='team-1', organization={'id': 'org-1'})
+
+    monkeypatch.setattr(cmd_misc, 'record_requirements', signed_in_again)
+    components = [_qdrant('env_1', '${ROCKETRIDE_X}'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
+    pipeline = {'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
+
+    reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+
+    # Both lookups ran for user-1 and found something; neither finding reaches user-2
+    assert {node for *_, node in connections.asked} == {'unchosen_1', 'more_1'}
+    ids = [entry['id'] for entry in reply['body']['errors']]
+    assert 'env_1' in ids and 'unchosen_1' not in ids and 'more_1' not in ids
+
+
+@pytest.mark.asyncio
 async def test_on_rrext_validate_reads_no_connection_once_the_session_is_another_persons(monkeypatch, connections):
     conn = _validate_conn(monkeypatch, env={}, schemas=True)
     conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})

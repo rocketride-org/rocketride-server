@@ -1321,6 +1321,39 @@ async def test_a_start_and_a_validation_refuse_a_node_id_no_label_carries_alike(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('changed', [True, False], ids=['the session changed', 'the same session'])
+async def test_a_validation_whose_keyring_fails_answers_what_it_found_only_while_the_session_holds(
+    stores, keyring, changed
+):
+    """store_1's lookup finds access it needs; store_2's fails, as the session changes: only the .pipe's own checks then."""
+    session = {'current': True}
+    original = keyring.choice
+
+    def failing(**arguments):
+        if arguments['node_id'] == 'store_2':
+            session['current'] = not changed
+            raise OSError('the keyring file cannot be read')
+        return original(**arguments)
+
+    keyring.choice = failing
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read'))
+    nodes = [_node('store_1'), _node('store_2'), _node('store_3', collection='a/b')]
+
+    errors = await check_credentials(
+        nodes, org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY, current=lambda: session['current']
+    )
+
+    pipe_only = [{'id': 'store_3', 'message': f'Node "store_3": {target_refusal("collection")}'}]
+    found = [
+        {
+            'id': 'store_1',
+            'message': 'The pipeline needs a credential for "store_1" (qdrant: needs additional access): docs',
+        }
+    ]
+    assert errors == (pipe_only if changed else pipe_only + found)
+
+
+@pytest.mark.asyncio
 async def test_a_dotted_node_id_is_refused_by_a_start_and_by_a_validation(catalog, engines, stores, keyring):
     """Start refuses it as an address segment before any credential is resolved; validate's own check refuses it too."""
     node = _node('qdrant.store', collection='stinky')

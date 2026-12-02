@@ -301,32 +301,35 @@ def _refuse(field: str, message: str) -> TaskError:
     return TaskError(TaskError.INVALID_ARGUMENT, message, field=field)
 
 
-def _keyring_refusal(error: ValueError, arguments: str) -> TaskError:
+def _keyring_refusal(error: ValueError) -> TaskError:
     """
     A keyring's ``ValueError`` for what a request gave it, as the command's ``TASK_INVALID_ARGUMENT``.
 
     A store refuses what it does not keep: a name another connection of the
     type at that level has, or a value its own checks refuse. The refusal
-    names the argument, the one the store names (the file keyring's
-    ``CredentialsInvalid.field``) or else ``arguments``, and its text is the
-    command's own: a store's may quote a value.
+    names the request's argument only when the store names its field (the
+    file keyring's ``CredentialsInvalid.field``); one that names none, or a
+    field the request has no argument for, gets a refusal that names no
+    argument, rather than a guess that sends a person to change the wrong
+    one. Its text is the command's own: a store's may quote a value.
 
     Args:
         error: The store's refusal.
-        arguments: The arguments the call gave the store, named when it names none.
 
     Returns:
         The refusal, to raise.
     """
     named = getattr(error, 'field', None)
-    argument = _KEYRING_ARGUMENTS.get(named, arguments) if isinstance(named, str) else arguments
+    argument = _KEYRING_ARGUMENTS.get(named) if isinstance(named, str) else None
+    if argument is None:
+        return TaskError(TaskError.INVALID_ARGUMENT, 'The keyring does not keep a value this request gives it')
     if argument == 'name':
         return _refuse(
             'name',
             'The keyring does not keep the name given: a name is 1 to 64 letters, digits, "-" or "_", '
             'and not one another connection of the type at that level already has',
         )
-    # Right for one argument and several alike: "the scopes given", "the agentKey and nodeId given"
+    # Right for one argument and several alike: "the scopes given", "the secretFields given"
     return _refuse(argument, f'The keyring does not keep the {argument} given')
 
 
@@ -1277,7 +1280,7 @@ class CredentialsCommands(DAPConn):
                 raise PermissionError(NOT_YOURS) from None
             except ValueError as error:
                 # A key or node id the store does not keep, past the checks above
-                raise _keyring_refusal(error, 'agentKey and nodeId') from None
+                raise _keyring_refusal(error) from None
 
         # Step 5: the node's choices as the keyring holds them now
         choices = await asyncio.to_thread(_node_choices, backend, reach, key, node_id)
@@ -1337,7 +1340,7 @@ class CredentialsCommands(DAPConn):
         except KeyError:
             raise PermissionError(NOT_YOURS_TO_CHANGE) from None
         except ValueError as error:
-            raise _keyring_refusal(error, 'scopes') from None
+            raise _keyring_refusal(error) from None
         return self.build_response(request, body=_listed(updated, reach))
 
     async def _credentials_test(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1459,8 +1462,8 @@ class CredentialsCommands(DAPConn):
                 scopes=tuple(scopes or ()),
             )
         except ValueError as error:
-            # Most often a name the store refuses or another connection has
-            raise _keyring_refusal(error, 'name') from None
+            # A name the store refuses or another connection has, among others
+            raise _keyring_refusal(error) from None
 
         # Step 5: the summary, as the keyring holds the row now
         row = await asyncio.to_thread(backend.get, created.id)
@@ -1608,9 +1611,8 @@ class CredentialsCommands(DAPConn):
         except KeyError:
             raise PermissionError(NOT_YOURS_TO_CHANGE) from None
         except ValueError as error:
-            # Most often a new name the store refuses or another connection has; else what was given
-            given = ' and '.join(dict.fromkeys(_KEYRING_ARGUMENTS.get(name, name) for name in changes))
-            raise _keyring_refusal(error, 'name' if 'name' in changes else given) from None
+            # A new name the store refuses or another connection has, among others
+            raise _keyring_refusal(error) from None
         return self.build_response(request, body=_listed(updated, reach))
 
     async def _credentials_delete(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:

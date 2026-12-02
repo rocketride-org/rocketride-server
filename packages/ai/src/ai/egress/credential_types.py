@@ -28,10 +28,11 @@ The engine is the only parser of the types' file
 (``nodes/src/nodes/core/services.credentials.json``) and of a type a node
 declares for itself. It hands the proxy ``{type: resolved type}``
 (``rocketlib.getCredentialTypes``), which :func:`load_credential_types`
-asks for once per process (the engine reads its services once, as it
-starts) and keeps. This module checks each type again for what the proxy
-relies on (RE2 compiles every rule, the engine checks their shape only) and
-builds the proxy's table from it once, :func:`credential_types`. A type
+asks for and keeps from its first answer that holds a type (the engine
+reads its services once, as it starts). This module checks each type again
+for what the proxy relies on (RE2 compiles every rule, the engine checks
+their shape only) and builds the proxy's table from it once:
+:func:`credential_types`, one object every holder keeps. A type
 the proxy cannot serve (a signer or an OAuth flow it does not run yet, a rule
 RE2 refuses) is kept out of the table with its reason, so a node that names
 it is refused with that reason.
@@ -802,12 +803,15 @@ class CredentialTypes:
 # ==== The engine's types ==============================================================
 
 # The engine reads its services, the shared types' file and each node's own,
-# once as it starts (``IServices::init``) and never again, so its answer and
-# the table built from it stand for the process: read once, never compared.
-# Reentrant: building the table reads the answer under the same lock
+# as it starts (``IServices::init``, in ``engine::init``, before any Python
+# script runs) and never again, so its answer and the table built from it
+# stand for the process. An empty answer is never kept: it is what a process
+# with no engine gets, or one whose registry is not filled, and it is asked
+# again at the next lookup, so a table taken too early can never stand for
+# the process. Reentrant: building the table reads the answer under the same lock
 _cache_lock = threading.RLock()
 _answer: Optional[Mapping[str, Any]] = None
-_table: Optional[CredentialTypes] = None
+_built: Optional[CredentialTypes] = None
 
 
 def _ask_engine() -> Mapping[str, Any]:
@@ -837,6 +841,7 @@ def load_credential_types() -> Mapping[str, Any]:
     every caller sees. Kept beside the table, so a caller that reads a type
     as the engine resolved it (each node's scope rule at every start,
     validation and requirements read) costs a lookup, not an engine call.
+    An empty answer is not kept: the engine is asked again next time.
 
     Returns:
         The resolved types by name, shared by every caller: a read-only
@@ -845,28 +850,99 @@ def load_credential_types() -> Mapping[str, Any]:
     """
     global _answer
     with _cache_lock:
-        if _answer is None:
-            _answer = MappingProxyType(dict(_ask_engine()))
-        return _answer
+        if _answer is not None:
+            return _answer
+        answer = MappingProxyType(dict(_ask_engine()))
+        if answer:
+            _answer = answer
+        return answer
+
+
+def _engine_table() -> CredentialTypes:
+    """
+    The table built from the engine's answer: once, from the first answer that holds a type.
+
+    Returns:
+        The table; built afresh (and not kept) while the engine answers none.
+    """
+    global _built
+    with _cache_lock:
+        if _built is not None:
+            return _built
+        answer = load_credential_types()
+        table = CredentialTypes.from_mapping(answer)
+        if answer:
+            _built = table
+        return table
+
+
+class _EngineTypes(CredentialTypes):
+    """
+    The engine's table as :func:`credential_types` hands it out: one object for the process, read at each lookup.
+
+    A holder built as the server starts (the egress proxy, its relays and its
+    account store) keeps this object, never a copy of the table, so it serves
+    what the engine declares however early it was built: each lookup reads
+    the table :func:`_engine_table` holds, built once from the first answer
+    that holds a type.
+    """
+
+    def __init__(self) -> None:
+        """Hold no types of its own: every lookup reads the engine's table."""
+        super().__init__()
+
+    def get(self, name: str) -> Optional[CredentialType]:
+        """
+        The type of that name in the engine's table, or None when it is unknown or cannot be served.
+
+        Args:
+            name: The type's name.
+
+        Returns:
+            The type, or None.
+        """
+        return _engine_table().get(name)
+
+    def refusal(self, name: str) -> Optional[str]:
+        """
+        Why the engine's table leaves a declared type out, or None.
+
+        Args:
+            name: The type's name.
+
+        Returns:
+            The reason.
+        """
+        return _engine_table().refusal(name)
+
+    def __contains__(self, name: object) -> bool:
+        """Whether the engine's table serves the type."""
+        return name in _engine_table()
+
+    def __iter__(self) -> Iterator[CredentialType]:
+        """The engine's types, in the order they were declared."""
+        return iter(_engine_table())
+
+
+#: The one table object every holder keeps.
+_ENGINE_TYPES = _EngineTypes()
 
 
 def credential_types() -> CredentialTypes:
     """
-    The table of the engine's credential types, built once per process from :func:`load_credential_types`.
+    The engine's credential types: one object for the process, built once from :func:`load_credential_types`.
 
     Returns:
-        The table: the same object for the life of the process.
+        The table: the same object for the life of the process, which reads
+        the engine's types at each lookup until they hold one, and keeps
+        them from then on.
     """
-    global _table
-    with _cache_lock:
-        if _table is None:
-            _table = CredentialTypes.from_mapping(load_credential_types())
-        return _table
+    return _ENGINE_TYPES
 
 
 def forget_credential_types() -> None:
-    """Drop the engine's answer and the table, so the next call asks the engine again."""
-    global _answer, _table
+    """Drop the engine's answer and the table built from it, so the next lookup asks the engine again."""
+    global _answer, _built
     with _cache_lock:
         _answer = None
-        _table = None
+        _built = None

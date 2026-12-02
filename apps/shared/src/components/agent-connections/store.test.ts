@@ -266,6 +266,41 @@ test('an operation still running at a sign-out answers its caller, and loads not
 	assert.deepEqual(store.entries().map((entry) => entry.title), ['Not connected']);
 });
 
+test('a reload drops data of another known identity before it reads, even with no session event', async () => {
+	// A host that names identities but gives the store no session events: only reloads ever run
+	const seeded = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const failing: AgentConnectionsApi = {
+		...seeded,
+		context: async () => {
+			throw new Error('Session expired');
+		},
+	};
+	const host = { api: seeded as AgentConnectionsApi, identity: 'rod/acme' as string | null };
+	const store = createAgentConnectionsStore({ getApi: () => host.api, identity: () => host.identity });
+	await store.reload();
+	const titles = store.entries().map((entry) => entry.title);
+	assert.equal(store.getState().data?.identity, 'rod/acme');
+
+	// The same identity, reads failing: the data stays, with why
+	host.api = failing;
+	await store.reload();
+	assert.equal(store.getState().phase, 'error');
+	assert.deepEqual(store.entries().map((entry) => entry.title), titles);
+
+	// Not known yet (a reconnect without its account): nothing dropped, nothing read
+	host.identity = null;
+	await store.reload();
+	assert.equal(store.getState().data?.identity, 'rod/acme');
+
+	// Another workspace, reads failing: the old one's agents are gone before the read, and stay gone
+	host.identity = 'rod/globex';
+	const reloading = store.reload();
+	assert.equal(store.getState().data, null);
+	await reloading;
+	assert.equal(store.getState().phase, 'error');
+	assert.deepEqual(store.entries().map((entry) => entry.title), ['Not available']);
+});
+
 test('a reconnect as the same person reloads in place: the data, and the panels over it, stay', async () => {
 	const { store, host } = hostedStore(createMemoryAgentConnectionsApi(seedFor('admin')));
 	// Every state a page would draw, from the first load on
