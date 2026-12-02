@@ -44,10 +44,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { IPrefsApi } from 'shell';
-import type { HistoryEntry } from '../src/history/types';
-import { DEFAULT_HISTORY_LIMITS } from '../src/history/trim';
-import { attachPrefs, setRecording } from '../src/history/historyStore';
-import { emitRun } from '../src/history/runEvents';
+import type { HistoryEntryBase } from './types';
+import { historyEntryReader } from './types';
+import { DEFAULT_HISTORY_LIMITS } from './trim';
+import { createHistoryStore } from './historyStore';
+import { createRunEvents } from './runEvents';
 
 // =============================================================================
 // FIXTURES
@@ -56,6 +57,19 @@ import { emitRun } from '../src/history/runEvents';
 /** The preference keys the store writes, repeated here on purpose. */
 const PREF_HISTORY = 'sql.history';
 const PREF_RECORDING = 'sql.historyRecording';
+
+/** SQL Explorer's entry: the statement text in `sql`. */
+type HistoryEntry = HistoryEntryBase & { sql: string };
+
+/** One store built with the parameters SQL Explorer passes. */
+const { emitRun, subscribeRuns } = createRunEvents<HistoryEntry>();
+const { attachPrefs, setRecording } = createHistoryStore<HistoryEntry>({
+	historyKey: 'sql.history',
+	recordingKey: 'sql.historyRecording',
+	textField: 'sql',
+	readEntry: historyEntryReader<HistoryEntry>('sql'),
+	subscribeRuns,
+});
 
 /**
  * The store batches writes behind a 300 ms timer. Tests that expect a
@@ -275,7 +289,7 @@ describe('history store — runs that beat hydration', () => {
 describe('history store — reloading bounded entries', () => {
 	it('keeps two statements that share a stored prefix', async () => {
 		const key = 'conn-shared-prefix';
-		const prefix = 'SELECT '.padEnd(DEFAULT_HISTORY_LIMITS.maxSqlChars, 'a');
+		const prefix = 'SELECT '.padEnd(DEFAULT_HISTORY_LIMITS.maxTextChars, 'a');
 		const prefs = fakePrefs();
 
 		const first = attachPrefs(prefs.api);

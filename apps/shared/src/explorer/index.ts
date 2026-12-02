@@ -20,6 +20,14 @@ export { editorDocKey, parseEditorDocKey, createEndpointUriReader } from './docK
 export type { EndpointUriSchemes } from './docKeys';
 export { needRealmClient, serveEndpointOps, createEndpointOpsClient } from './ops';
 export type { EndpointOpNames, EndpointOpHandlers, IEndpointOpsClient } from './ops';
+export { historyEntryReader } from './history/types';
+export type { HistoryEntryBase, HistoryOutcome, HistoryTextField } from './history/types';
+export { DEFAULT_HISTORY_LIMITS, MAX_HISTORY_BAG_CHARS, bagSize, trimBag, trimHistory } from './history/trim';
+export type { HistoryBag, HistoryLimits } from './history/trim';
+export { createRunEvents } from './history/runEvents';
+export type { IRunEvents, RunListener } from './history/runEvents';
+export { createHistoryStore } from './history/historyStore';
+export type { HistoryStoreOptions, IHistoryStore } from './history/historyStore';
 export { createExplorerBridge } from './bridge';
 export type {
 	ExplorerBridgeOptions,

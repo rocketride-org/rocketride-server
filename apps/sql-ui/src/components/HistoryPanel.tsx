@@ -470,7 +470,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = (props) => {
 							<pre style={styles.sql}>{entry.sql}</pre>
 							{entry.truncated && (
 								<div style={styles.meta}>
-									{`Stored text was cut at ${DEFAULT_HISTORY_LIMITS.maxSqlChars} characters; the rest was not kept.`}
+									{`Stored text was cut at ${DEFAULT_HISTORY_LIMITS.maxTextChars} characters; the rest was not kept.`}
 								</div>
 							)}
 							<div style={styles.meta}>
