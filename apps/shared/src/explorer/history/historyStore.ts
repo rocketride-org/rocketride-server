@@ -130,6 +130,180 @@ export interface IHistoryStore<E extends HistoryEntryBase> {
 }
 
 // =============================================================================
+// STORED VALUES
+// =============================================================================
+
+/**
+ * Reads the stored history bag: every connection's usable entries, bounded.
+ *
+ * @param raw - The history preference as stored.
+ * @param readEntry - Narrows one entry; null drops it.
+ * @param textField - The entry's text field.
+ * @param limits - The per-connection bounds.
+ * @returns The bag; a connection with no usable entry is left out.
+ */
+function readStoredBag<E extends HistoryEntryBase>(
+	raw: unknown,
+	readEntry: (value: unknown) => E | null,
+	textField: HistoryTextField<E>,
+	limits: HistoryLimits,
+): HistoryBag<E> {
+	const bag: HistoryBag<E> = {};
+	if (!raw || typeof raw !== 'object') return bag;
+	for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+		if (!Array.isArray(value)) continue;
+		const entries = value.map(readEntry).filter((entry): entry is E => entry !== null);
+		if (entries.length > 0) bag[key] = trimHistory(entries, textField, limits);
+	}
+	return bag;
+}
+
+/**
+ * Reads the stored recording switches, keeping only boolean values.
+ *
+ * @param raw - The recording preference as stored.
+ * @returns The switches by connection key.
+ */
+function readStoredFlags(raw: unknown): Record<string, boolean> {
+	const flags: Record<string, boolean> = {};
+	if (!raw || typeof raw !== 'object') return flags;
+	for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+		if (typeof value === 'boolean') flags[key] = value;
+	}
+	return flags;
+}
+
+// =============================================================================
+// PREFS SEAM
+// =============================================================================
+
+/** The store's access to the shell's preferences: the accessor, its mount count and the batched write. */
+interface IPrefsSeam {
+	/** The mounted accessor, or null while no bridge is mounted. */
+	current(): IPrefsApi | null;
+	/** Mount an accessor (ref-counted); returns detach. */
+	attach(api: IPrefsApi): () => void;
+	/** Queue a write; a no-op without an accessor or with one already queued. */
+	schedule(): void;
+	/** Write now, cancelling any queued write; a no-op without an accessor. */
+	writeNow(): void;
+}
+
+/** What the store does at the seam's three moments. */
+interface IPrefsSeamHooks {
+	/**
+	 * Write the store's state through the mounted accessor.
+	 *
+	 * @param api - The mounted accessor.
+	 */
+	write(api: IPrefsApi): void;
+	/** An accessor was mounted (it is already current). */
+	attached(): void;
+	/** The last accessor was detached (none is current any more). */
+	detached(): void;
+}
+
+/**
+ * Creates a history store's prefs seam.
+ *
+ * Attachment is reference-counted so more than one bridge may be mounted
+ * (the connection workbench keeps one alive; the History drawer mounts its
+ * own). The LAST detach drops any queued write and forgets the accessor —
+ * see this file's header for why a background write must never happen.
+ *
+ * Writes are batched: the first mutation starts the clock and later ones
+ * ride the same write, so a burst of runs cannot postpone persistence
+ * indefinitely.
+ *
+ * @param hooks - The store's write and its attach and detach reactions.
+ * @returns The seam.
+ */
+function createPrefsSeam(hooks: IPrefsSeamHooks): IPrefsSeam {
+	let prefs: IPrefsApi | null = null;
+	let bridgeCount = 0;
+	let persistTimer: ReturnType<typeof setTimeout> | null = null;
+
+	/** Drop the queued write, if any. */
+	const cancel = (): void => {
+		if (persistTimer !== null) {
+			clearTimeout(persistTimer);
+			persistTimer = null;
+		}
+	};
+
+	/** Write now, if an accessor is mounted. */
+	const flush = (): void => {
+		persistTimer = null;
+		if (prefs) hooks.write(prefs);
+	};
+
+	return {
+		current: () => prefs,
+
+		attach(api) {
+			prefs = api;
+			bridgeCount += 1;
+			hooks.attached();
+
+			return () => {
+				bridgeCount -= 1;
+				if (bridgeCount > 0) return;
+				cancel();
+				prefs = null;
+				hooks.detached();
+			};
+		},
+
+		schedule() {
+			if (!prefs || persistTimer !== null) return;
+			persistTimer = setTimeout(flush, PERSIST_DELAY_MS);
+		},
+
+		writeNow() {
+			cancel();
+			flush();
+		},
+	};
+}
+
+// =============================================================================
+// PREFS BRIDGE
+// =============================================================================
+
+/**
+ * Creates the component that mounts a store's access to workspace preferences.
+ *
+ * The component renders nothing. Mount it wherever the app is on screen and
+ * history should be kept — SQL Explorer's connection workbench does, and its
+ * History drawer mounts its own so the drawer works even from a query
+ * document whose workbench tab was closed. Multiple mounts are safe.
+ *
+ * @param attachPrefs - The store's ref-counted attach; returns detach.
+ * @returns The null-rendering bridge component.
+ */
+function createHistoryPrefsBridge(attachPrefs: (api: IPrefsApi) => () => void): React.FC {
+	const HistoryPrefsBridge: React.FC = () => {
+		const api = usePrefs();
+
+		// The shell hands out a NEW accessor object whenever any preference
+		// changes; the store needs one stable identity for the mount's lifetime,
+		// so calls are forwarded through a ref instead.
+		const latest = useRef(api);
+		latest.current = api;
+
+		const stable = useMemo<IPrefsApi>(() => ({
+			getPref: (key: string) => latest.current.getPref(key),
+			setPref: (key: string, value: unknown) => latest.current.setPref(key, value),
+		}), []);
+
+		useEffect(() => attachPrefs(stable), [stable]);
+
+		return null;
+	};
+	return HistoryPrefsBridge;
+}
+
+// =============================================================================
 // FACTORY
 // =============================================================================
 
@@ -174,10 +348,6 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	 */
 	let pendingRuns: { key: string; entry: E }[] = [];
 
-	let prefs: IPrefsApi | null = null;
-	let bridgeCount = 0;
-	let persistTimer: ReturnType<typeof setTimeout> | null = null;
-
 	const listeners = new Set<() => void>();
 
 	/** Notify every subscribed component that the store changed. */
@@ -201,15 +371,7 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	 * at the END of this function, once the stored flags are in hand.
 	 */
 	const hydrate = (): void => {
-		const rawBag = prefs?.getPref(historyKey);
-		const next: HistoryBag<E> = {};
-		if (rawBag && typeof rawBag === 'object') {
-			for (const [key, value] of Object.entries(rawBag as Record<string, unknown>)) {
-				if (!Array.isArray(value)) continue;
-				const entries = value.map(readEntry).filter((entry): entry is E => entry !== null);
-				if (entries.length > 0) next[key] = trimHistory(entries, textField, limits);
-			}
-		}
+		const next = readStoredBag(seam.current()?.getPref(historyKey), readEntry, textField, limits);
 
 		const pendingKeys = Object.keys(bag);
 		for (const key of pendingKeys) {
@@ -222,13 +384,7 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 		}
 		bag = next;
 
-		const rawRecording = prefs?.getPref(recordingKey);
-		const flags: Record<string, boolean> = {};
-		if (rawRecording && typeof rawRecording === 'object') {
-			for (const [key, value] of Object.entries(rawRecording as Record<string, unknown>)) {
-				if (typeof value === 'boolean') flags[key] = value;
-			}
-		}
+		const flags = readStoredFlags(seam.current()?.getPref(recordingKey));
 		// A switch flipped before the bridge mounted outranks the stored one —
 		// but only while it is still UNSAVED. Rebuilding from the stored flags
 		// rather than layering onto the previous in-memory map is what keeps a
@@ -249,10 +405,12 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 		if (pendingKeys.length > 0 || Object.keys(unsavedRecording).length > 0) schedulePersist();
 	};
 
-	/** Write both preference keys now, applying the whole-bag budget first. */
-	const flush = (): void => {
-		persistTimer = null;
-		if (!prefs) return;
+	/**
+	 * Write both preference keys now, applying the whole-bag budget first.
+	 *
+	 * @param prefs - The mounted accessor.
+	 */
+	const flush = (prefs: IPrefsApi): void => {
 		const trimmed = trimBag(bag, maxBagChars);
 		// Only re-notify when the budget actually dropped something.
 		const changed = JSON.stringify(trimmed) !== JSON.stringify(bag);
@@ -264,39 +422,32 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 		if (changed) notify();
 	};
 
-	/**
-	 * Queue a write. The first mutation starts the clock and later ones ride
-	 * the same write, so a burst of runs cannot postpone persistence
-	 * indefinitely.
-	 */
-	const schedulePersist = (): void => {
-		if (!prefs || persistTimer !== null) return;
-		persistTimer = setTimeout(flush, PERSIST_DELAY_MS);
-	};
+	const seam = createPrefsSeam({
+		write: flush,
+		attached: () => {
+			if (!hydrated) hydrate();
+		},
+		// The workspace file is the source of truth and is re-read by the
+		// shell on every app switch, so the next attach hydrates afresh.
+		detached: () => {
+			hydrated = false;
+		},
+	});
+
+	/** Queue a write (see createPrefsSeam). */
+	const schedulePersist = seam.schedule;
 
 	/**
 	 * Write both preference keys NOW, cancelling any batch already in flight.
 	 *
-	 * A no-op when no bridge is mounted — `flush` refuses to write without an
+	 * A no-op when no bridge is mounted — the seam refuses to write without an
 	 * accessor, which is the rule this whole file is built around. The caller
 	 * is responsible for keeping the unwritten intent (see `unsavedRecording`).
 	 */
-	const persistNow = (): void => {
-		if (persistTimer !== null) {
-			clearTimeout(persistTimer);
-			persistTimer = null;
-		}
-		flush();
-	};
+	const persistNow = seam.writeNow;
 
 	/**
 	 * Attach the shell's preference accessor and hydrate from it.
-	 *
-	 * Attachment is reference-counted so more than one bridge may be mounted
-	 * (the connection workbench keeps one alive; the History drawer mounts
-	 * its own). The LAST detach drops any pending write and forgets the
-	 * accessor — see this file's header for why a background write must
-	 * never happen.
 	 *
 	 * Exposed because it is the store's real seam onto the shell:
 	 * HistoryPrefsBridge is a null-rendering wrapper around this call, and
@@ -306,24 +457,7 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	 * @param api - The `{ getPref, setPref }` accessor; must be stable.
 	 * @returns The detach function.
 	 */
-	const attachPrefs = (api: IPrefsApi): (() => void) => {
-		prefs = api;
-		bridgeCount += 1;
-		if (!hydrated) hydrate();
-
-		return () => {
-			bridgeCount -= 1;
-			if (bridgeCount > 0) return;
-			if (persistTimer !== null) {
-				clearTimeout(persistTimer);
-				persistTimer = null;
-			}
-			prefs = null;
-			// The workspace file is the source of truth and is re-read by the
-			// shell on every app switch, so the next attach hydrates afresh.
-			hydrated = false;
-		};
-	};
+	const attachPrefs = (api: IPrefsApi): (() => void) => seam.attach(api);
 
 	// ── ACTIONS ──────────────────────────────────────────────────────────────
 
@@ -369,34 +503,8 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 		return () => { listeners.delete(callback); };
 	};
 
-	// ── PREFS BRIDGE ─────────────────────────────────────────────────────────
-
-	/**
-	 * Mounts the store's access to workspace preferences.
-	 *
-	 * Renders nothing. Mount it wherever the app is on screen and history
-	 * should be kept — SQL Explorer's connection workbench does, and its
-	 * History drawer mounts its own so the drawer works even from a query
-	 * document whose workbench tab was closed. Multiple mounts are safe.
-	 */
-	const HistoryPrefsBridge: React.FC = () => {
-		const api = usePrefs();
-
-		// The shell hands out a NEW accessor object whenever any preference
-		// changes; the store needs one stable identity for the mount's lifetime,
-		// so calls are forwarded through a ref instead.
-		const latest = useRef(api);
-		latest.current = api;
-
-		const stable = useMemo<IPrefsApi>(() => ({
-			getPref: (key: string) => latest.current.getPref(key),
-			setPref: (key: string, value: unknown) => latest.current.setPref(key, value),
-		}), []);
-
-		useEffect(() => attachPrefs(stable), [stable]);
-
-		return null;
-	};
+	/** Mounts the store's access to workspace preferences; renders nothing. */
+	const HistoryPrefsBridge = createHistoryPrefsBridge(attachPrefs);
 
 	// ── RUN SUBSCRIPTION ─────────────────────────────────────────────────────
 	// The runner emits every finished run; recording is decided here, so the
@@ -450,7 +558,7 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 			// switch is the opposite on both counts: a person flips it once,
 			// deliberately, and what a lost write costs is their decision not
 			// to have their text persisted. The last detach CANCELS a pending
-			// write (see attachPrefs), so a debounced switch-off dropped there
+			// write (see createPrefsSeam), so a debounced switch-off dropped there
 			// would leave the stored flag saying `true` and the next page load
 			// would quietly resume recording.
 			persistNow();
