@@ -38,11 +38,11 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import type { RocketRideClient } from 'rocketride';
 import type { SavedSqlConnection } from '../src/connect';
-import { getSavedConnections, loadSavedConnections, upsertSavedConnection } from '../src/connect';
+import { getSavedConnections, loadSavedConnections, savedConnectionsStore, subscribeSavedConnections, upsertSavedConnection, useSavedConnections } from '../src/connect';
 import { attachPrefs, clearForKey, setRecording } from '../src/history/historyStore';
 import { emitRun } from '../src/history/runEvents';
 import { createSqlOpsClient } from '../src/ops';
-import { createSidebarToolBridge } from '../src/sqlBridge';
+import { attachSqlDocumentHost, createSidebarToolBridge, sendConnectionSave } from '../src/sqlBridge';
 
 // =============================================================================
 // FAKES
@@ -245,5 +245,97 @@ describe('the app saved connections and bridge', () => {
 			controller.dispose();
 		}
 		assert.deepEqual(fake.served(), []);
+	});
+});
+
+// =============================================================================
+// ONE STORE FOR THE SIDEBAR AND THE FRAME
+// =============================================================================
+
+/**
+ * One realm's tool channel as the shell wires it in-shell: published state is
+ * retained and replayed to late subscribers, events reach every listener, and
+ * every payload is cloned on the way, as a transport would.
+ *
+ * @returns The channel.
+ */
+function loopbackChannel(): ToolChannel {
+	const retained = new Map<string, unknown>();
+	const states = new Map<string, Set<(snapshot: unknown) => void>>();
+	const events = new Map<string, Set<(payload: unknown) => void>>();
+	const add = <T>(map: Map<string, Set<T>>, key: string, cb: T): (() => void) => {
+		const set = map.get(key) ?? new Set<T>();
+		map.set(key, set);
+		set.add(cb);
+		return () => { set.delete(cb); };
+	};
+	return {
+		publishState: (topic: string, snapshot: unknown) => {
+			retained.set(topic, snapshot);
+			states.get(topic)?.forEach((cb) => cb(structuredClone(snapshot)));
+		},
+		onState: (topic: string, cb: (snapshot: unknown) => void) => {
+			const off = add(states, topic, cb);
+			if (retained.has(topic)) cb(structuredClone(retained.get(topic)));
+			return off;
+		},
+		sendEvent: (name: string, payload?: unknown) => {
+			events.get(name)?.forEach((cb) => cb(structuredClone(payload)));
+		},
+		onEvent: (name: string, cb: (payload: unknown) => void) => add(events, name, cb),
+		call: async (op: string) => { throw new Error(`no op ${op}`); },
+		serveOp: () => () => undefined,
+	} as unknown as ToolChannel;
+}
+
+describe('the app sidebar and frame', () => {
+	it('see the same saved connections from one store, and only the owner realm writes them', async () => {
+		// The sidebar (SqlSidebar.tsx) and the frame (SqlApp.tsx) both render
+		// useSavedConnections from ../src/connect, which reads the app's one store.
+		assert.equal(useSavedConnections, savedConnectionsStore.useList);
+		assert.equal(getSavedConnections, savedConnectionsStore.list);
+
+		const writes: Array<[string, string]> = [];
+		const owner = {
+			fsMkdir: async () => undefined,
+			fsReadJson: async () => [PIPE],
+			fsWriteJson: async (path: string, value: unknown) => { writes.push([path, JSON.stringify(value)]); },
+		} as unknown as RocketRideClient;
+		// The owner realm, the one rendering the sidebar list, loads the file.
+		await loadSavedConnections(owner);
+		const loaded = getSavedConnections();
+		assert.deepEqual(loaded, [PIPE]);
+
+		const channel = loopbackChannel();
+		const notified: unknown[] = [];
+		const offNotify = subscribeSavedConnections(() => { notified.push(getSavedConnections()); });
+		(globalThis as { document?: unknown }).document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+		const controller = createSidebarToolBridge({ channel });
+		const detachFrame = attachSqlDocumentHost({ channel });
+		try {
+			// The frame applies a clone of the controller's retained list to
+			// the store it shares with the sidebar: identical, so the sidebar's
+			// list is untouched and nothing is written.
+			assert.equal(getSavedConnections(), loaded);
+			assert.deepEqual(notified, []);
+			assert.deepEqual(writes, []);
+
+			// The frame's editor save is committed by the controller, once, to
+			// the owner's file; the replica apply of the republished list adds
+			// no second write and no second change.
+			sendConnectionSave({ channel }, DIRECT);
+			assert.deepEqual(writes, [[
+				'.workspace/rocketride.sql.json',
+				'[{"id":"p1","name":"Orders","mode":"pipeline","address":"acme.p1","pipelineName":"Pipeline A","nodeId":"db_1"},'
+					+ '{"id":"d1","name":"Shop","mode":"direct","provider":"db_mysql","config":{"host":"localhost"}}]',
+			]]);
+			assert.deepEqual(getSavedConnections(), [PIPE, DIRECT]);
+			assert.equal(notified.length, 1);
+		} finally {
+			detachFrame();
+			controller.dispose();
+			offNotify();
+			delete (globalThis as { document?: unknown }).document;
+		}
 	});
 });
