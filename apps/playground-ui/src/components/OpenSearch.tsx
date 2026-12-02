@@ -24,7 +24,7 @@ import { PANEL_HOVER_BG, panelStyles } from 'shared/tools/core/chrome/panelStyle
 import { AgentTile } from './AgentTile';
 import { addressRow, allRows, highlightAt, moveHighlight, pipeRows, runningRows, storeRows } from '../core/openList';
 import type { HighlightPick, OpenRow, OpenSection, StoreAnswer, TaskLike } from '../core/openList';
-import { failureOf } from '../core/send';
+import { failureOf } from 'shared/explorer/pipe/send';
 
 // =============================================================================
 // STYLES

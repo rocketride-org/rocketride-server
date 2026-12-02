@@ -13,8 +13,8 @@
  */
 
 import type { AgentSessionGroup, ConnectionNode } from './history';
-import type { AgentSource } from './model';
-import { connectionKey } from './sources';
+import type { AgentSource } from 'shared/explorer/pipe/model';
+import { connectionKey } from 'shared/explorer/pipe/sources';
 import type { ConnectionLabel } from './useConnections';
 
 // =============================================================================
