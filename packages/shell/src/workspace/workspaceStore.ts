@@ -617,8 +617,19 @@ export class WorkspaceStore {
 		this.scheduleGlobalWrite();
 	}
 
-	/** Applies an updater to the active partition's slice and schedules a write. */
-	private updateActive(updater: (prev: AppWorkspaceState) => AppWorkspaceState): void {
+	/**
+	 * Applies an updater to the active partition's slice and schedules a write.
+	 *
+	 * Refused between a user change and the new user's load: the view still
+	 * shows the previous user's state, so a write then (Documents' teardown
+	 * flush, an edit in the old view) carries that state into the new user's
+	 * file, or seeds defaults over it.
+	 *
+	 * @param updater - Functional updater over the active slice.
+	 * @returns False when the write was refused.
+	 */
+	private updateActive(updater: (prev: AppWorkspaceState) => AppWorkspaceState): boolean {
+		if (this.userEpoch > 0 && !this.loaded) return false;
 		const partition = this.activePartition;
 		const current = this.partitions[partition] ?? makeDefaultAppState();
 		this.partitions = { ...this.partitions, [partition]: updater(current) };
@@ -627,6 +638,7 @@ export class WorkspaceStore {
 		// The mirror must see shell-driven changes too (a theme toggle in the
 		// chrome is the same fact as a realm's setPref).
 		this.notifyPrefs(partition);
+		return true;
 	}
 
 	/**
@@ -635,7 +647,7 @@ export class WorkspaceStore {
 	 * @param patch - Partial prefs to merge.
 	 */
 	public updatePrefs = (patch: Partial<WorkspacePrefs>): void => {
-		this.updateActive((s) => ({ ...s, prefs: { ...s.prefs, ...patch } }));
+		if (!this.updateActive((s) => ({ ...s, prefs: { ...s.prefs, ...patch } }))) return;
 		// theme and sidePanelOpen ALSO live in the shell partition so they
 		// survive app switches — mirror them there.
 		const shellPatch: Record<string, unknown> = {};
