@@ -866,6 +866,8 @@ import type { ConsentedCapture as Frozen_ConsentedCapture } from '../contract/ve
 import type { ConsentedCapture as Current_ConsentedCapture } from './api';
 import type { CommandException as Frozen_CommandException } from '../contract/versions/v14';
 import type { CommandException as Current_CommandException } from './api';
+import type { MissingCredential as Frozen_MissingCredential } from '../contract/versions/v15';
+import type { MissingCredential as Current_MissingCredential } from './api';
 import type { PublicationUsage as Frozen_PublicationUsage } from '../contract/versions/v15';
 import type { PublicationUsage as Current_PublicationUsage } from './api';
 import type { CredentialScope as Frozen_CredentialScope } from '../contract/versions/v15';
@@ -1824,6 +1826,8 @@ const _t_ConsentedCapture: Frozen_ConsentedCapture = {} as Current_ConsentedCapt
 void _t_ConsentedCapture;
 const _t_CommandException: Frozen_CommandException = {} as Current_CommandException;
 void _t_CommandException;
+const _t_MissingCredential: Frozen_MissingCredential = {} as Current_MissingCredential;
+void _t_MissingCredential;
 const _t_PublicationUsage: Frozen_PublicationUsage = {} as Current_PublicationUsage;
 void _t_PublicationUsage;
 const _t_CredentialScope: Frozen_CredentialScope = {} as Current_CredentialScope;

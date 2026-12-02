@@ -25,8 +25,6 @@
 
 from __future__ import annotations
 
-import copy
-
 import pytest
 
 from ai.egress import credential_types as module
@@ -39,6 +37,7 @@ from ai.egress.credential_types import (
     allowed_scopes,
     check_connection_origin,
     credential_types,
+    forget_credential_types,
     load_credential_types,
     parse_type,
 )
@@ -486,18 +485,24 @@ def test_without_the_engine_there_is_no_type_so_every_credential_fails_closed(mo
     assert load_credential_types() == {}
 
 
-def test_the_table_is_built_once_per_set_of_types_the_engine_declares(monkeypatch):
+def test_the_table_is_built_once_per_process_from_the_engines_first_answer(monkeypatch):
+    # The engine reads its services once, as it starts: nothing is read or compared again on a request
+    monkeypatch.setattr(module, '_cached', None)
+    reads = []
     schemas = fixture_schemas()
-    monkeypatch.setattr(module, 'load_credential_types', lambda: schemas)
+
+    def load():
+        reads.append(1)
+        return schemas
+
+    monkeypatch.setattr(module, 'load_credential_types', load)
     first = credential_types()
-    assert credential_types() is first
-
-    # the same types in a new object: the same table
-    monkeypatch.setattr(module, 'load_credential_types', lambda: copy.deepcopy(schemas))
-    assert credential_types() is first
-
-    # a type changed in place by whoever declared it: a new table
     schemas['acme'] = bearer()
-    monkeypatch.setattr(module, 'load_credential_types', lambda: schemas)
+    assert credential_types() is first and 'acme' not in first
+    assert len(reads) == 1
+
+    # Forgotten, it is built again from what the engine declares then
+    forget_credential_types()
     second = credential_types()
     assert second is not first and 'acme' in second
+    assert len(reads) == 2

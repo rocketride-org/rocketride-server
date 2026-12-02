@@ -83,10 +83,11 @@ describe('CredentialsApi', () => {
 		expect(created).toEqual(summary);
 	});
 
-	it('create sends an origin only when one is given, and empty fields when none are', async () => {
+	it('create sends empty fields when none are given, and never an origin (the type has it)', async () => {
 		const client = fakeClient(summary);
-		await new CredentialsApi(client).create({ type: 'qdrant', scope: 'team', name: 'shared', secretFields: { 'apikey': 'k' }, origin: 'https://q.example.com' });
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'create', type: 'qdrant', scope: 'team', name: 'shared', fields: {}, secretFields: { 'apikey': 'k' }, origin: 'https://q.example.com' });
+		// An origin a caller sends past the type is not sent on: the type has it
+		await new CredentialsApi(client).create({ type: 'qdrant', scope: 'team', name: 'shared', secretFields: { 'apikey': 'k' }, ...({ origin: 'https://q.example.com' } as object) });
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'create', type: 'qdrant', scope: 'team', name: 'shared', fields: {}, secretFields: { 'apikey': 'k' } });
 	});
 
 	it('create names the team only when one is given', async () => {
@@ -118,8 +119,9 @@ describe('CredentialsApi', () => {
 
 	it('update sends the credential and only the changes given, and returns the record', async () => {
 		const client = fakeClient({ ...record, status: 'disabled' });
-		const updated = await new CredentialsApi(client).update('row-1', { status: 'disabled', origin: '' });
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'update', credentialId: 'row-1', origin: '', status: 'disabled' });
+		const updated = await new CredentialsApi(client).update('row-1', { status: 'disabled', ...({ origin: '' } as object) });
+		// No origin is sent: a connection's origin comes from its type
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'update', credentialId: 'row-1', status: 'disabled' });
 		expect(updated.status).toBe('disabled');
 	});
 

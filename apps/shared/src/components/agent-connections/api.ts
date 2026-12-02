@@ -208,7 +208,11 @@ export interface IConnection {
 	level: LevelRef;
 	/** The owner's display name: the person, the team or the workspace. */
 	ownerName: string;
-	/** The upstream origin it names, or '' where the type's fixed origin applies. */
+	/**
+	 * The upstream origin the server answers for it, or '' (shown only). Where
+	 * its requests go is its type's: a fixed origin, or the field the type
+	 * names (Qdrant's `url`); nothing a client sends sets it.
+	 */
 	origin: string;
 	/** Its non-secret fields, keyed by the field's path. */
 	fields: Record<string, unknown>;
@@ -239,7 +243,8 @@ export interface IConnection {
  *
  * Server: `rrext_credentials` `create`, with `level` naming the team (one the
  * caller administers). For a type with scopes, `scopes` among the fields is
- * what the connection allows.
+ * what the connection allows. No origin is sent: where a connection's
+ * requests go is its type's (a fixed origin, or the field the type names).
  */
 export interface ICreateConnectionInput {
 	/** The credential type. */
@@ -252,17 +257,15 @@ export interface ICreateConnectionInput {
 	fields: Record<string, unknown>;
 	/** Secret fields, keyed by path; sealed together by the keyring. */
 	secretFields: Record<string, string>;
-	/** The upstream origin it names, for a type with no fixed one. */
-	origin?: string;
 }
 
 /**
  * What changing a connection sends: each change optional, at least one.
  *
- * Server: `rrext_credentials` `update`. The secret fields named are REPLACED
- * and the others KEPT (the server's update today replaces the whole sealed
- * set, which is the same thing for every type with one secret). For a type
- * with scopes, `scopes` among the fields replaces what the connection allows.
+ * Server: `rrext_credentials` `update`. The secret fields sent REPLACE those
+ * held, as one sealed set (one field today: the one key the proxy places).
+ * For a type with scopes, `scopes` among the fields replaces what the
+ * connection allows. No origin is sent, as for a create.
  */
 export interface IUpdateConnectionInput {
 	/** A new name. */
@@ -271,8 +274,6 @@ export interface IUpdateConnectionInput {
 	fields?: Record<string, unknown>;
 	/** Replaced secret fields. */
 	secretFields?: Record<string, string>;
-	/** A new origin; '' is the type's fixed one. */
-	origin?: string;
 }
 
 /** What a test is run against: a saved connection, or one not added yet. */

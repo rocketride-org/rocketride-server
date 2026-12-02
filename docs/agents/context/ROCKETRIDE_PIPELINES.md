@@ -403,13 +403,19 @@ server-side when the pipeline starts.
 3. Values come from the merged environment: your workspace `.env` plus org/team/user secrets
    configured server-side. The client forwards its `ROCKETRIDE_*` variables on `use()`.
 4. `project_id` never takes a variable (Pitfall 3).
+5. **A field a credential scope reads is a literal, never `${...}`.** A node that reaches a
+   service through a connection names, in its `services.json` `credentials` block, the config
+   fields its access is scoped by (`qdrant`'s `collection`). Write the value itself
+   (`"collection": "documents"`): start, restart and validate refuse a pipeline that sets such a
+   field from the environment (`TASK_INVALID_ARGUMENT`, "a scope field must be a literal"), so
+   the collection is the same for every caller and the connection can list it. The service's
+   server and key are the connection's, chosen in Settings > Agent Connections, never the
+   pipeline's.
 
 ```env
 ROCKETRIDE_URI=http://localhost:54123   # auto-filled by the extension for self-hosted dev engines
 ROCKETRIDE_APIKEY=MYAPIKEY              # set your own for cloud
 ROCKETRIDE_OPENAI_KEY=sk-...
-ROCKETRIDE_QDRANT_HOST=localhost
-ROCKETRIDE_COLLECTION_NAME=documents
 ```
 
 Keep `.env` gitignored; mirror variable names with placeholders in `.env.example`. When a
@@ -1297,9 +1303,7 @@ before the LLM. Ingest documents separately (Pattern 3) into the same collection
 		  "config": { "profile": "miniLM", "parameters": {} },
 		  "input": [{ "lane": "questions", "from": "chat_1" }] },
 		{ "id": "qdrant_1", "provider": "qdrant",
-		  "config": { "profile": "local", "local": {
-			  "host": "${ROCKETRIDE_QDRANT_HOST}", "port": 6333,
-			  "collection": "${ROCKETRIDE_COLLECTION_NAME}" }, "parameters": {} },
+		  "config": { "collection": "documents" },
 		  "input": [{ "lane": "questions", "from": "embedding_transformer_1" }] },
 		{ "id": "prompt_1", "provider": "prompt",
 		  "config": { "instructions": ["Use the provided context to answer the question. If the context is not relevant, say so."], "parameters": {} },
@@ -1318,6 +1322,10 @@ before the LLM. Ingest documents separately (Pattern 3) into the same collection
 	"version": 1
 }
 ```
+
+The Qdrant server and its key are not in the file: add a Qdrant connection that lists the
+collection (`documents`) and choose it for `qdrant_1` in Settings > Agent Connections. The
+collection is written in, never `${...}` (rule 5 of the substitution rules above).
 
 For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` and wire
 `{ "lane": "questions", "from": "chat_1" }` straight into the LLM (Pattern 2).

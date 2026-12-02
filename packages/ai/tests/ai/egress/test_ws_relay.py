@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import socket
 import threading
+from unittest import mock
 
 import httpx
 import pytest
@@ -40,6 +41,7 @@ from httpx_ws import WebSocketDisconnect, WebSocketUpgradeError, connect_ws
 from websockets.sync.client import connect as ws_connect
 from websockets.sync.server import serve as ws_serve
 
+from ai.egress import core as core_module
 from ai.egress.core import ProxyCore
 from ai.egress.http_relay import create_http_app, create_upstream_client
 from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
@@ -107,6 +109,29 @@ def _upstream(state):
             await ws.send_text('ack')
 
     return app
+
+
+def _serve(core, name, app, parser):
+    """
+    Serve an app on the core's loop as the proxy does, its HTTP read by one named uvicorn parser.
+
+    The proxy runs uvicorn with ``http='auto'``: httptools where it is
+    installed, h11 otherwise. What a raw "#" in a request target becomes is
+    the parser's choice, so a test names the parser it runs under.
+    """
+    config = core_module._ServerLoggingConfig
+    built = []
+
+    def build(app, **kw):
+        """The core's uvicorn config, with the parser named."""
+        built.append(config(app, http=parser, **kw))
+        return built[-1]
+
+    with mock.patch.object(core_module, '_ServerLoggingConfig', build):
+        listener = core.add_http_app(name, app, '127.0.0.1')
+    # the parser that runs, not only the one asked for (uvicorn.protocols.http.<parser>_impl)
+    assert built[0].http_protocol_class.__module__.endswith(f'.{parser}_impl')
+    return listener
 
 
 def _vanish(ws):
@@ -180,14 +205,17 @@ def stack():
     http_client, ws_client, public_client = core.call(make_clients(), 5)
     app = create_http_app(identity=Identity(), types=types, client=http_client)
     install_websocket_relay(app, identity=cached, types=types, client=ws_client)
-    proxy = core.add_http_app('http', app, '127.0.0.1')
+    # h11 named, so the stack does not change with what is installed; the
+    # tests of a raw request target run under each parser (``parsed``)
+    proxy = _serve(core, 'http', app, 'h11')
     # the same relay over a client that checks every destination, as the
     # cloud's proxy runs: the stand-in provider's ws://127.0.0.1 is refused
     public_app = FastAPI()
     install_websocket_relay(public_app, identity=cached, types=types, client=public_client)
-    public = core.add_http_app('public', public_app, '127.0.0.1')
+    public = _serve(core, 'public', public_app, 'h11')
     try:
         yield {
+            'app': app,
             'proxy': f'http://127.0.0.1:{proxy.port}',
             'public': f'http://127.0.0.1:{public.port}',
             'state': state,
@@ -202,11 +230,43 @@ def stack():
         core.stop()
 
 
+@pytest.fixture(scope='module', params=['h11', 'httptools'])
+def parsed(request, stack):
+    """The relay served under one uvicorn parser: ``{'parser', 'proxy'}``; httptools skipped where it is not installed."""
+    if request.param == 'httptools':
+        pytest.importorskip('httptools')
+    listener = _serve(stack['core'], f'http-{request.param}', stack['app'], request.param)
+    return {'parser': request.param, 'proxy': f'http://127.0.0.1:{listener.port}'}
+
+
 def _hooks(label=LABEL, token=TOKEN):
     headers = {'x-rr-engine': token}
     if label is not None:
         headers['x-rr-credential'] = label
     return headers
+
+
+def _raw_handshake(proxy, target):
+    """
+    A WebSocket handshake whose request line is written by hand, and the status it is answered with.
+
+    A client strips a URL's fragment, so a raw "#" in the target takes a
+    request line of its own. The socket is closed once the status is read.
+    """
+    host, port = proxy.removeprefix('http://').split(':')
+    hooks = ''.join(f'{name}: {value}\r\n' for name, value in _hooks().items())
+    request = (
+        f'GET {target} HTTP/1.1\r\n'
+        f'Host: {host}:{port}\r\n'
+        'Upgrade: websocket\r\nConnection: Upgrade\r\n'
+        # RFC 6455's own sample nonce, not a secret
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n'  # gitleaks:allow
+        f'{hooks}\r\n'
+    )
+    with socket.create_connection((host, int(port)), timeout=10) as raw:
+        raw.sendall(request.encode('ascii'))
+        status = raw.recv(4096).split(b'\r\n', 1)[0]
+    return int(status.split(b' ')[1])
 
 
 def test_a_handshake_key_is_written_into_the_upstream_handshake(stack):
@@ -228,10 +288,10 @@ def test_a_handshake_key_is_written_into_the_upstream_handshake(stack):
     assert seen['query'] == 'model=gpt-realtime'
 
 
-def test_an_escaped_path_reaches_the_provider_as_the_engine_sent_it(stack):
+def test_an_escaped_path_reaches_the_provider_as_the_engine_sent_it(parsed):
     # decoded, the %2F would become a segment break and the %3F the start of the query
     with httpx.Client() as client:
-        with connect_ws(f'{stack["proxy"]}/ws/realtime/raw/a%2Fb%3Fc?x=1', client, headers=_hooks()) as ws:
+        with connect_ws(f'{parsed["proxy"]}/ws/realtime/raw/a%2Fb%3Fc?x=1', client, headers=_hooks()) as ws:
             seen = json.loads(ws.receive_text())
     assert seen == {'raw_path': '/raw/a%2Fb%3Fc', 'query': 'x=1'}
 
@@ -320,36 +380,35 @@ def test_a_handshake_that_does_not_check_out_is_refused_before_the_provider(stac
     'path',
     ['/ws/%72ealtime/v1/realtime', '/ws/%72ealtime_denied/v1/realtime%3Fx', '/ws/%72ealtime_denied/v1/realtime%23x'],
 )
-def test_an_escaped_type_name_is_refused_before_the_provider(stack, path):
+def test_an_escaped_type_name_is_refused_before_the_provider(stack, parsed, path):
     reached = list(stack['state']['reached'])
     with httpx.Client() as client:
         with pytest.raises(WebSocketUpgradeError) as refused:
-            with connect_ws(f'{stack["proxy"]}{path}', client, headers=_hooks()) as ws:
+            with connect_ws(f'{parsed["proxy"]}{path}', client, headers=_hooks()) as ws:
                 ws.receive_text()
     assert refused.value.response.status_code == 403
     assert stack['state']['reached'] == reached
 
 
-def test_a_literal_hash_in_the_path_is_refused_before_the_provider(stack):
-    # a client strips a fragment, so the request line is written by hand: the
-    # rules would see /v1/realtime#x, which the deny rule does not match, and
-    # the upstream URL's fragment would be dropped, reaching /v1/realtime
+# A raw "#" on a handshake reaches the relay under either parser: h11 keeps it
+# in the target, and uvicorn's httptools protocol hands the upgrade on with
+# the raw URL, which the WebSocket protocol reads again, "#" and all (only an
+# HTTP request under httptools loses its fragment). So the path check refuses
+# it as bad_path, before the rules: after a path they allow (locked's one
+# path, and realtime, which has no rules, so a refusal there can come only
+# from the path check) and after one they deny alike
+@pytest.mark.parametrize('provider', ['locked', 'realtime', 'realtime_denied'])
+def test_a_raw_hash_in_the_target_is_refused_before_the_rules_and_the_provider(stack, parsed, provider):
     reached = list(stack['state']['reached'])
-    host, port = stack['proxy'].removeprefix('http://').split(':')
-    hooks = ''.join(f'{name}: {value}\r\n' for name, value in _hooks().items())
-    request = (
-        'GET /ws/realtime_denied/v1/realtime#x HTTP/1.1\r\n'
-        f'Host: {host}:{port}\r\n'
-        'Upgrade: websocket\r\nConnection: Upgrade\r\n'
-        # RFC 6455's own sample nonce, not a secret
-        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n'  # gitleaks:allow
-        f'{hooks}\r\n'
-    )
-    with socket.create_connection((host, int(port)), timeout=10) as raw:
-        raw.sendall(request.encode('ascii'))
-        status = raw.recv(4096).split(b'\r\n', 1)[0]
-    assert status.split(b' ')[1] == b'403'
+    assert _raw_handshake(parsed['proxy'], f'/ws/{provider}/v1/realtime#x') == 403
     assert stack['state']['reached'] == reached
+
+
+def test_the_same_target_without_the_hash_opens_to_exactly_that_path(stack, parsed):
+    # the control: the refusal above is the "#", not the path or the parser
+    reached = list(stack['state']['reached'])
+    assert _raw_handshake(parsed['proxy'], '/ws/locked/v1/realtime') == 101
+    assert stack['state']['reached'][len(reached) :] == [b'/v1/realtime']
 
 
 # a handshake type, and a frame type whose socket opens before any grant

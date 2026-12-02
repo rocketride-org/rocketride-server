@@ -96,19 +96,9 @@ The file:
   for one node of one pipeline, keyed by (org, owner kind, owner id, pipeline,
   node); a ``.pipe`` names no credential. A level chooses only its own
   accounts. Deleting a credential deletes its choices.
-- **Picks.** A file written before choices, under the same version, holds
-  ``picks`` in their place: each a person's credential for one node of one
-  pipeline, keyed by (org, user, pipeline, node), the user null for a run
-  with no person. They are migrated to choices as the file is read. A pick
-  with a user becomes that user's own choice, its credential and time kept
-  (as the SaaS keyring migrates its rows). A pick without a user becomes the
-  org's choice: a run with no person reads no person's level, and the org
-  level always applies to it. A migrated choice keeps the rule every choice
-  keeps, so a pick whose account is gone, or is not the level's own (a
-  person's pick of their team's or the org's account; a no-person pick of a
-  team's), is dropped: the resolver would refuse it as that level's choice.
-  A choice the file already has for the same level, pipeline and node wins
-  over a pick. The next write keeps the migrated choices and no ``picks``.
+- **Picks**, which an unreleased server kept in place of choices, are not
+  read: a file that still holds ``picks`` opens without them, says so in the
+  log, and the next write leaves them out. Their nodes are chosen for again.
 - **Requirements** are what each credentialed node of a pipeline needs (its
   credential type and scopes), keyed by (org, pipeline, recorder, node) and
   replaced per pipeline and recorder: what the Agent Connections screens
@@ -116,7 +106,10 @@ The file:
   validated or run by, so each person's unpublished work is theirs alone to
   see; a published pipeline's requirements have none and are the org's.
 - **Scopes** of an account are what it allows: catalog short names and
-  targets (a collection's name), each any non-empty printable text.
+  targets (a collection's name), each any non-empty printable text. One
+  holding ``%`` is refused as it is given, since a server decodes an escape
+  in a path (``a%62`` reaches ``ab``); one read from the file is kept, and
+  the proxy never matches it.
 - **Writes** go to a temporary file in the same folder, are flushed to disk and
   swapped in with ``os.replace``, under an exclusive lock on
   ``credentials.json.lock`` (and a thread lock), so a crash or two writers
@@ -142,6 +135,7 @@ import errno
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import tempfile
@@ -164,6 +158,8 @@ else:
     import fcntl
 
 _T = TypeVar('_T')
+
+_log = logging.getLogger(__name__)
 
 #: The file format this module reads and writes.
 FILE_VERSION = 1
@@ -476,6 +472,33 @@ def _check_scopes(value: Any) -> List[str]:
     return sorted(set(scopes))
 
 
+def _check_given_scopes(value: Any) -> List[str]:
+    """
+    Check the scopes a management call gives an account: what it allows, which the egress proxy grants.
+
+    A scope holding ``%`` is refused: a server decodes an escape in a path
+    before it routes, so a target ``a%62`` would reach the collection ``ab``.
+    The file's own scopes are read without this check, so a keyring holding
+    one stored before it still opens; the proxy never matches such a target
+    (``rules.usable_target``).
+
+    Args:
+        value: The value given; None is no scopes.
+
+    Returns:
+        The scopes, sorted and without repeats.
+
+    Raises:
+        CredentialsInvalid: As :func:`_check_scopes`, or a scope holds ``%``.
+    """
+    scopes = _check_scopes(value)
+    if any('%' in scope for scope in scopes):
+        raise CredentialsInvalid(
+            'scopes', 'A scope holds no "%": a server decodes it in a path, so "a%62" reaches "ab"'
+        )
+    return scopes
+
+
 def _check_file_scopes(value: Any) -> List[str]:
     """
     Check the scopes of an account read from the keyring file, which always holds them as a list.
@@ -636,45 +659,6 @@ def _choice_key(choice: Mapping[str, Any]) -> Tuple[str, str, str, str, str]:
         ``(org_id, owner_kind, owner_id, pipeline_key, node_id)``.
     """
     return (choice['org_id'], choice['owner_kind'], choice['owner_id'], choice['pipeline_key'], choice['node_id'])
-
-
-def _choice_from_pick(pick: Mapping[str, Any], by_id: Mapping[str, Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
-    """
-    The choice a pick from a file written before choices becomes, or None when it is dropped.
-
-    A pick with a user becomes that user's own choice; one without a user
-    (a run with no person) becomes the org's, the level such a run reads.
-    The account must be one that level could choose with ``set_choice``: in
-    the pick's org and the level's own. Its status is not checked: a choice
-    may name an account disabled since, as one made today may.
-
-    Args:
-        pick: The pick, as :meth:`FileKeyringBackend._pick_from_file` checked it.
-        by_id: The file's accounts by id.
-
-    Returns:
-        The choice's entry, or None for a pick whose account is gone or is
-        another level's.
-    """
-    org_id = pick['org_id']
-    owner_kind, owner_id = ('user', pick['user_id']) if pick['user_id'] is not None else ('org', org_id)
-    account = by_id.get(pick['credential_id'])
-    if (
-        account is None
-        or account['org_id'] != org_id
-        or account['scope_kind'] != owner_kind
-        or account['scope_id'] != owner_id
-    ):
-        return None
-    return {
-        'org_id': org_id,
-        'owner_kind': owner_kind,
-        'owner_id': owner_id,
-        'pipeline_key': pick['pipeline_key'],
-        'node_id': pick['node_id'],
-        'credential_id': pick['credential_id'],
-        'updated_at': pick['updated_at'],
-    }
 
 
 def _requirement_key(requirement: Mapping[str, Any]) -> Tuple[str, str, str, str]:
@@ -1553,7 +1537,7 @@ class FileKeyringBackend:
             'name': _check_name(name),
             'origin': _check_origin(origin),
             'fields': _check_fields(fields),
-            'scopes': _check_scopes(scopes),
+            'scopes': _check_given_scopes(scopes),
             'status': ACTIVE,
         }
         _check_org_scope(account)
@@ -1620,7 +1604,7 @@ class FileKeyringBackend:
         if fields is not None:
             changes['fields'] = _check_fields(fields)
         if scopes is not None:
-            changes['scopes'] = _check_scopes(scopes)
+            changes['scopes'] = _check_given_scopes(scopes)
         if status is not None:
             changes['status'] = _check_status(status)
         if secret is not None:
@@ -1833,23 +1817,12 @@ class FileKeyringBackend:
         if len({_choice_key(choice) for choice in choices}) != len(choices):
             raise self._corrupt('two choices are for the same level, pipeline and node')
 
-        # Step 5: the picks of a file written before choices, checked as that
-        # server read them and migrated to choices (module docstring). A choice
-        # already held for the same level, pipeline and node wins
-        listed = content.get('picks', [])
-        if not isinstance(listed, list):
-            raise self._corrupt('its picks are not a list')
-        picks = [self._pick_from_file(index, item) for index, item in enumerate(listed)]
-        pick_keys = {(pick['org_id'], pick['user_id'], pick['pipeline_key'], pick['node_id']) for pick in picks}
-        if len(pick_keys) != len(picks):
-            raise self._corrupt('two picks are for the same person, pipeline and node')
-        by_id = {account['id']: account for account in accounts}
-        held = {_choice_key(choice) for choice in choices}
-        for pick in picks:
-            migrated = _choice_from_pick(pick, by_id)
-            if migrated is not None and _choice_key(migrated) not in held:
-                held.add(_choice_key(migrated))
-                choices.append(migrated)
+        # Step 5: the picks an unreleased server kept in place of choices are
+        # not read; the next write leaves them out (module docstring)
+        if 'picks' in content:
+            _log.warning(
+                'The keyring file %s holds picks, which are not read: their nodes are chosen for again', self._path
+            )
 
         # Step 6: the requirements, unique per org, pipeline and node
         listed = content.get('requirements', [])
@@ -1931,36 +1904,6 @@ class FileKeyringBackend:
             }
         except CredentialsInvalid as e:
             raise self._corrupt(f'choice {index} has no valid {e.field}') from None
-
-    def _pick_from_file(self, index: int, item: Any) -> Dict[str, Any]:
-        """
-        Check one pick entry of a file written before choices, as the server that wrote it read it.
-
-        Args:
-            index: Its position in the list, for the message.
-            item: The entry.
-
-        Returns:
-            ``{org_id, user_id, pipeline_key, node_id, credential_id,
-            updated_at}``; ``user_id`` is None for a run with no person.
-
-        Raises:
-            CredentialsFileError: The entry is not well formed.
-        """
-        if not isinstance(item, dict):
-            raise self._corrupt(f'pick {index} is not an object')
-        user_id = item.get('user_id')
-        try:
-            return {
-                'org_id': _check_text('org_id', item.get('org_id'), _MAX_ID),
-                'user_id': None if user_id is None else _check_text('user_id', user_id, _MAX_ID),
-                'pipeline_key': _check_text('pipeline_key', item.get('pipeline_key'), _MAX_PIPELINE_KEY),
-                'node_id': _check_text('node_id', item.get('node_id'), _MAX_ID),
-                'credential_id': _check_hex32('credential_id', item.get('credential_id')),
-                'updated_at': _check_text('updated_at', item.get('updated_at'), _MAX_TIME),
-            }
-        except CredentialsInvalid as e:
-            raise self._corrupt(f'pick {index} has no valid {e.field}') from None
 
     def _requirement_from_file(self, index: int, item: Any) -> Dict[str, Any]:
         """

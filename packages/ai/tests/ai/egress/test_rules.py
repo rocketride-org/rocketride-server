@@ -157,6 +157,24 @@ def test_a_target_that_could_span_segments_is_never_matched(target):
     assert not _permits(QDRANT, GET, '/collections/a/b/points', targets=(target,))
 
 
+@pytest.mark.parametrize(
+    'target, path',
+    [
+        ('a%62', '/collections/a%62/points'),  # a server routes this as "ab"
+        ('a%62', '/collections/a%2562/points'),  # the target escaped as a client would
+        ('a%62', '/collections/ab/points'),
+        ('100%', '/collections/100%25/points'),
+    ],
+)
+def test_a_target_holding_an_escape_is_never_matched(target, path):
+    # A server decodes "%" before it routes, so a target holding one could reach another collection
+    assert scopes_alternation([target]) is None
+    assert not _permits(QDRANT, GET, path, targets=(target,))
+    # Beside it, the connection's other targets are matched as ever
+    assert _permits(QDRANT, GET, '/collections/docs/points', targets=(target, 'docs'))
+    assert not _permits(QDRANT, GET, path, targets=(target, 'docs'))
+
+
 def test_scopes_become_one_group_whatever_the_author_wrote_around_them():
     rules = _rules(allow=[{'url': '^/c/$scopes/x$'}], scoped=True)
     # without the group, "a|b" would split the whole expression in two

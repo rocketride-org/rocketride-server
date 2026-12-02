@@ -50,6 +50,8 @@ import type { ProjectEntry } from 'shared/tools/pipelines/sidebar/types';
 import { NOTHING_TO_RESTART, restartOfferOf, restartSource } from 'shared/tools/pipelines/envChanged';
 import type { IRestartOffer } from 'shared/tools/pipelines/envChanged';
 import { RestartOfferMessage } from 'shared/tools/pipelines/components/RestartOfferMessage';
+import { authOfferOf, openSettingsAt } from 'shared/tools/pipelines/authRequired';
+import { AuthRequiredMessage } from 'shared/tools/pipelines/components/AuthRequiredMessage';
 import { defaultStoreBlock } from 'rocketride';
 import type { PipelineConfig } from 'rocketride';
 import type { SidebarMode, ToolTabsSidebar } from 'shared/tools/core/chrome/types';
@@ -458,6 +460,13 @@ const SidebarProvider: React.FC = () => {
 						await offerRestart(offer, typeof pipeline.project_id === 'string' ? pipeline.project_id : '', sourceId, pipeline);
 						return;
 					}
+					// Nodes with no connection to use offer Settings where the
+					// connections are chosen (the one action), the nodes listed
+					const auth = authOfferOf(err, name);
+					if (auth) {
+						if (await showConfirm(auth.title, <AuthRequiredMessage offer={auth} />, auth.confirmLabel)) openSettingsAt(ConnectionManager.getInstance(), auth.section);
+						return;
+					}
 					// Any other failure is the error dialog
 					setActionError(err instanceof Error ? err.message : String(err));
 				}
@@ -470,7 +479,7 @@ const SidebarProvider: React.FC = () => {
 				}
 			}
 		},
-		[client, isConnected, projectVfs, workspaceSettings, offerRestart]
+		[client, isConnected, projectVfs, workspaceSettings, offerRestart, showConfirm]
 	);
 
 	/**

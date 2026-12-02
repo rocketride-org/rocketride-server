@@ -36,7 +36,7 @@ import { createBusRouter } from 'shell/src/ops/busBridge';
 import { createRetainedRegistry } from 'shell/src/ops/retained';
 import type { IRetainedRegistry } from 'shell/src/ops/retained';
 import type { ClientOpMap } from 'shell/src/ops/clientOps';
-import { CLIENT_EVENT_OP } from 'shell/src/ops/clientOps';
+import { CLIENT_EVENT_OP, CLIENT_LOGOUT_OP } from 'shell/src/ops/clientOps';
 import { encodeMessageData } from 'shell/src/connection/binaryWire';
 import type { DAPMessage } from 'rocketride';
 import type { IBusEndpoint, IBusRouter, SummonLookup } from 'shell/src/ops/busBridge';
@@ -256,6 +256,26 @@ export class BusHost {
 		};
 		auth.onDidChange.on('changed', pushCloudAuth);
 		this.disposables.push({ dispose: () => auth.onDidChange.removeListener('changed', pushCloudAuth) });
+		// The sign-out EDGE, broadcast: the stored cloud session going away
+		// while the development connection, whose account every realm
+		// mirrors, is a cloud one. The `shell:account` topic cannot carry it:
+		// it goes null on every disconnect, a dropped network included. Each
+		// realm's ConnectionManager clears its account and emits shell:logout.
+		// The reads are chained, so two quick changes are compared in order.
+		let signedIn: boolean | null = null;
+		let signInReads: Promise<void> = auth.isSignedIn().then((now) => {
+			signedIn = now;
+		});
+		const pushSignOut = (): void => {
+			signInReads = signInReads.then(async () => {
+				const was = signedIn;
+				signedIn = await auth.isSignedIn();
+				const cloudDev = ConfigManager.getInstance().getConfig().development.connectionMode === 'cloud';
+				if (was === true && !signedIn && cloudDev) this.broadcastEmitOp(CLIENT_LOGOUT_OP, {});
+			});
+		};
+		auth.onDidChange.on('changed', pushSignOut);
+		this.disposables.push({ dispose: () => auth.onDidChange.removeListener('changed', pushSignOut) });
 		// The editor's telemetry setting, mirrored for the shell's telemetry
 		// host: in VS Code it is the ONE consent switch (no banner, no Privacy
 		// section) — webviews cannot read VS Code settings themselves. Retained,

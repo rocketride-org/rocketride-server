@@ -62,7 +62,6 @@ A resolved type holds, as the engine hands it over:
 
 from __future__ import annotations
 
-import copy
 import re
 import threading
 from dataclasses import dataclass, field
@@ -824,23 +823,31 @@ def load_credential_types() -> Mapping[str, Any]:
 
 
 _cache_lock = threading.Lock()
-_cached: Optional[Tuple[Any, CredentialTypes]] = None
+_cached: Optional[CredentialTypes] = None
 
 
 def credential_types() -> CredentialTypes:
     """
-    The table of the engine's credential types, built once for each set it declares.
+    The table of the engine's credential types, built once per process.
+
+    The engine reads its services, the shared types' file and each node's
+    own, once as it starts (``IServices::init``) and never again, so the
+    table built from its first answer stands for the process: nothing is
+    read or compared again on a request. :func:`forget_credential_types`
+    drops it.
 
     Returns:
-        The table: the same object while the engine declares the same types.
+        The table: the same object for the life of the process.
     """
     global _cached
-    raw = load_credential_types()
     with _cache_lock:
-        if _cached is not None and _cached[0] == raw:
-            return _cached[1]
-    table = CredentialTypes.from_mapping(raw)
+        if _cached is None:
+            _cached = CredentialTypes.from_mapping(load_credential_types())
+        return _cached
+
+
+def forget_credential_types() -> None:
+    """Drop the table, so the next :func:`credential_types` builds it again from what the engine declares then."""
+    global _cached
     with _cache_lock:
-        # A copy: a mapping the binding changes in place must not change what this compares with
-        _cached = (copy.deepcopy(raw), table)
-    return table
+        _cached = None

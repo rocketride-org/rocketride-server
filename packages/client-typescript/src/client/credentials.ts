@@ -138,12 +138,13 @@ export class CredentialsApi {
 	/**
 	 * Adds a connection for the person, a team they administer or their org. A
 	 * team connection needs `team.admin` on that team, an org connection an org admin.
+	 * Its origin is its type's: the server takes none from the call.
 	 *
 	 * @param params - The type, scope (and team), name, non-secret fields and secret fields.
 	 * @returns The new credential's summary; it never carries a secret.
 	 */
 	async create(params: CreateCredentialParams): Promise<CredentialSummary> {
-		const { type, scope, teamId, name, fields, secretFields, origin } = params;
+		const { type, scope, teamId, name, fields, secretFields } = params;
 		return this.client.call<CredentialSummary>('rrext_credentials', {
 			subcommand: 'create',
 			type,
@@ -151,7 +152,6 @@ export class CredentialsApi {
 			name,
 			fields: fields ?? {},
 			secretFields,
-			...(origin !== undefined && { origin }),
 			...(teamId !== undefined && { teamId }),
 		});
 	}
@@ -177,7 +177,7 @@ export class CredentialsApi {
 
 	/**
 	 * Changes a credential: renames it, seals new secret fields, changes its
-	 * destination or fields, or enables or disables it. Their own needs no role,
+	 * fields, or enables or disables it. Their own needs no role,
 	 * a team's `team.admin` on it, the org's an org admin; the server refuses
 	 * any other with one message.
 	 *
@@ -186,14 +186,13 @@ export class CredentialsApi {
 	 * @returns The credential as it now is; it never carries a secret.
 	 */
 	async update(credentialId: string, changes: UpdateCredentialParams): Promise<CredentialRecord> {
-		const { name, fields, secretFields, origin, status } = changes;
+		const { name, fields, secretFields, status } = changes;
 		return this.client.call<CredentialRecord>('rrext_credentials', {
 			subcommand: 'update',
 			credentialId,
 			...(name !== undefined && { name }),
 			...(fields !== undefined && { fields }),
 			...(secretFields !== undefined && { secretFields }),
-			...(origin !== undefined && { origin }),
 			...(status !== undefined && { status }),
 		});
 	}

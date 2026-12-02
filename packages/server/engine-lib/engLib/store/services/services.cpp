@@ -409,6 +409,77 @@ static Text checkPattern(const json::Value &value, std::vector<Text> &refs) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		The headers a header placement may never name, lower case: the
+///		request's own framing, and the proxy's. The same list as the
+///		proxy's _RESERVED_HEADERS (packages/ai/src/ai/egress/
+///		credential_types.py); a change to one is a change to both
+//-------------------------------------------------------------------------
+static constexpr std::array<const char *, 12> ProxyHeaders{
+    "host",
+    "connection",
+    "content-length",
+    "transfer-encoding",
+    "upgrade",
+    "te",
+    "trailer",
+    "keep-alive",
+    "proxy-authorization",
+    "proxy-connection",
+    "x-rr-credential",
+    "x-rr-engine"};
+
+//-------------------------------------------------------------------------
+/// @details
+///		The usage parsers the proxy reads a provider's token counts with.
+///		The same list as the proxy's USAGE_KINDS (packages/ai/src/ai/
+///		egress/usage.py); a change to one is a change to both
+//-------------------------------------------------------------------------
+static constexpr std::array<const char *, 3> UsageKinds{"openai", "anthropic",
+                                                        "gemini"};
+
+//-------------------------------------------------------------------------
+/// @details
+///		Does text (UTF-8) hold a character Python's str.isspace() calls
+///		space? The proxy refuses a "clientBase" holding one, so the engine
+///		refuses the same set: U+0009-U+000D, U+001C-U+0020, U+0085,
+///		U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029, U+202F, U+205F
+///		and U+3000
+///	@param[in] text
+///		The text
+//-------------------------------------------------------------------------
+static bool hasPythonSpace(const std::string &text) noexcept {
+    for (size_t at = 0; at < text.size();) {
+        // One character: its lead byte says how many bytes it takes
+        const auto lead = static_cast<unsigned char>(text[at]);
+        uint32_t code = lead;
+        size_t length = 1;
+        if (lead >= 0xF0) {
+            code = lead & 0x07;
+            length = 4;
+        } else if (lead >= 0xE0) {
+            code = lead & 0x0F;
+            length = 3;
+        } else if (lead >= 0xC0) {
+            code = lead & 0x1F;
+            length = 2;
+        }
+        for (size_t next = 1; next < length && at + next < text.size(); ++next)
+            code = (code << 6) |
+                   (static_cast<unsigned char>(text[at + next]) & 0x3F);
+        at += length;
+
+        if ((code >= 0x09 && code <= 0x0D) || (code >= 0x1C && code <= 0x20) ||
+            code == 0x85 || code == 0xA0 || code == 0x1680 ||
+            (code >= 0x2000 && code <= 0x200A) || code == 0x2028 ||
+            code == 0x2029 || code == 0x202F || code == 0x205F ||
+            code == 0x3000)
+            return true;
+    }
+    return false;
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads one "auth" entry: where the proxy puts the credential.
 ///			{"type": "header", "name": <header>, "value": <template>}
 ///			{"type": "query", "name": <parameter>, "value": <template>}
@@ -444,10 +515,20 @@ static Text checkAuth(const json::Value &entry, std::vector<Text> &refs) {
             return _ts("of type ", type, " has the unknown member \"", member,
                        "\"");
 
-    // A header's or a query parameter's name
+    // A header's or a query parameter's name; never a header the proxy
+    // writes itself
     if (type == "header" && (!entry["name"].isString() ||
                              !isWord(entry["name"].asString(), "-_.", 128)))
         return "names no header (letters, digits, \"-\", \"_\" or \".\")";
+    if (type == "header") {
+        std::string lower = entry["name"].asString();
+        for (auto &c : lower)
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        for (const auto *reserved : ProxyHeaders)
+            if (lower == reserved)
+                return _ts("names the header \"", entry["name"].asString(),
+                           "\", which the proxy writes itself");
+    }
     if (type == "query" && (!entry["name"].isString() ||
                             !isWord(entry["name"].asString(), "-_.~", 128)))
         return "names no query parameter";
@@ -489,6 +570,15 @@ static Text checkAuth(const json::Value &entry, std::vector<Text> &refs) {
 
     if (auto wrong = checkTemplate(entry["value"], refs))
         return _ts("has a value that ", wrong);
+
+    // A url value is a path prefix the key goes into ("/bot$token")
+    if (type == "url") {
+        const std::string value = entry["value"].asString();
+        if (value[0] != '/' || value.find_first_of("?#") != std::string::npos)
+            return _ts("has the url value \"", value,
+                       "\", which is not a path prefix starting with \"/\" "
+                       "and holding no ? or # (such as \"/bot$token\")");
+    }
     return {};
 }
 
@@ -498,14 +588,21 @@ static Text checkAuth(const json::Value &entry, std::vector<Text> &refs) {
 ///			[{"url": <path regex>, "method": <METHOD> | [<METHOD>, ...],
 ///			  "header": {<name>: <regex>}}]
 ///		Each rule names at least one of the three; every regex is checked
-///		by checkPattern
+///		by checkPattern. An allow list names at least one rule (leaving
+///		it out is how a type allows every request), and "$scopes" stands
+///		only in a url, never in a header's regex
 ///	@param[in] rules
 ///		The list
+///	@param[in] allow
+///		Whether it is the allow list
 ///	@param[out] refs
 ///		The references its regexes make
 //-------------------------------------------------------------------------
-static Text checkRules(const json::Value &rules, std::vector<Text> &refs) {
+static Text checkRules(const json::Value &rules, bool allow,
+                       std::vector<Text> &refs) {
     if (!rules.isArray()) return "is not a list of rules";
+    if (allow && rules.empty())
+        return "names no rule - leave \"allow\" out to allow every request";
     for (const auto &rule : rules) {
         if (!rule.isObject() || rule.empty())
             return "has a rule that is not {url, method, header}";
@@ -545,6 +642,12 @@ static Text checkRules(const json::Value &rules, std::vector<Text> &refs) {
                 if (!isWord(name, "-_.", 128))
                     return _ts("has the header \"", name,
                                "\", which is no header name");
+                if (headers[name].isString() &&
+                    headers[name].asString().find("$scopes") !=
+                        std::string::npos)
+                    return _ts("has a header ", name,
+                               " that names $scopes, which stands only in a "
+                               "url");
                 if (auto wrong = checkPattern(headers[name], refs))
                     return _ts("has a header ", name, " ", wrong);
             }
@@ -613,30 +716,68 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
     const auto &auth = decl["auth"];
     if (!auth.isArray() || auth.empty())
         return "lists no \"auth\" (where the credential goes)";
-    for (const auto &entry : auth)
+    size_t frames = 0, urls = 0;
+    for (const auto &entry : auth) {
         if (auto wrong = checkAuth(entry, refs))
             return _ts("has an auth entry that ", wrong);
+        if (entry["type"].asString() == "frame") ++frames;
+        if (entry["type"].asString() == "url") ++urls;
+    }
+
+    // A frame takes the credential inside a WebSocket's frames only, and
+    // one url placement is the one place in the path it goes
+    if (frames && frames != auth.size())
+        return "takes its credential in a frame and somewhere else - a type "
+               "with a frame takes it nowhere else";
+    if (urls > 1) return "has more than one url placement in \"auth\"";
+
+    // A frame's socket opens before any connection is chosen, so its
+    // origin is a fixed one, never a connection's field
+    if (frames && decl["origin"].asString().rfind("$", 0) == 0)
+        return "takes its credential in a frame, so its origin is a fixed "
+               "https://host[:port], not a \"$field\"";
 
     // What it may reach
     for (const auto *key : {"allow", "deny"})
         if (decl.isMember(key))
-            if (auto wrong = checkRules(decl[key], ruleRefs))
+            if (auto wrong = checkRules(decl[key], key == std::string{"allow"},
+                                        ruleRefs))
                 return _ts("has an \"", key, "\" list that ", wrong);
 
-    // The named built-ins
-    for (const auto *key : {"usage", "authorize", "token", "refresh"})
+    // The named built-ins: a usage parser the proxy runs, and the OAuth
+    // flows
+    if (decl.isMember("usage")) {
+        const auto &usage = decl["usage"];
+        bool known = false;
+        for (const auto *kind : UsageKinds)
+            if (usage.isString() && usage.asString() == kind) known = true;
+        if (!known)
+            return "has a \"usage\" that names no usage parser the proxy runs "
+                   "(openai, anthropic or gemini)";
+    }
+    for (const auto *key : {"authorize", "token", "refresh"})
         if (decl.isMember(key) && !isBuiltinName(decl[key]))
             return _ts("has a \"", key, "\" that names no built-in");
+
+    // Asking a stream for its usage: the proxy does it for one parser
     if (decl.isMember("includeUsage")) {
         if (!decl["includeUsage"].isBool())
             return "has an \"includeUsage\" that is not true or false";
-        if (decl["includeUsage"].asBool() && !decl.isMember("usage"))
-            return "has \"includeUsage\" with no \"usage\" parser";
+        if (decl["includeUsage"].asBool() &&
+            (!decl.isMember("usage") || decl["usage"].asString() != "openai"))
+            return "has \"includeUsage\", which the proxy does for the openai "
+                   "usage parser only";
     }
-    if (decl.isMember("clientBase") &&
-        (!decl["clientBase"].isString() ||
-         decl["clientBase"].asString().rfind("/", 0) != 0))
-        return "has a \"clientBase\" that is not a path starting with /";
+
+    // The path a client's base URL ends with
+    if (decl.isMember("clientBase")) {
+        const auto &base = decl["clientBase"];
+        if (!base.isString() || base.asString().rfind("/", 0) != 0 ||
+            base.asString().find_first_of("?#") != std::string::npos ||
+            hasPythonSpace(base.asString()))
+            return "has a \"clientBase\" that is not a path starting with / "
+                   "and holding no space, ? or #";
+    }
 
     // The node's own scopes ride along; the server reads them
     if (inNode && decl.isMember("scopes") && !decl["scopes"].isArray())
@@ -899,7 +1040,7 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //		"origin" (required):
 //			Where its requests go: a fixed https://host[:port] (plain http
 //			on loopback only) or "$field", a field of the connection. The
-//			node never chooses it.
+//			node never chooses it. A type with a frame has a fixed one.
 //		"auth" (required):
 //			Where the credential goes, one or more of
 //				{"type": "header", "name": <header>, "value": <template>}
@@ -911,23 +1052,30 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //				 "values": {<name>: <template>}}
 //			A template ("Bearer $apikey") names a field of the connection
 //			by its short name after each "$" - not ${...}, which reads
-//			like an env variable.
+//			like an env variable. A header is never one the proxy writes
+//			itself (ProxyHeaders); a url value is a path prefix starting
+//			with "/" and holding no "?" or "#" ("/bot$token"), at most one
+//			per type; a type with a frame takes its credential in frames
+//			and nowhere else.
 //		"allow", "deny" (optional):
 //			[{"url": <path regex>, "method": <METHOD> | [...],
 //			  "header": {<name>: <regex>}}], each rule naming at least one.
 //			Deny wins; with an allow list a request must match one of its
 //			rules; a type with scopes and no allow list allows nothing.
-//			Every regex is anchored (it starts with "^" and has no
-//			alternative outside a group), uses only what a linear-time
-//			engine runs (no backreference, no lookaround, no "(?" form
-//			but "(?:"), and may name "$scopes" - the node's approved
-//			targets as an escaped alternation - only as a whole group,
+//			An allow list names at least one rule: leaving it out is how
+//			a type allows every request. Every regex is anchored (it
+//			starts with "^" and has no alternative outside a group),
+//			uses only what a linear-time engine runs (no backreference,
+//			no lookaround, no "(?" form but "(?:"), and may name
+//			"$scopes" - the node's approved targets as an escaped
+//			alternation - only in a url, only as a whole group,
 //			"^/collections/($scopes)(/|$)", and only in a type with that
 //			"scopes" field.
 //		"usage", "includeUsage", "clientBase" (optional):
-//			The parser the proxy reads token usage with (a named
-//			built-in), whether it may ask a stream for its usage (needs
-//			"usage"), and the path a client's base URL ends with ("/v1").
+//			The parser the proxy reads token usage with (one of
+//			UsageKinds), whether it may ask a stream for its usage (the
+//			"openai" parser only), and the path a client's base URL ends
+//			with ("/v1": a "/", then no space, "?" or "#").
 //		"authorize", "token", "refresh" (optional):
 //			The OAuth flows, named built-ins. A signer is one too
 //			("sign": "aws-sigv4").

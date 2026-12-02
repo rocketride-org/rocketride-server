@@ -57,20 +57,23 @@ says what to do, for the caller of the connection:
     level needs the right to set it, and takes only its own connections;
   - ``allow`` ``{credentialId, scopes}``: add scopes or targets (a
     collection) to a connection the caller may change;
-  - ``create`` ``{type, scope, teamId?, name, fields?, secretFields,
-    origin?}``: add a connection at the caller's own level, a team's they
-    administer or the workspace's; its secret fields are sealed together as
-    one JSON object;
+  - ``create`` ``{type, scope, teamId?, name, fields?, secretFields}``: add
+    a connection at the caller's own level, a team's they administer or the
+    workspace's; its secret fields are sealed together as one JSON object;
   - ``test`` ``{credentialId}``: run a connection's test, answering
     ``available: False`` while its type has none;
   - ``list`` ``{type?, scope?, status?}``: every connection the caller can
     see (their own, their home team's, those of the teams they administer,
     the workspace's), whatever its status, with whether they may change it
     (``canEdit``) and how many choices name it (``usedBy``);
-  - ``update`` ``{credentialId, name?, fields?, secretFields?, origin?,
-    status?}``: rename it, seal new secret fields, change its fields, or set
-    it ``active`` or ``disabled``;
+  - ``update`` ``{credentialId, name?, fields?, secretFields?, status?}``:
+    rename it, seal new secret fields, change its fields, or set it
+    ``active`` or ``disabled``;
   - ``delete`` ``{credentialId}``: remove it, and every choice of it.
+
+Where a connection's requests go is its type's: a fixed origin, or the
+connection's field the type names (Qdrant's ``url``). Neither ``create`` nor
+``update`` takes an origin of its own, and one a client still sends is not read.
 
 The org, the person and their teams are the session's (``_account_info``):
 a request names a team only by id, checked against the session, so it
@@ -172,15 +175,30 @@ SCOPES_FIELD = 'scopes'
 #: The longest credential id taken from a request.
 _MAX_ID = 256
 
-#: The longest agent key (``task_credentials.pipeline_key``) taken from a request.
-_MAX_AGENT_KEY = 512
+#: The longest agent key (``task_credentials.pipeline_key``) and node id a
+#: choice is kept under: the tightest a keyring keeps (the SaaS store's
+#: columns hold 255 and 128; the file keyring's, 512 and 256)
+_MAX_AGENT_KEY = 255
+_MAX_NODE_ID = 128
+
+#: The request's argument for each field a keyring names in a refusal (the
+#: file keyring's ``CredentialsInvalid.field``)
+_KEYRING_ARGUMENTS = {
+    'name': 'name',
+    'secret': 'secretFields',
+    'fields': 'fields',
+    'scopes': 'scopes',
+    'status': 'status',
+    'pipeline_key': 'agentKey',
+    'node_id': 'nodeId',
+}
 
 #: The longest scope or target, and the most of them one request names.
 _MAX_SCOPE = 256
 _MAX_SCOPES = 256
 
 #: What ``update`` may change, as the request names it.
-_UPDATABLE = ('name', 'fields', 'secretFields', 'origin', 'status')
+_UPDATABLE = ('name', 'fields', 'secretFields', 'status')
 
 
 # =============================================================================
@@ -282,6 +300,34 @@ def _refuse(field: str, message: str) -> TaskError:
     return TaskError(TaskError.INVALID_ARGUMENT, message, field=field)
 
 
+def _keyring_refusal(error: ValueError, arguments: str) -> TaskError:
+    """
+    A keyring's ``ValueError`` for what a request gave it, as the command's ``TASK_INVALID_ARGUMENT``.
+
+    A store refuses what it does not keep: a name another connection of the
+    type at that level has, or a value its own checks refuse. The refusal
+    names the argument, the one the store names (the file keyring's
+    ``CredentialsInvalid.field``) or else ``arguments``, and its text is the
+    command's own: a store's may quote a value.
+
+    Args:
+        error: The store's refusal.
+        arguments: The arguments the call gave the store, named when it names none.
+
+    Returns:
+        The refusal, to raise.
+    """
+    named = getattr(error, 'field', None)
+    argument = _KEYRING_ARGUMENTS.get(named, arguments) if isinstance(named, str) else arguments
+    if argument == 'name':
+        return _refuse(
+            'name',
+            'The keyring does not take this name: a name is 1 to 64 letters, digits, "-" or "_", '
+            'and not one another connection of the type at that level already has',
+        )
+    return _refuse(argument, f'The keyring does not take this {argument}')
+
+
 def _credential_type(value: Any) -> str:
     """
     A credential type from a request: the rule a node's declared type follows.
@@ -311,7 +357,7 @@ def _agent_key(value: Any) -> str:
     An agent's key from a request: the key its run reads its choices under.
 
     Raises:
-        TaskError: ``TASK_INVALID_ARGUMENT``, not 1 to 512 printable characters.
+        TaskError: ``TASK_INVALID_ARGUMENT``, not 1 to 255 printable characters.
     """
     if not isinstance(value, str) or not 0 < len(value) <= _MAX_AGENT_KEY or not value.isprintable():
         raise _refuse('agentKey', f'agentKey is 1 to {_MAX_AGENT_KEY} printable characters')
@@ -322,6 +368,10 @@ def _scope_list(value: Any, field: str = 'scopes', *, least: int = 0) -> List[st
     """
     Scopes from a request: catalog short names and targets (a collection's name), each once, in the order given.
 
+    A scope holding ``%`` is refused: the egress proxy matches a target in
+    a request's path, and a server decodes an escape there before it
+    routes, so a connection allowing ``a%62`` would reach ``ab``.
+
     Args:
         value: The request's list.
         field: The argument the refusal names.
@@ -329,7 +379,7 @@ def _scope_list(value: Any, field: str = 'scopes', *, least: int = 0) -> List[st
 
     Raises:
         TaskError: ``TASK_INVALID_ARGUMENT``, not a list of that many texts
-            of 1 to 256 printable characters each.
+            of 1 to 256 printable characters each, or a scope holds ``%``.
     """
     if (
         not isinstance(value, list)
@@ -337,6 +387,10 @@ def _scope_list(value: Any, field: str = 'scopes', *, least: int = 0) -> List[st
         or not all(isinstance(scope, str) and 0 < len(scope) <= _MAX_SCOPE and scope.isprintable() for scope in value)
     ):
         raise _refuse(field, f'{field} is a list of names, each 1 to {_MAX_SCOPE} printable characters')
+    if any('%' in scope for scope in value):
+        raise _refuse(
+            field, f'{field} holds a name with "%", which a server decodes in a path: "a%62" would reach "ab"'
+        )
     return list(dict.fromkeys(value))
 
 
@@ -391,18 +445,6 @@ def _fields(value: Any) -> Dict[str, Any]:
     """
     if not isinstance(value, dict):
         raise _refuse('fields', 'fields is an object of the non-secret fields')
-    return value
-
-
-def _origin(value: Any) -> str:
-    """
-    A credential's upstream origin from a request: ``''`` is the type's fixed one.
-
-    Raises:
-        TaskError: ``TASK_INVALID_ARGUMENT``, not text.
-    """
-    if not isinstance(value, str):
-        raise _refuse('origin', 'origin is text')
     return value
 
 
@@ -1141,7 +1183,10 @@ class CredentialsCommands(DAPConn):
             ``agents`` answers them.
 
         Raises:
-            TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not well formed.
+            TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not
+                well formed (an ``agentKey`` over 255 characters or a
+                ``nodeId`` over 128, the tightest a keyring keeps, among
+                them), or that the keyring does not keep.
             PermissionError: :data:`NOT_YOUR_LEVEL` for a level the caller
                 may not choose for (their own: themselves; a team's: its
                 admin; the org's: an org admin), also when the session
@@ -1158,6 +1203,8 @@ class CredentialsCommands(DAPConn):
         # Step 1: the arguments, each checked before anything is read
         key = _agent_key(args.get('agentKey'))
         node_id = validate_segment(args.get('nodeId'), 'nodeId')
+        if len(node_id) > _MAX_NODE_ID:
+            raise _refuse('nodeId', f'nodeId is at most {_MAX_NODE_ID} characters')
         listed = args.get('changes')
         if not isinstance(listed, list) or not listed or len(listed) > _MAX_SCOPES:
             raise _refuse('changes', 'changes is a list of {level, connectionId}, at least one')
@@ -1226,6 +1273,9 @@ class CredentialsCommands(DAPConn):
             except KeyError:
                 # Another owner's, deleted or disabled: not told apart
                 raise PermissionError(NOT_YOURS) from None
+            except ValueError as error:
+                # A key or node id the store does not keep, past the checks above
+                raise _keyring_refusal(error, 'agentKey and nodeId') from None
 
         # Step 5: the node's choices as the keyring holds them now
         choices = await asyncio.to_thread(_node_choices, backend, reach, key, node_id)
@@ -1251,9 +1301,10 @@ class CredentialsCommands(DAPConn):
 
         Raises:
             TaskError: ``TASK_INVALID_ARGUMENT`` for scopes that are not a
-                list of names, a connection whose type holds no scopes, or
-                scopes that with its own would be more than ``update`` takes
-                (256); nothing changes.
+                list of names (or hold ``%``), a connection whose type holds
+                no scopes, scopes that with its own would be more than
+                ``update`` takes (256), or scopes the keyring does not keep;
+                nothing changes.
             PermissionError: :data:`NOT_YOURS_TO_CHANGE`, also when the
                 session changed while the request ran; nothing changes.
             RuntimeError: The keyring cannot manage credentials.
@@ -1283,6 +1334,8 @@ class CredentialsCommands(DAPConn):
             updated = await asyncio.to_thread(backend.update, row.id, org_id=caller.org_id, scopes=merged)
         except KeyError:
             raise PermissionError(NOT_YOURS_TO_CHANGE) from None
+        except ValueError as error:
+            raise _keyring_refusal(error, 'scopes') from None
         return self.build_response(request, body=_listed(updated, reach))
 
     async def _credentials_test(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1295,9 +1348,10 @@ class CredentialsCommands(DAPConn):
 
         Returns:
             ``{ok, available, message}``. ``available`` says whether the type
-            has a test at all: ``False`` while the catalog names none, when
-            ``ok`` is ``False`` and says nothing about the credential;
-            ``True`` on a real result, when ``ok`` is the provider's verdict.
+            has a test at all: ``False`` while no credential type declares
+            one, when ``ok`` is ``False`` and says nothing about the
+            credential; ``True`` on a real result, when ``ok`` is the
+            provider's verdict.
 
         Raises:
             PermissionError: :data:`NOT_YOURS`.
@@ -1306,10 +1360,8 @@ class CredentialsCommands(DAPConn):
         row_id = _credential_id(args.get('credentialId'))
         row = await _owned(_backend(), await self._credentials_reach(caller), row_id)
 
-        # TODO(catalog): run the catalog entry's test request for the type
-        # (egress proxy plan §4, "The credential test") through the proxy, and
-        # answer what the provider said as {ok, available: True, message}. No
-        # entry names one yet, so the answer is that there is no test: not a
+        # A credential type (services.credentials.json) has no test request
+        # to declare yet, so the answer is that there is no test: not a
         # failure, which a person would read as a bad credential
         return self.build_response(
             request,
@@ -1335,8 +1387,7 @@ class CredentialsCommands(DAPConn):
                 allows); ``secretFields`` (the secret fields by path, every
                 required one included, each non-empty text, sealed together
                 as one JSON object; one field for now, the one key the proxy
-                places); ``origin`` (optional: the upstream origin, when the
-                type has no fixed one).
+                places).
 
         Returns:
             The new connection's summary: ``{id, scope, scopeId, scopeName,
@@ -1346,14 +1397,14 @@ class CredentialsCommands(DAPConn):
             TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not
                 well formed, a field that is both secret and not, a type the
                 proxy does not serve, a field the type does not declare under
-                that path and kind, or a required field left out.
+                that path and kind, a required field left out, or an
+                argument the keyring refuses (a name taken among them).
             PermissionError: The caller has no home team (``team`` with no
                 ``teamId``), may not add a connection at that level (the
                 account's refusal; a team that is not of their session reads
                 as one they do not administer), or the session changed
                 during the check (:data:`SESSION_CHANGED`).
             RuntimeError: The keyring cannot add credentials.
-            ValueError: The keyring refuses an argument or the name is taken.
         """
         caller = self._credentials_caller()
 
@@ -1367,7 +1418,6 @@ class CredentialsCommands(DAPConn):
             team_id = _team_id(args['teamId'])
         name = _name(args.get('name'))
         fields = _fields(args.get('fields') or {})
-        origin = _origin(args.get('origin') or '')
         secrets = args.get('secretFields')
         sealed = _sealed_secret(secrets)
 
@@ -1394,18 +1444,21 @@ class CredentialsCommands(DAPConn):
 
         # Step 4: add it, to a keyring that can add credentials
         backend = _admin('add', 'create')
-        created = await asyncio.to_thread(
-            backend.create,
-            org_id=caller.org_id,
-            scope_kind=scope_kind,
-            scope_id=scope_id,
-            provider=kind,
-            name=name,
-            secret=sealed,
-            origin=origin,
-            fields=fields,
-            scopes=tuple(scopes or ()),
-        )
+        try:
+            created = await asyncio.to_thread(
+                backend.create,
+                org_id=caller.org_id,
+                scope_kind=scope_kind,
+                scope_id=scope_id,
+                provider=kind,
+                name=name,
+                secret=sealed,
+                fields=fields,
+                scopes=tuple(scopes or ()),
+            )
+        except ValueError as error:
+            # Most often a name the store refuses or another connection has
+            raise _keyring_refusal(error, 'name') from None
 
         # Step 5: the summary, as the keyring holds the row now
         row = await asyncio.to_thread(backend.get, created.id)
@@ -1478,8 +1531,7 @@ class CredentialsCommands(DAPConn):
                 ``scopes`` among them replaces what the connection allows,
                 and without it that is kept); ``secretFields`` (new secret
                 fields by path, sealed as ``create`` seals them, replacing
-                the old, every required one included); ``origin`` (a new
-                upstream origin; ``''`` is the type's fixed one); ``status``
+                the old, every required one included); ``status``
                 (``active`` or ``disabled``). What is not given is kept.
 
         Returns:
@@ -1495,11 +1547,11 @@ class CredentialsCommands(DAPConn):
                 given, else those it keeps, against the secret fields given,
                 else those it keeps (whose names alone are read, so
                 ``fields`` without ``secretFields`` is refused for a
-                credential not active).
+                credential not active), or an argument the keyring refuses
+                (a new name taken among them).
             PermissionError: :data:`NOT_YOURS_TO_CHANGE`, also when the
                 session changed while the request ran; nothing changes.
             RuntimeError: The keyring cannot manage credentials.
-            ValueError: The keyring refuses an argument or the new name is taken.
         """
         caller = self._credentials_caller()
         row_id = _credential_id(args.get('credentialId'))
@@ -1511,8 +1563,6 @@ class CredentialsCommands(DAPConn):
             changes['name'] = _name(args['name'])
         if args.get('fields') is not None:
             changes['fields'] = _fields(args['fields'])
-        if args.get('origin') is not None:
-            changes['origin'] = _origin(args['origin'])
         if args.get('status') is not None:
             if args['status'] not in SETTABLE_STATUSES:
                 raise _refuse('status', f'status is {" or ".join(SETTABLE_STATUSES)}')
@@ -1555,6 +1605,10 @@ class CredentialsCommands(DAPConn):
             updated = await asyncio.to_thread(backend.update, row.id, org_id=caller.org_id, **changes)
         except KeyError:
             raise PermissionError(NOT_YOURS_TO_CHANGE) from None
+        except ValueError as error:
+            # Most often a new name the store refuses or another connection has; else what was given
+            given = ' and '.join(dict.fromkeys(_KEYRING_ARGUMENTS.get(name, name) for name in changes))
+            raise _keyring_refusal(error, 'name' if 'name' in changes else given) from None
         return self.build_response(request, body=_listed(updated, reach))
 
     async def _credentials_delete(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:

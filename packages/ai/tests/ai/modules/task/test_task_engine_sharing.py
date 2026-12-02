@@ -56,6 +56,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import rocketlib
+from rocketlib.config import ENV_PLACEHOLDER
 from rocketride import EVENT_TYPE
 from rocketride.types.task import TASK_STATE
 
@@ -119,14 +120,25 @@ PARAMS = {'prompt': ('instructions',)}
 TYPES = {bool: 'boolean', int: 'integer', float: 'number', str: 'string', list: 'array'}
 
 
+def _from_env(value: Any) -> bool:
+    """Whether a value holds a ``${ROCKETRIDE_*}`` placeholder, as ``ConfigView.env_keys`` counts one."""
+    if isinstance(value, str):
+        return ENV_PLACEHOLDER.search(value) is not None
+    if isinstance(value, (list, tuple)):
+        return any(_from_env(item) for item in value)
+    return False
+
+
 class _View:
     """The slice of a resolved ConfigView the server reads: values, param keys, paths, descriptors, overlay."""
 
     def __init__(self, provider, config):
+        """Defaults with the stored config on top; the keys set from the environment found as the resolver finds them."""
         self._defaults = DEFAULTS[provider]
         self._values = {**self._defaults, **(config or {})}
         self.param_keys = frozenset(PARAMS.get(provider, ()))
         self.param_paths = self.param_keys
+        self.env_keys = frozenset(key for key, value in self._values.items() if _from_env(value))
 
     def to_dict(self):
         return dict(self._values)

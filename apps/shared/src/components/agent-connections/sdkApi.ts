@@ -288,7 +288,6 @@ export function sdkAgentConnectionsApi(client: IAgentConnectionsClient): AgentCo
 				name: input.name,
 				fields: input.fields,
 				secretFields: input.secretFields,
-				...(input.origin !== undefined ? { origin: input.origin } : {}),
 			};
 			const summary = await surfaced(() => client.credentials.create(params));
 
@@ -310,7 +309,7 @@ export function sdkAgentConnectionsApi(client: IAgentConnectionsClient): AgentCo
 
 		async updateConnection(connectionId, changes) {
 			// Only the changes named; the keyring answers the record as it now is
-			const params: UpdateCredentialParams = { ...(changes.name !== undefined ? { name: changes.name } : {}), ...(changes.fields !== undefined ? { fields: changes.fields } : {}), ...(changes.secretFields !== undefined ? { secretFields: changes.secretFields } : {}), ...(changes.origin !== undefined ? { origin: changes.origin } : {}) };
+			const params: UpdateCredentialParams = { ...(changes.name !== undefined ? { name: changes.name } : {}), ...(changes.fields !== undefined ? { fields: changes.fields } : {}), ...(changes.secretFields !== undefined ? { secretFields: changes.secretFields } : {}) };
 			const [record, known] = await Promise.all([surfaced(() => client.credentials.update(connectionId, params)), types()]);
 			return connectionFromRecord(record, known);
 		},

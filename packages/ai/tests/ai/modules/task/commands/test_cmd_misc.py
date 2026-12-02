@@ -21,6 +21,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from ai.egress.credential_types import load_credential_types
+from ai.egress.keyring import AccountRef, keyring_backend, set_keyring_backend
+from ai.modules.task import task_credentials
 from ai.modules.task.commands import cmd_misc
 from ai.modules.task.commands.cmd_misc import MiscCommands
 from ai.modules.task.task_convert import ConvertResult
@@ -2171,7 +2174,7 @@ async def test_on_rrext_validate_records_the_pipelines_requirements_under_its_de
 
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})
     monkeypatch.setattr(cmd_misc, 'record_requirements', record)
-    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline, env: [{'node_id': 'qdrant_1', 'env': env}])
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline: [{'node_id': 'qdrant_1'}])
     conn = _validate_conn(monkeypatch, env={'ROCKETRIDE_X': '1'})
     info = conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
     component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {}}
@@ -2180,7 +2183,7 @@ async def test_on_rrext_validate_records_the_pipelines_requirements_under_its_de
     await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
     # For the caller: a dev pipeline is theirs alone to see
-    assert recorded == [('org-1', 'dev:docBrain', [{'node_id': 'qdrant_1', 'env': {'ROCKETRIDE_X': '1'}}], 'user-1')]
+    assert recorded == [('org-1', 'dev:docBrain', [{'node_id': 'qdrant_1'}], 'user-1')]
 
     # No project id, one that is no segment, the single-component form, nobody signed in, or no person: nothing is recorded
     recorded.clear()
@@ -2219,7 +2222,7 @@ async def test_on_rrext_validate_records_requirements_only_for_the_session_that_
 
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})
     monkeypatch.setattr(cmd_misc, 'record_requirements', record)
-    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline, env: [{'node_id': 'qdrant_1', 'env': env}])
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline: [{'node_id': 'qdrant_1'}])
     conn = _validate_conn(monkeypatch)
     conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
 
@@ -2236,13 +2239,131 @@ async def test_on_rrext_validate_records_requirements_only_for_the_session_that_
 
     await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
-    expected = [('org-1', 'dev:docBrain', [{'node_id': 'qdrant_1', 'env': {'ROCKETRIDE_X': 'of-user-1'}}], 'user-1')]
+    expected = [('org-1', 'dev:docBrain', [{'node_id': 'qdrant_1'}], 'user-1')]
     assert recorded == (expected if kept else [])
+
+
+class _Connections:
+    """A keyring holding one person's Qdrant connection (row-1, allowing docs) and the choices made for nodes."""
+
+    def __init__(self, chosen):
+        self.row = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('docs',))
+        self.chosen = dict(chosen)
+        self.asked = []
+
+    def choice(self, *, org_id, owner_kind, owner_id, pipeline_key, node_id):
+        self.asked.append((org_id, owner_kind, owner_id, pipeline_key, node_id))
+        return self.chosen.get((owner_kind, owner_id, pipeline_key, node_id))
+
+    def get(self, row_id):
+        return self.row if row_id == self.row.row_id else None
+
+    def usable(self, *, org_id, user_id, team_id, provider):
+        return [self.row] if provider == 'qdrant' else []
+
+
+@pytest.fixture
+def connections(monkeypatch):
+    """The registered keyring for the validation tests, Qdrant's scopes field taking lowercase names only; removed after."""
+    schemas = copy.deepcopy(dict(load_credential_types()))
+    [scopes] = [prop for prop in schemas['qdrant']['properties'] if prop['path'] == 'scopes']
+    scopes['item']['pattern'] = '^[a-z_]+$'
+    monkeypatch.setattr(task_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {**payload, 'errors': [], 'warnings': []})
+    monkeypatch.setattr(cmd_misc, 'record_requirements', AsyncMock())
+    before = keyring_backend()
+    ring = _Connections(
+        {('user', 'user-1', 'dev:docBrain', node): 'row-1' for node in ('more_1', 'allowed_1', 'env_1', 'empty_1')}
+    )
+    set_keyring_backend(ring)
+    yield ring
+    set_keyring_backend(before)
+
+
+def _qdrant(node_id, collection):
+    """A store_qdrant component reading ``collection``."""
+    return {'id': node_id, 'provider': 'qdrant', 'config': {'collection': collection}}
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_checks_each_credentialed_node_for_the_person_validating(monkeypatch, connections):
+    """Spec §6: rule 6, V2 and V3 from the .pipe alone; V4 and what the chosen connection allows, from theirs."""
+    conn = _validate_conn(monkeypatch, env={'ROCKETRIDE_COLLECTION': 'their-private-collection'}, schemas=True)
+    conn._account_info = SimpleNamespace(
+        userId='user-1', devTeam='team-1', organization={'id': 'org-1', 'teams': [{'id': 'team-1'}]}
+    )
+    pipeline = {
+        'project_id': 'docBrain',
+        'source': 'env_1',
+        'components': [
+            _qdrant('env_1', '${ROCKETRIDE_COLLECTION}'),
+            _qdrant('empty_1', ''),
+            _qdrant('named_1', 'My Collection'),
+            _qdrant('percent_1', 'a%62'),
+            _qdrant('unchosen_1', 'docs'),
+            _qdrant('more_1', 'stinky'),
+            _qdrant('allowed_1', 'docs'),
+        ],
+    }
+
+    reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+
+    errors = {entry['id']: entry['message'] for entry in reply['body']['errors']}
+    assert 'a scope field must be a literal' in errors['env_1'] and 'collection' in errors['env_1']
+    assert 'collection is empty' in errors['empty_1']
+    assert 'collection holds a value a qdrant connection cannot allow' in errors['named_1']
+    assert 'collection holds a value with "%"' in errors['percent_1']
+    # The run's own texts: its reasons, and what the chosen connection does not allow
+    assert errors['unchosen_1'] == 'The pipeline needs a credential for "unchosen_1" (qdrant: no connection chosen)'
+    assert errors['more_1'] == (
+        'The pipeline needs a credential for "more_1" (qdrant: needs additional access): stinky'
+    )
+    assert 'allowed_1' not in errors
+    # No message holds what a caller's environment holds, nor the value a field refused holds
+    text = json.dumps(reply['body']['errors'])
+    assert 'their-private-collection' not in text and 'My Collection' not in text and 'a%62' not in text
+    # The person's ladder, under the key their dev run reads its choices under; never a node refused from the .pipe
+    asked = {(owner, key, node) for _, owner, _, key, node in connections.asked}
+    assert ('user', 'dev:docBrain', 'unchosen_1') in asked and ('team', 'dev:docBrain', 'unchosen_1') in asked
+    assert not [node for *_, node in connections.asked if node in ('env_1', 'empty_1', 'named_1', 'percent_1')]
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_checks_a_lone_component_from_the_pipe_alone(monkeypatch, connections):
+    """The node editor's single-component form names no pipeline: rule 6 to V3, and no connection read."""
+    conn = _validate_conn(monkeypatch, env={}, schemas=True)
+    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
+
+    reply = await MiscCommands.on_rrext_validate(
+        conn, {'arguments': {'pipeline': {'version': 1, 'component': _qdrant('env_1', '${ROCKETRIDE_COLLECTION}')}}}
+    )
+
+    assert [entry['id'] for entry in reply['body']['errors'] if 'must be a literal' in entry['message']] == ['env_1']
+    assert connections.asked == []
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_reads_no_connection_once_the_session_is_another_persons(monkeypatch, connections):
+    conn = _validate_conn(monkeypatch, env={}, schemas=True)
+    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
+
+    async def merged_then_replaced(user_id, org_id, team_id):
+        conn._account_info = SimpleNamespace(userId='user-2', devTeam='team-1', organization={'id': 'org-1'})
+        return {}
+
+    from ai.account import account
+
+    monkeypatch.setattr(account, 'get_merged_env', merged_then_replaced)
+    pipeline = {'project_id': 'docBrain', 'source': 'unchosen_1', 'components': [_qdrant('unchosen_1', 'docs')]}
+
+    reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+
+    assert reply['body']['errors'] == [] and connections.asked == []
 
 
 @pytest.mark.asyncio
 async def test_on_rrext_validate_answers_even_when_the_requirements_cannot_be_read(monkeypatch):
-    def failing(pipeline, env):
+    def failing(pipeline):
         raise RuntimeError('a service that does not parse')
 
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})

@@ -130,7 +130,11 @@ def usable_target(target: Any) -> bool:
 
     A target holding ``/`` or ``\\``, a dot segment, or a control character
     would let a rule match across segments or a server read the path another
-    way, so it is never matched: a request to it is refused.
+    way, so it is never matched: a request to it is refused. So is one
+    holding ``%``: a server decodes an escape before it routes, so ``a%62``
+    matched as it is would reach the collection ``ab``. The keyring refuses
+    such a scope as it is given (``rrext_credentials``), and this keeps one
+    stored before that from being matched.
 
     Args:
         target: A granted target.
@@ -140,7 +144,7 @@ def usable_target(target: Any) -> bool:
     """
     if not isinstance(target, str) or not target or target in ('.', '..'):
         return False
-    return not any(c in '/\\' or ord(c) < 0x20 or ord(c) == 0x7F for c in target)
+    return not any(c in '/\\%' or ord(c) < 0x20 or ord(c) == 0x7F for c in target)
 
 
 def scopes_alternation(targets: Iterable[str]) -> Optional[str]:

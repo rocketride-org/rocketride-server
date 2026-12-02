@@ -71,12 +71,7 @@ Save this as `rag.pipe`:
       "id": "store_1",
       "provider": "qdrant",
       "config": {
-        "profile": "local",
-        "local": {
-          "host": "localhost",
-          "port": 6333,
-          "collection": "rag-docs"
-        }
+        "collection": "rag-docs"
       },
       "input": [
         { "lane": "documents", "from": "embed_1" },
@@ -117,6 +112,13 @@ Save this as `rag.pipe`:
 | `store_1` | `qdrant` | Upserts vectors from `embed_1` into the `rag-docs` collection. When an embedded question arrives, it retrieves the top matching chunks and re-emits them as `questions` with context injected. |
 | `llm_1` | `llm_openai` | Receives the question + retrieved context and generates an answer using GPT-4o. |
 | `target_1` | `response_answers` | Returns the answer to the caller. |
+
+The Qdrant server and its API key are not in the pipeline: they belong to a
+Qdrant connection. Add one in Settings > Agent Connections with your Qdrant URL
+and key, list the `rag-docs` collection in it, and choose it for `store_1`. The
+collection is written into the pipeline, never as `${...}`: it is what the
+connection grants access to, so it must be the same for everyone who runs the
+pipeline.
 
 ## Start the pipeline
 

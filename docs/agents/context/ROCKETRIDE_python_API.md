@@ -95,26 +95,16 @@ Pipeline configurations may contain `${ROCKETRIDE_*}` template variables. Any st
 ```env
 ROCKETRIDE_APIKEY=your-api-key
 ROCKETRIDE_URI=https://api.rocketride.ai
-ROCKETRIDE_QDRANT_HOST=localhost
-ROCKETRIDE_COLLECTION_NAME=my_documents
 ROCKETRIDE_OPENAI_KEY=sk-...
 ```
 
-**Example pipeline fragment (vector store + LLM configured from the environment):**
+**A field a credential scope reads is never a variable.** A node that reaches a service through a connection (Qdrant) is scoped by fields its `services.json` names, such as Qdrant's `collection`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. The service's server and key are the connection's, chosen in Settings > Agent Connections:
 
 ```json
 {
 	"id": "qdrant_1",
 	"provider": "qdrant",
-	"config": {
-		"profile": "local",
-		"local": {
-			"host": "${ROCKETRIDE_QDRANT_HOST}",
-			"port": 6333,
-			"collection": "${ROCKETRIDE_COLLECTION_NAME}"
-		},
-		"parameters": {}
-	},
+	"config": { "collection": "my_documents" },
 	"input": [{ "lane": "documents", "from": "embedding_transformer_1" }]
 }
 ```
@@ -134,7 +124,8 @@ result = await client.use(filepath='pipeline.pipe')
 - Preserves the original pipeline configuration object
 - Supports quoted and unquoted values in `.env` file
 - Ignores comments and empty lines in `.env` file
-- Per-call overrides: `use(..., env={'ROCKETRIDE_COLLECTION_NAME': 'other'})` merges over the `.env` values
+- Per-call overrides: `use(..., env={'ROCKETRIDE_OPENAI_KEY': 'sk-other'})` merges over the `.env` values
+- Never in a field a credential scope reads (a collection): there the value is written in
 - The stored pipeline keeps its placeholders: `get_task_pipeline()` returns the UNRESOLVED pipeline, so secrets never come back over the wire
 
 **Security Note:** The `.env` file is parsed separately and does not modify your system environment variables.

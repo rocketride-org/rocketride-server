@@ -36,6 +36,7 @@ from __future__ import annotations
 import base64
 import errno
 import json
+import logging
 import os
 import sys
 import threading
@@ -483,181 +484,44 @@ def test_deleting_an_account_deletes_its_choices(ring, path):
 
 
 # =============================================================================
-# Picks: a file written before choices, migrated as it is read
+# Picks: kept by an unreleased server in place of choices, never read
 # =============================================================================
 
-PICKED_AT = '2026-11-29T09:10:11Z'
 
-
-def _pick(user_id, credential_id, **overrides):
-    # One pick as the server before choices kept it: (org, user, pipeline, node), the user null for a run with no person
-    pick = {
-        'org_id': ORG,
-        'user_id': user_id,
-        'pipeline_key': 'dev.pipe-1',
-        'node_id': 'llm_1',
-        'credential_id': credential_id,
-        'updated_at': PICKED_AT,
-    }
-    pick.update(overrides)
-    return pick
-
-
-def _written_before_choices(path, picks, choices=None):
-    # The file as the server before choices wrote it (#3573, #3576): version 1, its accounts as now (the
-    # same entries, sealed the same way), picks in place of choices, no requirements, in that writer's
-    # exact bytes (json.dumps, indent 2, one newline). A choices list is added only where a test asks
-    content = _load(path)
-    previous = {'version': 1, 'key_id': content['key_id'], 'accounts': content['accounts'], 'picks': picks}
-    if choices is not None:
-        previous['choices'] = choices
-    with open(path + '.edit', 'wb') as f:
-        f.write(json.dumps(previous, indent=2).encode('utf-8') + b'\n')
-    cf._replace(path + '.edit', path)
-
-
-def test_a_file_written_before_choices_has_each_persons_pick_read_as_their_own_choice(ring, path):
-    mine = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
-    theirs = ring.create(ORG, 'user', 'user-2', 'openai', 'work', SECRET).id
-    _written_before_choices(
-        path,
-        [
-            _pick(USER, mine),
-            _pick(USER, mine, node_id='llm_2', pipeline_key='dev.pipe-2'),
-            _pick('user-2', theirs),
-        ],
-    )
-
-    # What the resolver asks of each level: the person's own choice, as they picked it
-    assert ring.choice(**_choice_args()) == mine
-    assert ring.choice(**_choice_args(node_id='llm_2', pipeline_key='dev.pipe-2')) == mine
-    assert ring.choice(**_choice_args(owner_id='user-2')) == theirs
-    assert ring.choices_of(org_id=ORG, row_id=mine) == 2
-    # A person's pick never becomes a team's or the org's choice
-    assert ring.choice(**_choice_args(owner_kind='org', owner_id=ORG)) is None
-
-
-def test_the_next_write_keeps_the_migrated_choices_and_drops_the_picks(ring, path):
-    mine = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
-    _written_before_choices(path, [_pick(USER, mine)])
-
-    # Any write: here an account added, which touches no choice
-    ring.create(ORG, 'user', USER, 'anthropic', 'work', SECRET)
-    content = _load(path)
-    assert content['version'] == cf.FILE_VERSION
-    assert 'picks' not in content
-    assert content['choices'] == [
+def _picks_of(row_id):
+    # One pick, as the unreleased server kept it, of the person's own account for the node _choice_args names
+    return [
         {
             'org_id': ORG,
-            'owner_kind': 'user',
-            'owner_id': USER,
+            'user_id': USER,
             'pipeline_key': 'dev.pipe-1',
             'node_id': 'llm_1',
-            'credential_id': mine,
-            'updated_at': PICKED_AT,
+            'credential_id': row_id,
+            'updated_at': '2026-11-29T09:10:11Z',
         }
     ]
-    assert content['requirements'] == []
-
-    # Read again from the rewritten file, as a restarted server would
-    assert FileKeyringBackend(path).choice(**_choice_args()) == mine
-
-
-def test_a_pick_with_no_person_becomes_the_orgs_choice(ring, path):
-    orgs = ring.create(ORG, 'org', ORG, 'openai', 'shared', SECRET).id
-    _written_before_choices(path, [_pick(None, orgs)])
-
-    # A run with no person reads no person's level; the org's always applies to it
-    assert ring.choice(**_choice_args(owner_kind='org', owner_id=ORG)) == orgs
-    ring.set_choice(**_choice_args(node_id='llm_2', owner_kind='org', owner_id=ORG), row_id=orgs)
-    assert [(c['owner_kind'], c['owner_id'], c['node_id']) for c in _load(path)['choices']] == [
-        ('org', ORG, 'llm_1'),
-        ('org', ORG, 'llm_2'),
-    ]
 
 
 @pytest.mark.parametrize(
-    'user_id, scope',
-    [
-        (USER, (ORG, 'team', TEAM)),
-        (USER, (ORG, 'org', ORG)),
-        (USER, (ORG, 'user', 'user-2')),
-        (USER, ('org-2', 'user', USER)),
-        (None, (ORG, 'team', TEAM)),
-        (None, (ORG, 'user', USER)),
-        (USER, None),
-    ],
-    ids=[
-        'person-picked-their-team',
-        'person-picked-the-org',
-        'person-picked-another-person',
-        'person-picked-their-own-in-another-org',
-        'no-person-picked-a-team',
-        'no-person-picked-a-person',
-        'account-gone',
-    ],
+    'picks',
+    [_picks_of, lambda row_id: {KEY: 1}, lambda row_id: [KEY]],
+    ids=['a-pick-of-their-own', 'not-a-list', 'not-an-object'],
 )
-def test_a_pick_of_an_account_gone_or_not_the_levels_own_is_dropped(ring, path, user_id, scope):
-    """A migrated choice keeps every choice's rule: the resolver would refuse a level's choice of another level's account."""
-    kept = ring.create(ORG, 'user', USER, 'openai', 'kept', SECRET).id
-    if scope is None:
-        dropped = 'a' * 32
-    else:
-        dropped = ring.create(*scope, 'openai', 'dropped', SECRET).id
-    _written_before_choices(path, [_pick(user_id, dropped), _pick(USER, kept, node_id='llm_2')])
-
-    for owner in ({}, {'owner_kind': 'team', 'owner_id': TEAM}, {'owner_kind': 'org', 'owner_id': ORG}):
-        assert ring.choice(**_choice_args(**owner)) is None
-    assert ring.choices_of(org_id=ORG, row_id=dropped) == 0
-    assert ring.choice(**_choice_args(node_id='llm_2')) == kept
-
-    ring.create(ORG, 'user', USER, 'anthropic', 'work', SECRET)
-    assert [choice['credential_id'] for choice in _load(path)['choices']] == [kept]
-
-
-def test_a_pick_of_an_account_disabled_since_is_kept_as_a_choice(ring, path):
-    # As a choice made today is: the resolver tells the level its choice is unusable, never passes it over
+def test_a_file_holding_picks_opens_without_them_says_so_and_the_next_write_leaves_them_out(ring, path, picks, caplog):
     mine = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
-    ring.update(mine, org_id=ORG, status='disabled')
-    _written_before_choices(path, [_pick(USER, mine)])
-    assert ring.choice(**_choice_args()) == mine
-
-
-def test_a_choice_the_file_already_has_wins_over_a_pick_for_the_same_level_pipeline_and_node(ring, path):
-    chosen = ring.create(ORG, 'user', USER, 'openai', 'chosen', SECRET).id
-    picked = ring.create(ORG, 'user', USER, 'openai', 'picked', SECRET).id
-    choice = dict(_choice_args(), credential_id=chosen, updated_at='2026-11-30T18:04:05Z')
-    _written_before_choices(path, [_pick(USER, picked), _pick(USER, picked, node_id='llm_2')], choices=[choice])
-
-    assert ring.choice(**_choice_args()) == chosen
-    assert ring.choice(**_choice_args(node_id='llm_2')) == picked
-    ring.create(ORG, 'user', USER, 'anthropic', 'work', SECRET)
-    assert [(c['node_id'], c['credential_id']) for c in _load(path)['choices']] == [
-        ('llm_1', chosen),
-        ('llm_2', picked),
-    ]
-
-
-@pytest.mark.parametrize(
-    'picks, why',
-    [
-        ({KEY: 1}, 'its picks are not a list'),
-        ([KEY], 'pick 0 is not an object'),
-        ([_pick(USER, '0' * 32, updated_at=None)], 'pick 0 has no valid updated_at'),
-        ([_pick(USER, KEY)], 'pick 0 has no valid credential_id'),
-        ([_pick(USER, '0' * 32), _pick(USER, '0' * 32)], 'two picks are for the same person, pipeline and node'),
-    ],
-    ids=['not-a-list', 'not-an-object', 'no-time', 'bad-credential', 'twice'],
-)
-def test_malformed_picks_are_corrupt_as_the_server_that_wrote_them_read_them(ring, path, picks, why):
-    os.makedirs(os.path.dirname(path))
-    content = _one_account()
-    content['picks'] = picks
+    content = _load(path)
+    content['picks'] = picks(mine)
     _save(path, content)
-    with pytest.raises(CredentialsFileError) as caught:
-        ring.list()
-    assert str(caught.value) == f'The keyring file {path} is corrupt: {why}'
-    assert KEY not in str(caught.value)
+
+    # Opens, whatever the picks hold, and no pick becomes a choice
+    with caplog.at_level(logging.WARNING, logger=cf.__name__):
+        assert [account.id for account in ring.list()] == [mine]
+    assert ring.choice(**_choice_args()) is None
+    assert 'holds picks, which are not read' in caplog.text and KEY not in caplog.text
+
+    # Any write: here an account added
+    ring.create(ORG, 'user', USER, 'anthropic', 'work', SECRET)
+    assert 'picks' not in _load(path)
 
 
 # =============================================================================
@@ -822,6 +686,27 @@ def test_an_accounts_scopes_hold_names_and_targets(ring):
 
     updated = ring.update(stored.id, org_id=ORG, scopes=['docs'])
     assert updated.scopes == ('docs',)
+
+
+@pytest.mark.parametrize('scope', ['a%62', '100%', 'docs%2Fpayroll'])
+def test_a_scope_holding_an_escape_is_refused_as_it_is_given(ring, path, scope):
+    # A server decodes "%" in a path before it routes: an account allowing "a%62" would reach "ab"
+    with pytest.raises(CredentialsInvalid, match='"%"') as refused:
+        ring.create(ORG, 'user', USER, 'qdrant', 'work', SECRET, scopes=['docs', scope])
+    assert refused.value.field == 'scopes'
+    stored = ring.create(ORG, 'user', USER, 'qdrant', 'work', SECRET, scopes=['docs'])
+    with pytest.raises(CredentialsInvalid, match='"%"'):
+        ring.update(stored.id, org_id=ORG, scopes=[scope])
+    assert ring.get(stored.id).scopes == ('docs',)
+
+
+def test_a_scope_holding_an_escape_stored_before_it_was_refused_still_opens(ring, path):
+    # The keyring opens, the scope as it was: the proxy never matches it (rules.usable_target)
+    stored = ring.create(ORG, 'user', USER, 'qdrant', 'work', SECRET, scopes=['docs'])
+    content = _load(path)
+    content['accounts'][0]['scopes'] = ['a%62', 'docs']
+    _save(path, content)
+    assert ring.get(stored.id).scopes == ('a%62', 'docs')
 
 
 # =============================================================================

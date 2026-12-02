@@ -33,7 +33,8 @@ import { test } from 'node:test';
 import type { AgentConnectionsApi } from './api';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import { agentSectionId, createAgentConnectionsStore, landingId, serviceSectionId } from './store';
-import { CONNECTIONS, seedFor } from './testSeed';
+import type { IStoreState } from './store';
+import { AGENTS, CONNECTIONS, seedFor } from './testSeed';
 
 // =============================================================================
 // HELPERS
@@ -76,6 +77,25 @@ test('services are the catalog’s types plus any a connection has', async () =>
 	store.setPill('services');
 	assert.deepEqual(store.entries().map((entry) => entry.title), ['Google', 'OpenAI', 'PostgreSQL', 'Qdrant', 'Slack']);
 	assert.equal(store.entries()[3].id, serviceSectionId('qdrant'));
+});
+
+test('a service only a node declares is listed too, carrying that node’s count', async () => {
+	// An agent whose node needs a service the catalog does not declare and no connection has
+	const agents = [...AGENTS, { key: 'dev:chat/chat.pipe', name: 'Chat', nodes: [{ nodeId: 'n1', title: 'Post', type: 'slack', scopes: [], choices: { teams: {} } }] }];
+	const api = createMemoryAgentConnectionsApi({ ...seedFor('admin'), agents });
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	store.setPill('services');
+	assert.deepEqual(
+		store.entries().map((entry) => [entry.title, entry.count]),
+		[
+			['Google', 1],
+			['OpenAI', undefined],
+			['PostgreSQL', 1],
+			['Qdrant', 1],
+			['Slack', 1],
+		],
+	);
 });
 
 test('before a load, with no server, and with nothing to list: one placeholder at the landing id', async () => {
@@ -144,8 +164,98 @@ test('a reload with no server supersedes a load still in flight', async () => {
 	assert.equal(store.getState().data, null);
 });
 
-test('an identity change drops the last identity’s data before it reloads; an ordinary reload keeps it', async () => {
-	// A store whose identity changes when the test says so
+/**
+ * A store whose host identity and session events the test drives.
+ *
+ * @param api - The seam it reads (changed by the test through `host.api`).
+ * @returns The store and its host.
+ */
+function hostedStore(api: AgentConnectionsApi | null) {
+	const host = { api, identity: 'rod/acme' as string | null, sessionChanged: null as (() => void) | null, signedOut: null as (() => void) | null };
+	const store = createAgentConnectionsStore({
+		getApi: () => host.api,
+		identity: () => host.identity,
+		onSessionChange: (listener) => {
+			host.sessionChanged = listener;
+			return () => {
+				host.sessionChanged = null;
+			};
+		},
+		onSignOut: (listener) => {
+			host.signedOut = listener;
+			return () => {
+				host.signedOut = null;
+			};
+		},
+	});
+	return { store, host };
+}
+
+/** Lets every pending read of the in-memory seam finish. */
+const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+test('a sign-out while the page is open drops the data at once and shows no server; nothing in flight brings it back', async () => {
+	// A load whose reads wait until released, so one is still in flight at the sign-out
+	const seeded = createMemoryAgentConnectionsApi(seedFor('admin'));
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const { store, host } = hostedStore(seeded);
+	const stop = store.subscribe(() => undefined);
+	await settle();
+	assert.equal(store.getState().data?.identity, 'rod/acme');
+	host.api = {
+		...seeded,
+		context: async () => {
+			await gate;
+			return seeded.context();
+		},
+	};
+	const inFlight = store.reload();
+
+	// Signed out (the shell has cleared the account, and is still connected for a moment)
+	host.identity = null;
+	assert.ok(host.signedOut);
+	host.signedOut();
+	assert.equal(store.getState().data, null);
+	assert.equal(store.getState().phase, 'offline');
+	assert.deepEqual(store.entries().map((entry) => entry.title), ['Not connected']);
+
+	// The read that was in flight lands after it: it is not shown
+	release();
+	await inFlight;
+	assert.equal(store.getState().data, null);
+	assert.equal(store.getState().phase, 'offline');
+
+	// The last listener stops listening for sign-outs too
+	stop();
+	assert.equal(host.signedOut, null);
+});
+
+test('a reconnect as the same person reloads in place: the data, and the panels over it, stay', async () => {
+	const { store, host } = hostedStore(createMemoryAgentConnectionsApi(seedFor('admin')));
+	// Every state a page would draw, from the first load on
+	const seen: Array<IStoreState['data']> = [];
+	const stop = store.subscribe(() => seen.push(store.getState().data));
+	await settle();
+	assert.equal(store.getState().data?.identity, 'rod/acme');
+
+	// The same identity after a connect: never a state without the data
+	seen.length = 0;
+	assert.ok(host.sessionChanged);
+	host.sessionChanged();
+	await settle();
+	assert.ok(seen.length > 0);
+	assert.ok(seen.every((data) => data !== null));
+	assert.equal(store.getState().phase, 'ready');
+
+	// The last listener stops listening for the session
+	stop();
+	assert.equal(host.sessionChanged, null);
+});
+
+test('another person or workspace drops the last one’s data before the reload; an ordinary reload keeps it', async () => {
 	const seeded = createMemoryAgentConnectionsApi(seedFor('admin'));
 	const failing: AgentConnectionsApi = {
 		...seeded,
@@ -153,39 +263,49 @@ test('an identity change drops the last identity’s data before it reloads; an 
 			throw new Error('Session expired');
 		},
 	};
-	let api: AgentConnectionsApi | null = seeded;
-	const identity: { changed: (() => void) | null } = { changed: null };
-	const store = createAgentConnectionsStore({
-		getApi: () => api,
-		onIdentityChange: (listener) => {
-			identity.changed = listener;
-			return () => {
-				identity.changed = null;
-			};
-		},
-	});
-	const stop = store.subscribe(() => undefined);
-	await store.reload();
+	const { store, host } = hostedStore(seeded);
+	store.subscribe(() => undefined);
+	await settle();
 	const titles = store.entries().map((entry) => entry.title);
 	assert.deepEqual(titles, ['Docs search', 'Email pipeline', 'My Rag', 'Sales report']);
 
 	// An ordinary reload that fails keeps what is on screen, with why
-	api = failing;
+	host.api = failing;
 	await store.reload();
 	assert.equal(store.getState().phase, 'error');
 	assert.deepEqual(store.entries().map((entry) => entry.title), titles);
 
-	// A new identity whose load fails lists nothing of the last one
-	assert.ok(identity.changed);
-	identity.changed();
+	// A workspace switch whose load fails lists nothing of the last workspace
+	host.identity = 'rod/globex';
+	assert.ok(host.sessionChanged);
+	host.sessionChanged();
 	assert.equal(store.getState().data, null);
-	await new Promise((resolve) => setImmediate(resolve));
+	await settle();
 	assert.equal(store.getState().phase, 'error');
 	assert.deepEqual(store.entries().map((entry) => entry.title), ['Not available']);
+});
 
-	// The last listener stops listening for identity changes
+test('reopened after a workspace switch made while closed, the page never shows the old workspace', async () => {
+	const { store, host } = hostedStore(createMemoryAgentConnectionsApi(seedFor('admin')));
+	let stop = store.subscribe(() => undefined);
+	await settle();
 	stop();
-	assert.equal(identity.changed, null);
+
+	// Closed: no events reach the store; reopened as the same identity, the data stays while it reloads
+	stop = store.subscribe(() => undefined);
+	assert.equal(store.getState().data?.identity, 'rod/acme');
+	await settle();
+	stop();
+
+	// Switched while closed: reopening drops the old workspace's data before anything draws it
+	host.identity = 'rod/globex';
+	host.api = createMemoryAgentConnectionsApi(seedFor('member'));
+	const drawn: Array<IStoreState['data']> = [];
+	store.subscribe(() => drawn.push(store.getState().data));
+	assert.equal(store.getState().data, null);
+	await settle();
+	assert.ok(drawn.every((data) => data === null || data.identity === 'rod/globex'));
+	assert.equal(store.getState().data?.identity, 'rod/globex');
 });
 
 test('a change through the store reloads it, so the counts follow', async () => {

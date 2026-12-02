@@ -40,6 +40,7 @@ share.
 from __future__ import annotations
 
 import copy
+import re
 import threading
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock
@@ -48,7 +49,7 @@ import pytest
 import rocketlib
 
 from ai.common import node_config
-from ai.egress.credential_types import CredentialTypes
+from ai.egress.credential_types import CredentialTypes, load_credential_types
 from ai.egress.keyring import AccountRef, set_keyring_backend
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
@@ -319,13 +320,19 @@ def test_a_block_declaring_a_type_of_its_own_is_read_for_its_type_and_scopes_onl
     }
     acme = {
         'label': 'Acme',
-        'properties': [{'name': 'url', 'path': 'url'}, {'name': 'apikey', 'path': 'apikey', 'secret': True}],
+        'properties': [
+            {'name': 'url', 'path': 'url'},
+            {'name': 'apikey', 'path': 'apikey', 'secret': True},
+            {'name': 'scopes', 'path': 'scopes', 'type': 'array', 'item': {'name': 'scope', 'type': 'string'}},
+        ],
         'origin': '$url',
         'auth': declared['auth'],
     }
     types = CredentialTypes.from_mapping({'acme': acme}, strict=True)
 
-    assert credential_decl({'credentials': declared}, SCHEMA, types) == CredentialDecl('acme', ('read',))
+    assert credential_decl({'credentials': declared}, SCHEMA, types, {'acme': acme}) == CredentialDecl(
+        'acme', ('read',)
+    )
 
 
 def test_a_type_the_proxy_cannot_serve_is_refused_saying_why():
@@ -436,6 +443,77 @@ def test_a_block_with_no_scopes_or_an_empty_list_has_none():
     assert credential_decl(_breaking(scopes=[]), SCHEMA).scopes == ()
 
 
+def _qdrant_taking(**item: Any) -> Dict[str, Any]:
+    """The engine's types, with Qdrant's scopes field's item declaring ``item`` (an enum, a pattern)."""
+    schemas = copy.deepcopy(dict(load_credential_types()))
+    [scopes] = [prop for prop in schemas['qdrant']['properties'] if prop['path'] == 'scopes']
+    scopes['item'].update(item)
+    return schemas
+
+
+@pytest.mark.parametrize(
+    'service, schemas, error',
+    [
+        # A type with no scopes field knows no scope at all
+        (_breaking(type='openai'), None, "names 'read', but the openai type holds no scopes"),
+        # A type whose scopes field lists its scopes knows those alone: a fixed name, then a map value
+        (SERVICE, {'item': {'enum': ['points_read', 'points_write']}}, "A fixed scope names 'read'"),
+        (
+            SERVICE,
+            {'item': {'enum': ['read', 'points_read']}},
+            'The scope map of "access" names \'points_write\', which is no scope the qdrant type knows',
+        ),
+        # One whose scopes field declares a pattern knows the names that match it
+        (SERVICE, {'item': {'pattern': '^points_'}}, "A fixed scope names 'read'"),
+    ],
+    ids=['a type with no scopes', 'a fixed name it does not list', 'a map value it does not list', 'a pattern'],
+)
+def test_a_fixed_name_or_map_value_the_type_does_not_know_is_refused(service, schemas, error):
+    """Spec §2 rule 3: every fixed name and map value is a scope the type knows, one its scopes field takes."""
+    with pytest.raises(ValueError, match=re.escape(error)):
+        credential_decl(service, SCHEMA, schemas=_qdrant_taking(**schemas['item']) if schemas else None)
+
+
+def test_names_a_types_scopes_field_takes_are_read():
+    taking = _qdrant_taking(enum=['read', 'points_read', 'points_write', 'docs'], pattern='^[a-z_]+$')
+
+    decl = credential_decl(SERVICE, SCHEMA, schemas=taking)
+
+    assert decl == credential_decl(SERVICE, SCHEMA)
+    assert decl.rule.values == frozenset({'read', 'points_read', 'points_write', 'docs'})
+    # A type whose scopes field declares neither (Qdrant's collections) takes any name
+    assert credential_decl(SERVICE, SCHEMA).rule.takes('My Collection')
+
+
+def test_a_target_a_types_scopes_field_cannot_hold_is_refused_naming_the_field_never_the_value():
+    """V3: a collection a connection of the type could never allow, refused at the run and the validation alike."""
+    decl = credential_decl(SERVICE, SCHEMA, schemas=_qdrant_taking(pattern='^[a-z_]+$'))
+
+    assert node_scopes(decl, {'collection': 'stinky', 'access': 'readonly'}, 'store_1').targets == ('stinky',)
+    with pytest.raises(TaskError) as refused:
+        node_scopes(decl, {'collection': ['docs', 'My Collection'], 'access': 'readonly'}, 'store_1')
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
+    assert 'collection holds a value a qdrant connection cannot allow' in str(refused.value)
+    assert 'My Collection' not in str(refused.value)
+
+
+@pytest.mark.parametrize('collection', ['a%62', ['docs', '100%']], ids=['an escape', 'one of a list'])
+def test_a_target_holding_a_percent_sign_is_refused_naming_the_field_never_the_value(collection):
+    """Qdrant decodes an escape before it routes ("a%62" reaches "ab"): no connection allows such a target."""
+    with pytest.raises(TaskError) as refused:
+        node_scopes(credential_decl(SERVICE, SCHEMA), {'collection': collection, 'access': 'readonly'}, 'store_1')
+
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
+    assert 'collection holds a value with "%"' in str(refused.value)
+    assert 'a%62' not in str(refused.value) and '100%' not in str(refused.value)
+
+
+def test_a_scopes_pattern_re2_does_not_run_refuses_the_block():
+    """The pattern is the type's and the value the pipeline's: only a linear-time pattern runs on it."""
+    with pytest.raises(ValueError, match="qdrant type's scopes pattern cannot be used"):
+        credential_decl(SERVICE, SCHEMA, schemas=_qdrant_taking(pattern=r'(a)\1'))
+
+
 def test_choices_are_kept_under_the_registry_name_of_a_publication_and_the_dev_form_of_any_other_run():
     # A dev run: no source path reaches a control, so the dev form is its project id alone,
     # the key a validation records a dev pipeline's requirements under
@@ -484,29 +562,45 @@ def test_a_mapped_value_with_no_scope_is_refused_naming_the_field_never_the_valu
 
 
 @pytest.mark.parametrize(
-    'collection',
-    ['${ROCKETRIDE_COLLECTION}', ['docs', '${ROCKETRIDE_COLLECTION}'], 'team-env-value-${ROCKETRIDE_SUFFIX}'],
-    ids=['the whole value', 'one of a list', 'part of a value'],
+    'values, env_keys, field',
+    [
+        ({'collection': '${ROCKETRIDE_COLLECTION}', 'access': 'readonly'}, {'collection'}, 'collection'),
+        ({'collection': ['docs', '${ROCKETRIDE_COLLECTION}'], 'access': 'readonly'}, {'collection'}, 'collection'),
+        ({'collection': 'team-env-value-${ROCKETRIDE_SUFFIX}', 'access': 'readonly'}, {'collection'}, 'collection'),
+        # A name outside ROCKETRIDE_*, which the resolver never fills and env_keys never counts
+        ({'collection': '${HOME}', 'access': 'readonly'}, set(), 'collection'),
+        # A mapped field, with a value its map lists: still the caller's, so still refused
+        ({'collection': 'docs', 'access': '${ROCKETRIDE_ACCESS}'}, {'access'}, 'access'),
+        # The resolver's record alone: what env_keys names was set from the environment, whatever it holds now
+        ({'collection': 'docs', 'access': 'write'}, {'access'}, 'access'),
+    ],
+    ids=['the whole value', 'one of a list', 'part of a value', 'another name', 'a mapped field', 'env_keys alone'],
 )
-def test_a_scope_field_whose_variable_is_not_set_is_a_configuration_error_or_left_out(collection):
-    """The reference the env resolver kept as written is no collection to allow: a run refuses it, a validation skips it."""
-    decl = credential_decl(SERVICE, SCHEMA)
-    values = {'collection': collection, 'access': 'readonly'}
-
-    # A run: a configuration error naming the node and the field, never the reference or what surrounds it
+def test_a_scope_field_set_from_the_environment_is_refused_naming_the_field_never_the_value(values, env_keys, field):
+    """Spec §2 rule 6: a scope is what the .pipe says, the same for every caller."""
     with pytest.raises(TaskError) as refused:
-        node_scopes(decl, values, 'store_1')
+        node_scopes(credential_decl(SERVICE, SCHEMA), values, 'store_1', env_keys=env_keys)
+
     assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
-    assert 'store_1' in str(refused.value) and 'collection' in str(refused.value)
-    assert 'not set' in str(refused.value)
+    assert 'a scope field must be a literal' in str(refused.value)
+    assert '"store_1"' in str(refused.value) and field in str(refused.value)
     assert '${' not in str(refused.value) and 'team-env-value' not in str(refused.value)
 
-    # A validation: that scope is left out, the ones that can be read are kept
-    assert node_scopes(decl, values, 'store_1', skip_unresolved=True) == NodeScopes(('read', 'points_read'), ())
+
+def test_a_literal_scope_field_beside_a_field_no_scope_reads_set_from_the_environment_is_read():
+    """Only a field a scope reads must be a literal: k is no scope, so the environment may set it."""
+    scopes = node_scopes(
+        credential_decl(SERVICE, SCHEMA),
+        {'collection': 'stinky', 'access': 'write', 'k': '${ROCKETRIDE_K}'},
+        'store_1',
+        env_keys={'k'},
+    )
+
+    assert scopes == NodeScopes(('read', 'points_read', 'points_write'), ('stinky',))
 
 
-def test_a_boolean_map_keyed_by_its_json_text_matches_a_literal_and_a_placeholders_text():
-    """A literal reaches the scopes as ``True``; a whole ``${ROCKETRIDE_*}`` placeholder as the text ``"true"``."""
+def test_a_boolean_map_keyed_by_its_json_text_matches_a_literal_and_its_text():
+    """A literal reaches the scopes as ``True``, or as the text ``"true"`` a .pipe may hold."""
     schema = copy.deepcopy(SCHEMA)
     schema['properties'][1] = {
         'name': 'access',
@@ -814,35 +908,31 @@ async def test_the_same_nodes_in_another_order_are_recorded_again(stores, keyrin
 
 def test_a_validated_pipelines_requirements_are_read_from_its_components_as_submitted(stores):
     pipeline = _stored(
-        {**_node('store_1', collection='${ROCKETRIDE_COLLECTION}'), 'name': 'Knowledge base'},
+        # Not the schema's default collection (docs): the literal the .pipe holds
+        {**_node('store_1', collection='stinky'), 'name': 'Knowledge base'},
         _node('store_2', access='write'),
         # A node being edited: its scope field is empty, so only its fixed names are known
         _node('store_3', collection=''),
     )
     pipeline['name'] = 'Doc brain'
 
-    needs = pipeline_requirements(pipeline, {'ROCKETRIDE_COLLECTION': 'invoices'})
+    needs = pipeline_requirements(pipeline)
 
     assert needs == [
-        {**_need(scopes=('read', 'points_read', 'invoices'), title='Knowledge base'), 'pipeline': 'Doc brain'},
+        {**_need(scopes=('read', 'points_read', 'stinky'), title='Knowledge base'), 'pipeline': 'Doc brain'},
         {**_need('store_2', scopes=('read', 'points_read', 'points_write', 'docs')), 'pipeline': 'Doc brain'},
         {**_need('store_3', scopes=('read',)), 'pipeline': 'Doc brain'},
     ]
     # A pipeline with no credentialed node, or one that is no pipeline yet, needs nothing
-    assert pipeline_requirements(_pipeline(), {}) == []
-    assert pipeline_requirements({'components': [None, {'id': 7}, {'id': 'x'}]}, {}) == []
+    assert pipeline_requirements(_pipeline()) == []
+    assert pipeline_requirements({'components': [None, {'id': 7}, {'id': 'x'}]}) == []
 
 
-def test_a_validated_scope_field_whose_variable_is_not_set_is_left_out_of_the_requirement(stores):
-    """Never recorded as the collection ``${ROCKETRIDE_COLLECTION}``: the node's other scopes are, and a set one is its value."""
+def test_a_validated_scope_field_set_from_the_environment_never_reaches_the_requirement(stores):
+    """Rule 6: neither the reference nor a value a caller's environment holds is recorded; the fixed names are."""
     pipeline = _stored(_node('store_1', collection='${ROCKETRIDE_COLLECTION}', access='write'))
 
-    unset = pipeline_requirements(pipeline, {})
-    # Not the schema's default collection (docs): what the variable holds, never the default in its place
-    resolved = pipeline_requirements(pipeline, {'ROCKETRIDE_COLLECTION': 'stinky'})
-
-    assert unset == [{**_need(scopes=('read', 'points_read', 'points_write')), 'pipeline': 'Doc brain'}]
-    assert resolved == [{**_need(scopes=('read', 'points_read', 'points_write', 'stinky')), 'pipeline': 'Doc brain'}]
+    assert pipeline_requirements(pipeline) == [{**_need(scopes=('read',)), 'pipeline': 'Doc brain'}]
 
 
 # =============================================================================
@@ -896,20 +986,31 @@ async def test_without_an_egress_proxy_a_node_with_a_credential_cannot_start(cat
 
 @pytest.mark.asyncio
 async def test_every_node_without_a_row_is_named_in_one_refusal(catalog, engines, stores, keyring):
-    """store_1's choice is gone and nobody chose for store_2: both nodes, each with its reason, in one refusal."""
+    """store_1's choice is gone and nobody chose for store_2: both nodes, each with its reason and what it needs, in one refusal."""
     keyring.everyone = None
     keyring.choose('user', 'user-a', 'store_1', 'row-gone')
     ts = _proxied()
 
     with pytest.raises(TaskError) as refused:
-        await _start(ts, _stored(_node('store_1'), _node('store_2')))
+        await _start(ts, _stored(_node('store_1'), _node('store_2', collection='stinky', access='write')))
 
+    # Every entry carries the node's scopes, not only one that needs additional access
     missing = [
-        {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_CHOICE_UNUSABLE},
-        {'node': 'store_2', 'type': 'qdrant', 'reason': REASON_NOT_CHOSEN},
+        {
+            'node': 'store_1',
+            'type': 'qdrant',
+            'reason': REASON_CHOICE_UNUSABLE,
+            'scopes': ['read', 'points_read', 'docs'],
+        },
+        {
+            'node': 'store_2',
+            'type': 'qdrant',
+            'reason': REASON_NOT_CHOSEN,
+            'scopes': ['read', 'points_read', 'points_write', 'stinky'],
+        },
     ]
     assert refused.value.code == TaskError.AUTH_REQUIRED
-    assert refused.value.wire_fields() == {'missing': missing}
+    assert refused.value.wire_fields() == {'missing': missing, 'pipelineKey': DEV_KEY}
     assert '"store_1"' in str(refused.value) and '"store_2"' in str(refused.value)
     assert len(ts._task_control) == 0 and len(ts._engines) == 0
 
@@ -1047,7 +1148,7 @@ async def test_a_node_needing_more_than_its_connection_allows_is_a_missing_entry
 
     assert refused.value.code == TaskError.AUTH_REQUIRED
     entry = {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_NEEDS_ACCESS, 'scopes': beyond}
-    assert refused.value.wire_fields() == {'missing': [{**entry, 'credentialId': 'row-1'}]}
+    assert refused.value.wire_fields() == {'missing': [{**entry, 'credentialId': 'row-1'}], 'pipelineKey': DEV_KEY}
     assert 'needs additional access' in str(refused.value)
     assert len(ts._task_control) == 0
 
@@ -1069,49 +1170,111 @@ async def test_nodes_without_a_row_and_nodes_needing_access_are_named_in_one_ref
             'scopes': ['docs'],
             'credentialId': 'row-1',
         },
-        {'node': 'store_2', 'type': 'qdrant', 'reason': REASON_CHOICE_UNUSABLE},
+        {
+            'node': 'store_2',
+            'type': 'qdrant',
+            'reason': REASON_CHOICE_UNUSABLE,
+            'scopes': ['read', 'points_read', 'docs'],
+        },
     ]
 
 
-@pytest.mark.asyncio
-async def test_a_run_whose_scope_variable_is_not_set_is_a_configuration_error_never_an_access_request(
-    catalog, engines, stores, keyring, monkeypatch
-):
-    """Not "allow ``${ROCKETRIDE_COLLECTION}``": the node and its field, so the person sets the variable."""
+# =============================================================================
+# A SCOPE FIELD IS A LITERAL (spec §2 rule 6)
+# =============================================================================
+
+
+def _caller_env(monkeypatch, env: Dict[str, str]) -> None:
+    """The caller's environment chain answers ``env``."""
     import ai.account
 
-    monkeypatch.setattr(ai.account.account, 'get_merged_env', AsyncMock(return_value={}))
+    monkeypatch.setattr(ai.account.account, 'get_merged_env', AsyncMock(return_value=env))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'env', [{}, {'ROCKETRIDE_COLLECTION': 'stinky', 'ROCKETRIDE_ACCESS': 'write'}], ids=['not set', 'set']
+)
+@pytest.mark.parametrize(
+    'config, field',
+    [
+        ({'collection': '${ROCKETRIDE_COLLECTION}'}, 'collection'),
+        ({'access': '${ROCKETRIDE_ACCESS}'}, 'access'),
+    ],
+    ids=['a target', 'a mapped field'],
+)
+async def test_a_start_refuses_a_scope_field_set_from_the_environment_before_any_keyring_read(
+    catalog, engines, stores, keyring, monkeypatch, env, config, field
+):
+    """Set or not, the caller's value never becomes a scope: the node and the field, never an access request."""
+    _caller_env(monkeypatch, env)
     ts = _proxied()
 
     with pytest.raises(TaskError) as refused:
-        await _start(ts, _stored(_node(collection='${ROCKETRIDE_COLLECTION}')))
+        await _start(ts, _stored(_node(**config)))
 
     assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
-    assert 'store_1' in str(refused.value) and 'collection' in str(refused.value) and 'not set' in str(refused.value)
-    assert 'missing' not in refused.value.wire_fields() and 'needs additional access' not in str(refused.value)
+    assert 'a scope field must be a literal' in str(refused.value)
+    assert '"store_1"' in str(refused.value) and field in str(refused.value)
+    assert 'stinky' not in str(refused.value) and '${' not in str(refused.value)
+    assert 'missing' not in refused.value.wire_fields()
+    # Refused before anything is read or recorded: no requirement row, no choice asked for
+    assert keyring.calls == []
     assert len(ts._task_control) == 0
 
 
 @pytest.mark.asyncio
-async def test_a_run_whose_scope_variable_resolves_checks_access_to_its_value(
+async def test_a_restart_refuses_a_scope_field_set_from_the_environment_and_keeps_the_control(
     catalog, engines, stores, keyring, monkeypatch
 ):
-    import ai.account
-
-    # Not the schema's default collection (docs): what the variable holds, never the default in its place
-    monkeypatch.setattr(
-        ai.account.account, 'get_merged_env', AsyncMock(return_value={'ROCKETRIDE_COLLECTION': 'stinky'})
-    )
-
-    # A connection that allows stinky runs on stinky: the control's scopes, and what the proxy grants from them
+    _caller_env(monkeypatch, {'ROCKETRIDE_COLLECTION': 'stinky'})
     ts = _proxied()
-    control = await _start(ts, _stored(_node(collection='${ROCKETRIDE_COLLECTION}')))
+    control = await _start(ts, _stored(_node(collection='docs')))
+    keyring.calls.clear()
+
+    with pytest.raises(TaskError, match='a scope field must be a literal') as refused:
+        await _restart(ts, control, _stored(_node(collection='${ROCKETRIDE_COLLECTION}')))
+
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
+    assert keyring.calls == []
+    # The control keeps running on what it had
+    assert control.credentials['store_1'].scopes == NodeScopes(('read', 'points_read'), ('docs',))
+
+
+@pytest.mark.asyncio
+async def test_a_start_refuses_a_target_holding_a_percent_sign_before_any_keyring_read(
+    catalog, engines, stores, keyring
+):
+    """A configuration error, never "needs additional access", which allow would then refuse."""
+    ts = _proxied()
+
+    with pytest.raises(TaskError) as refused:
+        await _start(ts, _stored(_node(collection='a%62')))
+
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
+    assert 'collection holds a value with "%"' in str(refused.value) and 'a%62' not in str(refused.value)
+    assert keyring.calls == [] and len(ts._task_control) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_literal_scope_field_runs_end_to_end_beside_a_field_no_scope_reads_set_from_the_environment(
+    catalog, engines, stores, keyring, monkeypatch
+):
+    """The literal is the scope everywhere: the requirement, the grant the proxy reads, and an access request."""
+    _caller_env(monkeypatch, {'ROCKETRIDE_K': '5'})
+    pipeline = _stored(_node(collection='stinky', k='${ROCKETRIDE_K}'))
+
+    # A connection that allows stinky runs on stinky; k still comes from the environment
+    ts = _proxied()
+    control = await _start(ts, pipeline)
+    assert control.env == {'ROCKETRIDE_K': '5'}
     assert control.credentials['store_1'].scopes == NodeScopes(('read', 'points_read'), ('stinky',))
     assert ts._egress_credential(control.control_id, 'store_1') == (ROW, ('read', 'points_read'), ('stinky',))
+    assert keyring.needs[('org-1', DEV_KEY, 'user-a')][0]['scopes'] == ['read', 'points_read', 'stinky']
 
-    # One that allows the default and not stinky is asked to allow stinky, never the reference
+    # One that allows the schema's default (docs) and not stinky is asked to allow stinky
     keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read', 'docs'))
     with pytest.raises(TaskError) as refused:
-        await _start(_proxied(), _stored(_node(collection='${ROCKETRIDE_COLLECTION}')))
+        await _start(_proxied(), pipeline, user='user-b')
     assert refused.value.code == TaskError.AUTH_REQUIRED
     assert refused.value.wire_fields()['missing'][0]['scopes'] == ['stinky']

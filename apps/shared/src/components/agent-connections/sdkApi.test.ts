@@ -113,7 +113,7 @@ function fakeClient(overrides: Partial<IAgentConnectionsClient['credentials']> =
 			list: async () => [RECORD],
 			create: async (params) => {
 				sent.push(['create', params]);
-				return { id: 'k2', scope: params.scope, scopeId: params.teamId ?? 'u1', scopeName: 'Data Science', type: params.type, name: params.name, origin: params.origin ?? '', status: 'active' };
+				return { id: 'k2', scope: params.scope, scopeId: params.teamId ?? 'u1', scopeName: 'Data Science', type: params.type, name: params.name, origin: '', status: 'active' };
 			},
 			update: async (id, changes) => {
 				sent.push(['update', { id, changes }]);
@@ -201,8 +201,8 @@ test('a create names its team and sends its scopes among the fields; update, del
 	const { client, sent } = fakeClient();
 	const api = sdkAgentConnectionsApi(client);
 	// Any team the caller administers, not only their home team: the server judges
-	const created = await api.createConnection({ type: 'qdrant', level: { kind: 'team', teamId: 'ds' }, name: 'x', fields: { url: 'u', scopes: ['docs'] }, secretFields: { apikey: 'k' }, origin: 'https://u' });
-	assert.deepEqual(sent[0], ['create', { type: 'qdrant', scope: 'team', teamId: 'ds', name: 'x', fields: { url: 'u', scopes: ['docs'] }, secretFields: { apikey: 'k' }, origin: 'https://u' }]);
+	const created = await api.createConnection({ type: 'qdrant', level: { kind: 'team', teamId: 'ds' }, name: 'x', fields: { url: 'u', scopes: ['docs'] }, secretFields: { apikey: 'k' } });
+	assert.deepEqual(sent[0], ['create', { type: 'qdrant', scope: 'team', teamId: 'ds', name: 'x', fields: { url: 'u', scopes: ['docs'] }, secretFields: { apikey: 'k' } }]);
 	assert.deepEqual(created.level, { kind: 'team', teamId: 'ds' });
 	assert.deepEqual(created.grants, ['docs']);
 	assert.deepEqual(created.secretsSet, ['apikey']);

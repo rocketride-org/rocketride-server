@@ -52,9 +52,9 @@ from ai.common.dap import DAPConn, TransportBase
 from ai.common.node_config import node_schema, resolve_node_config
 from ai.common.parameters import validate_parameters
 from ai.common.list_rows import paginate_rows
-from ai.account.models import resolve_run_permissions
+from ai.account.models import home_team, resolve_run_permissions
 from ..address import SEGMENT_PATTERN, in_endpoint_scope
-from ..task_credentials import dev_pipeline_key, pipeline_requirements, record_requirements
+from ..task_credentials import check_credentials, dev_pipeline_key, pipeline_requirements, record_requirements
 from ..task_convert import convert_pipeline
 from ..pipeline import (
     MultipleSourcesError,
@@ -417,11 +417,14 @@ class MiscCommands(DAPConn):
                     conversion = None
 
             # Build merged environment for variable resolution (same as execute),
-            # and keep whose session built it: the requirements recorded below
-            # are recorded for that identity or not at all
+            # and keep whose session built it: the credential checks and the
+            # requirements below are that identity's or not made at all. The
+            # ladder's team is the one a run of theirs reads (cmd_task: their
+            # home team, else the dev team)
             merged_env: Dict[str, str] = {}
             info = getattr(self, '_account_info', None)
             identity = _session_identity(info)
+            ladder_team = (home_team(info) or getattr(info, 'devTeam', '') or '') if info else ''
             if info:
                 # The dev team's environment layer — one of devTeam's two
                 # legitimate jobs (billing being the other).
@@ -564,6 +567,15 @@ class MiscCommands(DAPConn):
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + placeholder_errors
 
+            # Credentials (spec §6), from the SUBMITTED text: each field a
+            # scope reads a literal (rule 6), V1 to V3, then the person's
+            # connection for each node (V4) and what it allows. No message
+            # quotes an environment value: scopes are literals of the .pipe
+            credential_errors = await self._credential_errors(submitted, identity, ladder_team)
+            if credential_errors:
+                data = dict(data)
+                data['errors'] = list(data.get('errors') or []) + credential_errors
+
             if conversion is not None:
                 data = dict(data)
                 # The converted text is the engine's echo of what it validated
@@ -580,7 +592,7 @@ class MiscCommands(DAPConn):
             # Agent Connections screens under the key its dev run reads its
             # choices under; the single-component form names no pipeline
             if 'components' in submitted:
-                await self._record_validated_requirements(submitted, merged_env, identity)
+                await self._record_validated_requirements(submitted, identity)
 
             # Return the results
             return self.build_response(request, body=data)
@@ -594,9 +606,45 @@ class MiscCommands(DAPConn):
                 raise RuntimeError(message) from None
             raise
 
-    async def _record_validated_requirements(
-        self, pipeline: Dict[str, Any], env: Dict[str, str], identity: Tuple[str, str]
-    ) -> None:
+    async def _credential_errors(
+        self, submitted: Dict[str, Any], identity: Tuple[str, str], team_id: str
+    ) -> List[Dict[str, Any]]:
+        """
+        A validation's credential errors, for the person validating (``task_credentials.check_credentials``).
+
+        Both payload forms are checked from the ``.pipe`` alone (rule 6, V1
+        to V3). The person's connections (V4, and what each allows) are read
+        only for a full pipeline that names its ``project_id`` (the key its
+        dev run reads its choices under), and only while the session is
+        still the identity the validation began for: one that signed in as
+        another person or org since is not answered about either's keyring.
+
+        Args:
+            submitted: The pipeline as submitted (after conversion), or the single-component form.
+            identity: ``(user id, org id)`` of the session the validation began for.
+            team_id: That person's home team, the ladder's team level.
+
+        Returns:
+            Error entries, ``{id, message}``.
+        """
+        full = 'components' in submitted
+        components = submitted.get('components') if full else [submitted.get('component') or {}]
+        user_id, org_id = identity
+        project_id = submitted.get('project_id')
+        key = ''
+        if full and isinstance(project_id, str) and SEGMENT_PATTERN.fullmatch(project_id):
+            key = dev_pipeline_key(project_id)
+        if _session_identity(getattr(self, '_account_info', None)) != identity:
+            user_id = org_id = ''
+        return await check_credentials(
+            components if isinstance(components, list) else [],
+            org_id=org_id,
+            user_id=user_id,
+            team_id=team_id,
+            key=key,
+        )
+
+    async def _record_validated_requirements(self, pipeline: Dict[str, Any], identity: Tuple[str, str]) -> None:
         """
         Record a validated dev pipeline's credential requirements in the keyring.
 
@@ -605,17 +653,17 @@ class MiscCommands(DAPConn):
         under (``task_credentials.dev_pipeline_key``). They are recorded for
         the caller, who alone is shown them (``rrext_credentials``
         ``agents``): a dev pipeline is one person's unpublished work. The
-        caller is the identity whose session built ``env``; a connection
-        that signed in as another person or org since (``task_conn``
-        replaces ``_account_info`` while a request waits) records nothing,
-        for either. Never raises: a validation does not fail over what the
-        connections screens list.
+        caller is the identity the validation began for; a connection that
+        signed in as another person or org since (``task_conn`` replaces
+        ``_account_info`` while a request waits) records nothing, for
+        either. The requirements are read from the ``.pipe`` alone: a scope
+        field is a literal (rule 6). Never raises: a validation does not fail
+        over what the connections screens list.
 
         Args:
             pipeline: The pipeline as submitted (after conversion).
-            env: The caller's merged environment, for the config's placeholders.
-            identity: ``(user id, org id)`` of the session that built ``env``
-                (:func:`_session_identity`).
+            identity: ``(user id, org id)`` of the session the validation
+                began for (:func:`_session_identity`).
         """
         try:
             user_id, org_id = identity
@@ -627,14 +675,12 @@ class MiscCommands(DAPConn):
                 or not SEGMENT_PATTERN.fullmatch(project_id)
             ):
                 return
-            # The environment was resolved for that identity: recorded for it
-            # while the session is still its own, never for the one now in place
+            # The validation began for that identity: recorded for it while
+            # the session is still its own, never for the one now in place
             if _session_identity(getattr(self, '_account_info', None)) != identity:
                 self.debug_message('The requirements of a validated pipeline were not recorded: the session changed')
                 return
-            await record_requirements(
-                org_id, dev_pipeline_key(project_id), pipeline_requirements(pipeline, env), user_id
-            )
+            await record_requirements(org_id, dev_pipeline_key(project_id), pipeline_requirements(pipeline), user_id)
         except Exception as e:
             self.debug_message(f'The requirements of a validated pipeline were not recorded: {type(e).__name__}')
 
