@@ -250,9 +250,6 @@ class UsageSink:
                         'resource': resource,
                         'idempotency_key': key,
                         'description': resource,
-                        # The app the spec run was started for (None for
-                        # none): the account side pays its publisher from it
-                        'app_id': app_id,
                         # What the key hashes, readable: the publication
                         # breakdown groups the org's rows on these
                         'context': {
@@ -265,6 +262,11 @@ class UsageSink:
                         },
                     },
                 }
+                # The app the spec run was started for: the account side pays
+                # its publisher from it. Passed only when there is one, so a
+                # ledger that predates app attribution still takes the write
+                if app_id:
+                    pending['row']['app_id'] = app_id
             pending['amount'] += float(amount)
             pending['request_count'] += requests
 
@@ -1296,6 +1298,9 @@ class TaskMetrics:
                 # none), as the usage rows carry it
                 'app_id': self.app_id or None,
             }
+            # The app is passed only when there is one, so a ledger that
+            # predates app attribution still takes the write
+            app_kwargs = {'app_id': self.app_id} if self.app_id else {}
             for resource, description, amount in token_totals:
                 # A line attribution brought to zero still REPLACES the row an
                 # earlier report wrote, else the owner keeps paying what the
@@ -1314,7 +1319,7 @@ class TaskMetrics:
                     idempotency_key=idem_key,
                     context=context,
                     description=description,
-                    app_id=self.app_id or None,
+                    **app_kwargs,
                 )
                 # Bookkept only once the write is through: a zero replacement
                 # that failed stays eligible for the next report

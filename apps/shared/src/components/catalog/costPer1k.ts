@@ -52,7 +52,7 @@ export const COST_LABEL = 'Cost per 1,000 requests';
 export const COST_CAPTION = 'average across all customers, last full month';
 
 /** The hover text. */
-export const COST_TITLE = 'An all-in average. It includes the CPU used between requests. Shown only when the pipeline had more than 100 requests from 3 or more customers.';
+export const COST_TITLE = 'An all-in average. It includes the CPU used between requests. Shown only when the agent had more than 100 requests from 3 or more customers.';
 
 // =============================================================================
 // HELPERS

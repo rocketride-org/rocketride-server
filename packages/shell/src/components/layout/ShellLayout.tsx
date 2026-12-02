@@ -63,7 +63,7 @@ import { SignedOutScreen } from './SignedOutScreen';
 import { AuthPhase } from '../../types/connection';
 import { isFramedShell, tabSession, updateTabSession } from '../../util/devGate';
 import { explainUnbuiltApp, type UnbuiltAppText } from '../../util/unbuiltApp';
-import { awaitsSubscription } from '../../util/appServing';
+import { awaitsSubscription, checkoutFallback } from '../../util/appServing';
 
 /**
  * Whether the tab's auth phase demands the signed-out SURFACE instead of an
@@ -601,8 +601,8 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 	// A dismissed checkout must not leave the user on an app that has no
 	// bundle to show. The last active app that WAS served is remembered; when
 	// the checkout of the active, still-withheld app is closed without a
-	// purchase, the shell switches back to it, or home when there was none
-	// (the existing switch path: an id the server no longer has lands on home).
+	// purchase, the shell switches back to it while it is another app and is
+	// still served, else home (checkoutFallback).
 	const lastServedAppRef = useRef<string | null>(null);
 	useEffect(() => {
 		if (activeManifest && !awaitsSubscription(activeManifest)) lastServedAppRef.current = activeAppId;
@@ -611,9 +611,9 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 		const cm = ConnectionManager.getInstance();
 		return cm.on('shell:checkoutDismissed', ({ appId }: { appId: string }) => {
 			if (appId !== activeAppId || !awaitsSubscription(activeManifest)) return;
-			cm.emit('shell:switchApp', { appId: lastServedAppRef.current ?? '$HOME' });
+			cm.emit('shell:switchApp', { appId: checkoutFallback(lastServedAppRef.current, activeAppId, appManifest) });
 		});
-	}, [activeAppId, activeManifest]);
+	}, [activeAppId, activeManifest, appManifest]);
 
 	// --- Boot watchdog -------------------------------------------------------
 	// The client area must always resolve to SOMETHING — a mounted app, a load

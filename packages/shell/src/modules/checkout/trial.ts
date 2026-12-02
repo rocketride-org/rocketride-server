@@ -69,6 +69,21 @@ export function trialTerms(price: string): string {
 }
 
 /**
+ * The price after the trial, with the discount code that applies to it.
+ * A code that lasts forever sets the price after the trial; one that ends
+ * (once, or for some months) is said to end, since the list price follows.
+ *
+ * @param list - The list price as shown ("$20/mo").
+ * @param discounted - The discounted price as shown ("$10/mo"), or null when no code lowers the price.
+ * @param duration - The code's duration: 'forever', 'once' or 'repeating'.
+ * @returns "$10/mo", "$10/mo while the discount lasts, then $20/mo", or the list price.
+ */
+export function postTrialPrice(list: string, discounted: string | null, duration?: string | null): string {
+	if (discounted === null) return list;
+	return duration === 'forever' ? discounted : `${discounted} while the discount lasts, then ${list}`;
+}
+
+/**
  * The whole trial sentence, for the checkout.
  *
  * @param days - The trial length in days.

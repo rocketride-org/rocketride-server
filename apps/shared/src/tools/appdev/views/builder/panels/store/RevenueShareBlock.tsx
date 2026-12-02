@@ -18,11 +18,12 @@
  *
  * The block reads through the shell's connection. Until the name has shares
  * to read (no developer id yet, not connected, or the server has no answer),
- * it says so instead of showing a number.
+ * it says so instead of showing a number. A read that fails says that, with
+ * a Retry, rather than passing for a name with no shares.
  */
 
 import React, { useEffect, useState, CSSProperties } from 'react';
-import { LabelValue, useShellConnection } from 'shell';
+import { Banner, Button, LabelValue, useShellConnection } from 'shell';
 import { revenueShareLines } from './revenueShare';
 import type { RevenueShares } from './revenueShare';
 
@@ -79,7 +80,10 @@ export interface IRevenueShareBlockProps {
 export const RevenueShareBlock: React.FC<IRevenueShareBlockProps> = ({ appId, noun }) => {
 	const { client, isConnected } = useShellConnection();
 	// The answer for the name it was asked for; a name change drops the old answer.
-	const [answer, setAnswer] = useState<{ appId: string; shares: RevenueShares | null } | null>(null);
+	// `error` keeps a failed read apart from an answer with no shares.
+	const [answer, setAnswer] = useState<{ appId: string; shares: RevenueShares | null; error: string | null } | null>(null);
+	// Bumped by Retry, so the same name is asked again.
+	const [attempt, setAttempt] = useState(0);
 
 	useEffect(() => {
 		if (!client || !isConnected || !appId) return undefined;
@@ -88,19 +92,27 @@ export const RevenueShareBlock: React.FC<IRevenueShareBlockProps> = ({ appId, no
 		client.billing
 			.getShares(appId)
 			.then((shares) => {
-				if (current) setAnswer({ appId, shares });
+				if (current) setAnswer({ appId, shares, error: null });
 			})
 			.catch((err: unknown) => {
 				console.log('revenue share read failed:', err);
-				if (current) setAnswer({ appId, shares: null });
+				if (current) setAnswer({ appId, shares: null, error: err instanceof Error && err.message ? err.message : String(err) });
 			});
 		return () => {
 			current = false;
 		};
-	}, [client, isConnected, appId]);
+	}, [client, isConnected, appId, attempt]);
 
-	const shares = answer && answer.appId === appId ? answer.shares : null;
-	const settled = answer !== null && answer.appId === appId;
+	const mine = answer && answer.appId === appId ? answer : null;
+	const shares = mine?.shares ?? null;
+	const failed = mine?.error ?? null;
+	const settled = mine !== null;
+
+	/** Asks again: the block shows Loading until the new answer lands. */
+	const retry = (): void => {
+		setAnswer(null);
+		setAttempt((n) => n + 1);
+	};
 
 	return (
 		<div style={styles.block}>
@@ -113,6 +125,16 @@ export const RevenueShareBlock: React.FC<IRevenueShareBlockProps> = ({ appId, no
 						</LabelValue>
 					))}
 					<div style={styles.help}>Set by RocketRide for this {noun}. You cannot change it here. Net is what customers pay, less the card fee, refunds and disputes; both shares are paid once a month, 30 days after the month ends.</div>
+				</>
+			) : failed ? (
+				<>
+					<Banner variant="error">The shares could not be read: {failed}</Banner>
+					{/* A wrapper keeps the button its own width in the column. */}
+					<div>
+						<Button variant="secondary" small onClick={retry}>
+							Retry
+						</Button>
+					</div>
 				</>
 			) : (
 				<div style={styles.help}>{!appId ? `The shares show once your organization has a developer id and this ${noun} has a published name.` : settled ? `No shares to show yet. They are set by RocketRide when this ${noun} is listed.` : isConnected ? 'Loading…' : 'Connect to a server to see the shares.'}</div>

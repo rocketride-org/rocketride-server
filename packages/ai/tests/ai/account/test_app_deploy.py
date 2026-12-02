@@ -1858,6 +1858,28 @@ async def test_the_grant_names_the_versions_a_subscriber_alone_is_served(registr
 
 
 @pytest.mark.asyncio
+async def test_a_subscription_versions_icon_and_readme_are_named_for_everyone(registry, subscriptions):
+    """The store shows a subscription app's icon and readme to the people deciding whether to subscribe: the grant names both files."""
+    from ai.account.app_deploy import entitled_serving
+
+    _store_app(registry, 'subscription')
+    snapshot = registry.publishes[('acme.brandy', registry._key(AUD_PUBLIC))]['snapshot']
+    snapshot['iconPath'] = './icon.svg'
+    snapshot['readmePath'] = '/apps/acme.brandy/docs/READ ME.md'
+
+    grant = await entitled_serving(_outsider([]), 'acme.brandy')
+    assert grant.previews == {1: frozenset({'icon.svg', 'docs/READ ME.md'})}
+    anonymous = await entitled_serving(None, 'acme.brandy')
+    assert anonymous.previews == {1: frozenset({'icon.svg', 'docs/READ ME.md'})}
+    own = await entitled_serving(_info(), 'acme.brandy')
+    assert own.previews is None, 'nothing is withheld from the publisher, so nothing needs a preview'
+
+    snapshot['iconPath'] = '../escape.svg'
+    snapshot['readmePath'] = ''
+    assert (await entitled_serving(_outsider([]), 'acme.brandy')).previews is None
+
+
+@pytest.mark.asyncio
 async def test_a_failed_subscription_lookup_serves_nothing(registry, monkeypatch):
     """A lookup that fails is not a subscription: the bytes are withheld, never served on a guess."""
     _store_app(registry, 'subscription')

@@ -504,7 +504,9 @@ _subscription_allowed: dict = {}
 _VERSION_MISS_REFRACTORY = 5.0
 
 
-async def _version_dirs_for(token: str, kind: str, artifact_id: str, want: Optional[int] = None) -> dict:
+async def _version_dirs_for(
+    token: str, kind: str, artifact_id: str, want: Optional[int] = None, path: Optional[str] = None
+) -> dict:
     """Hard-expiry cached: registry version -> servable dir for a caller, per kind.
 
     SaaS resolves the caller's entitled set (anonymous = public only);
@@ -528,6 +530,10 @@ async def _version_dirs_for(token: str, kind: str, artifact_id: str, want: Optio
     confirmed and only for ``_SUBSCRIPTION_ALLOW_SECONDS``. So a refused
     caller who subscribes is served at once, and a cancelled one stops being
     served within seconds, whatever the verdict's age.
+
+    ``path`` is the file the caller asks for under ``want`` (``/``-joined
+    segments): a subscription version's icon and readme are served without
+    the subscription (``ServingGrant.previews``).
     """
     key = hashlib.sha256(f'{token}.{kind}.{artifact_id}'.encode('utf-8')).hexdigest()
     now = time.time()
@@ -539,7 +545,7 @@ async def _version_dirs_for(token: str, kind: str, artifact_id: str, want: Optio
         # key's current floor answers stale to keep the miss path from
         # becoming a per-request walk.
         if want is None or want in hit['dirs'] or now - hit['resolvedAt'] < hit['floor']:
-            return await _subscribed_dirs(hit, artifact_id)
+            return await _subscribed_dirs(hit, artifact_id, want, path)
 
     from ai.account.app_deploy import ServingGrant, entitled_serving, entitled_version_dirs, open_version_dirs
 
@@ -571,6 +577,7 @@ async def _version_dirs_for(token: str, kind: str, artifact_id: str, want: Optio
         'appId': artifact_id,
         'subscription': grant.subscription,
         'org': grant.org_id,
+        'previews': grant.previews or {},
     }
     # Bounded: expired first, then soonest-to-expire (the hard expiry makes
     # soonest-expiry the least recently resolved, so this is LRU-shaped).
@@ -581,10 +588,12 @@ async def _version_dirs_for(token: str, kind: str, artifact_id: str, want: Optio
             overflow = len(_version_dir_cache) - 4096
             for k in sorted(_version_dir_cache, key=lambda k: _version_dir_cache[k]['expiry'])[:overflow]:
                 _version_dir_cache.pop(k, None)
-    return await _subscribed_dirs(entry, artifact_id)
+    return await _subscribed_dirs(entry, artifact_id, want, path)
 
 
-async def _subscribed_dirs(entry: dict, artifact_id: str) -> dict:
+async def _subscribed_dirs(
+    entry: dict, artifact_id: str, want: Optional[int] = None, path: Optional[str] = None
+) -> dict:
     """One caller's servable map with the subscription asked: the versions a subscriber alone is served are withheld from anyone else.
 
     The verdict's own map is returned untouched when no version needs a
@@ -592,10 +601,15 @@ async def _subscribed_dirs(entry: dict, artifact_id: str) -> dict:
     answer). Otherwise the caller's org must hold the subscription now: a
     confirmation is remembered per (org, app) for
     ``_SUBSCRIPTION_ALLOW_SECONDS``, a refusal is not remembered at all.
+    A refused caller still gets ``want`` when ``path`` is that version's
+    icon or readme (``entry['previews']``): the store shows both to the
+    people deciding whether to subscribe.
 
     Args:
         entry: The caller's cached verdict (``_version_dir_cache``).
         artifact_id: The app's registry name.
+        want: The version the caller asks a file of, or None.
+        path: That file, as ``/``-joined segments under the serving dir.
 
     Returns:
         version -> serving dir of what may be served to this caller now.
@@ -616,7 +630,11 @@ async def _subscribed_dirs(entry: dict, artifact_id: str) -> dict:
         # Step 3: ask; only a confirmation is remembered
         if not await org_subscribed(org_id, artifact_id):
             _subscription_allowed.pop(allow_key, None)
-            return {version: path for version, path in entry['dirs'].items() if version not in gated}
+            served = {version: where for version, where in entry['dirs'].items() if version not in gated}
+            # Step 4: the icon and readme of a withheld version still serve
+            if want in gated and path and path in (entry.get('previews') or {}).get(want, ()):
+                served[want] = entry['dirs'][want]
+            return served
         if len(_subscription_allowed) > 4096:
             for stale in [k for k, at in _subscription_allowed.items() if now - at >= _SUBSCRIPTION_ALLOW_SECONDS]:
                 _subscription_allowed.pop(stale, None)
@@ -663,7 +681,9 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
     resolvers return.
     """
     _safe_segments(rest)
-    dirs = await _version_dirs_for(request.cookies.get(_APP_COOKIE, ''), kind, artifact_id, want=version)
+    dirs = await _version_dirs_for(
+        request.cookies.get(_APP_COOKIE, ''), kind, artifact_id, want=version, path='/'.join(rest)
+    )
     serving_dir = dirs.get(version)
     if not serving_dir:
         # Never stored: what refuses a caller now (no binding yet, no

@@ -1459,6 +1459,29 @@ def artifact_file_url(kind: str, artifact_id: str, version: int, path: Any) -> O
     space), ``/`` alone staying the separator, so the browser asks for the
     declared file and nothing less.
     """
+    parts = artifact_file_parts(kind, artifact_id, path)
+    if not parts:
+        return None
+    return f'{SERVING_PREFIX[kind]}/{artifact_id}/v{version}/' + '/'.join(quote(p, safe='') for p in parts)
+
+
+def artifact_file_parts(kind: str, artifact_id: str, path: Any) -> Optional[List[str]]:
+    """One manifest file path as the segments under a version's serving dir, or None.
+
+    The resolution ``artifact_file_url`` builds its URL from, unquoted: the
+    segments the versioned route receives (its ASGI path is decoded) when a
+    browser follows that URL. The serve gate compares against it to let a
+    subscription app's icon and readme through (``entitled_serving``).
+
+    Args:
+        kind: 'app' or 'pipe'.
+        artifact_id: The registry name.
+        path: The manifest's path for the file (relative, or the served
+            path under the id).
+
+    Returns:
+        The path's segments, or None when it is empty or unsafe.
+    """
     prefix = SERVING_PREFIX[kind]
     rel = str(path or '').strip().replace('\\', '/')
     if not rel:
@@ -1471,7 +1494,7 @@ def artifact_file_url(kind: str, artifact_id: str, version: int, path: Any) -> O
     parts = [p for p in rel.split('/') if p not in ('', '.')]
     if not parts or '..' in parts:
         return None
-    return f'{prefix}/{artifact_id}/v{version}/' + '/'.join(quote(p, safe='') for p in parts)
+    return parts
 
 
 def _audience_handle(conn: Any, audience: Dict[str, str]) -> str:
@@ -1807,11 +1830,18 @@ class ServingGrant(NamedTuple):
             long-lived verdict.
         org_id: The caller's org, whose subscription is the one to ask for
             ('' for an anonymous caller).
+        previews: For each version in ``subscription``, the files served to
+            anyone the version's bindings reach, subscribed or not: the
+            snapshot's icon and readme, as ``/``-joined segments under the
+            serving dir. The store, the pre-sign-in landing and checkout show
+            them to exactly the people deciding whether to subscribe. None
+            when no version needs a subscription.
     """
 
     dirs: Dict[int, str]
     subscription: FrozenSet[int] = frozenset()
     org_id: str = ''
+    previews: Optional[Dict[int, FrozenSet[str]]] = None
 
 
 async def org_subscribed(org_id: str, artifact_id: str) -> bool:
@@ -1915,6 +1945,8 @@ async def entitled_serving(info: Optional[Any], artifact_id: str, kind: str = 'a
     # binding (or the caller's own rail, below) serves without a subscription
     gated: set = set()
     open_versions: set = set()
+    # A gated version's icon and readme, served without the subscription
+    previews: Dict[int, set] = {}
     try:
         rows = await account.publish_list(org_id, kind, audiences)
     except Exception as exc:
@@ -1945,6 +1977,13 @@ async def entitled_serving(info: Optional[Any], artifact_id: str, kind: str = 'a
             # that names none, as the inventory reads it)
             if kind == 'app' and needs_subscription({**row, 'orgId': row.get('orgId') or org_id}, org_id):
                 gated.add(version)
+                # The same files the catalog links (resolve_app_pins): what a
+                # caller weighing the subscription is shown
+                snapshot = row.get('snapshot') or {}
+                for path_key in ('iconPath', 'readmePath'):
+                    parts = artifact_file_parts(kind, artifact_id, snapshot.get(path_key))
+                    if parts:
+                        previews.setdefault(version, set()).add('/'.join(parts))
             else:
                 open_versions.add(version)
 
@@ -1966,7 +2005,9 @@ async def entitled_serving(info: Optional[Any], artifact_id: str, kind: str = 'a
             if version and artifact_path:
                 dirs[version] = serving_dir_of(kind, artifact_path)
                 open_versions.add(version)
-    return ServingGrant(dirs, frozenset(gated - open_versions), org_id)
+    subscription = frozenset(gated - open_versions)
+    shown = {version: frozenset(files) for version, files in previews.items() if version in subscription}
+    return ServingGrant(dirs, subscription, org_id, shown or None)
 
 
 async def open_version_dirs(artifact_id: str, kind: str = 'app') -> Dict[int, str]:

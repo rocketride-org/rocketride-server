@@ -152,7 +152,7 @@ export const EarningsPanel: React.FC<IEarningsPanelProps> = ({ reads, refreshKey
 				field: 'publication',
 				rrType: 'string',
 				rrDefault: true,
-				rrDescription: 'Your published pipeline or app that earned, as developerId.name. Apps are marked App.',
+				rrDescription: 'Your published agent or app that earned, as developerId.name. Apps are marked App.',
 				headerSort: true,
 				formatter: (cell: CellComponent) => {
 					const row = cell.getRow().getData() as EarningsGridRow;
@@ -166,7 +166,7 @@ export const EarningsPanel: React.FC<IEarningsPanelProps> = ({ reads, refreshKey
 			},
 			{ title: 'Kind', field: 'kind', rrType: 'enum', rrDefault: true, rrDescription: 'Usage share: your share of the net value of the tokens customers used. Subscription: the net of the subscription payments for your work.', headerSort: true },
 			{ title: 'Requests', field: 'requests', rrType: 'number', rrDefault: true, rrDescription: 'Requests customers made to the publication in the month (usage rows).', hozAlign: 'right', headerHozAlign: 'right', headerSort: true, sorter: 'number', formatter: (cell: CellComponent) => formatCount(cell.getValue() as number) },
-			{ title: 'Tokens', field: 'units', rrType: 'number', rrDefault: true, rrDescription: 'Tokens the publication used for customers in the month (usage rows).', hozAlign: 'right', headerHozAlign: 'right', headerSort: true, sorter: 'number', formatter: (cell: CellComponent) => formatCount(cell.getValue() as number) },
+			{ title: 'Units', field: 'units', rrType: 'number', rrDefault: true, rrDescription: 'Units the publication used for customers in the month (usage rows), every resource added up: tokens, and minutes of video or audio.',hozAlign: 'right', headerHozAlign: 'right', headerSort: true, sorter: 'number', formatter: (cell: CellComponent) => formatCount(cell.getValue() as number) },
 			{ ...CENTS_COLUMN, title: 'Net value', field: 'valueCents', rrDescription: 'What customers paid for the tokens used (or for the subscription), less the card fee and refunds. The raw value is USD cents. Tokens a customer got free are worth $0.' },
 			{ title: 'Share of net', field: 'sharePct', rrType: 'number', rrDefault: true, rrDescription: 'Your share of the net value, in force when it was earned. Set by RocketRide.', hozAlign: 'right', headerHozAlign: 'right', headerSort: true, sorter: 'number', formatter: (cell: CellComponent) => `${cell.getValue() as number}%` },
 			{ ...CENTS_COLUMN, title: 'Earned', field: 'earnedCents', rrDescription: 'What you earned: your share of the net value, less anything a refund or dispute took back. The raw value is USD cents.' },
@@ -238,7 +238,7 @@ export const EarningsPanel: React.FC<IEarningsPanelProps> = ({ reads, refreshKey
 			{/* Earnings by month and publication — the grid IS the card. */}
 			<Card noBodyPadding>
 				<CardDataGrid<EarningsGridRow> title="Earnings by month and publication" columns={earningColumns} data={earningRows} noSearch emptyTitle={earnings.error ? 'Earnings could not be loaded' : earnings.loading ? 'Loading earnings…' : 'No earnings yet'} />
-				<p style={styles.note}>Usage paid with free tokens earns $0. You earn nothing on usage by your own organization. When your own app calls your own pipeline you earn one share, not two.</p>
+				<p style={styles.note}>Usage paid with free tokens earns $0. You earn nothing on usage by your own organization. When your own app calls your own agent you earn one share, not two.</p>
 			</Card>
 
 			{/* Payouts. */}

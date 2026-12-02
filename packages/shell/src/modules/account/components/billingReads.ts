@@ -269,7 +269,7 @@ const LOT_SOURCES: Record<string, string> = {
 const NO_GROUP: Record<Exclude<UsageGroupBy, 'detail'>, string> = {
 	user: 'Scheduled and unattended runs',
 	team: 'No team (organization)',
-	subject: 'Your own pipelines',
+	subject: 'Your own agents',
 	app: 'No app',
 };
 
@@ -330,6 +330,29 @@ export function utcDay(at: Date): string {
  */
 export function addDays(day: string, days: number): string {
 	return utcDay(new Date(Date.parse(`${day}T00:00:00Z`) + days * DAY_MS));
+}
+
+/**
+ * Milliseconds from an instant to just past the next UTC midnight: when a
+ * card left open reads the clock again to see the new day.
+ *
+ * @param now - The current instant.
+ * @returns The delay; one second past midnight, so a timer that wakes a hair early still sees the new day.
+ */
+export function msUntilNextUtcDay(now: Date): number {
+	return Date.parse(`${addDays(utcDay(now), 1)}T00:00:00Z`) - now.getTime() + 1000;
+}
+
+/**
+ * Whether a wire value is a bare day (`YYYY-MM-DD`) rather than an instant.
+ * A day is a UTC accounting day: shown as that day, never moved into the
+ * viewer's zone (midnight UTC is the evening before west of Greenwich).
+ *
+ * @param value - The wire value.
+ * @returns True for a bare day.
+ */
+export function isDayOnly(value: string): boolean {
+	return /^\d{4}-\d{2}-\d{2}$/.test(value.trim());
 }
 
 /**
@@ -665,7 +688,9 @@ export function dayBars(days: UsageDayTotal[], monthDay: string): DayBar[] {
 		bars.push({ day, dayOfMonth: index + 1, tokens: entry?.tokens ?? 0, requests: entry?.requests ?? 0, percent: 0 });
 	}
 	const peak = bars.reduce((max, bar) => Math.max(max, bar.tokens), 0);
-	if (peak > 0) for (const bar of bars) bar.percent = Math.round((bar.tokens / peak) * 100);
+	// At least 1 for a day with usage: rounded to 0 beside a far larger peak,
+	// it would draw like a day with none.
+	if (peak > 0) for (const bar of bars) bar.percent = bar.tokens > 0 ? Math.max(1, Math.round((bar.tokens / peak) * 100)) : 0;
 	return bars;
 }
 
@@ -713,6 +738,23 @@ export function burnStats(days: UsageDayTotal[], balanceTokens: number, now: Dat
 export function owedTokens(balances: Record<string, number> | null | undefined): number {
 	const tokens = balances?.[TOKEN_RESOURCE] ?? 0;
 	return tokens < 0 ? Math.ceil(-tokens) : 0;
+}
+
+/**
+ * What a top-up does about tokens already owed: the whole debt, how much of
+ * it the pack covers, and what is left over or still owed. A pack smaller
+ * than the debt goes wholly to it.
+ *
+ * @param owed - Tokens used past the balance (more than 0).
+ * @param granted - Tokens the pack grants, or null when the pack does not say.
+ * @returns The sentence for the top-up dialog.
+ */
+export function owedNotice(owed: number, granted: number | null): string {
+	const head = `You have used ${formatCount(owed)} tokens more than you had.`;
+	if (granted === null) return `${head} The tokens you buy pay for them first.`;
+	if (granted < owed) return `${head} All ${formatCount(granted)} tokens of this pack pay for them, and ${formatCount(owed - granted)} will still be owed.`;
+	const left = granted - owed;
+	return `${head} This pack pays for them first; ${left > 0 ? `${formatCount(left)} tokens will be left to use` : 'none will be left to use'}.`;
 }
 
 // =============================================================================

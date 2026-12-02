@@ -24,7 +24,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { awaitsSubscription, NOT_SERVED_STATUSES } from './appServing';
+import { awaitsSubscription, checkoutFallback, NOT_SERVED_STATUSES } from './appServing';
 
 test('a subscription app is withheld for every status the server does not serve', () => {
 	for (const appStatus of ['unsubscribed', 'past_due', 'canceled', 'incomplete']) {
@@ -52,4 +52,19 @@ test('an app under development, a deployed pin and an unknown app are not withhe
 	assert.equal(awaitsSubscription({ mode: 'subscription', appStatus: 'deployed' }), false);
 	assert.equal(awaitsSubscription({ mode: 'subscription' }), false);
 	assert.equal(awaitsSubscription(undefined), false);
+});
+
+test('a dismissed checkout goes back to an app still served, else home', () => {
+	const apps = [
+		{ id: 'acme.free', mode: 'free' },
+		{ id: 'acme.paid', mode: 'subscription', appStatus: 'subscribed' },
+		{ id: 'acme.lapsed', mode: 'subscription', appStatus: 'past_due' },
+	];
+	assert.equal(checkoutFallback('acme.free', 'acme.lapsed', apps), 'acme.free');
+	assert.equal(checkoutFallback('acme.paid', 'acme.lapsed', apps), 'acme.paid');
+	// The withheld app itself, an app withheld since, an app gone from the manifest, or none: home.
+	assert.equal(checkoutFallback('acme.lapsed', 'acme.lapsed', apps), '$HOME');
+	assert.equal(checkoutFallback('acme.lapsed', 'acme.other', apps), '$HOME');
+	assert.equal(checkoutFallback('acme.gone', 'acme.lapsed', apps), '$HOME');
+	assert.equal(checkoutFallback(null, 'acme.lapsed', apps), '$HOME');
 });

@@ -178,7 +178,7 @@ const AparaviApp: React.FC<ShellAppProps> = () => {
 		// and lives in the app's namespace, so a user whose organization has
 		// no developer id can run it
 		client
-			.use({ pipeline, useExisting: true, name: 'Aparavi AQL Chat', pipelineTraceLevel: 'full', appId: activeAppId })
+			.use({ pipeline, useExisting: true, name: 'Aparavi AQL Chat', pipelineTraceLevel: 'full', appId: activeAppId || undefined })
 			.then((result) => {
 				setPipelineToken(result.token);
 			})

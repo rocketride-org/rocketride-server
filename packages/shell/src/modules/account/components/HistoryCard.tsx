@@ -24,7 +24,7 @@ import { Button } from '../../../components/button/Button';
 import { CardDataGrid } from '../../../components/data-grid/CardDataGrid';
 import { badgeEl, mutedEl } from '../../../components/data-grid/defaults';
 import type { GridColumnDefinition } from '../../../components/data-grid/defaults';
-import { DETAIL_DAYS, formatCents, formatCount, historyRows } from './billingReads';
+import { DETAIL_DAYS, dayLabel, formatCents, formatCount, historyRows, isDayOnly } from './billingReads';
 import type { HistoryItem, HistoryRow, IBillingReads } from './billingReads';
 import { parseWireDate } from './shared';
 
@@ -142,11 +142,13 @@ export const HistoryCard: React.FC<IHistoryCardProps> = ({ reads, refreshKey }) 
 				field: 'when',
 				rrType: 'string',
 				rrDefault: true,
-				rrDescription: `When the line happened (UTC on the wire, shown in your local time). A month older than ${DETAIL_DAYS} days shows as one line per kind, named by the month.`,
+				rrDescription: `When the line happened (UTC on the wire, shown in your local time; a day of usage is its UTC day). A month older than ${DETAIL_DAYS} days shows as one line per kind, named by the month.`,
 				formatter: (cell: CellComponent) => {
 					const row = cell.getRow().getData() as HistoryRow;
 					// A rollup's `when` is already its month in words.
 					if (row.rollup || row.when === '--') return row.when;
+					// A day of usage is a UTC day, not an instant: in the viewer's zone its midnight could fall on the day before.
+					if (isDayOnly(row.when)) return dayLabel(row.when);
 					return parseWireDate(row.when).toLocaleString();
 				},
 			},

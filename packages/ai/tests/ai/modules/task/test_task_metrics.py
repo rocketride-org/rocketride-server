@@ -944,12 +944,17 @@ def test_a_row_carries_the_app_beside_the_callers_own_columns():
 
 
 def test_a_row_without_an_app_carries_none():
-    """A named pipe's usage, and a spec run for no app: app_id is present and None, in the row and its context."""
+    """A named pipe's usage, and a spec run for no app: the write has no app_id argument, and the context says None.
+
+    The argument is left out rather than passed as None so a ledger that
+    predates app attribution still takes the write (the server can land
+    before or after it).
+    """
     sink = task_metrics.UsageSink(post=None)
     sink.post(_usage(1), {'hold_time': 0.5})
     sink.post(_app_usage(app_id=''), {'tokens': 1.0})
     rows = [pending['row'] for pending in sink.pending.values()]
-    assert [row['app_id'] for row in rows] == [None, None]
+    assert ['app_id' in row for row in rows] == [False, False]
     assert [row['context']['app_id'] for row in rows] == [None, None]
     # The named pipe's key is the one it had before the app existed
     assert rows[0]['idempotency_key'] == _key()
@@ -963,13 +968,13 @@ def test_the_same_spec_for_two_apps_is_two_rows():
     sink.post(_app_usage('store.viewer'), {'tokens': 4.0})
     sink.post(_app_usage(''), {'tokens': 8.0})
     amounts = {
-        pending['row']['app_id']: (pending['amount'], pending['request_count']) for pending in sink.pending.values()
+        pending['row'].get('app_id'): (pending['amount'], pending['request_count']) for pending in sink.pending.values()
     }
     assert amounts == {'store.viewer': (5.0, 2), 'store.editor': (2.0, 1), None: (8.0, 1)}
 
 
 def test_the_write_is_handed_the_app(monkeypatch):
-    """The account's apply_usage receives app_id as its own argument, None included."""
+    """The account's apply_usage receives app_id as its own argument when there is an app, and no such argument otherwise."""
     writes = []
 
     async def post(**row):
@@ -980,24 +985,52 @@ def test_the_write_is_handed_the_app(monkeypatch):
     sink.post(_app_usage(), {'tokens': 2.0})
     sink.post(_usage(1), {'hold_time': 0.5})
     asyncio.run(sink.flush())
-    assert sorted((w['resource'], w['app_id']) for w in writes) == [('hold_time', None), ('tokens', 'store.viewer')]
-    assert all(
-        set(w)
-        == {
-            'org_id',
-            'user_id',
-            'team_id',
-            'resource',
-            'amount',
-            'idempotency_key',
-            'request_count',
-            'context',
-            'description',
-            'increment_id',
-            'app_id',
-        }
-        for w in writes
-    )
+    assert sorted((w['resource'], w.get('app_id')) for w in writes) == [
+        ('hold_time', None),
+        ('tokens', 'store.viewer'),
+    ]
+    base = {
+        'org_id',
+        'user_id',
+        'team_id',
+        'resource',
+        'amount',
+        'idempotency_key',
+        'request_count',
+        'context',
+        'description',
+        'increment_id',
+    }
+    assert sorted((w['resource'], set(w) - base) for w in writes) == [
+        ('hold_time', set()),
+        ('tokens', {'app_id'}),
+    ]
+
+
+def test_a_ledger_that_predates_app_attribution_takes_the_write_without_an_app():
+    """A write with no app passes no app_id, so an apply_usage without that parameter still takes it (either repo may land first)."""
+    writes = []
+
+    async def post(
+        *,
+        org_id,
+        user_id,
+        team_id,
+        resource,
+        amount,
+        idempotency_key,
+        request_count,
+        context,
+        description,
+        increment_id,
+    ):
+        writes.append(resource)
+        return True
+
+    sink = task_metrics.UsageSink(post=post)
+    sink.post(_usage(1), {'hold_time': 0.5})
+    asyncio.run(sink.flush())
+    assert writes == ['hold_time'] and not sink._unconfirmed
 
 
 def test_the_engine_debit_names_the_app_its_run_was_started_for(fake_psutil, no_gpu, monkeypatch):
@@ -1018,9 +1051,10 @@ def test_the_engine_debit_names_the_app_its_run_was_started_for(fake_psutil, no_
         status.tokens.cpu_utilization = 2.0
         asyncio.run(tm._report_to_billing_system())
 
-    assert [(row['app_id'], row['context']['app_id']) for row in rows] == [
-        ('store.viewer', 'store.viewer'),
-        (None, None),
+    # No app: no app_id argument at all, so an older ledger still takes the debit
+    assert [(row.get('app_id'), 'app_id' in row, row['context']['app_id']) for row in rows] == [
+        ('store.viewer', True, 'store.viewer'),
+        (None, False, None),
     ]
     # The owner who is debited is the same with and without an app
     assert [(row['org_id'], row['user_id'], row['team_id']) for row in rows] == [('org-1', 'user-a', 'team-1')] * 2

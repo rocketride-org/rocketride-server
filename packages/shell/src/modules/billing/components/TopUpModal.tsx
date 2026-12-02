@@ -29,6 +29,7 @@ import { Modal } from '../../../components/modal/Modal';
 import { Banner } from '../../../components/banner/Banner';
 import { PlanPicker, planAmount } from '../../checkout/PlanPicker';
 import type { CheckoutPlan } from '../../checkout/types';
+import { owedNotice } from '../../account/components/billingReads';
 
 // =============================================================================
 // STYLES
@@ -208,11 +209,7 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 					{/* Tokens already used past the balance come off this purchase first. */}
 					{owedTokens > 0 && (
 						<div style={S.owed}>
-							<Banner variant="info">
-								{granted !== null
-									? `${owedTokens.toLocaleString()} of these tokens pay for what you already used. ${Math.max(granted - owedTokens, 0).toLocaleString()} will be left to use.`
-									: `${owedTokens.toLocaleString()} of the tokens you buy pay for what you already used.`}
-							</Banner>
+							<Banner variant="info">{owedNotice(owedTokens, granted)}</Banner>
 						</div>
 					)}
 

@@ -50,9 +50,10 @@ import { formatDateValue } from '../../../components/data-grid/defaults';
 import type { CreditBalance, LedgerTransaction, PublicationUsage, TransactionsResult, UsageRollup } from '../types';
 import { publicationRows } from './publicationUsage';
 import type { PublicationRow } from './publicationUsage';
-import { BURN_DAYS, TOKEN_RESOURCE, addDays, burnStats, utcDay } from '../../account/components/billingReads';
+import { BURN_DAYS, TOKEN_RESOURCE, addDays, burnStats } from '../../account/components/billingReads';
 import type { IBillingReads, UsageDaysReply } from '../../account/components/billingReads';
 import { useBillingRead } from '../../account/components/useBillingRead';
+import { useUtcToday } from '../../account/components/useUtcToday';
 import { UsageCard } from '../../account/components/UsageCard';
 import { HistoryCard } from '../../account/components/HistoryCard';
 
@@ -220,6 +221,11 @@ const styles = {
 	/** Inset for the failed-read Banner inside the edge-to-edge leaderboard card. */
 	publicationError: {
 		padding: '12px 16px 0',
+	} as CSSProperties,
+
+	/** Space between a failed velocity read's Banner and the last good tiles under it. */
+	velocityError: {
+		marginBottom: 12,
 	} as CSSProperties,
 };
 
@@ -480,24 +486,33 @@ const SpendingVelocity: React.FC<{
  * loaded ledger page instead.
  */
 const DailyVelocity: React.FC<{ reads: IBillingReads; balance: CreditBalance | null; onAddCapacity?: () => void }> = ({ reads, balance, onAddCapacity }) => {
-	// One clock reading per mount; a balance update re-reads the days.
-	const now = useMemo(() => new Date(), []);
-	const today = utcDay(now);
-	const { data } = useBillingRead<UsageDaysReply>(() => reads.usageDays(addDays(today, -BURN_DAYS), today), [reads, balance, today]);
-	const stats = useMemo(() => (data ? burnStats(data.days, balance?.balances?.[TOKEN_RESOURCE] ?? 0, now) : null), [data, balance, now]);
+	// The UTC day, read again on each balance update and at midnight UTC, so
+	// the window always ends at today. The answer carries the day it was read
+	// for, and the rate is measured over that same window.
+	const today = useUtcToday(balance);
+	const { data, error } = useBillingRead<{ today: string; reply: UsageDaysReply }>(() => reads.usageDays(addDays(today, -BURN_DAYS), today).then((reply) => ({ today, reply })), [reads, balance, today]);
+	const stats = useMemo(() => (data ? burnStats(data.reply.days, balance?.balances?.[TOKEN_RESOURCE] ?? 0, new Date(`${data.today}T00:00:00Z`)) : null), [data, balance]);
 
-	// Nothing used lately: no rate to show, and nothing is running out.
-	if (!stats) return null;
+	// Nothing used lately and nothing failed: no rate to show, and nothing is running out.
+	if (!stats && !error) return null;
 
 	return (
 		<Card header="Spending Velocity">
-			<MiniContainer>
-				<MiniCard value={fmt(stats.dailyRate)} label="tokens / day" />
-				<MiniCard value={fmt(stats.burned)} label={`burned (last ${BURN_DAYS} days)`} />
-				<MiniCard value={stats.daysRemaining !== null ? <span style={stats.low ? styles.urgentValue : undefined}>{fmtInt(stats.daysRemaining)}</span> : '--'} label="days remaining" />
-			</MiniContainer>
+			{/* A failed read says so; the last good rate stays under it. */}
+			{error && (
+				<div style={stats ? styles.velocityError : undefined}>
+					<Banner variant="error">{error}</Banner>
+				</div>
+			)}
+			{stats && (
+				<MiniContainer>
+					<MiniCard value={fmt(stats.dailyRate)} label="tokens / day" />
+					<MiniCard value={fmt(stats.burned)} label={`burned (last ${BURN_DAYS} days)`} />
+					<MiniCard value={stats.daysRemaining !== null ? <span style={stats.low ? styles.urgentValue : undefined}>{fmtInt(stats.daysRemaining)}</span> : '--'} label="days remaining" />
+				</MiniContainer>
+			)}
 			{/* Low-capacity warning + top-up CTA: only when the balance runs out within a week. */}
-			{stats.low && (
+			{stats?.low && (
 				<div style={styles.urgentRow}>
 					<div style={styles.urgentText}>
 						Based on your current usage velocity, you will be running out of capacity soon. We suggest you upgrade your current plan or purchase more capacity to ensure

@@ -23,7 +23,7 @@ import { Banner } from '../../../components/banner/Banner';
 import { CardDataGrid } from '../../../components/data-grid/CardDataGrid';
 import { badgeEl, mutedEl } from '../../../components/data-grid/defaults';
 import type { GridColumnDefinition } from '../../../components/data-grid/defaults';
-import { formatCents, formatCount, lotRows } from './billingReads';
+import { TOKEN_RESOURCE, formatCents, formatCount, lotRows } from './billingReads';
 import type { IBillingReads, LotRow, TokenLot } from './billingReads';
 import { useBillingRead } from './useBillingRead';
 import { parseWireDate } from './shared';
@@ -78,7 +78,8 @@ export interface ITokenLotsCardProps {
  * @returns The card.
  */
 export const TokenLotsCard: React.FC<ITokenLotsCardProps> = ({ reads, refreshKey }) => {
-	const { data, error, loading } = useBillingRead<TokenLot[]>(() => reads.lots(), [reads, refreshKey]);
+	// Token lots only: lots of other resources (video or audio minutes) are not tokens and have no price per token.
+	const { data, error, loading } = useBillingRead<TokenLot[]>(() => reads.lots(TOKEN_RESOURCE), [reads, refreshKey]);
 	const rows = useMemo<LotRow[]>(() => lotRows(data ?? []), [data]);
 
 	// Typed columns per the DataGrid standard; no default sort, so the draw

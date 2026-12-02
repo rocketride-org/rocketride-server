@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planTrialDays, trialDaysOf, trialHeadline, trialSentence, trialTerms } from './trial';
+import { planTrialDays, postTrialPrice, trialDaysOf, trialHeadline, trialSentence, trialTerms } from './trial';
 import type { CheckoutPlan } from './types';
 
 const plan = (metadata: CheckoutPlan['metadata']): CheckoutPlan => ({
@@ -39,4 +39,12 @@ test('the trial is worded in full: length, price after, card, and how to avoid t
 	assert.equal(trialHeadline(14), '14-day free trial');
 	assert.equal(trialTerms('$20.00/mo'), 'then $20.00/mo; card required; cancel before the trial ends to avoid the charge');
 	assert.equal(trialSentence(14, '$20.00/mo'), '14-day free trial, then $20.00/mo; card required; cancel before the trial ends to avoid the charge');
+});
+
+test('the price after the trial is the discounted one while a code applies, the list price without one', () => {
+	assert.equal(postTrialPrice('$20/mo', '$10/mo', 'forever'), '$10/mo');
+	assert.equal(postTrialPrice('$20/mo', '$10/mo', 'repeating'), '$10/mo while the discount lasts, then $20/mo');
+	assert.equal(postTrialPrice('$20/mo', '$10/mo', 'once'), '$10/mo while the discount lasts, then $20/mo');
+	assert.equal(postTrialPrice('$20/mo', null, 'forever'), '$20/mo');
+	assert.equal(trialSentence(14, postTrialPrice('$20/mo', '$10/mo', 'forever')), '14-day free trial, then $10/mo; card required; cancel before the trial ends to avoid the charge');
 });

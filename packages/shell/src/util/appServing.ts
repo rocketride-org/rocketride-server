@@ -55,3 +55,23 @@ export const NOT_SERVED_STATUSES: readonly string[] = ['unsubscribed', 'past_due
 export function awaitsSubscription(entry: ServedEntry | undefined): boolean {
 	return !!entry && entry.mode === 'subscription' && NOT_SERVED_STATUSES.includes(entry.appStatus ?? '');
 }
+
+/**
+ * Where the shell goes when the checkout of a withheld app is closed without
+ * a purchase: back to the last app that was served, but only while it is
+ * another app and is still served. The remembered app can be the withheld
+ * one itself (it lost its subscription while open) or an app withheld since;
+ * switching to either would land on a bundle the server does not send, with
+ * the checkout already shown once. Home is always served.
+ *
+ * @param lastServed - The last active app that was served, or null for none.
+ * @param activeAppId - The withheld app whose checkout was closed.
+ * @param apps - The manifest entries, to see whether the remembered app is still served.
+ * @returns The app id to switch to, or '$HOME'.
+ */
+export function checkoutFallback(lastServed: string | null, activeAppId: string, apps: readonly (ServedEntry & { id: string })[]): string {
+	if (!lastServed || lastServed === activeAppId) return '$HOME';
+	const entry = apps.find((app) => app.id === lastServed);
+	// An app the manifest no longer has would land on home anyway.
+	return entry && !awaitsSubscription(entry) ? lastServed : '$HOME';
+}

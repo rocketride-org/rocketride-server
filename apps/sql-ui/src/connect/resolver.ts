@@ -229,6 +229,10 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 	const key = endpointKeyForConnection(conn);
 	const projectId = directProjectId(conn);
 	const nodeId = directNodeId(conn);
+	// The app at open time, not at revival: a revival after the shell switched
+	// apps restarts the same connection, so it stays attributed to the app
+	// that opened it.
+	const appId = activeAppId;
 	const start = async (): Promise<void> => {
 		const started = await client.use({
 			pipeline: {
@@ -242,7 +246,7 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 			useExisting: true,
 			ttl: DIRECT_TTL_SECONDS,
 			name: `SQL: ${conn.name}`,
-			...(activeAppId ? { appId: activeAppId } : {}),
+			...(appId ? { appId } : {}),
 		});
 		// The token slot carries the control id (C.22); the direct endpoint's
 		// "address" is that id, since tool() sends it in the same slot.

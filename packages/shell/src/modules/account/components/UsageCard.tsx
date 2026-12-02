@@ -32,9 +32,10 @@ import { ToggleGroup } from '../../../components/toggle-group/ToggleGroup';
 import { CardDataGrid } from '../../../components/data-grid/CardDataGrid';
 import { mutedEl } from '../../../components/data-grid/defaults';
 import type { GridColumnDefinition } from '../../../components/data-grid/defaults';
-import { DETAIL_DAYS, dayBars, dayLabel, daySummary, formatCount, groupTitle, hasViaApp, isBeforeDetail, monthOfDay, oldestDetailDay, periodLabel, periodOfDay, shiftPeriod, usageGridRows, utcDay, yesterdayUtc } from './billingReads';
+import { DETAIL_DAYS, dayBars, dayLabel, daySummary, formatCount, groupTitle, hasViaApp, isBeforeDetail, monthOfDay, oldestDetailDay, periodLabel, periodOfDay, shiftPeriod, usageGridRows, yesterdayUtc } from './billingReads';
 import type { DayBar, IBillingReads, UsageDayReply, UsageDaysReply, UsageGridRow, UsageGroupBy, UsageMonthReply } from './billingReads';
 import { useBillingRead } from './useBillingRead';
+import { useUtcToday } from './useUtcToday';
 
 // =============================================================================
 // STYLES
@@ -178,7 +179,7 @@ const GROUP_DESCRIPTIONS: Record<UsageGroupBy, string> = {
 	detail: 'The person whose runs used the tokens. A run with no caller (a schedule, a webhook, a listener) is listed as "Scheduled and unattended runs".',
 	user: 'The person whose runs used the tokens. A run with no caller (a schedule, a webhook, a listener) is listed as "Scheduled and unattended runs".',
 	team: 'The team the usage belongs to. Usage with no team is listed as "No team (organization)".',
-	subject: 'The published pipeline or app that served the requests, as developerId.name. Runs of your own pipelines name no publication.',
+	subject: 'The published agent or app that served the requests, as developerId.name. Runs of your own agents name no publication.',
 	app: 'The app the run was started for (the app passed its id with the run). Runs started outside an app name none.',
 };
 
@@ -238,8 +239,11 @@ const DailyChart: React.FC<{ bars: DayBar[]; day: string; onPick: (day: string) 
  * @returns The chart card (By day only) and the grid card.
  */
 export const UsageCard: React.FC<IUsageCardProps> = ({ reads, refreshKey }) => {
-	// One clock reading per mount: the default day and the picker's bounds.
-	const now = useMemo(() => new Date(), []);
+	// The UTC day, read again on each refresh and at midnight UTC, so a card
+	// left open across a day or a month's end asks for the new one. The day
+	// picked stays the user's: only the clock moves.
+	const today = useUtcToday(refreshKey);
+	const now = useMemo(() => new Date(`${today}T00:00:00Z`), [today]);
 	const [mode, setMode] = useState<UsageMode>('day');
 	// One row per user, team, publication and app answers "who used it" outright.
 	const [groupBy, setGroupBy] = useState<UsageGroupBy>('detail');
@@ -247,20 +251,25 @@ export const UsageCard: React.FC<IUsageCardProps> = ({ reads, refreshKey }) => {
 
 	// ── Reads ───────────────────────────────────────────────────────────────
 	// Each view asks only for what it shows; the other view's read is held.
+	// The grouped reads carry the grouping they were asked with: the hook
+	// keeps the last answer while the next loads, and rows of one grouping
+	// must never be drawn under another's columns.
 	const month = useMemo(() => monthOfDay(day), [day]);
-	const thisPeriod = periodOfDay(utcDay(now));
-	const dayRead = useBillingRead<UsageDayReply>(mode === 'day' ? () => reads.usageDay(day, groupBy) : null, [reads, refreshKey, mode, day, groupBy]);
+	const thisPeriod = periodOfDay(today);
+	const dayRead = useBillingRead<{ groupBy: UsageGroupBy; reply: UsageDayReply }>(mode === 'day' ? () => reads.usageDay(day, groupBy).then((reply) => ({ groupBy, reply })) : null, [reads, refreshKey, mode, day, groupBy]);
 	const daysRead = useBillingRead<UsageDaysReply>(mode === 'day' ? () => reads.usageDays(month.since, month.until) : null, [reads, refreshKey, mode, month.since]);
-	const monthRead = useBillingRead<UsageMonthReply>(mode === 'month' ? () => reads.usageMonth(shiftPeriod(thisPeriod, 1 - MONTHS_SHOWN), thisPeriod, groupBy) : null, [reads, refreshKey, mode, groupBy, thisPeriod]);
+	const monthRead = useBillingRead<{ groupBy: UsageGroupBy; reply: UsageMonthReply }>(mode === 'month' ? () => reads.usageMonth(shiftPeriod(thisPeriod, 1 - MONTHS_SHOWN), thisPeriod, groupBy).then((reply) => ({ groupBy, reply })) : null, [reads, refreshKey, mode, groupBy, thisPeriod]);
 
 	// ── Derived rows ────────────────────────────────────────────────────────
-	// A reply for another day (the one being replaced) is not this day's answer.
-	const dayReply = dayRead.data && dayRead.data.day.slice(0, 10) === day && !dayRead.error ? dayRead.data : null;
+	// A reply for another day or grouping (the one being replaced) is not this answer.
+	const dayReply = dayRead.data && dayRead.data.groupBy === groupBy && dayRead.data.reply.day.slice(0, 10) === day && !dayRead.error ? dayRead.data.reply : null;
+	const monthReply = monthRead.data && monthRead.data.groupBy === groupBy && !monthRead.error ? monthRead.data.reply : null;
 	const dayRows = useMemo<UsageGridRow[]>(() => usageGridRows(dayReply?.rows ?? [], groupBy), [dayReply, groupBy]);
-	const monthRows = useMemo<UsageGridRow[]>(() => usageGridRows(monthRead.error ? [] : (monthRead.data?.rows ?? []), groupBy), [monthRead.data, monthRead.error, groupBy]);
+	const monthRows = useMemo<UsageGridRow[]>(() => usageGridRows(monthReply?.rows ?? [], groupBy), [monthReply, groupBy]);
 	const bars = useMemo<DayBar[]>(() => dayBars(daysRead.data?.days ?? [], day), [daysRead.data, day]);
 	// The day is older than the server keeps in daily detail.
-	const beforeDetail = isBeforeDetail(day, now, dayRead.data?.detailUntil ?? daysRead.data?.detailUntil);
+	const detailUntil = dayRead.data?.reply.detailUntil ?? daysRead.data?.detailUntil;
+	const beforeDetail = isBeforeDetail(day, now, detailUntil);
 	const rows = mode === 'day' ? dayRows : monthRows;
 	const viaApp = hasViaApp(rows);
 
@@ -318,7 +327,7 @@ export const UsageCard: React.FC<IUsageCardProps> = ({ reads, refreshKey }) => {
 					aria-label="Day (UTC)"
 					style={styles.dayInput}
 					value={day}
-					max={utcDay(now)}
+					max={today}
 					// A cleared picker keeps the day it had: the grid always shows one day.
 					onChange={(event) => {
 						if (event.target.value) setDay(event.target.value);
@@ -354,7 +363,7 @@ export const UsageCard: React.FC<IUsageCardProps> = ({ reads, refreshKey }) => {
 						<Banner variant="info">
 							<div style={styles.bannerRow}>
 								<span style={styles.bannerText}>
-									Daily detail is kept for {DETAIL_DAYS} days, and {dayLabel(day)} is older than that: it starts on {dayLabel(dayRead.data?.detailUntil ?? daysRead.data?.detailUntil ?? oldestDetailDay(now))}. Older months show monthly totals under By month.
+									Daily detail is kept for {DETAIL_DAYS} days, and {dayLabel(day)} is older than that: it starts on {dayLabel(detailUntil ?? oldestDetailDay(now))}. Older months show monthly totals under By month.
 								</span>
 								<Button variant="secondary" small onClick={() => setMode('month')}>
 									Show by month

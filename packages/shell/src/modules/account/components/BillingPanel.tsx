@@ -591,7 +591,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 				<Banner variant="warning">
 					<div style={styles.owedRow}>
 						<span style={styles.owedText}>
-							You have used {formatCount(owed)} tokens more than you had. They were used by pipelines that were already running when your balance reached zero. Your next purchase pays for them first, and the rest is yours to use.
+							You have used {formatCount(owed)} tokens more than you had. They were used by agents that were already running when your balance reached zero. Your next purchase pays for them first, and the rest is yours to use.
 						</span>
 						{isSubscribed && (
 							<Button variant="primary" small onClick={handleAddCapacity}>

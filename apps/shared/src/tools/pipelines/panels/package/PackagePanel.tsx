@@ -626,7 +626,7 @@ function StoreSection(props: IPackagePanelProps): React.ReactElement {
 					</div>
 				)}
 				{/* What the publisher receives: read-only, set by RocketRide. */}
-				<RevenueShareBlock appId={publishedName} noun="pipeline" />
+				<RevenueShareBlock appId={publishedName} noun="agent" />
 			</Card>
 			{/* Plan record panel (stock DetailPanel): its Save writes the block through the document. */}
 			{planPanel && <PlanPanel open plan={planPanel.idx === null ? null : (plans[planPanel.idx] ?? null)} appName={project.name || project.project_id || 'this pipeline'} onSave={(p) => writePlans(planPanel.idx === null ? [...plans, p] : plans.map((x, i) => (i === planPanel.idx ? p : x)))} onRemove={planPanel.idx === null ? undefined : () => writePlans(plans.filter((_, i) => i !== planPanel.idx))} onClose={() => setPlanPanel(null)} />}

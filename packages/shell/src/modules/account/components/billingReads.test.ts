@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { addDays, burnStats, dayBars, dayLabel, daySummary, earningsGridRows, earningsStateLabel, formatCents, formatCount, hasViaApp, historyRows, isBeforeDetail, isFreeLot, lotOrderLabel, lotRows, monthOfDay, oldestDetailDay, owedTokens, payoutRows, periodLabel, periodOfDay, shiftPeriod, usageGridRows, usageName, yesterdayUtc } from './billingReads';
+import { addDays, burnStats, dayBars, dayLabel, daySummary, earningsGridRows, earningsStateLabel, formatCents, formatCount, hasViaApp, historyRows, isBeforeDetail, isDayOnly, isFreeLot, lotOrderLabel, lotRows, monthOfDay, msUntilNextUtcDay, oldestDetailDay, owedNotice, owedTokens, payoutRows, periodLabel, periodOfDay, shiftPeriod, usageGridRows, usageName, yesterdayUtc } from './billingReads';
 import type { EarningsRow, TokenLot, UsageRow } from './billingReads';
 
 const NOW = new Date('2026-11-19T10:00:00Z');
@@ -60,6 +60,18 @@ test('formatCount groups thousands and drops fractions', () => {
 test('yesterdayUtc is the last complete UTC day, across a month boundary too', () => {
 	assert.equal(yesterdayUtc(NOW), '2026-11-18');
 	assert.equal(yesterdayUtc(new Date('2026-12-01T00:30:00Z')), '2026-11-30');
+});
+
+test('msUntilNextUtcDay waits until just past the next UTC midnight', () => {
+	assert.equal(msUntilNextUtcDay(new Date('2026-11-30T23:59:00Z')), 61_000);
+	assert.equal(msUntilNextUtcDay(new Date('2026-11-19T00:00:00Z')), 24 * 60 * 60 * 1000 + 1000);
+});
+
+test('isDayOnly tells a bare day from an instant', () => {
+	assert.equal(isDayOnly('2026-11-30'), true);
+	assert.equal(isDayOnly('2026-11-30T00:00:00'), false);
+	assert.equal(isDayOnly('2026-10-25T08:15:55Z'), false);
+	assert.equal(isDayOnly('March 2026'), false);
 });
 
 test('addDays crosses months and years', () => {
@@ -149,7 +161,7 @@ test('a detail row names the user, team, publication and app, with the words for
 	assert.equal(row.publication, 'acme.invoiceReader');
 	assert.equal(row.viaApp, 'acme.invoiceDesk');
 	const [bare] = usageGridRows([usage({ key: '|||', label: '' })], 'detail');
-	assert.deepEqual([bare.name, bare.team, bare.publication, bare.viaApp], ['Scheduled and unattended runs', 'No team (organization)', 'Your own pipelines', '']);
+	assert.deepEqual([bare.name, bare.team, bare.publication, bare.viaApp], ['Scheduled and unattended runs', 'No team (organization)', 'Your own agents', '']);
 });
 
 test('daySummary names the app a detail row ran through', () => {
@@ -181,6 +193,12 @@ test('dayBars draws every day of the month, scaled to the largest, ignoring othe
 	assert.equal(bars[0].tokens, 0);
 });
 
+test('dayBars keeps a day with usage visible beside a far larger day, and a day with none empty', () => {
+	const bars = dayBars([{ day: '2026-11-18', tokens: 1000, requests: 4 }, { day: '2026-11-02', tokens: 1, requests: 1 }], '2026-11-18');
+	assert.equal(bars[1].percent, 1);
+	assert.equal(bars[0].percent, 0);
+});
+
 // ── Balance ──────────────────────────────────────────────────────────────
 
 test('burnStats averages the last seven complete days and flags a low balance', () => {
@@ -202,6 +220,13 @@ test('owedTokens is what was used past the balance', () => {
 	assert.equal(owedTokens({ tokens: -120 }), 120);
 	assert.equal(owedTokens({ tokens: 5600 }), 0);
 	assert.equal(owedTokens(null), 0);
+});
+
+test('owedNotice states the whole debt, what the pack covers, and what is left or still owed', () => {
+	assert.equal(owedNotice(120, 1000), 'You have used 120 tokens more than you had. This pack pays for them first; 880 tokens will be left to use.');
+	assert.equal(owedNotice(120, 100), 'You have used 120 tokens more than you had. All 100 tokens of this pack pay for them, and 20 will still be owed.');
+	assert.equal(owedNotice(120, 120), 'You have used 120 tokens more than you had. This pack pays for them first; none will be left to use.');
+	assert.equal(owedNotice(1200, null), 'You have used 1,200 tokens more than you had. The tokens you buy pay for them first.');
 });
 
 // ── History ──────────────────────────────────────────────────────────────

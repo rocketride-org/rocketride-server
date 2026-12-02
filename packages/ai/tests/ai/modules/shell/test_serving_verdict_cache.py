@@ -71,7 +71,8 @@ class _Account:
         return SimpleNamespace(userId='u1', organization=None, sysPermissions=[])
 
     async def get_apps_for_user(self, user_id, organizations, sys_perms=None):
-        return [{'id': app_id} for app_id in sorted(self.entitled)]
+        # A registry version, so the entry probe reaches the serving checks instead of stopping at "unpublished"
+        return [{'id': app_id, 'registryVersion': 1} for app_id in sorted(self.entitled)]
 
     async def get_public_apps(self):
         return []
@@ -93,7 +94,8 @@ def _setup(monkeypatch, account):
         # only to a subscriber (none unless a test names some)
         dirs = await entitled_version_dirs(info, artifact_id, kind)
         gated = frozenset(v for v in getattr(account, 'subscription_versions', ()) if v in dirs)
-        return app_deploy_mod.ServingGrant(dirs, gated, 'org-2')
+        previews = {v: frozenset(getattr(account, 'previews', ())) for v in gated} or None
+        return app_deploy_mod.ServingGrant(dirs, gated, 'org-2', previews)
 
     async def org_subscribed(org_id, artifact_id):
         account.subscription_questions = getattr(account, 'subscription_questions', 0) + 1
@@ -212,6 +214,11 @@ def test_a_subscription_app_is_not_served_without_the_subscription(monkeypatch):
 
     assert _dirs() == {}
     assert asyncio.run(shell_mod._app_entry_info('tok', 'app.x')) is None
+    account.subscribed = True
+    entry = asyncio.run(shell_mod._app_entry_info('tok', 'app.x'))
+    assert entry is not None and entry['entry'] == '/apps/app.x/v1/remoteEntry.js', (
+        'the probe answers once the subscription is active'
+    )
 
 
 def test_a_refusal_is_never_remembered_so_a_new_subscription_serves_at_once(monkeypatch):
@@ -242,6 +249,23 @@ def test_a_confirmed_subscription_answers_for_seconds_only(monkeypatch):
     clock.now += 0.2
     assert _dirs() == {}
     assert clock.now - 1_000_000.0 < shell_mod._APP_AUTH_TTL and account.authentications == 1
+
+
+def test_a_subscription_apps_icon_and_readme_serve_without_the_subscription(monkeypatch):
+    """The store, the landing and checkout show the icon and readme to people deciding whether to subscribe; the rest stays withheld."""
+    account = _Account()
+    account.subscription_versions = (1,)
+    account.previews = ('icon.svg', 'docs/README.md')
+    _setup(monkeypatch, account)
+
+    def ask(path):
+        return asyncio.run(shell_mod._version_dirs_for('tok', 'app', 'app.x', want=1, path=path))
+
+    assert ask('icon.svg') == SERVED
+    assert ask('docs/README.md') == SERVED
+    assert ask('remoteEntry.js') == {}
+    assert ask(None) == {}
+    assert _dirs() == {}, 'without a path nothing of the version is served'
 
 
 def test_an_app_served_without_a_subscription_asks_nothing(monkeypatch):

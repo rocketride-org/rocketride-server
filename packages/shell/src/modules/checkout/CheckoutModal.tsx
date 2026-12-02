@@ -20,7 +20,7 @@ import { Elements, PaymentElement, useStripe, useElements } from '@stripe/react-
 import { commonStyles } from '../../themes/styles';
 import { PlanPicker, planAmount } from './PlanPicker';
 import { grantSuccessLabel } from './successLabel';
-import { trialDaysOf, trialSentence } from './trial';
+import { postTrialPrice, trialDaysOf, trialSentence } from './trial';
 import { Banner } from '../../components/banner/Banner';
 import type { CheckoutModalProps, CheckoutPlan, PromoValidation } from './types';
 
@@ -411,6 +411,8 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ plan, subscriptionId, promo, 
 	// Discounted first-payment display when a discount code is applied
 	const discounted = promo ? discountedCents(plan, promo) : null;
 	const payLabel = discounted !== null ? formatCents(discounted, plan.currency) : planAmount(plan);
+	// The trial notice states the price the code leaves after the trial; a code that lowers nothing (a grant) leaves the list price.
+	const afterTrial = postTrialPrice(`${planAmount(plan)}${intervalSuffix(plan)}`, discounted !== null && discounted < (plan.amountCents || 0) ? `${payLabel}${intervalSuffix(plan)}` : null, promo?.duration);
 
 	// Stripe accepts `wallets.link: 'never'` at runtime, but stripe-js@5's
 	// PaymentWalletsOption omits the `link` key — widen the local option type
@@ -442,7 +444,7 @@ const PaymentForm: React.FC<PaymentFormProps> = ({ plan, subscriptionId, promo, 
 			{/* The trial, plainly: how long it is free, the price after, the card, the way out */}
 			{isTrial && (
 				<div style={S.trialNote}>
-					<Banner variant="info">{trialSentence(trialDays, `${planAmount(plan)}${intervalSuffix(plan)}`)}.</Banner>
+					<Banner variant="info">{trialSentence(trialDays, afterTrial)}.</Banner>
 				</div>
 			)}
 
