@@ -363,9 +363,10 @@ class _RecordingModelClient:
 
     def __init__(self, address):
         self.voices = []
+        self.metadata = {}
 
-    def load_model(self, repo, loader, options):
-        type(self).loaded.append(options['lang_code'])
+    def load_model(self, model_name, model_type, loader_options):
+        type(self).loaded.append(loader_options['lang_code'])
 
     def send_command(self, command, arguments):
         self.voices.append(arguments['inputs'][0]['voice'])
@@ -378,8 +379,11 @@ class _RecordingModelClient:
 def test_audio_tts_keeps_one_engine_per_language(monkeypatch, tmp_path):
     import os
 
-    module = importlib.import_module('nodes.audio_tts.IGlobal')
+    module = importlib.import_module('ai.common.models.audio.kokoro_loader')
     monkeypatch.setattr(module, 'get_model_server_address', lambda: 'ms:5590')
+    monkeypatch.setattr(
+        importlib.import_module('nodes.audio_tts.IGlobal'), 'get_model_server_address', lambda: 'ms:5590'
+    )
     monkeypatch.setattr(module, 'ModelClient', _RecordingModelClient)
     _RecordingModelClient.loaded = []
     glb = _control('nodes.audio_tts', 'audio_tts')
@@ -389,8 +393,8 @@ def test_audio_tts_keeps_one_engine_per_language(monkeypatch, tmp_path):
 
     # Two languages, two loaders; the second American voice reuses the first loader
     assert _RecordingModelClient.loaded == ['a', 'b']
-    assert glb._clients['a'].voices == ['af_heart', 'af_bella']
-    assert glb._clients['b'].voices == ['bf_emma']
+    assert glb._engines['a']._client.voices == ['af_heart', 'af_bella']
+    assert glb._engines['b']._client.voices == ['bf_emma']
     glb.endGlobal()
 
 
@@ -403,7 +407,7 @@ class _UnloadableModelClient:
         self.disconnected = False
         type(self).built.append(self)
 
-    def load_model(self, repo, loader, options):
+    def load_model(self, model_name, model_type, loader_options):
         raise ConnectionError('Model load failed: no kokoro loader')
 
     def disconnect(self):
@@ -412,8 +416,11 @@ class _UnloadableModelClient:
 
 
 def test_audio_tts_closes_a_client_whose_model_fails_to_load(monkeypatch):
-    module = importlib.import_module('nodes.audio_tts.IGlobal')
+    module = importlib.import_module('ai.common.models.audio.kokoro_loader')
     monkeypatch.setattr(module, 'get_model_server_address', lambda: 'ms:5590')
+    monkeypatch.setattr(
+        importlib.import_module('nodes.audio_tts.IGlobal'), 'get_model_server_address', lambda: 'ms:5590'
+    )
     monkeypatch.setattr(module, 'ModelClient', _UnloadableModelClient)
     _UnloadableModelClient.built = []
     glb = _control('nodes.audio_tts', 'audio_tts')
@@ -423,7 +430,7 @@ def test_audio_tts_closes_a_client_whose_model_fails_to_load(monkeypatch):
 
     # Each failed load closed its own connection, a failing close did not mask the load error, nothing was cached
     assert [client.disconnected for client in _UnloadableModelClient.built] == [True, True]
-    assert glb._clients == {}
+    assert glb._engines == {}
     glb.endGlobal()
 
 
@@ -433,19 +440,22 @@ class _SlowBritishModelClient(_RecordingModelClient):
     release = None
     entered = None
 
-    def load_model(self, repo, loader, options):
-        if options['lang_code'] == 'b':
+    def load_model(self, model_name, model_type, loader_options):
+        if loader_options['lang_code'] == 'b':
             type(self).entered.set()
             type(self).release.wait(5)
-        super().load_model(repo, loader, options)
+        super().load_model(model_name, model_type, loader_options)
 
 
 def test_audio_tts_a_slow_language_load_never_blocks_a_loaded_language(monkeypatch, tmp_path):
     import os
     from concurrent.futures import ThreadPoolExecutor
 
-    module = importlib.import_module('nodes.audio_tts.IGlobal')
+    module = importlib.import_module('ai.common.models.audio.kokoro_loader')
     monkeypatch.setattr(module, 'get_model_server_address', lambda: 'ms:5590')
+    monkeypatch.setattr(
+        importlib.import_module('nodes.audio_tts.IGlobal'), 'get_model_server_address', lambda: 'ms:5590'
+    )
     monkeypatch.setattr(module, 'ModelClient', _SlowBritishModelClient)
     _SlowBritishModelClient.loaded = []
     _SlowBritishModelClient.release = threading.Event()
