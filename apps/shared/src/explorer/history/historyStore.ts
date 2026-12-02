@@ -487,10 +487,10 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	 */
 	const hydrate = (): void => {
 		const stored = readStoredBag(seam.current()?.getPref(historyKey), readEntry, textField, limits);
-		const pendingKeys = Object.keys(bag);
-		bag = mergeStoredBag(bag, stored, base.ids, textField, limits);
-
 		const flags = readStoredFlags(seam.current()?.getPref(recordingKey));
+		const pendingKeys = Object.keys(bag);
+		// A switch-off made elsewhere while detached also drops the runs held for it.
+		bag = mergeStoredBag(takeStoredFlags({ bag, recording }, flags, base, unsavedRecording).bag, stored, base.ids, textField, limits);
 		base = { ids: idsOf(stored), flags };
 		// A switch flipped before the bridge mounted outranks the stored one —
 		// but only while it is still UNSAVED. Rebuilding from the stored flags

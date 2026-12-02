@@ -100,4 +100,26 @@ describe('history store — a write in flight', () => {
 			b.detach();
 		}
 	});
+
+	it('drops a run it still holds when the other realm switched recording off while it was detached', () => {
+		const partition = mirroredPartition();
+		const a = realm(partition.mirror());
+		const mirrorB = partition.mirror();
+		const b = realm(mirrorB);
+		let detachB = b.detach;
+		try {
+			// B detaches before its batch fires, so the run stays in its memory.
+			b.emitRun('private', { id: 'b1', sql: 'SELECT secret', at: 1, ms: 1, outcome: 'rows', rows: 1, kind: 'read' });
+			b.detach();
+			a.store.setRecording('private', false);
+			partition.deliver();
+			detachB = b.store.attachPrefs(mirrorB);
+			mock.timers.tick(300);
+			partition.deliver();
+			assert.deepEqual(partition.manager['sql.history'] ?? {}, {});
+		} finally {
+			a.detach();
+			detachB();
+		}
+	});
 });
