@@ -760,8 +760,8 @@ class AccountBase(ABC):
         Default implementation (both editions): call the data-core provisioner
         configured via server-side environment —
 
-            ROCKETRIDE_DB_BROKER_URL    the /provision endpoint URL
-            ROCKETRIDE_DB_BROKER_TOKEN  its Bearer token (from ASM/k8s; never
+            RR_DB_BROKER_URL    the /provision endpoint URL
+            RR_DB_BROKER_TOKEN  its Bearer token (from ASM/k8s; never
                                         hardcoded)
 
         Org scope sends ``{"tenant_id": client_id}`` (unchanged, so existing
@@ -792,14 +792,14 @@ class AccountBase(ABC):
             RuntimeError: the broker rejected the request (HTTP 409: the
                 database is retired or being deleted) or returned no DSN.
         """
-        broker_url = os.environ.get('ROCKETRIDE_DB_BROKER_URL', '').strip()
-        broker_token = os.environ.get('ROCKETRIDE_DB_BROKER_TOKEN', '').strip()
+        broker_url = os.environ.get('RR_DB_BROKER_URL', '').strip()
+        broker_token = os.environ.get('RR_DB_BROKER_TOKEN', '').strip()
         if not broker_url or not broker_token:
             missing = [
                 name
                 for name, value in (
-                    ('ROCKETRIDE_DB_BROKER_URL', broker_url),
-                    ('ROCKETRIDE_DB_BROKER_TOKEN', broker_token),
+                    ('RR_DB_BROKER_URL', broker_url),
+                    ('RR_DB_BROKER_TOKEN', broker_token),
                 )
                 if not value
             ]
@@ -869,7 +869,7 @@ class AccountBase(ABC):
         if scheme == 'http' and host in ('localhost', '127.0.0.1', '::1'):
             return
         raise RuntimeError(
-            f'ROCKETRIDE_DB_BROKER_URL must use https (got {scheme or "no"} scheme): '
+            f'RR_DB_BROKER_URL must use https (got {scheme or "no"} scheme): '
             'the broker token must never travel unencrypted; plain http is allowed only for localhost'
         )
 
