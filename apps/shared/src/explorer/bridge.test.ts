@@ -21,24 +21,61 @@
 // SOFTWARE.
 
 // =============================================================================
-// SQL BRIDGE — the controller and document sides of the tool channel
+// EXPLORER BRIDGE — the controller and document sides of the tool channel
 // =============================================================================
 //
 // Each side is driven over a fake channel that records what it sent and lets
-// the test deliver what the other side would. The connection list and the
-// active key are module singletons. A controller bridge stays subscribed to
-// the list for the life of the realm, so once one exists the reset before
-// each test is skipped and the tests below run in order against one list.
+// the test deliver what the other side would. The suite builds one bridge the
+// way SQL Explorer does (its stores, its sql.* op names), as the app builds
+// one per realm. Every controller bridge a test creates is disposed after it,
+// so the reset before each test always runs.
 // =============================================================================
 
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DevToolProps, ToolChannel } from 'shell';
 import type { RocketRideClient } from 'rocketride';
-import type { SavedSqlConnection } from '../src/connect';
-import { applySavedConnections, getSavedConnections, loadSavedConnections, resetSavedConnections } from '../src/connect';
-import { setActiveConnection } from '../src/navigation';
-import { attachSqlDocumentHost, createSidebarToolBridge, sendConnectionSave } from '../src/sqlBridge';
+import { createExplorerBridge } from './bridge';
+import type { ExplorerControllerBridge, ExplorerToolMountContext } from './bridge';
+import { createActiveKeyStore } from './navigation';
+import { serveEndpointOps } from './ops';
+import { createSavedConnectionsStore } from './savedConnections';
+
+/** SQL Explorer's two record shapes. */
+type SavedSqlConnection =
+	| { id: string; name: string; mode: 'pipeline'; address: string; pipelineName: string; nodeId: string }
+	| { id: string; name: string; mode: 'direct'; provider: string; config: Record<string, unknown> };
+
+const store = createSavedConnectionsStore<SavedSqlConnection>({ storePath: '.workspace/rocketride.sql.json', logPrefix: '[test]' });
+const active = createActiveKeyStore();
+const bridge = createExplorerBridge<SavedSqlConnection>({
+	store,
+	active,
+	serveOps: (channel) => serveEndpointOps(channel, { resolve: 'sql.resolveEndpoint', release: 'sql.releaseEndpoint' }, {
+		get: store.get,
+		resolve: async (_client, conn) => conn,
+		release: async () => undefined,
+	}),
+});
+
+const { apply: applySavedConnections, list: getSavedConnections, load: loadSavedConnections, reset: resetSavedConnections } = store;
+const setActiveConnection = active.set;
+const { attachDocumentHost: attachSqlDocumentHost, sendConnectionSave } = bridge;
+
+/** Controller bridges created by the running test, disposed after it. */
+const controllers: ExplorerControllerBridge<SavedSqlConnection>[] = [];
+
+/**
+ * Build a controller bridge that is disposed after the test.
+ *
+ * @param ctx - The mount's channel and documents.
+ * @returns The controller's bridge.
+ */
+function createSidebarToolBridge(ctx: ExplorerToolMountContext): ExplorerControllerBridge<SavedSqlConnection> {
+	const controller = bridge.createSidebarBridge(ctx);
+	controllers.push(controller);
+	return controller;
+}
 
 // =============================================================================
 // FAKES
@@ -133,6 +170,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	for (const controller of controllers.splice(0)) controller.dispose();
 	delete (globalThis as { document?: unknown }).document;
 });
 
@@ -215,6 +253,47 @@ describe('createSidebarToolBridge', () => {
 		await assert.rejects(fake.call('sql.resolveEndpoint', { connId: 'missing' }), /No saved connection 'missing'\./);
 		applySavedConnections([PIPE]);
 		await assert.rejects(fake.call('sql.resolveEndpoint', { connId: 'p1' }), /Not connected to a server\./);
+	});
+
+	it('stops publishing, committing and serving once disposed', async () => {
+		const fake = fakeChannel();
+		createSidebarToolBridge({ channel: fake.channel }).dispose();
+		applySavedConnections([PIPE]);
+		fake.deliverEvent('saveConnection', DIRECT);
+		assert.deepEqual(fake.published, []);
+		assert.deepEqual(getSavedConnections(), [PIPE]);
+		await assert.rejects(fake.call('sql.resolveEndpoint', { connId: 'p1' }), /no op sql\.resolveEndpoint/);
+	});
+});
+
+// =============================================================================
+// LOCAL BRIDGE
+// =============================================================================
+
+describe('createLocalSidebarBridge', () => {
+	it('reports a failed open as an open error and follows the active store', async () => {
+		const opened: string[] = [];
+		const local = bridge.createLocalSidebarBridge({
+			open: async (conn) => {
+				if (conn.mode === 'direct') throw new Error('pipeline start failed');
+				opened.push(conn.id);
+			},
+			openEditor: (editing) => opened.push(`editor:${editing?.id ?? 'new'}`),
+		});
+		const errors: string[] = [];
+		const keys: Array<string | null> = [];
+		local.subscribeError((message) => errors.push(message));
+		const off = local.subscribeActive((key) => keys.push(key));
+		local.openConnection(PIPE);
+		local.openConnection(DIRECT);
+		local.openConnectionEditor(null);
+		setActiveConnection('acme.p1:db_1');
+		off();
+		setActiveConnection(null);
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.deepEqual(opened, ['p1', 'editor:new']);
+		assert.deepEqual(errors, ['pipeline start failed']);
+		assert.deepEqual(keys, [null, 'acme.p1:db_1']);
 	});
 });
 

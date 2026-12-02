@@ -45,7 +45,7 @@ export { createSqlSession, probeSqlEndpoint } from './session';
 export {
 	loadSavedConnections, resetSavedConnections, useSavedConnections, useSavedConnectionsStatus,
 	upsertSavedConnection, newConnectionId, deleteSavedConnection, getSavedConnection,
-	applySavedConnections, subscribeSavedConnections, getSavedConnections, getSavedConnectionsStatus,
+	applySavedConnections, subscribeSavedConnections, getSavedConnections, getSavedConnectionsStatus, savedConnectionsStore,
 } from './savedConnections';
 export type { SavedSqlConnection, PipelineBoundConnection, DirectConnection, SavedConnectionsStatus } from './savedConnections';
 export { resolveEndpoint, setDirectAppId, endpointForConnection, endpointForOpenTool, releaseDirectEndpoint, endpointKeyForConnection, isDirectEndpointKey } from './resolver';

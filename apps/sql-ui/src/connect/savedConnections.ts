@@ -85,7 +85,7 @@ export type SavedSqlConnection = PipelineBoundConnection | DirectConnection;
  * developer id to build its address from. It is dropped from the loaded list
  * and said so; the next commit writes the list without it.
  */
-const store = createSavedConnectionsStore<SavedSqlConnection>({
+export const savedConnectionsStore = createSavedConnectionsStore<SavedSqlConnection>({
 	storePath: '.workspace/rocketride.sql.json',
 	logPrefix: '[sql-ui]',
 	accept: (conn) => {
@@ -96,24 +96,24 @@ const store = createSavedConnectionsStore<SavedSqlConnection>({
 });
 
 /** The OWNER realm's load (the realm that renders the sidebar list). */
-export const loadSavedConnections = store.load;
+export const loadSavedConnections = savedConnectionsStore.load;
 /** Resets the store on app unmount, unless another consumer still renders the list. */
-export const resetSavedConnections = store.reset;
+export const resetSavedConnections = savedConnectionsStore.reset;
 /** Applies the controller's published list as a read-only replica. */
-export const applySavedConnections = store.apply;
+export const applySavedConnections = savedConnectionsStore.apply;
 /** Plain subscription to the list; returns unsubscribe. */
-export const subscribeSavedConnections = store.subscribe;
+export const subscribeSavedConnections = savedConnectionsStore.subscribe;
 /** The current list. */
-export const getSavedConnections = store.list;
+export const getSavedConnections = savedConnectionsStore.list;
 /** The store's load status. */
-export const getSavedConnectionsStatus = store.status;
+export const getSavedConnectionsStatus = savedConnectionsStore.status;
 /** Inserts or replaces a connection by id; queued until the owner load. */
-export const upsertSavedConnection = store.upsert;
+export const upsertSavedConnection = savedConnectionsStore.upsert;
 /** Removes a connection from the list. */
-export const deleteSavedConnection = store.remove;
+export const deleteSavedConnection = savedConnectionsStore.remove;
 /** Looks a connection up by id. */
-export const getSavedConnection = store.get;
+export const getSavedConnection = savedConnectionsStore.get;
 /** Subscribes to the saved-connection list. */
-export const useSavedConnections = store.useList;
+export const useSavedConnections = savedConnectionsStore.useList;
 /** Subscribes to the list's load lifecycle. */
-export const useSavedConnectionsStatus = store.useStatus;
+export const useSavedConnectionsStatus = savedConnectionsStore.useStatus;

@@ -32,6 +32,7 @@
 
 import { Documents } from 'shell';
 import { NOOP_VFS } from 'shell';
+import { createEndpointUriReader, editorDocKey, parseEditorDocKey } from 'shared/explorer';
 import type { SqlEndpoint } from './connect';
 
 /** The app's Documents instance. Set by SqlApp on mount. */
@@ -132,10 +133,10 @@ export function endpointKeyFromUri(uri: string): string | null {
 /**
  * Extract the endpoint key from ANY SQL Explorer document URI, so the sidebar
  * schema tree stays bound while a query/table/design/diagram tab is active.
- * The key itself contains a colon (`address:nodeId`), so the suffixed
- * schemes strip exactly ONE trailing `:segment` instead of splitting on ':'.
+ * connection:/diagram: carry the key verbatim; query:/table:/design: append
+ * one `:segment` (seq, table, or draft name), stripped by the shared URI rule.
  *
- * That split is only sound because every suffix is colon-free: query and
+ * That rule is only sound because every suffix is colon-free: query and
  * design-draft suffixes are generated counters, and table names are
  * percent-encoded by {@link tableDataUri} / {@link designUri}
  * (encodeURIComponent escapes ':' as '%3A').
@@ -143,15 +144,10 @@ export function endpointKeyFromUri(uri: string): string | null {
  * @param uri - A document URI of any scheme.
  * @returns The endpoint key, or null for non-endpoint documents (landing doc).
  */
-export function endpointKeyFromAnyUri(uri: string): string | null {
-	const m = /^(connection|diagram|query|table|design):(.+)$/.exec(uri);
-	if (!m || !m[1] || !m[2]) return null;
-	// connection:/diagram: carry the key verbatim.
-	if (m[1] === 'connection' || m[1] === 'diagram') return m[2];
-	// query:/table:/design: append one `:segment` (seq, table, or draft name).
-	const cut = m[2].lastIndexOf(':');
-	return cut > 0 ? m[2].slice(0, cut) : null;
-}
+export const endpointKeyFromAnyUri = createEndpointUriReader({
+	verbatim: ['connection', 'diagram'],
+	suffixed: ['query', 'table', 'design'],
+});
 
 // Monotonic query-document counter — labels new query tabs Query 1, 2, ...
 let querySeq = 0;
@@ -269,27 +265,13 @@ export function connectionEditorIdFromUri(uri: string): string | null {
 
 /**
  * The HOST-document key for the connection editor (VS Code mounts each tool
- * document as its own editor panel; saved-connection ids are the other keys).
- *
- * @param connId - The connection being edited, or null for a new one.
- * @returns The docKey to pass to DevToolProps.documents.open.
+ * document as its own editor panel; saved-connection ids are the other keys):
+ * the shared `edit:` docKey family.
  */
-export function connectionEditorDocKey(connId: string | null): string {
-	return `edit:${connId ?? '*new*'}`;
-}
+export const connectionEditorDocKey = editorDocKey;
 
-/**
- * Parse a host docKey as a connection-editor key.
- *
- * @param docKey - A host-document key.
- * @returns The editing target ({ connId: null } = add), or null when the key
- *          names a connection workbench instead.
- */
-export function parseConnectionEditorDocKey(docKey: string): { connId: string | null } | null {
-	if (!docKey.startsWith('edit:')) return null;
-	const rest = docKey.slice('edit:'.length);
-	return { connId: rest === '*new*' ? null : rest };
-}
+/** Parse a host docKey as a connection-editor key (null = a workbench key). */
+export const parseConnectionEditorDocKey = parseEditorDocKey;
 
 /**
  * Build the URI for a connection's ER diagram document.

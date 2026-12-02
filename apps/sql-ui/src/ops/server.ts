@@ -12,19 +12,10 @@
 // arrives here: frames run it on their own realm client (sqlEnv.ts).
 // =============================================================================
 
-import { ConnectionManager, createToolOpServer } from 'shell';
+import { serveEndpointOps } from 'shared/explorer';
 import type { ToolChannel } from 'shell';
-import type { RocketRideClient } from 'rocketride';
 import { getSavedConnection, releaseDirectEndpoint, resolveEndpoint } from '../connect';
-import type { SqlOps } from './types';
-
-/** The realm's connected client, or throws the standard message. */
-function needRealmClient(): RocketRideClient {
-	const cm = ConnectionManager.getInstance();
-	const client = cm.getClient();
-	if (!client || !cm.isConnected()) throw new Error('Not connected to a server.');
-	return client;
-}
+import { SQL_ENDPOINT_OPS } from './types';
 
 /**
  * Serves the sql tool's ops on the controller mount.
@@ -33,14 +24,9 @@ function needRealmClient(): RocketRideClient {
  * @returns Dispose.
  */
 export function serveSqlOps(channel: ToolChannel): () => void {
-	const ops = createToolOpServer<SqlOps>(channel);
-	ops.serve('sql.resolveEndpoint', async ({ connId }) => {
-		const conn = getSavedConnection(connId);
-		if (!conn) throw new Error(`No saved connection '${connId}'.`);
-		return resolveEndpoint(needRealmClient(), conn);
+	return serveEndpointOps(channel, SQL_ENDPOINT_OPS, {
+		get: getSavedConnection,
+		resolve: resolveEndpoint,
+		release: releaseDirectEndpoint,
 	});
-	ops.serve('sql.releaseEndpoint', async ({ key }) => {
-		await releaseDirectEndpoint(needRealmClient(), key);
-	});
-	return () => ops.dispose();
 }

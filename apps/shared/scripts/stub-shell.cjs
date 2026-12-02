@@ -26,7 +26,11 @@
  * region; the section-source registry as a no-op),
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
- * serves and no copy can drift), and leaves every other export undefined,
+ * serves and no copy can drift), serves the tool-channel plumbing the
+ * explorer bridge drives (`typedToolChannel` as the shell's identity cast,
+ * the op client and server from the shell's pure toolOps source, and
+ * `ConnectionManager` as a realm with no connected client), and leaves every
+ * other export undefined,
  * matching what the tests already tolerate. Loaded via `--require` before
  * tsx starts resolving test files.
  *
@@ -45,6 +49,9 @@ const FORMAT_CATEGORY_SOURCE = path.join(
 	__dirname,
 	'../../../packages/shell/src/modules/desktop/formatCategory.ts',
 );
+
+/** The shell's op client and server source: pure, so the stub serves the real one. */
+const TOOL_OPS_SOURCE = path.join(__dirname, '../../../packages/shell/src/components/workspace/toolOps.ts');
 
 const stub = {
 	// Any style-fragment lookup yields an empty, spreadable object.
@@ -153,6 +160,28 @@ const stub = {
 	get formatCategory() {
 		// Loaded lazily: this preload runs before tsx registers, and tsx is what compiles the .ts source
 		return require(FORMAT_CATEGORY_SOURCE).formatCategory;
+	},
+	// The shell's typed channel view is a cast: the same channel object.
+	typedToolChannel: (channel) => channel,
+	// A realm with no connected client.
+	ConnectionManager: {
+		getInstance: () => ({ getClient: () => null, isConnected: () => false }),
+	},
+	/**
+	 * The shell's op server, read from its source on first use.
+	 *
+	 * @returns The real createToolOpServer.
+	 */
+	get createToolOpServer() {
+		return require(TOOL_OPS_SOURCE).createToolOpServer;
+	},
+	/**
+	 * The shell's op client, read from its source on first use.
+	 *
+	 * @returns The real createToolOpClient.
+	 */
+	get createToolOpClient() {
+		return require(TOOL_OPS_SOURCE).createToolOpClient;
 	},
 };
 

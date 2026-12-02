@@ -32,11 +32,13 @@
 // stays controller-owned — direct-mode temp pipelines are refcounted, and two
 // realms refcounting independently would tear down each other's endpoints.
 //
-// Own module (types only) so sqlEnv and sqlBridge can both import the
-// vocabulary without a cycle.
+// Own module (the vocabulary only) so sqlEnv and sqlBridge can both import
+// it without a cycle. The state topics and events are the shared explorer
+// bridge's.
 // =============================================================================
 
-import type { ToolOpMap, ToolOpSpec, ToolStateMap, ToolEventMap } from 'shell';
+import type { ToolOpMap, ToolOpSpec } from 'shell';
+import type { EndpointOpNames, ExplorerEventMap, ExplorerStateMap } from 'shared/explorer';
 import type { SqlEndpoint, SavedSqlConnection } from '../connect';
 
 /** The sql tool's op map — private to this tool. */
@@ -50,21 +52,17 @@ export interface SqlOps extends ToolOpMap {
 	'sql.releaseEndpoint': ToolOpSpec<{ key: string }, void>;
 }
 
+/** The wire names of the two lifecycle ops, for the shared endpoint ops. */
+export const SQL_ENDPOINT_OPS = {
+	resolve: 'sql.resolveEndpoint',
+	release: 'sql.releaseEndpoint',
+} as const satisfies EndpointOpNames & Record<keyof EndpointOpNames, keyof SqlOps>;
+
 /** The sql tool's state topics (controller → documents). */
-export interface SqlStateMap extends ToolStateMap {
-	/** The saved-connection list, replicated to every document realm. */
-	connections: SavedSqlConnection[];
-}
+export type SqlStateMap = ExplorerStateMap<SavedSqlConnection>;
 
 /** The sql tool's events. */
-export interface SqlEventMap extends ToolEventMap {
-	/** Editor save, handed to the controller realm to commit. */
-	saveConnection: SavedSqlConnection;
-	/** Open/resolve failure message, surfaced to the sidebar. */
-	openError: string;
-	/** The frame realm's active endpoint key (activeDocKey fallback). */
-	active: string | null;
-}
+export type SqlEventMap = ExplorerEventMap<SavedSqlConnection>;
 
 // Re-exported so op consumers get arg types without reaching into connect/.
 export type { SavedSqlConnection };
