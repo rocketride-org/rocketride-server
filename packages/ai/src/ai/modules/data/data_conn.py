@@ -35,6 +35,7 @@ from ai.common.dap import DAPConn
 from ai.common.cprofile_manager import profiler
 from ai.common.schema import Question, Doc, Answer
 from ai.web.metrics import metrics
+from ai.web.metrics.cpu import REQUEST_PIPES
 from rocketlib.process import HELD
 from .caller_context import set_pending_caller
 from rocketlib import (
@@ -744,6 +745,9 @@ class DataConn(DAPConn):
         # Step 1: no pipe was taken (the open failed before getPipe): nothing to bill
         if hold_started is None:
             return
+        # The request's pipe is back (or its putPipe failed): the engine no
+        # longer holds it for a request (R106)
+        REQUEST_PIPES.returned()
         # Step 2: the hold in milliseconds, less the queue wait the model
         # server reported inside this request, as a TIMER (float ms is what
         # bills against a metrics_conversions rate row); bytes as a counter;
@@ -1051,8 +1055,12 @@ class DataConn(DAPConn):
             # node's endInstance raising) still ends the request: its hold
             # is booked, its pool items go back and its tree closes
             if conn_pipe.pipe:
-                target = self._require_target()
                 try:
+                    # Inside the try: a target already gone (the endpoint torn
+                    # down) leaves no endpoint to put the pipe back into, but
+                    # the hold is still booked, the request's held-pipe count
+                    # released and its tree closed below
+                    target = self._require_target()
                     self._put_back(target, conn_pipe.pipe, conn_pipe.trace_id)
                     self.debug_message(f'Returned pipe {conn_pipe.pipe_id} to endpoint')
                 finally:
@@ -1269,8 +1277,14 @@ class DataConn(DAPConn):
                     # paying unit (plan 8.3), named for the thread beforehand
                     hold_started = time.perf_counter()
                     set_pending_caller(caller)
+                    # Held for a request from before getPipe until the hold
+                    # is booked after putPipe (_record_hold), R106
+                    REQUEST_PIPES.taking()
                     try:
                         pipe_instance = self._require_target().getPipe(trace_level)
+                    except BaseException:
+                        REQUEST_PIPES.returned()
+                        raise
                     finally:
                         set_pending_caller(None)
                     pipe_instance.caller = caller
@@ -1324,14 +1338,19 @@ class DataConn(DAPConn):
 
                     return pipe_id, trace_id
 
-                except Exception:
+                except BaseException:
                     # Clean up pipe if allocated. The pipe was HELD from getPipe
                     # to here, so the failed open books its hold like any other
-                    # (plan 8.1); a failure before the pipe was taken bills nothing
+                    # (plan 8.1); a failure before the pipe was taken bills nothing.
+                    # BaseException: a cancellation (or SystemExit) from node code
+                    # must not leak the pipe and leave the held-pipe count up (R106)
                     if pipe_instance:
                         # Read before putPipe: the slot may be re-stamped by
                         # another binding the moment it is back in the pool
-                        failed_trace_id = pipe_instance.traceId
+                        try:
+                            failed_trace_id = pipe_instance.traceId
+                        except Exception:
+                            failed_trace_id = None
                         try:
                             self._require_target().putPipe(pipe_instance)
                             self.debug_message(f'Returned pipe {pipe_instance.pipeId} due to error')
@@ -1955,18 +1974,31 @@ class DataConn(DAPConn):
         # hold is billed (plan 5.3, 8.1, 8.3)
         hold_started = time.perf_counter()
         set_pending_caller(caller)
+        # Held for a request from before getPipe until the hold is booked (R106)
+        REQUEST_PIPES.taking()
         try:
             pipe = self._target.getPipe((caller or {}).get('traceLevel'))
+        except BaseException:
+            REQUEST_PIPES.returned()
+            raise
         finally:
             set_pending_caller(None)
-        pipe.caller = caller
         try:
+            # Inside the try: stamping the caller or reading the traceId can
+            # raise, and the pipe is taken already, so it must still go back
+            # and its hold be booked (and the request's held-pipe count released)
+            pipe.caller = caller
             return self._exec_request(pipe.traceId, lambda: self._tool_exec(pipe, call, None))
         finally:
             # Read before putPipe: the slot may be re-stamped by another binding at once.
             # Its endInstance pass is the call's work, booked before the hold closes the tree;
-            # a put-back that fails still ends the request, and its error then propagates
-            trace_id = pipe.traceId
+            # a put-back that fails still ends the request, and its error then propagates.
+            # A traceId that cannot be read sends the pipe back unbound, its hold still booked
+            trace_id = None
+            try:
+                trace_id = pipe.traceId
+            except Exception as e:
+                self.debug_message(f'Borrowed pipe has no readable traceId at put-back: {e}')
             try:
                 self._put_back(self._target, pipe, trace_id)
             finally:

@@ -1647,6 +1647,86 @@ def test_usage_added_for_a_control_is_posted_at_the_next_report(fake_psutil, no_
     assert [p for p in posts if p[2] == 0] == []  # posted once
 
 
+def test_usage_for_a_control_with_no_request_yet_is_booked_to_the_controls_attribution(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """R90: a listener's own-loop provider calls have no request on the engine; they are booked, not dropped."""
+    tm, _, posts = _engine_metrics(fake_psutil, {}, shared=False)
+    asked = []
+    tm._attribute_control = lambda key: asked.append(key) or (_owned_by(key) if key == 'listener' else None)
+
+    assert tm.add_control_usage('listener', timers={'gpu_compute': 100.0}) is True
+    assert tm.add_control_usage('listener', timers={'gpu_compute': 100.0}) is True  # known from now on
+    assert tm.add_control_usage('nobody', timers={'gpu_compute': 100.0}) is False  # not a control
+    _report(tm, monkeypatch)
+
+    assert asked == ['listener', 'nobody']
+    assert posts == [('listener', {'tokens': 1.0}, 0)]  # 200 ms at 0.005 tokens/ms, under its own row
+
+
+def test_a_shared_engines_status_shows_the_viewers_own_share(fake_psutil, no_gpu, monkeypatch):
+    """R107: each control's status shows what it was charged (its tree's GPU, its CPU share), not the sum."""
+    tm, status, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
+    snapshot = _snapshot(1000.0, 0.0, t1=(200.0, 0.0, 0.0, True), t2=(800.0, 0.0, 0.0, False))
+    snapshot['traces']['1']['timers']['gpu_compute'] = 200.0  # A's request ran 200 ms on the GPU
+    tm.merge_subprocess_metrics(snapshot)
+    _report(tm, monkeypatch)
+
+    a, b = tm.control_tokens('a'), tm.control_tokens('b')
+    assert a['cpu_utilization'] == pytest.approx(0.2) and a['gpu_inference'] == pytest.approx(1.0)
+    assert a['total'] == pytest.approx(1.2)
+    assert b['cpu_utilization'] == pytest.approx(0.8) and b['gpu_inference'] == 0.0 and b['total'] == pytest.approx(0.8)
+    assert status.tokens.cpu_utilization == pytest.approx(1.0)  # the engine's own view: the sum
+    assert tm.control_tokens('nobody') is None
+
+
+def test_a_share_whose_control_has_no_org_is_not_in_the_tasks_tokens(fake_psutil, no_gpu, monkeypatch):
+    """R107, N2: the sink drops a share with no org to charge; the task's tokens and that control's status leave it out."""
+    tm, status, _ = _engine_metrics(fake_psutil, {})
+    tm.usage_sink = task_metrics.UsageSink(post=AsyncMock())
+    orgless = task_metrics.TraceUsage(control_key='b', billing=SimpleNamespace(org_id='', user_id='u-b', team_id=''))
+    tm._attribute = lambda trace_id: {1: _owned_by('a'), 2: orgless}.get(trace_id)
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(500.0, 0.0, 0.0, False), t2=(500.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+
+    (pending,) = tm.usage_sink.pending.values()  # only A's share reached a row
+    assert pending['row']['user_id'] == 'user-a' and pending['amount'] == pytest.approx(0.5)
+    assert status.tokens.cpu_utilization == pytest.approx(0.5)  # B's 0.5 was charged to nobody
+    assert tm.control_tokens('b')['total'] == 0.0
+
+
+def test_a_control_that_released_the_engine_is_forgotten_once_its_usage_is_posted(fake_psutil, no_gpu, monkeypatch):
+    """A long-lived shared engine keeps no entry per caller it ever served; a control still holding it keeps its own."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b', 3: 'a'})
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(500.0, 0.0, 0.0, False), t2=(500.0, 0.0, 0.0, True)))
+    tm.release_control('a')  # its tree 1 is still open
+    tm.release_control('b')  # its tree closed; its last window is not split yet
+    tm.add_control_usage('b', timers={'gpu_compute': 100.0})
+    _report(tm, monkeypatch)
+
+    assert set(tm._controls) == {'a'}  # B's share and added usage are posted, then B goes; A's tree is open
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.5, 'b': 0.5 + 0.5})
+    tm.merge_subprocess_metrics(_snapshot(1500.0, 0.0, t1=(700.0, 0.0, 0.0, True)))
+    _report(tm, monkeypatch)
+    assert tm._controls == {}
+
+    # A claim that lands late for a control that ended is posted, and its entry goes with the next report
+    tm.merge_subprocess_metrics(_snapshot(1500.0, 0.0, t3=(10.0, 0.0, 0.0, True)))
+    assert 'a' in tm._controls and tm._controls['a'].ended
+    _report(tm, monkeypatch)
+    assert tm._controls == {}
+
+
+def test_a_control_that_holds_the_engine_again_keeps_its_entry(fake_psutil, no_gpu, monkeypatch):
+    tm, _, _ = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(500.0, 0.0, 0.0, True)))
+    tm.release_control('a')
+    tm.hold_control('a')
+    _report(tm, monkeypatch)
+
+    assert set(tm._controls) == {'a'} and tm.control_tokens('a')['cpu_utilization'] == pytest.approx(1.0)
+
+
 def test_a_share_posted_with_no_request_leaves_the_request_count_alone():
     sink = task_metrics.UsageSink(post=AsyncMock())
     usage = _owned_by('a')
@@ -1718,6 +1798,51 @@ def test_a_health_line_goes_out_once_per_report(fake_psutil, no_gpu, monkeypatch
     _report(tm, monkeypatch)  # no CPU since the last report
 
     assert len(lines) == 1
+
+
+def _with_unheld(snapshot, unheld_ms):
+    """A snapshot whose engine block also carries the busy CPU counted while no request held a pipe."""
+    snapshot['engine']['unheld_busy_ms'] = unheld_ms
+    return snapshot
+
+
+def test_a_busy_window_open_with_no_request_pipe_held_puts_a_line_on_the_ops_stream(fake_psutil, no_gpu, monkeypatch):
+    """R106: 400 ms counted busy while the engine held no pipe for a request: a pipe nobody put back."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    lines = _ops_lines(tm)
+    tm.merge_subprocess_metrics(_with_unheld(_snapshot(1000.0, 0.0, t1=(900.0, 0.0, 0.0, False)), 400.0))
+    _report(tm, monkeypatch)
+
+    assert lines == [('cpu_busy_unheld', {'unheldBusyMs': 400.0, 'engineCpuMs': 1000.0})]
+    assert _cpu_shares(posts) == pytest.approx({'a': 1.0})  # a diagnostic: the billing is unchanged
+
+    tm.merge_subprocess_metrics(_with_unheld(_snapshot(1500.0, 0.0, t1=(1400.0, 0.0, 0.0, False)), 400.0))
+    _report(tm, monkeypatch)
+    assert len(lines) == 1  # nothing more counted with no pipe held: no second line
+
+
+def test_no_busy_window_line_on_an_engine_that_takes_pipes_of_its_own(fake_psutil, no_gpu, monkeypatch):
+    """A listener's or a scan's engine holds pipes no request holds: its own work, not a pipe left out."""
+    tm, _, _ = _engine_metrics(fake_psutil, {}, shared=False)
+    tm._own_pipes = True
+    lines = _ops_lines(tm)
+    tm.merge_subprocess_metrics(_with_unheld(_snapshot(900.0, 0.0), 800.0))
+    _report(tm, monkeypatch)
+
+    assert lines == []
+
+
+def test_busy_cpu_with_no_request_pipe_held_while_starting_up_puts_no_line(fake_psutil, no_gpu, monkeypatch):
+    """What the engine counted before its CPU's starting point is startup: taken as seen, never judged."""
+    tm, _, _ = _engine_metrics(fake_psutil, {}, start=False)
+    lines = _ops_lines(tm)
+    tm.merge_subprocess_metrics(_with_unheld(_snapshot(0.0, 0.0), 500.0))
+    tm.set_service_up(True)
+    tm.merge_subprocess_metrics(_with_unheld(_snapshot(0.0, 0.0), 500.0))
+    tm.merge_subprocess_metrics(_with_unheld(_snapshot(900.0, 0.0), 550.0))
+    _report(tm, monkeypatch)
+
+    assert lines == []  # 50 ms since the starting point: under the line's floor
 
 
 def test_a_failed_health_line_is_logged_and_the_report_still_bills(fake_psutil, no_gpu, monkeypatch):

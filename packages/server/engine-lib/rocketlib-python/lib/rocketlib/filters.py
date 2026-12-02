@@ -244,9 +244,12 @@ class IEndpointBase:
         Processes, threads and event loops for engine-level work: a listener's connection, a source's scan.
 
         Engine-level work belongs to no binding, so what it starts is
-        charged to no request; on its own engine (a listener's, a scan's) the
-        owner pays it with the rest of the engine. Work inside a binding uses
-        the instance's own ``self.process``.
+        charged to no request. On its own engine (a listener's, a scan's) the
+        owner pays for it as for the rest of the engine: the engine's own CPU
+        only while a pipe is out (a binding, a scan's item), so a listener's
+        connection loop between bindings is not charged, and all of the CPU
+        of the child processes it starts. Work inside a binding uses the
+        instance's own ``self.process``.
         """
         from .process import process_api_of
 

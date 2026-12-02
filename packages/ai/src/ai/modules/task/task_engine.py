@@ -2741,6 +2741,50 @@ class TaskEngine(DAPBase):
             app_id=owner.app_id,
         )
 
+    def _attribute_control(self, control_key: str) -> Optional[TraceUsage]:
+        """
+        Who pays for usage booked on a control that has no request on this engine yet (R90).
+
+        A listener's own loop calls its provider through the egress proxy
+        with no request open; that usage is the control's, paid by the same
+        attribution its requests' trees are claimed with (``cmd_data._claim``).
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            A fresh accumulator seeded with the control's attribution, or None
+            when no such control is registered.
+        """
+        try:
+            control = self._server.control_by_key(control_key)
+        except TaskError:
+            return None
+        team, version = control.publication()
+        return TraceUsage(
+            control_key=control.key,
+            billing=control.billing,
+            address=control.address,
+            rung=control.rung or '',
+            team=team,
+            version=version,
+            app_id=control.app_id,
+        )
+
+    def control_tokens(self, control_key: str) -> Optional[Dict[str, Any]]:
+        """
+        What one control was charged on this engine so far, in the status's token shape (R107).
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            A ``TASK_TOKENS`` body, or None when this launch has no metrics or
+            the control has nothing on it.
+        """
+        metrics = self._task_metrics
+        return metrics.control_tokens(control_key) if metrics is not None else None
+
     def _on_metrics_updated(self) -> None:
         """
         Handle metrics update notification from TaskMetrics.
@@ -3239,7 +3283,8 @@ class TaskEngine(DAPBase):
             control = self._server.control_by_key(key)
         except Exception:
             return body
-        return control.project_status(body, self.shared)
+        # A shared engine's holder sees its own share of the tokens (R107)
+        return control.project_status(body, self.shared, tokens=self.control_tokens(key) if self.shared else None)
 
     async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
         """
@@ -3848,13 +3893,14 @@ class TaskEngine(DAPBase):
 
         Returns:
             True when booked. False when this launch has no metrics (not started
-            yet, ended, or their start failed) or the metrics dropped it (no
-            request of the control on this launch yet), so nothing was booked.
+            yet, ended, or their start failed) or the metrics dropped it (the
+            control is not registered), so nothing was booked.
         """
         metrics = self._task_metrics
         if metrics is None:
             return False
-        # The metrics drop usage for a control with no request on this launch yet
+        # A control with no request on this launch yet is booked under its own
+        # attribution (_attribute_control): a listener's own-loop calls (R90)
         return metrics.add_control_usage(control_key, timers=timers, counters=counters)
 
     @property
@@ -3889,6 +3935,10 @@ class TaskEngine(DAPBase):
 
         # Step 2: a new hold is activity: it restarts the engine's inactivity timer
         self.note_activity(time.monotonic())
+
+        # Step 3: the metrics keep what the control used here while it holds the engine
+        if self._task_metrics is not None:
+            self._task_metrics.hold_control(control_key)
 
     def age_hold(self, control_key: str) -> None:
         """
@@ -3930,9 +3980,12 @@ class TaskEngine(DAPBase):
         held = control_key in self._holds
         self._holds.pop(control_key, None)
 
-        # Step 2: a hold that went is what the proxy's cache must not outlive
+        # Step 2: a hold that went is what the proxy's cache must not outlive,
+        # and what the metrics forget once everything it used is posted
         if held:
             self._server.egress_forget_control(control_key)
+            if self._task_metrics is not None:
+                self._task_metrics.release_control(control_key)
         return len(self._holds)
 
     def debug_task_message(self, title: str, reason: Optional[str] = None) -> None:
@@ -4106,9 +4159,15 @@ class TaskEngine(DAPBase):
         were attributed) is its owner's: the starting control's user, team
         and org, for the app that control's spec run was started for (the
         engine key holds the app, so every control here runs for it). A
-        SHARED engine has no owner: it reports no identity and
-        writes no remainder debit; its callers' cost rides the per-request
-        usage rows alone (plan 8.3; the remainder is plan 15 item 21, open).
+        SHARED engine has no owner: it reports no identity and writes no
+        remainder debit. Its callers' cost rides their usage rows (plan 8.3):
+        each request's own tree, and at every report each control's share of
+        the engine's CPU (its own child processes' CPU, then the rest by its
+        requests' thread CPU). The CPU of the ``getPipe`` call itself (the
+        credit gate, and on a fresh slot the node module's first import and
+        the native ``beginFilterInstance``) runs before the request's
+        stopwatch: it is in that rest, split by share, when another pipe is
+        out, and unmeasured when none is (R101).
 
         Returns:
             The keyword arguments naming the engine to its metrics.
@@ -4361,6 +4420,8 @@ class TaskEngine(DAPBase):
                     task_status=self._status,
                     on_update_callback=self._on_metrics_updated,
                     attribute=self._attribute_trace,
+                    attribute_control=self._attribute_control,
+                    own_pipes=bool(self.self_driven),
                     ops=self._emit_ops,
                     **self._metrics_identity(),
                 )

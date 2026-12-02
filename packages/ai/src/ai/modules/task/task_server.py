@@ -3742,8 +3742,9 @@ class TaskServer(DAPBase):
         that has ended, or whose control no longer holds it, gets nothing
         booked. Its ``TaskMetrics`` converts the counters at their rates in
         its next report; with no rate row (none is seeded for these names),
-        they convert to nothing, and a control with no request on that engine
-        yet has them dropped there.
+        they convert to nothing. A control with no request on that engine yet
+        (a listener's own loop calling its provider) has them booked under
+        its own attribution (R90).
 
         Args:
             traffic: What the request moved.
@@ -3766,7 +3767,7 @@ class TaskServer(DAPBase):
         if counters and not engine.add_control_usage(traffic.control_id, counters=counters):
             debug(
                 f'[egress] Usage for control {traffic.control_id} dropped: '
-                f'engine launch {traffic.engine_id} has no metrics'
+                f'engine launch {traffic.engine_id} has no metrics, or the control is not registered'
             )
 
     def _egress_credential(

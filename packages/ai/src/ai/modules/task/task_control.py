@@ -1722,21 +1722,26 @@ class TaskControl:
             out[target or node_id] = values
         return out
 
-    def project_status(self, status: Dict[str, Any], shared: bool) -> Dict[str, Any]:
+    def project_status(
+        self, status: Dict[str, Any], shared: bool, tokens: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         """
         The status body THIS control's holders may see (plan 7.5).
 
         Every holder gets the engine's availability. On a private engine the
         engine's counters are the owner's own work and pass through. On a
         shared engine they are every holder's work: the counts become this
-        control's own, rates and engine-level diagnostics (warnings, errors,
-        component stats, slowest documents, metrics, the status message, the
-        exit text) are scrubbed, the body names this control, and no holder
-        count rides anywhere (``pipeflow`` is empty).
+        control's own, the tokens this control's own share (R107), rates and
+        engine-level diagnostics (warnings, errors, component stats, slowest
+        documents, metrics, the status message, the exit text) are scrubbed,
+        the body names this control, and no holder count rides anywhere
+        (``pipeflow`` is empty).
 
         Args:
             status: The engine's ``TASK_STATUS`` as a dict (not modified).
             shared: Whether the engine is shared (its key names no owner).
+            tokens: On a shared engine, what this control was charged there
+                (``TaskEngine.control_tokens``); None shows no tokens.
 
         Returns:
             The projected status body.
@@ -1798,6 +1803,9 @@ class TaskControl:
         ):
             if key in body:
                 body[key] = empty
+        # Step 4: the tokens this control was charged, never the engine's sum (R107)
+        if 'tokens' in body and isinstance(tokens, dict):
+            body['tokens'] = tokens
         return body
 
     def status_view(self) -> Dict[str, Any]:
@@ -1836,7 +1844,13 @@ class TaskControl:
             return body
 
         # Step 2: otherwise its engine's status, projected to this control
-        return self.project_status(self.task.get_status().model_dump(), bool(self.task.shared))
+        return self.project_status(self.task.get_status().model_dump(), bool(self.task.shared), self.own_tokens())
+
+    def own_tokens(self) -> Optional[Dict[str, Any]]:
+        """What this control was charged on its shared engine (R107); None on a private one, whose tokens pass through."""
+        if not self.task.shared:
+            return None
+        return self.task.control_tokens(self.key)
 
     def _author_status(self, body: Dict[str, Any]) -> None:
         """
