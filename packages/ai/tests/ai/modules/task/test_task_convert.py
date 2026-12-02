@@ -824,6 +824,26 @@ def test_a_named_url_never_carries_its_credentials():
         assert not any(secret in message for message in messages for secret in ('secret', 'sk-123', 'token@', 'part'))
 
 
+def test_a_block_an_earlier_selection_left_behind_never_refuses_or_is_named():
+    # A switch of the selector writes one key and leaves the other branch's block in the
+    # file, never read: its values say nothing about where the pipe runs
+    rules = {'warn': [{'key': 'region', 'message': 'this pipe used region {value}'}]}
+    left_behind = {'serverbase': 'http://localhost:8000/v1', 'region': 'cn'}
+    result, _ = _provider({'profile': 'api', 'api': {'model': 'm'}, 'local': left_behind}, **rules)
+    assert REFUSED not in [e['message'] for e in result.errors]
+    assert not any('used region' in w['message'] for w in result.warnings)
+
+    # The block the selector names is read: its server is refused
+    result, _ = _provider({'profile': 'api', 'api': {'model': 'm', 'serverbase': 'http://localhost:8000/v1'}})
+    assert [e['message'] for e in result.errors] == [REFUSED]
+
+
+def test_an_old_config_with_no_selector_reads_its_default_profiles_block():
+    # The legacy default profile takes effect when the old config stores no selector
+    result, _ = _provider({'api': {'model': 'm', 'serverbase': 'http://localhost:8000/v1'}})
+    assert [e['message'] for e in result.errors] == [REFUSED]
+
+
 def test_a_malformed_warn_rule_is_skipped():
     config = {'model': 'm', 'region': 'cn'}
     for warn in (7, ['x'], [{'key': 'region'}], [{'key': 'region', 'message': 'names nothing'}]):

@@ -129,6 +129,17 @@ def test_a_custom_model_on_another_server_is_refused_and_nothing_is_dropped(url)
     assert kept == config and not result.touched
 
 
+def test_a_custom_block_left_behind_by_switching_to_a_cloud_model_does_not_refuse():
+    # The pipe once used the Custom model on a local server, then switched to deepseek-chat:
+    # the Custom block stays in the file, never read, and the pipe runs on DeepSeek's API
+    config = {'model': 'deepseek-chat', 'custom': {'customModel': 'my-model', 'serverbase': 'http://localhost:8000/v1'}}
+    result, kept = _convert(config)
+
+    assert not result.errors
+    assert kept['model'] == 'deepseek-chat'
+    assert 'serverbase' not in str(kept)
+
+
 def test_an_old_cloud_profile_pointed_at_another_server_is_refused():
     result, _ = _convert({'profile': 'cloud-chat', 'cloud-chat': {'serverbase': 'http://my-proxy.lan/v1'}})
 

@@ -76,11 +76,17 @@ naming the node ("no connection chosen").
 
 A pipe saved before connections existed still opens when it used the DeepSeek API:
 the `apikey` and `serverbase` it stored are dropped when it is converted, with a
-warning naming them. A pipe that used a server of its own (one of the Ollama-served
-models `deepseek-r1:1.5b` through `deepseek-r1:671b` and `deepseek-v3`, or a server
-URL other than `https://api.deepseek.com/v1`) is refused with "this node now reaches
-only DeepSeek's API; for your own server use the OpenAI-compatible node with an
-OpenAI-compatible connection": move that component to `llm_openai_api`.
+warning naming them. DeepSeek's API counts however its URL was written:
+`api.deepseek.com` over https or http, with or without `:443`, bare or with `/v1` or
+`/beta`. A pipe that used one of the Ollama-served models (`deepseek-r1:1.5b` through
+`deepseek-r1:671b`, and `deepseek-v3`) or their profiles is refused with "this node now
+reaches only DeepSeek's API; for your own server use the OpenAI-compatible node with an
+OpenAI-compatible connection". A server URL other than DeepSeek's API, a `${...}`
+reference included, is refused with "this node now reaches only DeepSeek's API: remove
+the serverbase to use DeepSeek's API, or for your own server use the OpenAI-compatible
+node with an OpenAI-compatible connection": move that component to `llm_openai_api`. A
+block left behind by an earlier selection (the Custom model's, after switching to a
+cloud model) is never read, so it refuses nothing.
 
 ### Save-time validation
 

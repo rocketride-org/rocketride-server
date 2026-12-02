@@ -109,8 +109,13 @@ The node reaches DashScope through the egress proxy, which writes the connection
 each request; the node's client carries only a placeholder key. A pipeline started with no
 connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
 connection chosen"). A pipe saved before connections existed still opens: the `apikey`,
-`region` and `base_url` it stored are dropped when it is converted (with one warning naming
-them), so choose a connection whose URL is the region the pipe used.
+`region` and `base_url` it stored are dropped when it is converted, with a warning naming
+them and another naming the region (or DashScope endpoint) the pipe used, so choose a
+connection whose URL is that region. A `base_url` off DashScope's three compatible-mode
+endpoints was a server of the pipe's own: that pipe is refused with "this node now reaches
+only DashScope's API; for your own server use the OpenAI-compatible node with an
+OpenAI-compatible connection", and moves to `llm_openai_api` with an OpenAI-compatible
+connection to that server.
 
 ## Notes
 

@@ -36,11 +36,11 @@ Default: **Text Small - A highly efficient model** (`text-embedding-3-small`).
 This node currently supports `text-embedding-3-small`, `text-embedding-3-large`,
 and `text-embedding-ada-002`. The other declared profiles require LiteLLM
 routing, which this node does not currently implement; selecting one sends its
-model name to the OpenAI endpoint and fails during the startup probe.
+model name to the OpenAI endpoint and fails at that model's first use, in its probe.
 
 ## Configuration
 
-Select the profile used for both document ingestion and question embedding. The wrapper reads the profile’s configured model and token limit, and probes the selected model with `dummy` at startup to discover the vector size; account for that small startup request.
+Select the profile used for both document ingestion and question embedding. The wrapper reads the profile’s configured model and token limit, and probes a model with `dummy` the first time it is used, to discover its vector size; account for that one small request per model.
 
 ### Model
 
@@ -56,7 +56,7 @@ OpenAI through the egress proxy, which writes the connection's key into each req
 the node's embedders carry only a placeholder key, so the engine's own
 `OPENAI_API_KEY` is never read. A pipeline started with no connection chosen for the
 node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"),
-and the startup probe fails when the connection's key is not usable. A pipe saved
+and a model's first use (its probe) fails when the connection's key is not usable. A pipe saved
 before connections existed still opens: the `apikey` it stored is dropped when it is
 converted.
 

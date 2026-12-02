@@ -367,16 +367,21 @@ def _named_value(value: Any) -> str:
     return text
 
 
-def _values_named(config: Mapping[str, Any], key: str) -> List[Any]:
+def _values_named(config: Mapping[str, Any], key: str, active: Set[str]) -> List[Any]:
     """
-    Every value the stored config holds under ``key``.
+    Every value the stored config holds under ``key``, where it takes effect.
 
     Read as a dropped key is: the key itself or a dotted key ending in it at
-    the root, and the key inside any block (a profile- or branch-named group).
+    the root, and the key inside a block (a profile- or branch-named group),
+    but only a block in ``active``. A block no selector names is inactive: a
+    switch of the selector writes one key and leaves the other branch's block
+    in the file, never read, so its values say nothing about where the pipe
+    runs.
 
     Args:
         config: The stored config.
         key: The key's short name.
+        active: The names of the blocks that take effect (``_Component.active_blocks``).
 
     Returns:
         The values found, in no particular order.
@@ -387,7 +392,7 @@ def _values_named(config: Mapping[str, Any], key: str) -> List[Any]:
             continue
         if name == key or name.split('.')[-1] == key:
             found.append(value)
-        elif isinstance(value, dict):
+        elif isinstance(value, dict) and name in active:
             found.extend(inner for inner_name, inner in value.items() if inner_name == key)
     return found
 
@@ -416,6 +421,28 @@ class _Component:
 
     # ---- refusal ------------------------------------------------------------
 
+    def active_blocks(self, config: Mapping[str, Any]) -> Set[str]:
+        """
+        The names of the config's blocks that take effect: the ones a selector names.
+
+        A block is a profile- or branch-named group. It takes effect when a
+        value at the root names it (``"profile": "cloud-chat"`` in an old
+        config, ``"model": "custom"`` in a current one), or when it is the
+        legacy default profile of an old config that stores no selector. Any
+        other block was left by an earlier selection and is never read.
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            The block names.
+        """
+        names = {value for value in config.values() if isinstance(value, str)}
+        default = self.legacy.get('default')
+        if self.selector_key not in config and isinstance(default, str):
+            names.add(default)
+        return names
+
     def refusal(self, config: Mapping[str, Any]) -> Optional[str]:
         """
         The fixed message of the first ``legacy.refuse`` rule the stored config meets, or None.
@@ -439,7 +466,10 @@ class _Component:
         """
         # A malformed rule is skipped, never raised on: a refuse block or a value list that is
         # not a list (a string would be read a character at a time). The shipped rules are
-        # checked well formed in CI (test_every_shipped_refuse_rule_is_well_formed)
+        # checked well formed in CI (test_every_shipped_refuse_rule_is_well_formed).
+        # Only the blocks that take effect are read: one an earlier selection left
+        # behind never refuses the pipe
+        active = self.active_blocks(config)
         rules = self.legacy.get('refuse')
         for rule in rules if isinstance(rules, list) else []:
             if not isinstance(rule, dict):
@@ -452,7 +482,7 @@ class _Component:
                 continue
             refused = {_endpoint_text(value) for value in refused_values}
             allowed = {_endpoint_text(value) for value in allowed_values} if 'notIn' in rule else None
-            for value in _values_named(config, key):
+            for value in _values_named(config, key, active):
                 text = _endpoint_text(value)
                 if text in refused or (allowed is not None and text and text not in allowed):
                     return message
@@ -469,7 +499,8 @@ class _Component:
         and a ``message`` in which ``{value}`` stands for the stored value
         (trimmed; a URL without its userinfo, query or fragment, see
         ``_named_value``). One message per distinct non-empty value. Applies
-        to a current config and an old one alike.
+        to a current config and an old one alike, reading only the blocks
+        that take effect (``active_blocks``).
 
         Args:
             config: The stored config.
@@ -478,6 +509,7 @@ class _Component:
             The messages, in rule order.
         """
         # A malformed rule is skipped, as a refuse rule is; the shipped ones are checked in CI
+        active = self.active_blocks(config)
         found: List[str] = []
         rules = self.legacy.get('warn')
         for rule in rules if isinstance(rules, list) else []:
@@ -486,7 +518,7 @@ class _Component:
             key, message = rule.get('key'), rule.get('message')
             if not isinstance(key, str) or not isinstance(message, str) or '{value}' not in message:
                 continue
-            for value in _values_named(config, key):
+            for value in _values_named(config, key, active):
                 text = _named_value(value)
                 notice = message.replace('{value}', text)
                 if text and notice not in found:
