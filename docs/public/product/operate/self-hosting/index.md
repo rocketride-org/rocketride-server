@@ -22,14 +22,28 @@ Download a release build, no build toolchain required.
 1. Open the
    [releases page](https://github.com/rocketride-org/rocketride-server/releases)
    and choose the latest **RocketRide Server** release (tags look like
-   `server-v3.2.2`; ignore the client and extension releases).
-2. Download the archive for your platform:
+   `server-vX.Y.Z`; ignore the client and extension releases and the
+   prereleases).
+2. Download the archive for your platform. `<version>` is the tag without
+   `server-`, so it keeps the leading `v` (tag `server-vX.Y.Z`, archive
+   `rocketride-server-vX.Y.Z-linux-x64.tar.gz`):
 
    | Platform              | Asset                                          |
    | --------------------- | ---------------------------------------------- |
    | Linux (x64)           | `rocketride-server-<version>-linux-x64.tar.gz` |
    | macOS (Apple Silicon) | `rocketride-server-<version>-darwin-arm64.tar.gz` |
    | Windows (x64)         | `rocketride-server-<version>-win64.zip`        |
+
+   On Linux or macOS, this finds the latest server release and downloads the
+   right archive for you (set `PLATFORM` to `darwin-arm64` on a Mac):
+
+   ```bash
+   PLATFORM=linux-x64
+   TAG=$(curl -fsSL "https://api.github.com/repos/rocketride-org/rocketride-server/releases?per_page=100" \
+     | grep -oE '"tag_name": *"server-v[0-9]+\.[0-9]+\.[0-9]+"' | grep -oE 'server-v[0-9.]+' | sort -V | tail -n1)
+   ARCHIVE="rocketride-server-${TAG#server-}-$PLATFORM.tar.gz"
+   curl -fLO "https://github.com/rocketride-org/rocketride-server/releases/download/$TAG/$ARCHIVE"
+   ```
 
 3. Extract it. The folder is your **runtime directory**: it contains the `engine`
    binary and its `ai/` runtime.
@@ -52,7 +66,8 @@ you passed with `--node_path`, which the engine no longer reads. A node from
 `from local_nodes import <x>` to `from nodes import <x>`.
 
 ```bash
-mkdir rocketride-engine && tar -xzf rocketride-server-<version>-linux-x64.tar.gz -C rocketride-engine
+# $ARCHIVE comes from the download command above; if you downloaded by hand, use that file name
+mkdir rocketride-engine && tar -xzf "$ARCHIVE" -C rocketride-engine
 cd rocketride-engine
 ```
 
@@ -71,7 +86,7 @@ before starting:
 
 ```bash
 # Debian / Ubuntu
-sudo apt install libc++1 libc++abi1 libgomp1
+sudo apt-get update && sudo apt-get install libc++1 libc++abi1 libgomp1
 # Fedora / RHEL
 sudo dnf install libcxx libcxxabi libgomp
 # Alpine
@@ -92,6 +107,15 @@ engine.exe ./ai/eaas.py --host=127.0.0.1
 The engine now listens for the [WebSocket protocol](/connect/websocket) on port
 **5565**. Only pass `--host=0.0.0.0` (all interfaces) once the engine sits behind
 TLS and authentication — see [Connect a client](#connect-a-client) below.
+
+To keep the engine running after the terminal closes, start it with `nohup` and
+send its output to a log file:
+
+```bash
+nohup ./engine ./ai/eaas.py --host=127.0.0.1 > engine.log 2>&1 &
+```
+
+On a server, run it as a systemd service instead.
 
 ## Verify it is running
 

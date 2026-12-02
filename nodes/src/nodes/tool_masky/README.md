@@ -1,6 +1,6 @@
 # tool_masky
 
-A RocketRide node for Masky AI avatars. It works as an agent tool over the Masky API and as a pipeline step that turns text into a talking head, a scene clip, an image or a live-conversation turn.
+A RocketRide node for Masky AI avatars, used as an agent tool over the Masky API or as a pipeline step that turns text into talking heads and clips. It can also generate images and run live-conversation turns.
 
 ## About Masky
 
