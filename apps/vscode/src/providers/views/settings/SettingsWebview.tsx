@@ -35,6 +35,7 @@ import type { CheckoutPlan } from 'shell';
 import type { ServiceStatus, DockerStatus, VersionOption } from '../components/panels/shared';
 import { PIPE_BUILDER_APP_ID } from '../../../shared/types';
 import { TOOL_SETTINGS_CONTRIBUTIONS } from 'shared/tools/toolSettings';
+import { registerAgentConnectionsSettings } from 'shared/components/agent-connections';
 import { INTEGRATIONS_SETTINGS, INTEGRATIONS_APP_ID } from '../../../shared/integrationsSettings';
 import { useMirroredWorkspaceSettings } from './settingsMirror';
 import { EnvironmentSection } from './EnvironmentSection';
@@ -85,6 +86,10 @@ registerSettings({
 	order: 30,
 	configuration: INTEGRATIONS_SETTINGS,
 });
+// Agent Connections (order 25, between Environment Variables and
+// Integrations): the connection each agent node uses, per person, team and
+// workspace, over this realm's client. The same group the cloud lists.
+registerAgentConnectionsSettings();
 
 /** Rich-section nav group: the two connection pages fold under one parent. */
 const CONNECTIONS_GROUP = { id: 'connections', label: 'Connections' };

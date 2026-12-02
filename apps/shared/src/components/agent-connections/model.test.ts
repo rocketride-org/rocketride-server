@@ -1,0 +1,293 @@
+// MIT License
+//
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+/**
+ * node:test suite for the Agent Connections model: resolution and its
+ * captions, level filtering, the node panel's sections, draft, Save changes
+ * and stacking return, the connection panel's footer and dirty state, and the
+ * row words. Run via `./builder shared:test`.
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import type { IAgentNode, IConnection } from './api';
+import {
+	CANT_RUN_CAPTION,
+	agentProblemCount,
+	buildConnectionCreate,
+	buildConnectionUpdate,
+	configOfConnection,
+	connectionDraftDirty,
+	connectionIndex,
+	connectionSummary,
+	connectionsOwnedBy,
+	deleteConfirmMessage,
+	draftChanges,
+	draftDirty,
+	draftOf,
+	footerVerbs,
+	levelKey,
+	levelOfKey,
+	nodePanelSections,
+	nodeRowStatus,
+	rebaseDraft,
+	sectionCaption,
+	sectionMissing,
+	usedByWords,
+	withChoice,
+} from './model';
+import { AGENTS, CALLERS, CONNECTIONS, DEV, DS, TYPES } from './testSeed';
+
+// =============================================================================
+// FIXTURES
+// =============================================================================
+
+/** The seed's connections as the screens see them (used counts aside). */
+const CONNS: IConnection[] = CONNECTIONS.map(({ secrets: _secrets, ...connection }) => ({ ...connection, canEdit: true }));
+const BY_ID = connectionIndex(CONNS);
+
+/**
+ * One seeded node.
+ *
+ * @param agentName - Its agent's name.
+ * @param nodeId - Its id.
+ * @returns The node.
+ */
+function node(agentName: string, nodeId: string): IAgentNode {
+	const found = AGENTS.find((agent) => agent.name === agentName)?.nodes.find((candidate) => candidate.nodeId === nodeId);
+	assert.ok(found, `no node ${agentName} › ${nodeId}`);
+	return found;
+}
+
+/**
+ * The section of a caller's node panel with a key.
+ *
+ * @param caller - Who is looking.
+ * @param key - The section key.
+ * @returns The section.
+ */
+function section(caller: keyof typeof CALLERS, key: string) {
+	const found = nodePanelSections(CALLERS[caller]).find((candidate) => candidate.key === key);
+	assert.ok(found, `no section ${key}`);
+	return found;
+}
+
+const QDRANT = TYPES.find((type) => type.type === 'qdrant')!;
+const GOOGLE = TYPES.find((type) => type.type === 'google')!;
+
+// =============================================================================
+// LEVELS AND FILTERING
+// =============================================================================
+
+test('a level key round-trips, a team by its id', () => {
+	assert.equal(levelKey({ kind: 'user' }), 'user');
+	assert.equal(levelKey({ kind: 'team', teamId: DEV.id }), `team:${DEV.id}`);
+	assert.equal(levelKey({ kind: 'org' }), 'org');
+	assert.deepEqual(levelOfKey(`team:${DS.id}`), { kind: 'team', teamId: DS.id });
+	assert.deepEqual(levelOfKey('org'), { kind: 'org' });
+});
+
+test('each level lists only its OWN connections of the type', () => {
+	const names = (level: Parameters<typeof connectionsOwnedBy>[2]): string[] => connectionsOwnedBy(CONNS, 'qdrant', level).map((connection) => connection.name);
+	assert.deepEqual(names({ kind: 'user' }), ['prod-vectors']);
+	assert.deepEqual(names({ kind: 'team', teamId: DEV.id }), ['team-vectors']);
+	assert.deepEqual(names({ kind: 'team', teamId: DS.id }), ['ds-vectors']);
+	assert.deepEqual(names({ kind: 'org' }), ['archive-vectors']);
+	// Another type's connections never appear
+	assert.deepEqual(connectionsOwnedBy(CONNS, 'postgres', { kind: 'user' }), []);
+});
+
+// =============================================================================
+// RESOLUTION AND THE ROWS
+// =============================================================================
+
+test('a node resolves by the ladder: own, home team, workspace, else not set', () => {
+	const ctx = CALLERS.admin;
+	// Own choice wins
+	assert.deepEqual(nodeRowStatus(node('Email pipeline', 'r1'), ctx, BY_ID), { kind: 'set', connection: BY_ID.get('c1'), from: 'yours' });
+	// No own choice: the home team's (Development), never Data Science's
+	assert.deepEqual(nodeRowStatus(node('My Rag', 'r3'), ctx, BY_ID), { kind: 'set', connection: BY_ID.get('c4'), from: "the Development team's default" });
+	// Nothing anywhere
+	assert.deepEqual(nodeRowStatus(node('Sales report', 'r8'), ctx, BY_ID), { kind: 'not_set' });
+	// A Google sign-in without the node's scope needs access
+	assert.deepEqual(nodeRowStatus(node('Email pipeline', 'r2'), ctx, BY_ID), { kind: 'needs_access', connection: BY_ID.get('c1'), missing: ['sheets'] });
+});
+
+test("a choice whose connection is gone falls to the next level", () => {
+	const gone = connectionIndex(CONNS.filter((connection) => connection.id !== 'c4'));
+	assert.equal(nodeRowStatus(node('My Rag', 'r3'), CALLERS.admin, gone).kind, 'not_set');
+	const fallsToOrg = connectionIndex(CONNS.filter((connection) => connection.id !== 'c7'));
+	assert.deepEqual(nodeRowStatus(node('My Rag', 'r6'), CALLERS.admin, fallsToOrg), { kind: 'set', connection: BY_ID.get('c8'), from: "the workspace's default" });
+});
+
+test("an agent's count is its nodes that need attention", () => {
+	const count = (name: string): number => agentProblemCount(AGENTS.find((agent) => agent.name === name)!, CALLERS.admin, BY_ID);
+	assert.equal(count('Email pipeline'), 1);
+	assert.equal(count('My Rag'), 0);
+	assert.equal(count('Docs search'), 1);
+	assert.equal(count('Sales report'), 1);
+});
+
+// =============================================================================
+// THE NODE PANEL
+// =============================================================================
+
+test('the sections follow what the caller administers, in the accepted words', () => {
+	const keys = (caller: keyof typeof CALLERS): string[] => nodePanelSections(CALLERS[caller]).map((candidate) => candidate.key);
+	assert.deepEqual(keys('admin'), ['user', `team:${DEV.id}`, `team:${DS.id}`, 'org']);
+	assert.deepEqual(keys('teamAdmin'), ['user', `team:${DEV.id}`]);
+	assert.deepEqual(keys('member'), ['user']);
+
+	const [me, dev, , workspace] = nodePanelSections(CALLERS.admin);
+	assert.deepEqual([me.heading, me.description, me.defaultLabel], ['Me', 'Used when you run this agent.', '<Use the default team or workspace connection>']);
+	assert.deepEqual([dev.heading, dev.description, dev.defaultLabel], ['Team Development', "Used by everyone in the Development team who hasn't chosen their own connection.", '<Use the default workspace connection>']);
+	assert.deepEqual([workspace.heading, workspace.description, workspace.defaultLabel], ['Workspace acme', 'Used by everyone in the workspace when neither they nor their team has chosen a connection.', '<Not specified>']);
+});
+
+test("the captions say what each default gives, live from the draft", () => {
+	const ctx = CALLERS.admin;
+	const draft = draftOf(node('My Rag', 'r3').choices);
+
+	// Me on its default: the home team's choice
+	assert.deepEqual(sectionCaption(section('admin', 'user'), draft, ctx, BY_ID), { text: "That is team-vectors, the Development team's connection.", bad: false });
+	// A section with its own choice says nothing
+	assert.equal(sectionCaption(section('admin', `team:${DEV.id}`), draft, ctx, BY_ID), null);
+	// The workspace on its default
+	assert.deepEqual(sectionCaption(section('admin', 'org'), draft, ctx, BY_ID), { text: 'No workspace connection is set for this node.', bad: false });
+
+	// Clearing the team's choice in the draft moves Me's caption at once: nothing below, red
+	const cleared = { ...draft, [`team:${DEV.id}`]: '' };
+	assert.deepEqual(sectionCaption(section('admin', 'user'), cleared, ctx, BY_ID), { text: CANT_RUN_CAPTION, bad: true });
+	assert.deepEqual(sectionCaption(section('admin', `team:${DEV.id}`), cleared, ctx, BY_ID), { text: 'The workspace has none set either.', bad: false });
+
+	// With a workspace choice instead, both fall to it
+	const workspace = { ...cleared, org: 'c5' };
+	assert.deepEqual(sectionCaption(section('admin', 'user'), workspace, ctx, BY_ID), { text: "That is archive-vectors, the workspace's connection.", bad: false });
+	assert.deepEqual(sectionCaption(section('admin', `team:${DEV.id}`), workspace, ctx, BY_ID), { text: "That is archive-vectors, the workspace's connection.", bad: false });
+});
+
+test("a member's Me caption reads the home team's saved choice they cannot see", () => {
+	const draft = draftOf(node('My Rag', 'r6').choices);
+	assert.deepEqual(sectionCaption(section('member', 'user'), draft, CALLERS.member, BY_ID), { text: "That is team-key, the Development team's connection.", bad: false });
+});
+
+test('a chosen connection missing the node’s access says so in its section', () => {
+	const draft = draftOf(node('Email pipeline', 'r2').choices);
+	assert.deepEqual(sectionMissing(section('admin', 'user'), draft, node('Email pipeline', 'r2'), BY_ID), { connection: BY_ID.get('c1'), missing: ['sheets'] });
+	// The workspace's sign-in allows it
+	assert.equal(sectionMissing(section('admin', 'org'), { ...draft, org: 'c2' }, node('Email pipeline', 'r2'), BY_ID), null);
+});
+
+test('Save writes only the sections the person sees, and a default as null', () => {
+	const saved = draftOf(node('My Rag', 'r3').choices);
+	// A member changes Me; a team value in the draft (not theirs to see) is never written
+	const draft = { ...saved, user: 'c3', [`team:${DEV.id}`]: '' };
+	assert.deepEqual(draftChanges(draft, saved, nodePanelSections(CALLERS.member)), [{ level: { kind: 'user' }, connectionId: 'c3' }]);
+	// An admin sees both: the team goes back to its default
+	assert.deepEqual(draftChanges(draft, saved, nodePanelSections(CALLERS.teamAdmin)), [
+		{ level: { kind: 'user' }, connectionId: 'c3' },
+		{ level: { kind: 'team', teamId: DEV.id }, connectionId: null },
+	]);
+});
+
+test('the draft is dirty only when it differs; the stacking return selects the new connection', () => {
+	const saved = draftOf(node('Docs search', 'r5').choices);
+	assert.equal(draftDirty(saved, saved), false);
+	// '' and absent are the same default
+	assert.equal(draftDirty({ ...saved, [`team:${DS.id}`]: '' }, saved), false);
+	// Added from the Team Development section: selected there, and now dirty
+	const returned = withChoice(saved, `team:${DEV.id}`, 'conn-new');
+	assert.equal(returned[`team:${DEV.id}`], 'conn-new');
+	assert.equal(draftDirty(returned, saved), true);
+});
+
+test('new saved choices rebase the draft: untouched follow, edited keep', () => {
+	const previous = { user: '', org: '', 'team:a': 'x' };
+	const draft = { user: 'mine', org: '', 'team:a': 'x' };
+	const saved = { user: 'mine', org: 'w', 'team:a': 'x' };
+	// After a Save: the edit is saved, the workspace moved meanwhile: clean, both followed
+	assert.deepEqual(rebaseDraft(draft, previous, saved), saved);
+	// Another surface changed the workspace while Me is still unsaved: Me kept, workspace followed
+	assert.deepEqual(rebaseDraft(draft, previous, { ...previous, org: 'w' }), { user: 'mine', org: 'w', 'team:a': 'x' });
+});
+
+// =============================================================================
+// THE CONNECTION PANEL
+// =============================================================================
+
+test('the footer: Delete only when editing, the primary verb only once dirty', () => {
+	assert.deepEqual(footerVerbs(false, false), { del: false, primary: null });
+	assert.deepEqual(footerVerbs(false, true), { del: false, primary: 'Add connection' });
+	assert.deepEqual(footerVerbs(true, false), { del: true, primary: null });
+	assert.deepEqual(footerVerbs(true, true), { del: true, primary: 'Save' });
+});
+
+test('the form is dirty on a name or field change, not on opening', () => {
+	const connection = BY_ID.get('c3')!;
+	const config = configOfConnection(connection, QDRANT.fields);
+	assert.equal(connectionDraftDirty('prod-vectors', config, 'prod-vectors', config), false);
+	assert.equal(connectionDraftDirty('prod-vectors-2', config, 'prod-vectors', config), true);
+	assert.equal(connectionDraftDirty('prod-vectors', { ...config, url: 'https://other:6333' }, 'prod-vectors', config), true);
+});
+
+test('an edited connection opens with its fields, and its secrets saved securely', () => {
+	assert.deepEqual(configOfConnection(BY_ID.get('c3'), QDRANT.fields), { url: 'https://qdrant.acme.io:6333', secureParameters: { secure: ['apikey'] } });
+	assert.deepEqual(configOfConnection(undefined, QDRANT.fields), {});
+});
+
+test('an update sends only what changed; a kept secret is never sent', () => {
+	const connection = BY_ID.get('c3')!;
+	const config = configOfConnection(connection, QDRANT.fields);
+	// Nothing changed
+	assert.equal(buildConnectionUpdate(connection, 'prod-vectors', QDRANT.fields, config), null);
+	// A rename alone
+	assert.deepEqual(buildConnectionUpdate(connection, ' prod-2 ', QDRANT.fields, config), { name: 'prod-2' });
+	// A replaced key goes as a secret, nothing else
+	assert.deepEqual(buildConnectionUpdate(connection, 'prod-vectors', QDRANT.fields, { ...config, apikey: 'new-key-1234' }), { secretFields: { apikey: 'new-key-1234' } });
+});
+
+test('a create splits secret and non-secret fields at the panel’s level', () => {
+	const input = buildConnectionCreate('qdrant', { kind: 'team', teamId: DEV.id }, 'new-vectors', QDRANT.fields!, { url: 'https://q.example:6333', apikey: 'k-12345' });
+	assert.deepEqual(input, { type: 'qdrant', level: { kind: 'team', teamId: DEV.id }, name: 'new-vectors', fields: { url: 'https://q.example:6333' }, secretFields: { apikey: 'k-12345' }, origin: 'https://q.example:6333' });
+});
+
+// =============================================================================
+// ROW WORDS
+// =============================================================================
+
+test('a row summarises a connection by its server, account or masked key', () => {
+	assert.equal(connectionSummary(BY_ID.get('c3')!, QDRANT), 'qdrant.acme.io:6333');
+	assert.equal(connectionSummary(BY_ID.get('c1')!, GOOGLE), 'rod@gmail.com');
+	assert.equal(connectionSummary(BY_ID.get('c2')!, GOOGLE), 'Service account · admin@acme.com');
+	assert.equal(connectionSummary(BY_ID.get('c6')!), 'key ••••a1d0');
+});
+
+test('used-by words and the delete confirmation', () => {
+	assert.equal(usedByWords(undefined), '');
+	assert.equal(usedByWords(0), 'unused');
+	assert.equal(usedByWords(3), 'used by 3');
+	const connection = BY_ID.get('c4')!;
+	assert.equal(deleteConfirmMessage({ ...connection, usedBy: 0 }), 'team-vectors will be deleted.');
+	assert.equal(deleteConfirmMessage({ ...connection, usedBy: 1 }), 'team-vectors will be deleted. The 1 node choice that uses it will go back to their default.');
+	assert.equal(deleteConfirmMessage({ ...connection, usedBy: 3 }), 'team-vectors will be deleted. The 3 node choices that use it will go back to their default.');
+});

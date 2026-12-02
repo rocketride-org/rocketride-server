@@ -1,0 +1,131 @@
+// MIT License
+//
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+/**
+ * node:test suite for the Agent Connections stand-in: the server's rules as
+ * the seam states them — who may write which level, a level choosing only its
+ * own connections, delete sending choices back to their default, used-by
+ * counts, and secrets kept apart. Run via `./builder shared:test`.
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { createMemoryAgentConnectionsApi } from './memoryApi';
+import { DEV, DS, seedFor } from './testSeed';
+
+// =============================================================================
+// HELPERS
+// =============================================================================
+
+/**
+ * One node's choices as the stand-in now holds them.
+ *
+ * @param api - The stand-in.
+ * @param agentKey - The agent.
+ * @param nodeId - The node.
+ * @returns Its choices.
+ */
+async function choicesOf(api: ReturnType<typeof createMemoryAgentConnectionsApi>, agentKey: string, nodeId: string) {
+	const agents = await api.listAgents();
+	return agents.find((agent) => agent.key === agentKey)?.nodes.find((node) => node.nodeId === nodeId)?.choices;
+}
+
+const RAG = 'dev:rag/my-rag.pipe';
+
+// =============================================================================
+// TESTS
+// =============================================================================
+
+test('a member writes their own level only', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('member'));
+	// Their own choice, of their own connection
+	await api.setNodeChoices(RAG, 'r3', [{ level: { kind: 'user' }, connectionId: 'c3' }]);
+	assert.equal((await choicesOf(api, RAG, 'r3'))?.user, 'c3');
+	// A team's or the workspace's: refused, and nothing changes
+	await assert.rejects(api.setNodeChoices(RAG, 'r3', [{ level: { kind: 'team', teamId: DEV.id }, connectionId: null }]), /team admin/);
+	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'org' }, name: 'w', fields: {}, secretFields: {} }), /workspace admin/);
+	assert.equal((await choicesOf(api, RAG, 'r3'))?.teams[DEV.id], 'c4');
+});
+
+test('a level chooses only its own connections of the node’s type', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	// The workspace's connection at Me: refused (each level its own)
+	await assert.rejects(api.setNodeChoices(RAG, 'r3', [{ level: { kind: 'user' }, connectionId: 'c5' }]), /cannot be chosen/);
+	// Another type's connection: refused
+	await assert.rejects(api.setNodeChoices(RAG, 'r3', [{ level: { kind: 'user' }, connectionId: 'c6' }]), /cannot be chosen/);
+	// A refused batch changes nothing, even its valid part
+	await assert.rejects(api.setNodeChoices(RAG, 'r3', [{ level: { kind: 'user' }, connectionId: 'c3' }, { level: { kind: 'org' }, connectionId: 'c4' }]));
+	assert.equal((await choicesOf(api, RAG, 'r3'))?.user, undefined);
+	// Each level its own: accepted, and null goes back to the default
+	await api.setNodeChoices(RAG, 'r3', [{ level: { kind: 'org' }, connectionId: 'c5' }, { level: { kind: 'team', teamId: DS.id }, connectionId: null }]);
+	const choices = await choicesOf(api, RAG, 'r3');
+	assert.equal(choices?.org, 'c5');
+	assert.equal(choices?.teams[DS.id], undefined);
+});
+
+test('deleting a connection sends its choices back to their default; used-by counts them', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	// team-key is chosen by Development for two nodes
+	const before = (await api.listConnections()).find((connection) => connection.id === 'c7');
+	assert.equal(before?.usedBy, 2);
+	await api.deleteConnection('c7');
+	assert.equal((await api.listConnections()).some((connection) => connection.id === 'c7'), false);
+	assert.equal((await choicesOf(api, RAG, 'r6'))?.teams[DEV.id], undefined);
+	assert.equal((await choicesOf(api, 'dev:email/email.pipe', 'r7'))?.teams[DEV.id], undefined);
+});
+
+test('a created connection keeps its secrets apart, with only their paths and a hint', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('teamAdmin'));
+	const created = await api.createConnection({ type: 'qdrant', level: { kind: 'team', teamId: DEV.id }, name: 'dev-vectors', fields: { url: 'https://q:6333' }, secretFields: { apikey: 'secret-abcd' }, origin: 'https://q:6333' });
+	assert.equal(created.ownerName, 'Development');
+	assert.deepEqual(created.secretsSet, ['apikey']);
+	assert.equal(created.secretHint, 'abcd');
+	assert.equal(JSON.stringify(created).includes('secret-abcd'), false);
+	assert.deepEqual(api.secretsOf(created.id), { apikey: 'secret-abcd' });
+	// A team the caller does not administer is refused
+	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'team', teamId: DS.id }, name: 'x', fields: {}, secretFields: {} }), /team admin/);
+	// A name the keyring would refuse is refused here too
+	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'bad name', fields: {}, secretFields: {} }), /letters, digits/);
+});
+
+test('an update replaces named secrets and keeps the others', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const created = await api.createConnection({ type: 'postgres', level: { kind: 'user' }, name: 'db', fields: { host: 'h' }, secretFields: { password: 'pw-1111', token: 'tk-2222' } });
+	const updated = await api.updateConnection(created.id, { name: 'db-2', secretFields: { password: 'pw-3333' } });
+	assert.equal(updated.name, 'db-2');
+	assert.deepEqual(api.secretsOf(created.id), { password: 'pw-3333', token: 'tk-2222' });
+});
+
+test('tests: a saved one passes by default and records its last test; one not added yet has none', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	assert.equal((await api.testConnection({ connectionId: 'c3' })).ok, true);
+	assert.equal((await api.listConnections()).find((connection) => connection.id === 'c3')?.lastTest?.ok, true);
+	const draft = await api.testConnection({ input: { type: 'qdrant', level: { kind: 'user' }, name: 'x', fields: {}, secretFields: {} } });
+	assert.equal(draft.available, false);
+});
+
+test('allowing access widens the grant', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const allowed = await api.allowAccess('c1', ['sheets']);
+	assert.deepEqual(allowed.grants, ['gmail.send', 'sheets']);
+});
