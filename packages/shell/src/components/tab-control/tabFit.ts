@@ -66,6 +66,20 @@ export function visibleTabs(entries: { id: string }[], activeId: string, widths:
 	return new Set(fitTabs(widths, avail, entries.findIndex((entry) => entry.id === activeId)));
 }
 
+/**
+ * Key of what the measured tab widths depend on: the entry set, and whether
+ * close buttons (which widen each tab's cell) and the add button (which takes
+ * room from the tabs) show. TabControl re-measures when it changes.
+ *
+ * @param entriesKey - Key of the entry set.
+ * @param closable - Whether the tabs have close buttons.
+ * @param addable - Whether the add button shows.
+ * @returns The key.
+ */
+export function measureKey(entriesKey: string, closable: boolean, addable: boolean): string {
+	return `${closable ? 'c' : '-'}${addable ? 'a' : '-'}${entriesKey}`;
+}
+
 /** What the focus moves need of an element. */
 type Focusable = { focus: () => void };
 /** What the focus moves need of the document. */

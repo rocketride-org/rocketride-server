@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createTabFocus, fitTabs, visibleTabs } from './tabFit';
+import { createTabFocus, fitTabs, measureKey, visibleTabs } from './tabFit';
 
 // Five 50px tabs: all five need 258px (four 2px gaps); the chevron takes 24px.
 const widths = [50, 50, 50, 50, 50];
@@ -43,6 +43,12 @@ test('the strip keeps the active entry, found by its id, in view', () => {
 test('every tab shows (no fit) on the measure pass or with stale widths', () => {
 	assert.equal(visibleTabs(entries, 'e', widths, null), null);
 	assert.equal(visibleTabs(entries, 'e', [50, 50], 180), null);
+});
+
+test('the tabs are re-measured when close or add buttons come or go, not only when the entries change', () => {
+	const keys = [measureKey('a', false, false), measureKey('a', true, false), measureKey('a', false, true), measureKey('b', false, false)];
+	assert.equal(new Set(keys).size, 4);
+	assert.equal(measureKey('a', true, true), measureKey('a', true, true));
 });
 
 // =============================================================================

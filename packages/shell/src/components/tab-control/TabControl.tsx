@@ -22,7 +22,7 @@ import { cardHeaderChrome } from '../card/Card';
 import { BxChevronDown, BxPlus, BxX } from '../BoxIcon';
 import { ViewMenu, ViewMenuEntry } from '../../types/viewMenu';
 import { ViewMenuBadge } from './ViewMenuBadge';
-import { TAB_GAP, useTabFocus, visibleTabs } from './tabFit';
+import { measureKey, TAB_GAP, useTabFocus, visibleTabs } from './tabFit';
 
 // =============================================================================
 // TYPES
@@ -266,12 +266,12 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 		setAvail(strip.clientWidth - PADDING - (trailingRef.current?.offsetWidth ?? 0) - (addRef.current ? addRef.current.offsetWidth + TAB_GAP : 0));
 	}, [menu.entries.length]);
 
-	// Entries changed: render everything once so widths can be measured.
+	// Entries, close or add buttons changed: render everything once so widths can be measured.
 	useLayoutEffect(() => {
 		tabWidthsRef.current = [];
 		setAvail(null);
-		// eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the entry SET
-	}, [entriesKey]);
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the entry SET and the buttons
+	}, [measureKey(entriesKey, Boolean(onClose), Boolean(onAdd))]);
 
 	// Measure on the render-all pass (before paint), then fit.
 	useLayoutEffect(() => {
