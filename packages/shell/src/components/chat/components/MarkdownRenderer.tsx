@@ -93,6 +93,13 @@ const S = {
 	tableInherit: { width: '100%', borderCollapse: 'collapse' as const, margin: '8px 0' } as CSSProperties,
 	thInherit: { padding: '6px 10px', borderBottom: '1px solid var(--rr-border)', textAlign: 'left', fontWeight: 600 } as CSSProperties,
 	tdInherit: { padding: '6px 10px', borderBottom: '1px solid var(--rr-border)' } as CSSProperties,
+	inlineCodeInherit: {
+		backgroundColor: 'var(--rr-bg-widget)',
+		border: '1px solid var(--rr-border)',
+		borderRadius: 3,
+		padding: '1px 4px',
+		fontFamily: 'var(--rr-font-mono, monospace)',
+	} as CSSProperties,
 };
 
 const HTML_WRAPPER = (body: string) => `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>body{margin:0;padding:16px;font-family:system-ui,sans-serif;}</style></head><body>${body}</body></html>`;
@@ -283,18 +290,27 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, bas
 			rehypePlugins={[untrusted ? rehypeRawAsText : rehypeRaw, [rehypeResolveBase, baseUrl], [rehypeSanitize, SANITIZE_SCHEMA]]}
 			urlTransform={urlTransform}
 			components={{
-				pre: ({ children, ...rest }: any) => {
-					// Skip <pre> wrapper for non-code elements (charts, iframes)
-					if (React.isValidElement(children)) {
-						const child = children as React.ReactElement<any>;
-						if (child.type !== 'code') return <>{children}</>;
-					}
+				// react-markdown 10 hands every renderer its hast `node`: it is dropped
+				// before the spread, or it lands on the element as node="[object Object]"
+				pre: ({ node, children, ...rest }: any) => {
+					// A block with a language draws its own box (the highlighter, a chart, an
+					// HTML frame), so it skips the <pre>. Decided on the hast child: the React
+					// child's type is the code renderer, never the string 'code'. A block with
+					// no language, and a raw <pre>, keep the <pre> and their line breaks
+					const child = (node?.children ?? []).find((c: any) => c.type === 'element');
+					const classes: unknown[] = child?.tagName === 'code' ? (child.properties?.className ?? []) : [];
+					if (classes.some((c) => String(c).startsWith('language-'))) return <>{children}</>;
 					return <pre {...rest}>{children}</pre>;
 				},
-				code: ({ inline, className, children, ...rest }: any) => {
+				code: ({ node: _node, className, children, ...rest }: any) => {
 					const match = /language-(\w+)/.exec(className ?? '');
 					const lang = match?.[1];
-					const code = String(children).replace(/\n$/, '');
+					const text = String(children);
+					// react-markdown 10 passes no `inline` flag. A code span has no language
+					// class and no newline (CommonMark turns its line endings into spaces); a
+					// block's text, fenced or indented, always ends in one
+					const inline = !/\blanguage-/.test(className ?? '') && !text.includes('\n');
+					const code = text.replace(/\n$/, '');
 
 					if (!inline && lang === 'html' && !untrusted && !readme) {
 						const isDoc = code.trim().startsWith('<!DOCTYPE') || code.trim().startsWith('<html');
@@ -314,7 +330,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, bas
 					}
 
 					return (
-						<code style={inline ? S.inlineCode : undefined} className={className} {...rest}>
+						<code style={inline ? (inheritText ? S.inlineCodeInherit : S.inlineCode) : undefined} className={className} {...rest}>
 							{children}
 						</code>
 					);

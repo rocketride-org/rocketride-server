@@ -214,7 +214,8 @@ test('inheritText: a note keeps its own color: no inline color on the wrapper or
 	);
 	// The renderer's own wrapper (the second div) sets no style, and no paragraph or code sets a color or a size
 	assert.match(html, /^<div style="color:rgb\(1, 2, 3\);font-size:0.75rem"><div>/);
-	assert.doesNotMatch(html, /<(?:p|code) style="[^"]*(?:color|font-size)/);
+	// (a whole property name: inline code's background-color is its box, not a text color)
+	assert.doesNotMatch(html, /<(?:p|code) style="(?:[^"]*;)?(?:color|font-size):/);
 });
 
 test('inheritText: a table takes the note color and size too', () => {
@@ -326,4 +327,35 @@ test('readme with untrusted: untrusted wins, so even an artifact image is held b
 	const html = renderToStaticMarkup(<MarkdownRenderer readme untrusted content={'![shot](/apps/a/v1/a.png)\n\n<b>bold</b>'} />);
 	assert.doesNotMatch(html, /<img\b|<b>/);
 	assert.match(html, />shot<\/span>/);
+});
+
+test('inline code is styled as a span; a fenced or indented block with no language is not', () => {
+	// react-markdown 10 passes no `inline` flag: a span is code with no language class and no newline
+	const span = renderToStaticMarkup(<MarkdownRenderer content="run `npm test` now" />);
+	assert.match(span, /<code style="background-color:var\(--rr-bg-widget\);[^"]*font-size:12px[^"]*">npm test<\/code>/);
+
+	// A block with no language keeps its <pre>, so its line breaks show
+	for (const block of ['```\nplain\ntext\n```', '    plain\n    text']) {
+		const html = renderToStaticMarkup(<MarkdownRenderer content={block} />);
+		assert.match(html, /<pre><code>plain\ntext\n<\/code><\/pre>/, block);
+		assert.doesNotMatch(html, /<code style=/, block);
+	}
+
+	// A block with a language draws its own box, with no <pre> around it
+	const highlighted = renderToStaticMarkup(<MarkdownRenderer content={'```js\nconst a = 1;\n```'} />);
+	assert.doesNotMatch(highlighted, /<pre\b/);
+});
+
+test('inheritText: inline code keeps its typeface and box but takes the note color and size', () => {
+	const html = renderToStaticMarkup(<MarkdownRenderer inheritText content="run `npm test` now" />);
+	assert.match(html, /<code style="background-color:var\(--rr-bg-widget\);[^"]*font-family:var\(--rr-font-mono, monospace\)">npm test<\/code>/);
+	assert.doesNotMatch(html, /font-size:12px|color:var\(--rr-text-primary\)/);
+});
+
+test('no renderer leaves the hast node on an element as node="[object Object]"', () => {
+	const content = 'run `x`\n\n```\nblock\n```\n\n```js\nconst a = 1;\n```\n\n![shot](/apps/a/v1/a.png)\n\n[link](https://example.com)';
+	for (const props of [{}, { inheritText: true }, { untrusted: true }, { readme: true }]) {
+		const html = renderToStaticMarkup(<MarkdownRenderer {...props} content={content} />);
+		assert.doesNotMatch(html, /\bnode=/, JSON.stringify(props));
+	}
 });
