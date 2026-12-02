@@ -951,7 +951,17 @@ class TaskEngine(DAPBase):
         def __init__(self, parent_task: 'TaskEngine', **kwargs):
             """Initialize stdio transport with parent task integration."""
             self._parent_task = parent_task
+            # True while start_task connects this reader (see on_disconnected)
+            self.connecting = False
             super().__init__(**kwargs)
+
+        async def connect(self, timeout: Optional[float] = None) -> None:
+            """Start reading the child's stdio, marked as connecting until this returns or raises."""
+            self.connecting = True
+            try:
+                await super().connect(timeout)
+            finally:
+                self.connecting = False
 
         async def on_event(self, event: Dict[str, Any]) -> None:
             """
@@ -999,7 +1009,17 @@ class TaskEngine(DAPBase):
 
             Called when subprocess terminates (normal exit, crash, kill, etc).
             Guaranteed to be called exactly once.
+
+            A connect that fails (no stdout or stderr to read, or the reader
+            cannot start) reports it here with an error and ends the run
+            before connect() raises, so start_task's handler would mark the
+            failed start only after the teardown read the run. The failure is
+            marked here first: a child that exited 0 meanwhile is never read
+            as a completed run. A clean end while connecting (a child that
+            exited 0 at once) carries no error and still completes.
             """
+            if has_error and self.connecting:
+                self._parent_task._start_failed = True
             await self._parent_task._terminated()
 
     class TaskData(DAPClient):
@@ -1248,6 +1268,10 @@ class TaskEngine(DAPBase):
         # This run's crash, as the console shows it, and whether the server killed the process
         self._crash: Optional[str] = None
         self._process_killed = False
+
+        # Whether this run's start failed after it began (start_task's
+        # handler ends the run): it never completes, whatever its exit code
+        self._start_failed = False
 
         # Server reference, and the runtime it starts tasks with
         self._server = server
@@ -2498,13 +2522,17 @@ class TaskEngine(DAPBase):
         except Exception as e:
             self.debug_message(f'Error cleaning up update task: {e}')
 
-        # Set final state
+        # Set final state. Whether the start failed is read once, here: the
+        # run-log outcome below follows this classification, and a start that
+        # is cancelled while the awaits below run (marking itself failed then)
+        # cannot turn a run this step read as completed into an error
+        start_failed = self._start_failed
         if self._stop_reason is not None:
             self._status.status = 'Stopped'
             self._status.state = TASK_STATE.CANCELLED.value
             self.state = EngineState.STOPPED
             self.debug_task_message('stopped', reason=self._stop_reason)
-        elif self._status.exitCode == 0 and not self._crash:
+        elif self._status.exitCode == 0 and not self._crash and not start_failed:
             self._status.status = 'Completed'
             self._status.state = TASK_STATE.COMPLETED.value
             self.state = EngineState.STOPPED
@@ -2515,6 +2543,10 @@ class TaskEngine(DAPBase):
                 self._status.status = 'Stopped unexpectedly'
                 self._status.exitMessage = self._status.status
                 self.debug_task_message('crashed', reason=self._crash)
+            elif start_failed:
+                # Its start failed after it began; the process ended with it, whatever its code
+                self._status.status = 'Failed to start'
+                self.debug_task_message(f'failed to start (exit code {exit_code})')
             else:
                 self._status.status = 'Stopped'
                 self.debug_task_message(f'terminated abnormally with exit code {exit_code}')
@@ -2635,8 +2667,8 @@ class TaskEngine(DAPBase):
         if self._run_logs:
             # A ttl-window expiry is SUCCESS: the run stayed up exactly as
             # configured, then shut down. Only a real stop (or abnormal exit)
-            # reads as cancelled; a crash is an error.
-            if self._crash and self._stop_reason is None:
+            # reads as cancelled; a crash, or a start that failed, is an error.
+            if (self._crash or start_failed) and self._stop_reason is None:
                 outcome = 'error'
             elif self._status.state == TASK_STATE.CANCELLED.value:
                 outcome = 'ok' if self._stop_reason == 'ttl' else 'cancelled'
@@ -4026,6 +4058,7 @@ class TaskEngine(DAPBase):
             RuntimeError: If already started or critical startup failure
             ValueError: If pipeline configuration invalid
             OSError: If subprocess creation or resource allocation fails
+            ConnectionError, TypeError: If the engine's stdio cannot be read; the run is ended first
         """
         # Validate not already started
         if self._status.state != TASK_STATE.NONE.value:
@@ -4048,6 +4081,7 @@ class TaskEngine(DAPBase):
             # and one that crashes must be classified on its own exit
             self._crash = None
             self._process_killed = False
+            self._start_failed = False
             self._stop_reason = None
             self.dormant_reason = None
             self.db_approved = {}
@@ -4205,18 +4239,17 @@ class TaskEngine(DAPBase):
                 self._launch.kill()
                 raise RuntimeError('the task was stopped before it started')
 
-            # Initialize stdio interface
-            try:
-                self._debug_stdio = TaskEngine.TaskDbgStdio(
-                    parent_task=self,
-                    id=self.id,
-                    process=self._launch.process,
-                )
-                await self._debug_stdio.connect()
-
-            except Exception as e:
-                self._debug_stdio = None
-                self.debug_message(f'Failed to initialize stdio interface: {e}')
+            # The stdio reader carries the engine's events, and its end is what
+            # ends the run (on_disconnected calls _terminated()). A run without
+            # it would leave the process unread, and its exit would release
+            # nothing, so a reader that cannot be set up fails the start: the
+            # handler below ends what was launched
+            self._debug_stdio = TaskEngine.TaskDbgStdio(
+                parent_task=self,
+                id=self.id,
+                process=self._launch.process,
+            )
+            await self._debug_stdio.connect()
 
             # Open the run-log continuum of every control holding the engine at
             # start (plan 7.5: one continuum per control; a holder that joins
@@ -4289,7 +4322,9 @@ class TaskEngine(DAPBase):
             # way (the server stopping): nothing else would end it, so it would
             # stay STARTING for good, and a stop that arrived meanwhile would
             # wait for an end that never comes. A process it already launched
-            # is ended by the teardown
+            # is ended by the teardown, which records a failed start: a child
+            # that exited 0 by itself meanwhile did not complete a run
+            self._start_failed = True
             await self._terminated()
             self.debug_message(f'Task startup failed: {e!r}')
             raise

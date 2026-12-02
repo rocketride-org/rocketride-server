@@ -921,8 +921,10 @@ class TaskControl:
             key, the monitor key and the run-log stream carry it.
         roots: The physical roots the pipeline's declared ``roots`` resolved
             to through the run's OWNER when the control started (plan 2.5,
-            ``file_store.declared_roots``): what ``self.files`` admits beyond
-            the storage anchor.
+            ``file_store.declared_roots``). They are checked, not used: an
+            entry the owner cannot reach refuses the start, and an existing
+            control is reused only for the same roots. ``self.files`` does not
+            reach them; a node's files live in ``.node-storage`` only.
         listing: The store listing of that version (``free`` on @spec and
             for a publication with no store block).
         app_id: The app a ``@spec`` run was started for (the call's

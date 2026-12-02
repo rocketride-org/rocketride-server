@@ -2468,6 +2468,7 @@ def _exit_task(exit_event_seen=False):
     t._stop_reason = None
     t._crash = None
     t._process_killed = False
+    t._start_failed = False
     return t
 
 
@@ -2654,6 +2655,61 @@ async def test_a_crash_before_running_is_a_failed_start():
     assert t.state is EngineState.FAILED
     assert t.dormant_reason is None
     t._server.engine_crashed.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_start_that_failed_never_completes_whatever_its_exit_code():
+    """The start failed after launching a child that exited 0 by itself: the run failed, it never completed."""
+    # The start's handler marked the failure; the child had already exited with 0
+    t = _ending_task(0, was_running=False)
+    t._start_failed = True
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    await TaskEngine._terminated(t)
+
+    # A failed start, as one with another exit code ends: not retried, its run log closed as an error
+    assert (t._status.status, t._status.state) == ('Failed to start', TASK_STATE.CANCELLED.value)
+    assert t.state is EngineState.FAILED and t.dormant_reason is None
+    assert run_log.end_run.await_args.args[0] == 'error'
+    t._server.engine_crashed.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_exits_0_after_its_start_completes():
+    """The same exit with no failed start is a run that completed: its run log closes ok."""
+    t = _ending_task(0)
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    await TaskEngine._terminated(t)
+
+    assert (t._status.status, t._status.state) == ('Completed', TASK_STATE.COMPLETED.value)
+    assert t.state is EngineState.STOPPED
+    assert run_log.end_run.await_args.args[0] == 'ok'
+
+
+@pytest.mark.asyncio
+async def test_a_start_cancelled_while_a_completed_run_tears_down_leaves_it_completed():
+    """The run read as completed keeps that reading: the run log closes ok even if the start marks itself failed
+    while the teardown still sends its final events.
+    """
+    # A run that exited 0; its start is cancelled (marking it failed) while the final status goes out
+    t = _ending_task(0)
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    async def cancelled_meanwhile(*args, **kwargs):
+        """The final status on its way, with the start's cancellation marking it failed during the await."""
+        t._start_failed = True
+
+    t._forward_task_event = AsyncMock(side_effect=cancelled_meanwhile)
+
+    await TaskEngine._terminated(t)
+
+    # One classification for both: completed, and the run log says ok
+    assert (t._status.status, t._status.state) == ('Completed', TASK_STATE.COMPLETED.value)
+    assert run_log.end_run.await_args.args[0] == 'ok'
 
 
 @pytest.mark.asyncio
@@ -3033,3 +3089,110 @@ async def test_an_engine_that_ends_while_the_run_log_opens_ends_the_start(monkey
     assert sent == [TASK_STATE.STARTING.value]
     # The stubbed _terminated() released nothing: remove the task file the runtime wrote
     await t._launch.cleanup()
+
+
+@pytest.mark.parametrize(
+    ('stdio', 'error'),
+    [
+        # The reader cannot be built: the runtime's process is not one it can read
+        (MagicMock(side_effect=TypeError('DbgStdio requires an asyncio subprocess.Process instance')), TypeError),
+        # The reader is built, but refuses to start before it watches the process
+        (
+            MagicMock(return_value=SimpleNamespace(connect=AsyncMock(side_effect=ValueError('not a process')))),
+            ValueError,
+        ),
+    ],
+    ids=['build', 'connect'],
+)
+async def test_a_start_whose_stdio_cannot_be_read_ends_its_run(monkeypatch, stdio, error):
+    """A start that cannot read the engine's stdio fails, and its run ends through _terminated().
+
+    The stdio reader's end is what ends a run. A start that went on without it would leave the process
+    unread, and the process's exit would end nothing: the launch would keep its port, its task file and
+    its egress token, and a stop would wait for an end that never comes.
+    """
+    from ai.modules.task import task_engine
+
+    # An engine whose runtime launches a stand-in process. Its run ends through the real
+    # _terminated(), with the teardown stubbed and the egress revocation recorded
+    t, _ = _startable_task(monkeypatch)
+    t._status.name = ''
+    del t._terminated
+    t._teardown = AsyncMock()
+    t._server.egress_revoke = MagicMock()
+    spawn = AsyncMock(return_value=SimpleNamespace(pid=4321))
+    monkeypatch.setattr(task_engine.asyncio, 'create_subprocess_exec', spawn)
+
+    # The reader under test, and stand-ins for what a running engine starts after it
+    monkeypatch.setattr(TaskEngine, 'TaskDbgStdio', stdio)
+    metrics = MagicMock()
+    monkeypatch.setattr(task_engine, 'TaskMetrics', metrics)
+    t._status_update_loop = AsyncMock()
+    t._forward_task_event = AsyncMock()
+
+    # The start fails with the reader's own error, after the process was launched
+    with pytest.raises(error):
+        await TaskEngine.start_task(t)
+    spawn.assert_awaited_once()
+
+    # The run ended as a failed start: the egress token is revoked and the teardown ran, once each
+    assert t._start_failed is True
+    t._server.egress_revoke.assert_called_once_with(t)
+    t._teardown.assert_awaited_once()
+
+    # Nothing of a running engine was started: no metrics, no status loop, no begin event
+    metrics.assert_not_called()
+    t._status_update_loop.assert_not_called()
+    t._forward_task_event.assert_not_awaited()
+
+    # The stubbed teardown released nothing: remove the task file the runtime wrote
+    await t._launch.cleanup()
+
+
+def _reader_parent() -> tuple:
+    """A stand-in engine for a stdio reader: what its start-failure mark was each time the reader ended the run."""
+    parent = SimpleNamespace(_start_failed=False, _debug_stdio=None)
+    marks: list = []
+    ended = asyncio.Event()
+
+    async def terminated():
+        """The run's end, noting whether the start was marked failed by then."""
+        marks.append(parent._start_failed)
+        ended.set()
+
+    parent._terminated = terminated
+    return parent, marks, ended
+
+
+@pytest.mark.asyncio
+async def test_a_reader_whose_connect_fails_marks_the_failed_start_before_it_ends_the_run():
+    """The reader ends the run from inside connect() before it raises: the failed start is marked by then."""
+    # A child with no stdout or stderr to read: the transport refuses it, ending the run, then raises
+    parent, marks, _ = _reader_parent()
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, '-c', 'pass', stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
+    )
+    reader = TaskEngine.TaskDbgStdio(parent_task=parent, id='task-test', process=process)
+
+    with pytest.raises(ConnectionError):
+        await reader.connect()
+    await process.wait()
+
+    # The run ended once, the failed start marked before it did
+    assert marks == [True] and not reader.connecting
+
+
+@pytest.mark.asyncio
+async def test_a_reader_whose_child_exits_0_ends_a_run_that_did_not_fail_to_start():
+    """A child that exits 0 at once ends its run cleanly through the reader: nothing marks its start failed."""
+    parent, marks, ended = _reader_parent()
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, '-c', 'pass', stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    reader = TaskEngine.TaskDbgStdio(parent_task=parent, id='task-test', process=process)
+
+    await reader.connect()
+    await asyncio.wait_for(ended.wait(), 30)
+    await process.wait()
+
+    assert marks == [False] and not reader.connecting

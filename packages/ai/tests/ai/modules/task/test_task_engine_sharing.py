@@ -682,8 +682,40 @@ async def test_a_self_driven_source_keeps_its_owner_on_every_rung(catalog, engin
 
     content = engine_content(_pipeline(), 'prompt_1', component_facts).key_hash
     assert a.task is not b.task
-    assert (a.task.engine_key, b.task.engine_key) == (f'{content}:user-a', f'{content}:user-b')
+    # The owner, and the one control the engine serves (its 32 hex), qualify the key
+    assert a.task.engine_key == f'{content}~{a.control_id.rpartition("/")[2]}:user-a'
+    assert b.task.engine_key == f'{content}~{b.control_id.rpartition("/")[2]}:user-b'
+    assert (key_owner(a.task.engine_key), key_owner(b.task.engine_key)) == ('user-a', 'user-b')
     assert not a.task.shared and a.task.client_id == 'user-a'
+
+
+@pytest.mark.asyncio
+async def test_one_owners_two_self_driven_controls_of_one_shape_get_two_engines(catalog, engines):
+    """Two scans (or listeners) of one owner with the same shape never share an engine (R199).
+
+    A self-driven source's engine serves exactly one control: engine-level work (a scan's file
+    store, a listener's own loop) is answered only on an engine one control holds, so two of one
+    owner's controls of the same shape (another project id, another config) must not meet on one.
+    """
+    ts = _server()
+    a = await _publish(ts, _pipeline(project_id='scanOne'), user='user-a', source='prompt_1')
+    b = await _publish(ts, _pipeline(project_id='scanTwo'), user='user-a', source='prompt_1')
+
+    assert a is not b and a.task is not b.task
+    assert a.task.engine_key != b.task.engine_key
+    assert key_owner(a.task.engine_key) == key_owner(b.task.engine_key) == 'user-a'
+
+
+def test_a_request_source_shares_by_shape_whatever_the_control():
+    """Only a self-driven source's key carries its control; a request source's controls share one engine."""
+    door = engine_content(_pipeline(), 'webhook_1', component_facts)
+    first = door.key(rung='public', owner_id='user-a', control_id='=control/' + 'a' * 32)
+    second = door.key(rung='public', owner_id='user-a', control_id='=control/' + 'b' * 32)
+    assert first == second == door.key_hash
+
+    listener = engine_content(_pipeline(), 'prompt_1', component_facts)
+    keyed = listener.key(rung='public', owner_id='user-a', control_id='=control/' + 'a' * 32)
+    assert keyed == f'{listener.key_hash}~{"a" * 32}:user-a' and key_owner(keyed) == 'user-a'
 
 
 def _db_pipeline(scope='org', target='', project_id='docDb'):
