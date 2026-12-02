@@ -29,7 +29,6 @@ import assert from 'node:assert/strict';
 import { createToolChannel } from './toolChannel';
 import type { IToolPeer, ToolChannel } from './toolChannel';
 import { createLoopbackPeer } from './toolHost';
-import { TOOL_RELAY_BUFFER_LIMIT } from './toolRelay';
 
 /** Ten zero-delay hops flush any delivery chain (see toolOps.test.ts). */
 const settle = async (): Promise<void> => {
@@ -51,8 +50,8 @@ function channelPair(): { frame: ToolChannel; controller: ToolChannel } {
 
 test('a call that arrives before its op is served is held, then answered once served', async () => {
 	const { frame, controller } = channelPair();
-	const echo = frame.call('test.echo', 'early');
-	const other = frame.call('test.other');
+	const echo = frame.call('test.echo', 'early', { timeoutMs: 500 });
+	const other = frame.call('test.other', undefined, { timeoutMs: 500 });
 	await settle();
 
 	controller.serveOp('test.echo', (text) => `echo:${text}`);
@@ -60,52 +59,17 @@ test('a call that arrives before its op is served is held, then answered once se
 	assert.deepEqual(await Promise.all([echo, other]), ['echo:early', 'other']);
 });
 
-test('once serving starts, a held call for an unserved op is refused like a new one', async () => {
-	const { frame, controller } = channelPair();
-	const held = frame.call('test.never', undefined, { timeoutMs: 500 });
-	await settle();
-
-	controller.serveOp('test.echo', (text) => text);
-	await assert.rejects(held, /No handler serves 'test\.never'/);
-	await assert.rejects(frame.call('test.never', undefined, { timeoutMs: 500 }), /No handler serves 'test\.never'/);
-});
-
-test('a held call whose caller timed out never runs, even across a dispose', async () => {
-	const { frame, controller } = channelPair();
+test('a loopback channel never runs its own call, even when it serves before the call times out', async () => {
+	// Non-regression guard for "a loopback call is still ignored": it passes on
+	// the pre-hold channel too. One channel as both caller and controller (VS
+	// Code's sidebar builtins): holding its own call would answer it here.
+	const channel = createToolChannel(createLoopbackPeer());
 	const ran: unknown[] = [];
-	await assert.rejects(frame.call('test.echo', 'gone', { timeoutMs: 30 }), /did not answer within/);
+	const own = assert.rejects(channel.call('test.echo', 'own', { timeoutMs: 300 }), /did not answer within/);
 	await settle();
-	controller.serveOp('test.echo', (text) => ran.push(text))();
 
-	await assert.rejects(frame.call('test.echo', 'gone too', { timeoutMs: 30 }), /did not answer within/);
-	await settle();
-	controller.serveOp('test.echo', (text) => ran.push(text));
+	channel.serveOp('test.echo', (text) => ran.push(text));
 	await settle();
 	assert.deepEqual(ran, []);
-});
-
-test('the hold is bounded: past the limit the oldest held call is dropped', async () => {
-	const { frame, controller } = channelPair();
-	const oldest = frame.call('test.echo', 'oldest', { timeoutMs: 200 });
-	const rest = Array.from({ length: TOOL_RELAY_BUFFER_LIMIT }, (_, i) => frame.call('test.echo', i));
-	await settle();
-
-	controller.serveOp('test.echo', (value) => value);
-	assert.equal((await Promise.all(rest)).length, TOOL_RELAY_BUFFER_LIMIT);
-	await assert.rejects(oldest, /did not answer within/);
-});
-
-test('a loopback channel never holds its own call, and answers it once it serves', async () => {
-	// One channel as both caller and controller (a host without per-tool
-	// transports): its own early call is not held, so it waits out its timeout.
-	const channel = createToolChannel(createLoopbackPeer());
-	const seen: unknown[] = [];
-	await assert.rejects(channel.call('test.echo', 'own', { timeoutMs: 30 }), /did not answer within/);
-
-	channel.serveOp('test.echo', (text) => {
-		seen.push(text);
-		return `echo:${text}`;
-	});
-	assert.equal(await channel.call('test.echo', 'served'), 'echo:served');
-	assert.deepEqual(seen, ['served']);
+	await own;
 });

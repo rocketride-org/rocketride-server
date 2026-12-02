@@ -259,7 +259,10 @@ channel until the controller starts serving, then is answered like a new call:
 by its op's handler, or with the "no handler" error if the ops served in that
 same turn do not include it. Serve all of a controller's ops together. A held
 call whose caller has already timed out is dropped, never run (the call carries
-its caller's `deadline`). At most 64 wait; the oldest is dropped to its
+its caller's `deadline`). A caller that went away before its deadline (a
+closed frame) is not seen: its held call still runs at the serve and the reply
+reaches no one, so a handler that acquires something the caller must release
+can leave it acquired. At most 64 wait; the oldest is dropped to its
 timeout. One exception: a host that gives the frame and the controller one
 shared loopback channel (VS Code's sidebar builtins) cannot hold a call, so a
 call made there before the controller serves still waits out its timeout.
