@@ -88,6 +88,26 @@ test('Stop aborts the turn, hands queued text back, and drops what the turn does
 	assert.equal(calls.length, 1, 'b did not run');
 });
 
+test('a send while stopping runs next, but a stop while stopping (as teardown calls) hands it back and starts nothing', async () => {
+	const { chat, calls } = scripted();
+	chat.send('a');
+	chat.stop();
+	chat.send('b');
+	calls[0].answer('ignored');
+	await tick();
+	assert.equal(calls[1]?.text, 'b', 'a send while stopping runs as the next turn');
+	chat.stop();
+	chat.send('c');
+	chat.stop();
+	const atClose = chat.snapshot();
+	calls[1].answer('ignored');
+	await tick();
+	assert.equal(calls.length, 2, 'c started no turn');
+	assert.equal(chat.snapshot().phase, 'idle');
+	assert.equal(atClose.returned?.text, 'c', 'the queued message goes back to the composer');
+	assert.ok(!atClose.messages.some((m) => m.queued), 'no row is left queued for a close to save');
+});
+
 test('a request that ignores Stop is closed after the grace, and nothing it does later lands', async () => {
 	const { chat, calls } = scripted({ stopGraceMs: 0 });
 	chat.send('a');

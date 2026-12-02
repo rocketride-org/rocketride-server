@@ -131,21 +131,26 @@ export class TurnController {
 		this.publish();
 	}
 
-	/** Stops the running turn: aborts its signal and hands every queued message back to the composer. */
+	/**
+	 * Hands every queued message back to the composer and stops the running turn by aborting its
+	 * signal. While stopping it still hands back, so teardown's stop leaves nothing to run next.
+	 */
 	stop(): void {
-		if (this.slot.phase !== 'running') return;
-		const { turn } = this.slot;
+		if (this.slot.phase === 'idle') return;
 		const queued = this.rows.filter((row) => row.queued);
 		if (queued.length) {
 			this.rows = this.rows.filter((row) => !row.queued);
 			this.returned = { id: this.mint(), text: queued.map((row) => row.text).join('\n\n') };
 		}
-		const grace = setTimeout(() => this.settle(turn, { kind: 'cut' }), this.o.stopGraceMs ?? STOP_GRACE_MS);
-		this.slot = { phase: 'stopping', turn, grace };
-		// before the abort: the request hears 'stopped' for each card, so it starts nothing
-		this.closeAsks(turn, true);
-		// after the slot moves: an abort listener that runs at once must already see a stopping turn
-		turn.abort.abort();
+		if (this.slot.phase === 'running') {
+			const { turn } = this.slot;
+			const grace = setTimeout(() => this.settle(turn, { kind: 'cut' }), this.o.stopGraceMs ?? STOP_GRACE_MS);
+			this.slot = { phase: 'stopping', turn, grace };
+			// before the abort: the request hears 'stopped' for each card, so it starts nothing
+			this.closeAsks(turn, true);
+			// after the slot moves: an abort listener that runs at once must already see a stopping turn
+			turn.abort.abort();
+		}
 		this.publish();
 	}
 
