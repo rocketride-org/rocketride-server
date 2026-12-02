@@ -97,7 +97,8 @@ export function createShellDesktopAdapter(): DesktopAdapter {
 
 		removeApp(appId: string): void {
 			const client = ConnectionManager.getInstance().getClient();
-			if (client) void client.call('rrext_app', { subcommand: 'desktop_remove', appId }).catch(() => {});
+			// A failed removal leaves the tile; say why rather than drop it
+			if (client) void client.call('rrext_app', { subcommand: 'desktop_remove', appId }).catch((err) => console.log(`[desktop] desktop_remove ${appId} failed:`, err));
 		},
 
 		unsubscribeApp(appId: string): void {
