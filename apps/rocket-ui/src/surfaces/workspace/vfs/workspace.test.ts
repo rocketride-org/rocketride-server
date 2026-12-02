@@ -24,7 +24,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Documents } from 'shell';
 import type { WorkspaceBinding } from 'shell';
-import { documentsBinding } from './workspace';
+import { documentsBinding, isWritable } from './workspace';
 import type { WorkspaceScope } from './workspace';
 
 const TEAM_A: WorkspaceScope = { kind: 'team', teamId: 'a' };
@@ -60,4 +60,10 @@ test("a team switch keeps each team's tabs in that team: another team opens with
 	back.destroy();
 
 	assert.notEqual(open(USER).getDocument('saved-before.pipe'), undefined, 'the user scope keeps its tabs');
+});
+
+test("a '.' or '..' name is refused at any depth, as the Explorer's rename and create can type one", () => {
+	assert.equal(isWritable('pipelines/foo/..'), false);
+	assert.equal(isWritable('pipelines/foo/.'), false);
+	assert.equal(isWritable('pipelines/foo/a.pipe'), true);
 });

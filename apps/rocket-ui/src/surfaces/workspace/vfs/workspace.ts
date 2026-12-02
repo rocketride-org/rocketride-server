@@ -241,8 +241,9 @@ const WRITABLE_FOLDERS = folderList(STORE_ROOTS, 'or');
 
 /**
  * Parses a workspace path against the root table. The generic tool layer has
- * already normalized separators and refused traversal; this enforces what is
- * specific to THIS tree.
+ * already normalized separators; this refuses a '.' or '..' name, which the
+ * Explorer's rename and create can type, and enforces what is specific to
+ * THIS tree.
  *
  * @param raw - A normalized workspace path.
  * @param allowRoot - Whether '' (the workspace root) is acceptable.
@@ -257,6 +258,7 @@ function parsePath(raw: string, allowRoot = false): WritablePath | ReferencePath
 		throw new Error(`A path inside ${WRITABLE_FOLDERS} is required.`);
 	}
 	const segments = cleaned.split('/').filter((s) => s.length > 0);
+	if (segments.some((s) => s === '.' || s === '..')) throw new Error(`A path may not hold a '.' or '..' name: '${cleaned}'`);
 	// step: the first segment must be one of the roots
 	const root = segments[0] as RootName;
 	if (!ROOT_NAMES.includes(root)) {
