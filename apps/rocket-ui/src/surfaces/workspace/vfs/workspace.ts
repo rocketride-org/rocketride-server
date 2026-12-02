@@ -60,6 +60,7 @@ import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
 import { ROCKETRIDE_ROOT } from 'shared/modules/vfs/referenceTree';
 import type { ReferenceTree } from 'shared/modules/vfs/referenceTree';
 import { loadRocketRideReference } from './referenceFiles';
+import { editorControl } from '../../../agent/editorControls';
 
 // =============================================================================
 // CONSTANTS — physical layout (mirrors appdev/appStore.ts)
@@ -558,6 +559,10 @@ async function stashForScopeSwitch(outgoing: Workspace): Promise<void> {
 	try {
 		void view.setWriteThrough(false);
 		for (const path of view.dirtyPaths()) {
+			// step: an editor saves its own buffer, so it knows the version the write took and shows no
+			// "changed outside this editor" on return. A refused save falls back to staging the buffer
+			const editors = editorControl(view, path);
+			if (editors && (await editors.save(() => {}).then(() => true, () => false))) continue;
 			try {
 				// step: read serves the dirty overlay (the live buffer) — the
 				// write stages it with its base hash captured for the commit gate

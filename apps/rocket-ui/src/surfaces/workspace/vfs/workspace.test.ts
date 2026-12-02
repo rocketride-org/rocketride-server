@@ -22,14 +22,47 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Documents } from 'shell';
-import type { WorkspaceBinding } from 'shell';
-import { documentsBinding, isWritable } from './workspace';
-import type { WorkspaceScope } from './workspace';
+import { ConnectionManager, Documents } from 'shell';
+import type { RocketRideClient, WorkspaceBinding } from 'shell';
+import { StagingStore } from 'shared/modules/vfs/staging';
+import { fileDocument } from '../fileDocument';
+import { createWorkspace, documentsBinding, isWritable, stagingScopeKey } from './workspace';
+import type { Workspace, WorkspaceScope } from './workspace';
 
 const TEAM_A: WorkspaceScope = { kind: 'team', teamId: 'a' };
 const TEAM_B: WorkspaceScope = { kind: 'team', teamId: 'b' };
 const USER: WorkspaceScope = { kind: 'user' };
+
+/** An in-memory store behind the file calls the workspace and its staging make; a missing file fails as the server's does. */
+function storeClient(): RocketRideClient {
+	const files = new Map<string, string>();
+	const read = (path: string): string => {
+		const text = files.get(path);
+		if (text === undefined) throw new Error(`File not found: ${path}`);
+		return text;
+	};
+	const client = {
+		fsListDir: async (dir: string) => {
+			const names = new Map<string, 'file' | 'dir'>();
+			for (const path of files.keys()) {
+				if (!path.startsWith(`${dir}/`)) continue;
+				const [name, ...below] = path.slice(dir.length + 1).split('/');
+				names.set(name!, below.length > 0 ? 'dir' : 'file');
+			}
+			return { entries: [...names].map(([name, type]) => ({ name, type })) };
+		},
+		fsReadString: async (path: string) => read(path),
+		fsReadJson: async (path: string) => JSON.parse(read(path)),
+		fsReadMany: async (paths: string[]) => paths.map((path) => (files.has(path) ? { ok: true, data: new TextEncoder().encode(files.get(path)) } : { ok: false })),
+		fsWriteString: async (path: string, text: string) => void files.set(path, text),
+		fsWriteJson: async (path: string, value: unknown) => void files.set(path, JSON.stringify(value)),
+		fsDelete: async (path: string) => void files.delete(path),
+		fsRmdir: async (dir: string) => {
+			for (const path of [...files.keys()]) if (path.startsWith(`${dir}/`)) files.delete(path);
+		},
+	};
+	return client as unknown as RocketRideClient;
+}
 
 test("a team switch keeps each team's tabs in that team: another team opens without them, the team gets its unsaved pipeline back, and the user scope keeps the tabs it saved before", async () => {
 	// step: the shell's appState, which every team shares
@@ -66,4 +99,38 @@ test("a '.' or '..' name is refused at any depth, as the Explorer's rename and c
 	assert.equal(isWritable('pipelines/foo/..'), false);
 	assert.equal(isWritable('pipelines/foo/.'), false);
 	assert.equal(isWritable('pipelines/foo/a.pipe'), true);
+});
+
+test('unsaved typing in a text tab comes back after a team switch as a pending change, with no "changed outside this editor", and survives a reload', async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const switchTo = (scope: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope });
+	const PATH = 'apps/demo/a.ts';
+	const openTab = async (ws: Workspace) => {
+		const tab = fileDocument(ws.view, PATH);
+		const close = tab.open();
+		await tab.load();
+		close();
+		return { text: tab.text, dirty: tab.dirty, stale: tab.stale, pending: ws.view.changedPaths().has(PATH) };
+	};
+
+	const a = await switchTo(TEAM_A);
+	await a.view.write(PATH, 'stored');
+	const tab = fileDocument(a.view, PATH);
+	const close = tab.open();
+	await tab.load();
+	tab.type('typed');
+	close();
+
+	await switchTo(TEAM_B);
+	const back = await switchTo(TEAM_A);
+	assert.deepEqual(await openTab(back), { text: 'typed', dirty: false, stale: false, pending: true }, 'back in team A, the typing is a pending change and the tab shows no banner');
+
+	await switchTo(TEAM_B);
+	// step: another tab rewrites team A's staging, so the return builds team A's workspace afresh from staging, as a reload does
+	const otherTab = new StagingStore('test.app', stagingScopeKey(TEAM_A));
+	await otherTab.persist((await otherTab.load()) ?? []);
+	const reloaded = await switchTo(TEAM_A);
+	assert.notEqual(reloaded.view, back.view, 'a fresh workspace');
+	assert.deepEqual(await openTab(reloaded), { text: 'typed', dirty: false, stale: false, pending: true }, 'after a reload the typing is still a pending change');
 });
