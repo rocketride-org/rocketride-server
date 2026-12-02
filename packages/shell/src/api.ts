@@ -202,6 +202,11 @@ export type { ShellAppProps, AppDescriptor, DevToolProps, AppManifestEntry, Shel
 // manifest. settingStoreOf normalizes a schema's store declaration.
 export { registerSettings, getSettingsContributions, onSettingsContributionsChanged } from './components/workspace/settingsContributions';
 export type { SettingsContribution } from './components/workspace/settingsContributions';
+// Rich sections by registration: a realm registers a SOURCE of self-managed
+// panes (live nav entries) and every SettingsPage merges them, so a pane
+// built outside the shell reaches the cloud overlay and the VS Code tab alike.
+export { registerSettingsSections, getRegisteredSettingsSections, onRegisteredSettingsSectionsChanged } from './components/workspace/settingsSections';
+export type { SettingsSectionSource } from './components/workspace/settingsSections';
 export type { TelemetryProviderProps, ConsentApi } from './telemetry/TelemetryContext';
 export type { ConsentState, ConsentChoice, ConsentOrigin } from './telemetry/consent';
 export type { ConsentedCapture, ConsentedReporter } from './telemetry/host';
