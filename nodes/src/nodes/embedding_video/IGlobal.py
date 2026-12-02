@@ -23,7 +23,7 @@
 
 from rocketlib import IGlobalBase
 
-from nodes.embedding_image.embedding import Embedding
+from ai.common.models import ImageEmbedding
 
 
 class IGlobal(IGlobalBase):
@@ -53,13 +53,13 @@ class IGlobal(IGlobalBase):
         config = self.config
 
         # Instantiate the Embedding object for generating frame embeddings.
-        self.embedding = Embedding(config.model)
+        self.embedding = ImageEmbedding(config.model)
 
         # Local inference serializes on the model's own lock: one copy of the weights serves every
         # control naming it (ai.common.models.shared). With --modelserver it is a no-op, so
         # concurrent videos' frame requests reach the model server's workers instead of queueing
         # here one frame at a time (the frames of one video are embedded in order either way).
-        self.device_lock = self.embedding.model.lock
+        self.device_lock = self.embedding.lock
 
     def endGlobal(self):
         """

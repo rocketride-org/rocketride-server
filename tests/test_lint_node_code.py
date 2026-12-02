@@ -1862,10 +1862,9 @@ def test_a_conforming_node_is_clean(tmp_path):
 
                 from rocketlib import IGlobalBase, debug
 
-                from ai.common.utils import LoaderCache
+                from ai.common.models import Detector
 
                 _MODES = {'fast': 1, 'slow': 2}
-                _MODELS = LoaderCache()
                 _LOCK = threading.Lock()
 
                 class IGlobal(IGlobalBase):
@@ -1875,7 +1874,7 @@ def test_a_conforming_node_is_clean(tmp_path):
                         self.provider = self.config.node.provider
                         self.mode = _MODES[self.config.mode]
                         self.client = Client(self.config.host)
-                        self.model = _MODELS.acquire(self.config.model, lambda: object())
+                        self.model = Detector(backend=self.config.model)
                         debug('ready')
 
                     def endGlobal(self):

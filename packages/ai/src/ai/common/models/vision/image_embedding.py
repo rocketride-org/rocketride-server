@@ -21,15 +21,27 @@
 # SOFTWARE.
 # =============================================================================
 
-import numpy as np
+"""
+Image embeddings (CLIP or ViT) as the image and video embedding nodes use them (R27).
+
+Moved here from the embedding_image node, so embedding_video no longer imports
+another node's code. The weights load through ``CLIPModel`` / ``ViTModel``: the
+model server's when ``--modelserver`` is set, else the process's one shared
+copy (``ai.common.models.shared``).
+"""
+
 from typing import List
-from ai.common.models.vision import CLIPModel, ViTModel
+
+import numpy as np
+
 from ai.common.image.image import Image
 
+from .vision import CLIPModel, ViTModel
 
-class Embedding:
+
+class ImageEmbedding:
     """
-    Embedding class that wraps a Hugging Face image model (CLIP or ViT) for generating image embeddings.
+    Image embeddings from a Hugging Face image model (CLIP or ViT), on the model server or local.
 
        This class initializes a pre-trained image model based on node-specific configuration,
        and provides a method to create normalized embeddings from Pillow Image objects.
@@ -49,7 +61,7 @@ class Embedding:
 
     def __init__(self, model_name: str):
         """
-        Initialize the Embedding instance.
+        Load (or attach to) the named image model.
 
         Loads the named image model (CLIP or ViT) and sets up the model with
         the appropriate output specification. The model proxy automatically
@@ -74,6 +86,11 @@ class Embedding:
                 output_spec=[('last_hidden_state', None, 0, None, True)],  # Get CLS token, normalized
             )
             self.model_type = 'vit'
+
+    @property
+    def lock(self):
+        """The model's inference lock: the shared copy's own locally, a no-op under a model server."""
+        return self.model.lock
 
     def create_image_embedding(self, image: Image) -> List[float]:
         """
