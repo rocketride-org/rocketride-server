@@ -377,11 +377,14 @@ not override `model`/`modelTotalTokens` except with the `custom` profile:
 | `openai-5` | gpt-5 | 400,000 / 128,000 |
 | `openai-5-mini`, `openai-5-nano` | gpt-5-mini / gpt-5-nano | 400,000 / 128,000 |
 | `openai-4o`, `openai-4o-mini` | gpt-4o / gpt-4o-mini | 128,000 / 16,384 |
-| `custom` | you supply `model` and `apikey` (see also `llm_openai_api` for OpenAI-compatible endpoints) | you supply `modelTotalTokens` |
+| `custom` | you supply `model` (see also `llm_openai_api` for OpenAI-compatible endpoints) | you supply `modelTotalTokens` |
 
 The schema lists more presets; check `.rocketride/schema/llm_openai.json` when you need one.
 Other LLM providers follow the same pattern — e.g. `llm_anthropic` defaults to profile
-`claude-sonnet-4-6` and takes `"claude-sonnet-4-6": { "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}" }`.
+`claude-sonnet-4-6`. A provider node whose `services.json` declares a `credentials` block
+(`llm_openai`, `llm_anthropic` and the other converted providers) takes no `apikey`: the
+schema refuses one, and the key is the node's connection, chosen in Settings > Agent
+Connections, never the pipeline's.
 
 ### Embedding model selection (`embedding_transformer`)
 
@@ -933,12 +936,12 @@ All three TTS nodes accept `text`, `documents`, `questions`, or `answers` and em
 | Provider | Output | Key config |
 | --- | --- | --- |
 | `audio_tts` (Kokoro-82M, on-server, no key) | WAV | profile `kokoro`; `kokoro_voice` (default `af_heart`) |
-| `tts_openai` | MP3 | profiles `gpt-4o-mini-tts` (default), `tts-1`, `tts-1-hd`; `voice` (default `alloy`); `apikey` (host fallback `OPENAI_API_KEY`) |
-| `tts_elevenlabs` | MP3 | profiles `eleven_multilingual_v2` (default), `eleven_turbo_v2_5`, `eleven_flash_v2_5`, `eleven_v3`; `voice` (a voice_id); `apikey` (host fallback `ELEVENLABS_API_KEY`) |
+| `tts_openai` | MP3 | profiles `gpt-4o-mini-tts` (default), `tts-1`, `tts-1-hd`; `voice` (default `alloy`); the key is the node's OpenAI connection |
+| `tts_elevenlabs` | MP3 | profiles `eleven_multilingual_v2` (default), `eleven_turbo_v2_5`, `eleven_flash_v2_5`, `eleven_v3`; `voice` (a voice_id); the key is the node's ElevenLabs connection |
 
-Config follows the standard profile shape — `{ "profile": "eleven_multilingual_v2",
-"eleven_multilingual_v2": { "apikey": "${ROCKETRIDE_ELEVENLABS_KEY}" }, "parameters": {} }` —
-with input `{ "lane": "answers", "from": "llm_openai_1" }`; `response_audio` then takes
+The two cloud nodes take no `apikey`: each one's key is its connection, chosen in Settings >
+Agent Connections. Config follows the standard profile shape — `{ "profile":
+"eleven_multilingual_v2", "parameters": {} }` — with input `{ "lane": "answers", "from": "llm_openai_1" }`; `response_audio` then takes
 `{ "lane": "audio", "from": "tts_1" }` with config `{ "laneName": "audio" }`.
 
 **Returning the artifact:** `response_audio` returns the audio inline — under the response
