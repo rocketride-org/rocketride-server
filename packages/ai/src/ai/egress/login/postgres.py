@@ -39,7 +39,10 @@ Toward the node (the proxy as the server):
    version is refused ``08P01``, a ``replication`` parameter or a protocol
    extension (``_pq_.``) ``0A000``.
 2. ``AuthenticationCleartextPassword``; the ``PasswordMessage`` is the
-   engine's token, which :meth:`LoginLane.engine_by_token` checks.
+   engine's token, which :meth:`LoginLane.engine_by_token` checks. The token
+   travels in clear text, so until the lane speaks TLS toward the node a
+   login from any address but loopback (a wildcard bind) is refused
+   ``28000`` BEFORE the password is asked for: it never crosses a network.
 3. :meth:`LoginLane.authorize` turns the login user and the database into
    the upstream to log in to. A :class:`LoginRefused` from either step
    reaches the node as SQLSTATE ``28000`` with the refusal's message.
@@ -127,6 +130,11 @@ LOGIN_TIMEOUT = 60.0
 
 #: What the node is told when the database refuses the login (D6); the database's own text names the real user
 LOGIN_FAILED = "the database refused the connection's login"
+
+#: Why a login from another machine is refused before its password is asked
+#: for: the password is the engine's token, sent in clear text, which only a
+#: loopback connection may carry until the lane speaks TLS toward the node
+NOT_LOCAL = 'the login lane takes Postgres logins from this machine only'
 
 #: The SQLSTATE the node gets when the database's refusal carries no usable one
 LOGIN_FAILED_SQLSTATE = '28P01'
@@ -335,7 +343,12 @@ class PostgresTerminator:
         user = params.get('user', '')
         database = params.get('database') or user
 
-        # Step 2: the password is the engine's token
+        # Step 2: the password is the engine's token, asked for in clear text,
+        # which is safe on loopback only: until the lane speaks TLS toward the
+        # node, a login from any other address (a wildcard bind) is refused
+        # BEFORE the token is asked for, so it never crosses a network
+        if not is_loopback(session.peer):
+            raise LoginRefused('not_local', NOT_LOCAL)
         writer.write(_message(b'R', struct.pack('!i', AUTH_CLEARTEXT)))
         await writer.drain()
         kind, body = await _read_message(reader, MAX_PASSWORD, 'the password message is too long')

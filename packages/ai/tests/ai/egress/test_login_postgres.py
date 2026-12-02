@@ -1031,6 +1031,47 @@ def test_a_cancel_request_reaches_the_session_it_names():
     run(scenario())
 
 
+def test_a_login_from_another_machine_is_refused_before_the_token_is_asked_for():
+    """The token is a cleartext password: on a wildcard bind, a non-loopback peer is refused (28000) before any 'R'."""
+
+    class RemoteWriter:
+        def __init__(self):
+            self.sent = bytearray()
+            self.closed = False
+
+        def get_extra_info(self, name, default=None):
+            return ('10.0.0.5', 40000) if name == 'peername' else default
+
+        def write(self, data):
+            self.sent += data
+
+        async def drain(self):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    async def scenario():
+        lane = FakeLane(1)
+        terminator = PostgresTerminator(lane, login_timeout=5)
+        params = b'user\x00postgres/whatever\x00database\x00sales\x00\x00'
+        reader = asyncio.StreamReader()
+        reader.feed_data(struct.pack('!II', 8 + len(params), 196608) + params)
+        # A password the node might send unasked: never read, never checked
+        reader.feed_data(b'p' + struct.pack('!I', 4 + 10) + b'the-token\x00')
+        reader.feed_eof()
+        remote = RemoteWriter()
+        await terminator.handle(reader, remote)
+
+        sent = bytes(remote.sent)
+        # Exactly one message went out, the ErrorResponse: no AuthenticationCleartextPassword ('R') ever did
+        assert sent[:1] == b'E' and len(sent) == 1 + struct.unpack('!I', sent[1:5])[0] and remote.closed
+        assert b'28000' in sent and b'from this machine only' in sent
+        assert lane.peers == [] and lane.logins == []
+
+    run(scenario())
+
+
 def test_a_cancel_from_another_machine_is_never_forwarded():
     """A cancel proves no engine: one from a non-loopback peer (a wildcard bind) goes nowhere."""
 

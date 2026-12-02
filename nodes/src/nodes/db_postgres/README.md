@@ -148,7 +148,9 @@ yourself, your team or the workspace). The node logs in through the egress
 proxy: it opens its connections to the proxy's PostgreSQL listener with a login
 naming the run and the node and no password of its own, and the proxy logs in
 to PostgreSQL with the connection's user and password, so the node never holds
-the database password.
+the database password. The proxy's PostgreSQL listener takes logins from the
+engine's own machine only: until it speaks TLS toward the node, a login from any
+other address is refused before anything is sent.
 
 The connection must allow the node's database, and the proxy checks it when the
 node logs in. The node asks for the connection's write tier (it inserts rows);
