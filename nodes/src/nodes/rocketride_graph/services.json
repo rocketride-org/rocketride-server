@@ -135,6 +135,16 @@
 			"tool": false,
 			"description": "Permit QuestionType.EXECUTE callers to run raw Cypher without LLM translation or read-only safety checks. Resource limits still apply. Leave OFF unless a trusted application explicitly needs to issue Cypher directly."
 		},
+		"rocketridegraph.max_execute_rows": {
+			"type": "integer",
+			"title": "Max execute rows",
+			"default": 25000,
+			"minimum": 1,
+			"maximum": 25000,
+			"param": true,
+			"tool": false,
+			"description": "Upper cap on rows returned by the execute tool. A result over the cap fails, and a write over the cap is rolled back, so nothing of it is saved."
+		},
 		"rocketridegraph.scope": {
 			"type": "string",
 			"title": "Database",
@@ -161,6 +171,7 @@
 		"rocketridegraph.max_rows",
 		"rocketridegraph.query_timeout_ms",
 		"rocketridegraph.allow_execute",
+		"rocketridegraph.max_execute_rows",
 		"rocketridegraph.scope",
 		"rocketridegraph.target"
 	],

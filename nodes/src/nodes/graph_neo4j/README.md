@@ -111,12 +111,20 @@ agent and lane traffic: generated reads pass the Cypher safety gate and use a
 READ access-mode session. Turn it on only for a trusted caller that must issue
 raw Cypher through `execute` or `QuestionType.EXECUTE`, because that path skips
 both LLM translation and the read-only gate and can write to the database.
-Raw execution is still limited to 25,000 returned rows; exceeding that limit
+Raw execution is still limited to **Max execute rows**; exceeding that limit
 raises an error and rolls the statement back, so nothing is saved and a retry
 is safe. Batched statements are the exception: `CALL { ... } IN TRANSACTIONS`
 and, on Neo4j 4, `USING PERIODIC COMMIT`. Neo4j commits each batch as it runs,
 so a retry after the error can repeat writes; keep what these statements
 return under the limit.
+
+### Max execute rows
+
+**Max execute rows** caps the rows one raw Cypher call returns. It defaults to
+25,000, which is also its maximum; lower it to keep a trusted caller's results
+small. This node has no separate read limit, so the same number caps generated
+reads: `get_data` clamps its `limit` to it and flags a cut result as
+`truncated`, and a `questions` lane query returns at most that many rows.
 
 ## Authentication
 
