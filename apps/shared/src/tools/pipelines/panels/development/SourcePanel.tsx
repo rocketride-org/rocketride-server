@@ -29,6 +29,7 @@
 import React, { CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { EndpointKeyMinter } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
 import type { OpenToolHandler } from 'shared/tools/pipelines/components/pipeline-actions/PipelineActions';
+import { isAwaitingNextRequest, isRunLive } from 'shared/tools/pipelines/components/pipeline-actions/openWhenReady';
 import type { ICallExampleParam } from '../params/callExamples';
 
 import { commonStyles } from 'shell';
@@ -313,6 +314,25 @@ export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, proj
 	// 'end' arrives -> terminated (renders blue). Null until either is
 	// seen (page opened mid-run) — consumers fall back to the timeline.
 	const [runActive, setRunActive] = useState<boolean | null>(null);
+
+	// A restart that moved the control to another engine ends its run, but
+	// the server's own 'end' for it (and the 'begin' it sends when the next
+	// request joins an engine already running) carries no continuum stamp,
+	// so neither reaches the live feed below. The control's status says it:
+	// waiting for its next request turns the switch off, and the status
+	// reading live again once a request started it turns the switch back on.
+	const awaitingNextRequest = isAwaitingNextRequest(liveTaskStatus);
+	const runLiveByStatus = isRunLive(liveTaskStatus);
+	const movedByRestartRef = useRef(false);
+	useEffect(() => {
+		if (awaitingNextRequest) {
+			movedByRestartRef.current = true;
+			setRunActive(false);
+		} else if (movedByRestartRef.current && runLiveByStatus) {
+			movedByRestartRef.current = false;
+			setRunActive(true);
+		}
+	}, [awaitingNextRequest, runLiveByStatus]);
 
 	// Feed NEW live events into the session (it dedupes on seq, so an
 	// idempotent incremental feed over the growing host array is safe).

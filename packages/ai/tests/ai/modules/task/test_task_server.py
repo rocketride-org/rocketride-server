@@ -29,6 +29,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from rocketride import EVENT_TYPE
 
 from ai.modules.task import task_server as task_server_module
 from ai.modules.task.task_control import TaskControl
@@ -647,7 +648,7 @@ async def test_broadcast_task_event_skips_when_key_unknown():
     conn.send_task_event = AsyncMock()
     ts._connections = {1: conn}
 
-    await TaskServer.broadcast_task_event(ts, event_type='etype', key=KEY, event={'event': 'x'})
+    await TaskServer.broadcast_task_event(ts, event_type=EVENT_TYPE.SUMMARY, key=KEY, event={'event': 'x'})
 
     conn.send_task_event.assert_not_called()
 
@@ -664,10 +665,10 @@ async def test_broadcast_task_event_calls_each_subscriber():
     ts._connections = {1: a, 2: b}
 
     payload = {'event': 'summary', 'body': {}}
-    await TaskServer.broadcast_task_event(ts, event_type='etype', key=KEY, event=payload)
+    await TaskServer.broadcast_task_event(ts, event_type=EVENT_TYPE.SUMMARY, key=KEY, event=payload)
 
-    a.send_task_event.assert_awaited_once_with('etype', key=KEY, event=payload)
-    b.send_task_event.assert_awaited_once_with('etype', key=KEY, event=payload)
+    a.send_task_event.assert_awaited_once_with(EVENT_TYPE.SUMMARY, key=KEY, event=payload)
+    b.send_task_event.assert_awaited_once_with(EVENT_TYPE.SUMMARY, key=KEY, event=payload)
 
 
 @pytest.mark.asyncio
@@ -682,7 +683,7 @@ async def test_broadcast_task_event_silently_skips_permission_errors():
     other.send_task_event = AsyncMock()
     ts._connections = {1: denied, 2: other}
 
-    await TaskServer.broadcast_task_event(ts, event_type='etype', key=KEY, event={'event': 'x'})
+    await TaskServer.broadcast_task_event(ts, event_type=EVENT_TYPE.SUMMARY, key=KEY, event={'event': 'x'})
 
     other.send_task_event.assert_awaited_once()
     ts.debug_message.assert_not_called()  # permission errors are normal
@@ -700,7 +701,7 @@ async def test_broadcast_task_event_logs_other_exceptions():
     good.send_task_event = AsyncMock()
     ts._connections = {1: bad, 2: good}
 
-    await TaskServer.broadcast_task_event(ts, event_type='etype', key=KEY, event={'event': 'x'})
+    await TaskServer.broadcast_task_event(ts, event_type=EVENT_TYPE.SUMMARY, key=KEY, event={'event': 'x'})
 
     good.send_task_event.assert_awaited_once()
     ts.debug_message.assert_called_once()

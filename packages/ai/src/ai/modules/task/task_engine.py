@@ -2963,9 +2963,13 @@ class TaskEngine(DAPBase):
                 if event_name == 'apaevt_flow':
                     self._author_flow(key, copy)
                 # The run's chapter is per continuum: the receiving control's
-                # run-begin marker, not the first holder's
-                if event_name == 'apaevt_task' and 'beginSeq' in copy and writer is not None:
-                    copy['beginSeq'] = writer.chapter_begin_seq
+                # run-begin marker, not the first holder's. A control that
+                # keeps no run log has no chapter, so its copy names none (R63)
+                if event_name == 'apaevt_task' and 'beginSeq' in copy:
+                    if writer is not None:
+                        copy['beginSeq'] = writer.chapter_begin_seq
+                    else:
+                        del copy['beginSeq']
             event = {**message, 'body': copy}
             # A shared engine names nobody: the copy names its own control
             if self.shared:
@@ -2977,8 +2981,16 @@ class TaskEngine(DAPBase):
                 except Exception as e:
                     self.debug_message(f'Run-log append failed for {key}: {e}')
             deliveries.append((key, opener, event))
+        # Step 6: delivered. The engine's lifecycle is the control's only while
+        # its spec runs here, as routed above: a restart that moved it off this
+        # engine while the awaits above ran (and told its own end) drops it,
+        # asked under the control's lifecycle lock, so its listeners never
+        # hear this engine's begin after that end (R61)
         for key, opener, event in deliveries:
-            await self._server.broadcast_task_event(event_type=type, key=key, event=event, opener=opener)
+            delivers = (lambda held=key: self._runs_here(held)) if event_name == 'apaevt_task' else None
+            await self._server.broadcast_task_event(
+                event_type=type, key=key, event=event, opener=opener, delivers=delivers
+            )
 
     def _stamp_control_identity(self, key: str, body: Dict[str, Any]) -> None:
         """
@@ -3068,6 +3080,19 @@ class TaskEngine(DAPBase):
             self._index_cache = index_map_of(pipeline, pipeline.get('source') or self.source)
         return self._index_cache
 
+    def _runs_here(self, key: str) -> bool:
+        """
+        Whether the control ``key`` runs its spec on this engine: it holds it, and not only to finish requests.
+
+        Args:
+            key: A control's registry key.
+
+        Returns:
+            True for a holder whose spec runs here; False for a control that
+            let go of this engine or only drains it.
+        """
+        return key in self._holds and not self._finishing_only(key)
+
     def _finishing_only(self, key: str) -> bool:
         """
         Whether the holder ``key`` holds this engine only to finish requests opened before its spec moved.
@@ -3101,7 +3126,7 @@ class TaskEngine(DAPBase):
         # while its own requests finish here: their pipe events still reach
         # it below, but the engine's own (its status, its lifecycle, its
         # output) describe an engine that is no longer the control's
-        holders = [(key, None, False) for key in self._holds if not self._finishing_only(key)]
+        holders = [(key, None, False) for key in self._holds if self._runs_here(key)]
         trace_id = body.get('traceId')
         if isinstance(trace_id, str) and trace_id:
             # Step 1: a pipe-tagged event goes to the tree's owner, the opener first

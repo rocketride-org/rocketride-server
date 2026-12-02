@@ -190,6 +190,13 @@ interface TaskRunningEntry {
 	projectId: string;
 	/** Source component entry point. */
 	source: string;
+	/**
+	 * The control the row is about (its registry key, the `token` its calls
+	 * send): the `controlId` its later `begin`, `end` and `restart` carry, so
+	 * a list seeded from the snapshot keeps up with them. Absent from a server
+	 * that predates it.
+	 */
+	controlId?: string;
 }
 
 /** Snapshot of all active tasks, sent on initial subscription. */
@@ -207,6 +214,12 @@ interface TaskEventBegin {
 	projectId: string;
 	/** Source component identifier. */
 	source: string;
+	/**
+	 * The control whose run began: one copy is sent per receiving control,
+	 * stamped with it. Key a list of running controls by it, since one
+	 * `projectId` + `source` can have several live controls at once.
+	 */
+	controlId?: string;
 }
 
 /** A task has completed or been terminated. */
@@ -227,9 +240,16 @@ interface TaskEventEnd {
 	 * last hold go). Absent when the run ended on its own.
 	 */
 	reason?: string;
+	/** The control whose run ended: drop the running entry it names, whatever the reason. */
+	controlId?: string;
 }
 
-/** A task has been restarted. */
+/**
+ * A restart put a new spec on a control that runs on: it stays on the engine
+ * it was running on, so its run goes on, now with the new spec. A restart
+ * that moves the control to another engine sends `end` (reason `'restart'`)
+ * instead, and its next request sends `begin`.
+ */
 interface TaskEventRestart {
 	action: 'restart';
 	/** Display name of the task. */
@@ -238,6 +258,8 @@ interface TaskEventRestart {
 	projectId: string;
 	/** Source component identifier. */
 	source: string;
+	/** The control that was restarted. */
+	controlId?: string;
 }
 
 /** Discriminated union of all apaevt_task event body shapes. */
