@@ -86,7 +86,7 @@ def test_a_custom_service_is_seen_by_its_own_call_only():
 
 
 def test_a_credentials_block_is_listed_with_its_fields_resolved_like_the_properties():
-    """The node config form renders the Add connection form from the listing: each field with its `path`."""
+    """The service listing returns the credential type's fields resolved, each with its `path`."""
     declared = _custom('listing_cred')
     declared['propertyDefinitions'] = {
         'listing_cred.host': {'type': 'string', 'title': 'Host'},

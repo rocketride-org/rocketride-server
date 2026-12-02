@@ -36,7 +36,7 @@ import json
 import socket
 import threading
 import time
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 
 import httpcore
 import httpx
@@ -68,6 +68,20 @@ PIPE_KEY = 'pd-REAL-pipe-key'
 BOT_KEY = '123456:BOT-REAL-key'
 STORE_KEY = 'qd-REAL-store-key'
 
+#: A secret too short to search for inside a value: kept out of a response header it is the whole of, or a token of.
+SHORT_KEY = 'sk-1234'
+
+#: A secret with spaces, which a query placement writes with "+" and a path with "%20".
+SPACED_KEY = 'pd REAL spaced key'
+
+#: A secret no header can carry: httpx writes a header in ASCII.
+ACCENTED_KEY = 'sk-clé-réelle'
+
+#: Keys for a type whose rules judge the header its key goes in: only a live key, never a revoked one.
+LIVE_KEY = 'live-REAL-key'
+TEST_KEY = 'test-REAL-key'
+REVOKED_KEY = 'live-revoked-REAL-key'
+
 #: The types the stand-in identity's accounts are of, and one declared type it cannot serve.
 TYPES = CredentialTypes(
     types_of(
@@ -90,6 +104,12 @@ TYPES = CredentialTypes(
             scoped=True,
             allow=[{'url': '^/echo/collections/($scopes)(/|$)'}, {'url': '^/echo/collections/?$', 'method': 'GET'}],
             deny=[{'url': '^/echo/collections/[^/]+/?$', 'method': 'DELETE'}],
+        ),
+        # a key in a header the type's own rules judge: a live key goes on, a revoked one never
+        ruled=kind(
+            [{'type': 'header', 'name': 'x-api-key', 'value': '$apikey'}],
+            allow=[{'url': '^/echo/', 'header': {'x-api-key': '^live-'}}],
+            deny=[{'header': {'x-api-key': '^live-revoked'}}],
         ),
     ),
     refused={'s3': 'Credential type s3 needs the aws-sigv4 signer, which the proxy does not have yet'},
@@ -122,6 +142,13 @@ class _Identity:
             ),
             'partial': Grant(control, 'partial', 'multi', origin, {'apikey': OPENAI_KEY}),
             'store': Grant(control, 'store', 'store', origin, {'apikey': STORE_KEY}, (), {}, ('docs', 'My Notes')),
+            'storepart': Grant(control, 'storepart', 'store', origin, {}, (), {}, ('docs',)),
+            'short': Grant(control, 'short', 'openai', origin, {'apikey': SHORT_KEY}),
+            'spaced': Grant(control, 'spaced', 'pipe', origin, {'apikey': SPACED_KEY}),
+            'accented': Grant(control, 'accented', 'openai', origin, {'apikey': ACCENTED_KEY}),
+            'live': Grant(control, 'live', 'ruled', origin, {'apikey': LIVE_KEY}),
+            'testkey': Grant(control, 'testkey', 'ruled', origin, {'apikey': TEST_KEY}),
+            'revoked': Grant(control, 'revoked', 'ruled', origin, {'apikey': REVOKED_KEY}),
         }
         if label.account not in accounts:
             raise IdentityError(403, 'unknown_account', 'No such account')
@@ -143,6 +170,8 @@ def _upstream(state):
                 # from the scope: request.url would move a %3F in the path into the query
                 'query': request.scope['query_string'].decode('latin-1'),
                 'headers': {k: v for k, v in request.headers.items()},
+                # each header's bytes as they arrived, in hex
+                'header_bytes': {k.decode('latin-1'): v.hex() for k, v in request.scope['headers']},
                 'body': body.decode('utf-8', 'replace'),
             }
         )
@@ -182,14 +211,29 @@ def _upstream(state):
         response.raw_headers.append((b'x-kept', b'plain'))
         return response
 
+    @app.get('/reflect')
+    async def reflect(request: Request):
+        # an upstream that echoes what it was sent in its response headers:
+        # each query parameter as x-reflect-<name>, and the query as it arrived
+        response = Response('ok')
+        for name, value in request.query_params.multi_items():
+            response.raw_headers.append((f'x-reflect-{name}'.encode(), value.encode('latin-1')))
+        response.raw_headers.append((b'x-query', request.scope['query_string']))
+        return response
+
     @app.api_route('/{rest:path}', methods=['GET', 'POST', 'DELETE'])
     async def anything(request: Request, rest: str):
-        # a path with a key in it (Telegram's /bot<key>/...); a redirect on it points under the key
+        # a path with a key in it (Telegram's /bot<key>/...); a redirect on it
+        # points under the key, or at the key's root, its query kept
         state['hits'] += 1
         raw = request.scope['raw_path'].decode('latin-1')
+        query = request.scope['query_string'].decode('latin-1')
         if raw.endswith('/redirect-me'):
             return Response(status_code=302, headers={'location': raw.replace('/redirect-me', '/after')})
-        return JSONResponse({'raw_path': raw, 'query': request.scope['query_string'].decode('latin-1')})
+        if raw.endswith('/redirect-root'):
+            root = raw[: -len('/redirect-root')] + (f'?{query}' if query else '')
+            return Response(status_code=302, headers={'location': root})
+        return JSONResponse({'raw_path': raw, 'query': query})
 
     return app
 
@@ -240,6 +284,17 @@ def test_the_real_key_replaces_every_credential_the_engine_sent(stack):
         assert gone not in seen['headers']
     assert seen['headers']['x-custom'] == 'kept'
     assert seen['raw_path'] == '/echo/models'
+
+
+def test_a_header_byte_outside_ascii_reaches_the_upstream_as_the_engine_sent_it(stack):
+    # "café" as one latin-1 byte per character: the server reads it as latin-1,
+    # and the relay sends those same bytes on rather than failing to write them
+    sent = 'café; ÿ'.encode('latin-1')
+    response = httpx.get(f'{stack["proxy"]}/h/openai/echo/x', headers={**_hooks(), 'x-accent': sent}, timeout=10)
+    assert response.status_code == 200
+    seen = response.json()
+    assert seen['header_bytes']['x-accent'] == sent.hex()
+    assert seen['headers']['authorization'] == f'Bearer {OPENAI_KEY}'
 
 
 def test_a_client_with_no_hook_carries_the_label_in_the_providers_slot(stack):
@@ -358,6 +413,32 @@ def test_a_field_the_connection_lacks_is_named_never_a_value(stack):
     assert 'signing' in response.json()['message'] and OPENAI_KEY not in response.text
 
 
+def test_a_key_no_header_can_carry_is_refused_before_anything_is_sent(stack):
+    # httpx writes a header in ASCII: the key is refused here, never failed at the send
+    before = stack['state']['hits']
+    label = str(Label(CONTROL, 'accented'))
+    response = httpx.get(f'{stack["proxy"]}/h/openai/echo/x', headers=_hooks(label=label), timeout=10)
+    assert response.status_code == 403
+    assert response.headers['x-rr-proxy'] == 'refused'
+    assert response.json()['error'] == 'unsupported_credential'
+    assert 'sk-cl' not in response.text
+    assert stack['state']['hits'] == before
+
+
+@pytest.mark.parametrize('value', ['sk-clé', 'sk-\x7f', 'sk-\x01', 'sk-\x0b', 'sk-\x00', 'sk-\r\nx-evil: 1'])
+def test_a_header_value_outside_tab_and_printable_ascii_is_refused(value):
+    grant = Grant(CONTROL, 'work', 'openai', 'https://api.example', {'apikey': value})
+    with pytest.raises(http_relay.Refused) as refused:
+        http_relay.render_auth(TYPES.get('openai'), grant)
+    assert refused.value.code == 'unsupported_credential' and value not in str(refused.value)
+
+
+def test_a_header_value_of_tab_and_printable_ascii_is_carried():
+    value = 'sk-\tA z~!'
+    grant = Grant(CONTROL, 'work', 'openai', 'https://api.example', {'apikey': value})
+    assert http_relay.render_auth(TYPES.get('openai'), grant).headers == (('authorization', f'Bearer {value}'),)
+
+
 def test_a_key_in_the_path_goes_where_the_type_puts_it(stack):
     # the hook carries the label; the node's path is its own
     seen = httpx.get(f'{stack["proxy"]}/h/tele/sendMessage', headers=_hooks(label=BOT_LABEL), timeout=10).json()
@@ -376,10 +457,101 @@ def test_a_redirect_under_the_key_in_the_path_comes_back_without_it(stack):
     assert BOT_KEY not in str(response.headers)
 
 
+@pytest.mark.parametrize('query, location', [('', '/h/tele/'), ('?page=2', '/h/tele/?page=2')])
+def test_a_redirect_to_the_keys_own_root_comes_back_to_the_types_root(stack, query, location):
+    response = httpx.get(f'{stack["proxy"]}/h/tele/redirect-root{query}', headers=_hooks(label=BOT_LABEL), timeout=10)
+    assert response.status_code == 302
+    assert response.headers['location'] == location
+    assert BOT_KEY not in str(response.headers)
+
+    # the relay's route takes it: followed, it reaches the key's root
+    seen = httpx.get(f'{stack["proxy"]}{location}', headers=_hooks(label=BOT_LABEL), timeout=10).json()
+    assert seen['raw_path'] == f'/bot{BOT_KEY}/' and seen['query'] == query.lstrip('?')
+
+
+@pytest.mark.parametrize(
+    'value, location',
+    [
+        ('/botKEY', '/h/tele/'),
+        ('/botKEY?x=1', '/h/tele/?x=1'),
+        ('/botKEY#top', '/h/tele/#top'),
+        # below the root, and off it, as before
+        ('/botKEY/', '/h/tele/'),
+        ('/botKEY/after?x=1', '/h/tele/after?x=1'),
+        ('/elsewhere', '/h/tele/elsewhere'),
+        ('/', '/h/tele/'),
+    ],
+)
+def test_a_root_relative_redirect_keeps_the_routes_slash(value, location):
+    assert http_relay._rewrite_location(value, 'https://api.example', 'tele', 'http://proxy/', '/botKEY') == location
+
+
 def test_a_response_header_echoing_the_key_never_reaches_the_engine(stack):
     response = httpx.get(f'{stack["proxy"]}/h/openai/leaky', headers=_hooks(), timeout=10)
     assert 'x-debug-auth' not in response.headers and response.headers['x-kept'] == 'plain'
     assert OPENAI_KEY not in str(response.headers)
+
+
+def test_a_short_key_echoed_whole_or_as_a_token_never_reaches_the_engine(stack):
+    label = str(Label(CONTROL, 'short'))
+    # the stand-in echoes the authorization it was sent: the key is a token of "Bearer <key>"
+    response = httpx.get(f'{stack["proxy"]}/h/openai/leaky', headers=_hooks(label=label), timeout=10)
+    assert 'x-debug-auth' not in response.headers and response.headers['x-kept'] == 'plain'
+
+    # whole, or a token among spaces, commas and semicolons: dropped. Inside a
+    # longer token, where a short value turns up by chance: kept
+    sent = {'whole': SHORT_KEY, 'listed': f'a, {SHORT_KEY}; b', 'inside': f'req-{SHORT_KEY}-9', 'plain': 'ok'}
+    response = httpx.get(
+        f'{stack["proxy"]}/h/openai/reflect?{urlencode(sent)}', headers=_hooks(label=label), timeout=10
+    )
+    assert 'x-reflect-whole' not in response.headers and 'x-reflect-listed' not in response.headers
+    assert response.headers['x-reflect-inside'] == f'req-{SHORT_KEY}-9'
+    assert response.headers['x-reflect-plain'] == 'ok'
+
+
+def test_a_key_echoed_as_its_query_placement_wrote_it_never_reaches_the_engine(stack):
+    # the relay writes the key into the query with "+" for each space: an
+    # upstream that echoes its query sends that form back, which is neither
+    # the key as written nor its path form (%20)
+    label = str(Label(CONTROL, 'spaced'))
+    response = httpx.get(f'{stack["proxy"]}/h/pipe/reflect?x=1', headers=_hooks(label=label), timeout=10)
+    assert response.status_code == 200
+    assert 'x-query' not in response.headers and 'x-reflect-api_token' not in response.headers
+    assert response.headers['x-reflect-x'] == '1'
+    assert SPACED_KEY.replace(' ', '+') not in str(response.headers)
+
+
+@pytest.mark.parametrize(
+    'secret, value, found',
+    [
+        # a long secret, anywhere in a value, in each form it travels in
+        (OPENAI_KEY, f'Bearer {OPENAI_KEY}', True),
+        (OPENAI_KEY, f'id={OPENAI_KEY}x', True),
+        (SPACED_KEY, 'api_token=pd+REAL+spaced+key&x=1', True),
+        (SPACED_KEY, '/pd%20REAL%20spaced%20key/x', True),
+        (SPACED_KEY, 'pd REAL', False),
+        # a short one, whole or as a token, in each form
+        (SHORT_KEY, SHORT_KEY, True),
+        (SHORT_KEY, f' {SHORT_KEY} ', True),
+        (SHORT_KEY, f'Bearer {SHORT_KEY}', True),
+        (SHORT_KEY, f'a,{SHORT_KEY};b', True),
+        ('ab cd', 'ab+cd', True),
+        ('ab cd', 'x, ab%20cd', True),
+        ('ab cd', 'ab cd', True),
+        # never inside a longer token
+        (SHORT_KEY, f'req-{SHORT_KEY}', False),
+        (SHORT_KEY, f'{SHORT_KEY}5', False),
+        ('ab cd', 'x=ab+cd', False),
+        # an empty secret matches nothing
+        ('', '', False),
+        ('', 'a, , b', False),
+        # a secret's UTF-8 bytes, as a header read as latin-1 holds them
+        ('clé-REAL-key', 'echo clé-REAL-key'.encode('utf-8').decode('latin-1'), True),
+    ],
+)
+def test_a_response_header_holding_a_secret_is_found(secret, value, found):
+    texts = http_relay.secret_texts(Grant(CONTROL, 'work', 'openai', 'https://api.example', {'apikey': secret}))
+    assert texts.found_in(value) is found
 
 
 # ==== What the type allows ================================================================
@@ -441,6 +613,51 @@ def test_a_raw_dot_segment_is_refused_before_any_rule(stack):
             reply += chunk
     assert reply.startswith(b'HTTP/1.1 403') and b'request_not_allowed' in reply
     assert stack['state']['hits'] == before
+
+
+def test_an_allow_rule_on_the_keys_header_judges_the_key_sent_not_the_engines_value(stack):
+    # the engine's own x-api-key would pass the rule, but the relay sends the
+    # connection's key in that header: the rule judges that key
+    before = stack['state']['hits']
+    headers = {**_hooks(label=str(Label(CONTROL, 'testkey'))), 'x-api-key': 'live-forged'}
+    response = httpx.get(f'{stack["proxy"]}/h/ruled/echo/x', headers=headers, timeout=10)
+    assert response.status_code == 403 and response.json()['error'] == 'request_not_allowed'
+    # the refusal names the type, never a header's value
+    assert TEST_KEY not in response.text and 'live-forged' not in response.text
+    assert stack['state']['hits'] == before
+
+    # a live key goes on, whatever the engine put in its slot
+    headers = {**_hooks(label=str(Label(CONTROL, 'live'))), 'x-api-key': 'test-anything'}
+    seen = httpx.get(f'{stack["proxy"]}/h/ruled/echo/x', headers=headers, timeout=10).json()
+    assert seen['headers']['x-api-key'] == LIVE_KEY
+
+
+def test_a_deny_rule_on_the_keys_header_judges_the_key_sent_not_the_engines_value(stack):
+    # the engine's value matches the deny rule but is never sent: the request goes on
+    headers = {**_hooks(label=str(Label(CONTROL, 'live'))), 'x-api-key': 'live-revoked'}
+    seen = httpx.get(f'{stack["proxy"]}/h/ruled/echo/x', headers=headers, timeout=10).json()
+    assert seen['headers']['x-api-key'] == LIVE_KEY
+
+    # the connection's key matches it: refused, the key never named
+    before = stack['state']['hits']
+    label = str(Label(CONTROL, 'revoked'))
+    response = httpx.get(f'{stack["proxy"]}/h/ruled/echo/x', headers=_hooks(label=label), timeout=10)
+    assert response.status_code == 403 and response.json()['error'] == 'request_not_allowed'
+    assert REVOKED_KEY not in response.text
+    assert stack['state']['hits'] == before
+
+
+def test_an_incomplete_connection_is_refused_before_the_rules_are_tried(stack):
+    # the rules judge the headers sent, so the placements are written first: a
+    # connection that lacks a field is refused for that, on a path the rules refuse too
+    label = str(Label(CONTROL, 'storepart'))
+    response = httpx.get(f'{stack["proxy"]}/h/store/echo/collections/secret/points', headers=_hooks(label=label))
+    assert response.status_code == 403 and response.json()['error'] == 'credential_incomplete'
+
+
+def test_the_rules_read_every_value_the_header_list_sends():
+    values = http_relay.header_values_in([('X-Api-Key', 'a'), ('accept', 'b'), ('x-api-key', 'c')])
+    assert values('x-api-key') == ['a', 'c'] and values('X-API-KEY') == ['a', 'c'] and values('host') == []
 
 
 def test_the_engine_is_recognised_by_its_connection_not_a_forwarded_header(stack):

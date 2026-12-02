@@ -198,7 +198,8 @@ public:
     ///		services.*json under it (recursively) is parsed and refused
     ///		if still in the old format. Once the walk is done the
     ///		credential types are settled (the shared ones resolved, a
-    ///		redeclared type refused) and only then is anything
+    ///		redeclared type or a reference to an undeclared one
+    ///		refused) and only then is anything
     ///		registered, so a refused directory registers nothing.
     ///		init() runs it over the nodes tree; public so a fixture
     ///		directory can be loaded in a test

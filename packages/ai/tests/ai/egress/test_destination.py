@@ -212,6 +212,43 @@ def test_where_private_addresses_are_allowed_metadata_and_link_local_still_are_n
         resolve_destination('inward.example', 80, resolver=_answers(address), allow_private=True)
 
 
+def _never(*_a, **_k):
+    """A resolver a literal address must not reach."""
+    raise AssertionError('a literal address must not be resolved')
+
+
+@pytest.mark.parametrize(
+    'host',
+    [
+        'fd00:ec2::254',  # AWS's IPv6 metadata address, unscoped
+        'fd00:ec2::254%1',  # the same address with a zone ID
+        '[fd00:ec2::254%eth0]',
+        'fe80::1%eth0',  # link-local, scoped
+    ],
+)
+def test_a_metadata_or_link_local_literal_is_refused_with_or_without_a_zone_id(host):
+    with pytest.raises(DestinationRefused):
+        resolve_destination(host, 80, resolver=_never, allow_private=True)
+    with pytest.raises(DestinationRefused):
+        resolve_destination(host, 80, resolver=_never)
+    with pytest.raises(DestinationRefused):
+        check_address(host.strip('[]'))
+
+
+def test_a_scoped_metadata_literal_is_refused_as_a_metadata_address():
+    # the zone ID must not turn it into an ordinary unique local address
+    with pytest.raises(DestinationRefused, match='metadata'):
+        resolve_destination('fd00:ec2::254%1', 80, resolver=_never, allow_private=True)
+
+
+@pytest.mark.parametrize('host', ['fd12:3456::1', 'fd12:3456::1%1', '[fd12:3456::1%eth0]'])
+def test_where_private_addresses_are_allowed_a_unique_local_literal_passes_with_or_without_a_zone_id(host):
+    found = resolve_destination(host, 80, resolver=_never, allow_private=True)
+    assert [ipaddress.IPv6Address(int(address)) for address in found] == [ipaddress.ip_address('fd12:3456::1')]
+    with pytest.raises(DestinationRefused):
+        resolve_destination(host, 80, resolver=_never)
+
+
 def test_where_private_addresses_are_allowed_the_cluster_ranges_are_still_refused():
     with pytest.raises(DestinationRefused, match='cluster'):
         resolve_destination(

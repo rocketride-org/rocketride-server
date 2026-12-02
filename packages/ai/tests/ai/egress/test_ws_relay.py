@@ -53,6 +53,9 @@ OTHER = 'fedcba9876543210fedcba9876543210'
 REVOCABLE = '00112233445566778899aabbccddeeff'
 LABEL = str(Label(HEX, 'work'))
 TOKEN = 'engine-token-1'
+# The connection's two secret fields, told apart so a test sees which one a placement wrote
+APIKEY = 'sk-REAL'  # gitleaks:allow (a fixture: the key a handshake type writes into its bearer header)
+BOT_TOKEN = 'bot-REAL'  # gitleaks:allow (a fixture: the token a frame type writes into IDENTIFY and RESUME)
 
 
 def _upstream(state):
@@ -88,7 +91,10 @@ def _upstream(state):
         await ws.send_text(json.dumps(seen))
         await ws.close()
 
+    # /blocked and /open: the scoped gateway's connect URLs, one its deny rule names
     @app.websocket('/gateway')
+    @app.websocket('/blocked/{rest:path}')
+    @app.websocket('/open/{rest:path}')
     async def gateway(ws: WebSocket):
         await ws.accept()
         while True:
@@ -126,9 +132,11 @@ def stack():
         async def grant(self, engine, label, provider):
             if label.control not in state['granted'] or label.account not in ('work', 'elsewhere'):
                 raise IdentityError(403, 'not_granted', 'no')
-            # 'elsewhere' is an account that names its own origin
+            # 'elsewhere' is an account that names its own origin; every grant
+            # holds the target docs, which the scoped gateway's deny rule names
             where = 'https://elsewhere.example' if label.account == 'elsewhere' else origin
-            return Grant(label.control_id, label.account, provider, where, {'apikey': 'sk-REAL', 'token': 'sk-REAL'})
+            secrets = {'apikey': APIKEY, 'token': BOT_TOKEN}
+            return Grant(label.control_id, label.account, provider, where, secrets, targets=('docs',))
 
     def frame(*ops):
         return {'type': 'frame', 'pointer': '/d/token', 'when': {'/op': list(ops)}, 'value': '$token'}
@@ -137,7 +145,22 @@ def stack():
         realtime=bearer(),
         # the same API, its connect URL held to one path
         locked=bearer(allow=[{'url': '^/v1/realtime$', 'method': 'GET'}]),
+        # header rules on the bearer slot, whose engine value the relay replaces with the key
+        sent_key_allowed=bearer(allow=[{'url': '^/', 'header': {'authorization': f'^Bearer {APIKEY}$'}}]),
+        placeholder_allowed=bearer(allow=[{'url': '^/', 'header': {'authorization': '^Bearer placeholder$'}}]),
+        placeholder_denied=bearer(deny=[{'header': {'authorization': '^Bearer placeholder$'}}]),
+        sent_key_denied=bearer(deny=[{'header': {'authorization': f'^Bearer {APIKEY}$'}}]),
         gw=kind([frame(2, 6)], origin, ('token',)),
+        # a gateway whose deny rule names the grant's targets: its handshake has
+        # no grant, so the rule can only hold once a frame's grant is known
+        scopedgw=kind(
+            [frame(2, 6)],
+            origin,
+            ('token',),
+            scoped=True,
+            allow=[{'url': '^/'}],
+            deny=[{'url': '^/blocked/($scopes)(/|$)'}],
+        ),
         vanishing=kind([frame(2)], f'http://127.0.0.1:{vanishing.socket.getsockname()[1]}', ('token',)),
     )
 
@@ -180,7 +203,7 @@ def test_a_handshake_key_is_written_into_the_upstream_handshake(stack):
             assert ws.receive_text() == 'echo:hello'
             ws.send_bytes(b'\x00\x01')
             assert ws.receive_bytes() == b'echo:\x00\x01'
-    assert seen['headers']['authorization'] == 'Bearer sk-REAL'
+    assert seen['headers']['authorization'] == f'Bearer {APIKEY}'
     assert 'x-rr-credential' not in seen['headers'] and 'x-rr-engine' not in seen['headers']
     assert seen['query'] == 'model=gpt-realtime'
 
@@ -191,6 +214,17 @@ def test_an_escaped_path_reaches_the_provider_as_the_engine_sent_it(stack):
         with connect_ws(f'{stack["proxy"]}/ws/realtime/raw/a%2Fb%3Fc?x=1', client, headers=_hooks()) as ws:
             seen = json.loads(ws.receive_text())
     assert seen == {'raw_path': '/raw/a%2Fb%3Fc', 'query': 'x=1'}
+
+
+def test_a_header_byte_above_0x7f_reaches_the_provider_as_the_engine_sent_it(stack):
+    # the server reads a header's bytes as latin-1, and httpx writes a str value
+    # in ASCII: handed over as text, this handshake failed with a 500
+    headers = httpx.Headers([*_hooks().items(), (b'x-note', b'caf\xe9')])
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/realtime/v1/realtime', client, headers=headers) as ws:
+            seen = json.loads(ws.receive_text())
+    assert seen['headers']['x-note'] == 'caf\xe9'
+    assert seen['headers']['authorization'] == f'Bearer {APIKEY}'
 
 
 def test_a_provider_that_vanishes_is_closed_to_the_engine_with_1011(stack):
@@ -249,28 +283,58 @@ def test_the_providers_close_code_reaches_the_engine(stack):
     'headers', [_hooks(token='stolen'), _hooks(label=None), _hooks(label=str(Label(OTHER, 'work')))]
 )
 def test_a_handshake_that_does_not_check_out_is_refused_before_the_provider(stack, headers):
+    # httpx-ws raises WebSocketUpgradeError from the connect itself when the
+    # answer is not a 101, so a socket that opened and then closed fails here
     with httpx.Client() as client:
-        with pytest.raises((WebSocketUpgradeError, WebSocketDisconnect)):
+        with pytest.raises(WebSocketUpgradeError) as refused:
             with connect_ws(f'{stack["proxy"]}/ws/realtime/v1/realtime', client, headers=headers) as ws:
                 ws.receive_text()
+    assert refused.value.response.status_code == 403
 
 
 def test_a_connect_url_the_type_allows_opens(stack):
     with httpx.Client() as client:
         with connect_ws(f'{stack["proxy"]}/ws/locked/v1/realtime', client, headers=_hooks()) as ws:
             seen = json.loads(ws.receive_text())
-    assert seen['headers']['authorization'] == 'Bearer sk-REAL'
+    assert seen['headers']['authorization'] == f'Bearer {APIKEY}'
 
 
 @pytest.mark.parametrize('path', ['/raw/x', '/v1/realtime/more', '/v1/realtime%2F', '/v1//realtime'])
 def test_a_connect_url_the_type_does_not_allow_is_refused_before_the_provider(stack, path):
+    # the upgrade is answered 403 before any socket is accepted: httpx-ws raises
+    # WebSocketUpgradeError from the connect itself, never a disconnect from inside
     with httpx.Client() as client:
-        with pytest.raises((WebSocketUpgradeError, WebSocketDisconnect)) as refused:
+        with pytest.raises(WebSocketUpgradeError) as refused:
             with connect_ws(f'{stack["proxy"]}/ws/locked{path}', client, headers=_hooks()) as ws:
                 ws.receive_text()
-    # the upgrade is answered 403 before any socket is accepted
-    if isinstance(refused.value, WebSocketUpgradeError):
-        assert refused.value.response.status_code == 403
+    assert refused.value.response.status_code == 403
+
+
+# the engine sends "Bearer placeholder" in the bearer slot; the rules see "Bearer <key>"
+@pytest.mark.parametrize('provider', ['sent_key_allowed', 'placeholder_denied'])
+def test_a_header_rule_judges_the_key_sent_so_the_handshake_opens(stack, provider):
+    with httpx.Client() as client:
+        with connect_ws(
+            f'{stack["proxy"]}/ws/{provider}/v1/realtime',
+            client,
+            headers={**_hooks(), 'authorization': 'Bearer placeholder'},
+        ) as ws:
+            seen = json.loads(ws.receive_text())
+    assert seen['headers']['authorization'] == f'Bearer {APIKEY}'
+
+
+@pytest.mark.parametrize('provider', ['placeholder_allowed', 'sent_key_denied'])
+def test_a_header_rule_judges_the_key_sent_so_the_handshake_is_refused(stack, provider):
+    # an allow rule the engine's own value would meet, or a deny rule only the key meets
+    with httpx.Client() as client:
+        with pytest.raises(WebSocketUpgradeError) as refused:
+            with connect_ws(
+                f'{stack["proxy"]}/ws/{provider}/v1/realtime',
+                client,
+                headers={**_hooks(), 'authorization': 'Bearer placeholder'},
+            ) as ws:
+                ws.receive_text()
+    assert refused.value.response.status_code == 403
 
 
 def test_a_frame_key_goes_only_into_the_frames_and_pointer_the_type_names(stack):
@@ -287,7 +351,8 @@ def test_a_frame_key_goes_only_into_the_frames_and_pointer_the_type_names(stack)
             ws.send_text('not json')
             assert ws.receive_text() == 'ack'
     sent_identify, sent_heartbeat, sent_text = (json.loads(frames[0]), json.loads(frames[1]), frames[2])
-    assert sent_identify['d']['token'] == 'sk-REAL'
+    # the type's $token: the connection's token, never its apikey
+    assert sent_identify['d']['token'] == BOT_TOKEN
     # the same label elsewhere in the same frame, and in a frame the type does not name, stays a label
     assert sent_identify['d']['properties']['note'] == LABEL
     assert sent_heartbeat['d']['token'] == LABEL
@@ -345,5 +410,34 @@ def test_a_revoked_grant_stops_the_next_identify_on_an_open_socket(stack):
             with pytest.raises(WebSocketDisconnect) as closed:
                 ws.receive_text()
     assert closed.value.code == 1008
-    # both frames before the revocation carried the key; the one after it was never sent
-    assert [json.loads(frame)['d']['token'] for frame in frames] == ['sk-REAL', 'sk-REAL']
+    # both frames before the revocation (IDENTIFY, RESUME) carried the token; the one after it was never sent
+    assert [json.loads(frame)['d']['token'] for frame in frames] == [BOT_TOKEN, BOT_TOKEN]
+
+
+def test_a_frame_grant_whose_targets_a_deny_rule_names_closes_the_socket_unsent(stack):
+    # the handshake has no grant, so the deny rule naming $scopes is left out
+    # and the socket opens at /blocked/docs; IDENTIFY's grant holds docs, which
+    # the rule then names, so the key is never written and the socket closes
+    frames = stack['state']['frames']
+    frames.clear()
+    identify = json.dumps({'op': 2, 'd': {'token': LABEL}})
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/scopedgw/blocked/docs', client, headers=_hooks(label=None)) as ws:
+            ws.send_text(identify)
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_text()
+    assert (closed.value.code, closed.value.reason) == (1008, 'request_not_allowed')
+    assert frames == []
+
+
+# a path outside the deny rule, and one inside its prefix naming a target the grant does not hold
+@pytest.mark.parametrize('path', ['/open/docs', '/blocked/other'])
+def test_a_frame_grant_whose_targets_no_deny_rule_names_gets_its_key(stack, path):
+    frames = stack['state']['frames']
+    frames.clear()
+    identify = json.dumps({'op': 2, 'd': {'token': LABEL}})
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/scopedgw{path}', client, headers=_hooks(label=None)) as ws:
+            ws.send_text(identify)
+            assert ws.receive_text() == 'ack'
+    assert [json.loads(frame)['d']['token'] for frame in frames] == [BOT_TOKEN]

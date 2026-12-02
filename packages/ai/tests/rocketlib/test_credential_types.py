@@ -132,7 +132,13 @@ def test_a_type_comes_back_resolved():
     assert [field['path'] for field in qdrant['properties']] == ['url', 'apikey', 'scopes']
     assert qdrant['properties'][2]['type'] == 'array'
     assert qdrant['allow'] == [{'url': '^/collections/($scopes)(/|$)'}, {'url': '^/collections/?$', 'method': 'GET'}]
-    assert 'deny' not in qdrant and 'usage' not in qdrant
+    assert qdrant['deny'] == [
+        {'url': '^/collections/[^/]+/points/(recommend|discover)(/|$)'},
+        {'url': '^/collections/[^/]+/points/(search/groups|query/batch|query/groups)(/|$)'},
+        {'url': '^/collections/[^/]+/(shards/[^/]+/)?snapshots(/|$)'},
+        {'url': '^/collections/[^/]+/[^%]*%'},
+    ]
+    assert 'usage' not in qdrant
 
     assert types['discord_gateway']['auth'] == [
         {'type': 'frame', 'pointer': '/d/token', 'value': '$token', 'when': {'/op': [2, 6]}}

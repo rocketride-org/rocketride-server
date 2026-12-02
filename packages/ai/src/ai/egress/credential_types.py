@@ -519,11 +519,16 @@ def _builtin(schema: Mapping[str, Any], key: str, where: str, known: FrozenSet[s
     """
     A named built-in the type relies on (an OAuth flow), refused unless the proxy runs it.
 
+    Returns:
+        The name; ``''`` when the type names none.
+
     Raises:
-        CredentialTypeError: A name the proxy does not run, saying which.
+        CredentialTypeError: A name that is not text, or one the proxy does not run, saying which.
     """
+    # Text before the lookup: a list would raise TypeError, which
+    # from_mapping(strict=False) does not catch
     name = schema.get(key, '')
-    if name and name not in known:
+    if not isinstance(name, str) or (name and name not in known):
         raise CredentialTypeError(f'{where}: {key} names {name!r}, which is no {what} the proxy runs yet')
     return name
 
@@ -563,11 +568,12 @@ def _placement(raw: Any, where: str, fields: Tuple[str, ...]) -> Placement:
     Raises:
         CredentialTypeError: An entry the proxy cannot apply.
     """
-    # Step 1: an object of a known kind, holding only that kind's keys
+    # Step 1: an object of a known kind, holding only that kind's keys; the
+    # kind is text before the lookup, which a list would make raise TypeError
     if not isinstance(raw, Mapping):
         raise CredentialTypeError(f'{where} is an object')
     kind = raw.get('type')
-    if kind not in PLACEMENT_KEYS:
+    if not isinstance(kind, str) or kind not in PLACEMENT_KEYS:
         raise CredentialTypeError(f'{where} is of type {", ".join(sorted(PLACEMENT_KEYS))}, not {kind!r}')
     unknown = sorted(str(key) for key in raw if key not in PLACEMENT_KEYS[kind])
     if unknown:
@@ -576,7 +582,7 @@ def _placement(raw: Any, where: str, fields: Tuple[str, ...]) -> Placement:
     # Step 2: a signer, which the proxy does not have yet
     if kind == 'sign':
         signer = raw.get('sign')
-        if signer in SIGNERS:
+        if isinstance(signer, str) and signer in SIGNERS:
             raise CredentialTypeError(
                 f'{where} needs the {signer} signer, which the proxy does not have yet: this type cannot be used'
             )
@@ -684,7 +690,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     # Step 7: the named built-ins: its usage parser, whether it asks a stream
     # for its usage, and its OAuth flows
     usage = schema.get('usage', '')
-    if usage and usage not in USAGE_KINDS:
+    if not isinstance(usage, str) or (usage and usage not in USAGE_KINDS):
         raise CredentialTypeError(f'{where}: usage names {usage!r}, which is no usage parser the proxy runs')
     include_usage = schema.get('includeUsage', False)
     if not isinstance(include_usage, bool):

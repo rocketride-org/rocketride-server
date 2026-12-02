@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 3779635f997df93a707494d63b44007fd39ef348
+// Source commit: 3856fb280ada1900f394431c44c372ef580acd81
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -4950,7 +4950,9 @@ declare class CredentialsApi {
      */
     types(): Promise<CredentialTypeInfo[]>;
     /**
-     * Lists the agents (pipelines) with a node that needs a connection.
+     * Lists the agents (pipelines) with a node that needs a connection: every
+     * published agent of the org, and the person's own dev pipelines (never
+     * another person's).
      *
      * @returns Each agent with its credentialed nodes: what each needs and the choices of the levels the person sees.
      */
@@ -4978,7 +4980,6 @@ declare class CredentialsApi {
      */
     allow(credentialId: string, scopes: string[]): Promise<CredentialRecord>;
     /**
-     * Runs a credential's test: one cheap request to its provider.	/**
      * Runs a credential's test: one cheap request to its provider.
      *
      * @param credentialId - An active connection of one of the person's levels.

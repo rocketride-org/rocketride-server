@@ -1059,11 +1059,12 @@ class CredentialsCommands(DAPConn):
                 may not choose for (their own: themselves; a team's: its
                 admin; the org's: an org admin), also when the session
                 changed while the request ran; :data:`NOT_YOURS` for a
-                connection that is not that level's own, not active or not
-                of the node's type. Every level and connection is checked
-                before any choice is kept; a connection that stops being the
-                level's between the check and the write is refused then,
-                with the changes before it kept.
+                connection that is not that level's own (another org's,
+                another person's, another team's), not active or not of the
+                node's type. Every level and connection is checked before any
+                choice is kept; a connection that stops being the level's
+                between the check and the write is refused then, with the
+                changes before it kept.
         """
         caller = self._credentials_caller()
 
@@ -1091,21 +1092,32 @@ class CredentialsCommands(DAPConn):
         if not all(reach.may_change(kind, owner) for kind, owner, _ in writes):
             raise PermissionError(NOT_YOUR_LEVEL)
 
-        # Step 3: each connection: active, of that kind of level and, when the
-        # node's requirement is recorded (as the caller is shown it), of its
-        # type. That it is this very owner's is the keyring's check, in the
-        # write that keeps the choice
+        # Step 3: each connection: active, this very level's own (its org,
+        # kind of level and owner) and, when the node's requirement is
+        # recorded (as the caller is shown it), of its type. All are checked
+        # before any is kept, so a request with one connection that is not
+        # its level's changes nothing; the keyring checks the owner again in
+        # the write that keeps each choice
         def check() -> None:
             needs = {
                 row.get('node_id'): row.get('type')
                 for row in backend.requirements(org_id=caller.org_id, pipeline_key=key)
                 if _shown(row, caller)
             }
-            for kind, _, chosen in writes:
+            for kind, owner, chosen in writes:
                 if chosen is None:
                     continue
                 row = backend.get(chosen)
                 if row is None or row.scope != kind or needs.get(node_id, row.provider) != row.provider:
+                    raise PermissionError(NOT_YOURS)
+                # The level's own active rows of the type, in the caller's org: only that layer is asked for
+                own = backend.usable(
+                    org_id=caller.org_id,
+                    user_id=owner if kind == 'user' else None,
+                    team_id=owner if kind == 'team' else None,
+                    provider=row.provider,
+                )
+                if not any(ref.row_id == chosen and ref.scope == kind for ref in own):
                     raise PermissionError(NOT_YOURS)
 
         await asyncio.to_thread(check)
@@ -1152,7 +1164,9 @@ class CredentialsCommands(DAPConn):
 
         Raises:
             TaskError: ``TASK_INVALID_ARGUMENT`` for scopes that are not a
-                list of names, or a connection whose type holds no scopes.
+                list of names, a connection whose type holds no scopes, or
+                scopes that with its own would be more than ``update`` takes
+                (256); nothing changes.
             PermissionError: :data:`NOT_YOURS_TO_CHANGE`, also when the
                 session changed while the request ran; nothing changes.
             RuntimeError: The keyring cannot manage credentials.
@@ -1168,8 +1182,14 @@ class CredentialsCommands(DAPConn):
         if not _scoped(row.provider):
             raise _refuse('credentialId', f'A {row.provider} connection holds no scopes to add to')
 
-        # Step 2: its scopes and the new ones; changed only while the session is still the caller's
+        # Step 2: its scopes and the new ones, within the limit ``update``
+        # holds a list to, so what ``list`` answers can be sent back whole;
+        # over it, nothing is added. Changed only while the session is still the caller's
         merged = list(dict.fromkeys([*(row.scopes or ()), *scopes]))
+        if len(merged) > _MAX_SCOPES:
+            raise _refuse(
+                'scopes', f'A connection allows at most {_MAX_SCOPES} scopes, and this would make it {len(merged)}'
+            )
         if not self._credentials_acts_for(caller):
             raise PermissionError(NOT_YOURS_TO_CHANGE)
         try:

@@ -175,6 +175,9 @@ def test_properties_are_the_expanded_fields(properties):
     [
         ('header', 'is an object'),
         ({'type': 'cookie', 'name': 'x', 'value': '$apikey'}, 'cookie'),
+        ({'type': ['header'], 'name': 'x', 'value': '$apikey'}, 'is of type'),  # never a dict lookup's TypeError
+        ({'name': 'x', 'value': '$apikey'}, 'is of type'),
+        ({'type': 'sign', 'sign': ['aws-sigv4']}, 'no signer'),
         ({'type': 'header', 'name': 'x', 'value': '$apikey', 'prefix': 'Bearer '}, 'prefix'),
         ({'type': 'header', 'value': '$apikey'}, 'names its header'),
         ({'type': 'header', 'name': 'bad header', 'value': '$apikey'}, 'not a header name'),
@@ -278,9 +281,22 @@ def test_a_client_base_is_a_path(base):
     _refused(bearer(clientBase=base), match='clientBase')
 
 
-@pytest.mark.parametrize('usage', ['cohere', 'tokens', 'openai_include_usage'])
+@pytest.mark.parametrize('usage', ['cohere', 'tokens', 'openai_include_usage', ['openai'], [], {}, 7])
 def test_an_unknown_usage_parser_is_refused(usage):
+    # an empty list is not "none named": only the empty string is
     _refused(bearer(usage=usage), match='no usage parser')
+
+
+@pytest.mark.parametrize('key', ['usage', 'authorize', 'token', 'refresh'])
+def test_an_empty_name_for_a_built_in_is_none_named(key):
+    # parsed, not refused, and no usage parser named
+    assert parse_type('acme', bearer(**{key: ''})).usage == ''
+
+
+@pytest.mark.parametrize('key', ['authorize', 'token', 'refresh'])
+@pytest.mark.parametrize('value', [['google'], [], {}, 7])
+def test_an_oauth_flow_named_by_anything_but_text_is_refused(key, value):
+    _refused({**bearer(), key: value}, match=f'{key} names .*, which is no OAuth flow')
 
 
 def test_include_usage_is_a_flag_for_the_openai_parser_only():
@@ -435,6 +451,18 @@ def test_a_type_that_cannot_be_served_is_left_out_with_its_reason():
     assert 'openai' in table
     with pytest.raises(CredentialTypeError, match='aws-sigv4'):
         CredentialTypes.from_mapping(schemas, strict=True)
+
+
+def test_a_type_naming_a_kind_signer_or_built_in_by_a_list_is_left_out_and_the_rest_still_load():
+    schemas = fixture_schemas()
+    schemas['bad_kind'] = kind([{'type': ['header'], 'name': 'x', 'value': '$apikey'}])
+    schemas['bad_signer'] = kind([{'type': 'sign', 'sign': ['aws-sigv4']}])
+    schemas['bad_usage'] = bearer(usage=['openai'])
+    schemas['bad_flow'] = bearer(authorize=['google'])
+    table = CredentialTypes.from_mapping(schemas)
+    for name in ('bad_kind', 'bad_signer', 'bad_usage', 'bad_flow'):
+        assert name not in table and table.refusal(name)
+    assert all(name in table for name in fixture_schemas())
 
 
 def test_a_table_names_each_type_once_and_is_built_from_an_object():

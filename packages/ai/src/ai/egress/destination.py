@@ -42,6 +42,10 @@ doors let its connections reach its own network), loopback and the private
 ranges pass (10/8, 172.16/12, 192.168/16, fc00::/7). Link-local addresses,
 the cloud metadata addresses, multicast, unspecified, reserved and the
 cluster's own ranges are refused all the same.
+
+An IPv6 zone ID (``fe80::1%eth0``, ``fd00:ec2::254%1``) plays no part in the
+decision: every check compares the address without it, so the scoped and
+unscoped forms of an address are refused or let through alike.
 """
 
 from __future__ import annotations
@@ -70,6 +74,26 @@ _METADATA = frozenset({ipaddress.ip_address('fd00:ec2::254'), ipaddress.ip_addre
 
 class DestinationRefused(Exception):
     """A destination the proxy will not connect to, with a sentence for the user."""
+
+
+def _unscoped(address: IPAddress) -> IPAddress:
+    """
+    The address without an IPv6 zone ID, the form every policy check compares.
+
+    Python counts the zone in equality and hashing, so ``fd00:ec2::254%1`` is
+    not in a set that holds ``fd00:ec2::254``; with private addresses allowed,
+    the scoped form would miss the metadata check and pass as unique local.
+
+    Args:
+        address: The address, scoped or not.
+
+    Returns:
+        The same address with no zone ID (an IPv4 address, or an IPv6 one
+        without a zone, as it is).
+    """
+    if isinstance(address, ipaddress.IPv6Address) and address.scope_id is not None:
+        return ipaddress.IPv6Address(int(address))
+    return address
 
 
 def _embedded_ipv4(address: ipaddress.IPv6Address) -> List[ipaddress.IPv4Address]:
@@ -102,11 +126,12 @@ def is_private(address: IPAddress) -> bool:
     Whether an address is one a private-network setting lets through: loopback or a private range.
 
     Args:
-        address: The address.
+        address: The address (a zone ID is ignored).
 
     Returns:
         True for loopback, 10/8, 172.16/12, 192.168/16 and fc00::/7.
     """
+    address = _unscoped(address)
     return address.is_loopback or any(address.version == net.version and address in net for net in _PRIVATE)
 
 
@@ -115,7 +140,7 @@ def _refusal(address: IPAddress, extra: Sequence[IPNetwork], allow_private: bool
     Why one address is refused, or None when it may be reached.
 
     Args:
-        address: The address.
+        address: The address (a zone ID is ignored).
         extra: The cluster's own ranges, refused as well.
         allow_private: Let loopback and the private ranges through.
 
@@ -123,7 +148,10 @@ def _refusal(address: IPAddress, extra: Sequence[IPNetwork], allow_private: bool
         A short reason, or None.
     """
     # Step 1: the caller's own ranges (the cluster's pod and service ranges),
-    # and the metadata services, private setting or not
+    # and the metadata services, private setting or not. Every check below
+    # compares the address without its zone ID, so a scoped literal cannot
+    # miss the metadata set
+    address = _unscoped(address)
     for network in extra:
         if address.version == network.version and address in network:
             return 'a cluster address'

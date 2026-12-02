@@ -21,17 +21,22 @@
 # SOFTWARE.
 # =============================================================================
 
-"""Unit tests for ai.egress.rules: a type's allow and deny rules, and the paths no rule is tried on."""
+"""Unit tests for ai.egress.rules: a type's allow and deny rules, the shared qdrant type's own, and the paths no rule is tried on."""
 
 from __future__ import annotations
 
+import json
 import time
+from pathlib import Path
 
 import pytest
 
 from ai.egress.rules import RuleSet, parse_rules, path_ambiguity, scopes_alternation
 
-GET, POST, DELETE = 'GET', 'POST', 'DELETE'
+GET, POST, PUT, DELETE = 'GET', 'POST', 'PUT', 'DELETE'
+
+#: The shared credential types, the file the engine parses: the qdrant rules tested here are its own.
+SHARED_TYPES = Path(__file__).resolve().parents[5] / 'nodes' / 'src' / 'nodes' / 'core' / 'services.credentials.json'
 
 
 def _headers(**values):
@@ -55,9 +60,21 @@ def _permits(rules, method, path, targets=(), headers=None):
     return rules.matcher(targets).permits(method, path, headers or _headers())
 
 
-QDRANT = _rules(
-    allow=[{'url': '^/collections/($scopes)(/|$)'}, {'url': '^/collections/?$', 'method': 'GET'}], scoped=True
-)
+def _shared_rules(name):
+    """
+    A shared type's rules, read from the file the engine parses.
+
+    The file's comments are whole lines starting with ``//``, which are
+    dropped; a comment anywhere else makes ``json.loads`` fail loudly rather
+    than be misread. A field at ``<type>.scopes`` makes the type one with scopes.
+    """
+    lines = SHARED_TYPES.read_text(encoding='utf-8').splitlines()
+    shared = json.loads('\n'.join(line for line in lines if not line.lstrip().startswith('//')))
+    schema = shared['credentials'][name]
+    return _rules(schema.get('allow'), schema.get('deny', ()), scoped=f'{name}.scopes' in schema['properties'])
+
+
+QDRANT = _shared_rules('qdrant')
 
 
 # ==== Allow, deny, scopes ===============================================================
@@ -184,6 +201,72 @@ def test_a_pathological_expression_on_a_long_path_stays_fast():
         assert not _permits(rules, GET, path)
     assert _permits(rules, GET, '/' + 'x' * 100_000 + 'y')
     assert time.perf_counter() - started < 2.0
+
+
+# ==== The shared qdrant type ============================================================
+
+#: Every request store_qdrant makes, with the qdrant-client method that sends it (1.17's REST paths).
+NODE_CALLS = [
+    (GET, '/collections/docs/exists'),  # collection_exists
+    (PUT, '/collections/docs'),  # create_collection
+    (GET, '/collections/docs'),  # get_collection
+    (PUT, '/collections/docs/index'),  # create_payload_index
+    (POST, '/collections/docs/points/scroll'),  # scroll
+    (POST, '/collections/docs/points/query'),  # query_points
+    (POST, '/collections/docs/points/batch'),  # batch_update_points
+    (POST, '/collections/docs/points/delete'),  # delete
+    (POST, '/collections/docs/points/payload'),  # set_payload
+]
+
+#: The endpoints whose body may name another collection, none of which store_qdrant calls.
+LOOKUPS = [
+    '/points/search/groups',  # with_lookup
+    '/points/query/groups',  # with_lookup, lookup_from
+    '/points/recommend/groups',  # with_lookup, lookup_from
+    '/points/recommend',  # lookup_from
+    '/points/recommend/batch',  # lookup_from
+    '/points/discover',  # lookup_from
+    '/points/discover/batch',  # lookup_from
+    '/points/query/batch',  # lookup_from
+]
+
+
+@pytest.mark.parametrize('method, path', NODE_CALLS)
+def test_qdrant_allows_every_request_store_qdrant_makes_on_a_granted_collection(method, path):
+    assert _permits(QDRANT, method, path, targets=('docs',))
+
+
+@pytest.mark.parametrize('method, path', NODE_CALLS)
+def test_qdrant_refuses_every_request_on_a_collection_the_connection_does_not_list(method, path):
+    assert not _permits(QDRANT, method, path.replace('/docs', '/payroll', 1), targets=('docs',))
+
+
+@pytest.mark.parametrize('endpoint', LOOKUPS)
+def test_qdrant_refuses_an_endpoint_whose_body_may_name_another_collection(endpoint):
+    # {"with_lookup": {"collection": "payroll"}} under "docs" would read payroll;
+    # the proxy never reads the body, so the path itself is refused
+    assert not _permits(QDRANT, POST, f'/collections/docs{endpoint}', targets=('docs',))
+    assert not _permits(QDRANT, POST, f'/collections/docs{endpoint}/', targets=('docs',))
+    assert not _permits(QDRANT, POST, f'/collections/payroll{endpoint}', targets=('docs',))
+
+
+@pytest.mark.parametrize(
+    'path',
+    [
+        '/collections/docs/points/recomm%65nd',
+        '/collections/docs/points/search/gr%6Fups',
+        '/collections/docs/points/query/b%61tch',
+        '/collections/docs/p%6Fints/query',
+        '/collections/docs/%70oints/scroll',
+    ],
+)
+def test_qdrant_refuses_an_escape_after_the_collection_which_qdrant_decodes_before_routing(path):
+    assert not _permits(QDRANT, POST, path, targets=('docs',))
+
+
+def test_qdrant_allows_an_escape_in_the_collections_own_name():
+    assert _permits(QDRANT, POST, '/collections/my%20docs/points/query', targets=('my docs',))
+    assert _permits(QDRANT, GET, '/collections/my%20docs', targets=('my docs',))
 
 
 # ==== Paths no rule is tried on =========================================================

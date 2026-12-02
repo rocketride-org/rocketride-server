@@ -42,6 +42,7 @@ from __future__ import annotations
 import copy
 import threading
 from typing import Any, Dict, List
+from unittest.mock import AsyncMock
 
 import pytest
 import rocketlib
@@ -482,6 +483,28 @@ def test_a_mapped_value_with_no_scope_is_refused_naming_the_field_never_the_valu
     assert secret not in repr(refused.value.wire_fields())
 
 
+@pytest.mark.parametrize(
+    'collection',
+    ['${ROCKETRIDE_COLLECTION}', ['docs', '${ROCKETRIDE_COLLECTION}'], 'team-env-value-${ROCKETRIDE_SUFFIX}'],
+    ids=['the whole value', 'one of a list', 'part of a value'],
+)
+def test_a_scope_field_whose_variable_is_not_set_is_a_configuration_error_or_left_out(collection):
+    """The reference the env resolver kept as written is no collection to allow: a run refuses it, a validation skips it."""
+    decl = credential_decl(SERVICE, SCHEMA)
+    values = {'collection': collection, 'access': 'readonly'}
+
+    # A run: a configuration error naming the node and the field, never the reference or what surrounds it
+    with pytest.raises(TaskError) as refused:
+        node_scopes(decl, values, 'store_1')
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
+    assert 'store_1' in str(refused.value) and 'collection' in str(refused.value)
+    assert 'not set' in str(refused.value)
+    assert '${' not in str(refused.value) and 'team-env-value' not in str(refused.value)
+
+    # A validation: that scope is left out, the ones that can be read are kept
+    assert node_scopes(decl, values, 'store_1', skip_unresolved=True) == NodeScopes(('read', 'points_read'), ())
+
+
 def test_a_boolean_map_keyed_by_its_json_text_matches_a_literal_and_a_placeholders_text():
     """A literal reaches the scopes as ``True``; a whole ``${ROCKETRIDE_*}`` placeholder as the text ``"true"``."""
     schema = copy.deepcopy(SCHEMA)
@@ -793,6 +816,17 @@ def test_a_validated_pipelines_requirements_are_read_from_its_components_as_subm
     assert pipeline_requirements({'components': [None, {'id': 7}, {'id': 'x'}]}, {}) == []
 
 
+def test_a_validated_scope_field_whose_variable_is_not_set_is_left_out_of_the_requirement(stores):
+    """Never recorded as the collection ``${ROCKETRIDE_COLLECTION}``: the node's other scopes are, and a set one is its value."""
+    pipeline = _stored(_node('store_1', collection='${ROCKETRIDE_COLLECTION}', access='write'))
+
+    unset = pipeline_requirements(pipeline, {})
+    resolved = pipeline_requirements(pipeline, {'ROCKETRIDE_COLLECTION': 'docs'})
+
+    assert unset == [{**_need(scopes=('read', 'points_read', 'points_write')), 'pipeline': 'Doc brain'}]
+    assert resolved == [{**_need(scopes=('read', 'points_read', 'points_write', 'docs')), 'pipeline': 'Doc brain'}]
+
+
 # =============================================================================
 # THE CONTROL'S CREDENTIALS (spec §5)
 # =============================================================================
@@ -1018,3 +1052,42 @@ async def test_nodes_without_a_row_and_nodes_needing_access_are_named_in_one_ref
         },
         {'node': 'store_2', 'type': 'qdrant', 'reason': REASON_CHOICE_UNUSABLE},
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_scope_variable_is_not_set_is_a_configuration_error_never_an_access_request(
+    catalog, engines, stores, keyring, monkeypatch
+):
+    """Not "allow ``${ROCKETRIDE_COLLECTION}``": the node and its field, so the person sets the variable."""
+    import ai.account
+
+    monkeypatch.setattr(ai.account.account, 'get_merged_env', AsyncMock(return_value={}))
+    ts = _proxied()
+
+    with pytest.raises(TaskError) as refused:
+        await _start(ts, _stored(_node(collection='${ROCKETRIDE_COLLECTION}')))
+
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
+    assert 'store_1' in str(refused.value) and 'collection' in str(refused.value) and 'not set' in str(refused.value)
+    assert 'missing' not in refused.value.wire_fields() and 'needs additional access' not in str(refused.value)
+    assert len(ts._task_control) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_scope_variable_resolves_checks_access_to_its_value(
+    catalog, engines, stores, keyring, monkeypatch
+):
+    import ai.account
+
+    monkeypatch.setattr(ai.account.account, 'get_merged_env', AsyncMock(return_value={'ROCKETRIDE_COLLECTION': 'docs'}))
+
+    # A connection that allows docs runs on docs
+    control = await _start(_proxied(), _stored(_node(collection='${ROCKETRIDE_COLLECTION}')))
+    assert control.credentials['store_1'].scopes == NodeScopes(('read', 'points_read'), ('docs',))
+
+    # One that does not is asked to allow docs, never the reference
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read'))
+    with pytest.raises(TaskError) as refused:
+        await _start(_proxied(), _stored(_node(collection='${ROCKETRIDE_COLLECTION}')))
+    assert refused.value.code == TaskError.AUTH_REQUIRED
+    assert refused.value.wire_fields()['missing'][0]['scopes'] == ['docs']

@@ -874,8 +874,9 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			(local or global), expanded like a node's "properties" in a
 //			namespace of their own: none is the node's config, so none is
 //			registered for its encrypt/decrypt and none may be a
-//			parameter. "<type>.scopes" (form key "scopes") is what the
-//			connection allows: empty allows nothing.
+//			parameter. "<type>.scopes" (form key "scopes"), in the list
+//			itself and not in a group or branch, is what the connection
+//			allows: empty allows nothing.
 //		"origin" (required):
 //			Where its requests go: a fixed https://host[:port] (plain http
 //			on loopback only) or "$field", a field of the connection. The
@@ -901,8 +902,9 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			alternative outside a group), uses only what a linear-time
 //			engine runs (no backreference, no lookaround, no "(?" form
 //			but "(?:"), and may name "$scopes" - the node's approved
-//			targets as an escaped alternation - only as a whole group:
-//			"^/collections/($scopes)(/|$)".
+//			targets as an escaped alternation - only as a whole group,
+//			"^/collections/($scopes)(/|$)", and only in a type with that
+//			"scopes" field.
 //		"usage", "includeUsage", "clientBase" (optional):
 //			The parser the proxy reads token usage with (a named
 //			built-in), whether it may ask a stream for its usage (needs
@@ -1842,17 +1844,24 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
     context.credential = false;
     if (!fields) return fields.ccode();
 
-    // Every "$name" reads one of them; a rule's "$scopes" needs the
-    // connection's "scopes"
+    // Every "$name" reads one of them
     std::vector<Text> names;
     collectFieldNames(*fields, names);
     for (const auto &ref : refs)
         if (std::find(names.begin(), names.end(), ref) == names.end())
             return refuse(_ts("reads $", ref, ", which is none of its fields"));
-    for (const auto &ref : ruleRefs)
-        if (std::find(names.begin(), names.end(), ref) == names.end())
-            return refuse(
-                _ts("has a rule naming $", ref, " but no \"scopes\" field"));
+
+    // A rule's "$scopes" needs the connection's scopes where the egress
+    // proxy reads them (credential_types.py): a field of the type's own
+    // list whose path is exactly "scopes", never one in a group or branch
+    for (const auto &ref : ruleRefs) {
+        bool top = false;
+        for (const auto &field : *fields)
+            if (field.lookup<Text>("path") == ref) top = true;
+        if (!top)
+            return refuse(_ts("has a rule naming $", ref, " but no \"", ref,
+                              "\" field at its top level"));
+    }
 
     // The resolved type
     json::Value type;
@@ -2568,7 +2577,9 @@ Error IServices::registerFactories(const ServiceDefinition &def) noexcept {
 ///		node declares (each is refused: neither is the type). The given
 ///		services are checked with the registered ones they do not replace,
 ///		so a node scanned later, or a custom service, meets every
-///		declaration already made. The error names every file involved
+///		declaration already made. The error names every file involved.
+///		A node that references a type must name a shared one, so a walk
+///		refuses a dangling reference before it registers anything
 ///	@param[in] services
 ///		The services being added: a walk's, or a call's custom ones
 ///	@param[in] pending
@@ -2610,6 +2621,22 @@ Error IServices::checkDeclarations(const ServiceDefinitions &services,
                          "- a type more than one node uses belongs in the "
                          "shared file (services.credentials.json)");
     }
+
+    // A node that references a type names a shared one: the same walk's
+    // or a registered one
+    for (const auto &item : services) {
+        const auto &def = item.second;
+        if (!def.serviceDefinition.isMember("credentials")) continue;
+        const auto &block = def.serviceDefinition["credentials"];
+        if (declaresType(block) || !block["type"].isString()) continue;
+        const Text name{block["type"].asString()};
+        if (pending.find(name) == pending.end() &&
+            m_credentialTypes.find(name) == m_credentialTypes.end())
+            return APERR(Ec::InvalidParam, "The credentials block of",
+                         describeService(def), "references the type", name,
+                         "which no shared file (services.credentials."
+                         "json) declares");
+    }
     return {};
 }
 
@@ -2619,9 +2646,9 @@ Error IServices::checkDeclarations(const ServiceDefinitions &services,
 ///		so the order the files were read in changes nothing: a type two
 ///		shared files declare is refused naming both, every shared type is
 ///		resolved against the walk's property definitions and the
-///		registered ones, and the nodes' declarations are checked
-///		(checkDeclarations). Only when everything holds are the shared
-///		types registered
+///		registered ones, and the nodes' declarations and references are
+///		checked (checkDeclarations). Only when everything holds are the
+///		shared types registered
 ///	@param[in,out] scan
 ///		The walk
 //-------------------------------------------------------------------------

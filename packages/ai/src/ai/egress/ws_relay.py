@@ -45,16 +45,22 @@ code passes through. The credential goes where the type says:
   revoked stops the next IDENTIFY or RESUME on a socket that is already open.
 
 The type's allow and deny rules are matched against the connect URL's raw
-path, as a ``GET`` with the handshake's headers. A refusal on the handshake
+path, as a ``GET`` with the headers the upstream handshake carries: a header
+rule judges the credential written into a placement header, never the value
+the engine put there. A refusal on the handshake
 rejects it (1008, which the engine sees as a 403) before the engine's socket
-is accepted and before anything reaches the provider.
+is accepted and before anything reaches the provider. A frame type's
+handshake has no grant yet, so a rule naming ``$scopes`` is left out there;
+each grant a frame resolves checks the connect URL again with its targets
+before its key is written, and a refusal then closes the socket (1008) with
+that frame unsent.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Sequence, Tuple
 from urllib.parse import urlencode, parse_qsl, urlsplit
 
 import anyio
@@ -69,6 +75,7 @@ from .http_relay import (
     ENGINE_HEADER,
     Refused,
     check_request,
+    header_values_in,
     label_and_path,
     render_auth,
 )
@@ -247,28 +254,60 @@ def install_websocket_relay(
             await websocket.close(code=POLICY_VIOLATION, reason=getattr(error, 'code', 'bad_credential'))
             return
 
-        # Step 4: the connect URL as the type's rules see it, then the
-        # connection's fields in the type's handshake placements
+        # Step 4: the connection's fields in the type's handshake placements.
+        # A refusal comes in this order: credential_incomplete or
+        # unsupported_credential (the placements, here), then
+        # request_not_allowed (the rules, in step 5, which judge what the
+        # placements wrote)
         try:
-            check_request(provider, grant.targets if grant else (), 'GET', node_path, websocket.headers.getlist)
             rendered = render_auth(provider, grant) if grant is not None else None
         except Refused as refused:
             await websocket.close(code=POLICY_VIOLATION, reason=refused.code)
             return
 
-        # Step 5: the upstream handshake: the engine's headers less its own
-        # handshake, credentials, proxy proof and the type's slots; the
-        # connection's credential in them
+        # Step 5: the upstream handshake's headers: the engine's less its own
+        # handshake, credentials, proxy proof and the type's slots, plus the
+        # connection's credential in those slots. The type's rules match the
+        # connect URL on its path and on these headers, with the subprotocols
+        # as httpx-ws writes them into the handshake: a header rule judges the
+        # credential written into a placement header, never the value the
+        # engine put there. A frame type has no grant yet: each frame's grant
+        # checks the URL again, on the same headers
         drop = _NOT_FORWARDED | CREDENTIAL_SHAPED | {p.name for p in provider.placements('header')}
         headers: List[Tuple[str, str]] = [(k, v) for k, v in websocket.headers.items() if k.lower() not in drop]
-        # the query from the scope, never from websocket.url: Starlette builds that
-        # URL from the decoded path, so a %3F in the path would shift into it
+        if rendered is not None:
+            headers.extend(rendered.headers)
+        subprotocols = [p.strip() for p in websocket.headers.get('sec-websocket-protocol', '').split(',') if p.strip()]
+        offered = [('sec-websocket-protocol', ', '.join(subprotocols))] if subprotocols else []
+        sent = header_values_in(headers + offered)
+
+        def check_connect(targets: Sequence[str]) -> None:
+            """
+            Refuse the connect URL when the type's rules do not let it through for a grant's targets.
+
+            Args:
+                targets: The grant's targets, which a rule's ``$scopes`` stands for.
+
+            Raises:
+                Refused: 403 ``request_not_allowed``.
+            """
+            check_request(provider, targets, 'GET', node_path, sent)
+
+        try:
+            check_connect(grant.targets if grant else ())
+        except Refused as refused:
+            await websocket.close(code=POLICY_VIOLATION, reason=refused.code)
+            return
+
+        # Step 6: the connect URL: the query from the scope, never from
+        # websocket.url (Starlette builds that URL from the decoded path, so a
+        # %3F in the path would shift into it), the type's query slots
+        # replaced, and a url placement's prefix
         query = (websocket.scope.get('query_string') or b'').decode('latin-1')
         slots = {p.name for p in provider.placements('query')}
         pairs = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k not in slots]
         path_prefix = ''
         if rendered is not None:
-            headers.extend(rendered.headers)
             pairs.extend(rendered.query)
             path_prefix = rendered.path_prefix
         origin = grant.origin if grant is not None else provider.origin
@@ -276,16 +315,18 @@ def install_websocket_relay(
             await websocket.close(code=POLICY_VIOLATION, reason='no upstream origin')
             return
         url = f'{_ws_origin(origin)}{path_prefix}{node_path}' + (f'?{urlencode(pairs)}' if pairs else '')
-        subprotocols = [p.strip() for p in websocket.headers.get('sec-websocket-protocol', '').split(',') if p.strip()]
 
-        # Step 4: open the provider's socket, then accept the engine's with the
-        # subprotocol the provider chose
+        # Step 7: open the provider's socket, then accept the engine's with the
+        # subprotocol the provider chose. The headers go to httpx as bytes, each
+        # the bytes the engine sent: the server read them as latin-1, and httpx
+        # writes a str value in ASCII, failing on any byte above 0x7f. The
+        # connection's credential is ASCII already (render_auth), so nothing
+        # here fails to encode
+        wire = httpx.Headers([(name.encode('latin-1'), value.encode('latin-1')) for name, value in headers])
         try:
-            async with aconnect_ws(
-                url, client, headers=httpx.Headers(headers), subprotocols=subprotocols or None
-            ) as upstream:
+            async with aconnect_ws(url, client, headers=wire, subprotocols=subprotocols or None) as upstream:
                 await websocket.accept(subprotocol=upstream.subprotocol)
-                await _pump(websocket, upstream, provider, engine, identity)
+                await _pump(websocket, upstream, provider, engine, identity, check_connect)
         except WebSocketDisconnect as closed:
             # the provider closed: pass its code on
             await _close_quietly(websocket, sendable_close_code(closed.code), closed.reason or '')
@@ -303,7 +344,12 @@ async def _close_quietly(websocket: WebSocket, code: int, reason: str) -> None:
 
 
 async def _pump(
-    websocket: WebSocket, upstream: Any, provider: CredentialType, engine: EngineRef, identity: Identity
+    websocket: WebSocket,
+    upstream: Any,
+    provider: CredentialType,
+    engine: EngineRef,
+    identity: Identity,
+    check_connect: Callable[[Sequence[str]], None],
 ) -> None:
     """
     Frames both ways until either side closes; the other side is then closed with the same code.
@@ -316,6 +362,9 @@ async def _pump(
         identity: Resolves labels found in frames, for every matching frame:
             no grant is kept on the socket, so the identity's cache decides
             how long one lasts and a forget there reaches an open socket.
+        check_connect: Checks the socket's connect URL and the upstream
+            handshake's headers against the type's rules for a frame grant's
+            targets (raises ``Refused``).
     """
 
     async def engine_to_upstream() -> None:
@@ -331,9 +380,16 @@ async def _pump(
             if text is None:
                 continue
             if provider.frames:
-                text = await _substitute(text, provider, engine, identity)
+                # a label that does not check out closes as bad_credential; a
+                # grant whose targets the connect URL's rules refuse, with the
+                # refusal's own code, as the handshake's refusal closes
+                reason = 'bad_credential'
+                try:
+                    text = await _substitute(text, provider, engine, identity, check_connect)
+                except Refused as refused:
+                    text, reason = None, refused.code
                 if text is None:
-                    await websocket.close(code=POLICY_VIOLATION, reason='bad_credential')
+                    await websocket.close(code=POLICY_VIOLATION, reason=reason)
                     await upstream.close(POLICY_VIOLATION)
                     return
             await upstream.send_text(text)
@@ -374,7 +430,13 @@ async def _pump(
         group.start_soon(run, upstream_to_engine)
 
 
-async def _substitute(text: str, provider: CredentialType, engine: EngineRef, identity: Identity) -> Optional[str]:
+async def _substitute(
+    text: str,
+    provider: CredentialType,
+    engine: EngineRef,
+    identity: Identity,
+    check_connect: Callable[[Sequence[str]], None],
+) -> Optional[str]:
     """
     Put the connection's credential into the frames its type names, in place of a label that checks out.
 
@@ -384,11 +446,17 @@ async def _substitute(text: str, provider: CredentialType, engine: EngineRef, id
         engine: The calling engine.
         identity: Resolves the label, on every call: a cached identity answers
             a repeat from its cache, within its expiry and its forgets.
+        check_connect: Checks the socket's connect URL and the upstream
+            handshake's headers against the type's rules for a grant's targets.
 
     Returns:
         The frame to send on (unchanged when no placement's condition holds,
         or none has a string at its pointer), or None when a string there is
         not a label or is a label that does not check out.
+
+    Raises:
+        Refused: The type's rules refuse the connect URL for a grant's
+            targets; the frame is never sent.
     """
     # Step 1: only a JSON frame that matches a placement's condition (a frame
     # nested past the parser's limit is not one a type names; it goes on as
@@ -423,6 +491,10 @@ async def _substitute(text: str, provider: CredentialType, engine: EngineRef, id
         # a key whose connection names another origin is not sent here
         if grant.origin.rstrip('/') != provider.origin.rstrip('/'):
             return None
+        # The socket opened on a connect URL checked with no targets, which
+        # leaves out a rule naming $scopes: checked again with this grant's
+        # targets, so a deny rule that names them holds before the key is written
+        check_connect(grant.targets)
 
         # Step 3: the credential at that pointer, nowhere else
         try:

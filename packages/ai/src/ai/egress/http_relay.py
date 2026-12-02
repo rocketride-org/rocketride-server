@@ -35,7 +35,8 @@ swapped for the connection's real credential. What it guarantees:
   else (a body, another header) is sent on as it is, so a node cannot get a
   key written into a message it sends.
 - **Only what the type allows goes on.** A type's allow and deny rules are
-  matched against the raw path the relay forwards (:mod:`ai.egress.rules`),
+  matched against the raw path the relay forwards and the headers it sends,
+  the connection's credential among them (:mod:`ai.egress.rules`),
   ``$scopes`` standing for the node's granted targets; a path a server could
   read another way is refused before any rule is tried.
 - **Nothing is buffered.** The request body streams upstream as it arrives and
@@ -66,7 +67,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, quote_plus, urlencode, urlsplit
 
 import anyio
 import httpcore
@@ -127,12 +128,19 @@ _LABEL_SHAPED = re.compile(r'[0-9a-f]{32}(?:~|%7e)[A-Za-z0-9_-]{1,64}(?:~|%7e)[a
 #: The longest text one audit field keeps.
 _AUDIT_FIELD_MAX = 1024
 
-#: What a header value may not hold: a substituted field that does is refused.
-_HEADER_UNSAFE = re.compile(r'[\r\n\x00]')
+#: What a header value may not hold: anything but tab and printable ASCII. A
+#: line break or NUL would end the header early, and httpx writes a header in
+#: ASCII, so any other character would fail the request after the checks; a
+#: substituted field that holds one is refused.
+_HEADER_UNSAFE = re.compile(r'[^\t\x20-\x7e]')
 
-#: The shortest secret a response header is searched for: a shorter one
-#: would turn up by chance in ordinary headers.
+#: The shortest secret a response header is searched for anywhere in: a
+#: shorter one would turn up by chance inside ordinary values, so it is
+#: matched only as a header's whole value or one of its tokens.
 _LEAK_MIN = 8
+
+#: What separates a response header's tokens, where a short secret is looked for.
+_HEADER_TOKENS = re.compile(r'[\s,;]+')
 
 #: The scheme of the request a connection is opened for, set by the public
 #: transport around each request and read where the connection is opened.
@@ -385,11 +393,15 @@ def check_request(
         targets: The grant's targets, which a rule's ``$scopes`` stands for.
         method: The request's method (``GET`` for a WebSocket's connect).
         path: The raw path the relay forwards, from its first ``/``, without the query.
-        header_values: Every value the request carries for a header name.
+        header_values: Every value sent upstream for a header name
+            (:func:`header_values_in` over the list that is sent): a rule
+            judges the credential written into a placement header, never the
+            value the engine put there.
 
     Raises:
         Refused: 403 ``request_not_allowed`` for an ambiguous path, or one the
-            rules refuse. The message names the type, never the path or a target.
+            rules refuse. The message names the type, never the path, a
+            target or a header's value.
     """
     # Step 1: a type with no rule and no scopes lets every request through
     rules = ctype.rules
@@ -458,27 +470,80 @@ def render_auth(ctype: CredentialType, grant: Grant) -> Rendered:
     return Rendered(tuple(headers), tuple(query), prefix)
 
 
-def secret_texts(grant: Grant) -> FrozenSet[str]:
+@dataclass(frozen=True)
+class SecretTexts:
     """
-    The forms a connection's secrets travel in, to keep any of them out of what goes back to the engine.
+    The forms a connection's secrets travel in, to keep any of them out of the response headers that go back to the engine.
+
+    Attributes:
+        anywhere: The forms of a secret at least :data:`_LEAK_MIN` long,
+            searched for anywhere in a value.
+        whole: The forms of a shorter one, which would turn up by chance
+            inside ordinary values: matched only as a whole value or one of
+            its tokens.
+    """
+
+    anywhere: FrozenSet[str] = frozenset()
+    whole: FrozenSet[str] = frozenset()
+
+    def found_in(self, value: str) -> bool:
+        """
+        Whether a response header's value holds a secret.
+
+        Args:
+            value: The header's value, its bytes read as latin-1.
+
+        Returns:
+            True when a long secret's form is anywhere in it, or a short
+            one's is the whole value or one of its tokens (split on
+            whitespace, ``,`` and ``;``).
+        """
+        if any(text in value for text in self.anywhere):
+            return True
+        if not self.whole:
+            return False
+        return value.strip() in self.whole or any(token in self.whole for token in _HEADER_TOKENS.split(value))
+
+
+def secret_texts(grant: Grant) -> SecretTexts:
+    """
+    The forms a connection's secrets travel in: as written, path-escaped and query-encoded.
 
     Args:
         grant: The grant.
 
     Returns:
-        Each secret field's value, and its path-escaped form, when long enough to search for.
+        Each secret field's value as written (and as a header's UTF-8 bytes
+        read as latin-1 show it), path-escaped (``%20`` for a space, as a url
+        placement writes it) and query-encoded (``+``, as :func:`urlencode`
+        writes a query placement): searched for anywhere when the value is at
+        least :data:`_LEAK_MIN` long, else matched whole. An empty value is
+        left out.
     """
-    texts = set()
+    anywhere, whole = set(), set()
     for value in grant.secrets.values():
-        if len(value) >= _LEAK_MIN:
-            texts.add(value)
-            texts.add(quote(value, safe=PATH_SAFE))
-    return frozenset(texts)
+        if not value:
+            continue
+        # surrogatepass: a value no strict encoder writes still has its forms,
+        # and this filter never fails a response over one
+        forms = {
+            value,
+            value.encode('utf-8', 'surrogatepass').decode('latin-1'),
+            quote(value, safe=PATH_SAFE, errors='surrogatepass'),
+            quote_plus(value, errors='surrogatepass'),
+        }
+        (anywhere if len(value) >= _LEAK_MIN else whole).update(forms)
+    return SecretTexts(frozenset(anywhere), frozenset(whole))
 
 
 def _upstream_headers(request: Request, ctype: CredentialType, rendered: Rendered) -> List[Tuple[str, str]]:
     """
     The headers sent upstream: the engine's, less hop-by-hop and credential-shaped ones, plus the type's.
+
+    The type's header rules judge this list (:func:`header_values_in`), so
+    every header the relay sets is set here. The one exception is the
+    ``content-length`` of a body rewritten to ask for usage, set once that
+    body is read, which happens only for a request the rules let through.
 
     Args:
         request: The engine's request.
@@ -495,7 +560,31 @@ def _upstream_headers(request: Request, ctype: CredentialType, rendered: Rendere
 
     # Step 2: the connection's credential in the type's header slots
     headers.extend(rendered.headers)
+
+    # Step 3: a usage tap can read only what it can decode: ask for nothing else
+    if ctype.usage:
+        headers = [(k, v) for k, v in headers if k.lower() != 'accept-encoding']
+        headers.append(('accept-encoding', _tap_accept_encoding(request.headers.get('accept-encoding'))))
     return headers
+
+
+def header_values_in(headers: Sequence[Tuple[str, str]]) -> Callable[[str], List[str]]:
+    """
+    Every value a header list holds for a name: what :func:`check_request` matches a header rule on.
+
+    Args:
+        headers: ``(name, value)`` pairs, as they go upstream.
+
+    Returns:
+        A lookup from a header name, in any case, to its values in the list's order.
+    """
+
+    def values(name: str) -> List[str]:
+        """The values the list holds for one header name."""
+        wanted = name.lower()
+        return [value for key, value in headers if key.lower() == wanted]
+
+    return values
 
 
 def _upstream_query(request: Request, ctype: CredentialType, rendered: Rendered) -> str:
@@ -612,9 +701,14 @@ def _rewrite_location(value: str, origin: str, provider: str, proxy_base: str, k
         rest = keyless('/' + value[len(f'{lead}//{parts.netloc}') :].lstrip('/'))
         return f'{proxy_base.rstrip("/")}/h/{provider}/{rest.lstrip("/")}'
 
-    # Step 2: a path on the upstream's root is a path under the type's prefix
+    # Step 2: a path on the upstream's root is a path under the type's prefix.
+    # The key's prefix itself (alone, or before a query or fragment) is the
+    # type's root, which the route takes with its slash: /h/<type>/
     if value.startswith('/') and not value.startswith('//'):
-        return f'/h/{provider}{keyless(value)}'
+        rest = keyless(value)
+        if rest[:1] in ('', '?', '#'):
+            rest = '/' + rest
+        return f'/h/{provider}{rest}'
 
     # Step 3: a relative path already resolves under the type's prefix
     return value
@@ -722,11 +816,17 @@ def create_http_app(
         if grant.provider != provider.name:
             return _error(403, 'wrong_provider', f'Account {label.account!r} is not a {provider.name} account')
 
-        # Step 4: what the type's rules allow, matched on the path as it is
-        # forwarded, then the connection's fields in the type's placements
+        # Step 4: the connection's fields in the type's placements and the
+        # headers that go upstream with them, then what the type's rules
+        # allow, matched on the path as it is forwarded and on those headers:
+        # a header rule judges the credential written into a placement header,
+        # never the value the engine put there. So a refusal comes in this
+        # order: credential_incomplete or unsupported_credential (the
+        # placements), then request_not_allowed (the rules)
         try:
-            check_request(provider, grant.targets, request.method, node_path, request.headers.getlist)
             rendered = render_auth(provider, grant)
+            headers = _upstream_headers(request, provider, rendered)
+            check_request(provider, grant.targets, request.method, node_path, header_values_in(headers))
         except Refused as refused:
             return _error(refused.status, refused.code, str(refused))
 
@@ -738,7 +838,6 @@ def create_http_app(
             or 'content-length' in request.headers
             or 'transfer-encoding' in request.headers
         )
-        headers = _upstream_headers(request, provider, rendered)
         # What the meter books and the audit line names: the control and node
         # from the grant, the target without its query (a query slot holds the
         # key) and without a url placement's prefix (it holds the key too)
@@ -771,11 +870,6 @@ def create_http_app(
             tell()
             return answer
 
-        # A tap can read only what it can decode: ask for nothing else
-        if provider.usage:
-            headers = [(k, v) for k, v in headers if k.lower() != 'accept-encoding']
-            headers.append(('accept-encoding', _tap_accept_encoding(request.headers.get('accept-encoding'))))
-
         # A small streaming JSON request to an OpenAI-compatible endpoint that
         # takes the option is asked to report its usage; any other body
         # streams through untouched
@@ -806,7 +900,12 @@ def create_http_app(
 
             content = counted()
 
-        upstream = client.build_request(request.method, url, headers=headers, content=content)
+        # The headers go to httpx as bytes, each the bytes the engine sent:
+        # the server read them as latin-1, and httpx writes a str value in
+        # ASCII, failing on any byte above 0x7f. The connection's credential
+        # is ASCII already (render_auth), so nothing here fails to encode
+        wire = [(name.encode('latin-1'), value.encode('latin-1')) for name, value in headers]
+        upstream = client.build_request(request.method, url, headers=wire, content=content)
 
         # Step 6: send; a failure to reach the upstream is the proxy's to report,
         # and still metered and audited: part of the body may have gone out
@@ -887,7 +986,7 @@ def create_http_app(
                 for k, v in raw
             ]
             leaks = secret_texts(grant)
-            raw = [(k, v) for k, v in raw if not any(text in v.decode('latin-1') for text in leaks)]
+            raw = [(k, v) for k, v in raw if not leaks.found_in(v.decode('latin-1'))]
             relayed = _RelayedResponse(body(), release, status_code=response.status_code)
             relayed.raw_headers = raw
         except BaseException:

@@ -90,7 +90,7 @@ from ai.common import node_config
 from ai.egress.credential_types import CredentialType, CredentialTypes, allowed_scopes, credential_types
 from ai.egress.keyring import AccountRef, keyring_backend
 
-from .pipeline import resolve_pipeline_env
+from .pipeline import PLACEHOLDER, resolve_pipeline_env
 from .types import TaskError
 
 if TYPE_CHECKING:
@@ -375,22 +375,47 @@ class NodeScopes:
     targets: Tuple[str, ...] = ()
 
 
-def node_scopes(decl: CredentialDecl, values: Mapping[str, Any], node_id: str) -> NodeScopes:
+def _unresolved(value: Any) -> bool:
+    """
+    Whether a field's value still holds a ``${NAME}`` reference once the env was filled in: a variable no layer sets.
+
+    :func:`~.pipeline.resolve_pipeline_env` keeps such a reference as
+    written; it is found with the resolver's own pattern
+    (:data:`~.pipeline.PLACEHOLDER`), in the value or any text of a list.
+    """
+    found = value if isinstance(value, (list, tuple)) else [value]
+    return any(isinstance(item, str) and PLACEHOLDER.search(item) for item in found)
+
+
+def node_scopes(
+    decl: CredentialDecl, values: Mapping[str, Any], node_id: str, *, skip_unresolved: bool = False
+) -> NodeScopes:
     """
     A node's scopes: names in declaration order, targets in declaration order, each without repeats.
+
+    A scope field that reads an environment variable no layer sets (its
+    value still holds the ``${NAME}`` reference) gives no scope: the
+    reference is not a collection to allow. A run refuses the node as a
+    configuration error naming the field; a validation leaves that scope out
+    and keeps the ones it can read. A reference that resolved is its value.
 
     Args:
         decl: The node's declaration.
         values: The node's resolved config, its env filled in.
         node_id: The node's id, for the refusal.
+        skip_unresolved: Leave out a scope whose field holds an unresolved
+            reference instead of refusing the node: a validation's
+            requirements, read from a pipeline being edited.
 
     Returns:
         The scopes.
 
     Raises:
         TaskError: TASK_INVALID_ARGUMENT for a scope field the node's config
-            does not hold or holds empty, a target that is not text, or a
-            mapped field's value the map lists nothing for.
+            does not hold or holds empty, one that reads an environment
+            variable that is not set (unless ``skip_unresolved``), a target
+            that is not text, or a mapped field's value the map lists
+            nothing for.
     """
     names: List[str] = []
     targets: List[str] = []
@@ -407,6 +432,17 @@ def node_scopes(decl: CredentialDecl, values: Mapping[str, Any], node_id: str) -
             value = values.get(scope.field)
             if value in (None, '', [], ()):
                 raise refuse(f"{scope.field} is empty, and the node's credential scope is read from it")
+
+            # Step 3: a reference the env did not fill names no scope. The
+            # field, never the reference: what surrounds it may be a value
+            # another variable filled, which the caller may run with but not read
+            if _unresolved(value):
+                if skip_unresolved:
+                    continue
+                raise refuse(
+                    f'{scope.field} reads an environment variable that is not set, '
+                    "and the node's credential scope is read from it: set the variable"
+                )
             if isinstance(scope, ScopeMap):
                 listed = scope.names_for(value)
                 # The field, never its value: an env expansion may fill it
@@ -667,7 +703,8 @@ def pipeline_requirements(pipeline: Mapping[str, Any], env: Mapping[str, Any]) -
     Read on the server's loop, as :func:`resolve_credentials` reads a
     control's. A node whose declaration or config cannot be read yet (a
     pipeline being edited) is recorded with the scopes that can: its fixed
-    names, or none.
+    names, or none. A scope field that reads an environment variable the
+    caller's environment does not set is left out, the node's other scopes kept.
 
     Args:
         pipeline: The pipeline, ``components`` each with its stored ``config``.
@@ -694,7 +731,7 @@ def pipeline_requirements(pipeline: Mapping[str, Any], env: Mapping[str, Any]) -
         try:
             resolved = node_config.resolve_node_config(provider, stored if isinstance(stored, dict) else {}).to_dict()
             filled = resolve_pipeline_env({'config': resolved}, dict(env))['config']
-            scopes = node_scopes(decl, filled, node_id)
+            scopes = node_scopes(decl, filled, node_id, skip_unresolved=True)
         except Exception:
             # A config that does not resolve yet: the type is still what the node needs
             scopes = NodeScopes(tuple(scope for scope in decl.scopes if isinstance(scope, str)))
@@ -807,7 +844,8 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
     Raises:
         TaskError: TASK_INVALID_ARGUMENT for a pipeline that writes the
             reserved ``credential`` key, or a scope its node's config cannot
-            give; TASK_AUTH_REQUIRED (``missing``: ``{node, type, reason}``
+            give (a scope field reading an environment variable that is not
+            set included: never asked for as access); TASK_AUTH_REQUIRED (``missing``: ``{node, type, reason}``
             per node, with ``scopes`` and ``credentialId`` for one that needs
             additional access) for the nodes that cannot run.
         ValueError: A ``credentials`` block that breaks a loader rule, no
@@ -841,7 +879,8 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
             continue
 
         # Step 3: its scopes, from its resolved config with the control's env
-        # filled in, as the node reads it
+        # filled in, as the node reads it; a scope field whose variable is
+        # not set refuses the node here, before any access is asked for
         resolved = node_config.resolve_node_config(provider, stored).to_dict()
         filled = resolve_pipeline_env({'config': resolved}, control.env)['config']
         scopes = node_scopes(decl, filled, node_id)

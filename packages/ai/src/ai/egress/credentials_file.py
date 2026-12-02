@@ -96,6 +96,19 @@ The file:
   for one node of one pipeline, keyed by (org, owner kind, owner id, pipeline,
   node); a ``.pipe`` names no credential. A level chooses only its own
   accounts. Deleting a credential deletes its choices.
+- **Picks.** A file written before choices, under the same version, holds
+  ``picks`` in their place: each a person's credential for one node of one
+  pipeline, keyed by (org, user, pipeline, node), the user null for a run
+  with no person. They are migrated to choices as the file is read. A pick
+  with a user becomes that user's own choice, its credential and time kept
+  (as the SaaS keyring migrates its rows). A pick without a user becomes the
+  org's choice: a run with no person reads no person's level, and the org
+  level always applies to it. A migrated choice keeps the rule every choice
+  keeps, so a pick whose account is gone, or is not the level's own (a
+  person's pick of their team's or the org's account; a no-person pick of a
+  team's), is dropped: the resolver would refuse it as that level's choice.
+  A choice the file already has for the same level, pipeline and node wins
+  over a pick. The next write keeps the migrated choices and no ``picks``.
 - **Requirements** are what each credentialed node of a pipeline needs (its
   credential type and scopes), keyed by (org, pipeline, recorder, node) and
   replaced per pipeline and recorder: what the Agent Connections screens
@@ -623,6 +636,45 @@ def _choice_key(choice: Mapping[str, Any]) -> Tuple[str, str, str, str, str]:
         ``(org_id, owner_kind, owner_id, pipeline_key, node_id)``.
     """
     return (choice['org_id'], choice['owner_kind'], choice['owner_id'], choice['pipeline_key'], choice['node_id'])
+
+
+def _choice_from_pick(pick: Mapping[str, Any], by_id: Mapping[str, Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """
+    The choice a pick from a file written before choices becomes, or None when it is dropped.
+
+    A pick with a user becomes that user's own choice; one without a user
+    (a run with no person) becomes the org's, the level such a run reads.
+    The account must be one that level could choose with ``set_choice``: in
+    the pick's org and the level's own. Its status is not checked: a choice
+    may name an account disabled since, as one made today may.
+
+    Args:
+        pick: The pick, as :meth:`FileKeyringBackend._pick_from_file` checked it.
+        by_id: The file's accounts by id.
+
+    Returns:
+        The choice's entry, or None for a pick whose account is gone or is
+        another level's.
+    """
+    org_id = pick['org_id']
+    owner_kind, owner_id = ('user', pick['user_id']) if pick['user_id'] is not None else ('org', org_id)
+    account = by_id.get(pick['credential_id'])
+    if (
+        account is None
+        or account['org_id'] != org_id
+        or account['scope_kind'] != owner_kind
+        or account['scope_id'] != owner_id
+    ):
+        return None
+    return {
+        'org_id': org_id,
+        'owner_kind': owner_kind,
+        'owner_id': owner_id,
+        'pipeline_key': pick['pipeline_key'],
+        'node_id': pick['node_id'],
+        'credential_id': pick['credential_id'],
+        'updated_at': pick['updated_at'],
+    }
 
 
 def _requirement_key(requirement: Mapping[str, Any]) -> Tuple[str, str, str, str]:
@@ -1781,7 +1833,25 @@ class FileKeyringBackend:
         if len({_choice_key(choice) for choice in choices}) != len(choices):
             raise self._corrupt('two choices are for the same level, pipeline and node')
 
-        # Step 5: the requirements, unique per org, pipeline and node
+        # Step 5: the picks of a file written before choices, checked as that
+        # server read them and migrated to choices (module docstring). A choice
+        # already held for the same level, pipeline and node wins
+        listed = content.get('picks', [])
+        if not isinstance(listed, list):
+            raise self._corrupt('its picks are not a list')
+        picks = [self._pick_from_file(index, item) for index, item in enumerate(listed)]
+        pick_keys = {(pick['org_id'], pick['user_id'], pick['pipeline_key'], pick['node_id']) for pick in picks}
+        if len(pick_keys) != len(picks):
+            raise self._corrupt('two picks are for the same person, pipeline and node')
+        by_id = {account['id']: account for account in accounts}
+        held = {_choice_key(choice) for choice in choices}
+        for pick in picks:
+            migrated = _choice_from_pick(pick, by_id)
+            if migrated is not None and _choice_key(migrated) not in held:
+                held.add(_choice_key(migrated))
+                choices.append(migrated)
+
+        # Step 6: the requirements, unique per org, pipeline and node
         listed = content.get('requirements', [])
         if not isinstance(listed, list):
             raise self._corrupt('its requirements are not a list')
@@ -1861,6 +1931,36 @@ class FileKeyringBackend:
             }
         except CredentialsInvalid as e:
             raise self._corrupt(f'choice {index} has no valid {e.field}') from None
+
+    def _pick_from_file(self, index: int, item: Any) -> Dict[str, Any]:
+        """
+        Check one pick entry of a file written before choices, as the server that wrote it read it.
+
+        Args:
+            index: Its position in the list, for the message.
+            item: The entry.
+
+        Returns:
+            ``{org_id, user_id, pipeline_key, node_id, credential_id,
+            updated_at}``; ``user_id`` is None for a run with no person.
+
+        Raises:
+            CredentialsFileError: The entry is not well formed.
+        """
+        if not isinstance(item, dict):
+            raise self._corrupt(f'pick {index} is not an object')
+        user_id = item.get('user_id')
+        try:
+            return {
+                'org_id': _check_text('org_id', item.get('org_id'), _MAX_ID),
+                'user_id': None if user_id is None else _check_text('user_id', user_id, _MAX_ID),
+                'pipeline_key': _check_text('pipeline_key', item.get('pipeline_key'), _MAX_PIPELINE_KEY),
+                'node_id': _check_text('node_id', item.get('node_id'), _MAX_ID),
+                'credential_id': _check_hex32('credential_id', item.get('credential_id')),
+                'updated_at': _check_text('updated_at', item.get('updated_at'), _MAX_TIME),
+            }
+        except CredentialsInvalid as e:
+            raise self._corrupt(f'pick {index} has no valid {e.field}') from None
 
     def _requirement_from_file(self, index: int, item: Any) -> Dict[str, Any]:
         """

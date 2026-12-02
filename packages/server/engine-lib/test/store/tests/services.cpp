@@ -920,8 +920,13 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(qdrant["properties"][1]["path"] == "apikey");
         CHECK(qdrant["properties"][2]["path"] == "scopes");
         CHECK(qdrant["properties"][2]["item"]["path"] == "scopes[].collection");
-        REQUIRE(qdrant["allow"].size() == 1u);
+        // Inside the collections the connection lists, and the list of
+        // collections itself, read only
+        REQUIRE(qdrant["allow"].size() == 2u);
         CHECK(qdrant["allow"][0]["url"] == "^/collections/($scopes)(/|$)");
+        CHECK(qdrant["allow"][1]["url"] == "^/collections/?$");
+        CHECK(qdrant["allow"][1]["method"] == "GET");
+        CHECK(qdrant["allow"][1].size() == 2u);
 
         const auto &gateway = (*types)["discord_gateway"]["auth"][0];
         CHECK(gateway["type"] == "frame");
@@ -1105,6 +1110,18 @@ TEST_CASE("store::Services::credentialTypes") {
         REQUIRE_ERROR(refused, Ec::InvalidParam,
                       "has a rule naming $scopes but no \"scopes\" field");
 
+        // ... at the top of the type, where the egress proxy reads it: a
+        // "scopes" inside a group (path limits.scopes) is not it
+        auto grouped = credentialNode(ownType());
+        grouped["propertyDefinitions"]["fx.limits"] =
+            R"js({ "title": "Limits", "properties": ["fx.scopes"] })js"_json;
+        grouped["credentials"]["properties"] =
+            R"js(["fx.url", "fx.apikey", "fx.limits"])js"_json;
+        auto buried = resolveDefinition(grouped);
+        REQUIRE_ERROR(buried, Ec::InvalidParam,
+                      "has a rule naming $scopes but no \"scopes\" field at "
+                      "its top level");
+
         // What the checks accept
         auto valid = ownType();
         valid["origin"] = "http://127.0.0.1:8080";
@@ -1270,6 +1287,35 @@ TEST_CASE("store::Services::credentialTypes") {
         auto after = IServices::getCredentialTypes();
         REQUIRE_NO_ERROR(after);
         CHECK_FALSE(after->isMember("fxdup"));
+    }
+
+    SECTION(
+        "the walk: a node referencing a type no shared file declares is "
+        "refused before anything registers") {
+        // fx_a references the type the walk's own shared file declares,
+        // which holds; fx_b references one nobody declares
+        const auto root =
+            writeFixture("credential-types-node-dangling",
+                         {{"core/services.credentials.json",
+                           R"js({ "credentials": { "fxwalk": { "label": "Walk",
+                   "properties": ["credential.apikey"], "origin": "https://x.example.com",
+                   "auth": [{ "type": "header", "name": "a", "value": "$apikey" }] } } })js"},
+                          {"fx_a/services.json",
+                           R"js({ "protocol": "fxrefa://", "properties": [],
+                   "credentials": { "type": "fxwalk" } })js"},
+                          {"fx_b/services.json",
+                           R"js({ "protocol": "fxrefb://", "properties": [],
+                   "credentials": { "type": "fxnone" } })js"}});
+        const auto ccode = IServices::loadServices(root, (Text) "*");
+        REQUIRE_ERROR(ccode, Ec::InvalidParam,
+                      "references the type fxnone which no shared file");
+        CHECK(refusal(ccode).contains("fx_b"));
+        CHECK_FALSE(refusal(ccode).contains("fxwalk"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxrefa"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxrefb"));
+        auto after = IServices::getCredentialTypes();
+        REQUIRE_NO_ERROR(after);
+        CHECK_FALSE(after->isMember("fxwalk"));
     }
 }
 

@@ -811,6 +811,40 @@ async def test_a_connection_that_stops_being_the_levels_between_the_check_and_th
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'changes',
+    [
+        # Their own, then their home team's level given another team's connection of the right type
+        [
+            {'level': {'kind': 'user'}, 'connectionId': 'own'},
+            {'level': {'kind': 'team', 'teamId': HOME}, 'connectionId': 'other-team'},
+        ],
+        # The org's, then their own level given another person's
+        [
+            {'level': {'kind': 'org'}, 'connectionId': 'org-wide'},
+            {'level': {'kind': 'user'}, 'connectionId': 'someone-else'},
+        ],
+        # Their own, then the org's level given another org's
+        [
+            {'level': {'kind': 'user'}, 'connectionId': 'own'},
+            {'level': {'kind': 'org'}, 'connectionId': 'other-org'},
+        ],
+    ],
+    ids=['another teams', 'another persons', 'another orgs'],
+)
+async def test_a_request_whose_later_change_names_another_owners_connection_keeps_nothing(keyring, changes):
+    """Each connection is checked against its level's exact owner before any choice is kept, not at the write."""
+    keyring.need('qdrant_1')
+
+    with pytest.raises(PermissionError) as refused:
+        await _call(_conn(_info(**ORG_ADMIN)), 'choose', agentKey=AGENT, nodeId='qdrant_1', changes=changes)
+
+    assert str(refused.value) == NOT_YOURS
+    assert keyring.choices == {}
+    assert not [call for call in keyring.calls if call[0] == 'set_choice']
+
+
+@pytest.mark.asyncio
 async def test_a_choice_is_refused_when_the_session_changes_while_the_keyring_is_read(keyring):
     # A team admin chooses for their team; while the connection is checked, the session becomes another person's
     conn = _conn(_info(**TEAM_ADMIN))
@@ -973,6 +1007,30 @@ async def test_allow_is_refused_when_the_session_changes_while_the_keyring_is_re
     with pytest.raises(PermissionError, match=NOT_YOURS_TO_CHANGE):
         await _call(conn, 'allow', credentialId='home-team', scopes=['docs'])
     assert keyring.updated == []
+
+
+@pytest.mark.asyncio
+async def test_allow_keeps_a_connection_within_the_scopes_update_takes(keyring):
+    """What ``list`` answers can always be sent back to ``update``: ``allow`` never grows a list past 256."""
+    held = tuple(f'collection-{n}' for n in range(250))
+    keyring.rows['own'] = dataclasses.replace(keyring.rows['own'], scopes=held)
+
+    # Past the limit: the whole request is refused, and the connection keeps what it allowed
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'allow', credentialId='own', scopes=[f'more-{n}' for n in range(7)])
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'scopes')
+    assert keyring.updated == [] and keyring.rows['own'].scopes == held
+
+    # Up to it, and names it already allows count once
+    body = await _call(_conn(), 'allow', credentialId='own', scopes=['collection-0', *[f'more-{n}' for n in range(6)]])
+    assert len(body['scopes']) == 256
+
+    # The list it answers is one update takes whole
+    await _call(_conn(), 'update', credentialId='own', fields={**body['fields']})
+    assert keyring.rows['own'].scopes == tuple(body['scopes'])
+
+    # Full, a name it already allows is no change to refuse
+    assert len((await _call(_conn(), 'allow', credentialId='own', scopes=['more-0']))['scopes']) == 256
 
 
 # =============================================================================
