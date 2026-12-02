@@ -1102,7 +1102,9 @@ wins.
   Code that starts pipelines outside React either takes the client your root
   component got from `useShellConnection()`, or passes
   `appId: useWorkspace().activeAppId`, read once in your root component and
-  handed down.
+  handed down. Pass it only when it is a registry name: a `local.<slug>`
+  preview (below) has none, so leave `appId` out there, as your app's client
+  does.
 - **What the id is.** Your app's registry name, `<developerId>.<slug>`
   (`acme.brandy`): the name the shell loaded it under. It is the deployed name,
   so the same source deployed by two organizations runs under two ids, and a

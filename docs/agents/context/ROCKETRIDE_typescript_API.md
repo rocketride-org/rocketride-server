@@ -334,16 +334,18 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
 
 An app that runs its own pipeline runs it with its own id, so the run is attributed to the app. It is attribution only: you pay for the run exactly as without it (your organization, you, your home team).
 
-In an app on the shell the id is added for you. The client an app gets from `useShellConnection()` or `useClient()` stamps the app's registry name on a spec `use()` or `submit()` that sets no `appId` (a call's own `appId` wins; a name call is left alone). A client from `getClient()`, and any client outside the shell, adds nothing, so pass it yourself there:
+In an app on the shell the id is added for you. The client an app gets from `useShellConnection()` or `useClient()` stamps the app's registry name on a spec `use()` or `submit()` that sets no `appId` (a call's own `appId` wins; a name call is left alone). It stamps only a registry name: a preview by an organization with no developer id loads as `local.<slug>` and carries none, and neither do first-party apps, whose ids are bare. A client from `getClient()`, and any client outside the shell, adds nothing, so pass it yourself there, under the same rule:
 
 ```typescript
 // Through the app's client: the id rides without being passed
 const { client } = useShellConnection();
 const { token } = await client.use({ pipeline, useExisting: true });
 
-// Through a client that is not the app's (getClient(), a Node script): pass it
+// Through a client that is not the app's (getClient(), a Node script): pass it, but only a
+// registry name; a local.<slug> preview has none to pass (the server refuses a bare id)
 const { activeAppId } = useWorkspace();
-const again = await getClient()!.use({ pipeline, useExisting: true, appId: activeAppId });
+const appId = activeAppId.includes('.') && !activeAppId.startsWith('local.') ? activeAppId : undefined;
+const again = await getClient()!.use({ pipeline, useExisting: true, appId });
 ```
 
 - The id is the full registry name (`acme.brandy`), never the bare slug. Anything else is refused with `TASK_INVALID_ARGUMENT` (`field: 'appId'`). The grammar is the only check: the server does not look the app up, so there is no permission or subscription to hold for it.
