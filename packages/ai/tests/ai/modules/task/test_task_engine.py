@@ -2690,6 +2690,29 @@ async def test_a_run_that_exits_0_after_its_start_completes():
 
 
 @pytest.mark.asyncio
+async def test_a_start_cancelled_while_a_completed_run_tears_down_leaves_it_completed():
+    """The run read as completed keeps that reading: the run log closes ok even if the start marks itself failed
+    while the teardown still sends its final events.
+    """
+    # A run that exited 0; its start is cancelled (marking it failed) while the final status goes out
+    t = _ending_task(0)
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    async def cancelled_meanwhile(*args, **kwargs):
+        """The final status on its way, with the start's cancellation marking it failed during the await."""
+        t._start_failed = True
+
+    t._forward_task_event = AsyncMock(side_effect=cancelled_meanwhile)
+
+    await TaskEngine._terminated(t)
+
+    # One classification for both: completed, and the run log says ok
+    assert (t._status.status, t._status.state) == ('Completed', TASK_STATE.COMPLETED.value)
+    assert run_log.end_run.await_args.args[0] == 'ok'
+
+
+@pytest.mark.asyncio
 async def test_a_crash_the_engine_did_not_report_reaches_the_console():
     """A process ended by a crash signal with no >EXIT gets its console line from the server, through the engine-level route."""
     import signal as signal_module

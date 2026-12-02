@@ -2522,13 +2522,17 @@ class TaskEngine(DAPBase):
         except Exception as e:
             self.debug_message(f'Error cleaning up update task: {e}')
 
-        # Set final state
+        # Set final state. Whether the start failed is read once, here: the
+        # run-log outcome below follows this classification, and a start that
+        # is cancelled while the awaits below run (marking itself failed then)
+        # cannot turn a run this step read as completed into an error
+        start_failed = self._start_failed
         if self._stop_reason is not None:
             self._status.status = 'Stopped'
             self._status.state = TASK_STATE.CANCELLED.value
             self.state = EngineState.STOPPED
             self.debug_task_message('stopped', reason=self._stop_reason)
-        elif self._status.exitCode == 0 and not self._crash and not self._start_failed:
+        elif self._status.exitCode == 0 and not self._crash and not start_failed:
             self._status.status = 'Completed'
             self._status.state = TASK_STATE.COMPLETED.value
             self.state = EngineState.STOPPED
@@ -2539,7 +2543,7 @@ class TaskEngine(DAPBase):
                 self._status.status = 'Stopped unexpectedly'
                 self._status.exitMessage = self._status.status
                 self.debug_task_message('crashed', reason=self._crash)
-            elif self._start_failed:
+            elif start_failed:
                 # Its start failed after it began; the process ended with it, whatever its code
                 self._status.status = 'Failed to start'
                 self.debug_task_message(f'failed to start (exit code {exit_code})')
@@ -2664,7 +2668,7 @@ class TaskEngine(DAPBase):
             # A ttl-window expiry is SUCCESS: the run stayed up exactly as
             # configured, then shut down. Only a real stop (or abnormal exit)
             # reads as cancelled; a crash, or a start that failed, is an error.
-            if (self._crash or self._start_failed) and self._stop_reason is None:
+            if (self._crash or start_failed) and self._stop_reason is None:
                 outcome = 'error'
             elif self._status.state == TASK_STATE.CANCELLED.value:
                 outcome = 'ok' if self._stop_reason == 'ttl' else 'cancelled'
