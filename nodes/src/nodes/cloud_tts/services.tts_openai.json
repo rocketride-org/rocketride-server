@@ -48,7 +48,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": ["Converts incoming text into speech using the OpenAI text-to-speech API.", "Calls the vendor API directly from the engine host over HTTPS and emits MP3 bytes on the audio lane.", "Model and voice lists are maintained manually; the API key is read from the node config, a ${ROCKETRIDE_TTS_OPENAI_APIKEY} reference resolved per call."],
+	"description": ["Converts incoming text into speech using the OpenAI text-to-speech API.", "Calls the vendor API over HTTPS through the egress proxy and emits MP3 bytes on the audio lane.", "Model and voice lists are maintained manually; the API key is the node's OpenAI connection's (Agent Connections), which the proxy writes into each request."],
 	//
 	// Optional:
 	//	  The icon to display in the UI for this node
@@ -69,16 +69,10 @@
 	//
 	// Optional:
 	//		Local property definitions. The model is the selector (one value per
-	//		model, maintained manually); the API key and the voice are shared by
-	//		every model and stored flat.
+	//		model, maintained manually); the voice is shared by every model and
+	//		stored flat.
 	//
 	"propertyDefinitions": {
-		"tts_openai.apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "OpenAI API key",
-			"env": "ROCKETRIDE_TTS_OPENAI_APIKEY",
-			"required": true
-		},
 		"tts_openai.voice": {
 			"type": "string",
 			"title": "Voice",
@@ -120,13 +114,24 @@
 				"tts-1-hd": { "title": "TTS-1 HD       - Higher quality, slower" }
 			}
 		},
-		"tts_openai.apikey",
 		"tts_openai.voice"
 	],
 	//
 	// Optional:
+	//		The connection this node reaches OpenAI with: a keyring connection
+	//		of the shared "openai" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "openai" },
+	//
+	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
-	//		values of the "model" selector.
+	//		values of the "model" selector. "connection" is the connection the
+	//		test adds to the keyring and chooses for the node: its secret
+	//		fields, as rrext_credentials create takes them (${NAME} reads the
+	//		environment).
 	//
 	"test": [
 		{
@@ -134,6 +139,7 @@
 			// (ROCKETRIDE_TTS_OPENAI_KEY) and is skipped in CI otherwise.
 			"requires": ["ROCKETRIDE_TTS_OPENAI_KEY"],
 			"avoidMocks": true,
+			"connection": { "secretFields": { "apikey": "${ROCKETRIDE_TTS_OPENAI_KEY}" } },
 			"profiles": ["gpt-4o-mini-tts"],
 			"outputs": ["audio"],
 			"cases": [
@@ -156,22 +162,19 @@
 			"gpt-4o-mini-tts": {
 				"title": "GPT-4o mini TTS - Fast, steerable, multilingual",
 				"model": "gpt-4o-mini-tts",
-				"voice": "alloy",
-				"apikey": ""
+				"voice": "alloy"
 			},
 			"tts-1": {
 				"title": "TTS-1          - Low latency, standard quality",
 				"model": "tts-1",
-				"voice": "alloy",
-				"apikey": ""
+				"voice": "alloy"
 			},
 			"tts-1-hd": {
 				"title": "TTS-1 HD       - Higher quality, slower",
 				"model": "tts-1-hd",
-				"voice": "alloy",
-				"apikey": ""
+				"voice": "alloy"
 			}
 		},
-		"dropped": []
+		"dropped": ["apikey"]
 	}
 }

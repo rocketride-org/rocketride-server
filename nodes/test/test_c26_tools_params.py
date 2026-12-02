@@ -119,9 +119,9 @@ _GUARDRAILS_CUSTOM = (
 
 #: logical type -> (every param leaf path, the tool: false ones, the stored config the default view needs)
 SCHEMAS = {
-    'tts_elevenlabs': (['model', 'voice'], [], {'apikey': 'k1'}),
-    'tts_openai': (['model', 'voice'], [], {'apikey': 'k1'}),
-    'tts_rime': (['model', 'arcana.voice', 'coda.voice', 'mistv2.voice', 'mistv3.voice'], [], {'apikey': 'k1'}),
+    'tts_elevenlabs': (['model', 'voice'], [], {}),
+    'tts_openai': (['model', 'voice'], [], {}),
+    'tts_rime': (['model', 'arcana.voice', 'coda.voice', 'mistv2.voice', 'mistv3.voice'], [], {}),
     'currency_convert_explicit': (
         ['source_currency', 'target_currency', 'rate', 'rate_date', 'amount_field', 'currency_field', 'decimals'],
         [],
@@ -245,7 +245,7 @@ SCHEMAS = {
         ['extraction.max_frames', 'extraction.maxVideoSizeMB'],
         {},
     ),
-    'rerank_cohere': (['profile', 'top_n', 'min_score', 'custom.model'], [], {'apikey': 'k1'}),
+    'rerank_cohere': (['profile', 'top_n', 'min_score', 'custom.model'], [], {}),
     'accessibility_describe': (
         ['systemPrompt', 'prompt', 'prioritizeHazards', 'spatialFormat'],
         ['systemPrompt'],

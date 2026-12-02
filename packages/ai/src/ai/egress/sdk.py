@@ -62,6 +62,35 @@ def _timeout_kwargs(timeout: Any) -> Dict[str, Any]:
     return {} if timeout is UNSET else {'timeout': timeout}
 
 
+def _sync_client(auth: EgressAuth, credential: Credential, timeout: Any) -> httpx.Client:
+    """The sync client of ``sdk_http_clients`` and ``sdk_http_client``: the proxy's hooks, the hop's TLS, no env proxy."""
+    return httpx.Client(
+        auth=auth,
+        event_hooks={'request': [auth.on_request]},
+        verify=credential.verify,
+        trust_env=False,
+        **_timeout_kwargs(timeout),
+    )
+
+
+def sdk_http_client(credential: Credential, *, timeout: Any = UNSET) -> httpx.Client:
+    """
+    Build the one httpx client that carries a synchronous SDK's requests to the egress proxy.
+
+    It is the sync client ``sdk_http_clients`` builds, alone, for a node that
+    only ever calls its SDK synchronously: an async client it never used would
+    be left unclosed.
+
+    Args:
+        credential: The node's connection at the proxy (``self.server.credential()``).
+        timeout: The client's default timeout, as for ``sdk_http_clients``.
+
+    Returns:
+        The client.
+    """
+    return _sync_client(EgressAuth(credential), credential, timeout)
+
+
 def sdk_http_clients(credential: Credential, *, timeout: Any = UNSET) -> Tuple[httpx.Client, httpx.AsyncClient]:
     """
     Build the httpx clients that carry an SDK's requests to the egress proxy.
@@ -86,13 +115,7 @@ def sdk_http_clients(credential: Credential, *, timeout: Any = UNSET) -> Tuple[h
         ``(sync, async)``: the clients, shared by every SDK client a node builds.
     """
     auth = EgressAuth(credential)
-    sync_client = httpx.Client(
-        auth=auth,
-        event_hooks={'request': [auth.on_request]},
-        verify=credential.verify,
-        trust_env=False,
-        **_timeout_kwargs(timeout),
-    )
+    sync_client = _sync_client(auth, credential, timeout)
     async_client = httpx.AsyncClient(
         auth=auth,
         event_hooks={'request': [auth.on_request_async]},
