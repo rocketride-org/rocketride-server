@@ -3124,3 +3124,52 @@ async def test_a_start_whose_stdio_cannot_be_read_ends_its_run(monkeypatch, stdi
 
     # The stubbed teardown released nothing: remove the task file the runtime wrote
     await t._launch.cleanup()
+
+
+def _reader_parent() -> tuple:
+    """A stand-in engine for a stdio reader: what its start-failure mark was each time the reader ended the run."""
+    parent = SimpleNamespace(_start_failed=False, _debug_stdio=None)
+    marks: list = []
+    ended = asyncio.Event()
+
+    async def terminated():
+        """The run's end, noting whether the start was marked failed by then."""
+        marks.append(parent._start_failed)
+        ended.set()
+
+    parent._terminated = terminated
+    return parent, marks, ended
+
+
+@pytest.mark.asyncio
+async def test_a_reader_whose_connect_fails_marks_the_failed_start_before_it_ends_the_run():
+    """The reader ends the run from inside connect() before it raises: the failed start is marked by then."""
+    # A child with no stdout or stderr to read: the transport refuses it, ending the run, then raises
+    parent, marks, _ = _reader_parent()
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, '-c', 'pass', stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
+    )
+    reader = TaskEngine.TaskDbgStdio(parent_task=parent, id='task-test', process=process)
+
+    with pytest.raises(ConnectionError):
+        await reader.connect()
+    await process.wait()
+
+    # The run ended once, the failed start marked before it did
+    assert marks == [True] and not reader.connecting
+
+
+@pytest.mark.asyncio
+async def test_a_reader_whose_child_exits_0_ends_a_run_that_did_not_fail_to_start():
+    """A child that exits 0 at once ends its run cleanly through the reader: nothing marks its start failed."""
+    parent, marks, ended = _reader_parent()
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, '-c', 'pass', stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    reader = TaskEngine.TaskDbgStdio(parent_task=parent, id='task-test', process=process)
+
+    await reader.connect()
+    await asyncio.wait_for(ended.wait(), 30)
+    await process.wait()
+
+    assert marks == [False] and not reader.connecting
