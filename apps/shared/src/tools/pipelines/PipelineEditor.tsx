@@ -39,6 +39,8 @@ import { createMirroredPrefsStore, ConnectionManager, ConnectionState, PrefsProv
 import ProjectView from './ProjectView';
 import type { IAssetsHost } from '../../components/assets';
 import { parseServerEvent, isDevLiveEvent, isTeamLiveEvent } from './hostEvents';
+import { foldRunningControls } from './runningControls';
+import type { RunningBySource } from './runningControls';
 import { registerServiceIcons } from './panels/design/canvas';
 import { foldProjectDeployRuns } from './sidebar/taskFold';
 import type { TaskLifecycleEvent } from './sidebar/taskFold';
@@ -283,11 +285,17 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 	// Raw stamped live events (header eventTime + seq) for this project — the
 	// ProjectView sections' buffers and folds feed from this append-only array.
 	const [liveLogEvents, setLiveLogEvents] = useState<TaskEventMessage[]>([]);
+	// The lifecycle channel beside that feed (R222): which dev controls of
+	// this project run, by source, from EVERY apaevt_task lifecycle event,
+	// stamped or the server's own, seeded by the running snapshot
+	const [runningBySource, setRunningBySource] = useState<RunningBySource>({});
 	const [envKeys, setEnvKeys] = useState<string[]>([]);
 
 	const projectIdRef = useRef(projectId);
 	useEffect(() => {
 		projectIdRef.current = projectId;
+		// Another project's runs say nothing of this one's sources
+		setRunningBySource({});
 	}, [projectId]);
 
 	useEffect(() => {
@@ -298,6 +306,7 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 				// Stale per-connection facts reset on (re)connect.
 				setStatusMap({});
 				setLiveLogEvents([]);
+				setRunningBySource({});
 			}
 			setIsConnected(connected);
 			const url = cm.getHttpUrl();
@@ -474,6 +483,12 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 					// Rare chunky trim; sections re-feed (seq-deduped) on shrink.
 					return next.length > LIVE_EVENTS_MAX ? next.slice(next.length - LIVE_EVENTS_KEEP) : next;
 				});
+			}
+
+			// The source panels' run switch: every dev lifecycle event of this
+			// project, the server's unstamped ones included (R222)
+			if (raw?.event === 'apaevt_task' && raw.body) {
+				setRunningBySource((prev) => foldRunningControls(prev, raw.body, pid) ?? prev);
 			}
 
 			// Where-live running badges: fold every deploy-run lifecycle event
@@ -892,6 +907,7 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 				{...(host.initialViewState ? { initialViewState: host.initialViewState } : {})}
 				prefs={editorPrefs.store}
 				liveLogEvents={liveLogEvents}
+				runningBySource={runningBySource}
 				onContentChanged={host.onContentChanged}
 				onValidate={handleValidate}
 				getNodeSchema={handleGetNodeSchema}
