@@ -184,9 +184,9 @@ def _anthropic_chat(monkeypatch, bodies):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     monkeypatch.setattr(
-        mod,
+        mod.Chat,
         '_egress_clients',
-        lambda credential: (
+        lambda self, credential, http2=False: (
             lib.Client(transport=lib.MockTransport(transport)),
             lib.AsyncClient(transport=lib.MockTransport(transport)),
         ),

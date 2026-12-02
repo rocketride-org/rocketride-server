@@ -295,8 +295,9 @@ def _driver(node: str, module: str, config: dict, transport=None, lib=None):
 
     The driver holds no key: its IGlobal hands it the node's connection at the
     egress proxy (``self.server.credential()``). With ``transport``, the httpx
-    clients its SDK sends through (the driver's ``_egress_clients``) answer
-    from it, in the httpx flavour ``lib`` (the SDK's).
+    clients its SDK sends through (``EgressChat._egress_clients``, replaced on
+    this module's own ``Chat`` class) answer from it, in the httpx flavour
+    ``lib`` (the SDK's).
     """
     from ai.egress.client import Credential, shared_ssl_context
     from ai.egress.label import Label
@@ -309,8 +310,8 @@ def _driver(node: str, module: str, config: dict, transport=None, lib=None):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     if transport is not None:
-        # A module of this test's own: replaced outright, never restored
-        mod._egress_clients = lambda credential: (
+        # A module of this test's own (its Chat class too): replaced outright, never restored
+        mod.Chat._egress_clients = lambda self, credential, http2=False: (
             lib.Client(transport=lib.MockTransport(transport)),
             lib.AsyncClient(transport=lib.MockTransport(transport)),
         )
