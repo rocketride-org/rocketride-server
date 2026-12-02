@@ -259,9 +259,18 @@ class MicrosoftClientCredentials(TokenFlow):
                 if slot.attempts != seen and slot.failure is not None:
                     raise FlowError(*slot.failure)
 
-                # Step 5: this request mints; a cancelled one counts as no attempt
+                # Step 5: this request mints; a cancelled one counts as no attempt.
+                # The token's life is counted from when it was asked for: the
+                # endpoint counts it from its answer, which the network delays
+                asked = self._clock()
                 try:
                     token, lifetime = await self._mint(grant.provider, tenant, client_id, secret, client)
+                    if self._clock() >= asked + lifetime:
+                        raise FlowError(
+                            502,
+                            'token_unavailable',
+                            f"Microsoft's token endpoint gave the {grant.provider} connection a token already expired",
+                        )
                 except FlowError as error:
                     slot.failure = (error.status, error.code, str(error))
                     if error.code == 'auth_required':
@@ -273,7 +282,7 @@ class MicrosoftClientCredentials(TokenFlow):
                     raise
                 slot.failure = None
                 slot.attempts += 1
-                self._keep(key, token, lifetime)
+                self._keep(key, token, lifetime, asked)
                 return {'accessToken': token}
         finally:
             # Step 6: the slot goes with its last request, so slots never pile up
@@ -359,18 +368,25 @@ class MicrosoftClientCredentials(TokenFlow):
             return None
         return kept.token
 
-    def _keep(self, key: _Key, token: str, lifetime: float) -> None:
+    def _keep(self, key: _Key, token: str, lifetime: float, asked: float) -> None:
         """
         Keep a new token for a key: until :data:`_EARLY` seconds before it expires, at least :data:`_LEAST`, never past its life.
+
+        Its life runs from when it was asked for, never from when the answer
+        came: a slow answer shortens how long it is kept, and one whose keep
+        has already run out is used once and not kept.
 
         Args:
             key: The key.
             token: The token.
             lifetime: Its ``expires_in``, in seconds.
+            asked: When it was asked for, on the flow's clock.
         """
-        keep = min(lifetime, max(lifetime - _EARLY, _LEAST))
+        until = asked + min(lifetime, max(lifetime - _EARLY, _LEAST))
         self._tokens.pop(key, None)
-        self._tokens[key] = _Kept(token, self._clock() + keep)
+        if self._clock() >= until:
+            return
+        self._tokens[key] = _Kept(token, until)
         while len(self._tokens) > self._capacity:
             self._tokens.popitem(last=False)
 

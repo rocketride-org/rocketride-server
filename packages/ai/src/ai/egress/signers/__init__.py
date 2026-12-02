@@ -53,6 +53,7 @@ any other is refused when it loads (``credential_types``).
 from __future__ import annotations
 
 from typing import Callable, Dict, FrozenSet, List, Mapping, Optional, Tuple
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -91,6 +92,27 @@ class Signer:
             The label's text, or None.
         """
         return None
+
+    def check_origin(self, origin: str, values: Mapping[str, str]) -> None:
+        """
+        Refuse a connection's origin its requests could not be judged under: one with a path.
+
+        A signing type's scopes are the first segment of the path the rules
+        judge (a bucket, a container). An origin with a path of its own puts
+        that path in front of it upstream, so the request reaches a target
+        the rules never saw. Only a service's root is taken.
+
+        Args:
+            origin: The grant's origin, as the request is sent to it.
+            values: The ``sign`` placement's values, rendered (a signer whose
+                service names the account in the path reads it there).
+
+        Raises:
+            SigningError: An origin with a path.
+        """
+        path = urlsplit(origin).path
+        if path not in ('', '/'):
+            raise SigningError("the connection's endpoint holds a path: name the service's root, with no path")
 
     def engine_token_in(self, header: Callable[[str], Optional[str]]) -> Optional[str]:
         """

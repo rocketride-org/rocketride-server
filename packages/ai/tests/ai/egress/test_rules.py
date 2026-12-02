@@ -238,7 +238,7 @@ def test_query_rules_match_every_value_to_allow_and_any_value_to_deny():
 
 def test_query_names_must_all_match_to_allow_and_one_is_enough_to_deny():
     rules = _rules(
-        allow=[{'url': '^/b/?$', 'queryNames': '^(list-type|prefix)$'}],
+        allow=[{'url': '^/b/?$', 'queryNames': '^(list-type|prefix)$'}, {'url': '^/b/.'}],
         deny=[{'url': '^/b/.', 'queryNames': '^acl$'}],
         scoped=False,
     )
@@ -247,8 +247,10 @@ def test_query_names_must_all_match_to_allow_and_one_is_enough_to_deny():
     # any parameter it does not name, in any case, a name with no value included
     assert not _permits(rules, GET, '/b', query='list-type=2&policy')
     assert not _permits(rules, GET, '/b', query='Policy')
-    # an object: allowed by no rule here but the deny's absence; ?acl denies it among others
+    # an object, which an allow rule takes: the deny alone refuses ?acl, among other parameters or by itself
+    assert _permits(rules, GET, '/b/key', query='versionId=1')
     assert not _permits(rules, GET, '/b/key', query='versionId=1&acl')
+    assert not _permits(rules, GET, '/b/key', query='ACL')
 
 
 @pytest.mark.parametrize(

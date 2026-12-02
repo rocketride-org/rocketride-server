@@ -1006,36 +1006,79 @@ def create_http_app(
         if grant.provider != provider.name:
             return _error(403, 'wrong_provider', f'Account {label.account!r} is not a {provider.name} account')
 
-        # A type that trades its secret for a token: the token kept or minted
-        # for this request becomes one more secret field, which its placements
-        # write and the response filter keeps out of what the engine gets back
+        # A type that signs: its connection's origin must be one its rules can
+        # judge requests under (a service's root, never a bucket's own host)
+        if signing is not None and signing.signer is not None:
+            try:
+                signing.signer.check_origin(grant.origin, dict(render_auth(provider, grant).signed))
+            except Refused as refused:
+                return _error(refused.status, refused.code, str(refused))
+            except SigningError as error:
+                return _error(403, 'unsupported_credential', f'The {provider.name} connection cannot be used: {error}')
+
+        def prepare(granted: Grant) -> Tuple[Rendered, List[Tuple[str, str]], httpx.URL]:
+            """
+            The request as it goes upstream on a grant, refused when the type's rules do not let it through.
+
+            The connection's fields in the type's placements and the headers
+            that go upstream with them, then what the type's rules allow,
+            matched on the path as it is forwarded, on the query httpx sends
+            and on those headers: a header rule judges the credential written
+            into a placement header, never the value the engine put there. So
+            a refusal comes in this order: credential_incomplete or
+            unsupported_credential (the placements), then request_not_allowed
+            (the rules). The Host a rule sees is the upstream's: httpx writes
+            it from this very URL as it builds the request (url.netloc),
+            never the engine's Host.
+
+            Args:
+                granted: The grant whose fields the placements write.
+
+            Returns:
+                (the rendered placements, the headers sent, the URL sent).
+
+            Raises:
+                Refused: As the placements or the rules refuse.
+            """
+            rendered = render_auth(provider, granted)
+            headers = _upstream_headers(request, provider, rendered)
+            query = _upstream_query(request, provider, rendered)
+            url = httpx.URL(
+                f'{granted.origin.rstrip("/")}{rendered.path_prefix}{node_path}' + (f'?{query}' if query else '')
+            )
+            judged = [('host', url.netloc.decode('ascii')), *headers]
+            check_request(
+                provider,
+                granted.targets,
+                request.method,
+                node_path,
+                header_values_in(judged),
+                url.query.decode('ascii'),
+            )
+            return rendered, headers, url
+
+        # A type that trades its secret for a token: its rules first, with a
+        # stand-in where the minted fields go, so a request they refuse mints
+        # nothing; then the token kept or minted for this request becomes one
+        # more secret field, which its placements write and the response
+        # filter keeps out of what the engine gets back
         if provider.token_flow is not None:
+            stand_in = replace(
+                grant, secrets={**grant.secrets, **{name: 'minted' for name in provider.token_flow.provides}}
+            )
+            try:
+                prepare(stand_in)
+            except Refused as refused:
+                return _error(refused.status, refused.code, str(refused))
             try:
                 minted = await provider.token_flow.fields(grant, client)
             except FlowError as error:
                 return _error(error.status, error.code, str(error))
             grant = replace(grant, secrets={**grant.secrets, **minted})
 
-        # Step 4: the connection's fields in the type's placements and the
-        # headers that go upstream with them, then what the type's rules
-        # allow, matched on the path as it is forwarded and on those headers:
-        # a header rule judges the credential written into a placement header,
-        # never the value the engine put there. So a refusal comes in this
-        # order: credential_incomplete or unsupported_credential (the
-        # placements), then request_not_allowed (the rules). The Host a rule
-        # sees is the upstream's: httpx writes it from this very URL as it
-        # builds the request (url.netloc), never the engine's Host
+        # Step 4: the request as it goes upstream, and what the type's rules allow
         try:
-            rendered = render_auth(provider, grant)
-            headers = _upstream_headers(request, provider, rendered)
-            query = _upstream_query(request, provider, rendered)
-            url = httpx.URL(
-                f'{grant.origin.rstrip("/")}{rendered.path_prefix}{node_path}' + (f'?{query}' if query else '')
-            )
-            judged = [('host', url.netloc.decode('ascii')), *headers]
-            # The query judged is the one httpx sends, from the very URL it sends
-            sent_query = url.query.decode('ascii')
-            check_request(provider, grant.targets, request.method, node_path, header_values_in(judged), sent_query)
+            rendered, headers, url = prepare(grant)
         except Refused as refused:
             return _error(refused.status, refused.code, str(refused))
 

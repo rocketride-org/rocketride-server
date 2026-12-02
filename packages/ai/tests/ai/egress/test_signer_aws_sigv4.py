@@ -819,3 +819,49 @@ def test_a_body_signed_in_chunks_is_refused_before_it_is_sent(signer):
     assert response.json()['error'] == 'unsigned_request'
     assert 'UNSIGNED-PAYLOAD' in response.json()['message']
     assert seen == []
+
+
+# ==== The connection's endpoint ======================================================
+
+
+@pytest.mark.parametrize(
+    'origin',
+    [
+        'https://s3.us-east-1.amazonaws.com',
+        'https://s3.amazonaws.com/',
+        'https://s3-us-west-2.amazonaws.com',
+        'https://s3.dualstack.eu-west-1.amazonaws.com',
+        'https://s3-fips.us-east-1.amazonaws.com',
+        'https://s3.cn-north-1.amazonaws.com.cn',
+        MINIO,
+    ],
+)
+def test_a_service_endpoint_is_an_origin_the_signer_takes(origin):
+    AwsSigV4().check_origin(origin, {})
+
+
+@pytest.mark.parametrize(
+    'origin',
+    [
+        # a bucket's own host: AWS reads the bucket from it, the rules from the path
+        'https://bucket-b.s3.us-east-1.amazonaws.com',
+        'https://bucket-b.s3.amazonaws.com',
+        'https://s3-data.s3.us-east-1.amazonaws.com',
+        'https://b.s3-us-west-2.amazonaws.com',
+        'https://b.s3.dualstack.us-east-1.amazonaws.com',
+        # a path in front of every request's bucket
+        'https://s3.us-east-1.amazonaws.com/other-bucket',
+        MINIO + '/base',
+    ],
+)
+def test_a_bucket_host_or_an_endpoint_with_a_path_is_refused(origin):
+    with pytest.raises(SigningError):
+        AwsSigV4().check_origin(origin, {})
+
+
+@pytest.mark.parametrize('origin', ['https://bucket-b.s3.us-east-1.amazonaws.com', AWS + '/other-bucket'])
+def test_a_connection_whose_endpoint_is_no_service_root_never_reaches_the_provider(signer, origin):
+    # Granted my-bucket: the request names it, the endpoint would send it to bucket-b
+    response, seen = asyncio.run(_relay('GET', '/h/s3/my-bucket/report.csv', headers=_engine_headers(), origin=origin))
+    assert response.status_code == 403 and response.json()['error'] == 'unsupported_credential'
+    assert seen == []

@@ -180,6 +180,9 @@ def stack():
         placeholder_allowed=bearer(allow=[{'url': '^/', 'header': {'authorization': '^Bearer placeholder$'}}]),
         placeholder_denied=bearer(deny=[{'header': {'authorization': '^Bearer placeholder$'}}]),
         sent_key_denied=bearer(deny=[{'header': {'authorization': f'^Bearer {APIKEY}$'}}]),
+        # the key in a query slot, and the same type whose rules refuse that very slot
+        query_key=kind([{'type': 'query', 'name': 'key', 'value': '$apikey'}]),
+        query_key_denied=kind([{'type': 'query', 'name': 'key', 'value': '$apikey'}], deny=[{'queryNames': '^key$'}]),
         gw=kind([frame(2, 6)], origin, ('token',)),
         # a gateway whose deny rule names the grant's targets: its handshake has
         # no grant, so the rule can only hold once a frame's grant is known
@@ -573,3 +576,12 @@ def test_a_frame_grant_whose_targets_no_deny_rule_names_gets_its_key(stack, path
             ws.send_text(identify)
             assert ws.receive_text() == 'ack'
     assert [json.loads(frame)['d']['token'] for frame in frames] == [BOT_TOKEN]
+
+
+def test_the_rules_judge_the_connect_query_with_the_credentials_own_slot(stack):
+    # The query sent carries the key in its slot: a rule refusing that slot refuses the connect, as on HTTP
+    reached = list(stack['state']['reached'])
+    assert _raw_handshake(stack['proxy'], '/ws/query_key_denied/v1/realtime') == 403
+    assert stack['state']['reached'] == reached
+    # the control: the same type without the rule opens
+    assert _raw_handshake(stack['proxy'], '/ws/query_key/v1/realtime') == 101

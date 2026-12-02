@@ -307,7 +307,8 @@ def install_websocket_relay(
         # left out (the connection's credential goes there): what the rules judge
         slots = {p.name for p in provider.placements('query')}
         engine_pairs = [(k, v) for k, v in parse_qsl(raw_query, keep_blank_values=True) if k not in slots]
-        query = urlencode(engine_pairs)
+        # with the connection's credential in the type's query slots, as the connect URL carries it
+        query = urlencode([*engine_pairs, *(rendered.query if rendered is not None else ())])
 
         def check_connect(targets: Sequence[str]) -> None:
             """

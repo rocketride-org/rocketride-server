@@ -76,7 +76,7 @@ import re
 import time
 from email.utils import formatdate
 from typing import Callable, Dict, FrozenSet, List, Mapping, Sequence, Tuple
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -105,6 +105,14 @@ MIN_VERSION = '2015-02-21'
 
 #: A service version, as ``x-ms-version`` names one.
 _VERSION = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
+
+#: The first service version that signs an ``x-ms-*`` header with an empty
+#: value; before it, such a header is left out of the string to sign.
+EMPTY_SIGNED_FROM = '2016-05-31'
+
+#: A canonical header value's linear whitespace (spaces, tabs, line breaks)
+#: outside its quoted strings, and each quoted string, taken whole.
+_UNQUOTED_SPACE = re.compile(r'("[^"]*")|[ \t\r\n]+')
 
 #: A storage account's name: 3 to 24 lower-case letters and digits. It is
 #: written into the Authorization header, so nothing else may pass.
@@ -177,7 +185,22 @@ def _canonicalized_resource(url: httpx.URL, account: str) -> str:
     return resource
 
 
-def string_to_sign(method: str, url: httpx.URL, headers: Sequence[Tuple[str, str]], account: str) -> bytes:
+def _canonical_value(value: str) -> str:
+    """
+    An ``x-ms-*`` header's value as the string to sign holds it: each run of linear whitespace one space, outside quoted strings.
+
+    Args:
+        value: The value as sent, trimmed.
+
+    Returns:
+        The canonical value; the value forwarded is left as it is.
+    """
+    return _UNQUOTED_SPACE.sub(lambda found: found.group(1) or ' ', value)
+
+
+def string_to_sign(
+    method: str, url: httpx.URL, headers: Sequence[Tuple[str, str]], account: str, version: str = EMPTY_SIGNED_FROM
+) -> bytes:
     """
     What Shared Key signs for one request, as the Blob service rebuilds it from the request it receives.
 
@@ -186,6 +209,8 @@ def string_to_sign(method: str, url: httpx.URL, headers: Sequence[Tuple[str, str
         url: The URL exactly as it is sent.
         headers: The headers as they are sent, ``x-ms-date`` among them.
         account: The storage account's name.
+        version: The request's ``x-ms-version``: before :data:`EMPTY_SIGNED_FROM`
+            an ``x-ms-*`` header with an empty value is left out.
 
     Returns:
         The string to sign, as bytes: the header lines in the bytes they are
@@ -211,9 +236,12 @@ def string_to_sign(method: str, url: httpx.URL, headers: Sequence[Tuple[str, str
         value = signed.get(key, '')
         lines.append('' if key == 'content-length' and value == '0' else value)
 
-    # Step 3: the canonicalized headers, in the service's order
+    # Step 3: the canonicalized headers, in the service's order, each value's
+    # whitespace runs one space; an empty one left out before EMPTY_SIGNED_FROM
     for key in sorted((key for key in signed if key.startswith('x-ms-')), key=header_order):
-        lines.append(f'{key}:{signed[key]}')
+        if not signed[key] and version < EMPTY_SIGNED_FROM:
+            continue
+        lines.append(f'{key}:{_canonical_value(signed[key])}')
 
     # Step 4: the header lines in the bytes they are sent in, then the resource
     try:
@@ -273,6 +301,29 @@ class AzureSharedKey(Signer):
         """
         self._clock = clock
 
+    def check_origin(self, origin: str, values: Mapping[str, str]) -> None:
+        """
+        Refuse an origin with a path, but for the account's own name: an emulator's (Azurite's) form.
+
+        A container's name is the first segment of the path the rules judge;
+        an origin with a path of its own (``/other-container``) would put it in
+        front upstream. The one path taken is ``/<account>``, which an
+        emulator puts before every container and signs as part of the
+        resource, as the real service puts the account in the host.
+
+        Args:
+            origin: The grant's origin, as the request is sent to it.
+            values: ``account`` and ``accountKey``, rendered.
+
+        Raises:
+            SigningError: An origin with any other path.
+        """
+        path = urlsplit(origin).path.rstrip('/')
+        if path and path != '/' + values.get('account', ''):
+            raise SigningError(
+                "the connection's endpoint holds a path: name the Blob service's root, with no container or path"
+            )
+
     def sign(
         self, method: str, url: httpx.URL, headers: List[Tuple[str, str]], values: Mapping[str, str]
     ) -> List[Tuple[str, str]]:
@@ -316,7 +367,7 @@ class AzureSharedKey(Signer):
         kept.append(('x-ms-date', formatdate(self._clock(), usegmt=True)))
 
         # Step 4: the signature over the request as it is sent
-        digest = hmac.new(key, string_to_sign(method, url, kept, account), hashlib.sha256).digest()
+        digest = hmac.new(key, string_to_sign(method, url, kept, account, versions[0]), hashlib.sha256).digest()
         kept.append(('authorization', f'SharedKey {account}:{base64.b64encode(digest).decode("ascii")}'))
         return kept
 

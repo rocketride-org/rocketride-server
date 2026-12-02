@@ -576,3 +576,55 @@ def test_a_request_with_no_x_ms_version_is_refused_unsigned(live_signer):
     assert response.status_code == 400
     assert response.json()['error'] == 'unsigned_request'
     assert service.seen == []
+
+
+# ==== The connection's endpoint, and what the string to sign holds ===================
+
+
+@pytest.mark.parametrize(
+    'origin',
+    [
+        'https://acct.blob.core.windows.net',
+        'https://acct.blob.core.windows.net/',
+        # an emulator puts the account before every container, as Azurite does
+        'http://127.0.0.1:10000/acct',
+        'http://127.0.0.1:10000/acct/',
+    ],
+)
+def test_the_service_root_or_the_accounts_own_path_is_an_origin_the_signer_takes(origin):
+    AzureSharedKey().check_origin(origin, {'account': 'acct', 'accountKey': 'a2V5'})
+
+
+@pytest.mark.parametrize(
+    'origin',
+    [
+        # a container in front of every request's container
+        'https://acct.blob.core.windows.net/other-container',
+        'http://127.0.0.1:10000/acct/other-container',
+        # another account's name in the path
+        'http://127.0.0.1:10000/other',
+    ],
+)
+def test_an_endpoint_with_any_other_path_is_refused(origin):
+    with pytest.raises(SigningError):
+        AzureSharedKey().check_origin(origin, {'account': 'acct', 'accountKey': 'a2V5'})
+
+
+def test_an_empty_ms_header_is_signed_from_2016_05_31_and_left_out_before():
+    url = httpx.URL('https://acct.blob.core.windows.net/c/b')
+    headers = [('x-ms-date', 'Wed, 02 Dec 2026 12:00:00 GMT'), ('x-ms-meta-note', '')]
+    before = string_to_sign('PUT', url, [*headers, ('x-ms-version', '2015-12-11')], 'acct', '2015-12-11')
+    since = string_to_sign('PUT', url, [*headers, ('x-ms-version', '2016-05-31')], 'acct', '2016-05-31')
+    assert b'x-ms-meta-note:' not in before
+    assert b'\nx-ms-meta-note:\n' in since
+
+
+def test_a_ms_headers_whitespace_runs_are_signed_as_one_space_outside_its_quoted_strings():
+    url = httpx.URL('https://acct.blob.core.windows.net/c/b')
+    headers = [
+        ('x-ms-date', 'Wed, 02 Dec 2026 12:00:00 GMT'),
+        ('x-ms-version', '2026-06-06'),
+        ('x-ms-meta-title', 'Quarterly  report\t"kept  as  is"   end'),
+    ]
+    text = string_to_sign('PUT', url, headers, 'acct', '2026-06-06')
+    assert b'\nx-ms-meta-title:Quarterly report "kept  as  is" end\n' in text

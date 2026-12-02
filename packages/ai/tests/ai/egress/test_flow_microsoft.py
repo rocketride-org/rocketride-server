@@ -46,7 +46,7 @@ from ai.egress.http_relay import create_http_app
 from ai.egress.identity import EngineRef, Grant
 from ai.egress.label import Label
 
-from .types_fixture import kind, types_of
+from .types_fixture import fixture_schemas, kind, types_of
 
 HEX = '0123456789abcdef0123456789abcdef'
 ENGINE = 'engine-token-1'
@@ -577,7 +577,13 @@ class Graph:
         return httpx.Response(200, headers=headers, stream=httpx.ByteStream(b'{"value": []}'))
 
 
-async def _relay(graph: Graph, endpoint: TokenEndpoint, paths: List[str], tenant: str = TENANT) -> List[httpx.Response]:
+async def _relay(
+    graph: Graph,
+    endpoint: TokenEndpoint,
+    paths: List[str],
+    tenant: str = TENANT,
+    schema: Optional[Dict[str, Any]] = None,
+) -> List[httpx.Response]:
     """
     GET each path through the relay's app, its upstream client a stand-in for both Microsoft hosts.
 
@@ -600,7 +606,7 @@ async def _relay(graph: Graph, endpoint: TokenEndpoint, paths: List[str], tenant
             return grant(tenant=tenant)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
-        app = create_http_app(identity=Identity(), types=types_of(microsoft=microsoft_type()), client=client)
+        app = create_http_app(identity=Identity(), types=types_of(microsoft=schema or microsoft_type()), client=client)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://proxy.test') as engine:
             return [await engine.get(path, headers=_hooks()) for path in paths]
 
@@ -651,4 +657,46 @@ async def test_a_tenant_that_could_steer_the_url_is_refused_before_any_upstream_
     (response,) = await _relay(graph, endpoint, ['/h/microsoft/v1.0/sites/root'], tenant='evil.com/#')
     assert response.status_code == 403
     assert response.json()['error'] == 'unsupported_credential'
+    assert endpoint.requests == [] and graph.seen == []
+
+
+# ==== Review: a token's life, and a request refused before any mint =================
+
+
+async def test_a_tokens_life_runs_from_when_it_was_asked_for(flow, endpoint, clock):
+    """A slow answer shortens the keep; one slower than the token's life is no token."""
+
+    def slow(seconds: float, expires_in: int) -> Answer:
+        async def respond(request: httpx.Request) -> httpx.Response:
+            clock.now += seconds
+            return httpx.Response(
+                200, json={'access_token': endpoint.token(9), 'token_type': 'Bearer', 'expires_in': expires_in}
+            )
+
+        return respond
+
+    # Answered after the token's whole life: refused, never kept
+    endpoint.answers = [slow(3601, 3600)]
+    with pytest.raises(FlowError) as raised:
+        await flow.fields(grant(), endpoint.client)
+    check_refusal(raised.value, 502, 'token_unavailable')
+
+    # Answered past its keep (3600 - 300 from the ask) but within its life: used once, not kept
+    endpoint.answers = [slow(3400, 3600)]
+    assert await flow.fields(grant(), endpoint.client) == {'accessToken': endpoint.token(9)}
+    await flow.fields(grant(), endpoint.client)
+    assert len(endpoint.requests) == 3
+
+
+async def test_a_request_the_types_rules_refuse_mints_nothing(flow):
+    """With the real type's rules: a path they refuse is answered 403 before the token endpoint is asked."""
+    graph, endpoint = Graph(), TokenEndpoint()
+    responses = await _relay(
+        graph,
+        endpoint,
+        ['/h/microsoft/v1.0/me', '/h/microsoft/v1.0/sites?$expand=lists'],
+        schema=fixture_schemas()['microsoft'],
+    )
+    assert [response.status_code for response in responses] == [403, 403]
+    assert all(response.json()['error'] == 'request_not_allowed' for response in responses)
     assert endpoint.requests == [] and graph.seen == []

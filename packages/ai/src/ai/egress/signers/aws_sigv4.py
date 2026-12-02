@@ -66,7 +66,7 @@ import hmac
 import re
 from datetime import datetime, timezone
 from typing import Callable, Dict, List, Mapping, Optional, Tuple
-from urllib.parse import quote, unquote_to_bytes
+from urllib.parse import quote, unquote_to_bytes, urlsplit
 
 import httpx
 
@@ -119,6 +119,13 @@ _SCOPE_PART = re.compile(r'[\x21-\x2b\x2d\x2e\x30-\x7e]+')
 
 #: Text a header can carry: tab and printable ASCII.
 _HEADER_SAFE = re.compile(r'[\t\x20-\x7e]*')
+
+#: AWS's own domains, where a bucket's virtual host and the service's endpoint differ by the first label.
+_AWS_DOMAINS = ('.amazonaws.com', '.amazonaws.com.cn')
+
+#: A host label naming the S3 service (s3, s3-<region>, s3-fips, s3-external-1): the first
+#: label of a service endpoint, and a later one only in a bucket's virtual host.
+_S3_LABEL = re.compile(r's3(-[a-z0-9-]+)?')
 
 #: Runs of the spaces a canonical header value collapses to one.
 _SPACES = re.compile(r'[ \t]+')
@@ -237,7 +244,7 @@ def _canonical_uri(service: str, path: str) -> str:
     """
     if service == 's3':
         return path or '/'
-    raise SigningError(f'the aws-sigv4 signer signs requests to s3 only, not to {service!r}')
+    raise SigningError('the aws-sigv4 signer signs requests to s3 only')
 
 
 def _canonical_value(value: str) -> str:
@@ -377,6 +384,37 @@ class AwsSigV4(Signer):
         """
         found = _ENGINE_AUTHORIZATION.match(header('authorization') or '')
         return found.group(1) if found else None
+
+    def check_origin(self, origin: str, values: Mapping[str, str]) -> None:
+        """
+        Refuse an origin with a path, and an AWS endpoint that is a bucket's own host.
+
+        Path-style requests name their bucket first in the path, which the
+        rules judge. A virtual-hosted bucket host (``<bucket>.s3.<region>.
+        amazonaws.com``) is read by AWS as that bucket, so a granted bucket's
+        name in the path would become a key prefix in another one. On AWS's
+        own domains the host must be a service endpoint: its first label
+        names S3 and no later one does (a bucket host's bucket comes first,
+        and S3's label after it, whatever the bucket is called);
+        another store's virtual hosts cannot be told apart, which its
+        connection's description warns of.
+
+        Args:
+            origin: The grant's origin, as the request is sent to it.
+            values: The ``sign`` placement's values, rendered.
+
+        Raises:
+            SigningError: An origin with a path, or an AWS bucket host.
+        """
+        super().check_origin(origin, values)
+        host = (urlsplit(origin).hostname or '').lower()
+        labels = host.split('.')
+        service = bool(_S3_LABEL.fullmatch(labels[0])) and not any(_S3_LABEL.fullmatch(label) for label in labels[1:])
+        if host.endswith(_AWS_DOMAINS) and not service:
+            raise SigningError(
+                "the connection's endpoint is a bucket's own host: name the S3 service endpoint, such as "
+                'https://s3.us-east-1.amazonaws.com'
+            )
 
     def engine_token_in(self, header: Callable[[str], Optional[str]]) -> Optional[str]:
         """
