@@ -1669,6 +1669,44 @@ def test_a_control_that_released_the_engine_stays_until_its_part_of_a_tree_given
     assert 'a' not in tm._controls and tm._windows == {}
 
 
+def test_a_long_open_tree_alone_keeps_no_window_per_report(fake_psutil, no_gpu, monkeypatch):
+    """R238: an unclaimed tree open for many reports beside one caller keeps what it owes per caller, not per report."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    for n in range(1, 51):
+        tm.merge_subprocess_metrics(
+            _snapshot(1000.0 * n, 0.0, t1=(100.0 * n, 0.0, 0.0, False), t2=(100.0 * n, 0.0, 0.0, False))
+        )
+        _report(tm, monkeypatch)
+    assert tm._windows == {} and tm._held == {}
+    assert list(tm._owed) == [2] and list(tm._owed[2]) == ['a']
+
+    # A paid half of each window as it went; at the end it pays S's half too, as the engine's own work
+    assert _cpu_shares(posts) == pytest.approx({'a': 25.0})
+    posts.clear()
+    tm.merge_subprocess_metrics(_snapshot(50000.0, 0.0, t1=(5000.0, 0.0, 0.0, True)))
+    asyncio.run(tm.stop_monitoring())
+    assert _cpu_shares(posts) == pytest.approx({'a': 25.0})
+    assert tm._owed == {}
+
+
+def test_overlapping_unclaimed_trees_keep_their_windows_until_settled(fake_psutil, no_gpu, monkeypatch):
+    """R238: beside another unclaimed tree a window is kept (a claim may still land); it goes once both settle."""
+    owners = {1: 'a'}
+    tm, _, posts = _engine_metrics(fake_psutil, owners)
+    tm.merge_subprocess_metrics(
+        _snapshot(1500.0, 0.0, t1=(100.0, 0.0, 0.0, True), t2=(100.0, 0.0, 0.0, True), t3=(100.0, 0.0, 0.0, True))
+    )
+    _report(tm, monkeypatch)
+    assert len(tm._windows) == 1 and sorted(tm._held) == [2, 3] and tm._owed == {}
+
+    owners[2] = 'x'
+    _lapse(tm, 3)
+    tm.merge_subprocess_metrics(_snapshot(1500.0, 0.0))
+    _report(tm, monkeypatch)
+    assert tm._windows == {} and tm._held == {}
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.75, 'x': 0.75})
+
+
 def test_a_late_copy_of_a_tree_given_up_is_never_billed_again(fake_psutil, no_gpu, monkeypatch):
     """Status on #3606: S's closed bucket arrives again after it was given up; A pays the engine's 900 ms, once."""
     tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
