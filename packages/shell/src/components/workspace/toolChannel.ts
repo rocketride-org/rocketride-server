@@ -85,6 +85,9 @@ export interface IToolCallMessage {
 	id: string;
 	op: string;
 	args?: unknown;
+	/** When the caller stops waiting (epoch ms): a controller that held the
+	 *  call drops it after this instead of running it for no one. */
+	deadline?: number;
 }
 
 /** A correlated reply on the wire. */
@@ -264,9 +267,19 @@ export function createToolChannel(peer: IToolPeer): ToolChannel {
 	const pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
 	/** Served ops (controller side). */
 	const opHandlers = new Map<string, (params: unknown) => unknown>();
-	/** Foreign calls that arrived before anything was served, answered as
-	 *  their op is served (bounded; the oldest is dropped to its timeout). */
-	const held: IToolCallMessage[] = [];
+	/** Foreign calls that arrived before anything was served, answered once
+	 *  serving starts (bounded; the oldest is dropped to its timeout). */
+	const held: { call: IToolCallMessage; until: number }[] = [];
+	/** Runs the held calls whose callers still wait, after the serve that
+	 *  started serving: a controller serves its ops in one go, and the calls
+	 *  for an op it does not serve then get "no handler", as new ones do. */
+	const drainHeld = (): void => {
+		if (opHandlers.size === 0) return;
+		const now = Date.now();
+		for (const { call, until } of held.splice(0)) {
+			if (now < until) void runOp(call.op, call.args, call.id);
+		}
+	};
 
 	/** Runs a served op; replies iff the invocation carried a correlation id. */
 	const runOp = async (op: string, args: unknown, replyId: string | null): Promise<void> => {
@@ -304,11 +317,14 @@ export function createToolChannel(peer: IToolPeer): ToolChannel {
 		if (call) {
 			// A serving channel answers (including the helpful "no handler"
 			// reply for an unserved name). One that serves nothing yet holds
-			// the call for its serve — except its own call seen back on a
-			// loopback pipe, which only it could answer.
+			// the call for its serve until the caller stops waiting. Its own
+			// call seen back on a loopback pipe is never held: on a pipe shared
+			// with the controller's channel that channel answers it, and a
+			// lone channel that both calls and serves leaves it to its timeout.
 			if (opHandlers.size > 0) void runOp(call.op, call.args, call.id);
 			else if (!call.id.startsWith(`${prefix}:`)) {
-				held.push(call);
+				// A sender without a deadline waited the default timeout at most.
+				held.push({ call, until: typeof call.deadline === 'number' ? call.deadline : Date.now() + DEFAULT_OP_TIMEOUT_MS });
 				if (held.length > TOOL_RELAY_BUFFER_LIMIT) held.shift();
 			}
 			return;
@@ -359,16 +375,12 @@ export function createToolChannel(peer: IToolPeer): ToolChannel {
 					reject(new Error(`'${op}' did not answer within ${Math.round(timeoutMs / 1000)}s; the controller may still be executing it.`));
 				}, timeoutMs);
 				pending.set(id, { resolve, reject, timer });
-				peer.post({ [ENVELOPE]: 'call', id, op, args } satisfies IToolCallMessage);
+				peer.post({ [ENVELOPE]: 'call', id, op, args, deadline: Date.now() + timeoutMs } satisfies IToolCallMessage);
 			});
 		},
 		serveOp(op, handler) {
 			opHandlers.set(op, handler);
-			// Drain only this op's held calls: controllers serve one op at a
-			// time, so the rest wait for their own serve.
-			const ready = held.filter((call) => call.op === op);
-			held.splice(0, held.length, ...held.filter((call) => call.op !== op));
-			for (const call of ready) void runOp(op, call.args, call.id);
+			if (held.length > 0) queueMicrotask(drainHeld);
 			return () => {
 				if (opHandlers.get(op) === handler) opHandlers.delete(op);
 			};

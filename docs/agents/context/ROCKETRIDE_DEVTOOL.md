@@ -255,9 +255,14 @@ handler registry also answers plain channel *events* whose name matches a
 served op — the handler runs, no reply is produced, nothing dangles.
 
 A call that reaches the controller before it serves anything waits in the
-channel and is answered when its op is served (at most 64 wait; the oldest is
-dropped to its timeout). Once the controller serves any op, a call for an op
-it does not serve gets the "no handler" error at once.
+channel until the controller starts serving, then is answered like a new call:
+by its op's handler, or with the "no handler" error if the ops served in that
+same turn do not include it. Serve all of a controller's ops together. A held
+call whose caller has already timed out is dropped, never run (the call carries
+its caller's `deadline`). At most 64 wait; the oldest is dropped to its
+timeout. One exception: a host that gives the frame and the controller one
+shared loopback channel (VS Code's sidebar builtins) cannot hold a call, so a
+call made there before the controller serves still waits out its timeout.
 
 Host relay rules you can rely on: replies reach **live subscribers only** (a
 reply to a closed caller is dropped, never retained, never summoning), and
