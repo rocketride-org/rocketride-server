@@ -24,7 +24,7 @@
  * node:test suite for the Agent Connections stand-in: the server's rules as
  * the seam states them — who may write which level, a level choosing only its
  * own connections, delete sending choices back to their default, used-by
- * counts, and secrets kept apart. Run via `./builder shared:test`.
+ * counts, and secrets kept apart. Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';

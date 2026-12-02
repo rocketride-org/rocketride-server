@@ -48,10 +48,11 @@
 // data goes at once and the group shows no server to ask.
 // =============================================================================
 
+import { CONNECTIONS_LANDING_SECTION, agentConnectionsSection } from 'rocketride';
+
 import { credentialTypeLabel, errorMessage } from './connectionForm';
 import type { AgentConnectionsApi, ConnectionTestTarget, IAgent, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, INodeChoiceChange, IUpdateConnectionInput } from './api';
 import { agentProblemCount, connectionIndex } from './model';
-import { LANDING_ID, agentSectionId } from './sectionIds';
 
 // =============================================================================
 // TYPES
@@ -169,9 +170,10 @@ export const AGENT_CONNECTIONS_ORDER = 25;
 // IDS
 // =============================================================================
 
-// The section ids themselves (SECTION_PREFIX, LANDING_ID, agentSectionId) live
-// in sectionIds.ts, so a module that only links to a section takes them
-// without the store.
+// The section ids themselves come from the client SDK
+// (CONNECTIONS_LANDING_SECTION, agentConnectionsSection): the ids the server
+// writes into an auth refusal's link, so a module that only links to a
+// section takes them without the store.
 
 /** The Connections landing's nav label. */
 export const LANDING_TITLE = 'Connections';
@@ -213,7 +215,7 @@ export function serviceRows(types: readonly IConnectionType[], connections: read
  * @returns The entries.
  */
 export function entriesFor(state: IStoreState): INavEntry[] {
-	const landing: INavEntry = { id: LANDING_ID, title: LANDING_TITLE, page: { kind: 'landing' } };
+	const landing: INavEntry = { id: CONNECTIONS_LANDING_SECTION, title: LANDING_TITLE, page: { kind: 'landing' } };
 	const data = state.data;
 	if (!data) return [landing];
 	const byId = connectionIndex(data.connections);
@@ -221,7 +223,7 @@ export function entriesFor(state: IStoreState): INavEntry[] {
 		.sort((a, b) => a.name.localeCompare(b.name))
 		.map((agent): INavEntry => {
 			const problems = agentProblemCount(agent, data.ctx, byId);
-			return { id: agentSectionId(agent.key), title: agent.name, page: { kind: 'agent', key: agent.key }, ...(problems > 0 ? { count: problems } : {}) };
+			return { id: agentConnectionsSection(agent.key), title: agent.name, page: { kind: 'agent', key: agent.key }, ...(problems > 0 ? { count: problems } : {}) };
 		});
 	return [landing, ...agents];
 }

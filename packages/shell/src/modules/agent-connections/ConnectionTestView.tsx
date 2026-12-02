@@ -28,7 +28,9 @@
  */
 
 import { CSSProperties, ReactElement } from 'react';
-import { Banner, StatusDot, commonStyles } from 'shell';
+import { Banner } from '../../components/banner/Banner';
+import { StatusDot } from '../../components/status-badge/StatusBadge';
+import { commonStyles } from '../../themes/styles';
 
 import type { IConnectionTestResult } from './api';
 import { connectionTestOutcome } from './connectionForm';

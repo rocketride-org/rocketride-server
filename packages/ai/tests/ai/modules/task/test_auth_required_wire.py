@@ -60,7 +60,7 @@ def test_with_a_public_origin_the_refusal_points_at_the_agents_page(monkeypatch)
 
     expected = f'{APP_URL}/?appid=rocketride.pipeBuilder&settings=agent-connections%3Aagent%3Adev%253AdocBrain'
     assert refusal.authUrl == expected
-    # What the shell reads back: the section id agentSectionId('dev:docBrain') builds
+    # What the shell reads back: the section id agentConnectionsSection('dev:docBrain') builds
     query = _query(refusal.authUrl)
     assert query == {'appid': 'rocketride.pipeBuilder', 'settings': 'agent-connections:agent:dev%3AdocBrain'}
     assert refusal.wire_fields() == {'missing': MISSING, 'pipelineKey': 'dev:docBrain', 'authUrl': refusal.authUrl}

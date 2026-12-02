@@ -24,7 +24,7 @@
  * node:test suite for the Agent Connections model: resolution and its
  * captions, level filtering, the node panel's sections, draft, Save changes
  * and stacking return, the connection panel's footer and dirty state, and the
- * row words. Run via `./builder shared:test`.
+ * row words. Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';

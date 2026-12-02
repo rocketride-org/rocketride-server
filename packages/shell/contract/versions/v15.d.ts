@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-02T21:24:51.913Z
-// Source commit: 6cef9da84a36751f45bf44e9fd95f949113458fa
+// Generated:     2026-12-02T22:08:16.559Z
+// Source commit: 611daa36779654533843749e35d174a0bcaaea90
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -131,6 +131,23 @@ export interface MissingCredential {
     /** For a connection that does not allow enough: that connection's id. */
     credentialId?: string;
 }
+/**
+ * The Settings section of the Agent Connections group's landing: where a
+ * `TASK_AUTH_REQUIRED` refusal sends a person when it names no agent. The
+ * server's `CONNECTIONS_LANDING_SECTION`, the same value, so the section an
+ * `authUrl` names is the one the Settings page lists.
+ */
+export declare const CONNECTIONS_LANDING_SECTION = "agent-connections:agents";
+/**
+ * The Settings section of an agent's Agent Connections page: where a
+ * `TASK_AUTH_REQUIRED` refusal sends a person for its `pipelineKey`. The key
+ * is escaped as `encodeURIComponent` escapes it, as the server writes it into
+ * `authUrl`.
+ *
+ * @param pipelineKey - The agent's key (a refusal's `pipelineKey`).
+ * @returns The section id, such as `agent-connections:agent:dev%3AdocBrain`.
+ */
+export declare function agentConnectionsSection(pipelineKey: string): string;
 /**
  * Base exception class for Debug Adapter Protocol (DAP) errors.
  *
@@ -7121,6 +7138,12 @@ export declare class RocketRideClient extends DAPClient {
      * it. A control started for an app is that app's alone: the same spec
      * without `appId`, or with another one, is another control.
      *
+     * In an app on the shell the id is added for you: the client an app gets
+     * from `useShellConnection()` or `useClient()` stamps the app's registry
+     * name on a spec `use()` or `submit()` that sets no `appId` (a call's own
+     * `appId` wins). A client from `getClient()`, and any client outside the
+     * shell, adds nothing, so pass it yourself there.
+     *
      * @param options - Pipeline execution options
      * @param options.token - Overrides the pipeline-id segment of the task address (the `project_id` of the spec): the run is addressed `developerId.<token>.source`. One segment of letters, digits, `_` and `-`. Not a credential, and NOT the value the result's `token` carries: the developer id and the owner come from the account
      * @param options.filepath - Path to a `.pipe` or JSON file containing pipeline configuration (Node.js only)
@@ -7131,7 +7154,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.args - Command line arguments to pass to pipeline
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
      * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set, captures every lane write and invoke call in the response under '_trace'.
-     * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, `useWorkspace().activeAppId`). Omit it outside an app
+     * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
      *
      * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app
      * @throws Error if neither pipeline nor filepath is provided
@@ -7192,6 +7215,8 @@ export declare class RocketRideClient extends DAPClient {
      * run for, exactly as on `use()`: attribution only, the server runs the
      * spec in the app's namespace and stamps the usage with it; a named
      * pipeline's usage is attributed to its own publication, whoever calls it.
+     * In an app on the shell, the app's client adds the app's `appId` to a
+     * spec call that sets none, as on `use()`.
      * Data up to `SUBMIT_INLINE_MAX` bytes
      * travels inline in the one request; larger data, and every call with
      * `onSSE`, streams through a pipe on the control the server answered with.
@@ -8463,6 +8488,12 @@ interface ShellConnectionState {
      * bus-mirrored realm until the first identity mirror lands (a client
      * seeded from nothing would confidently report "logged out" over a live
      * session).
+     *
+     * Inside an app it is the app's view of that client: `use()` and a spec
+     * `submit()` that set no `appId` carry the app's registry name
+     * (`developerId.slug`), so the run is the app's (see appClient.tsx).
+     * First-party apps, a `local.*` dev preview and the shell's own screens
+     * get the client unchanged.
      */
     client: RocketRideClient | null;
     /** `true` when the WebSocket is authenticated and connected. */
@@ -11196,7 +11227,9 @@ export declare function useOptionalWorkspace(): IWorkspaceContext | null;
  * ```
  *
  * The returned client is guaranteed to be connected when non-null.
- * Re-renders when connection state changes.
+ * Re-renders when connection state changes. Inside an app it is the app's
+ * view of the client, exactly as `useShellConnection().client` is: spec runs
+ * that set no `appId` carry the app's.
  *
  * @returns The connected RocketRideClient, or null.
  *
@@ -11499,6 +11532,11 @@ export declare function useFixedPopupPosition(triggerRef: React$1.RefObject<HTML
  * Convenience wrapper for call sites that need the client outside of a
  * React component. Prefer `ConnectionManager.getInstance().getClient()` for
  * new code.
+ *
+ * This is the shared client itself, not an app's view of it: it sees no React
+ * scope, so a `use()` or spec `submit()` made through it carries no `appId`.
+ * An app running its own pipeline takes the client from `useShellConnection()`
+ * or `useClient()`, which stamp the app's id, or passes `appId` itself.
  */
 export declare function getClient(): RocketRideClient | null;
 /** A topic subscriber. `undefined` delivers a retraction. */

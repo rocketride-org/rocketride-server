@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 4e7bac06241261c90d0523bac29585366ac14882
+// Source commit: 611daa36779654533843749e35d174a0bcaaea90
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -76,6 +76,23 @@ export interface MissingCredential {
     /** For a connection that does not allow enough: that connection's id. */
     credentialId?: string;
 }
+/**
+ * The Settings section of the Agent Connections group's landing: where a
+ * `TASK_AUTH_REQUIRED` refusal sends a person when it names no agent. The
+ * server's `CONNECTIONS_LANDING_SECTION`, the same value, so the section an
+ * `authUrl` names is the one the Settings page lists.
+ */
+export declare const CONNECTIONS_LANDING_SECTION: string;
+/**
+ * The Settings section of an agent's Agent Connections page: where a
+ * `TASK_AUTH_REQUIRED` refusal sends a person for its `pipelineKey`. The key
+ * is escaped as `encodeURIComponent` escapes it, as the server writes it into
+ * `authUrl`.
+ *
+ * @param pipelineKey - The agent's key (a refusal's `pipelineKey`).
+ * @returns The section id, such as `agent-connections:agent:dev%3AdocBrain`.
+ */
+export declare function agentConnectionsSection(pipelineKey: string): string;
 /**
  * Base exception class for Debug Adapter Protocol (DAP) errors.
  *

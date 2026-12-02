@@ -23,13 +23,13 @@
  * as its pressed-state buttons; useLatest as the shell's latest-value ref;
  * DetailPanel in place while open with its title, subtitle, body and footer;
  * Card, ContentHeader and EmptyState as their text; DropZone as an empty
- * region; the section-source registry as a no-op),
+ * region),
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
  * serves and no copy can drift) and its README image rule the same way,
  * stands in getShellApi as a connection that is never up, serves the shell's REAL node-config form
- * the same way (the form, its field frame and select widget, its OAuth
- * environment, the model, the validator and the rest of its barrel members,
+ * the same way (the form, its OAuth environment, the model, the validator
+ * and the rest of its barrel members this package imports,
  * each loaded from its source under packages/shell on first use: the
  * form's own modules import the shell's controls relatively, never through
  * 'shell', so inside the form the real Button, InputField, Modal, Chip and
@@ -63,8 +63,6 @@ const NODE_CONFIG_DIR = path.join(__dirname, '../../../packages/shell/src/compon
 /** The node-config components the barrel names after a module's default export: member, then its source. */
 const NODE_CONFIG_DEFAULTS = {
 	NodeConfigForm: 'NodeConfigForm.tsx',
-	PropertyField: 'widgets/PropertyField.tsx',
-	EnumWidget: 'widgets/EnumWidget.tsx',
 };
 
 /** The node-config members the barrel names as their modules do: source, then its members. */
@@ -76,12 +74,8 @@ const NODE_CONFIG_NAMED = {
 		'deleteAtPath',
 		'dottedNames',
 		'flattenLeaves',
-		'effectiveValue',
 		'hasConfigurableSchema',
 		'constantMarkers',
-		'isFlagged',
-		'selectorBranches',
-		'isReachable',
 	],
 	'validate.ts': ['validateConfig', 'withoutStaleCredentialValues'],
 	'credentialFields.ts': ['credentialsDeclOf', 'withoutCredentialFields'],
@@ -143,8 +137,6 @@ const stub = {
 	// registerBuiltinTool contributes settings for builtins that declare a
 	// configuration; the test runner has no settings registry to receive them.
 	registerSettings: () => () => {},
-	// Nor one for rich section sources (Agent Connections registers one).
-	registerSettingsSections: () => () => {},
 	// An open record panel, drawn in place (the real one portals and slides):
 	// its title, subtitle, body and footer; closed draws nothing.
 	DetailPanel: ({ open, title, subtitle, children, footer }) =>
@@ -188,7 +180,6 @@ const stub = {
 	DropZone: () => React.createElement('div', { 'data-dropzone': 'true' }),
 	// A glyph: an empty span.
 	BxGridAlt: () => React.createElement('span', { 'data-icon': 'grid' }),
-	BxLockOpen: () => React.createElement('span', { 'data-icon': 'lock-open' }),
 	/**
 	 * The shell's own category formatter, read from its source on first use.
 	 *

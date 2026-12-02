@@ -32,7 +32,10 @@
  */
 
 import { CSSProperties, ReactElement, useMemo, useState } from 'react';
-import { Card, ContentHeader, StatusBadge, StatusDot, commonStyles } from 'shell';
+import { Card } from '../../components/card/Card';
+import { ContentHeader } from '../../components/content-header/ContentHeader';
+import { StatusBadge, StatusDot } from '../../components/status-badge/StatusBadge';
+import { commonStyles } from '../../themes/styles';
 
 import { credentialTypeLabel } from './connectionForm';
 import type { IAgent, IAgentConnectionsContext, IConnection, IConnectionType } from './api';

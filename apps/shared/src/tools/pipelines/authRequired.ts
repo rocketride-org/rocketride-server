@@ -20,7 +20,7 @@
  * Pure, so the rules are tested under node:test without a server.
  */
 
-import { LANDING_ID, agentSectionId } from '../../components/agent-connections/sectionIds';
+import { CONNECTIONS_LANDING_SECTION, agentConnectionsSection } from 'rocketride';
 
 // =============================================================================
 // CONSTANTS
@@ -155,7 +155,7 @@ export function pipelineKeyOf(err: unknown): string {
  * @returns The section id.
  */
 export function connectionsSectionOf(pipelineKey: string): string {
-	return pipelineKey ? agentSectionId(pipelineKey) : LANDING_ID;
+	return pipelineKey ? agentConnectionsSection(pipelineKey) : CONNECTIONS_LANDING_SECTION;
 }
 
 /**

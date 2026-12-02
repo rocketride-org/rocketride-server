@@ -31,16 +31,24 @@
  * service page, and Add Connection. The agents follow, each with a red count
  * of nodes needing attention. "Agent" is the UI word for a pipeline.
  *
- * Mounting: a host calls {@link registerAgentConnectionsSettings} once per
- * realm (the cloud's pipeline builder, VS Code's settings tab). It registers a
- * section SOURCE with the shell (registerSettingsSections), and every
- * SettingsPage in the realm lists the group — the cloud's shell-owned Settings
- * overlay included, which cannot import shared code itself.
+ * Mounting: a built-in group of the shell. The shell's settingsBuiltins
+ * (which SettingsProvider imports) calls
+ * {@link registerAgentConnectionsSettings} once per realm as it loads; it
+ * registers a section SOURCE (registerSettingsSections), and every
+ * SettingsPage in the realm lists the group: the cloud's Settings overlay and
+ * VS Code's Settings tab alike, with no app having loaded first.
  */
 
 import { CSSProperties, ReactElement, useSyncExternalStore } from 'react';
-import { Banner, Button, BxGridAlt, BxLockOpen, ConnectionManager, EmptyState, commonStyles, registerSettingsSections } from 'shell';
-import type { SettingsRichSection, SettingsSectionSource } from 'shell';
+import { Banner } from '../../components/banner/Banner';
+import { BxGridAlt, BxLockOpen } from '../../components/BoxIcon';
+import { Button } from '../../components/button/Button';
+import { EmptyState } from '../../components/empty-state/EmptyState';
+import { registerSettingsSections } from '../../components/workspace/settingsSections';
+import type { SettingsSectionSource } from '../../components/workspace/settingsSections';
+import { ConnectionManager } from '../../connection/connection';
+import type { SettingsRichSection } from '../../providers/SettingsProvider';
+import { commonStyles } from '../../themes/styles';
 
 import type { AgentConnectionsApi } from './api';
 import { AgentPage } from './AgentPage';
@@ -341,7 +349,8 @@ export function identityKey(account: IIdentityAccount | undefined): string | nul
 /**
  * Registers the "Agent Connections" settings group in this realm, over the
  * realm's connected client. Registering again replaces the earlier
- * registration (one group per realm).
+ * registration (one group per realm). The shell calls it once, from
+ * settingsBuiltins as SettingsProvider loads; nothing outside the shell does.
  *
  * @param getApi - Where the seam comes from (default: the realm's connected client).
  * @returns Unregister function.

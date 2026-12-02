@@ -33,7 +33,11 @@
  */
 
 import { CSSProperties, ReactElement, useState } from 'react';
-import { Button, Card, ContentHeader, EmptyState, commonStyles } from 'shell';
+import { Button } from '../../components/button/Button';
+import { Card } from '../../components/card/Card';
+import { ContentHeader } from '../../components/content-header/ContentHeader';
+import { EmptyState } from '../../components/empty-state/EmptyState';
+import { commonStyles } from '../../themes/styles';
 
 import type { IAgentConnectionsContext, IConnection, IConnectionType } from './api';
 import { ConnectionPanel } from './ConnectionPanel';

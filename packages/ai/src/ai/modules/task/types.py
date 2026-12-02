@@ -51,8 +51,8 @@ from urllib.parse import quote, urlencode
 
 from ai.constants import CONST_TASK_CANCELLED_CODE
 
-#: The cloud app whose Settings lists the Agent Connections group: the
-#: group's section source registers in that app's realm.
+#: The cloud app the link opens, with Settings at the Agent Connections
+#: group (a built-in group of the shell's Settings, listed in every app).
 CONNECTIONS_APP_ID = 'rocketride.pipeBuilder'
 
 #: The query parameter the cloud shell opens Settings by, at the section it
@@ -63,7 +63,8 @@ SETTINGS_LINK_PARAM = 'settings'
 CONNECTIONS_LANDING_SECTION = 'agent-connections:agents'
 
 #: An agent's section id is this prefix and its key, as ``encodeURIComponent``
-#: writes it (``apps/shared/src/components/agent-connections/store.ts``).
+#: writes it (the client SDKs' ``agentConnectionsSection`` /
+#: ``agent_connections_section``, which the shell's Settings names it by).
 CONNECTIONS_AGENT_SECTION = 'agent-connections:agent:'
 
 
@@ -266,9 +267,9 @@ def connections_url(pipeline_key: Optional[str] = None) -> Optional[str]:
 
     Only a host with a public origin has that page to point at: ``RR_APP_URL``
     pins it, on SaaS only. OSS and desktop engines get none; their clients
-    open their own Settings. The link opens the Rocket Builder app, whose
-    realm lists the group, with Settings at the agent's page (the shell's
-    ``settings`` deep link).
+    open their own Settings. The link opens the Rocket Builder app with
+    Settings at the agent's page (the shell's ``settings`` deep link; the
+    group is built into the shell's Settings).
 
     Args:
         pipeline_key: The agent's key (``task_credentials.pipeline_key``);

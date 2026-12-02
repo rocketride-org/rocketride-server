@@ -27,7 +27,7 @@
  * connection panel's Test (disabled over unsaved edits, its verdict retired by
  * an edit or a save), an open panel and its typed secret surviving a
  * reconnect, and the count the group feeds the settings nav's closed
- * section. Run via `./builder shared:test`.
+ * section. Run via `./builder shell:test`.
  *
  * The runner has no DOM, so a panel is drawn by a shallow render: its
  * function is called with a hook dispatcher of its own (below), its element
@@ -39,7 +39,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import React from 'react';
-import { Banner, Button, ConfirmDialog, DetailPanel, EnumWidget, InputField, NodeConfigForm, PropertyField } from 'shell';
+import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
+import { Banner } from '../../components/banner/Banner';
+import { Button } from '../../components/button/Button';
+import { DetailPanel } from '../../components/detail-panel/DetailPanel';
+import { InputField } from '../../components/input-field/InputField';
+import { ConfirmDialog } from '../../components/modal/ConfirmDialog';
+import NodeConfigForm from '../../components/node-config/NodeConfigForm';
+import EnumWidget from '../../components/node-config/widgets/EnumWidget';
+import PropertyField from '../../components/node-config/widgets/PropertyField';
+import { buildSettingsNav } from '../../components/workspace/settingsNav';
 
 import type { IAgent, IAgentNode } from './api';
 import { AGENT_CONNECTIONS_SOURCE_ID, AgentConnectionsPage, agentConnectionsSource } from './AgentConnectionsSettings';
@@ -51,7 +60,6 @@ import { createMemoryAgentConnectionsApi } from './memoryApi';
 import { SAVE_BEFORE_TEST_HINT } from './model';
 import { NodePanel } from './NodePanel';
 import type { INodePanelProps } from './NodePanel';
-import { LANDING_ID } from './sectionIds';
 import { ServicePage, ServicePageView } from './ServicePage';
 import { AGENT_CONNECTIONS_GROUP, createAgentConnectionsStore } from './store';
 import type { AgentConnectionsStore } from './store';
@@ -512,7 +520,7 @@ test('a reconnect whose connect arrives before its account (VS Code) keeps the o
 	await settle();
 
 	// Settings shows the Connections landing, and Qdrant's row opened its page: the page, its body, the landing, the service page
-	const entry = store.entries().find((candidate) => candidate.id === LANDING_ID);
+	const entry = store.entries().find((candidate) => candidate.id === CONNECTIONS_LANDING_SECTION);
 	assert.ok(entry);
 	const pageTree = shallow(AgentConnectionsPage, { store, entry }).render();
 	const bodyElement = find(pageTree, (element) => (element.props as AnyProps).store === store && (element.props as AnyProps).entry === entry);
@@ -650,19 +658,25 @@ test('the closed section’s badge counts the agents’ nodes needing attention;
 	assert.equal(source.id, AGENT_CONNECTIONS_SOURCE_ID);
 
 	/**
-	 * What the closed section shows: its members' counts, totalled, and their
-	 * severity. The shell totals them (buildSettingsNav, Step 4, which
-	 * SettingsProvider's nav uses and the shell's own settingsSections.test.ts
-	 * covers); that total is not reachable from here. buildSettingsNav is not
-	 * on the shell barrel, the barrel is the only import shared may make, and
-	 * the test runner stands a stub in for 'shell'. So this sums what the
-	 * group FEEDS the nav, by the shell's documented rule.
+	 * What the group FEEDS the closed section: its members' counts, summed,
+	 * and their severities.
 	 *
 	 * @returns The total and the severities.
 	 */
 	const badge = (): { total: number; severity: Set<string | undefined> } => {
 		const counted = source.getSections().filter((section) => section.count !== undefined);
 		return { total: counted.reduce((sum, section) => sum + (section.count ?? 0), 0), severity: new Set(counted.map((section) => section.severity)) };
+	};
+	/**
+	 * What the closed section shows: the group header of the settings page's
+	 * own nav (buildSettingsNav, Step 4), which totals its members' counts and
+	 * takes their error severity.
+	 *
+	 * @returns The header's count and severity.
+	 */
+	const header = (): { count: number | undefined; severity: string | undefined } => {
+		const entry = buildSettingsNav(source.getSections()).entries.find((candidate) => candidate.id === `group:${AGENT_CONNECTIONS_GROUP.id}`);
+		return { count: entry?.count, severity: entry?.severity };
 	};
 	/** The sections with a count, as `title count`. */
 	const counts = (): string[] => source.getSections().flatMap((section) => (section.count !== undefined ? [`${section.title} ${section.count}`] : []));
@@ -672,10 +686,12 @@ test('the closed section’s badge counts the agents’ nodes needing attention;
 	assert.equal(source.getSections()[0].title, 'Connections');
 	assert.equal(source.getSections()[0].count, undefined);
 	assert.deepEqual(badge(), { total: 3, severity: new Set(['error']) });
+	assert.deepEqual(header(), { count: 3, severity: 'error' });
 	assert.deepEqual(counts(), ['Docs search 1', 'Email pipeline 1', 'Sales report 1']);
 
 	// One fixed through the store: the badge follows
 	await store.actions.saveChoices(DOCS, 'r5', [{ level: { kind: 'user' }, connectionId: 'c3' }]);
 	assert.deepEqual(badge(), { total: 2, severity: new Set(['error']) });
+	assert.deepEqual(header(), { count: 2, severity: 'error' });
 	assert.deepEqual(counts(), ['Email pipeline 1', 'Sales report 1']);
 });

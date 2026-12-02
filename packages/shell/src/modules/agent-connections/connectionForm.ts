@@ -31,7 +31,7 @@
 // =============================================================================
 
 import type { ServiceProperty } from 'rocketride';
-import { IConfigTree, dottedNames, effectiveValue, flattenLeaves, isFlagged, isReachable } from 'shell';
+import { IConfigTree, dottedNames, effectiveValue, flattenLeaves, isFlagged, isReachable } from '../../components/node-config/model';
 
 import type { IConnectionTestResult, ICreateConnectionInput, LevelRef } from './api';
 
