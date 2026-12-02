@@ -140,6 +140,16 @@ test('the card body button holds the icon, name, address and status, so it is an
 	assert.doesNotMatch(markup, /aria-label="(Edit|Delete)"/);
 });
 
+test('the focusable card body fills the card, so its focus ring outlines the whole rounded card', () => {
+	const tree = renderCard(spies().props);
+	const body = bodyPath(tree);
+	const cardStyle = tree.props.style as React.CSSProperties;
+	const bodyStyle = (body[body.length - 1].props.style ?? {}) as React.CSSProperties;
+	assert.equal(cardStyle.padding, undefined, 'the card pads its body inward, shrinking the focus ring');
+	assert.equal(bodyStyle.padding, 18);
+	assert.ok(Number(bodyStyle.borderRadius) > 0, 'the card body has square corners inside a rounded card');
+});
+
 test('without onClick, only Edit and Delete are buttons', () => {
 	const { onEdit, onDelete } = spies().props;
 	const buttons = paths(renderCard({ onEdit, onDelete }))

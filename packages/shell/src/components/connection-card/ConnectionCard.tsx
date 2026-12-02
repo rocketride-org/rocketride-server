@@ -60,14 +60,26 @@ export interface IConnectionCardAddProps {
 
 const styles = {
 	// Card shell — brand border when connected, otherwise the standard border.
+	// It has no padding: the body below fills it, so the body's focus ring
+	// outlines the whole card.
 	card: (connected: boolean, clickable: boolean): CSSProperties => ({
 		position: 'relative',
-		padding: 18,
+		display: 'flex',
+		flexDirection: 'column',
 		borderRadius: 10,
 		background: 'var(--rr-bg-paper)',
 		border: `1px solid ${connected ? 'var(--rr-brand)' : 'var(--rr-border)'}`,
 		cursor: clickable ? 'pointer' : 'default',
 	}),
+
+	// Card body (the focus target when the card is clickable) — carries the
+	// card's padding and grows to its full height; its corners follow the
+	// card's, inside the 1px border.
+	body: {
+		flexGrow: 1,
+		padding: 18,
+		borderRadius: 9,
+	} as CSSProperties,
 
 	// Icon slot — brand when connected, secondary otherwise.
 	icon: (connected: boolean): CSSProperties => ({
@@ -205,6 +217,7 @@ export function ConnectionCard({
 			<div
 				role={onClick ? 'button' : undefined}
 				tabIndex={onClick ? 0 : undefined}
+				style={styles.body}
 				onKeyDown={
 					onClick
 						? (e) => {
