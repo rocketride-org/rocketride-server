@@ -51,7 +51,8 @@ import PropertyField from '../node-config/widgets/PropertyField';
 import { ConnectionTestView } from './ConnectionTestView';
 import { credentialNameProblem, errorMessage, signInRequired } from './connectionForm';
 import type { ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
-import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, footerVerbs, levelHeading, levelObject } from './model';
+import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, footerVerbs, levelHeading, levelObject, shownVerdict } from './model';
+import type { ITestRun } from './model';
 import { TypeTile } from './TypeTile';
 
 // =============================================================================
@@ -173,12 +174,14 @@ export function ConnectionPanel({ type, level, connection, ctx, forNode, actions
 	// What is happening, and what came back
 	const [busy, setBusy] = useState<'saving' | 'testing' | 'deleting' | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	const [tested, setTested] = useState<IConnectionTestResult | null>(null);
+	const [tested, setTested] = useState<ITestRun | null>(null);
 	const [confirm, setConfirm] = useState<Confirm>(null);
 
 	// The fields render through the node-config form as a schema of their own
 	const schema = useMemo((): INodeSchema => ({ properties: fields ?? [] }), [fields]);
 	const dirty = connectionDraftDirty(name, config, baseline.name, baseline.config);
+	// The last test's verdict, while the form is the one it ran against: an edit to the fields or a save retires it
+	const verdict = shownVerdict(tested, config, baseline);
 	const verbs = footerVerbs(editing, dirty);
 	// The name's problem shows once something is typed or a Save was tried
 	const nameProblem = nameTouched || name.length > 0 ? credentialNameProblem(name) : null;
@@ -233,16 +236,17 @@ export function ConnectionPanel({ type, level, connection, ctx, forNode, actions
 
 	/** Test: a saved connection by id (with the edits unsaved, the saved one), a new one by what is typed. */
 	const handleTest = async (): Promise<void> => {
-		// One test at a time, its earlier result cleared while it runs
+		// One test at a time, its earlier result cleared while it runs; the result keeps the form it ran against
 		if (busy) return;
 		setBusy('testing');
 		setTested(null);
+		const against = { config, baseline };
 		try {
 			const target: ConnectionTestTarget = current ? { connectionId: current.id } : { input: buildConnectionCreate(type.type, level, name, fields ?? [], config) };
-			setTested(await actions.test(target));
+			setTested({ result: await actions.test(target), ...against });
 		} catch (caught) {
 			// A test that could not run reads as a failed one, in the same words
-			setTested({ ok: false, message: errorMessage(caught) });
+			setTested({ result: { ok: false, message: errorMessage(caught) }, ...against });
 		} finally {
 			setBusy(null);
 		}
@@ -337,7 +341,7 @@ export function ConnectionPanel({ type, level, connection, ctx, forNode, actions
 					<Button variant="secondary" small disabled={busy !== null} onClick={() => void handleTest()}>
 						{busy === 'testing' ? 'Testing…' : 'Test connection'}
 					</Button>
-					{tested && <ConnectionTestView typeLabel={type.label} result={tested} />}
+					{verdict && <ConnectionTestView typeLabel={type.label} result={verdict} />}
 				</div>
 
 				{current && current.usedBy !== undefined && <div style={styles.usedBy}>Used by {current.usedBy} node choice(s).</div>}

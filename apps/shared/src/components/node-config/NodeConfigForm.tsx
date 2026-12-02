@@ -50,7 +50,9 @@
  * A schema with a `credentials` block keeps the connection's own fields out
  * of the node's properties and out of validation: they belong to the
  * connection, typed in Settings › Agent Connections and kept in the keyring.
- * Which connection the node uses is chosen there too, never in this form.
+ * Which connection the node uses is chosen there too, never in this form. A
+ * value still stored under one of them, from before the field moved, stays
+ * an unknown key but does not fail a submit: there is no field here to fix it.
  */
 
 import { CSSProperties, ReactNode, forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react';
@@ -59,7 +61,7 @@ import { Button, commonStyles } from 'shell';
 
 import { withoutCredentialFields } from './credentialFields';
 import { IConfigTree, INodeSchema, clearSecure, deleteAtPath, dottedNames, effectiveValue, enumOptions, getAtPath, isFlagged, isGroup, isStoredSecurely, leafKind, paramDescriptor, selectorBranches, setAtPath } from './model';
-import { IConfigProblem, validateConfig } from './validate';
+import { IConfigProblem, isStaleCredentialValue, validateConfig } from './validate';
 import ArrayWidget from './widgets/ArrayWidget';
 import BooleanWidget from './widgets/BooleanWidget';
 import EnumWidget from './widgets/EnumWidget';
@@ -119,7 +121,11 @@ const styles = {
 
 /** Imperative handle — the container's Save button drives the submit. */
 export interface INodeConfigFormHandle {
-	/** Validates; on success calls `onSubmit`, else `onError`. Returns whether it passed. */
+	/**
+	 * Validates; on success calls `onSubmit`, else `onError`. Returns whether it
+	 * passed. A value left under a credential's field does not fail it (see
+	 * `isStaleCredentialValue`); `onSubmit` gets the config with it kept.
+	 */
 	submit(): boolean;
 }
 
@@ -188,6 +194,9 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	const ownSchema = useMemo(() => withoutCredentialFields(schema), [schema]);
 	const problems = useMemo(() => validateConfig(schema, config), [schema, config]);
 	const problemAt = useMemo(() => new Map(problems.map((problem) => [problem.path, problem.message])), [problems]);
+	// What keeps a submit from passing: every problem but a value left under a
+	// credential's field, which has no field here to fix it in
+	const blocking = useMemo(() => problems.filter((problem) => !isStaleCredentialValue(schema, problem)), [schema, problems]);
 	// Declared names holding a dot ("gpt-5.2") segment as one key
 	const dotted = useMemo(() => dottedNames(ownSchema.properties), [ownSchema.properties]);
 
@@ -201,15 +210,15 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 		() => ({
 			submit: () => {
 				setSubmitted(true);
-				if (problems.length > 0) {
-					onError?.(problems);
+				if (blocking.length > 0) {
+					onError?.(blocking);
 					return false;
 				}
 				onSubmit(config);
 				return true;
 			},
 		}),
-		[problems, config, onSubmit, onError]
+		[blocking, config, onSubmit, onError]
 	);
 
 	// --- The three primitives ----------------------------------------------

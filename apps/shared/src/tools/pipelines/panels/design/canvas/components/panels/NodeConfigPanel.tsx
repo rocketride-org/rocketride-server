@@ -45,6 +45,9 @@
  *   2. The config is written to the node and validated server-side
  *      (single-component payload).
  *   3. On success, the host is notified and the panel closes.
+ * A value still stored under a credential's field (a config from before the
+ * field moved to the connection) fails neither check: the node keeps it for
+ * automatic conversion, and its red gear stays until that runs.
  *
  * OAuth grants arrive out-of-band (page URL on the web, `pendingOAuthTokens`
  * in VS Code) and are written to the node's `oauth2` leaf by PATH.
@@ -66,7 +69,7 @@ import { useFlowPreferences } from '../../context/FlowPreferencesContext';
 import { getComponentFromNode } from '../../util/graph';
 
 import { applyGrantToConfig, buildGoogleGrant, nodeIdFromState, useOAuthCallbacks } from './useOAuthCallbacks';
-import NodeConfigForm, { OAuthEnvProvider, constantMarkers, credentialsDeclOf, hasConfigurableSchema, validateConfig, withoutCredentialFields, validationProblemFromResponse } from 'shared/components/node-config';
+import NodeConfigForm, { OAuthEnvProvider, constantMarkers, credentialsDeclOf, hasConfigurableSchema, validateConfig, withoutCredentialFields, withoutStaleCredentialValues, validationProblemFromResponse } from 'shared/components/node-config';
 import type { IConfigProblem, IConfigTree, INodeConfigExposure, INodeConfigFormHandle, INodeSchema } from 'shared/components/node-config';
 import { Banner, Button, ConfirmDialog, DetailPanel, commonStyles } from 'shell';
 
@@ -400,21 +403,26 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 				// arrived started from a config without them
 				const next = schema ? { ...constantMarkers(schema), ...submitted } : submitted;
 
-				// Write to node
+				// Write to node. The flags take the canvas's own verdict: a value
+				// left under a credential's field passed the form but still
+				// waits for conversion, so its red gear stays
+				const problems = schema ? validateConfig(schema, next) : [];
 				const updatedNode = updateNode(node.id, {
 					config: next,
-					formDataErrors: undefined,
-					formDataValid: true,
+					formDataErrors: problems.length > 0 ? problems : undefined,
+					formDataValid: problems.length === 0,
 					name: name || undefined,
 				});
 
 				// Server-side validation — a single-component payload (the
-				// validate endpoint accepts it alongside a full pipeline).
+				// validate endpoint accepts it alongside a full pipeline). The
+				// server checks the config without the values left under a
+				// credential's fields, which it would refuse as unknown keys
 				if (handleValidatePipeline && updatedNode) {
 					const component = getComponentFromNode(updatedNode);
 					const payload: IValidatePipelinePayload = {
 						version: PIPELINE_SCHEMA_VERSION,
-						component,
+						component: { ...component, config: withoutStaleCredentialValues(schema, component.config) },
 					};
 
 					const resp = await handleValidatePipeline(payload);

@@ -83,6 +83,44 @@ test('a level chooses only its own connections of the node’s type', async () =
 	assert.equal(choices?.teams[DS.id], undefined);
 });
 
+test('a choice of an id that names no connection is refused, and its batch changes nothing', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	await assert.rejects(api.setNodeChoices(RAG, 'r3', [{ level: { kind: 'user' }, connectionId: 'no-such' }]), /No connection no-such/);
+	// Checked before any change applies: the valid part of the batch is not kept
+	await assert.rejects(api.setNodeChoices(RAG, 'r3', [{ level: { kind: 'team', teamId: DS.id }, connectionId: null }, { level: { kind: 'user' }, connectionId: 'no-such' }]));
+	assert.equal((await choicesOf(api, RAG, 'r3'))?.teams[DS.id], 'c9');
+	// Null still goes back to the default
+	await api.setNodeChoices(RAG, 'r3', [{ level: { kind: 'team', teamId: DS.id }, connectionId: null }]);
+	assert.equal((await choicesOf(api, RAG, 'r3'))?.teams[DS.id], undefined);
+});
+
+test('the list holds the caller’s own, their home and administered teams’, and the workspace’s connections', async () => {
+	const ids = async (caller: Parameters<typeof seedFor>[0]): Promise<string[]> => (await createMemoryAgentConnectionsApi(seedFor(caller)).listConnections()).map((connection) => connection.id).sort();
+	// A member of Development who administers nothing: never Data Science's
+	assert.deepEqual(await ids('member'), ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8']);
+	// An admin of Development only: the same
+	assert.deepEqual(await ids('teamAdmin'), ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8']);
+	// An admin of both teams sees Data Science's too
+	assert.deepEqual(await ids('admin'), ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'c9']);
+});
+
+test('the scopes field and what a connection allows stay one list', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	// A create that lists scopes allows exactly them; an empty list allows none; none listed is unscoped
+	const scoped = await api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'docs-vectors', fields: { url: 'https://q:6333', scopes: ['docs'] }, secretFields: {} });
+	assert.deepEqual(scoped.grants, ['docs']);
+	assert.deepEqual((await api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'none-vectors', fields: { scopes: [] }, secretFields: {} })).grants, []);
+	assert.equal((await api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'open-vectors', fields: {}, secretFields: {} })).grants, undefined);
+	// An update that lists scopes replaces both; one that lists none keeps both
+	const replaced = await api.updateConnection(scoped.id, { fields: { url: 'https://q:6333', scopes: ['docs', 'tickets'] } });
+	assert.deepEqual([replaced.grants, replaced.fields.scopes], [['docs', 'tickets'], ['docs', 'tickets']]);
+	const kept = await api.updateConnection(scoped.id, { fields: { url: 'https://r:6333' } });
+	assert.deepEqual([kept.grants, kept.fields], [['docs', 'tickets'], { url: 'https://r:6333', scopes: ['docs', 'tickets'] }]);
+	// Allow widens both
+	const allowed = await api.allowAccess(scoped.id, ['invoices']);
+	assert.deepEqual([allowed.grants, allowed.fields.scopes], [['docs', 'tickets', 'invoices'], ['docs', 'tickets', 'invoices']]);
+});
+
 test('deleting a connection sends its choices back to their default; used-by counts them', async () => {
 	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
 	// team-key is chosen by Development for two nodes
@@ -128,4 +166,6 @@ test('allowing access widens the grant', async () => {
 	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
 	const allowed = await api.allowAccess('c1', ['sheets']);
 	assert.deepEqual(allowed.grants, ['gmail.send', 'sheets']);
+	// A sign-in's grant is not a field: its fields are untouched
+	assert.deepEqual(allowed.fields, { authType: 'user' });
 });

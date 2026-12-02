@@ -322,6 +322,31 @@ export function realmAgentConnectionsApi(): AgentConnectionsApi | null {
 	return realmSeam.api;
 }
 
+/** The part of the realm's connection manager the group listens to. */
+export interface IIdentityEvents {
+	/** Subscribes to an event; returns its unsubscribe. */
+	on(event: 'shell:connected' | 'shell:accountUpdate', handler: () => void): () => void;
+}
+
+/**
+ * Subscribes to what changes who the screens answer for: a connect (a new
+ * session, perhaps another server's) and an account update (a sign-in, a
+ * workspace switch). A connect does not always bring an account update, so
+ * a page opened while disconnected would otherwise stay "Not connected".
+ *
+ * @param manager - The realm's connection manager.
+ * @param listener - Called on either.
+ * @returns Unsubscribes from both.
+ */
+export function onIdentityEvents(manager: IIdentityEvents, listener: () => void): () => void {
+	const offConnected = manager.on('shell:connected', () => listener());
+	const offAccount = manager.on('shell:accountUpdate', () => listener());
+	return () => {
+		offConnected();
+		offAccount();
+	};
+}
+
 /**
  * Registers the "Agent Connections" settings group in this realm, over the
  * realm's connected client. Registering again replaces the earlier
@@ -331,10 +356,10 @@ export function realmAgentConnectionsApi(): AgentConnectionsApi | null {
  * @returns Unregister function.
  */
 export function registerAgentConnectionsSettings(getApi: () => AgentConnectionsApi | null = realmAgentConnectionsApi): () => void {
-	// The store reloads when the identity changes (a sign-in, a workspace switch)
+	// The store reloads when the identity changes (a connect, a sign-in, a workspace switch)
 	const store = createAgentConnectionsStore({
 		getApi,
-		onIdentityChange: (listener) => ConnectionManager.getInstance().on('shell:accountUpdate', () => listener()),
+		onIdentityChange: (listener) => onIdentityEvents(ConnectionManager.getInstance(), listener),
 	});
 	return registerSettingsSections(agentConnectionsSource(store));
 }

@@ -27,7 +27,7 @@ import { CredentialsApi } from '../src/client/credentials';
 import { redactProtocolMessage } from '../src/client/core/TransportBase';
 
 const summary = { id: 'row-1', scope: 'user', scopeId: 'user-1', scopeName: 'Ada Lovelace', type: 'qdrant', name: 'prod-vectors', origin: 'https://q.example.com', status: 'active' };
-const record = { ...summary, fields: { 'qdrant.url': 'https://q.example.com' }, scopes: [], createdAt: '2026-11-30T18:04:05Z', updatedAt: '2026-11-30T18:04:05Z', canEdit: true };
+const record = { ...summary, fields: { 'url': 'https://q.example.com' }, scopes: [], createdAt: '2026-11-30T18:04:05Z', updatedAt: '2026-11-30T18:04:05Z', canEdit: true };
 
 function fakeClient(body: unknown) {
 	return { call: jest.fn(async () => body) } as any;
@@ -78,21 +78,21 @@ describe('CredentialsApi', () => {
 
 	it('create sends fields and secret fields apart and returns the summary', async () => {
 		const client = fakeClient(summary);
-		const created = await new CredentialsApi(client).create({ type: 'qdrant', scope: 'user', name: 'prod-vectors', fields: { 'qdrant.url': 'https://q.example.com' }, secretFields: { 'qdrant.apikey': 'k' } });
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'create', type: 'qdrant', scope: 'user', name: 'prod-vectors', fields: { 'qdrant.url': 'https://q.example.com' }, secretFields: { 'qdrant.apikey': 'k' } });
+		const created = await new CredentialsApi(client).create({ type: 'qdrant', scope: 'user', name: 'prod-vectors', fields: { 'url': 'https://q.example.com' }, secretFields: { 'apikey': 'k' } });
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'create', type: 'qdrant', scope: 'user', name: 'prod-vectors', fields: { 'url': 'https://q.example.com' }, secretFields: { 'apikey': 'k' } });
 		expect(created).toEqual(summary);
 	});
 
 	it('create sends an origin only when one is given, and empty fields when none are', async () => {
 		const client = fakeClient(summary);
-		await new CredentialsApi(client).create({ type: 'qdrant', scope: 'team', name: 'shared', secretFields: { 'qdrant.apikey': 'k' }, origin: 'https://q.example.com' });
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'create', type: 'qdrant', scope: 'team', name: 'shared', fields: {}, secretFields: { 'qdrant.apikey': 'k' }, origin: 'https://q.example.com' });
+		await new CredentialsApi(client).create({ type: 'qdrant', scope: 'team', name: 'shared', secretFields: { 'apikey': 'k' }, origin: 'https://q.example.com' });
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'create', type: 'qdrant', scope: 'team', name: 'shared', fields: {}, secretFields: { 'apikey': 'k' }, origin: 'https://q.example.com' });
 	});
 
 	it('create names the team only when one is given', async () => {
 		const client = fakeClient(summary);
-		await new CredentialsApi(client).create({ type: 'qdrant', scope: 'team', teamId: 'team-2', name: 'shared', secretFields: { 'qdrant.apikey': 'k' } });
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'create', type: 'qdrant', scope: 'team', name: 'shared', fields: {}, secretFields: { 'qdrant.apikey': 'k' }, teamId: 'team-2' });
+		await new CredentialsApi(client).create({ type: 'qdrant', scope: 'team', teamId: 'team-2', name: 'shared', secretFields: { 'apikey': 'k' } });
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'create', type: 'qdrant', scope: 'team', name: 'shared', fields: {}, secretFields: { 'apikey': 'k' }, teamId: 'team-2' });
 	});
 
 	it('test sends the credential and returns the result', async () => {
@@ -125,8 +125,8 @@ describe('CredentialsApi', () => {
 
 	it('update sends a rename, new fields and new secret fields apart', async () => {
 		const client = fakeClient(record);
-		await new CredentialsApi(client).update('row-1', { name: 'renamed', fields: { 'qdrant.url': 'https://q2.example.com' }, secretFields: { 'qdrant.apikey': 'k2' } });
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'update', credentialId: 'row-1', name: 'renamed', fields: { 'qdrant.url': 'https://q2.example.com' }, secretFields: { 'qdrant.apikey': 'k2' } });
+		await new CredentialsApi(client).update('row-1', { name: 'renamed', fields: { 'url': 'https://q2.example.com' }, secretFields: { 'apikey': 'k2' } });
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'update', credentialId: 'row-1', name: 'renamed', fields: { 'url': 'https://q2.example.com' }, secretFields: { 'apikey': 'k2' } });
 	});
 
 	it('delete sends the credential and resolves to undefined', async () => {
@@ -137,7 +137,7 @@ describe('CredentialsApi', () => {
 
 	it('a traced create or update request carries no secret field', () => {
 		for (const subcommand of ['create', 'update']) {
-			const traced = redactProtocolMessage({ command: 'rrext_credentials', arguments: { subcommand, name: 'prod-vectors', secretFields: { 'qdrant.apikey': 'THE-SECRET' } } });
+			const traced = redactProtocolMessage({ command: 'rrext_credentials', arguments: { subcommand, name: 'prod-vectors', secretFields: { 'apikey': 'THE-SECRET' } } });
 			expect(JSON.stringify(traced)).not.toContain('THE-SECRET');
 			expect(traced.arguments.name).toBe('prod-vectors');
 		}

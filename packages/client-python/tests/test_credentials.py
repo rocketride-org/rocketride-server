@@ -39,7 +39,7 @@ SUMMARY = {
 
 RECORD = {
     **SUMMARY,
-    'fields': {'qdrant.url': 'https://q.example.com'},
+    'fields': {'url': 'https://q.example.com'},
     'scopes': [],
     'createdAt': '2026-11-30T18:04:05Z',
     'updatedAt': '2026-11-30T18:04:05Z',
@@ -134,8 +134,8 @@ async def test_create_sends_fields_and_secret_fields_apart_and_returns_the_summa
         type='qdrant',
         scope='user',
         name='prod-vectors',
-        fields={'qdrant.url': 'https://q.example.com'},
-        secret_fields={'qdrant.apikey': 'k'},
+        fields={'url': 'https://q.example.com'},
+        secret_fields={'apikey': 'k'},
     )
     assert created == SUMMARY
     assert fake.calls == [
@@ -146,8 +146,8 @@ async def test_create_sends_fields_and_secret_fields_apart_and_returns_the_summa
                 'type': 'qdrant',
                 'scope': 'user',
                 'name': 'prod-vectors',
-                'fields': {'qdrant.url': 'https://q.example.com'},
-                'secretFields': {'qdrant.apikey': 'k'},
+                'fields': {'url': 'https://q.example.com'},
+                'secretFields': {'apikey': 'k'},
             },
         )
     ]
@@ -157,7 +157,7 @@ async def test_create_sends_fields_and_secret_fields_apart_and_returns_the_summa
 async def test_create_sends_an_origin_only_when_one_is_given_and_empty_fields_when_none_are():
     fake = FakeClient(SUMMARY)
     await CredentialsApi(fake).create(
-        type='qdrant', scope='team', name='shared', secret_fields={'qdrant.apikey': 'k'}, origin='https://q.example.com'
+        type='qdrant', scope='team', name='shared', secret_fields={'apikey': 'k'}, origin='https://q.example.com'
     )
     assert fake.calls[0][1] == {
         'subcommand': 'create',
@@ -165,7 +165,7 @@ async def test_create_sends_an_origin_only_when_one_is_given_and_empty_fields_wh
         'scope': 'team',
         'name': 'shared',
         'fields': {},
-        'secretFields': {'qdrant.apikey': 'k'},
+        'secretFields': {'apikey': 'k'},
         'origin': 'https://q.example.com',
     }
 
@@ -174,7 +174,7 @@ async def test_create_sends_an_origin_only_when_one_is_given_and_empty_fields_wh
 async def test_create_names_the_team_only_when_one_is_given():
     fake = FakeClient(SUMMARY)
     await CredentialsApi(fake).create(
-        type='qdrant', scope='team', team_id='team-2', name='shared', secret_fields={'qdrant.apikey': 'k'}
+        type='qdrant', scope='team', team_id='team-2', name='shared', secret_fields={'apikey': 'k'}
     )
     assert fake.calls[0][1] == {
         'subcommand': 'create',
@@ -182,7 +182,7 @@ async def test_create_names_the_team_only_when_one_is_given():
         'scope': 'team',
         'name': 'shared',
         'fields': {},
-        'secretFields': {'qdrant.apikey': 'k'},
+        'secretFields': {'apikey': 'k'},
         'teamId': 'team-2',
     }
 
@@ -229,15 +229,15 @@ async def test_update_sends_a_rename_new_fields_and_new_secret_fields_apart():
     await CredentialsApi(fake).update(
         'row-1',
         name='renamed',
-        fields={'qdrant.url': 'https://q2.example.com'},
-        secret_fields={'qdrant.apikey': 'k2'},
+        fields={'url': 'https://q2.example.com'},
+        secret_fields={'apikey': 'k2'},
     )
     assert fake.calls[0][1] == {
         'subcommand': 'update',
         'credentialId': 'row-1',
         'name': 'renamed',
-        'fields': {'qdrant.url': 'https://q2.example.com'},
-        'secretFields': {'qdrant.apikey': 'k2'},
+        'fields': {'url': 'https://q2.example.com'},
+        'secretFields': {'apikey': 'k2'},
     }
 
 

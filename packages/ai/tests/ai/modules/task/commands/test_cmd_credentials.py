@@ -47,8 +47,12 @@ import pytest
 
 from ai.account import account
 from ai.account.models import AccountInfo
+from ai.egress.credential_types import CredentialTypes, credential_types
 from ai.egress.credentials_file import FileKeyringBackend
+from ai.egress.http_relay import render_auth
 from ai.egress.keyring import AccountRef, KeyringAdmin, keyring_backend, secret_fields, set_keyring_backend
+from ai.egress.task_identity import KeyringAccountStore
+from ai.modules.task.commands import cmd_credentials
 from ai.modules.task.commands.cmd_credentials import (
     NOT_YOUR_LEVEL,
     NOT_YOURS,
@@ -191,7 +195,7 @@ class _Keyring:
             provider=provider,
             name=row_id,
             origin=f'https://{row_id}.example.com',
-            fields={f'{provider}.url': f'https://{row_id}.example.com'},
+            fields={'url': f'https://{row_id}.example.com'},
             scopes=(),
             status=status,
             created_at=ADDED,
@@ -300,7 +304,7 @@ class _AdminKeyring(_Keyring):
         row = self.rows.get(row_id)
         if row is None or row.status != 'active':
             raise KeyError(row_id)
-        return self.secrets.get(row_id) or json.dumps({f'{row.provider}.apikey': APIKEY})
+        return self.secrets.get(row_id) or json.dumps({'apikey': APIKEY})
 
     def create(self, org_id, scope_kind, scope_id, provider, name, secret, origin='', fields=None, scopes=()):
         row_id = f'new-{len(self.created) + 1}'
@@ -393,8 +397,8 @@ def _create_args(**over: Any) -> Dict[str, Any]:
         'type': 'qdrant',
         'scope': 'user',
         'name': 'prod-vectors',
-        'fields': {'qdrant.url': 'https://q.example.com'},
-        'secretFields': {'qdrant.apikey': APIKEY},
+        'fields': {'url': 'https://q.example.com'},
+        'secretFields': {'apikey': APIKEY},
     }
     args.update(over)
     return args
@@ -1043,10 +1047,10 @@ async def test_create_seals_the_secret_fields_as_one_json_object_apart_from_the_
     body = await _call(_conn(), 'create', **_create_args())
 
     [created] = keyring.created
-    secrets = {'qdrant.apikey': APIKEY}
+    secrets = {'apikey': APIKEY}
     assert json.loads(created['secret']) == secrets
     assert secret_fields(created['secret']) == secrets
-    assert created['fields'] == {'qdrant.url': 'https://q.example.com'}
+    assert created['fields'] == {'url': 'https://q.example.com'}
     assert APIKEY not in json.dumps(created['fields'])
     assert (created['org_id'], created['scope_kind'], created['scope_id']) == (ORG, 'user', USER)
     assert (created['provider'], created['name'], created['origin'], created['scopes']) == (
@@ -1081,16 +1085,18 @@ async def test_the_scopes_field_of_a_type_with_scopes_becomes_what_the_connectio
     assert listed['scopes'] == ['invoices', 'My Collection']
     assert listed['fields'] == {'url': 'https://q.example.com', 'scopes': ['invoices', 'My Collection']}
 
-    # A type with no scopes keeps a field of that name as its own
-    await _call(_conn(), 'create', **_create_args(type='openai', name='llm', fields={'scopes': 'x'}))
-    assert (keyring.created[1]['scopes'], keyring.created[1]['fields']) == ((), {'scopes': 'x'})
+    # A type with no scopes declares no field of that name: refused, never kept as a field
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'create', **_create_args(type='openai', name='llm', fields={'scopes': 'x'}))
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
+    assert len(keyring.created) == 1
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('scopes', ['docs', [''], ['a\nb'], [7], {'docs': True}, None])
 async def test_scopes_that_are_no_list_of_names_are_refused(keyring, scopes):
     with pytest.raises(TaskError) as refused:
-        await _call(_conn(), 'create', **_create_args(fields={'scopes': scopes}))
+        await _call(_conn(), 'create', **_create_args(fields={'url': 'https://q.example.com', 'scopes': scopes}))
 
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields.scopes')
     assert keyring.created == []
@@ -1185,16 +1191,16 @@ async def test_a_person_with_no_home_team_adds_no_team_credential(keyring):
 @pytest.mark.parametrize(
     'over, field',
     [
-        ({'secretFields': {'qdrant.apikey': ''}}, 'secretFields'),
-        ({'secretFields': {'qdrant.apikey': APIKEY, 'qdrant.port': 6333}}, 'secretFields'),
+        ({'secretFields': {'apikey': ''}}, 'secretFields'),
+        ({'secretFields': {'apikey': APIKEY, 'port': 6333}}, 'secretFields'),
         # An unpaired surrogate, as a request's JSON escape decodes: no request to the provider can carry it
-        ({'secretFields': {'qdrant.apikey': APIKEY + '\ud800'}}, 'secretFields'),
+        ({'secretFields': {'apikey': APIKEY + '\ud800'}}, 'secretFields'),
         ({'secretFields': {}}, 'secretFields'),
         ({'secretFields': APIKEY}, 'secretFields'),
         ({'secretFields': [APIKEY]}, 'secretFields'),
         ({'secretFields': None}, 'secretFields'),
-        ({'fields': {'qdrant.apikey': 'x'}}, 'fields'),
-        ({'fields': ['qdrant.url']}, 'fields'),
+        ({'fields': {'apikey': 'x'}}, 'fields'),
+        ({'fields': ['url']}, 'fields'),
         ({'scope': 'everyone'}, 'scope'),
         ({'name': '  '}, 'name'),
         ({'type': 'Qdrant!'}, 'type'),
@@ -1214,7 +1220,7 @@ async def test_create_refuses_a_malformed_form_without_quoting_a_secret(keyring,
 @pytest.mark.asyncio
 async def test_a_credential_with_several_secret_fields_is_refused_before_any_keyring_holds_it(keyring):
     # The proxy places one key per request and refuses such a credential at every one
-    args = _create_args(secretFields={'qdrant.apikey': APIKEY, 'qdrant.password': PASSWORD})
+    args = _create_args(secretFields={'apikey': APIKEY, 'password': PASSWORD})
 
     with pytest.raises(TaskError, match='multi-field secrets are not supported by the proxy yet') as refused:
         await _call(_conn(), 'create', **args)
@@ -1226,11 +1232,109 @@ async def test_a_credential_with_several_secret_fields_is_refused_before_any_key
 
 @pytest.mark.asyncio
 async def test_a_field_both_secret_and_not_is_named_never_its_value(keyring):
-    args = _create_args(fields={'qdrant.apikey': APIKEY}, secretFields={'qdrant.apikey': APIKEY})
+    args = _create_args(fields={'apikey': APIKEY}, secretFields={'apikey': APIKEY})
 
-    with pytest.raises(TaskError, match='qdrant.apikey') as refused:
+    with pytest.raises(TaskError, match='apikey') as refused:
         await _call(_conn(), 'create', **args)
     _no_secret(str(refused.value))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'over, field, named',
+    [
+        # The names a node's property definitions use: the proxy would find no url to send to and no apikey to place
+        ({'fields': {'qdrant.url': 'https://q.example.com'}}, 'fields', 'qdrant.url'),
+        ({'secretFields': {'qdrant.apikey': APIKEY}}, 'secretFields', 'qdrant.apikey'),
+        # A secret the type does not declare: the screens would show apikey held while none is
+        ({'secretFields': {'token': APIKEY}}, 'secretFields', 'token'),
+        ({'fields': {'url': 'https://q.example.com', 'region': 'eu'}}, 'fields', 'region'),
+        # A required field left out or empty: a connection with nowhere to send
+        ({'fields': {'scopes': ['docs']}}, 'fields', 'url'),
+        ({'fields': {'url': '', 'scopes': ['docs']}}, 'fields', 'url'),
+        ({'fields': None}, 'fields', 'url'),
+        # A type the proxy does not serve takes no connection
+        ({'type': 'nosuchtype'}, 'type', 'nosuchtype'),
+    ],
+    ids=[
+        'qualified field',
+        'qualified secret',
+        'undeclared secret',
+        'undeclared field',
+        'no url',
+        'empty url',
+        'no fields',
+        'unserved type',
+    ],
+)
+async def test_create_takes_only_the_fields_its_type_declares_by_path(keyring, over, field, named):
+    """Kept under any other name, a connection would be listed and chosen, then refused at every request."""
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'create', **_create_args(**over))
+
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
+    assert named in str(refused.value)
+    assert keyring.created == []
+    _no_secret(str(refused.value))
+
+
+#: A type whose second secret is optional: the one it requires is what a create must send.
+TWO_KEYS = {
+    'type': 'twokey',
+    'label': 'Two keys',
+    'properties': [
+        {'name': 'url', 'path': 'url', 'type': 'string', 'required': True},
+        {'name': 'apikey', 'path': 'apikey', 'type': 'string', 'secret': True, 'required': True},
+        {'name': 'signing', 'path': 'signing', 'type': 'string', 'secret': True},
+    ],
+    'origin': '$url',
+    'auth': [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}],
+}
+
+
+@pytest.mark.asyncio
+async def test_a_create_without_a_required_secret_is_refused(keyring, monkeypatch):
+    table = CredentialTypes.from_mapping({'twokey': TWO_KEYS}, strict=True)
+    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: {'twokey': TWO_KEYS})
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+
+    with pytest.raises(TaskError, match='needs apikey') as refused:
+        await _call(_conn(), 'create', **_create_args(type='twokey', secretFields={'signing': APIKEY}))
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'secretFields')
+    assert keyring.created == []
+    _no_secret(str(refused.value))
+
+    # With it, the optional one may be left out
+    await _call(_conn(), 'create', **_create_args(type='twokey'))
+    assert [created['provider'] for created in keyring.created] == ['twokey']
+
+
+@pytest.mark.asyncio
+async def test_update_takes_only_declared_fields_and_keeps_what_it_does_not_send(keyring):
+    conn = _conn()
+    for arguments, field in (
+        ({'fields': {'qdrant.url': 'https://q2.example.com'}}, 'fields'),
+        ({'secretFields': {'token': ROTATED}}, 'secretFields'),
+        # New fields replace the old ones: without url the connection would have nowhere to send
+        ({'fields': {'scopes': ['docs']}}, 'fields'),
+    ):
+        with pytest.raises(TaskError) as refused:
+            await _call(conn, 'update', credentialId='own', **arguments)
+        assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
+        _no_secret(str(refused.value))
+    assert keyring.updated == []
+
+    # A rotation alone keeps the fields, and a rename alone reads no field
+    await _call(conn, 'update', credentialId='own', secretFields={'apikey': ROTATED})
+    await _call(conn, 'update', credentialId='own', name='renamed')
+    assert keyring.rows['own'].fields == {'url': 'https://own.example.com'}
+    assert secret_fields(keyring.secrets['own']) == {'apikey': ROTATED}
+
+    # A connection of a type the server does not serve takes no new fields, and is still renamed
+    with pytest.raises(TaskError) as refused:
+        await _call(conn, 'update', credentialId='own-google', fields={'url': 'https://g.example.com'})
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'credentialId')
+    assert (await _call(conn, 'update', credentialId='own-google', name='old-google'))['name'] == 'old-google'
 
 
 @pytest.mark.asyncio
@@ -1366,7 +1470,7 @@ async def test_list_shows_every_credential_the_caller_can_see_whatever_its_statu
         'name': 'own',
         'origin': 'https://own.example.com',
         # A type with scopes answers them among its fields too, as the form sent them
-        'fields': {'qdrant.url': 'https://own.example.com', 'scopes': []},
+        'fields': {'url': 'https://own.example.com', 'scopes': []},
         'scopes': [],
         'status': 'active',
         'createdAt': '2026-11-30T18:04:05Z',
@@ -1376,7 +1480,7 @@ async def test_list_shows_every_credential_the_caller_can_see_whatever_its_statu
     }
     assert body['credentials'][2]['status'] == 'disabled'
     # A type with none keeps its fields as they are
-    assert body['credentials'][0]['fields'] == {'google.url': 'https://own-google.example.com'}
+    assert body['credentials'][0]['fields'] == {'url': 'https://own-google.example.com'}
 
 
 @pytest.mark.asyncio
@@ -1556,8 +1660,8 @@ async def test_update_renames_reseals_moves_and_disables_in_the_callers_org(keyr
         credentialId='own',
         orgId='org-2',
         name='  prod-vectors  ',
-        fields={'qdrant.url': 'https://q2.example.com'},
-        secretFields={'qdrant.apikey': ROTATED},
+        fields={'url': 'https://q2.example.com'},
+        secretFields={'apikey': ROTATED},
         origin='https://q2.example.com',
         status='disabled',
     )
@@ -1571,9 +1675,9 @@ async def test_update_renames_reseals_moves_and_disables_in_the_callers_org(keyr
         'https://q2.example.com',
         'disabled',
     )
-    assert updated['fields'] == {'qdrant.url': 'https://q2.example.com'}
+    assert updated['fields'] == {'url': 'https://q2.example.com'}
     # New secret fields, sealed as create seals them: one JSON object
-    assert secret_fields(updated['secret']) == {'qdrant.apikey': ROTATED}
+    assert secret_fields(updated['secret']) == {'apikey': ROTATED}
     assert body == {
         'id': 'own',
         'scope': 'user',
@@ -1582,7 +1686,7 @@ async def test_update_renames_reseals_moves_and_disables_in_the_callers_org(keyr
         'type': 'qdrant',
         'name': 'prod-vectors',
         'origin': 'https://q2.example.com',
-        'fields': {'qdrant.url': 'https://q2.example.com', 'scopes': []},
+        'fields': {'url': 'https://q2.example.com', 'scopes': []},
         'scopes': [],
         'status': 'disabled',
         'createdAt': '2026-11-30T18:04:05Z',
@@ -1643,16 +1747,16 @@ async def test_a_disabled_credential_keeps_its_choices_and_takes_no_new_one_unti
     [
         ({'name': '  '}, 'name'),
         ({'name': 7}, 'name'),
-        ({'fields': ['qdrant.url']}, 'fields'),
+        ({'fields': ['url']}, 'fields'),
         ({'origin': 7}, 'origin'),
         # A person enables or disables; auth_required is the proxy's to set
         ({'status': 'auth_required'}, 'status'),
         ({'status': 'gone'}, 'status'),
         ({'secretFields': {}}, 'secretFields'),
-        ({'secretFields': {'qdrant.apikey': ''}}, 'secretFields'),
+        ({'secretFields': {'apikey': ''}}, 'secretFields'),
         ({'secretFields': APIKEY}, 'secretFields'),
-        ({'secretFields': {'qdrant.apikey': APIKEY, 'qdrant.password': PASSWORD}}, 'secretFields'),
-        ({'fields': {'qdrant.apikey': 'x'}, 'secretFields': {'qdrant.apikey': APIKEY}}, 'fields'),
+        ({'secretFields': {'apikey': APIKEY, 'password': PASSWORD}}, 'secretFields'),
+        ({'fields': {'apikey': 'x'}, 'secretFields': {'apikey': APIKEY}}, 'fields'),
         ({'credentialId': '', 'status': 'disabled'}, 'credentialId'),
         ({'credentialId': None, 'status': 'disabled'}, 'credentialId'),
     ],
@@ -1696,10 +1800,10 @@ async def test_a_name_the_keyring_refuses_is_its_refusal(keyring):
 
 @pytest.mark.asyncio
 async def test_new_fields_naming_a_kept_secret_field_are_refused_naming_it_never_a_value(keyring):
-    # 'own' keeps the secret field qdrant.apikey; this update sends fields alone
-    fields = {'qdrant.url': 'https://q2.example.com', 'qdrant.apikey': PASSWORD}
+    # 'own' keeps the secret field apikey, which its type declares secret; this update sends fields alone
+    fields = {'url': 'https://q2.example.com', 'apikey': PASSWORD}
 
-    with pytest.raises(TaskError, match='qdrant.apikey') as refused:
+    with pytest.raises(TaskError, match='apikey') as refused:
         await _call(_conn(), 'update', credentialId='own', fields=fields)
 
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
@@ -1709,9 +1813,9 @@ async def test_new_fields_naming_a_kept_secret_field_are_refused_naming_it_never
 
 @pytest.mark.asyncio
 async def test_new_secret_fields_naming_a_kept_field_are_refused_naming_it_never_a_value(keyring):
-    # 'own' keeps the field qdrant.url; this rotation sends secret fields alone
-    with pytest.raises(TaskError, match='qdrant.url') as refused:
-        await _call(_conn(), 'update', credentialId='own', secretFields={'qdrant.url': ROTATED})
+    # 'own' keeps the field url, which its type declares plain; this rotation sends secret fields alone
+    with pytest.raises(TaskError, match='url') as refused:
+        await _call(_conn(), 'update', credentialId='own', secretFields={'url': ROTATED})
 
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'secretFields')
     assert keyring.updated == []
@@ -1722,8 +1826,8 @@ async def test_new_secret_fields_naming_a_kept_field_are_refused_naming_it_never
 async def test_partial_updates_apart_from_what_is_kept_go_through_and_only_new_fields_open_the_secret(keyring):
     conn = _conn()
 
-    fields = await _call(conn, 'update', credentialId='own', fields={'qdrant.url': 'https://q2.example.com'})
-    rotated = await _call(conn, 'update', credentialId='own', secretFields={'qdrant.apikey': ROTATED})
+    fields = await _call(conn, 'update', credentialId='own', fields={'url': 'https://q2.example.com'})
+    rotated = await _call(conn, 'update', credentialId='own', secretFields={'apikey': ROTATED})
 
     # The rotation is checked against the fields kept; new fields against the
     # kept secret's names, read once and never answered
@@ -1736,7 +1840,7 @@ async def test_partial_updates_apart_from_what_is_kept_go_through_and_only_new_f
 async def test_new_fields_for_a_credential_not_active_come_with_new_secret_fields(keyring):
     # The keyring opens no secret of a disabled credential, so its names are unknown
     with pytest.raises(TaskError) as refused:
-        await _call(_conn(), 'update', credentialId='own-disabled', fields={'qdrant.url': 'https://q2.example.com'})
+        await _call(_conn(), 'update', credentialId='own-disabled', fields={'url': 'https://q2.example.com'})
 
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
     assert keyring.updated == []
@@ -1745,8 +1849,8 @@ async def test_new_fields_for_a_credential_not_active_come_with_new_secret_field
         _conn(),
         'update',
         credentialId='own-disabled',
-        fields={'qdrant.url': 'https://q2.example.com'},
-        secretFields={'qdrant.apikey': ROTATED},
+        fields={'url': 'https://q2.example.com'},
+        secretFields={'apikey': ROTATED},
     )
     assert [call['row_id'] for call in keyring.updated] == ['own-disabled']
 
@@ -1758,7 +1862,7 @@ async def test_a_credential_not_active_is_refused_before_its_secret_is_asked_for
     monkeypatch.setattr(keyring, 'secret', lambda row_id: (keyring.calls.append(('secret', row_id)), '{"x": "y"}')[1])
 
     with pytest.raises(TaskError) as refused:
-        await _call(_conn(), 'update', credentialId='own-disabled', fields={'qdrant.url': 'https://q2.example.com'})
+        await _call(_conn(), 'update', credentialId='own-disabled', fields={'url': 'https://q2.example.com'})
 
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
     assert [call for call in keyring.calls if call[0] == 'secret'] == []
@@ -1888,7 +1992,7 @@ async def test_an_update_is_refused_when_the_session_changes_while_the_kept_secr
     keyring.secret = signed_in_again
 
     with pytest.raises(PermissionError, match=NOT_YOURS_TO_CHANGE):
-        await _call(conn, 'update', credentialId='own', fields={'qdrant.url': 'https://q2.example.com'})
+        await _call(conn, 'update', credentialId='own', fields={'url': 'https://q2.example.com'})
     assert keyring.updated == []
 
 
@@ -1960,7 +2064,7 @@ async def test_no_answer_holds_a_secret_and_no_subcommand_reads_one(keyring):
         answers.append(await _choose(conn, node_id=f'{scope}_1', **level))
         answers.append(await _call(conn, 'test', credentialId=created['id']))
         answers.append(await _call(conn, 'allow', credentialId=created['id'], scopes=['docs']))
-        answers.append(await _call(conn, 'update', credentialId=created['id'], secretFields={'qdrant.apikey': ROTATED}))
+        answers.append(await _call(conn, 'update', credentialId=created['id'], secretFields={'apikey': ROTATED}))
     answers.append(await _call(conn, 'context'))
     answers.append(await _call(conn, 'types'))
     answers.append(await _call(conn, 'agents'))
@@ -2055,7 +2159,7 @@ async def test_the_file_keyring_lists_changes_and_deletes_through_the_command(fi
     # Listed with the file keyring's times and fields, never a secret
     listed = await _call(conn, 'list')
     assert _ids(listed) == [own['id'], org['id']]
-    assert listed['credentials'][0]['fields'] == {'qdrant.url': 'https://q.example.com', 'scopes': []}
+    assert listed['credentials'][0]['fields'] == {'url': 'https://q.example.com', 'scopes': []}
     assert listed['credentials'][0]['createdAt'].endswith('Z')
     assert all(row['canEdit'] for row in listed['credentials'])
 
@@ -2065,12 +2169,12 @@ async def test_the_file_keyring_lists_changes_and_deletes_through_the_command(fi
         'update',
         credentialId=own['id'],
         name='renamed',
-        secretFields={'qdrant.apikey': ROTATED},
+        secretFields={'apikey': ROTATED},
         status='disabled',
     )
     assert (updated['name'], updated['status']) == ('renamed', 'disabled')
     await _call(conn, 'update', credentialId=own['id'], status='active')
-    assert secret_fields(file_keyring.secret(own['id'])) == {'qdrant.apikey': ROTATED}
+    assert secret_fields(file_keyring.secret(own['id'])) == {'apikey': ROTATED}
     with open(file_keyring.path, encoding='utf-8') as f:
         _no_secret(f.read())
 
@@ -2104,8 +2208,8 @@ async def test_the_file_keyring_never_keeps_a_field_both_secret_and_not_through_
     # New fields naming the sealed field (its value would be kept in the
     # clear), and a rotation naming a field kept in the clear
     for arguments, field in (
-        ({'fields': {'qdrant.url': 'https://q.example.com', 'qdrant.apikey': APIKEY}}, 'fields'),
-        ({'secretFields': {'qdrant.url': ROTATED}}, 'secretFields'),
+        ({'fields': {'url': 'https://q.example.com', 'apikey': APIKEY}}, 'fields'),
+        ({'secretFields': {'url': ROTATED}}, 'secretFields'),
     ):
         with pytest.raises(TaskError) as refused:
             await _call(conn, 'update', credentialId=created['id'], **arguments)
@@ -2114,7 +2218,33 @@ async def test_the_file_keyring_never_keeps_a_field_both_secret_and_not_through_
 
     # Nothing changed, and nothing is in the clear
     [row] = (await _call(conn, 'list'))['credentials']
-    assert row['fields'] == {'qdrant.url': 'https://q.example.com', 'scopes': []}
-    assert secret_fields(file_keyring.secret(created['id'])) == {'qdrant.apikey': APIKEY}
+    assert row['fields'] == {'url': 'https://q.example.com', 'scopes': []}
+    assert secret_fields(file_keyring.secret(created['id'])) == {'apikey': APIKEY}
     with open(file_keyring.path, encoding='utf-8') as f:
         _no_secret(f.read())
+
+
+@pytest.mark.asyncio
+async def test_a_connection_saved_through_the_command_is_one_the_proxy_can_use(file_keyring):
+    """
+    The proxy's own lookup of a row the command kept in the OSS keyring's file: its origin, its key placed, its collection.
+
+    The command keeps the fields under the paths the proxy reads, so the
+    lookup a node's request makes finds where to send and what to place.
+    """
+    conn = _conn()
+    created = await _call(conn, 'create', **_create_args(fields={'url': 'https://q.example.com', 'scopes': ['docs']}))
+    ref = file_keyring.get(created['id'])
+    store = KeyringAccountStore(lambda control_id, node_id: (ref, (), ('docs',)) if node_id == 'qdrant_1' else None)
+    control = '=control/' + 'a' * 32
+
+    grant = await store.lookup(control, 'qdrant_1', 'qdrant')
+
+    assert grant is not None and grant.origin == 'https://q.example.com'
+    assert dict(grant.secrets) == {'apikey': APIKEY} and grant.targets == ('docs',)
+    assert render_auth(credential_types().get('qdrant'), grant).headers == (('api-key', APIKEY),)
+
+    # A rotation through the command is the key the next lookup places
+    await _call(conn, 'update', credentialId=created['id'], secretFields={'apikey': ROTATED})
+    rotated = await store.lookup(control, 'qdrant_1', 'qdrant')
+    assert render_auth(credential_types().get('qdrant'), rotated).headers == (('api-key', ROTATED),)

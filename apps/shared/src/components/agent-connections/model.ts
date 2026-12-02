@@ -30,13 +30,14 @@
 //   - level filtering: a level chooses only among ITS OWN connections;
 //   - resolution, by the server's rule: the connection a node uses for the
 //     person (the first level that chose: own, else home team's, else the
-//     workspace's), whether it can still be used, whether it allows what the
-//     node needs, and the captions that say so;
+//     workspace's), whether it can still be used (active, of the node's
+//     type), whether it allows what the node needs, and the captions that
+//     say so;
 //   - the node panel's sections, its choice draft, dirty state and the
 //     changes Save writes (only the sections the person sees), and the
 //     stacking return (an Add from a section selects the new connection);
-//   - the connection panel's title, footer verbs, field config and the
-//     create / update it sends;
+//   - the connection panel's title, footer verbs, field config, test
+//     verdict and the create / update it sends;
 //   - row words: summary, used-by, status dot, delete confirmation.
 // =============================================================================
 
@@ -45,7 +46,7 @@ import type { ServiceProperty } from 'rocketride';
 import { buildCreateInput } from './connectionForm';
 import { dottedNames, flattenLeaves, getAtPath, selectorBranches, setAtPath } from '../node-config/model';
 import type { IConfigTree } from '../node-config/model';
-import type { IAgent, IAgentConnectionsContext, IAgentNode, IConnection, IConnectionType, ICreateConnectionInput, INodeChoiceChange, INodeChoices, IUpdateConnectionInput, LevelRef } from './api';
+import type { IAgent, IAgentConnectionsContext, IAgentNode, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, INodeChoiceChange, INodeChoices, IUpdateConnectionInput, LevelRef } from './api';
 
 // =============================================================================
 // TYPES
@@ -63,7 +64,7 @@ export interface IResolution {
 export type NodeRowStatus =
 	/** Nothing resolves: the agent cannot run this node for the person. */
 	| { kind: 'not_set' }
-	/** A level chose a connection that can no longer be used; the run is refused until that level chooses again. */
+	/** A level chose a connection that can no longer be used (or is of another type); the run is refused until that level chooses again. */
 	| { kind: 'unusable'; level: LevelRef }
 	/** It resolves, but the connection does not allow every scope the node needs. */
 	| { kind: 'needs_access'; connection: IConnection; missing: string[] }
@@ -101,6 +102,16 @@ export interface IConnectionDot {
 	variant: 'success' | 'warning' | 'error' | 'muted';
 	/** What it means. */
 	title: string;
+}
+
+/** A connection test as the connection panel keeps it: the result, and the form it ran against. */
+export interface ITestRun {
+	/** What the test found. */
+	result: IConnectionTestResult;
+	/** The config the form held. */
+	config: IConfigTree;
+	/** The baseline the form held (a save replaces it). */
+	baseline: object;
 }
 
 /** The connection panel's footer verbs. */
@@ -338,17 +349,20 @@ export function deleteConfirmMessage(connection: IConnection): string {
 // =============================================================================
 
 /**
- * The connection a chosen id names, when it can be used now: listed (the
- * caller sees every level of their ladder) and active. The server refuses a
- * run whose chosen connection is deleted, disabled or needs a new sign-in.
+ * The connection a chosen id names, when a node of a type can use it now:
+ * listed (the caller sees every level of their ladder), active, and of the
+ * node's type. The server (`select_account`) refuses a run whose chosen
+ * connection is deleted, disabled, needs a new sign-in or is of another type
+ * (a node whose type changed keeps the choice made under the old one).
  *
  * @param connectionId - The id a level chose, if any.
  * @param byId - Connections by id.
+ * @param type - The node's credential type.
  * @returns The connection, or undefined when none is chosen or it cannot be used.
  */
-export function usableConnection(connectionId: string | undefined, byId: ReadonlyMap<string, IConnection>): IConnection | undefined {
+export function usableConnection(connectionId: string | undefined, byId: ReadonlyMap<string, IConnection>, type: string): IConnection | undefined {
 	const connection = connectionId ? byId.get(connectionId) : undefined;
-	return connection && connection.status === 'active' ? connection : undefined;
+	return connection && connection.status === 'active' && connection.type === type ? connection : undefined;
 }
 
 /**
@@ -377,11 +391,12 @@ export function decidingChoice(choices: INodeChoices, ctx: IAgentConnectionsCont
  * @param choices - The node's choices.
  * @param ctx - The caller.
  * @param byId - Connections by id.
+ * @param type - The node's credential type.
  * @returns The resolution, or null when nothing resolves.
  */
-export function resolveChoices(choices: INodeChoices, ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>): IResolution | null {
+export function resolveChoices(choices: INodeChoices, ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>, type: string): IResolution | null {
 	const deciding = decidingChoice(choices, ctx);
-	const connection = deciding ? usableConnection(deciding.connectionId, byId) : undefined;
+	const connection = deciding ? usableConnection(deciding.connectionId, byId, type) : undefined;
 	return deciding && connection ? { level: deciding.level, connection } : null;
 }
 
@@ -448,7 +463,7 @@ export function nodeRowStatus(node: IAgentNode, ctx: IAgentConnectionsContext, b
 	// Nothing chosen; a choice that can no longer be used; one without the node's access; or set, with whence
 	const deciding = decidingChoice(node.choices, ctx);
 	if (!deciding) return { kind: 'not_set' };
-	const resolved = resolveChoices(node.choices, ctx, byId);
+	const resolved = resolveChoices(node.choices, ctx, byId, node.type);
 	if (!resolved) return { kind: 'unusable', level: deciding.level };
 	const missing = missingScopes(resolved.connection, node);
 	if (missing.length > 0) return { kind: 'needs_access', connection: resolved.connection, missing };
@@ -589,12 +604,13 @@ export function withChoice(draft: ChoiceDraft, key: string, connectionId: string
  * @param draft - The draft.
  * @param ctx - The caller.
  * @param byId - Connections by id.
+ * @param type - The node's credential type.
  * @returns The caption, or null when the section has chosen a connection.
  */
-export function sectionCaption(section: INodePanelSection, draft: ChoiceDraft, ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>): ICaption | null {
+export function sectionCaption(section: INodePanelSection, draft: ChoiceDraft, ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>, type: string): ICaption | null {
 	// Step 1: a section with a usable connection of its own says nothing; one that can no longer be used says so
 	const own = draft[section.key];
-	if (own) return usableConnection(own, byId) ? null : { text: UNUSABLE_CAPTION, bad: true };
+	if (own) return usableConnection(own, byId, type) ? null : { text: UNUSABLE_CAPTION, bad: true };
 	if (section.level.kind === 'org') return { text: 'No workspace connection is set for this node.', bad: false };
 
 	// Step 2: what its default falls to: Me → home team, then the workspace; a team → the workspace.
@@ -602,7 +618,7 @@ export function sectionCaption(section: INodePanelSection, draft: ChoiceDraft, c
 	const chain = section.level.kind === 'user' && ctx.homeTeam ? [`team:${ctx.homeTeam.id}`, 'org'] : ['org'];
 	for (const key of chain) {
 		if (!draft[key]) continue;
-		const connection = usableConnection(draft[key], byId);
+		const connection = usableConnection(draft[key], byId, type);
 		const whose = key === 'org' ? 'the workspace' : `the ${teamName(ctx, key.slice(5))} team`;
 		if (!connection) return { text: `The connection ${whose} chose can no longer be used.`, bad: section.level.kind === 'user' };
 		return { text: `That is ${connection.name}, ${whose}'s connection.`, bad: false };
@@ -623,10 +639,24 @@ export function sectionCaption(section: INodePanelSection, draft: ChoiceDraft, c
  */
 export function sectionMissing(section: INodePanelSection, draft: ChoiceDraft, node: IAgentNode, byId: ReadonlyMap<string, IConnection>): { connection: IConnection; missing: string[] } | null {
 	// Only the section's OWN choice is checked: an inherited one is its owner's to allow
-	const connection = usableConnection(draft[section.key], byId);
+	const connection = usableConnection(draft[section.key], byId, node.type);
 	if (!connection) return null;
 	const missing = missingScopes(connection, node);
 	return missing.length > 0 ? { connection, missing } : null;
+}
+
+/**
+ * The connections the node panel added that the page's list does not hold
+ * yet. Once the list holds one, the list speaks for it and the panel's copy
+ * retires, so a later list without it (deleted elsewhere) cannot bring it back.
+ *
+ * @param added - The connections the panel added.
+ * @param connections - The page's list.
+ * @returns The added ones the list has not held yet.
+ */
+export function unlistedAdditions(added: readonly IConnection[], connections: readonly IConnection[]): IConnection[] {
+	const listed = new Set(connections.map((connection) => connection.id));
+	return added.filter((extra) => !listed.has(extra.id));
 }
 
 // =============================================================================
@@ -688,6 +718,21 @@ export function configOfConnection(connection: IConnection | undefined, fields: 
  */
 export function connectionDraftDirty(name: string, config: IConfigTree, initialName: string, initialConfig: IConfigTree): boolean {
 	return name !== initialName || JSON.stringify(config) !== JSON.stringify(initialConfig);
+}
+
+/**
+ * The test verdict the connection panel shows: a run's result only while the
+ * form is the one it ran against. Every edit to the fields is a new config
+ * and every save a new baseline, so either retires the verdict, and a key
+ * typed or saved after a passing test never sits beside that pass.
+ *
+ * @param run - The last test: its result, and the config and baseline it ran against.
+ * @param config - The config now.
+ * @param baseline - The baseline now.
+ * @returns The result to show, or null.
+ */
+export function shownVerdict(run: ITestRun | null, config: IConfigTree, baseline: object): IConnectionTestResult | null {
+	return run && run.config === config && run.baseline === baseline ? run.result : null;
 }
 
 /**

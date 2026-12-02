@@ -215,6 +215,8 @@ export function connectionFromRecord(record: CredentialRecord, types: readonly I
 		ownerName: record.scopeName,
 		origin: record.origin,
 		fields: { ...record.fields },
+		// The type's declared secrets: the server refuses a secret name its type does not declare,
+		// and a create without a required one, so a record holds no other name and every required one
 		secretsSet: secretPathsOf(record.type, types),
 		grants: [...(record.scopes ?? [])],
 		status: record.status,

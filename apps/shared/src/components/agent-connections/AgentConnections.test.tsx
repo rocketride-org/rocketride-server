@@ -34,7 +34,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import type { IConnection } from './api';
-import { AgentConnectionsPage, agentConnectionsSource } from './AgentConnectionsSettings';
+import { AgentConnectionsPage, agentConnectionsSource, onIdentityEvents } from './AgentConnectionsSettings';
+import type { IIdentityEvents } from './AgentConnectionsSettings';
 import { AgentPageView } from './AgentPage';
 import { ConnectionPanel } from './ConnectionPanel';
 import type { IConnectionActions } from './ConnectionPanel';
@@ -269,6 +270,16 @@ test('an agent page says when a chosen connection can no longer be used, and whe
 	assert.match(markup, /2 nodes need attention/);
 });
 
+test('an agent page does not count a choice of another type as ready', async () => {
+	// The node now declares Qdrant; the person's choice is still their OpenAI key
+	const rag = agent('My Rag');
+	const retyped = { ...rag, nodes: rag.nodes.map((node) => (node.nodeId === 'r6' ? { ...node, type: 'qdrant', choices: { user: 'c6', teams: {} } } : node)) };
+	const markup = text(renderToStaticMarkup(<AgentPageView agent={retyped} ctx={CALLERS.admin} connections={await connectionsFor('admin')} types={TYPES} onEdit={() => undefined} />));
+	assert.match(markup, /Not set: the connection you chose can no longer be used/);
+	assert.match(markup, /1 node needs attention/);
+	assert.doesNotMatch(markup, /Ready to run/);
+});
+
 // =============================================================================
 // THE GROUP: PILLS, LANDING STATES, THE SOURCE
 // =============================================================================
@@ -308,4 +319,30 @@ test('the source gives the group at order 25, with counts, stable between change
 		],
 	);
 	assert.ok(sections.every((section) => section.icon !== undefined));
+});
+
+test('the group reloads on a connect as well as on an account update, and stops listening to both', () => {
+	// A connection manager that records its listeners
+	const handlers = new Map<string, Set<() => void>>();
+	const manager: IIdentityEvents = {
+		on(event, handler) {
+			if (!handlers.has(event)) handlers.set(event, new Set());
+			handlers.get(event)!.add(handler);
+			return () => handlers.get(event)?.delete(handler);
+		},
+	};
+	const emit = (event: string): void => handlers.get(event)?.forEach((handler) => handler());
+	let calls = 0;
+	const off = onIdentityEvents(manager, () => calls++);
+
+	// A connect with no account update still reloads; so does an account update
+	emit('shell:connected');
+	emit('shell:accountUpdate');
+	assert.equal(calls, 2);
+
+	// Unsubscribed: neither reaches it
+	off();
+	emit('shell:connected');
+	emit('shell:accountUpdate');
+	assert.equal(calls, 2);
 });

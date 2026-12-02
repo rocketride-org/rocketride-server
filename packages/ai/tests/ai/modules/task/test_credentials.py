@@ -170,7 +170,7 @@ class _Keyring:
         raise AssertionError('a control never reads a secret: only the proxy does')
 
     def choice(self, *, org_id, owner_kind, owner_id, pipeline_key, node_id):
-        self._note('choice', owner_kind=owner_kind, owner_id=owner_id, node_id=node_id)
+        self._note('choice', owner_kind=owner_kind, owner_id=owner_id, pipeline_key=pipeline_key, node_id=node_id)
         chosen = self.choices.get((org_id, owner_kind, owner_id, pipeline_key, node_id))
         return chosen or (self.everyone if owner_kind == 'user' else None)
 
@@ -560,8 +560,8 @@ async def test_with_no_choice_of_their_own_the_home_teams_is_used_then_the_orgs(
     assert await select_account(_control(), 'store_1', DECL) == OTHER_ROW
     # Each level is asked for its own choice, under the run's key
     assert ladder.named('choice')[-2:] == [
-        {'owner_kind': 'user', 'owner_id': 'user-a', 'node_id': 'store_1'},
-        {'owner_kind': 'team', 'owner_id': 'team-1', 'node_id': 'store_1'},
+        {'owner_kind': 'user', 'owner_id': 'user-a', 'pipeline_key': DEV_KEY, 'node_id': 'store_1'},
+        {'owner_kind': 'team', 'owner_id': 'team-1', 'pipeline_key': DEV_KEY, 'node_id': 'store_1'},
     ]
 
 
@@ -795,6 +795,23 @@ async def test_a_store_that_keeps_no_titles_is_not_written_again_for_them(stores
     assert len(keyring.named('put_requirements')) == 1
 
 
+@pytest.mark.asyncio
+async def test_the_same_nodes_in_another_order_are_recorded_again(stores, keyring):
+    """``agents`` lists a pipeline's nodes in the order recorded: a reorder alone is a change, a dropped title none."""
+    keyring.needs[('org-1', DEV_KEY, 'user-a')] = [
+        {'node_id': 'store_1', 'type': 'qdrant', 'scopes': ['read', 'docs']},
+        {'node_id': 'store_2', 'type': 'qdrant', 'scopes': ['read', 'docs']},
+    ]
+    in_order = [_need('store_1', ('read', 'docs'), 'First'), _need('store_2', ('read', 'docs'), 'Second')]
+
+    await record_requirements('org-1', DEV_KEY, in_order, 'user-a')
+    assert keyring.named('put_requirements') == []
+
+    await record_requirements('org-1', DEV_KEY, in_order[::-1], 'user-a')
+    assert len(keyring.named('put_requirements')) == 1
+    assert [node['node_id'] for node in keyring.needs[('org-1', DEV_KEY, 'user-a')]] == ['store_2', 'store_1']
+
+
 def test_a_validated_pipelines_requirements_are_read_from_its_components_as_submitted(stores):
     pipeline = _stored(
         {**_node('store_1', collection='${ROCKETRIDE_COLLECTION}'), 'name': 'Knowledge base'},
@@ -908,9 +925,10 @@ async def test_two_callers_with_a_credential_share_the_engine_and_never_the_key(
     index = a.index_map.to_index('store_1')
     assert a.caller_config()[index]['credential']['control'] == a.control_id
     assert b.caller_config()[index]['credential']['control'] == b.control_id
-    # Each caller's own choice is read under the publication's registry name
-    asked = [call['owner_id'] for call in keyring.named('choice')]
-    assert asked == ['user-a', 'user-b'] and ('org-1', 'acme.docBrain') in keyring.needs
+    # Each caller's own choice is read under the publication's registry name, the key its requirements are under
+    asked = [(call['owner_id'], call['pipeline_key']) for call in keyring.named('choice')]
+    assert asked == [('user-a', 'acme.docBrain'), ('user-b', 'acme.docBrain')]
+    assert ('org-1', 'acme.docBrain') in keyring.needs
 
 
 @pytest.mark.asyncio

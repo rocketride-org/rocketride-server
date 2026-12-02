@@ -45,7 +45,7 @@ import { credentialTypeLabel, errorMessage } from './connectionForm';
 import type { IAgent, IAgentConnectionsContext, IAgentNode, IConnection, IConnectionType, INodeChoiceChange } from './api';
 import { ConnectionPanel, RECORD_PANEL_WIDTH } from './ConnectionPanel';
 import type { IConnectionActions } from './ConnectionPanel';
-import { connectionIndex, connectionSummary, connectionsOwnedBy, draftChanges, draftDirty, draftOf, nodePanelSections, rebaseDraft, scopeWords, sectionCaption, sectionMissing, withChoice } from './model';
+import { connectionIndex, connectionSummary, connectionsOwnedBy, draftChanges, draftDirty, draftOf, nodePanelSections, rebaseDraft, scopeWords, sectionCaption, sectionMissing, unlistedAdditions, withChoice } from './model';
 import type { ChoiceDraft, INodePanelSection } from './model';
 import { TypeTile } from './TypeTile';
 
@@ -178,10 +178,17 @@ export function NodePanel({ agent, node, ctx, connections, types, actions, onClo
 	const [error, setError] = useState<string | null>(null);
 	const [confirmDiscard, setConfirmDiscard] = useState(false);
 
-	// Every connection by id, the ones just added included
-	const all = useMemo(() => [...connections, ...added.filter((extra) => !connections.some((listed) => listed.id === extra.id))], [connections, added]);
+	// Every connection by id, the ones just added and not listed yet included
+	const all = useMemo(() => [...connections, ...unlistedAdditions(added, connections)], [connections, added]);
 	const byId = useMemo(() => connectionIndex(all), [all]);
 	const dirty = draftDirty(draft, saved);
+
+	// Once the page's list holds an added connection the list speaks for it: the copy here retires,
+	// so a later load without it (deleted elsewhere) does not bring it back
+	useEffect(() => {
+		const pending = unlistedAdditions(added, connections);
+		if (pending.length !== added.length) setAdded(pending);
+	}, [connections, added]);
 
 	// New saved choices (after a Save, or another surface's change) rebase the
 	// draft: untouched sections follow them, edited ones keep the edit
@@ -281,7 +288,7 @@ export function NodePanel({ agent, node, ctx, connections, types, actions, onClo
 					// The level's own connections only, its live caption, and any missing access
 					const own = connectionsOwnedBy(all, node.type, section.level);
 					const value = draft[section.key] ?? '';
-					const caption = sectionCaption(section, draft, ctx, byId);
+					const caption = sectionCaption(section, draft, ctx, byId, node.type);
 					const missing = sectionMissing(section, draft, node, byId);
 					return (
 						<div key={section.key} style={styles.section(index === 0)}>

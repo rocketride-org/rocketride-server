@@ -29,7 +29,14 @@
 // behaviour:
 //   - a level is written only by whoever may write it: the person their own,
 //     a team its admins, the workspace its admins;
-//   - a level chooses only among its OWN connections of the node's type;
+//   - the caller lists their own connections, their home team's and
+//     administered teams', and the workspace's, never another team's;
+//   - a level chooses only among its OWN connections of the node's type, and
+//     an id that names no connection is refused;
+//   - a `scopes` field and what a connection allows (`grants`) stay one list:
+//     a create or update that lists scopes sets both (an empty list allows
+//     none), an update that lists none keeps both, and allow widens both; a
+//     create that lists none has no grants (nothing is taken as missing);
 //   - deleting a connection sends every choice of it back to its default;
 //   - `usedBy` counts the choices, at every level, that name a connection;
 //   - names follow the keyring's rule; secrets are kept apart and never
@@ -100,6 +107,9 @@ const DEFAULT_CONTEXT: IAgentConnectionsContext = {
 /** How many trailing characters of a secret the hint keeps. */
 const HINT_LENGTH = 4;
 
+/** The field a type with scopes lists what a connection allows in (the server keeps it as the row's scopes). */
+const SCOPES_FIELD = 'scopes';
+
 // =============================================================================
 // HELPERS
 // =============================================================================
@@ -124,6 +134,18 @@ function levelRefusal(level: LevelRef): string {
 function hintOf(secrets: Record<string, string>): string | undefined {
 	const first = Object.values(secrets).find((value) => value.length > HINT_LENGTH);
 	return first ? first.slice(-HINT_LENGTH) : undefined;
+}
+
+/**
+ * The scopes a connection's fields list: what a connection of a type with
+ * scopes allows.
+ *
+ * @param fields - The non-secret fields.
+ * @returns The names (an empty list allows none), or undefined when the fields list none.
+ */
+function scopesField(fields: Record<string, unknown>): string[] | undefined {
+	const listed = fields[SCOPES_FIELD];
+	return Array.isArray(listed) ? listed.filter((scope): scope is string => typeof scope === 'string') : undefined;
 }
 
 /**
@@ -181,6 +203,9 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 	/** The owner's display name for a level. */
 	const ownerName = (level: LevelRef): string => (level.kind === 'user' ? ctx.user.name : levelHeading(level, ctx).replace(/^(Team|Workspace) /, ''));
 
+	/** Whether the caller sees a level's connections: a team's only as its member (home team) or its admin. */
+	const visible = (level: LevelRef): boolean => level.kind !== 'team' || ctx.homeTeam?.id === level.teamId || ctx.teamsAdministered.some((team) => team.id === level.teamId);
+
 	return {
 		async context() {
 			return copy(ctx);
@@ -202,9 +227,12 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 			// Step 2: every change is checked before any applies, so a refusal changes nothing
 			for (const change of changes) {
 				if (!canWriteLevel(change.level, ctx)) throw new Error(levelRefusal(change.level));
-				const row = change.connectionId ? rows.get(change.connectionId) : undefined;
+				// No connection goes back to the default; an id must name one that exists
+				if (!change.connectionId) continue;
+				const row = rows.get(change.connectionId);
+				if (!row) throw new Error(`No connection ${change.connectionId}`);
 				// A level chooses only its own connections of the node's type
-				if (row && (!sameLevel(row.connection.level, change.level) || row.connection.type !== node.type)) throw new Error(`${row.connection.name} cannot be chosen at that level for this node`);
+				if (!sameLevel(row.connection.level, change.level) || row.connection.type !== node.type) throw new Error(`${row.connection.name} cannot be chosen at that level for this node`);
 			}
 
 			// Step 3: apply: a connection, or (null) back to the level's default
@@ -225,7 +253,8 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 		},
 
 		async listConnections() {
-			return [...rows.values()].map(view);
+			// The caller's own, their home team's and administered teams', and the workspace's: never another team's
+			return [...rows.values()].filter((row) => visible(row.connection.level)).map(view);
 		},
 
 		async createConnection(input: ICreateConnectionInput) {
@@ -238,10 +267,11 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 			let id = `conn-${nextId++}`;
 			while (rows.has(id)) id = `conn-${nextId++}`;
 
-			// Step 3: the row; secrets apart, only their paths and a hint on the row
+			// Step 3: the row; secrets apart, only their paths and a hint on the row; the scopes its fields list are what it allows
 			const secrets = { ...input.secretFields };
 			const hint = hintOf(secrets);
-			const connection: IRow['connection'] = { id, type: input.type, name: input.name.trim(), level: copy(input.level), ownerName: ownerName(input.level), origin: input.origin ?? '', fields: copy(input.fields), secretsSet: Object.keys(secrets), status: 'active', ...(hint !== undefined ? { secretHint: hint } : {}) };
+			const scopes = scopesField(input.fields);
+			const connection: IRow['connection'] = { id, type: input.type, name: input.name.trim(), level: copy(input.level), ownerName: ownerName(input.level), origin: input.origin ?? '', fields: copy(input.fields), secretsSet: Object.keys(secrets), status: 'active', ...(hint !== undefined ? { secretHint: hint } : {}), ...(scopes !== undefined ? { grants: scopes } : {}) };
 			const row: IRow = { connection, secrets };
 			rows.set(id, row);
 			return view(row);
@@ -257,7 +287,14 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 			}
 
 			// Step 2: fields replace, named secrets replace and the rest are kept, origin replaces
-			if (changes.fields !== undefined) row.connection.fields = copy(changes.fields);
+			if (changes.fields !== undefined) {
+				// Scopes among the fields replace what it allows; none named keeps it, in the field too (as the server answers it)
+				const fields = copy(changes.fields);
+				const scopes = scopesField(fields);
+				if (scopes !== undefined) row.connection.grants = scopes;
+				else if (scopesField(row.connection.fields) !== undefined) fields[SCOPES_FIELD] = [...(row.connection.grants ?? [])];
+				row.connection.fields = fields;
+			}
 			if (changes.secretFields !== undefined) {
 				row.secrets = { ...row.secrets, ...changes.secretFields };
 				row.connection.secretsSet = Object.keys(row.secrets);
@@ -292,9 +329,10 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 		},
 
 		async allowAccess(connectionId: string, scopes: string[]) {
-			// The grant widens to cover the scopes (the person consented)
+			// The grant widens to cover the scopes (the person consented); fields that list what it allows list the same
 			const row = writable(connectionId);
 			row.connection.grants = [...new Set([...(row.connection.grants ?? []), ...scopes])];
+			if (scopesField(row.connection.fields) !== undefined) row.connection.fields = { ...row.connection.fields, [SCOPES_FIELD]: [...row.connection.grants] };
 			return view(row);
 		},
 

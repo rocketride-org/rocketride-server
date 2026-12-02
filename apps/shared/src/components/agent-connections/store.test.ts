@@ -30,6 +30,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import type { AgentConnectionsApi } from './api';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import { agentSectionId, createAgentConnectionsStore, landingId, serviceSectionId } from './store';
 import { CONNECTIONS, seedFor } from './testSeed';
@@ -115,6 +116,76 @@ test('the pill switch returns the pill’s last section, else its first', async 
 	assert.equal(store.setPill('agents'), agentSectionId('dev:rag/my-rag.pipe'));
 	assert.equal(store.setPill('services'), serviceSectionId('qdrant'));
 	assert.equal(store.getState().pill, 'services');
+});
+
+test('a reload with no server supersedes a load still in flight', async () => {
+	// A load whose reads wait until released
+	const seeded = createMemoryAgentConnectionsApi(seedFor('admin'));
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const slow: AgentConnectionsApi = {
+		...seeded,
+		context: async () => {
+			await gate;
+			return seeded.context();
+		},
+	};
+	let api: AgentConnectionsApi | null = slow;
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	const inFlight = store.reload();
+	// The server goes; the reload that says so wins over the one still reading
+	api = null;
+	await store.reload();
+	release();
+	await inFlight;
+	assert.equal(store.getState().phase, 'offline');
+	assert.equal(store.getState().data, null);
+});
+
+test('an identity change drops the last identity’s data before it reloads; an ordinary reload keeps it', async () => {
+	// A store whose identity changes when the test says so
+	const seeded = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const failing: AgentConnectionsApi = {
+		...seeded,
+		context: async () => {
+			throw new Error('Session expired');
+		},
+	};
+	let api: AgentConnectionsApi | null = seeded;
+	const identity: { changed: (() => void) | null } = { changed: null };
+	const store = createAgentConnectionsStore({
+		getApi: () => api,
+		onIdentityChange: (listener) => {
+			identity.changed = listener;
+			return () => {
+				identity.changed = null;
+			};
+		},
+	});
+	const stop = store.subscribe(() => undefined);
+	await store.reload();
+	const titles = store.entries().map((entry) => entry.title);
+	assert.deepEqual(titles, ['Docs search', 'Email pipeline', 'My Rag', 'Sales report']);
+
+	// An ordinary reload that fails keeps what is on screen, with why
+	api = failing;
+	await store.reload();
+	assert.equal(store.getState().phase, 'error');
+	assert.deepEqual(store.entries().map((entry) => entry.title), titles);
+
+	// A new identity whose load fails lists nothing of the last one
+	assert.ok(identity.changed);
+	identity.changed();
+	assert.equal(store.getState().data, null);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(store.getState().phase, 'error');
+	assert.deepEqual(store.entries().map((entry) => entry.title), ['Not available']);
+
+	// The last listener stops listening for identity changes
+	stop();
+	assert.equal(identity.changed, null);
 });
 
 test('a change through the store reloads it, so the counts follow', async () => {

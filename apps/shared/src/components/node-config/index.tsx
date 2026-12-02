@@ -48,7 +48,7 @@ export { OAuthEnvProvider, useOAuthEnv } from './OAuthEnvContext';
 export type { IOAuthEnv } from './OAuthEnvContext';
 export { getAtPath, setAtPath, deleteAtPath, clearSecure, splitPath, dottedNames, flattenLeaves, effectiveValue, hasConfigurableSchema, constantMarkers, paramDescriptor, isSelector, isGroup, leafKind, enumOptions, enumValues, isStoredSecurely } from './model';
 export type { IConfigTree, INodeSchema, ILeafEntry, LeafKind } from './model';
-export { validateConfig, validateLeafValue, validateLeafAt } from './validate';
+export { validateConfig, validateLeafValue, validateLeafAt, withoutStaleCredentialValues } from './validate';
 export type { IConfigProblem } from './validate';
 export { PUBLIC_NAME_PATTERN, publicNameProblem, describeParam } from './widgets/ExposeNameDialog';
 export { oauthProviderOf } from './widgets/OAuthWidget';

@@ -23,8 +23,9 @@
 /**
  * node:test suite for a node's `credentials` block: reading it, the paths its
  * fields occupy, keeping them out of the node's properties and parameters,
- * out of validation, and out of the rendered node form. Run via
- * `./builder shared:test`.
+ * out of validation, and out of the rendered node form; and a value left
+ * under one of them, which a save passes over and conversion still sees. Run
+ * via `./builder shared:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -33,11 +34,12 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ServiceProperty } from 'rocketride';
 
+import { unknownConfigKeyNodes } from '../../tools/pipelines/convertOnOpen';
 import { credentialFieldPaths, credentialFieldSchema, credentialsDeclOf, withoutCredentialFields } from './credentialFields';
 import type { ICredentialsDecl } from './credentialFields';
 import { flattenLeaves } from './model';
 import NodeConfigForm from './NodeConfigForm';
-import { validateConfig } from './validate';
+import { isStaleCredentialValue, validateConfig, withoutStaleCredentialValues } from './validate';
 
 
 // =============================================================================
@@ -170,6 +172,52 @@ test("the validator leaves a credential's fields out, for the form and for a raw
 	// A value still stored under a credential field is not the node's: an unknown key, as the server sees it
 	const stale = validateConfig({ properties: NODE_PROPERTIES, credentials: QDRANT }, { collection: 'tickets', apikey: 'k' });
 	assert.deepEqual(stale.map((problem) => [problem.path, problem.unknownKey]), [['apikey', true]]);
+});
+
+// =============================================================================
+// A VALUE LEFT UNDER A CREDENTIAL'S FIELD
+// =============================================================================
+
+test("a value left under a credential's field does not keep the node's own fields from saving", () => {
+	const schema = { properties: NODE_PROPERTIES, credentials: QDRANT };
+	const config = { collection: 'renamed', url: 'http://qdrant:6333' };
+
+	// The form's submit gate: the only problem is the leftover, which it passes over
+	const problems = validateConfig(schema, config);
+	assert.deepEqual(problems.map((problem) => [problem.path, problem.unknownKey]), [['url', true]]);
+	assert.deepEqual(problems.filter((problem) => !isStaleCredentialValue(schema, problem)), []);
+
+	// The server is asked about the config without it, which resolves; the node keeps it
+	const checked = withoutStaleCredentialValues(schema, config);
+	assert.deepEqual(checked, { collection: 'renamed' });
+	assert.deepEqual(validateConfig(schema, checked), []);
+	assert.deepEqual(config, { collection: 'renamed', url: 'http://qdrant:6333' });
+
+	// A real mistake beside it still blocks, and still reaches the server
+	const mistake = { collection: 'renamed', url: 'http://qdrant:6333', bogus: 1 };
+	const blocking = validateConfig(schema, mistake).filter((problem) => !isStaleCredentialValue(schema, problem));
+	assert.deepEqual(blocking.map((problem) => problem.path), ['bogus']);
+	assert.deepEqual(withoutStaleCredentialValues(schema, mistake), { collection: 'renamed', bogus: 1 });
+
+	// Without a credentials block the same key is just unknown: it blocks, and the server sees it
+	const plain = { properties: [{ name: 'collection', type: 'string', path: 'collection' }] as ServiceProperty[] };
+	const unknown = validateConfig(plain, { collection: 'renamed', url: 'x' });
+	assert.deepEqual(unknown.map((problem) => problem.path), ['url']);
+	assert.equal(isStaleCredentialValue(plain, unknown[0]), false);
+	assert.deepEqual(withoutStaleCredentialValues(plain, { collection: 'renamed', url: 'x' }), { collection: 'renamed', url: 'x' });
+
+	// A config with nothing left over is returned as is
+	const untouched = { collection: 'renamed' };
+	assert.equal(withoutStaleCredentialValues(schema, untouched), untouched);
+});
+
+test("a value left under a credential's field still starts the conversion", () => {
+	const schema = { properties: NODE_PROPERTIES, credentials: QDRANT };
+	const nodes = [
+		{ id: 'stale_1', provider: 'store_qdrant', config: { collection: 'renamed', url: 'http://qdrant:6333' } },
+		{ id: 'clean_1', provider: 'store_qdrant', config: { collection: 'renamed' } },
+	];
+	assert.deepEqual(unknownConfigKeyNodes(nodes, { store_qdrant: schema }), ['stale_1']);
 });
 
 // =============================================================================

@@ -23,7 +23,8 @@
 /**
  * node:test suite for the settings page's registered section sources and its
  * nav builder: a source is attached only while a page listens, a replace
- * keeps one source per id, the merged snapshot is stable between changes,
+ * keeps one source per id, an unregister removes only its own registration
+ * (even of a source registered twice), the merged snapshot is stable between changes,
  * and the nav carries counts, severity and icons with a group total.
  * Run via `./builder shell:test`.
  */
@@ -127,6 +128,34 @@ test('registering the same id replaces the source; the snapshot is stable betwee
 	// Unregistering removes its sections
 	unregister();
 	assert.deepEqual(getRegisteredSettingsSections().map((s) => s.id), []);
+	unsubscribe();
+});
+
+test('an unregister removes only its own registration, also when one source registers twice', () => {
+	const unsubscribe = onRegisteredSettingsSectionsChanged(() => undefined);
+
+	// One source object, two owners: the older owner's cleanup leaves the newer registration
+	const shared = testSource('twice', [section('mine')]);
+	const older = registerSettingsSections(shared);
+	const newer = registerSettingsSections(shared);
+	older();
+	assert.deepEqual(getRegisteredSettingsSections().map((s) => s.id), ['mine']);
+	assert.equal(shared.attached(), 1);
+	newer();
+	assert.deepEqual(getRegisteredSettingsSections().map((s) => s.id), []);
+	assert.equal(shared.attached(), 0);
+
+	// A different source of the same id replaces as before: the replaced one's cleanup removes nothing
+	const first = testSource('swap', [section('first')]);
+	const second = testSource('swap', [section('second')]);
+	const unregisterFirst = registerSettingsSections(first);
+	const unregisterSecond = registerSettingsSections(second);
+	unregisterFirst();
+	assert.deepEqual(getRegisteredSettingsSections().map((s) => s.id), ['second']);
+	assert.equal(second.attached(), 1);
+	unregisterSecond();
+	assert.deepEqual(getRegisteredSettingsSections().map((s) => s.id), []);
+
 	unsubscribe();
 });
 

@@ -58,6 +58,8 @@ import {
 	resolveChoices,
 	sectionCaption,
 	sectionMissing,
+	shownVerdict,
+	unlistedAdditions,
 	unusableWords,
 	usedByWords,
 	withChoice,
@@ -151,15 +153,28 @@ test('the first level that chose decides, as in a run: a connection gone or not 
 	// The team chose c7 and the workspace c8: with c7 gone the workspace's is NOT used
 	const noTeamKey = connectionIndex(CONNS.filter((connection) => connection.id !== 'c7'));
 	assert.equal(nodeRowStatus(node('My Rag', 'r6'), CALLERS.admin, noTeamKey).kind, 'unusable');
-	assert.equal(resolveChoices(node('My Rag', 'r6').choices, CALLERS.admin, noTeamKey), null);
+	assert.equal(resolveChoices(node('My Rag', 'r6').choices, CALLERS.admin, noTeamKey, 'openai'), null);
 	// A disabled connection is as unusable as a deleted one, and counts as a node needing attention
 	const disabled = connectionIndex(CONNS.map((connection) => (connection.id === 'c7' ? { ...connection, status: 'disabled' as const } : connection)));
 	assert.equal(nodeRowStatus(node('My Rag', 'r6'), CALLERS.admin, disabled).kind, 'unusable');
 	assert.equal(agentProblemCount(AGENTS.find((agent) => agent.name === 'My Rag')!, CALLERS.admin, disabled), 1);
 	// The captions say so: under the section that chose it, and under Me, whose default it is
 	const draft = draftOf(node('My Rag', 'r6').choices);
-	assert.deepEqual(sectionCaption(section('admin', `team:${DEV.id}`), draft, CALLERS.admin, disabled), { text: UNUSABLE_CAPTION, bad: true });
-	assert.deepEqual(sectionCaption(section('admin', 'user'), draft, CALLERS.admin, disabled), { text: 'The connection the Development team chose can no longer be used.', bad: true });
+	assert.deepEqual(sectionCaption(section('admin', `team:${DEV.id}`), draft, CALLERS.admin, disabled, 'openai'), { text: UNUSABLE_CAPTION, bad: true });
+	assert.deepEqual(sectionCaption(section('admin', 'user'), draft, CALLERS.admin, disabled, 'openai'), { text: 'The connection the Development team chose can no longer be used.', bad: true });
+});
+
+test('a choice of a connection of another type is unusable, as the run holds it', () => {
+	// The node now declares Qdrant; the person's choice is still their OpenAI key, active and unscoped
+	const retyped: IAgentNode = { ...node('My Rag', 'r6'), type: 'qdrant', choices: { user: 'c6', teams: {} } };
+	assert.deepEqual(nodeRowStatus(retyped, CALLERS.admin, BY_ID), { kind: 'unusable', level: { kind: 'user' } });
+	assert.equal(resolveChoices(retyped.choices, CALLERS.admin, BY_ID, retyped.type), null);
+	// The header counts it
+	assert.equal(agentProblemCount({ key: 'k', name: 'Retyped', nodes: [retyped] }, CALLERS.admin, BY_ID), 1);
+	// The node panel says the same under Me, and asks no access of a connection that cannot serve the node
+	assert.deepEqual(sectionCaption(section('admin', 'user'), draftOf(retyped.choices), CALLERS.admin, BY_ID, retyped.type), { text: UNUSABLE_CAPTION, bad: true });
+	const signIn = { ...retyped, scopes: ['docs'], choices: { user: 'c1', teams: {} } };
+	assert.equal(sectionMissing(section('admin', 'user'), draftOf(signIn.choices), signIn, BY_ID), null);
 });
 
 test('what a connection allows is the server’s: one that lists nothing allows nothing', () => {
@@ -221,26 +236,26 @@ test("the captions say what each default gives, live from the draft", () => {
 	const draft = draftOf(node('My Rag', 'r3').choices);
 
 	// Me on its default: the home team's choice
-	assert.deepEqual(sectionCaption(section('admin', 'user'), draft, ctx, BY_ID), { text: "That is team-vectors, the Development team's connection.", bad: false });
+	assert.deepEqual(sectionCaption(section('admin', 'user'), draft, ctx, BY_ID, 'qdrant'), { text: "That is team-vectors, the Development team's connection.", bad: false });
 	// A section with its own choice says nothing
-	assert.equal(sectionCaption(section('admin', `team:${DEV.id}`), draft, ctx, BY_ID), null);
+	assert.equal(sectionCaption(section('admin', `team:${DEV.id}`), draft, ctx, BY_ID, 'qdrant'), null);
 	// The workspace on its default
-	assert.deepEqual(sectionCaption(section('admin', 'org'), draft, ctx, BY_ID), { text: 'No workspace connection is set for this node.', bad: false });
+	assert.deepEqual(sectionCaption(section('admin', 'org'), draft, ctx, BY_ID, 'qdrant'), { text: 'No workspace connection is set for this node.', bad: false });
 
 	// Clearing the team's choice in the draft moves Me's caption at once: nothing below, red
 	const cleared = { ...draft, [`team:${DEV.id}`]: '' };
-	assert.deepEqual(sectionCaption(section('admin', 'user'), cleared, ctx, BY_ID), { text: CANT_RUN_CAPTION, bad: true });
-	assert.deepEqual(sectionCaption(section('admin', `team:${DEV.id}`), cleared, ctx, BY_ID), { text: 'The workspace has none set either.', bad: false });
+	assert.deepEqual(sectionCaption(section('admin', 'user'), cleared, ctx, BY_ID, 'qdrant'), { text: CANT_RUN_CAPTION, bad: true });
+	assert.deepEqual(sectionCaption(section('admin', `team:${DEV.id}`), cleared, ctx, BY_ID, 'qdrant'), { text: 'The workspace has none set either.', bad: false });
 
 	// With a workspace choice instead, both fall to it
 	const workspace = { ...cleared, org: 'c5' };
-	assert.deepEqual(sectionCaption(section('admin', 'user'), workspace, ctx, BY_ID), { text: "That is archive-vectors, the workspace's connection.", bad: false });
-	assert.deepEqual(sectionCaption(section('admin', `team:${DEV.id}`), workspace, ctx, BY_ID), { text: "That is archive-vectors, the workspace's connection.", bad: false });
+	assert.deepEqual(sectionCaption(section('admin', 'user'), workspace, ctx, BY_ID, 'qdrant'), { text: "That is archive-vectors, the workspace's connection.", bad: false });
+	assert.deepEqual(sectionCaption(section('admin', `team:${DEV.id}`), workspace, ctx, BY_ID, 'qdrant'), { text: "That is archive-vectors, the workspace's connection.", bad: false });
 });
 
 test("a member's Me caption reads the home team's saved choice they cannot see", () => {
 	const draft = draftOf(node('My Rag', 'r6').choices);
-	assert.deepEqual(sectionCaption(section('member', 'user'), draft, CALLERS.member, BY_ID), { text: "That is team-key, the Development team's connection.", bad: false });
+	assert.deepEqual(sectionCaption(section('member', 'user'), draft, CALLERS.member, BY_ID, 'openai'), { text: "That is team-key, the Development team's connection.", bad: false });
 });
 
 test('a chosen connection missing the node’s access says so in its section', () => {
@@ -283,6 +298,21 @@ test('new saved choices rebase the draft: untouched follow, edited keep', () => 
 	assert.deepEqual(rebaseDraft(draft, previous, { ...previous, org: 'w' }), { user: 'mine', org: 'w', 'team:a': 'x' });
 });
 
+test('a connection the node panel added retires once the page lists it', () => {
+	const ids = (connections: IConnection[]): string[] => connections.map((connection) => connection.id);
+	const added = [
+		{ ...BY_ID.get('c3')!, id: 'new-1' },
+		{ ...BY_ID.get('c3')!, id: 'new-2' },
+	];
+	// Not listed yet: both are the panel's
+	assert.deepEqual(ids(unlistedAdditions(added, CONNS)), ['new-1', 'new-2']);
+	// The list holds one: the list speaks for it
+	const kept = unlistedAdditions(added, [...CONNS, added[0]]);
+	assert.deepEqual(ids(kept), ['new-2']);
+	// A later list without it (deleted elsewhere) cannot bring it back
+	assert.deepEqual(ids(unlistedAdditions(kept, CONNS)), ['new-2']);
+});
+
 // =============================================================================
 // THE CONNECTION PANEL
 // =============================================================================
@@ -300,6 +330,19 @@ test('the form is dirty on a name or field change, not on opening', () => {
 	assert.equal(connectionDraftDirty('prod-vectors', config, 'prod-vectors', config), false);
 	assert.equal(connectionDraftDirty('prod-vectors-2', config, 'prod-vectors', config), true);
 	assert.equal(connectionDraftDirty('prod-vectors', { ...config, url: 'https://other:6333' }, 'prod-vectors', config), true);
+});
+
+test('a test verdict shows only while the form is the one it ran against', () => {
+	const config = { url: 'https://qdrant.acme.io:6333', secureParameters: { secure: ['apikey'] } };
+	const baseline = { name: 'prod-vectors', config, connection: BY_ID.get('c3') };
+	const run = { result: { ok: true, message: 'Connected. The test passed.' }, config, baseline };
+	assert.deepEqual(shownVerdict(run, config, baseline), run.result);
+	assert.equal(shownVerdict(null, config, baseline), null);
+	// A key typed after the test: a new config, even one that reads the same
+	assert.equal(shownVerdict(run, { ...config, apikey: 'new-key-1234' }, baseline), null);
+	assert.equal(shownVerdict(run, { ...config }, baseline), null);
+	// A save: a new baseline, even one that reads the same
+	assert.equal(shownVerdict(run, config, { ...baseline }), null);
 });
 
 test('an edited connection opens with its fields, and its secrets saved securely', () => {

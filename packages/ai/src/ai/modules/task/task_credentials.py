@@ -743,8 +743,8 @@ async def record_requirements(org_id: str, key: str, nodes: List[Dict[str, Any]]
     """
     Record a pipeline's requirements in the keyring, when they differ from what it holds.
 
-    Read first, so a run of a pipeline that did not change writes nothing.
-    Never raises: the requirements are what the Agent Connections screens
+    Read first, so a run of a pipeline that did not change writes nothing:
+    the same nodes, in the same order, needing the same. Never raises: the requirements are what the Agent Connections screens
     list, and neither a run nor a validation fails over them.
 
     A dev pipeline's (:func:`is_dev_key`) are recorded for the person
@@ -770,24 +770,19 @@ async def record_requirements(org_id: str, key: str, nodes: List[Dict[str, Any]]
         recorder = user_id
 
     def record() -> None:
-        # Compared on what the store answers for this recorder: another's rows are theirs
+        # Compared on what the store answers for this recorder: another's rows
+        # are theirs. The store answers them in the order recorded (pipeline
+        # order), which ``agents`` lists them in, so the same nodes in another
+        # order are a change; a display field the store does not keep is none
         held = [
             row
             for row in backend.requirements(org_id=org_id, pipeline_key=key)
             if (row.get('recorded_by') or None) == recorder
         ]
-        if len(held) == len(nodes):
-            by_id = {row.get('node_id'): row for row in held}
-            if all(
-                node['node_id'] in by_id
-                and all(
-                    by_id[node['node_id']][name] == value
-                    for name, value in node.items()
-                    if name in by_id[node['node_id']]
-                )
-                for node in nodes
-            ):
-                return
+        if [row.get('node_id') for row in held] == [node['node_id'] for node in nodes] and all(
+            all(row[name] == value for name, value in node.items() if name in row) for row, node in zip(held, nodes)
+        ):
+            return
         backend.put_requirements(org_id=org_id, pipeline_key=key, nodes=nodes, recorded_by=recorder)
 
     try:

@@ -77,6 +77,13 @@ const listeners = new Set<() => void>();
 /** Each attached source's unsubscribe, while pages are listening. */
 const detachers = new Map<SettingsSectionSource, () => void>();
 
+/**
+ * The token of the live registration of each id. An unregister removes the
+ * source only while its own token is here: a later registration of the id,
+ * even of the same source object, owns it from then on.
+ */
+const owners = new Map<string, symbol>();
+
 /** The merged sections, rebuilt lazily after a change. */
 let snapshot: readonly SettingsRichSection[] = [];
 
@@ -124,7 +131,8 @@ function detach(source: SettingsSectionSource): void {
  * that run again on a remount).
  *
  * @param source - The source.
- * @returns Unregister function: removes the source and its sections.
+ * @returns Unregister function: removes the source and its sections, or
+ *   nothing once a later registration of the same id replaced this one.
  */
 export function registerSettingsSections(source: SettingsSectionSource): () => void {
 	// Step 1: replace a source of the same id, or append a new one
@@ -136,12 +144,20 @@ export function registerSettingsSections(source: SettingsSectionSource): () => v
 		sources.push(source);
 	}
 
+	// This registration owns the id until another one replaces it
+	const { id } = source;
+	const token = Symbol(id);
+	owners.set(id, token);
+
 	// Step 2: a page already listening hears this source at once
 	if (listeners.size > 0) attach(source);
 	notify();
 
-	// Step 3: the unregister removes exactly this registration (a replaced one is already gone)
+	// Step 3: the unregister removes exactly this registration; a replaced
+	// one, even by the same source object, no longer owns the id
 	return () => {
+		if (owners.get(id) !== token) return;
+		owners.delete(id);
 		const index = sources.indexOf(source);
 		if (index < 0) return;
 		detach(source);

@@ -89,6 +89,13 @@ connection holds is not answered either: that is knowable only by opening
 its secret, which ``list`` never does. ``update`` opens a kept secret only
 to read its fields' names, so no field ends both secret and not.
 
+A connection's fields and secret fields are named by the paths of its
+type's fields, as ``types`` answers them (``url``, ``apikey``): the names
+the egress proxy reads. ``create`` and ``update`` refuse any other name,
+a secret field sent as a plain one or the reverse, and fields or secret
+fields given without every required one, so no connection is kept that
+the proxy cannot use.
+
 A type with scopes (``<type>.scopes`` among its fields: Qdrant's
 collections) keeps what a connection allows in the row's ``scopes``, the
 one place the egress proxy reads. The form sends them as the field
@@ -520,6 +527,88 @@ def _scoped(kind: str) -> bool:
     """Whether connections of a type hold scopes (the type has a ``scopes`` field): what each allows."""
     ctype = credential_types().get(kind)
     return ctype is not None and ctype.scoped
+
+
+def _served_types() -> Dict[str, Mapping[str, Any]]:
+    """
+    The credential types a connection can be of: each the engine resolved and the egress proxy serves, by name.
+
+    The one reading of them: ``types`` answers their fields, and ``create``
+    and ``update`` take only those fields (:func:`_check_declared`).
+
+    Returns:
+        ``{type: resolved type}`` (``properties``: its expanded fields, each
+        with its ``name`` and ``path``, ``secret`` and ``required`` when so).
+    """
+    served = credential_types()
+    return {
+        name: resolved
+        for name, resolved in load_credential_types().items()
+        if name in served and isinstance(resolved, Mapping)
+    }
+
+
+def _check_declared(
+    kind: str,
+    fields: Optional[Mapping[str, Any]],
+    secrets: Optional[Mapping[str, Any]],
+    *,
+    field: str = 'type',
+) -> None:
+    """
+    Refuse fields a connection of a type does not declare, by the paths the type's fields have.
+
+    The proxy reads a connection's fields and secret by those paths (Qdrant's
+    origin ``$url``, its placement's ``$apikey``), so a field kept under any
+    other name (``qdrant.url``, ``token``) would be listed and chosen, and
+    then refused at every request. Each of ``fields`` and ``secretFields``
+    replaces what the connection held, so each one given holds every field
+    of its kind the type requires; one not given is kept (an update that
+    sends only a rotation keeps the fields).
+
+    Args:
+        kind: The credential type.
+        fields: The non-secret fields given, by path, or None when not given.
+        secrets: The secret fields given, by path, or None when not given.
+        field: The argument a type the proxy does not serve is refused as
+            (``type`` for a create, ``credentialId`` for an update).
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` for a type the proxy does not
+            serve; a name ``fields`` holds that is no non-secret field of the
+            type, or one ``secretFields`` holds that is no secret field; or
+            a required field of either kind left out or empty. The message
+            names the fields, never a value.
+    """
+    if fields is None and secrets is None:
+        return
+    resolved = _served_types().get(kind)
+    if resolved is None:
+        raise _refuse(field, f'{kind} is no credential type this server serves')
+
+    # The type's fields by path, as ``types`` answers them: secret or not, required or not
+    plain: Dict[str, bool] = {}
+    sealed: Dict[str, bool] = {}
+    for prop in resolved.get('properties') or []:
+        if isinstance(prop, Mapping) and isinstance(prop.get('path'), str) and prop['path']:
+            (sealed if prop.get('secret') is True else plain)[prop['path']] = prop.get('required') is True
+
+    for argument, given, declared, what in (
+        ('fields', fields, plain, 'field'),
+        ('secretFields', secrets, sealed, 'secret field'),
+    ):
+        if given is None:
+            continue
+        unknown = sorted(str(name) for name in given if name not in declared)
+        if unknown:
+            takes = ', '.join(declared) or 'none'
+            raise _refuse(
+                argument,
+                f'{argument} names {", ".join(unknown)}: no {what} of a {kind} connection, which takes {takes}',
+            )
+        missing = [name for name, required in declared.items() if required and given.get(name) in (None, '', [], {})]
+        if missing:
+            raise _refuse(argument, f'A {kind} connection needs {", ".join(missing)} in {argument}')
 
 
 def _split_scopes(kind: str, fields: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[List[str]]]:
@@ -969,7 +1058,6 @@ class CredentialsCommands(DAPConn):
             not answered.
         """
         self._credentials_caller()
-        served = credential_types()
         types = [
             {
                 'type': name,
@@ -977,8 +1065,7 @@ class CredentialsCommands(DAPConn):
                 'description': str(resolved.get('description') or ''),
                 'fields': copy.deepcopy(list(resolved.get('properties') or [])),
             }
-            for name, resolved in load_credential_types().items()
-            if name in served and isinstance(resolved, Mapping)
+            for name, resolved in _served_types().items()
         ]
         return self.build_response(request, body={'types': sorted(types, key=lambda kind: kind['label'].lower())})
 
@@ -1242,12 +1329,14 @@ class CredentialsCommands(DAPConn):
             args: ``type``; ``scope`` (``user``, ``team`` or ``org``);
                 ``teamId`` (for ``team``: a team of the caller's session they
                 administer; their home team when omitted); ``name``;
-                ``fields`` (the non-secret fields, optional; for a type with
+                ``fields`` (the non-secret fields by the paths ``types``
+                answers, every required one included; for a type with
                 scopes, ``scopes`` among them is what the connection
-                allows); ``secretFields`` (every secret field, each
-                non-empty text, sealed together as one JSON object; one
-                field for now, the one key the proxy places); ``origin``
-                (optional: the upstream origin, when the type has no fixed one).
+                allows); ``secretFields`` (the secret fields by path, every
+                required one included, each non-empty text, sealed together
+                as one JSON object; one field for now, the one key the proxy
+                places); ``origin`` (optional: the upstream origin, when the
+                type has no fixed one).
 
         Returns:
             The new connection's summary: ``{id, scope, scopeId, scopeName,
@@ -1255,7 +1344,9 @@ class CredentialsCommands(DAPConn):
 
         Raises:
             TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not
-                well formed, or a field that is both secret and not.
+                well formed, a field that is both secret and not, a type the
+                proxy does not serve, a field the type does not declare under
+                that path and kind, or a required field left out.
             PermissionError: The caller has no home team (``team`` with no
                 ``teamId``), may not add a connection at that level (the
                 account's refusal; a team that is not of their session reads
@@ -1280,8 +1371,11 @@ class CredentialsCommands(DAPConn):
         secrets = args.get('secretFields')
         sealed = _sealed_secret(secrets)
 
-        # Step 2: a field is secret or not, never both; a scoped type's scopes are the row's, not a field
+        # Step 2: a field is secret or not, never both; each is one the type
+        # declares, under its path, and every required one is there; a scoped
+        # type's scopes are the row's, not a field
         _apart(fields, secrets)
+        _check_declared(kind, fields, secrets)
         fields, scopes = _split_scopes(kind, fields)
 
         # Step 3: whose it becomes: the caller, a team of their session or their org
@@ -1379,24 +1473,29 @@ class CredentialsCommands(DAPConn):
         Args:
             request: The DAP request.
             args: ``credentialId``, and at least one of: ``name`` (a new name);
-                ``fields`` (new non-secret fields, replacing the old; for a
-                type with scopes, ``scopes`` among them replaces what the
-                connection allows, and without it that is kept);
-                ``secretFields`` (new secret fields, sealed as ``create``
-                seals them, replacing the old); ``origin`` (a new upstream
-                origin; ``''`` is the type's fixed one); ``status``
-                (``active`` or ``disabled``).
+                ``fields`` (new non-secret fields by path, replacing the old,
+                so every required one included; for a type with scopes,
+                ``scopes`` among them replaces what the connection allows,
+                and without it that is kept); ``secretFields`` (new secret
+                fields by path, sealed as ``create`` seals them, replacing
+                the old, every required one included); ``origin`` (a new
+                upstream origin; ``''`` is the type's fixed one); ``status``
+                (``active`` or ``disabled``). What is not given is kept.
 
         Returns:
             The credential as it is now, as ``list`` shows it.
 
         Raises:
             TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not
-                well formed, nothing to change, or a field both secret and
-                not as the credential would be: the fields given, else those
-                it keeps, against the secret fields given, else those it
-                keeps (whose names alone are read, so ``fields`` without
-                ``secretFields`` is refused for a credential not active).
+                well formed, nothing to change, a field its type does not
+                declare under that path and kind (or a type the proxy no
+                longer serves, as ``credentialId``), a required field left
+                out of the ``fields`` or ``secretFields`` given, or a field
+                both secret and not as the credential would be: the fields
+                given, else those it keeps, against the secret fields given,
+                else those it keeps (whose names alone are read, so
+                ``fields`` without ``secretFields`` is refused for a
+                credential not active).
             PermissionError: :data:`NOT_YOURS_TO_CHANGE`, also when the
                 session changed while the request ran; nothing changes.
             RuntimeError: The keyring cannot manage credentials.
@@ -1430,7 +1529,10 @@ class CredentialsCommands(DAPConn):
         reach = await self._credentials_reach(caller)
         row = await self._credentials_changeable(backend, reach, row_id)
 
-        # A scoped type's scopes are the row's, not a field
+        # Only fields its type declares, under their paths: new fields or
+        # secret fields replace those held, so each holds the required ones;
+        # one not given is kept. A scoped type's scopes are the row's, not a field
+        _check_declared(row.provider, changes.get('fields'), secrets, field='credentialId')
         if 'fields' in changes:
             changes['fields'], scopes = _split_scopes(row.provider, changes['fields'])
             if scopes is not None:

@@ -35,8 +35,8 @@
 
 import type { ServiceProperty } from 'rocketride';
 
-import { credentialsDeclOf, withoutCredentialFields } from './credentialFields';
-import { EDITOR_OWNED_KEYS, ENGINE_OWNED_KEYS, IConfigTree, ILeafEntry, INodeSchema, UNCHECKED_TYPES, arrayItem, dottedNames, effectiveValue, enumValues, flattenLeaves, hasPlaceholder, isFlagged, isGroup, isReachable, isSelector, isStoredSecurely, splitPath } from './model';
+import { credentialFieldPaths, credentialsDeclOf, withoutCredentialFields } from './credentialFields';
+import { EDITOR_OWNED_KEYS, ENGINE_OWNED_KEYS, IConfigTree, ILeafEntry, INodeSchema, UNCHECKED_TYPES, arrayItem, deleteAtPath, dottedNames, effectiveValue, enumValues, flattenLeaves, hasPlaceholder, isFlagged, isGroup, isReachable, isSelector, isStoredSecurely, splitPath } from './model';
 
 // =============================================================================
 // Types
@@ -198,6 +198,45 @@ export function validateConfig(schema: Partial<INodeSchema> | undefined, config:
  */
 export function validateLeafAt(schema: Partial<INodeSchema> | undefined, config: IConfigTree | undefined, path: string): string | null {
 	return validateConfig(schema, config).find((problem) => problem.path === path)?.message ?? null;
+}
+
+// =============================================================================
+// Values left under a credential's fields
+// =============================================================================
+
+/**
+ * Whether a problem is a value still stored under one of the node's
+ * credential's own fields, left by a config written before the field moved to
+ * the connection (Qdrant's `url`). It stays an unknown key in
+ * {@link validateConfig}, as the server's resolver sees it and as automatic
+ * conversion reads it. Only a save passes over it: the node's form has no
+ * field to clear it from, so it must not keep the node's own fields from
+ * saving.
+ *
+ * @param schema - The node's resolved schema (or the full service definition).
+ * @param problem - A problem {@link validateConfig} reported.
+ * @returns Whether the problem is such a value.
+ */
+export function isStaleCredentialValue(schema: Partial<INodeSchema> | undefined, problem: IConfigProblem): boolean {
+	if (!problem.unknownKey) return false;
+	const credentials = credentialsDeclOf(schema);
+	return credentials !== undefined && credentialFieldPaths(credentials).has(problem.path);
+}
+
+/**
+ * The config a save asks the server to validate: the stored config without
+ * the values {@link isStaleCredentialValue} passes over, which the server's
+ * resolver would refuse as unknown keys. The node keeps them for automatic
+ * conversion; only the check leaves them out.
+ *
+ * @param schema - The node's resolved schema (or the full service definition).
+ * @param config - The node's config.
+ * @returns The config without them (the same object when it holds none).
+ */
+export function withoutStaleCredentialValues(schema: Partial<INodeSchema> | undefined, config: IConfigTree): IConfigTree {
+	const stale = validateConfig(schema, config).filter((problem) => isStaleCredentialValue(schema, problem));
+	if (stale.length === 0) return config;
+	return stale.reduce((next, problem) => deleteAtPath(next, problem.path), config);
 }
 
 // =============================================================================

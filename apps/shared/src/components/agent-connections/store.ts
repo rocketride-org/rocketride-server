@@ -73,7 +73,7 @@ export interface IStoreState {
 	phase: Phase;
 	/** Why the last load failed. */
 	error: string | null;
-	/** The last loaded data (kept through a reload). */
+	/** The last loaded data (kept through a reload, dropped when the identity changes). */
 	data: IAgentConnectionsData | null;
 }
 
@@ -132,7 +132,7 @@ export interface AgentConnectionsStore {
 export interface IAgentConnectionsStoreOptions {
 	/** The seam to use now, or null with no server to ask (read at every call). */
 	getApi: () => AgentConnectionsApi | null;
-	/** Subscribes to the identity changing (a sign-in, a workspace switch); the store reloads then. */
+	/** Subscribes to the identity changing (a connect, a sign-in, a workspace switch); the store drops its data and reloads then. */
 	onIdentityChange?: (listener: () => void) => () => void;
 }
 
@@ -294,13 +294,14 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 
 	/** Loads everything; a newer load wins over an older one still in flight. */
 	const reload = async (): Promise<void> => {
-		// Step 1: no server to ask is a state of its own, not an error
+		// Step 1: every reload supersedes the loads still in flight, an offline one included;
+		// no server to ask is a state of its own, not an error
+		const seq = ++loadSeq;
 		const api = options.getApi();
 		if (!api) {
 			set({ phase: 'offline', error: null });
 			return;
 		}
-		const seq = ++loadSeq;
 		set({ phase: 'loading', error: null });
 
 		// Step 2: the four reads together; the data stays on screen while they run
@@ -343,7 +344,12 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 			listeners.add(listener);
 			if (listeners.size === 1) {
 				void reload();
-				stopIdentity = options.onIdentityChange?.(() => void reload()) ?? null;
+				stopIdentity =
+					options.onIdentityChange?.(() => {
+						// The last identity's data goes first, so no page lists its agents if this load fails or has no server
+						set({ data: null });
+						void reload();
+					}) ?? null;
 			}
 			return () => {
 				listeners.delete(listener);
