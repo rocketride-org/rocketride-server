@@ -3406,6 +3406,23 @@ async def test_a_failed_final_report_still_keeps_the_shares_posted_before_it():
     assert t._task_metrics is None and t.control_tokens('ctrl-a') == _SHARE
 
 
+async def test_a_launch_that_fails_to_start_never_shows_the_last_runs_shares(monkeypatch):
+    """R234: the last run's shares go at the top of start_task, before any status or await, so a launch that
+    fails on its way up (here at the engine spawn) leaves no previous charges on show.
+    """
+    t, _ = _startable_task(monkeypatch)
+    t.shared = True
+    key = 'dev.user-1.acme.proj-test.src-id'
+    t._final_control_tokens = {key: {**_SHARE, 'custom': dict(_SHARE['custom'])}}
+    assert t.control_tokens(key) == _SHARE
+
+    with pytest.raises(_LaunchStop):
+        await TaskEngine.start_task(t)
+
+    assert t._final_control_tokens == {}
+    assert t.control_tokens(key) is None
+
+
 async def test_the_next_launch_drops_the_last_runs_shares(monkeypatch):
     """R234: the last run's shares are shown until a launch replaces the metrics, never beside the new run's."""
     import ai.account

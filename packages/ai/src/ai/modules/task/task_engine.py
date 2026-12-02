@@ -4224,6 +4224,12 @@ class TaskEngine(DAPBase):
         if self._status.state != TASK_STATE.NONE.value:
             raise RuntimeError('Task has already been started')
 
+        # The last run's shares (R234) go before anything of the new launch is
+        # shown: before the first STARTING status and before any await, so a
+        # new launch, or one that fails to start, never shows the previous
+        # launch's charges
+        self._final_control_tokens = {}
+
         # A restart reuses this Task: drop the previous run's launch so a
         # startup failure before the new one exists is not recorded with the
         # old exit code.
@@ -4424,9 +4430,9 @@ class TaskEngine(DAPBase):
             if self._terminated_called:
                 return
 
-            # Initialize metrics tracking (uses default sample_interval from constants).
-            # The last run's shares go with the metrics they came from (R234)
-            self._final_control_tokens = {}
+            # Initialize metrics tracking (uses default sample_interval from
+            # constants); the last run's shares were dropped at the top of
+            # start_task (R234)
             try:
                 # Fresh metrics per engine start. The per-trace accumulators
                 # (TaskMetrics.traces) attribute each request tree to its own

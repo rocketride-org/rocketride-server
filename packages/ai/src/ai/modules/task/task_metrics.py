@@ -2055,6 +2055,11 @@ class TaskMetrics:
             self._last_report_tokens_gpu_inference = 0.0
             self._last_report_tokens_custom = {}
 
+            # The posted totals a shared engine's status shows (R235) belong
+            # to the session they were posted in
+            self._posted_fields = {}
+            self._posted_custom = {}
+
             # Reset subprocess metrics
             self._subprocess_counters = {}
             self._subprocess_timers = {}

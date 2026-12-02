@@ -1957,6 +1957,33 @@ def test_a_shared_engine_shows_a_metered_name_as_posted_under_its_own_resource(f
     assert (status.tokens.gpu_inference, status.tokens.custom, status.tokens.total) == (1.0, {'hold_time': 1.5}, 2.5)
 
 
+def test_a_new_monitoring_session_starts_with_no_posted_totals(fake_psutil, no_gpu, monkeypatch):
+    """R235: the posted totals a shared engine's status shows belong to their session: a new monitoring session
+    starts at nothing, and a start on a monitor still running changes nothing.
+    """
+    import contextlib
+
+    tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    snapshot = _snapshot(0.0, 0.0)
+    snapshot['traces'] = {'1': {'timers': {'gpu_compute': 200.0, 'hold_time': 1500.0}, 'counters': {}, 'closed': True}}
+    tm.merge_subprocess_metrics(snapshot)
+    assert tm._posted_fields == {'gpu_inference': 1.0} and tm._posted_custom == {'hold_time': 1.5}
+
+    async def body():
+        tm.start_monitoring()
+        assert tm._posted_fields == {} and tm._posted_custom == {}
+        # A start while the monitor runs is a no-op: what this session posted stays
+        tm._posted_fields['gpu_inference'] = 1.0
+        tm.start_monitoring()
+        assert tm._posted_fields == {'gpu_inference': 1.0}
+        tm._stop_monitoring.set()
+        tm._monitoring_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await tm._monitoring_task
+
+    asyncio.run(body())
+
+
 def test_usage_added_for_a_control_shows_what_was_posted(fake_psutil, no_gpu, monkeypatch):
     """add_control_usage takes the same conversion: 0.008 ms of GPU posts nothing and shows nothing; 100 ms posts 0.5."""
     tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'})
