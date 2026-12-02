@@ -58,7 +58,9 @@ class IGlobal(IGlobalBase):
         """
         Clean up resources and references when the global lifecycle ends.
 
-        Drops this control's facade, which releases its use of the shared copy;
-        the copy goes once no control uses it (after the registry's idle hold).
+        Disconnects this control's facade: its use of the shared copy is released (the copy goes once no
+        control uses it, after the registry's idle hold), or its model-server connection closes.
         """
+        if self.embedding is not None:
+            self.embedding.disconnect()
         self.embedding = None

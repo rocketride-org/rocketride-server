@@ -92,6 +92,10 @@ class ImageEmbedding:
         """The model's inference lock: the shared copy's own locally, a no-op under a model server."""
         return self.model.lock
 
+    def disconnect(self) -> None:
+        """Release the shared local weights, or close the model-server connection."""
+        self.model.disconnect()
+
     def create_image_embedding(self, image: Image) -> List[float]:
         """
         Create a normalized embedding vector for a given image.

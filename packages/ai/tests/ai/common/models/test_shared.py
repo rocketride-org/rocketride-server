@@ -373,6 +373,21 @@ def test_a_transformers_pipeline_holds_the_shared_lock_for_the_forward_pass(monk
     assert held == [True] and not local.lock.locked()
 
 
+def test_an_image_embedding_disconnect_releases_its_shared_copy(monkeypatch):
+    """Status on #3612: ImageEmbedding.disconnect releases its CLIP copy at endGlobal, not at garbage collection."""
+    from ai.common.models.vision import ImageEmbedding
+    from ai.common.models.vision import vision as mod
+
+    monkeypatch.setattr(mod, 'get_model_server_address', lambda: None)
+    monkeypatch.setattr(mod.VisionLoader, 'load', staticmethod(lambda *a, **k: (object(), {}, None)))
+    embedding = ImageEmbedding('openai/clip-vit-base-patch16')
+    assert list(shared.loaded_models().values()) == [1]
+
+    embedding.disconnect()
+    embedding.disconnect()  # a second disconnect is harmless
+    assert shared.loaded_models() == {}
+
+
 def test_no_weights_load_under_a_model_server(monkeypatch):
     monkeypatch.setattr(sys, 'argv', ['node.py', '--modelserver=localhost:5590'])
     Loader = _loader()

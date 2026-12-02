@@ -316,6 +316,19 @@ class CLIPModel:
         # Local mode — _extract_embedding_from_bundle handles perf timing
         return _extract_embedding_from_bundle(self._bundle, image, self._metadata)
 
+    def disconnect(self) -> None:
+        """Release the shared local weights, or close the model-server connection."""
+        # This facade no longer uses the shared local weights
+        if self._shared is not None:
+            self._shared.release()
+            self._shared = None
+        if self._client is not None:
+            try:
+                self._client.disconnect()
+            except Exception:
+                pass
+            self._client = None
+
 
 class ViTModel:
     """User-facing ViT model. Uses model server when --modelserver is set, else local."""
@@ -385,3 +398,16 @@ class ViTModel:
 
         # Local mode — _extract_embedding_from_bundle handles perf timing
         return _extract_embedding_from_bundle(self._bundle, image, self._metadata)
+
+    def disconnect(self) -> None:
+        """Release the shared local weights, or close the model-server connection."""
+        # This facade no longer uses the shared local weights
+        if self._shared is not None:
+            self._shared.release()
+            self._shared = None
+        if self._client is not None:
+            try:
+                self._client.disconnect()
+            except Exception:
+                pass
+            self._client = None

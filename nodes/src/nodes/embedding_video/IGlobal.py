@@ -65,8 +65,10 @@ class IGlobal(IGlobalBase):
         """
         Clean up resources when the global lifecycle ends.
 
-        Releases the embedding model reference and device lock to allow
-        garbage collection of resources.
+        Disconnects the embedding facade (its use of the shared copy is released, or its model-server
+        connection closes) and drops it and the device lock.
         """
+        if self.embedding is not None:
+            self.embedding.disconnect()
         self.embedding = None
         self.device_lock = None

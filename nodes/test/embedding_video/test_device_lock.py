@@ -53,6 +53,9 @@ class _StubEmbedding:
         type(self).on_embed()
         return [0.0, 1.0]
 
+    def disconnect(self) -> None:
+        pass
+
 
 def _load_node_modules() -> tuple:
     pkg = types.ModuleType(_PKG)
