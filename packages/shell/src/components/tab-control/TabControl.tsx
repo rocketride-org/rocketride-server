@@ -223,7 +223,7 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 	const [visibleCount, setVisibleCount] = useState(menu.entries.length);
 	const [overflowOpen, setOverflowOpen] = useState(false);
 	const overflowMenuRef = useRef<HTMLDivElement | null>(null);
-	const entriesKey = menu.entries.map((e) => e.id).join(' ');
+	const entriesKey = menu.entries.map((e) => e.id).join('\u0000');
 
 	/** Fits as many tabs as the strip's width allows (chevron space reserved). */
 	const recomputeFit = useCallback(() => {
