@@ -184,11 +184,10 @@ def acquire(loader_cls: Any, *args: Any, owner: Any = None, **kwargs: Any) -> Sh
         raise TypeError('acquire passes at most the model name positionally; name the other options')
     name = str(args[0]) if args else str(kwargs.get('model_name') or '')
     options = {k: v for k, v in kwargs.items() if k != 'model_name'}
-    device = kwargs.get('device')
     key = (
         str(loader_cls.LOADER_TYPE),
         loader_cls.generate_model_id(name, **options),
-        '' if device is None else str(device),
+        _device_key(kwargs.get('device')),
     )
     with _table_lock:
         slot = _slots.get(key)
@@ -220,6 +219,23 @@ def acquire(loader_cls: Any, *args: Any, owner: Any = None, **kwargs: Any) -> Sh
     if owner is not None:
         shared.bind(owner)
     return shared
+
+
+def _device_key(device: Any) -> str:
+    """
+    The device part of a model's key: one string per place the loaders put weights.
+
+    None (the loader's own choice) keys apart from every named device. The
+    aliases the loaders place alike key alike: ``'cuda'`` and ``0`` are
+    ``'cuda:0'``, an index ``n`` is ``'cuda:n'``, and ``-1`` (the transformers
+    pipelines' CPU) is ``'cpu'``.
+    """
+    if device is None:
+        return ''
+    if isinstance(device, int) and not isinstance(device, bool):
+        return 'cpu' if device < 0 else f'cuda:{device}'
+    text = str(device).strip().lower()
+    return 'cuda:0' if text == 'cuda' else text
 
 
 def _hold_if_unused(key: Tuple[str, str, str], slot: _Slot, now: bool = False) -> None:

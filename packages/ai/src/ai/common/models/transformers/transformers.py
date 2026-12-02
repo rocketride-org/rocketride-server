@@ -632,8 +632,11 @@ class PipelineLocal:
         preprocessed = TransformersLoader.preprocess(self._pipeline, inputs, self._metadata)
         t_pre = (time.perf_counter() - t0) * 1000
 
-        # One forward pass at a time on the shared copy (R27); preprocess and postprocess stay parallel
+        # One forward pass at a time on the shared copy (R27); preprocess and postprocess stay parallel. The wait
+        # for the copy is queue wait, not compute
+        t0 = time.perf_counter()
         with self.lock:
+            t_wait = (time.perf_counter() - t0) * 1000
             t0 = time.perf_counter()
             raw_output = TransformersLoader.inference(self._pipeline, preprocessed, self._metadata)
             t_gpu = (time.perf_counter() - t0) * 1000
@@ -649,7 +652,7 @@ class PipelineLocal:
                 'gpu_preprocess': t_pre,
                 'gpu_compute': t_gpu,
                 'gpu_postprocess': t_post,
-                'gpu_queue_wait': 0,
+                'gpu_queue_wait': t_wait,
                 'gpu_memory': model_gpu_gb(self._pipeline) * inference_sec,
             }
         )
@@ -775,8 +778,11 @@ class ModelLocal:
         preprocessed = TransformersLoader.preprocess(self._model, inputs, self._metadata)
         t_pre = (time.perf_counter() - t0) * 1000
 
-        # One forward pass at a time on the shared copy (R27); preprocess and postprocess stay parallel
+        # One forward pass at a time on the shared copy (R27); preprocess and postprocess stay parallel. The wait
+        # for the copy is queue wait, not compute
+        t0 = time.perf_counter()
         with self.lock:
+            t_wait = (time.perf_counter() - t0) * 1000
             t0 = time.perf_counter()
             raw_output = TransformersLoader.inference(self._model, preprocessed, self._metadata)
             t_gpu = (time.perf_counter() - t0) * 1000
@@ -792,7 +798,7 @@ class ModelLocal:
                 'gpu_preprocess': t_pre,
                 'gpu_compute': t_gpu,
                 'gpu_postprocess': t_post,
-                'gpu_queue_wait': 0,
+                'gpu_queue_wait': t_wait,
                 'gpu_memory': model_gpu_gb(self._model) * inference_sec,
             }
         )

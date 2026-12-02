@@ -285,6 +285,42 @@ def test_device_zero_is_a_device_of_its_own():
     assert [device for _name, device, _options in Loader.loads] == [None, 0]
 
 
+def test_device_aliases_key_as_one_device():
+    """CodeRabbit on #3610: 'cuda', 'cuda:0' and 0 are one place; -1 and 'cpu' another; None stays the loader's own."""
+    Loader = _loader()
+    for device in ('cuda', 'cuda:0', 0, ' CUDA:0 ', -1, 'cpu', None):
+        shared.acquire(Loader, 'm', device=device)
+    assert [device for _name, device, _options in Loader.loads] == ['cuda', -1, None]
+    assert sorted(key[2] for key in shared.loaded_models()) == ['', 'cpu', 'cuda:0']
+
+
+def test_a_wait_for_the_shared_lock_is_reported_as_queue_wait(monkeypatch):
+    """CodeRabbit on #3610: a pipeline call that waited for the copy reports the wait, not as compute."""
+    from ai.common.models.transformers import transformers as mod
+
+    loader = mod.TransformersLoader
+    monkeypatch.setattr(loader, 'load', staticmethod(lambda **kw: (object(), {'device': 'cpu'}, None)))
+    monkeypatch.setattr(loader, 'preprocess', staticmethod(lambda model, inputs, metadata=None: {'inputs': inputs}))
+    monkeypatch.setattr(loader, 'inference', staticmethod(lambda model, pre, metadata=None: [[]] * len(pre['inputs'])))
+    monkeypatch.setattr(
+        loader,
+        'postprocess',
+        staticmethod(lambda model, raw, batch_size, fields, **kw: [{} for _ in range(batch_size)]),
+    )
+    reported = []
+    monkeypatch.setattr(mod.metrics, 'add_time', lambda times: reported.append(times))
+    local = mod.PipelineLocal('ner', 'stand-in/ner', [], None)
+
+    # Another control holds the copy for 0.2 s while this call waits for it
+    local.lock.acquire()
+    timer = threading.Timer(0.2, local.lock.release)
+    timer.start()
+    local(['text'])
+    timer.join()
+
+    assert reported[-1]['gpu_queue_wait'] >= 150 and reported[-1]['gpu_compute'] < 150
+
+
 def _ocr_facade(monkeypatch, name):
     """An OCR facade in local mode over a stand-in loader whose inference records whether the facade's lock is held."""
     import importlib
