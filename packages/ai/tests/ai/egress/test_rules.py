@@ -339,6 +339,99 @@ def test_azure_blob_reaches_its_containers_blobs_and_the_container_only_as_one(m
     assert _permits(AZURE_BLOB, method, path, targets=('photos',), query=query) is permitted
 
 
+@pytest.mark.parametrize(
+    'method, path, query, headers',
+    [
+        # a copy from another bucket, whole or by range, into a granted one
+        (PUT, '/photos/loot', '', {'x_amz_copy_source': '/payroll/salaries.csv'}),
+        (PUT, '/photos/loot', 'partNumber=1&uploadId=x', {'x_amz_copy_source': '/payroll/salaries.csv'}),
+        (PUT, '/photos/loot', 'partNumber=1&uploadId=x', {'x_amz_copy_source_range': 'bytes=0-9'}),
+        # even from the granted bucket itself: objstore copies nothing
+        (PUT, '/photos/b', '', {'x_amz_copy_source': '/photos/a'}),
+        # an object written open to anyone, or with grants
+        (PUT, '/photos/a.jpg', '', {'x_amz_acl': 'public-read'}),
+        (PUT, '/photos/a.jpg', '', {'x_amz_grant_read': 'uri="http://acs.amazonaws.com/groups/global/AllUsers"'}),
+        (POST, '/photos/a.jpg', 'uploads', {'x_amz_grant_full_control': 'id=someone'}),
+        (PUT, '/photos/a.jpg', '', {'x_amz_grant_write_acp': 'id=someone'}),
+        # object-lock settings on a write
+        (PUT, '/photos/a.jpg', '', {'x_amz_object_lock_mode': 'COMPLIANCE'}),
+        (PUT, '/photos/a.jpg', '', {'x_amz_object_lock_retain_until_date': '2099-01-01T00:00:00Z'}),
+        (PUT, '/photos/a.jpg', '', {'x_amz_object_lock_legal_hold': 'ON'}),
+        (DELETE, '/photos/a.jpg', '', {'x_amz_bypass_governance_retention': 'true'}),
+        # a restore, whose Select output may name another bucket
+        (POST, '/photos/a.jpg', 'restore', {}),
+    ],
+)
+def test_s3_refuses_a_copy_an_open_object_a_lock_and_a_restore(method, path, query, headers):
+    assert not _permits(S3, method, path, targets=('photos',), headers=_headers(**headers), query=query)
+
+
+@pytest.mark.parametrize(
+    'method, path, query, headers',
+    [
+        (PUT, '/photos/a.jpg', 'comp=immutabilityPolicies', {}),
+        (PUT, '/photos/a.jpg', 'comp=IMMUTABILITYPOLICIES', {}),
+        (DELETE, '/photos/a.jpg', 'comp=immutabilityPolicies', {}),
+        (PUT, '/photos/a.jpg', 'comp=legalhold', {}),
+        (PUT, '/photos/a.jpg', 'comp=LegalHold', {}),
+        (PUT, '/photos/a.jpg', '', {'x_ms_immutability_policy_until_date': 'Fri, 01 Jan 2099 00:00:00 GMT'}),
+        (PUT, '/photos/a.jpg', '', {'x_ms_immutability_policy_mode': 'locked'}),
+        (PUT, '/photos/a.jpg', '', {'x_ms_legal_hold': 'true'}),
+    ],
+)
+def test_azure_blob_refuses_an_immutability_policy_and_a_legal_hold(method, path, query, headers):
+    assert not _permits(AZURE_BLOB, method, path, targets=('photos',), headers=_headers(**headers), query=query)
+
+
+MICROSOFT = _shared_rules('microsoft')
+
+#: A drive's item path, as Graph takes one: the path between ":" and ":".
+DRIVE = '/v1.0/sites/contoso.sharepoint.com,1,2/drive'
+
+
+@pytest.mark.parametrize(
+    'method, path, query, permitted',
+    [
+        # the sites, a site, its drives
+        (GET, '/v1.0/sites', '$select=id,displayName,name', True),
+        (GET, '/v1.0/sites/', 'select=id', True),
+        (GET, '/v1.0/sites/contoso.sharepoint.com,1,2', '', True),
+        (GET, '/v1.0/sites/contoso.sharepoint.com,1,2/drives', '', True),
+        # items by id and by path, with the suffixes msservices uses and the query options on the list
+        (GET, f'{DRIVE}/items/01ABC', '&$select=createdDateTime,size', True),
+        (GET, f'{DRIVE}/items/01ABC/content', '', True),
+        (GET, f'{DRIVE}/root:/docs/a.txt:/children', '$filter=startswith(name,%27a%27)&$select=id', True),
+        (PUT, f'{DRIVE}/root:/docs/a.txt:/content', '', True),
+        (POST, f'{DRIVE}/root:/docs/big.bin:/createUploadSession', '', True),
+        (GET, f'{DRIVE}/root/delta', 'token=latest', True),
+        (GET, f'{DRIVE}/root/delta', '$deltatoken=abc&$top=200', True),
+        (GET, f'{DRIVE}/items/01ABC/children', '$skiptoken=xyz', True),
+        # expansion reaches what the paths do not: in either spelling, beside allowed options too
+        (GET, f'{DRIVE}/items/01ABC', '$expand=permissions', False),
+        (GET, f'{DRIVE}/items/01ABC', 'expand=versions', False),
+        (GET, f'{DRIVE}/items/01ABC', '$select=id&$expand=listItem', False),
+        (GET, '/v1.0/sites/contoso.sharepoint.com,1,2', '$expand=lists', False),
+        # an option off the list
+        (GET, f'{DRIVE}/items/01ABC', '$format=json', False),
+        # what no path rule takes: a batch, the signed-in user, other users, sharing, copies, versions
+        (POST, '/v1.0/$batch', '', False),
+        (GET, '/v1.0/me', '', False),
+        (GET, '/v1.0/users', '', False),
+        (POST, f'{DRIVE}/items/01ABC/invite', '', False),
+        (POST, f'{DRIVE}/items/01ABC/createLink', '', False),
+        (POST, f'{DRIVE}/items/01ABC/copy', '', False),
+        (GET, f'{DRIVE}/items/01ABC/versions', '', False),
+        (GET, f'{DRIVE}/items/01ABC/permissions', '', False),
+        # an escaped ":" ending an item path early, to reach an action
+        (POST, f'{DRIVE}/root:/docs%3A/invite', '', False),
+        # another API version
+        (GET, '/beta/sites', '', False),
+    ],
+)
+def test_microsoft_reaches_sites_drives_and_items_with_listed_query_options_only(method, path, query, permitted):
+    assert _permits(MICROSOFT, method, path, query=query) is permitted
+
+
 def test_every_alternative_is_matched_from_the_paths_start():
     # the engine refuses an alternative outside a group; matched from the start, one could not float anyway
     rules = _rules(deny=[{'url': '^/admin|/keys'}])

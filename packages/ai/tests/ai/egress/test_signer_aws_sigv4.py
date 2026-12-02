@@ -513,7 +513,27 @@ S3_ALLOW = [
     },
     {'url': '^/($scopes)/?$', 'method': 'POST', 'query': {'delete': '^'}, 'queryNames': '^(delete|x-id)$'},
 ]
-S3_DENY = [{'url': '^/[^/]+/.', 'method': ['PUT', 'POST', 'DELETE'], 'queryNames': '^(acl|retention|legal-hold)$'}]
+S3_DENY = [
+    *(
+        {'header': {name: '^'}}
+        for name in (
+            'x-amz-copy-source',
+            'x-amz-copy-source-range',
+            'x-amz-acl',
+            'x-amz-grant-read',
+            'x-amz-grant-write',
+            'x-amz-grant-read-acp',
+            'x-amz-grant-write-acp',
+            'x-amz-grant-full-control',
+            'x-amz-object-lock-mode',
+            'x-amz-object-lock-retain-until-date',
+            'x-amz-object-lock-legal-hold',
+            'x-amz-bypass-governance-retention',
+        )
+    ),
+    {'method': 'POST', 'queryNames': '^restore$'},
+    {'url': '^/[^/]+/.', 'method': ['PUT', 'POST', 'DELETE'], 'queryNames': '^(acl|retention|legal-hold)$'},
+]
 
 
 def _s3_types():
@@ -688,6 +708,33 @@ def test_a_request_outside_the_grant_is_refused_and_never_reaches_the_provider(s
     assert response.status_code == 403 and response.headers['x-rr-proxy'] == 'refused'
     if method != 'HEAD':  # a HEAD answer has no body
         assert response.json()['error'] == 'request_not_allowed'
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    'method, path, header, value',
+    [
+        # a copy from a bucket the grant does not hold, into one it does, whole or a part at a time
+        ('PUT', '/h/s3/my-bucket/loot', 'x-amz-copy-source', '/other-bucket/payroll.csv'),
+        ('PUT', '/h/s3/my-bucket/loot?partNumber=1&uploadId=x', 'x-amz-copy-source', '/other-bucket/payroll.csv'),
+        ('PUT', '/h/s3/my-bucket/loot?partNumber=1&uploadId=x', 'x-amz-copy-source-range', 'bytes=0-9'),
+        # an object written open to anyone, or locked
+        ('PUT', '/h/s3/my-bucket/k', 'x-amz-acl', 'public-read'),
+        ('PUT', '/h/s3/my-bucket/k', 'x-amz-grant-read', 'uri="http://acs.amazonaws.com/groups/global/AllUsers"'),
+        ('PUT', '/h/s3/my-bucket/k', 'x-amz-object-lock-mode', 'COMPLIANCE'),
+    ],
+)
+def test_a_copy_an_open_object_or_a_lock_is_refused_and_never_reaches_the_provider(signer, method, path, header, value):
+    response, seen = asyncio.run(_relay(method, path, headers={**_engine_headers(), header: value}, content=b'<x/>'))
+    assert response.status_code == 403 and response.json()['error'] == 'request_not_allowed'
+    assert seen == []
+
+
+def test_a_restore_is_refused_and_never_reaches_the_provider(signer):
+    response, seen = asyncio.run(
+        _relay('POST', '/h/s3/my-bucket/k?restore', headers=_engine_headers(), content=b'<x/>')
+    )
+    assert response.status_code == 403 and response.json()['error'] == 'request_not_allowed'
     assert seen == []
 
 

@@ -823,6 +823,34 @@ def test_a_query_the_type_allows_goes_on_under_its_own_prefix(stack):
     assert reply.startswith(b'HTTP/1.1 200') and b'"/echo/collections/a/points/query"' in reply
 
 
+@pytest.mark.parametrize(
+    'target',
+    [
+        # a "#" in the query: h11 keeps "#..." in the query string, which a rule would judge
+        # (here restype=container) while httpx sends nothing after the "#"
+        '/h/qdrant/collections/a/points/query?comp=metadata#&restype=container',
+        '/h/qdrant/collections/a/points/query#x',
+    ],
+    ids=['in-the-query', 'after-the-path'],
+)
+def test_a_hash_in_the_request_target_never_reaches_the_rules_or_the_upstream(stack, target):
+    before = stack['state']['hits']
+    reply = _raw_request(stack, target, label=QD_LABEL)
+    if stack['parser'] == 'h11':
+        # h11 hands the "#" on: refused, never judged
+        assert reply.startswith(b'HTTP/1.1 400') and b'bad_path' in reply
+        assert stack['state']['hits'] == before
+    else:
+        # httptools drops the fragment itself: what the rules judged is what went on, and no "#" went
+        assert stack['state']['hits'] in (before, before + 1)
+        assert b'#' not in reply.split(b'\r\n\r\n', 1)[1]
+
+
+def test_a_hash_in_the_asgi_query_string_is_refused_whatever_the_server():
+    status, body = _asgi_get({'path': '/h/openai/echo/a', 'raw_path': b'/h/openai/echo/a', 'query_string': b'x=1#y'})
+    assert status == 400 and body['error'] == 'bad_path'
+
+
 def test_an_escaped_question_mark_or_hash_stays_an_escape_upstream(stack):
     seen = httpx.get(f'{stack["proxy"]}/h/openai/echo/a%3Fb%23c', headers=_hooks(), timeout=10).json()
     assert seen['raw_path'] == '/echo/a%3Fb%23c' and seen['query'] == ''

@@ -969,6 +969,14 @@ def create_http_app(
         if not raw_path.startswith(prefix):
             return _error(400, 'bad_path', f'The request path is not under /h/{provider.name}/ as sent')
 
+        # A "#" anywhere in the request target: one parser keeps it in the
+        # path or the query (h11 puts "#..." in the query string) and httpx
+        # sends nothing after it, so a rule would judge text the upstream
+        # never gets. Refused, path and query alike
+        raw_query = (request.scope.get('query_string') or b'').decode('latin-1')
+        if '#' in raw_path or '#' in raw_query:
+            return _error(400, 'bad_path', 'The request target holds a "#", which would end it upstream')
+
         # Then the label, from the hook's header or the type's slot. A path
         # the upstream is sent holds no "?" or "#": httpx would end the path
         # there (a server ends a raw path at "?", and h11 lets "#" through)
@@ -1025,7 +1033,9 @@ def create_http_app(
                 f'{grant.origin.rstrip("/")}{rendered.path_prefix}{node_path}' + (f'?{query}' if query else '')
             )
             judged = [('host', url.netloc.decode('ascii')), *headers]
-            check_request(provider, grant.targets, request.method, node_path, header_values_in(judged), query)
+            # The query judged is the one httpx sends, from the very URL it sends
+            sent_query = url.query.decode('ascii')
+            check_request(provider, grant.targets, request.method, node_path, header_values_in(judged), sent_query)
         except Refused as refused:
             return _error(refused.status, refused.code, str(refused))
 
