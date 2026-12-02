@@ -539,14 +539,21 @@ class TaskMetrics:
         self._weighed: Dict[int, Dict[str, float]] = {}
         self._reserved: Dict[int, float] = {}
         # Per unclaimed tree on a shared engine: its child CPU as the reports
-        # counted it, and what each report's window held for it (its reserved
-        # share and its children's CPU, ms), by window
+        # counted it. What a window held for it (its reserved share and its
+        # children's CPU, ms) is noted one of two ways (R238): with no other
+        # unclaimed tree in that window, its other parties are the window's
+        # controls alone, so each control's part is noted at once, summed per
+        # control (_owed: it grows with the controls, not with the reports);
+        # beside other unclaimed trees it is noted by window (_held), with the
+        # window's parties (_windows), and split when the tree is given up
         self._held_child_counted: Dict[int, float] = {}
+        self._owed: Dict[int, Dict[str, float]] = {}
         self._held: Dict[int, Dict[int, float]] = {}
-        # The parties of each window a tree still holds CPU from, with their
-        # weights in that window's split: the controls, and the trees nobody
-        # had claimed yet (a tree claimed since counts as its control). A tree
-        # given up is split over them (_give_up), whenever their claims land
+        # The parties of each window where unclaimed trees overlapped, kept
+        # while a tree still holds CPU from it, with their weights in that
+        # window's split: the controls, and the trees nobody had claimed yet
+        # (a tree claimed since counts as its control). A tree given up is
+        # split over them (_give_up), whenever their claims land
         self._windows: Dict[int, Dict[str, Dict[Any, float]]] = {}
         self._window_seq: int = 0
         # Per control on this engine: what its requests measured, the weights
@@ -1136,8 +1143,10 @@ class TaskMetrics:
         window = CONST_ORPHAN_BUCKET_SECONDS + CONST_CLOSED_TREE_SECONDS
         for key in [key for key, ended in self._ended.items() if now - ended >= window]:
             del self._ended[key]
-        # A control a window still names keeps its entry: its part of a tree given up later is not posted yet
+        # A control a window still names, or a tree still owes a part to, keeps its entry: its part of a tree given
+        # up later is not posted yet
         windowed = {key for parties in self._windows.values() for key in parties['controls']}
+        windowed.update(key for owed in self._owed.values() for key in owed)
         for key in [
             key
             for key, control in self._controls.items()
@@ -1423,25 +1432,33 @@ class TaskMetrics:
             ms = max(0.0, delta['cpu_child']) + (rest * weights[key] / total_weight if total_weight > 0 else 0.0)
             if ms > 0 and rate > 0:
                 self._post_cpu_share(self._controls[key], ms, rate)
-        # What each tree holds from this window (its reserved share and its children's CPU) is noted by window,
-        # with the window's parties and their weights: a tree given up is the engine's own work, split over the
-        # parties of the windows it ran in (_give_up), never over a later window's
+        # What each tree holds from this window (its reserved share and its children's CPU): a tree given up is
+        # the engine's own work, split over the other parties of the windows it ran in (_give_up), never over a
+        # later window's. With no other unclaimed tree weighed here those parties are this window's controls
+        # alone and never change, so each control's part is noted now, summed per control (_owed); beside other
+        # unclaimed trees, whose claims may land later, it is noted by window with the window's parties (R238)
         self._window_seq += 1
         window = self._window_seq
+        controls = {key: weight for key, weight in weights.items() if weight > 0}
+        weighed = {trace_id: weight for trace_id, weight in tree_weights.items() if weight > 0}
+        control_total = sum(controls.values())
         noted = False
         for trace_id, weight in tree_weights.items():
             share = rest * weight / total_weight if weight > 0 and total_weight > 0 else 0.0
             if share > 0:
                 self._reserved[trace_id] = self._reserved.get(trace_id, 0.0) + share
             held = share + tree_children.get(trace_id, 0.0)
-            if held > 0:
+            if held <= 0:
+                continue
+            if any(other != trace_id for other in weighed):
                 self._held.setdefault(trace_id, {})[window] = held
                 noted = True
+            elif control_total > 0:
+                owed = self._owed.setdefault(trace_id, {})
+                for key, control_weight in controls.items():
+                    owed[key] = owed.get(key, 0.0) + held * control_weight / control_total
         if noted:
-            self._windows[window] = {
-                'controls': {key: weight for key, weight in weights.items() if weight > 0},
-                'trees': {trace_id: weight for trace_id, weight in tree_weights.items() if weight > 0},
-            }
+            self._windows[window] = {'controls': controls, 'trees': weighed}
         return True
 
     def _less_attributed(self, totals: List[Tuple[str, str, float]]) -> List[Tuple[str, str, float]]:
@@ -1747,6 +1764,7 @@ class TaskMetrics:
         for name, ms in (self._weighed.pop(trace_id, None) or {}).items():
             control.seen[name] = control.seen.get(name, 0.0) + ms
         self._held.pop(trace_id, None)
+        self._owed.pop(trace_id, None)
         self._held_child_counted.pop(trace_id, None)
         for parties in self._windows.values():
             weight = parties['trees'].pop(trace_id, None)
@@ -1792,8 +1810,9 @@ class TaskMetrics:
         # A late copy of its bucket is a copy of a tree already settled: never taken, so never billed again
         self._remember_closed(trace_id)
 
-        # Step 2: each window's part split over its other parties: the controls' parts owed now, the trees' carried
-        owed: Dict[str, float] = {}
+        # Step 2: what its windows alone with controls noted they owe, then each overlapping window's part split
+        # over its other parties: the controls' parts owed now, the trees' carried
+        owed: Dict[str, float] = dict(self._owed.pop(trace_id, None) or {})
         for window, ms in held.items():
             parties = self._windows.get(window)
             total = sum(parties['controls'].values()) + sum(parties['trees'].values()) if parties else 0.0
