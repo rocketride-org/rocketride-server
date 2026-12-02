@@ -95,6 +95,13 @@ test('the platform floor never widens a column past its own declared width', () 
 	assert.deepEqual(out, [{ field: 'icon', width: 32 }]);
 });
 
+test('a declared width given as a pixel string caps the platform floor like a number', () => {
+	for (const width of [32, '32', '32px']) {
+		assert.deepEqual(floorSavedWidths([{ field: 'icon', width: 30 }], [{ title: '', field: 'icon', width }]), [{ field: 'icon', width: 32 }], String(width));
+	}
+	assert.deepEqual(floorSavedWidths([{ field: 'a', width: 40 }], [{ title: 'A', field: 'a', width: '20%' }]), [{ field: 'a', width: SAVED_WIDTH_FLOOR }]);
+});
+
 test('group children are floored, and the stored blob is not mutated', () => {
 	const saved = [{ title: 'G', columns: [{ field: 'a', width: 40 }] }];
 	const out = floorSavedWidths(saved, [{ title: 'A', field: 'a', minWidth: 100 }]);

@@ -934,6 +934,20 @@ const TABULATOR_MIN_WIDTH = 40;
 export const SAVED_WIDTH_FLOOR = 60;
 
 /**
+ * A declared column width in pixels: a number, or a string Tabulator reads
+ * as pixels (`'32'`, `'32px'`). A percentage or anything else has no pixel
+ * value here.
+ *
+ * @param width - The column's declared `width`.
+ * @returns The width in pixels, or undefined.
+ */
+function pixelWidth(width: unknown): number | undefined {
+	if (typeof width === 'number') return width;
+	if (typeof width === 'string' && /^\d+(?:\.\d+)?(?:px)?$/i.test(width.trim())) return parseFloat(width);
+	return undefined;
+}
+
+/**
  * Raise every saved width below its column's minimum to that minimum, so a
  * layout never restores a crushed column. The minimum is the column's
  * declared `minWidth`, else the grid's default `minWidth`. With neither, only
@@ -963,7 +977,8 @@ export function floorSavedWidths(saved: unknown, columns: ColumnDefinition[], de
 		if (typeof def?.minWidth === 'number') return Math.max(width, def.minWidth);
 		if (typeof defaultMinWidth === 'number') return Math.max(width, defaultMinWidth);
 		if (width > TABULATOR_MIN_WIDTH) return width;
-		return Math.max(width, typeof def?.width === 'number' ? Math.min(SAVED_WIDTH_FLOOR, def.width) : SAVED_WIDTH_FLOOR);
+		const declaredWidth = pixelWidth(def?.width);
+		return Math.max(width, declaredWidth === undefined ? SAVED_WIDTH_FLOOR : Math.min(SAVED_WIDTH_FLOOR, declaredWidth));
 	};
 	const floor = (entries: IPersistedColumn[]): IPersistedColumn[] =>
 		entries.map((entry) => {
