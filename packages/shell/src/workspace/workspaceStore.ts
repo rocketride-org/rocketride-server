@@ -506,6 +506,8 @@ export class WorkspaceStore {
 		let landed!: () => void;
 		const reading = new Promise<void>((resolve) => (landed = resolve));
 		if (owned && !this.partitions[owned]) this.partitionLoads.set(owned, reading);
+		// A realm's shell write waits for the new user's global.json the same way
+		if (epoch > 0) this.userShellRead = reading;
 		try {
 			const globalFile = await client.fsReadJson<GlobalFile>(partitionPath(this.workspaceDir, SHELL_PARTITION)).catch(() => null);
 			if (epoch !== this.userEpoch) return;
@@ -550,6 +552,7 @@ export class WorkspaceStore {
 			this.commit();
 		} finally {
 			if (owned && this.partitionLoads.get(owned) === reading) this.partitionLoads.delete(owned);
+			if (this.userShellRead === reading) this.userShellRead = undefined;
 			landed();
 		}
 	}
@@ -891,7 +894,11 @@ export class WorkspaceStore {
 	 * @param partition - The partition to load.
 	 */
 	public ensurePartition(partition: Partition): Promise<void> {
-		if (partition === SHELL_PARTITION || this.partitions[partition]) return Promise.resolve();
+		// The shell partition is always in memory; after a user change its
+		// writes are refused until the new user's global.json is read, so a
+		// realm's write (prefsHost awaits this first) waits for that read.
+		if (partition === SHELL_PARTITION) return this.userShellRead ?? Promise.resolve();
+		if (this.partitions[partition]) return Promise.resolve();
 		// step: concurrent callers share ONE in-flight read — two reads of the
 		// same file race, and the later assignment would drop a write that
 		// landed between them
@@ -908,6 +915,9 @@ export class WorkspaceStore {
 
 	/** In-flight {@link ensurePartition} reads, one per partition. */
 	private partitionLoads = new Map<Partition, Promise<void>>();
+
+	/** The new user's global.json read, while it is in flight (see {@link ensurePartition}). */
+	private userShellRead: Promise<void> | undefined;
 
 	private async loadPartition(partition: Partition): Promise<void> {
 		const epoch = this.userEpoch;

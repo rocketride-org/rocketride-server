@@ -129,3 +129,27 @@ test('a direct shell write during the new user\'s read never lands', async (t) =
 	assert.deepEqual(leaked('A-stale'), []);
 	assert.deepEqual(writes.filter((w) => w.user === 'B' && w.path === GLOBAL_FILE), []);
 });
+
+test('a realm\'s shell write during the new user\'s read lands once it is done', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const { store, state, writes, becomeUser, releaseAll } = makeStore();
+	becomeUser('A');
+	await settle();
+
+	state.hold.add(GLOBAL_FILE);
+	becomeUser('B');
+	// prefsHost's shell.setPref / shell.updateSetting await the partition first.
+	const pref = store.ensurePartition(SHELL_PARTITION).then(() => store.setPref(SHELL_PARTITION, 'realmKey', 'B-realm'));
+	const setting = store.ensurePartition(SHELL_PARTITION).then(() => store.updateSetting(SHELL_PARTITION, 'realm.setting', 'B-set'));
+	await releaseAll();
+	await Promise.all([pref, setting]);
+	t.mock.timers.tick(1000);
+	await settle();
+
+	assert.deepEqual(store.prefsFor(SHELL_PARTITION), { sidebarMode: 'B', realmKey: 'B-realm' });
+	assert.deepEqual(store.settingsFor(SHELL_PARTITION), { 'b.key': 'B', 'realm.setting': 'B-set' });
+	const global = writes.filter((w) => w.user === 'B' && w.path === GLOBAL_FILE);
+	assert.equal(global.length, 1);
+	assert.deepEqual((global[0].body as { shellPrefs: unknown }).shellPrefs, { sidebarMode: 'B', realmKey: 'B-realm' });
+	assert.deepEqual((global[0].body as { settings: unknown }).settings, { 'b.key': 'B', 'realm.setting': 'B-set' });
+});
