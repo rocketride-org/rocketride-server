@@ -1087,18 +1087,29 @@ import { useShellConnection } from 'shell';
 // client is null while the shell is still connecting, so the effect starts the run once
 // the connection is up (and again after a reconnect), and keeps the control id for the
 // calls that follow (send, pipe, terminate). Render the disconnected state meanwhile.
+// A start the server refuses lands in `error`: show it with a Retry that bumps `attempt`,
+// which runs the effect again.
 const { client, isConnected } = useShellConnection();
 const [token, setToken] = useState<string | null>(null);
+const [error, setError] = useState<string | null>(null);
+const [attempt, setAttempt] = useState(0);
+const retry = () => setAttempt((n) => n + 1);
 useEffect(() => {
 	if (!client || !isConnected) return;
 	let cancelled = false;
-	void client.use({ pipeline: summarizer, useExisting: true }).then((started) => {
-		if (!cancelled) setToken(started.token);
-	});
+	setError(null);
+	client
+		.use({ pipeline: summarizer, useExisting: true })
+		.then((started) => {
+			if (!cancelled) setToken(started.token);
+		})
+		.catch((err: unknown) => {
+			if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+		});
 	return () => {
 		cancelled = true;
 	};
-}, [client, isConnected]);
+}, [client, isConnected, attempt]);
 ```
 
 ### Your app id: `appId`
