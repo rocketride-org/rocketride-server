@@ -1912,6 +1912,143 @@ def test_a_share_posted_with_no_request_leaves_the_request_count_alone():
     assert pending['amount'] == pytest.approx(3.0) and pending['request_count'] == 1
 
 
+def test_every_controls_share_is_read_after_the_final_report(fake_psutil, no_gpu, monkeypatch):
+    """R234: once stop_monitoring's final report is through, all_control_tokens holds each control's last share."""
+    tm, _, _ = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
+    tm.merge_subprocess_metrics(_snapshot(1000.0, 0.0, t1=(200.0, 0.0, 0.0, True), t2=(800.0, 0.0, 0.0, False)))
+    monkeypatch.setattr(sys.modules['ai.account'].account, 'apply_debit', AsyncMock(return_value=True))
+    asyncio.run(tm.stop_monitoring())
+
+    shares = tm.all_control_tokens()
+    assert set(shares) == {'a', 'b'} and shares['a'] == tm.control_tokens('a')
+    assert shares['a']['cpu_utilization'] == pytest.approx(0.2) and shares['b']['cpu_utilization'] == pytest.approx(0.8)
+
+
+# ---------------------------------------------------------------------------
+# The status shows what was posted: each request's charge rounded as posted (R235)
+# ---------------------------------------------------------------------------
+
+
+def _gpu_requests(count, gpu_ms, hold_ms=0.0):
+    """A snapshot of ``count`` closed requests, each with ``gpu_ms`` on the GPU and ``hold_ms`` held."""
+    snapshot = _snapshot(0.0, 0.0)
+    snapshot['timers'] = {'gpu_compute': count * gpu_ms, 'hold_time': count * hold_ms}
+    snapshot['traces'] = {
+        str(n): {'timers': {'gpu_compute': gpu_ms, 'hold_time': hold_ms}, 'counters': {}, 'closed': True}
+        for n in range(1, count + 1)
+    }
+    return snapshot
+
+
+def _posted_tokens(posts):
+    """Every token the usage sink was handed, under any resource, requests and shares alike."""
+    return sum(sum(tokens.values()) for _, tokens, _ in posts)
+
+
+def test_tokens_for_rounds_each_metric_and_drops_one_that_rounds_to_nothing(fake_psutil, no_gpu, mock_billing_rates):
+    """0.008 ms of GPU is 0.00004 tokens: rounded to 4 places it is nothing, so no 'tokens' entry; the hold is kept."""
+    tm, _ = _make_metrics(fake_psutil)
+    usage = _usage(1)
+    usage.timers = {'gpu_compute': 0.008, 'hold_time': 1000.0}
+    assert tm.tokens_for(usage) == {'hold_time': 1.0}
+
+
+def test_a_shared_engine_shows_none_of_what_rounded_to_no_charge(fake_psutil, no_gpu, monkeypatch):
+    """2,500 requests at 0.00004 GPU tokens (and 0.00004 held) each: each charge rounds to 0, so 0 is posted and 0 shown.
+
+    Unrounded, the control and the task would show 0.1 of GPU and 0.1 held that nobody was charged.
+    """
+    tm, status, posts = _engine_metrics(fake_psutil, {n: 'a' for n in range(1, 2501)})
+    # 0.008 ms at 0.005 tokens/ms, and 0.04 ms held at 0.001 tokens/ms: 0.00004 tokens each
+    tm.merge_subprocess_metrics(_gpu_requests(2500, 0.008, 0.04))
+    _report(tm, monkeypatch)
+
+    assert _posted_tokens(posts) == 0.0
+    a = tm.control_tokens('a')
+    assert (a['gpu_inference'], a['custom'], a['total']) == (0.0, {}, 0.0)
+    assert (status.tokens.gpu_inference, status.tokens.custom, status.tokens.total) == (0.0, {}, 0.0)
+
+
+def test_a_shared_engine_shows_each_charge_as_it_was_rounded_for_the_post(fake_psutil, no_gpu, monkeypatch):
+    """2,500 requests at 0.00016 GPU tokens each are posted 0.0002 each: 0.5 in all, shown as 0.5, not the unrounded 0.4."""
+    tm, status, posts = _engine_metrics(fake_psutil, {n: 'a' for n in range(1, 2501)})
+    tm.merge_subprocess_metrics(_gpu_requests(2500, 0.032))  # 0.032 ms at 0.005 tokens/ms
+    _report(tm, monkeypatch)
+
+    assert _posted_tokens(posts) == pytest.approx(0.5)
+    a = tm.control_tokens('a')
+    assert a['gpu_inference'] == pytest.approx(0.5) and a['total'] == pytest.approx(0.5)
+    assert status.tokens.gpu_inference == pytest.approx(0.5) and status.tokens.total == pytest.approx(0.5)
+
+
+def test_a_shared_engine_shows_a_metered_name_as_posted_under_its_own_resource(fake_psutil, no_gpu, monkeypatch):
+    """A request's hold posts under 'hold_time' and shows under custom, on its control and on the task, as posted."""
+    tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    snapshot = _snapshot(0.0, 0.0)
+    snapshot['traces'] = {'1': {'timers': {'gpu_compute': 200.0, 'hold_time': 1500.0}, 'counters': {}, 'closed': True}}
+    tm.merge_subprocess_metrics(snapshot)
+
+    assert ('a', {'tokens': 1.0, 'hold_time': 1.5}, 1) in posts
+    a = tm.control_tokens('a')
+    assert (a['gpu_inference'], a['custom'], a['total']) == (1.0, {'hold_time': 1.5}, 2.5)
+    # Shown as soon as the snapshot that posted it is taken
+    assert (status.tokens.gpu_inference, status.tokens.custom, status.tokens.total) == (1.0, {'hold_time': 1.5}, 2.5)
+
+
+def test_a_new_monitoring_session_starts_with_no_posted_totals(fake_psutil, no_gpu, monkeypatch):
+    """R235: the posted totals a shared engine's status shows belong to their session: a new monitoring session
+    starts at nothing, and a start on a monitor still running changes nothing.
+    """
+    import contextlib
+
+    tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    snapshot = _snapshot(0.0, 0.0)
+    snapshot['traces'] = {'1': {'timers': {'gpu_compute': 200.0, 'hold_time': 1500.0}, 'counters': {}, 'closed': True}}
+    tm.merge_subprocess_metrics(snapshot)
+    assert tm._posted_fields == {'gpu_inference': 1.0} and tm._posted_custom == {'hold_time': 1.5}
+
+    async def body():
+        tm.start_monitoring()
+        assert tm._posted_fields == {} and tm._posted_custom == {}
+        # A start while the monitor runs is a no-op: what this session posted stays
+        tm._posted_fields['gpu_inference'] = 1.0
+        tm.start_monitoring()
+        assert tm._posted_fields == {'gpu_inference': 1.0}
+        tm._stop_monitoring.set()
+        tm._monitoring_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await tm._monitoring_task
+
+    asyncio.run(body())
+
+
+def test_usage_added_for_a_control_shows_what_was_posted(fake_psutil, no_gpu, monkeypatch):
+    """add_control_usage takes the same conversion: 0.008 ms of GPU posts nothing and shows nothing; 100 ms posts 0.5."""
+    tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(0.0, 0.0, 0.0, False)))
+    tm.add_control_usage('a', timers={'gpu_compute': 0.008})
+    _report(tm, monkeypatch)
+    assert _posted_tokens(posts) == 0.0 and tm.control_tokens('a')['gpu_inference'] == 0.0
+
+    tm.add_control_usage('a', timers={'gpu_compute': 100.0})
+    _report(tm, monkeypatch)
+    assert ('a', {'tokens': 0.5}, 0) in posts
+    assert tm.control_tokens('a')['gpu_inference'] == pytest.approx(0.5)
+    assert status.tokens.gpu_inference == pytest.approx(0.5)
+
+
+def test_a_private_engine_shows_the_gpu_its_owner_is_debited(fake_psutil, no_gpu, monkeypatch):
+    """The same 2,500 requests on a private engine: their rows carry 0, the owner's GPU line the 0.1, and the task shows that 0.1."""
+    tm, status, posts = _engine_metrics(fake_psutil, {n: 'a' for n in range(1, 2501)}, shared=False)
+    tm.merge_subprocess_metrics(_gpu_requests(2500, 0.008))
+    debit = _report(tm, monkeypatch)
+
+    assert _posted_tokens(posts) == 0.0
+    lines = {call.kwargs['description']: call.kwargs['amount'] for call in debit.await_args_list}
+    assert lines == {'gpu_inference': pytest.approx(0.1)}
+    assert status.tokens.gpu_inference == pytest.approx(0.1)
+
+
 # ---------------------------------------------------------------------------
 # The health line: an engine whose requests measured little of its CPU (plan 4.4)
 # ---------------------------------------------------------------------------

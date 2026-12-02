@@ -1306,6 +1306,10 @@ class TaskEngine(DAPBase):
 
         # Resource metrics tracking
         self._task_metrics: Optional[TaskMetrics] = None
+        # What each control was charged on the last run, read once its final
+        # report was through: shown after the metrics go, until the next
+        # launch replaces them (R234)
+        self._final_control_tokens: Dict[str, Dict[str, Any]] = {}
 
         # System identification
         self._hostname = socket.gethostname()
@@ -2499,14 +2503,18 @@ class TaskEngine(DAPBase):
 
         # Stop metrics tracking (final metrics and tokens already in status)
         try:
-            if self._task_metrics:
+            metrics = self._task_metrics
+            if metrics:
                 try:
-                    await self._task_metrics.stop_monitoring()
+                    await metrics.stop_monitoring()
                     self.debug_message('Metrics tracking stopped')
                 except Exception as e:
                     self.debug_message(f'Error stopping metrics tracking: {e}')
                 finally:
                     self._task_metrics = None
+                # Each control's share as the final report left it: a shared
+                # engine's holders keep seeing theirs once the metrics are gone
+                self._final_control_tokens = metrics.all_control_tokens()
         except Exception as e:
             self.debug_message(f'Error cleaning up metrics: {e}')
 
@@ -2775,15 +2783,22 @@ class TaskEngine(DAPBase):
         """
         What one control was charged on this engine so far, in the status's token shape (R107).
 
+        Once the run ended, its metrics are gone: what the control was charged
+        on it, as the final report left it, until the next launch (R234).
+
         Args:
             control_key: The control's registry key.
 
         Returns:
-            A ``TASK_TOKENS`` body, or None when this launch has no metrics or
-            the control has nothing on it.
+            A ``TASK_TOKENS`` body, or None when the run (running or last
+            ended) has no metrics or the control has nothing on it.
         """
         metrics = self._task_metrics
-        return metrics.control_tokens(control_key) if metrics is not None else None
+        if metrics is not None:
+            return metrics.control_tokens(control_key)
+        final = self._final_control_tokens.get(control_key)
+        # A copy: the body is handed out and must not change what is kept
+        return {**final, 'custom': dict(final['custom'])} if final is not None else None
 
     def _on_metrics_updated(self) -> None:
         """
@@ -4209,6 +4224,12 @@ class TaskEngine(DAPBase):
         if self._status.state != TASK_STATE.NONE.value:
             raise RuntimeError('Task has already been started')
 
+        # The last run's shares (R234) go before anything of the new launch is
+        # shown: before the first STARTING status and before any await, so a
+        # new launch, or one that fails to start, never shows the previous
+        # launch's charges
+        self._final_control_tokens = {}
+
         # A restart reuses this Task: drop the previous run's launch so a
         # startup failure before the new one exists is not recorded with the
         # old exit code.
@@ -4409,7 +4430,9 @@ class TaskEngine(DAPBase):
             if self._terminated_called:
                 return
 
-            # Initialize metrics tracking (uses default sample_interval from constants)
+            # Initialize metrics tracking (uses default sample_interval from
+            # constants); the last run's shares were dropped at the top of
+            # start_task (R234)
             try:
                 # Fresh metrics per engine start. The per-trace accumulators
                 # (TaskMetrics.traces) attribute each request tree to its own
