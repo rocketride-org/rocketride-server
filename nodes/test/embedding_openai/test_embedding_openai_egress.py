@@ -116,6 +116,17 @@ def test_a_pipe_saved_with_a_key_converts_with_one_warning():
 # =============================================================================
 
 
+def test_an_openai_proxy_in_the_environment_does_not_break_the_embedder(monkeypatch):
+    # LangChain reads OPENAI_PROXY when none is given and refuses a model with both a proxy
+    # and the clients: the wrapper passes None, so the variable cannot stop the node
+    monkeypatch.setenv('OPENAI_PROXY', 'http://proxy.example:3128')
+    with StandInProxy(_EMBEDDING) as proxy:
+        wrapper = _wrapper(proxy.url(_BASE))
+        assert wrapper.getVectorSize('text-embedding-3-small') == 3
+    (request,) = proxy.requests
+    _assert_through_the_proxy(request)
+
+
 def test_the_probe_and_a_question_go_to_the_connections_url_with_the_label_and_no_key():
     with StandInProxy(_EMBEDDING) as proxy:
         wrapper = _wrapper(proxy.url(_BASE))

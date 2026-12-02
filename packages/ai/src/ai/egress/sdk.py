@@ -198,7 +198,11 @@ def chat_openai_kwargs(
 
     ``stream_usage`` is on: LangChain turns it on by itself only for OpenAI's
     own URL and its own client, and a stream reports its token usage only
-    when it is on.
+    when it is on. ``openai_proxy`` is None, explicitly: LangChain reads
+    ``OPENAI_PROXY`` from the environment when it is not given, and refuses to
+    build a model that has both a proxy and the clients (so one set in the
+    engine's environment would break every node); the clients reach the
+    proxy and trust no environment proxy anyway.
 
     Args:
         credential: The node's connection at the proxy; its ``url`` is the
@@ -207,7 +211,7 @@ def chat_openai_kwargs(
         async_client: From :func:`sdk_http_clients`.
 
     Returns:
-        ``base_url``, the placeholder ``api_key``, both clients and ``stream_usage``.
+        ``base_url``, the placeholder ``api_key``, both clients, ``stream_usage`` and ``openai_proxy``.
     """
     return {
         'base_url': credential.url,
@@ -215,4 +219,5 @@ def chat_openai_kwargs(
         'http_client': sync_client,
         'http_async_client': async_client,
         'stream_usage': True,
+        'openai_proxy': None,
     }

@@ -137,8 +137,8 @@ def test_the_config_holds_no_key_and_no_endpoint(key, value):
         _view(**{key: value})
 
 
-def test_a_pipe_saved_with_a_key_and_a_region_converts_with_one_warning():
-    """The key and the region are the connection's now; the model stays as written."""
+def test_a_pipe_saved_with_a_key_and_a_region_converts_naming_the_region():
+    """The key and the region are the connection's now; the model stays as written, and the region is named."""
     stored = {'model': 'qwen-plus', 'apikey': '${ROCKETRIDE_LLM_QWEN_APIKEY}', 'region': 'intl', 'base_url': ''}
     pipeline = {
         'name': 'T',
@@ -151,7 +151,9 @@ def test_a_pipe_saved_with_a_key_and_a_region_converts_with_one_warning():
     assert not result.errors and result.touched
     assert result.pipeline['components'][0]['config'] == {'model': 'qwen-plus'}
     assert [w['message'] for w in result.warnings] == [
-        f'removed apikey, region, base_url, which {_LOGICAL_TYPE} no longer takes; the rest of its config is kept as written'
+        f'removed apikey, region, base_url, which {_LOGICAL_TYPE} no longer takes; the rest of its config is kept as written',
+        'this pipe used DashScope region intl (us: Virginia, intl: Singapore, cn: Beijing): '
+        'choose a DashScope connection for that region in Settings > Agent Connections',
     ]
 
 

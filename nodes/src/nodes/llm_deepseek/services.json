@@ -532,8 +532,19 @@
 		"refuse": [
 			{
 				"key": "serverbase",
-				"notIn": ["https://api.deepseek.com/v1", "https://api.deepseek.com"],
-				"message": "this node now reaches only DeepSeek's API; for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
+				// DeepSeek's API however it was written: v1, the beta path, the bare origin, :443 or http
+				"notIn": [
+					"https://api.deepseek.com",
+					"https://api.deepseek.com/v1",
+					"https://api.deepseek.com/beta",
+					"https://api.deepseek.com:443",
+					"https://api.deepseek.com:443/v1",
+					"https://api.deepseek.com:443/beta",
+					"http://api.deepseek.com",
+					"http://api.deepseek.com/v1",
+					"http://api.deepseek.com/beta"
+				],
+				"message": "this node now reaches only DeepSeek's API: remove the serverbase to use DeepSeek's API, or for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
 			},
 			{
 				"key": "profile",

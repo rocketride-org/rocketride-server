@@ -106,12 +106,15 @@ class OpenAIEmbeddingWrapper:
             with self._lock:
                 entry = self._models.get(model)
             if entry is None:
+                # openai_proxy None, explicitly: OPENAI_PROXY in the engine's environment
+                # would otherwise make LangChain refuse a model that has the clients
                 embedding = OpenAIEmbeddings(
                     model=model,
                     openai_api_base=self._credential.url,
                     openai_api_key=PLACEHOLDER_KEY,
                     http_client=self._http_client,
                     http_async_client=self._http_async_client,
+                    openai_proxy=None,
                 )
                 entry = {
                     'embedding': embedding,

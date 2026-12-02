@@ -1004,6 +1004,30 @@
 			"migration",
 			"modelSource",
 			"region"
+		],
+		// A base URL off DashScope's three compatible-mode endpoints was a server of the
+		// user's own: refused, never re-aimed at DashScope
+		"refuse": [
+			{
+				"key": "base_url",
+				"notIn": [
+					"https://dashscope-us.aliyuncs.com/compatible-mode/v1",
+					"https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+					"https://dashscope.aliyuncs.com/compatible-mode/v1"
+				],
+				"message": "this node now reaches only DashScope's API; for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
+			}
+		],
+		// The region (or DashScope endpoint) a pipe used is named, so its connection is picked for it
+		"warn": [
+			{
+				"key": "region",
+				"message": "this pipe used DashScope region {value} (us: Virginia, intl: Singapore, cn: Beijing): choose a DashScope connection for that region in Settings > Agent Connections"
+			},
+			{
+				"key": "base_url",
+				"message": "this pipe used the DashScope endpoint {value}: choose a DashScope connection for that endpoint's region in Settings > Agent Connections"
+			}
 		]
 	}
 }

@@ -783,6 +783,37 @@ def test_a_malformed_rule_is_skipped_and_never_breaks_the_conversion():
     assert kept == config
 
 
+def test_a_dropped_value_that_said_where_requests_went_is_named_in_either_shape():
+    # A region (or a server URL) the node drops is reported with the value it held, so the
+    # person who picks the node's connection picks one for that place: never dropped silently
+    rules = {
+        'dropped': ['apikey', 'serverbase', 'region'],
+        'warn': [{'key': 'region', 'message': 'this pipe used region {value}: choose a connection for that region'}],
+    }
+
+    # A current config: the key goes with the usual warning, and its value is named
+    result, kept = _provider({'model': 'm', 'region': ' cn '}, **rules)
+    assert not result.errors and kept == {'model': 'm'}
+    assert 'this pipe used region cn: choose a connection for that region' in [w['message'] for w in result.warnings]
+
+    # An old config, whose dropped keys otherwise go without a word
+    result, _ = _provider({'profile': 'api', 'api': {'model': 'm', 'region': 'intl'}}, **rules)
+    assert not result.errors
+    assert 'this pipe used region intl: choose a connection for that region' in [w['message'] for w in result.warnings]
+
+    # No value held, nothing named
+    result, _ = _provider({'model': 'm', 'apikey': 'k', 'region': ''}, **rules)
+    assert not any('used region' in w['message'] for w in result.warnings)
+
+
+def test_a_malformed_warn_rule_is_skipped():
+    config = {'model': 'm', 'region': 'cn'}
+    for warn in (7, ['x'], [{'key': 'region'}], [{'key': 'region', 'message': 'names nothing'}]):
+        result, kept = _provider(config, dropped=['apikey', 'serverbase', 'region'], warn=warn)
+        assert not result.errors and kept == {'model': 'm'}, warn
+        assert not any('names nothing' in w['message'] for w in result.warnings), warn
+
+
 def test_a_node_without_refuse_rules_converts_as_before():
     result = convert({'strategy': 'token', 'token': {'chunk_size': 400}, 'provider': 'x'})
     assert not result.errors and result.touched
@@ -803,9 +834,44 @@ def _strip_jsonc():
     return module.strip_jsonc
 
 
+#: The members a warn rule may have.
+WARN_RULE_MEMBERS = {'key', 'message'}
+
+
+def _warn_rule_problems(where: str, legacy: dict) -> list:
+    """
+    Every malformed ``legacy.warn`` rule of one services file: a key and a message naming ``{value}``, nothing else.
+
+    Args:
+        where: The file, as the problems name it.
+        legacy: Its ``legacy`` block.
+
+    Returns:
+        The problems, one line each.
+    """
+    if 'warn' not in legacy:
+        return []
+    rules = legacy['warn']
+    if not isinstance(rules, list) or not rules:
+        return [f'{where}: legacy.warn is not a non-empty list']
+    problems = []
+    for index, rule in enumerate(rules):
+        at = f'{where} legacy.warn[{index}]'
+        if not isinstance(rule, dict):
+            problems.append(f'{at}: not an object')
+            continue
+        if set(rule) - WARN_RULE_MEMBERS:
+            problems.append(f'{at}: unknown members {sorted(set(rule) - WARN_RULE_MEMBERS)}')
+        if not isinstance(rule.get('key'), str) or not rule['key'].strip():
+            problems.append(f'{at}: no string key')
+        if not isinstance(rule.get('message'), str) or '{value}' not in rule['message']:
+            problems.append(f'{at}: no message naming {{value}}')
+    return problems
+
+
 def _refuse_rule_problems(root: Path) -> list:
     """
-    Every malformed ``legacy.refuse`` rule in the services files under ``root``'s nodes, by file and index.
+    Every malformed ``legacy.refuse`` or ``legacy.warn`` rule in the services files under ``root``'s nodes, by file and index.
 
     Args:
         root: A repository root (``nodes/src/nodes/*/services*.json`` under it).
@@ -818,9 +884,12 @@ def _refuse_rule_problems(root: Path) -> list:
     for path in sorted((root / 'nodes' / 'src' / 'nodes').glob('*/services*.json')):
         service = json.loads(strip_jsonc(path.read_text(encoding='utf-8')))
         legacy = service.get('legacy') if isinstance(service, dict) else None
-        if not isinstance(legacy, dict) or 'refuse' not in legacy:
+        if not isinstance(legacy, dict):
             continue
         where = path.relative_to(root).as_posix()
+        problems.extend(_warn_rule_problems(where, legacy))
+        if 'refuse' not in legacy:
+            continue
         rules = legacy['refuse']
         if not isinstance(rules, list) or not rules:
             problems.append(f'{where}: legacy.refuse is not a non-empty list')
@@ -873,7 +942,13 @@ def test_the_well_formed_check_catches_each_kind_of_typo(tmp_path):
                         {'message': 'M', 'in': ['a']},
                         {'key': 'serverbase', 'message': 'M', 'notIn': []},
                         {'key': 'serverbase', 'message': 'M', 'notin': ['b']},
-                    ]
+                    ],
+                    'warn': [
+                        'not an object',
+                        {'key': 'region', 'message': 'names no value'},
+                        {'message': 'used {value}'},
+                        {'key': 'region', 'message': 'used {value}', 'in': ['cn']},
+                    ],
                 }
             }
         ),
@@ -881,12 +956,16 @@ def test_the_well_formed_check_catches_each_kind_of_typo(tmp_path):
     )
     report = '\n'.join(_refuse_rule_problems(tmp_path))
     for expected in (
-        '[0]: not an object',
-        '[1]: needs exactly one of in / notIn',
-        '[2]: needs exactly one of in / notIn',
-        '[3]: no message',
-        '[4]: no string key',
-        '[5]: notIn is not a non-empty list of strings',
-        "[6]: unknown members ['notin']",
+        'legacy.refuse[0]: not an object',
+        'legacy.refuse[1]: needs exactly one of in / notIn',
+        'legacy.refuse[2]: needs exactly one of in / notIn',
+        'legacy.refuse[3]: no message',
+        'legacy.refuse[4]: no string key',
+        'legacy.refuse[5]: notIn is not a non-empty list of strings',
+        "legacy.refuse[6]: unknown members ['notin']",
+        'legacy.warn[0]: not an object',
+        'legacy.warn[1]: no message naming {value}',
+        'legacy.warn[2]: no string key',
+        "legacy.warn[3]: unknown members ['in']",
     ):
         assert expected in report, expected

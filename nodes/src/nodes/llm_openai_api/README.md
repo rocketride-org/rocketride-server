@@ -96,7 +96,11 @@ workspace). The node reaches the server through the egress proxy, which sends ea
 request to the connection's URL and writes the connection's key into it; the node's
 client carries only a placeholder key. The proxy reaches a public server over TLS; a
 server on loopback or a private address (a local Ollama) is reached only where the
-RocketRide server allows private addresses.
+RocketRide server allows private addresses. A server that takes no key still needs one in
+the connection for now: any placeholder text does.
+
+A pipe saved with a `base_url` converts with a warning that names it ("this pipe used the
+server …"), so the connection can be made for that server.
 
 The Nebius preset declares a `nebius` credential instead: its connection holds only the
 Token Factory API key, and the type fixes the URL to Nebius's own API.

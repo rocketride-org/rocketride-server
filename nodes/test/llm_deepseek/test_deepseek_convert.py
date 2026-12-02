@@ -23,10 +23,16 @@ from ai.modules.task.task_convert import convert_pipeline
 
 _LOGICAL_TYPE = 'llm_deepseek'
 
-#: The node's own message, which a refused pipe shows as written.
+#: The node's own message for a self-hosted model or profile, which a refused pipe shows as written.
 REFUSED = (
     "this node now reaches only DeepSeek's API; for your own server use the OpenAI-compatible node "
     'with an OpenAI-compatible connection'
+)
+
+#: Its message for a server URL that is not DeepSeek's API (a ${VAR} included): the way back to the API first.
+REFUSED_SERVER = (
+    "this node now reaches only DeepSeek's API: remove the serverbase to use DeepSeek's API, or for your "
+    'own server use the OpenAI-compatible node with an OpenAI-compatible connection'
 )
 
 #: The Ollama-served models the node offered, and their old profile names.
@@ -93,7 +99,7 @@ def test_an_ollama_model_with_its_own_server_url_is_refused():
     config = {'model': 'deepseek-r1:7b', 'deepseek-r1:7b': {'serverbase': 'http://ollama.lan:11434/v1'}}
     result, kept = _convert(config)
 
-    assert _messages(result.errors) == [REFUSED]
+    assert _messages(result.errors) == [REFUSED_SERVER]
     assert kept == config
 
 
@@ -101,17 +107,24 @@ def test_an_ollama_model_with_its_own_server_url_is_refused():
 def test_an_old_pipe_on_an_ollama_profile_is_refused(profile):
     result, _ = _convert({'profile': profile, profile: {'serverbase': 'http://localhost:11434/v1'}})
 
-    assert _messages(result.errors) == [REFUSED]
+    assert _messages(result.errors) == [REFUSED_SERVER]
 
 
 @pytest.mark.parametrize(
-    'url', ['http://localhost:8000/v1', 'https://vllm.internal/v1', 'https://api.deepseek.com.evil/v1']
+    'url',
+    [
+        'http://localhost:8000/v1',
+        'https://vllm.internal/v1',
+        'https://api.deepseek.com.evil/v1',
+        # A ${VAR} cannot be checked, so it stays refused (fail closed), with the way back to the API
+        '${ROCKETRIDE_DEEPSEEK_URL}',
+    ],
 )
 def test_a_custom_model_on_another_server_is_refused_and_nothing_is_dropped(url):
     config = {'model': 'custom', 'custom': {'customModel': 'my-model', 'serverbase': url}, 'apikey': 'sk-k'}
     result, kept = _convert(config)
 
-    assert _messages(result.errors) == [REFUSED]
+    assert _messages(result.errors) == [REFUSED_SERVER]
     # The pipe stays as saved: its key and URL were not dropped onto the DeepSeek API
     assert kept == config and not result.touched
 
@@ -119,7 +132,7 @@ def test_a_custom_model_on_another_server_is_refused_and_nothing_is_dropped(url)
 def test_an_old_cloud_profile_pointed_at_another_server_is_refused():
     result, _ = _convert({'profile': 'cloud-chat', 'cloud-chat': {'serverbase': 'http://my-proxy.lan/v1'}})
 
-    assert _messages(result.errors) == [REFUSED]
+    assert _messages(result.errors) == [REFUSED_SERVER]
 
 
 # =============================================================================
@@ -136,7 +149,21 @@ def test_a_pipe_on_the_deepseek_api_drops_its_key_with_one_warning():
 
 
 @pytest.mark.parametrize(
-    'url', ['https://api.deepseek.com/v1', 'https://api.deepseek.com', ' HTTPS://API.DEEPSEEK.COM/v1/ ', '']
+    'url',
+    [
+        'https://api.deepseek.com/v1',
+        'https://api.deepseek.com',
+        ' HTTPS://API.DEEPSEEK.COM/v1/ ',
+        '',
+        # DeepSeek's beta path, its explicit port and plain http are its API too
+        'https://api.deepseek.com/beta',
+        'https://api.deepseek.com:443/v1',
+        'https://api.deepseek.com:443',
+        'https://api.deepseek.com:443/beta',
+        'http://api.deepseek.com/v1',
+        'http://api.deepseek.com',
+        'http://api.deepseek.com/beta',
+    ],
 )
 def test_a_custom_model_on_the_deepseek_api_converts_with_one_warning(url):
     config = {'model': 'custom', 'custom': {'customModel': 'deepseek-chat', 'serverbase': url}, 'apikey': 'sk-k'}

@@ -433,6 +433,40 @@ class _Component:
                     return message
         return None
 
+    def notices(self, config: Mapping[str, Any]) -> List[str]:
+        """
+        The ``legacy.warn`` messages for the values the stored config holds, each naming its value.
+
+        A key the node dropped whose value said WHERE requests went (a region, a
+        server's URL) is never dropped silently: the conversion reports the
+        value it held, so the person who picks the node's connection picks one
+        for that place. Each rule names a ``key``, matched as a dropped key is,
+        and a ``message`` in which ``{value}`` stands for the stored value
+        (trimmed). One message per distinct non-empty value. Applies to a
+        current config and an old one alike.
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            The messages, in rule order.
+        """
+        # A malformed rule is skipped, as a refuse rule is; the shipped ones are checked in CI
+        found: List[str] = []
+        rules = self.legacy.get('warn')
+        for rule in rules if isinstance(rules, list) else []:
+            if not isinstance(rule, dict):
+                continue
+            key, message = rule.get('key'), rule.get('message')
+            if not isinstance(key, str) or not isinstance(message, str) or '{value}' not in message:
+                continue
+            for value in _values_named(config, key):
+                text = str(value).strip() if value is not None else ''
+                notice = message.replace('{value}', text)
+                if text and notice not in found:
+                    found.append(notice)
+        return found
+
     # ---- detection ----------------------------------------------------------
 
     def is_old_shape(self, config: Mapping[str, Any]) -> bool:
@@ -940,6 +974,8 @@ def convert_pipeline(
         if refusal is not None:
             _note(result.errors, component_id, refusal)
             continue
+        # A dropped key that said where requests went is named, in either shape, never dropped silently
+        notices = worker.notices(config)
         less = worker.current_less_dropped(config)
         if less is not None:
             # Current but for keys the node dropped: they go, and nothing else changes
@@ -951,11 +987,13 @@ def convert_pipeline(
                 component_id,
                 f'removed {", ".join(gone)}, which {provider} no longer takes; the rest of its config is kept as written',
             )
+            for message in notices:
+                _note(result.warnings, component_id, message)
             continue
         if not worker.is_old_shape(config):
             continue
         converted = worker.convert(config)
-        for message in worker.warnings:
+        for message in [*worker.warnings, *notices]:
             _note(result.warnings, component_id, message)
         for message in worker.errors:
             _note(result.errors, component_id, message)

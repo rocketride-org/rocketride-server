@@ -157,8 +157,8 @@ def test_the_config_holds_no_key_and_no_url(logical_type, key, value):
     ],
     ids=['openai_api', 'nebius'],
 )
-def test_a_pipe_saved_with_a_key_and_a_url_converts_with_one_warning(logical_type, stored):
-    """The URL and the key are the connection's now; the model stays as written."""
+def test_a_pipe_saved_with_a_key_and_a_url_converts_with_its_warnings(logical_type, stored):
+    """The URL and the key are the connection's now; the model stays as written, and an OpenAI-compatible server is named."""
     pipeline = {
         'name': 'T',
         'project_id': 't',
@@ -169,8 +169,17 @@ def test_a_pipe_saved_with_a_key_and_a_url_converts_with_one_warning(logical_typ
 
     assert not result.errors and result.touched
     assert result.pipeline['components'][0]['config'] == {'model': stored['model']}
+    named = (
+        [
+            f'this pipe used the server {stored["base_url"]}: choose an OpenAI-compatible connection to that server '
+            'in Settings > Agent Connections'
+        ]
+        if logical_type == 'llm_openai_api'
+        else []
+    )
     assert [w['message'] for w in result.warnings] == [
-        f'removed base_url, apikey, which {logical_type} no longer takes; the rest of its config is kept as written'
+        f'removed base_url, apikey, which {logical_type} no longer takes; the rest of its config is kept as written',
+        *named,
     ]
 
 
