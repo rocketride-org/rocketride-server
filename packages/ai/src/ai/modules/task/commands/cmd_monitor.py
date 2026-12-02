@@ -505,7 +505,10 @@ class MonitorCommands(DAPConn):
         if new & EVENT_TYPE.TASK and self._may_monitor():
             try:
                 async with self._task_order:
-                    await self._send_running_snapshot()
+                    # A re-authentication while this waited judges it again:
+                    # the snapshot goes only to a session that may monitor
+                    if self._may_monitor():
+                        await self._send_running_snapshot()
             except Exception:
                 pass
 

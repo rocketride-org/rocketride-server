@@ -793,3 +793,25 @@ async def test_a_lifecycle_event_queued_behind_a_snapshot_is_judged_by_the_sessi
         for call in listener.send_event.await_args_list
     ]
     assert sent == [('apaevt_task', 'running')]
+
+
+@pytest.mark.asyncio
+async def test_a_snapshot_queued_behind_the_connections_order_is_judged_by_the_credential_it_meets(catalog, engines):
+    """The credential lost task.monitor while the snapshot waited for the connection's order: no snapshot is sent."""
+    # A running control, and a connection whose lifecycle order is held while it subscribes
+    ts = _server()
+    await _start(ts, _pipeline())
+    listener = _task_listener(ts)
+    await listener._task_order.acquire()
+    try:
+        subscribing = asyncio.ensure_future(_subscribe_running(listener))
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+        # A re-authentication meanwhile: the new credential may not monitor
+        listener.verify_permission = MagicMock(side_effect=PermissionError("Permission 'task.monitor' denied"))
+    finally:
+        listener._task_order.release()
+    await asyncio.wait_for(subscribing, 5)
+
+    listener.send_event.assert_not_awaited()

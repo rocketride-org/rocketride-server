@@ -300,14 +300,21 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 
 	useEffect(() => {
 		const cm = ConnectionManager.getInstance();
+		// Whether the last status this effect saw was connected: the running
+		// state belongs to one connection (R222)
+		let wasConnected = false;
 		const applyConnection = (): void => {
 			const connected = cm.isConnected();
 			if (connected) {
 				// Stale per-connection facts reset on (re)connect.
 				setStatusMap({});
 				setLiveLogEvents([]);
-				setRunningBySource(new Map());
+				// Only a NEW connection starts the running state over: a status
+				// notice on the same connection (a credential refresh, an auth
+				// phase) keeps the last answer the server gave on it
+				if (!wasConnected) setRunningBySource(new Map());
 			}
+			wasConnected = connected;
 			setIsConnected(connected);
 			const url = cm.getHttpUrl();
 			if (url) setServerHost(url);
