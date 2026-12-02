@@ -368,8 +368,9 @@ export class WorkspaceStore {
 		this.appSaveTimers.clear();
 		clearTimeout(this.globalSaveTimer);
 		this.globalSaveTimer = undefined;
+		// An attach still reading for the previous user counts as attached.
+		const dropped = [...new Set([...Object.keys(this.partitions), ...this.partitionLoads.keys()])];
 		this.partitionLoads.clear();
-		const dropped = Object.keys(this.partitions);
 		this.partitions = {};
 		this.shellPrefs = {};
 		this.shellSettings = {};
@@ -380,6 +381,33 @@ export class WorkspaceStore {
 		this.notifyPrefs(SHELL_PARTITION);
 		for (const partition of dropped) this.notifyPrefs(partition);
 		this.commit();
+		// step: read every other attached partition again, now as the new
+		// user — nothing re-attaches them, so a mounted realm would hold {}
+		// and a headless host's next write would seed defaults over the new
+		// user's file. The partition load() reads (or a headless host's
+		// placeholder, never read) is left to load().
+		const loadOwned = appPartition(this.startupAppId ?? this.defaultAppId, this.preview);
+		for (const partition of dropped) if (partition !== loadOwned) void this.ensurePartition(partition);
+	}
+
+	/**
+	 * The read a write must wait for: a partition not in memory whose
+	 * {@link ensurePartition} read is in flight. Writing now would seed it from
+	 * defaults, and the read would then keep that seed over the saved file.
+	 *
+	 * @param partition - The partition about to be written.
+	 * @param write - Re-runs the write once the read has landed.
+	 * @returns True when the write was deferred.
+	 */
+	private deferWhileLoading(partition: Partition, write: () => void): boolean {
+		const loading = this.partitions[partition] ? undefined : this.partitionLoads.get(partition);
+		if (!loading) return false;
+		const epoch = this.userEpoch;
+		// A write made for one user never lands in the next user's files.
+		void loading.then(() => {
+			if (epoch === this.userEpoch) write();
+		});
+		return true;
 	}
 
 	/** Whether writes are safe: a live client that exposes the store API. */
@@ -650,6 +678,7 @@ export class WorkspaceStore {
 			this.shellSettings = next;
 			this.scheduleGlobalWrite();
 		} else {
+			if (this.deferWhileLoading(partition, () => this.updateSetting(partition, key, value))) return;
 			const current = this.partitions[partition] ?? makeDefaultAppState();
 			const next = { ...(current.settings ?? {}) };
 			if (value === undefined) delete next[key];
@@ -722,6 +751,7 @@ export class WorkspaceStore {
 			// so the React view re-renders with them.
 			if (key === 'theme' || key === 'sidePanelOpen') this.commit();
 		} else {
+			if (this.deferWhileLoading(partition, () => this.setPref(partition, key, value))) return;
 			const current = this.partitions[partition] ?? makeDefaultAppState();
 			this.partitions = { ...this.partitions, [partition]: { ...current, prefs: { ...current.prefs, [key]: value } } };
 			this.scheduleAppWrite(partition);
