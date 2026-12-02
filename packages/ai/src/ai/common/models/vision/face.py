@@ -389,6 +389,8 @@ class FaceDetector:
         if self._shared is not None:
             self._shared.release()
             self._shared = None
+            # Nor does it keep them alive itself, if its owner holds on to it
+            self._bundle = None
         if self._client is not None:
             try:
                 self._client.disconnect()

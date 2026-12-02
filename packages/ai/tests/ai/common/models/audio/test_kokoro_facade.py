@@ -65,6 +65,8 @@ def test_local_facades_of_one_language_share_one_pipeline(monkeypatch):
     for facade in (a, b, c):
         facade.disconnect()
     assert shared.loaded_models() == {}
+    # A disconnected facade its owner still holds keeps no weights alive
+    assert all(facade._bundle is None for facade in (a, b, c))
 
 
 def test_local_synthesis_returns_a_wav(monkeypatch):

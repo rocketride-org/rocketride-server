@@ -386,6 +386,8 @@ def test_an_image_embedding_disconnect_releases_its_shared_copy(monkeypatch):
     embedding.disconnect()
     embedding.disconnect()  # a second disconnect is harmless
     assert shared.loaded_models() == {}
+    # The facade keeps no weights alive either
+    assert embedding.model._bundle is None
 
 
 def test_no_weights_load_under_a_model_server(monkeypatch):

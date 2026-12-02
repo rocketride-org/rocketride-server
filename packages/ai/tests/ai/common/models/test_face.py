@@ -180,6 +180,8 @@ def test_local_detectors_of_one_threshold_share_one_copy(monkeypatch):
     for detector in (a, b, c):
         detector.close()
     assert shared.loaded_models() == {}
+    # A closed detector its owner still holds keeps no weights alive
+    assert all(detector._bundle is None for detector in (a, b, c))
 
 
 def test_local_detect_keeps_landmarks_only_when_asked(monkeypatch):
