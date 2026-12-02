@@ -1195,11 +1195,17 @@ def guards_releases(handlers: List[ast.ExceptHandler], imported: AbstractSet[str
 
 
 def imported_names(scope: ast.AST) -> Set[str]:
-    """The names the imports of ``scope``'s own body bind (not a nested function's or class's)."""
+    """
+    The names the imports of ``scope``'s own body bind (not a nested function's or class's).
+
+    A name imported from ``builtins`` is the built-in itself, so it is left out:
+    only an import from elsewhere may stand for a library's own exception.
+    """
     return {
         (alias.asname or alias.name).split('.')[0]
         for sub in own_nodes(scope)
         if isinstance(sub, (ast.Import, ast.ImportFrom))
+        and not (isinstance(sub, ast.ImportFrom) and sub.module == 'builtins' and not sub.level)
         for alias in sub.names
     }
 

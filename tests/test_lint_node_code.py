@@ -1384,6 +1384,28 @@ def test_an_imported_name_spelled_like_a_builtin_may_be_a_librarys_own_exception
     assert _flagged(node) == [('close-unguarded', 'self.handle.close()')]
 
 
+def test_a_name_imported_from_builtins_is_still_the_builtin(tmp_path):
+    """CodeRabbit on #3606: ``from builtins import ValueError`` names the built-in, so the handler after it guards."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from builtins import ValueError
+
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except ValueError:
+                            raise
+                        except Exception:
+                            pass
+            """
+        },
+    )
+    assert _flagged(node) == []
+
+
 def test_an_import_in_another_function_does_not_bind_a_handlers_name(tmp_path):
     """CodeRabbit on #3606: ``from client_errors import ValueError`` in a helper leaves close's ValueError the built-in."""
     node = write_node(
