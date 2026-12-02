@@ -499,6 +499,15 @@ class NodeScopes:
 LITERAL_RULE = 'a scope field must be a literal'
 
 
+class ScopeFromEnvironment(TaskError):
+    """
+    A field a scope reads that the ``.pipe`` sets from the environment (rule 6): ``TASK_INVALID_ARGUMENT``.
+
+    Its own class so a validation tells it from the other refusals: it
+    refuses the whole pipeline before any keyring is read, as a start does.
+    """
+
+
 def _placeholder(value: Any) -> bool:
     """
     Whether a config value holds a ``${...}`` reference: in the text, or in any text of a list.
@@ -558,7 +567,11 @@ def node_scopes(
             # set from the environment, it would be each caller's own
             value = values.get(scope.field)
             if scope.field in from_env or _placeholder(value):
-                raise refuse(f'{scope.field} is set from the environment, and {LITERAL_RULE}')
+                raise ScopeFromEnvironment(
+                    TaskError.INVALID_ARGUMENT,
+                    f'Node "{node_id}": {scope.field} is set from the environment, and {LITERAL_RULE}',
+                    field=node_id,
+                )
 
             # Step 3: a value, which the node's config must hold (V2)
             if value in (None, '', [], ()):
@@ -1003,6 +1016,31 @@ async def record_requirements(org_id: str, key: str, nodes: List[Dict[str, Any]]
 # ==== The validation ============================================================
 
 
+#: A validation's warning when the keyring did not answer a lookup: the
+#: connections were not all checked, which a reply with no finding would not say
+KEYRING_SILENT = 'Connections could not be checked: the keyring did not answer'
+
+
+@dataclass
+class CredentialCheck:
+    """
+    What a validation's credential checks found (:func:`check_credentials`).
+
+    Attributes:
+        errors: Error entries as validation lists them, ``{id, message}``:
+            the node's id and why, the run's own text.
+        warnings: Warning entries as validation lists them, ``{message}``:
+            :data:`KEYRING_SILENT` when a lookup failed.
+        from_env: A field a scope reads is set from the environment (rule
+            6): the whole pipeline is refused before any keyring is read, so
+            no connection was looked up and no requirement may be recorded.
+    """
+
+    errors: List[Dict[str, Any]] = field(default_factory=list)
+    warnings: List[Dict[str, Any]] = field(default_factory=list)
+    from_env: bool = False
+
+
 async def check_credentials(
     components: Iterable[Any],
     *,
@@ -1011,7 +1049,7 @@ async def check_credentials(
     team_id: str = '',
     key: str = '',
     current: Callable[[], bool] = lambda: True,
-) -> List[Dict[str, Any]]:
+) -> CredentialCheck:
     """
     A validation's credential checks, for the person validating (spec §6): what a run of theirs would refuse.
 
@@ -1019,13 +1057,18 @@ async def check_credentials(
     declares a credential: its block well formed (V1); each field a scope
     reads a literal (rule 6), non-empty (V2) and a value its type's scopes
     field takes (V3); its id and scope names ones a label carries (a run's
-    egress label refuses any other). Then, for a person in an org and a pipeline with a key,
-    the connection their ladder gives the node (V4: "no connection chosen"
-    and the run's other reasons) and whether it allows what the node needs
-    ("needs additional access", with what is missing). Each is refused with
-    the run's own text. A component whose config does not fit its schema is
-    the config check's error, not repeated here. V5 (an OAuth type's grant)
-    and V6 (whether a named target exists) are not made yet.
+    egress label refuses any other). Then, for a person in an org and a
+    pipeline with a key, and only when no scope field is set from the
+    environment (rule 6 refuses the pipeline before any keyring read, as a
+    start does): the connection their ladder gives each node (V4: "no
+    connection chosen" and the run's other reasons) and whether it allows
+    what the node needs ("needs additional access", with what is missing).
+    Each is refused with the run's own text. A keyring that does not answer
+    stops the lookups and adds a warning (:data:`KEYRING_SILENT`), the
+    findings of the lookups made before it kept. A component whose config
+    does not fit its schema is the config check's error, not repeated here.
+    V5 (an OAuth type's grant) and V6 (whether a named target exists) are
+    not made yet.
 
     Args:
         components: The pipeline's components as submitted, the environment not filled in.
@@ -1039,9 +1082,10 @@ async def check_credentials(
             ``.pipe`` alone.
 
     Returns:
-        Error entries as validation lists them, ``{id, message}``: the node's id and why.
+        The errors, the warnings and whether a scope field is set from the environment.
     """
-    errors: List[Dict[str, Any]] = []
+    check = CredentialCheck()
+    errors = check.errors
     readable: List[Tuple[str, CredentialDecl, NodeScopes]] = []
     for component in components:
         if not isinstance(component, Mapping):
@@ -1065,6 +1109,10 @@ async def check_credentials(
             continue
         try:
             scopes = read_scopes(decl, provider, stored or {}, node_id)
+        except ScopeFromEnvironment as exc:
+            check.from_env = True
+            errors.append({'id': node_id, 'message': str(exc)})
+            continue
         except TaskError as exc:
             errors.append({'id': node_id, 'message': str(exc)})
             continue
@@ -1082,33 +1130,38 @@ async def check_credentials(
         readable.append((node_id, decl, scopes))
 
     # Step 4: the person's connection for each node, and what it allows (V4):
-    # only for a person in an org, of a pipeline whose run has a key to read under
-    if not (org_id and user_id and key):
-        return errors
+    # only for a person in an org, of a pipeline whose run has a key to read
+    # under, and none at all when a scope field is set from the environment
+    # (rule 6 refuses the whole pipeline before any keyring is read)
+    if check.from_env or not (org_id and user_id and key):
+        return check
     types = credential_types()
     found: List[Dict[str, Any]] = []
+    silent = False
     for node_id, decl, scopes in readable:
         # Each lookup awaits the keyring, so the session may be replaced
         # meanwhile: none is made, and none answered, once it is not this
         # person's (the last node's included); what the lookups found is dropped
         if not current():
-            return errors
+            return check
         try:
             account = await ladder_account(
                 org_id=org_id, user_id=user_id, team_id=team_id or None, key=key, node_id=node_id, decl=decl
             )
         except CredentialMissing as exc:
             if not current():
-                return errors
+                return check
             found.append({'id': node_id, 'message': f'The pipeline needs a credential for {missing_text(exc.entry)}'})
             continue
         except Exception as exc:
             # A keyring that cannot answer makes no more of these checks: a
-            # validation does not fail over it. The type only: its error may name a row
+            # validation does not fail over it, and says the connections were
+            # not all checked. The type only: its error may name a row
             warning(f'The connections of a validated pipeline were not checked: {type(exc).__name__}')
+            silent = True
             break
         if not current():
-            return errors
+            return check
         ctype = types.get(decl.type)
         beyond = needs_beyond(ctype, account.scopes, scopes) if ctype is not None else []
         if beyond:
@@ -1119,9 +1172,13 @@ async def check_credentials(
                     'message': f'The pipeline needs a credential for {missing_text(entry)}: {", ".join(beyond)}',
                 }
             )
-    # Every way out, a keyring that failed included: what the lookups found
-    # is answered only while the session is still this person's
-    return errors + found if current() else errors
+    # Every way out, a keyring that failed included: what the lookups found,
+    # and that one failed, is answered only while the session is still this person's
+    if current():
+        errors.extend(found)
+        if silent:
+            check.warnings.append({'message': KEYRING_SILENT})
+    return check
 
 
 # ==== The control's credentials =================================================

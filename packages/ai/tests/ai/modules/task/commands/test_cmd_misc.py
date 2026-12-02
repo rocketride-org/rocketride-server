@@ -2288,16 +2288,15 @@ def _qdrant(node_id, collection):
 
 @pytest.mark.asyncio
 async def test_on_rrext_validate_checks_each_credentialed_node_for_the_person_validating(monkeypatch, connections):
-    """Spec §6: rule 6, V2 and V3 from the .pipe alone; V4 and what the chosen connection allows, from theirs."""
-    conn = _validate_conn(monkeypatch, env={'ROCKETRIDE_COLLECTION': 'their-private-collection'}, schemas=True)
+    """Spec §6: V2 and V3 from the .pipe alone; V4 and what the chosen connection allows, from theirs."""
+    conn = _validate_conn(monkeypatch, env={}, schemas=True)
     conn._account_info = SimpleNamespace(
         userId='user-1', devTeam='team-1', organization={'id': 'org-1', 'teams': [{'id': 'team-1'}]}
     )
     pipeline = {
         'project_id': 'docBrain',
-        'source': 'env_1',
+        'source': 'unchosen_1',
         'components': [
-            _qdrant('env_1', '${ROCKETRIDE_COLLECTION}'),
             _qdrant('empty_1', ''),
             _qdrant('named_1', 'My Collection'),
             _qdrant('percent_1', 'a%62'),
@@ -2313,7 +2312,6 @@ async def test_on_rrext_validate_checks_each_credentialed_node_for_the_person_va
 
     errors = {entry['id']: entry['message'] for entry in reply['body']['errors']}
     every = [(entry['id'], entry['message']) for entry in reply['body']['errors']]
-    assert 'a scope field must be a literal' in errors['env_1'] and 'collection' in errors['env_1']
     assert 'collection is empty' in errors['empty_1']
     assert 'collection holds a value a qdrant connection cannot allow' in errors['named_1']
     # A target the proxy could never match, and a node id no label carries: the run's own texts
@@ -2329,15 +2327,37 @@ async def test_on_rrext_validate_checks_each_credentialed_node_for_the_person_va
         'The pipeline needs a credential for "more_1" (qdrant: needs additional access): stinky'
     )
     assert 'allowed_1' not in errors
-    # No message holds what a caller's environment holds, nor the value a field refused holds
+    # No message holds the value a field refused holds
     text = json.dumps(reply['body']['errors'])
-    assert 'their-private-collection' not in text and 'My Collection' not in text
-    assert 'a%62' not in text and 'a/b' not in text
+    assert 'My Collection' not in text and 'a%62' not in text and 'a/b' not in text
     # The person's ladder, under the key their dev run reads its choices under; never a node refused from the .pipe
     asked = {(owner, key, node) for _, owner, _, key, node in connections.asked}
     assert ('user', 'dev:docBrain', 'unchosen_1') in asked and ('team', 'dev:docBrain', 'unchosen_1') in asked
-    refused = ('env_1', 'empty_1', 'named_1', 'percent_1', 'slash_1', 'qdrant.store')
+    refused = ('empty_1', 'named_1', 'percent_1', 'slash_1', 'qdrant.store')
     assert not [node for *_, node in connections.asked if node in refused]
+    # Every scope a literal: what the pipeline needs is recorded, and no warning is given
+    cmd_misc.record_requirements.assert_awaited_once()
+    assert not reply['body'].get('warnings')
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_reads_no_keyring_at_all_when_one_scope_field_is_set_from_the_environment(
+    monkeypatch, connections
+):
+    """Rule 6 refuses the whole pipeline before any keyring read: no node's connection, no requirement row."""
+    conn = _validate_conn(monkeypatch, env={'ROCKETRIDE_COLLECTION': 'their-private-collection'}, schemas=True)
+    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
+    components = [_qdrant('env_1', '${ROCKETRIDE_COLLECTION}'), _qdrant('allowed_1', 'docs')]
+    pipeline = {'project_id': 'docBrain', 'source': 'allowed_1', 'components': components}
+
+    reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+
+    errors = [(entry['id'], entry['message']) for entry in reply['body']['errors']]
+    assert [node for node, _ in errors] == ['env_1']
+    assert 'a scope field must be a literal' in errors[0][1] and 'collection' in errors[0][1]
+    assert 'their-private-collection' not in json.dumps(reply['body'])
+    assert connections.asked == []
+    cmd_misc.record_requirements.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -2369,14 +2389,14 @@ async def test_on_rrext_validate_answers_nothing_a_lookup_found_once_the_session
         return original(**arguments)
 
     connections.choice = signed_in_again
-    components = [_qdrant('env_1', '${ROCKETRIDE_X}'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
+    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
     pipeline = {'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
     # The .pipe's own refusal stays; nothing either keyring lookup found is answered
     ids = [entry['id'] for entry in reply['body']['errors']]
-    assert 'env_1' in ids and 'unchosen_1' not in ids and 'more_1' not in ids
+    assert 'slash_1' in ids and 'unchosen_1' not in ids and 'more_1' not in ids
     assert connections.asked[-1][-1] == 'more_1'
 
 
@@ -2392,7 +2412,7 @@ async def test_on_rrext_validate_answers_no_keyring_finding_when_the_session_cha
         conn._account_info = SimpleNamespace(userId='user-2', devTeam='team-1', organization={'id': 'org-1'})
 
     monkeypatch.setattr(cmd_misc, 'record_requirements', signed_in_again)
-    components = [_qdrant('env_1', '${ROCKETRIDE_X}'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
+    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
     pipeline = {'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
@@ -2400,7 +2420,68 @@ async def test_on_rrext_validate_answers_no_keyring_finding_when_the_session_cha
     # Both lookups ran for user-1 and found something; neither finding reaches user-2
     assert {node for *_, node in connections.asked} == {'unchosen_1', 'more_1'}
     ids = [entry['id'] for entry in reply['body']['errors']]
-    assert 'env_1' in ids and 'unchosen_1' not in ids and 'more_1' not in ids
+    assert 'slash_1' in ids and 'unchosen_1' not in ids and 'more_1' not in ids
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_answers_nothing_a_lookup_found_once_a_refresh_moves_the_home_team(
+    monkeypatch, connections
+):
+    """The same person and org, refreshed with another home team: the ladder read team-1, so nothing it found is answered."""
+
+    def session(order):
+        teams = [{'id': 'team-1'}, {'id': 'team-2'}]
+        return SimpleNamespace(
+            userId='user-1', devTeam='', teamOrder=order, organization={'id': 'org-1', 'teams': teams}
+        )
+
+    conn = _validate_conn(monkeypatch, env={}, schemas=True)
+    conn._account_info = session(['team-1', 'team-2'])
+    original = connections.choice
+
+    def refreshed(**arguments):
+        if arguments['node_id'] == 'more_1':
+            conn._account_info = session(['team-2', 'team-1'])
+        return original(**arguments)
+
+    connections.choice = refreshed
+    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
+    pipeline = {'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
+
+    reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+
+    # The ladder walked team-1 for unchosen_1; after the refresh, neither node's finding is answered
+    assert ('team', 'team-1', 'unchosen_1') in {(kind, owner, node) for _, kind, owner, _, node in connections.asked}
+    ids = [entry['id'] for entry in reply['body']['errors']]
+    assert 'slash_1' in ids and 'unchosen_1' not in ids and 'more_1' not in ids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failing', ['unchosen_1', 'more_1'], ids=['the first lookup', 'a later lookup'])
+async def test_on_rrext_validate_warns_when_the_keyring_does_not_answer_and_keeps_what_it_found(
+    monkeypatch, connections, failing
+):
+    """Never a reply that reads as connections checked: a warning, no exception text, and the completed checks."""
+    conn = _validate_conn(monkeypatch, env={}, schemas=True)
+    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
+    original = connections.choice
+
+    def silent(**arguments):
+        if arguments['node_id'] == failing:
+            raise OSError('the keyring file at /secret/path cannot be read')
+        return original(**arguments)
+
+    connections.choice = silent
+    components = [_qdrant('slash_1', 'a/b'), _qdrant('unchosen_1', 'docs'), _qdrant('more_1', 'stinky')]
+    pipeline = {'project_id': 'docBrain', 'source': 'unchosen_1', 'components': components}
+
+    reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+
+    assert reply['body']['warnings'] == [{'message': 'Connections could not be checked: the keyring did not answer'}]
+    assert '/secret/path' not in json.dumps(reply['body']) and 'OSError' not in json.dumps(reply['body'])
+    # The .pipe's own refusal, and the finding of the lookup that completed before the failure
+    ids = [entry['id'] for entry in reply['body']['errors']]
+    assert ids == (['slash_1'] if failing == 'unchosen_1' else ['slash_1', 'unchosen_1'])
 
 
 @pytest.mark.asyncio

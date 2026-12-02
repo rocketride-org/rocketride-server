@@ -54,7 +54,13 @@ from ai.common.parameters import validate_parameters
 from ai.common.list_rows import paginate_rows
 from ai.account.models import home_team, resolve_run_permissions
 from ..address import SEGMENT_PATTERN, in_endpoint_scope
-from ..task_credentials import check_credentials, dev_pipeline_key, pipeline_requirements, record_requirements
+from ..task_credentials import (
+    CredentialCheck,
+    check_credentials,
+    dev_pipeline_key,
+    pipeline_requirements,
+    record_requirements,
+)
 from ..task_convert import convert_pipeline
 from ..pipeline import (
     MultipleSourcesError,
@@ -112,6 +118,23 @@ def _session_identity(info: Any) -> Tuple[str, str]:
     org = getattr(info, 'organization', None)
     org_id = (org.get('id', '') if isinstance(org, dict) else getattr(org, 'id', '')) if org else ''
     return str(getattr(info, 'userId', '') or ''), str(org_id or '')
+
+
+def _ladder_team(info: Any) -> str:
+    """
+    The team level of the ladder a session's run reads its connection choices from.
+
+    As ``cmd_task`` sets a dev run's environment team: the person's home
+    team, else their dev team. Read when a validation begins and again each
+    time it checks the session is still the one it began for.
+
+    Args:
+        info: The connection's ``_account_info``, or None.
+
+    Returns:
+        The team id, or '' for none.
+    """
+    return (home_team(info) or getattr(info, 'devTeam', '') or '') if info else ''
 
 
 def _template_message(substituted: Dict[str, str], kind: str) -> str:
@@ -424,7 +447,7 @@ class MiscCommands(DAPConn):
             merged_env: Dict[str, str] = {}
             info = getattr(self, '_account_info', None)
             identity = _session_identity(info)
-            ladder_team = (home_team(info) or getattr(info, 'devTeam', '') or '') if info else ''
+            ladder_team = _ladder_team(info)
             if info:
                 # The dev team's environment layer — one of devTeam's two
                 # legitimate jobs (billing being the other).
@@ -572,7 +595,7 @@ class MiscCommands(DAPConn):
             # connection for each node (V4) and what it allows. No message
             # quotes an environment value: scopes are literals of the .pipe.
             # Added to the reply after the last await below
-            credential_errors = await self._credential_errors(submitted, identity, ladder_team)
+            credentials = await self._credential_check(submitted, identity, ladder_team)
 
             if conversion is not None:
                 data = dict(data)
@@ -588,19 +611,24 @@ class MiscCommands(DAPConn):
 
             # What the pipeline's credentialed nodes need, recorded for the
             # Agent Connections screens under the key its dev run reads its
-            # choices under; the single-component form names no pipeline
-            if 'components' in submitted:
+            # choices under; the single-component form names no pipeline. A
+            # scope field set from the environment refuses the pipeline before
+            # any keyring is read (rule 6): nothing is read or recorded then
+            if 'components' in submitted and not credentials.from_env:
                 await self._record_validated_requirements(submitted, identity)
 
-            # The last await is behind: the credential errors were read from
-            # the validating person's keyring, so a session that has become
-            # another person's or org's since is answered the .pipe's own
-            # checks only, never what that keyring held
-            if _session_identity(getattr(self, '_account_info', None)) != identity:
-                credential_errors = await self._credential_errors(submitted, None)
-            if credential_errors:
+            # The last await is behind: the credential findings were read from
+            # the validating person's keyring, under their home team, so a
+            # session that is no longer that person, org and team is answered
+            # the .pipe's own checks only, never what that keyring held
+            if not self._validating_still(identity, ladder_team):
+                credentials = await self._credential_check(submitted, None)
+            if credentials.errors:
                 data = dict(data)
-                data['errors'] = list(data.get('errors') or []) + credential_errors
+                data['errors'] = list(data.get('errors') or []) + credentials.errors
+            if credentials.warnings:
+                data = dict(data)
+                data['warnings'] = list(data.get('warnings') or []) + credentials.warnings
 
             # Return the results
             return self.build_response(request, body=data)
@@ -614,20 +642,38 @@ class MiscCommands(DAPConn):
                 raise RuntimeError(message) from None
             raise
 
-    async def _credential_errors(
-        self, submitted: Dict[str, Any], identity: Optional[Tuple[str, str]], team_id: str = ''
-    ) -> List[Dict[str, Any]]:
+    def _validating_still(self, identity: Optional[Tuple[str, str]], team_id: str) -> bool:
         """
-        A validation's credential errors, for the person validating (``task_credentials.check_credentials``).
+        Whether the connection's session is still the one a validation began for: the same person, org and home team.
+
+        A refresh of the same person's session can move their home team
+        (their team order), and the ladder's team level is that team, so the
+        team is compared too, read as the validation read it at its start.
+
+        Args:
+            identity: ``(user id, org id)`` the validation began for.
+            team_id: The ladder's team it began with (:func:`_ladder_team`).
+
+        Returns:
+            True while all three are unchanged.
+        """
+        info = getattr(self, '_account_info', None)
+        return _session_identity(info) == identity and _ladder_team(info) == team_id
+
+    async def _credential_check(
+        self, submitted: Dict[str, Any], identity: Optional[Tuple[str, str]], team_id: str = ''
+    ) -> CredentialCheck:
+        """
+        A validation's credential checks, for the person validating (``task_credentials.check_credentials``).
 
         Both payload forms are checked from the ``.pipe`` alone (rule 6, V1
         to V3). The person's connections (V4, and what each allows) are read
         only for a full pipeline that names its ``project_id`` (the key its
-        dev run reads its choices under), and only while the session is
-        still the identity the validation began for, asked before and after
-        each keyring lookup: one that signed in as another person or org
-        since, the last lookup's answer included, is not answered about
-        either's keyring.
+        dev run reads its choices under), with no scope field set from the
+        environment, and only while the session is still the person, org
+        and home team the validation began for, asked before and after each
+        keyring lookup: a session that changed since, the last lookup's
+        answer included, is not answered about that keyring.
 
         Args:
             submitted: The pipeline as submitted (after conversion), or the single-component form.
@@ -636,7 +682,8 @@ class MiscCommands(DAPConn):
             team_id: That person's home team, the ladder's team level.
 
         Returns:
-            Error entries, ``{id, message}``.
+            The errors (``{id, message}``), the warnings (``{message}``) and
+            whether a scope field is set from the environment.
         """
         full = 'components' in submitted
         components = submitted.get('components') if full else [submitted.get('component') or {}]
@@ -647,8 +694,8 @@ class MiscCommands(DAPConn):
             key = dev_pipeline_key(project_id)
 
         def current() -> bool:
-            """Whether the connection's session is still the identity the validation began for."""
-            return _session_identity(getattr(self, '_account_info', None)) == identity
+            """Whether the connection's session is still the person, org and home team the validation began for."""
+            return self._validating_still(identity, team_id)
 
         return await check_credentials(
             components if isinstance(components, list) else [],

@@ -60,6 +60,7 @@ from ai.modules.task.task_credentials import (
     REASON_CHOICE_UNUSABLE,
     REASON_NONE,
     REASON_NOT_CHOSEN,
+    KEYRING_SILENT,
     CredentialDecl,
     CredentialMissing,
     NodeCredential,
@@ -1299,7 +1300,7 @@ async def test_a_start_and_a_validation_refuse_a_target_the_proxy_could_never_ma
     assert str(refused.value) == f'Node "store_1": {target_refusal("collection")}'
     assert keyring.calls == [] and len(ts._task_control) == 0
     # The validation of the same node says the same, and reads no connection either
-    errors = await check_credentials([node], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY)
+    errors = (await check_credentials([node], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY)).errors
     assert errors == [{'id': 'store_1', 'message': str(refused.value)}]
     assert keyring.calls == []
 
@@ -1312,7 +1313,7 @@ async def test_a_start_and_a_validation_refuse_a_node_id_no_label_carries_alike(
 
     with pytest.raises(ValueError) as refused:
         await _start(_proxied(), _stored(node))
-    errors = await check_credentials([node], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY)
+    errors = (await check_credentials([node], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY)).errors
 
     assert f'Node "{node_id}" cannot use a credential' in str(refused.value)
     assert errors == [{'id': node_id, 'message': str(refused.value)}]
@@ -1339,7 +1340,7 @@ async def test_a_validation_whose_keyring_fails_answers_what_it_found_only_while
     keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read'))
     nodes = [_node('store_1'), _node('store_2'), _node('store_3', collection='a/b')]
 
-    errors = await check_credentials(
+    check = await check_credentials(
         nodes, org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY, current=lambda: session['current']
     )
 
@@ -1350,7 +1351,46 @@ async def test_a_validation_whose_keyring_fails_answers_what_it_found_only_while
             'message': 'The pipeline needs a credential for "store_1" (qdrant: needs additional access): docs',
         }
     ]
-    assert errors == (pipe_only if changed else pipe_only + found)
+    assert check.errors == (pipe_only if changed else pipe_only + found)
+    # The failure is said while the session holds: the connections were not all checked
+    assert check.warnings == ([] if changed else [{'message': KEYRING_SILENT}])
+
+
+@pytest.mark.asyncio
+async def test_a_validation_whose_first_lookup_fails_warns_and_finds_nothing(stores, keyring):
+    """No finding is never read as all checked: the warning says the keyring did not answer, with no error text."""
+
+    def failing(**arguments):
+        raise OSError('the keyring file at /secret/path cannot be read')
+
+    keyring.choice = failing
+
+    check = await check_credentials(
+        [_node('store_1'), _node('store_2')], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY
+    )
+
+    assert check.errors == [] and check.warnings == [{'message': KEYRING_SILENT}]
+    assert '/secret/path' not in str(check.warnings)
+
+
+@pytest.mark.asyncio
+async def test_one_scope_field_set_from_the_environment_stops_every_keyring_read_at_a_start_and_a_validation(
+    catalog, engines, stores, keyring, monkeypatch
+):
+    """Rule 6 refuses the whole pipeline before any keyring read: the literal node beside it is not looked up either."""
+    _caller_env(monkeypatch, {'ROCKETRIDE_X': 'stinky'})
+    nodes = [_node('store_1', collection='docs'), _node('store_2', collection='${ROCKETRIDE_X}')]
+
+    with pytest.raises(TaskError, match='a scope field must be a literal'):
+        await _start(_proxied(), _stored(*nodes))
+    check = await check_credentials(nodes, org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY)
+
+    assert keyring.calls == []
+    assert check.from_env and [entry['id'] for entry in check.errors] == ['store_2']
+
+    # Every scope a literal: the validation reaches the person's connections again
+    literal = await check_credentials(nodes[:1], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY)
+    assert not literal.from_env and keyring.named('choice')
 
 
 @pytest.mark.asyncio
@@ -1360,7 +1400,7 @@ async def test_a_dotted_node_id_is_refused_by_a_start_and_by_a_validation(catalo
 
     with pytest.raises(TaskError, match='not a valid address segment'):
         await _start(_proxied(), _stored(node))
-    errors = await check_credentials([node], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY)
+    errors = (await check_credentials([node], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY)).errors
 
     assert [entry['id'] for entry in errors] == ['qdrant.store']
     assert errors[0]['message'].startswith('Node "qdrant.store" cannot use a credential')
