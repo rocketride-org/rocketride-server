@@ -306,6 +306,19 @@ async def test_handle_public_applies_the_search_and_category_it_documents():
 
 
 @pytest.mark.asyncio
+async def test_handle_public_matches_by_unicode_case_folding():
+    """'STRASSE' finds the name 'Straße' and 'STRASSENBAU' the category 'Straßenbau', which lower() alone misses."""
+    acct = _Account(inventory=[{'id': 'acme.maps', 'name': 'Straße', 'categories': ['Straßenbau']}])
+
+    async def ids(**arguments):
+        result = await acct.handle_public(_conn(), {'command': 'rrext_public_catalog', 'arguments': arguments})
+        return [a['id'] for a in result['body']['apps']]
+
+    assert await ids(search='STRASSE') == ['acme.maps']
+    assert await ids(category='STRASSENBAU') == ['acme.maps']
+
+
+@pytest.mark.asyncio
 async def test_handle_public_anonymous_asks_for_a_sign_in():
     acct = _Account()
     result = await acct.handle_public(_conn(authenticated=False), {'command': 'rrext_public_catalog'})

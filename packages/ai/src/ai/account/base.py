@@ -1783,14 +1783,14 @@ class AccountBase(ABC):
 
         # The filters the command documents (rrext_public_catalog): one of an
         # entry's categories, and a substring of its id, name, description or
-        # tagline, both case-insensitive, before the page is cut
-        category = str(args.get('category') or '').strip().lower()
+        # tagline, both case-insensitive (Unicode case folding: 'STRASSE' finds 'Straße'), before the page is cut
+        category = str(args.get('category') or '').strip().casefold()
         if category:
-            apps = [a for a in apps if category in [str(c).lower() for c in a.get('categories') or []]]
-        search = str(args.get('search') or '').strip().lower()
+            apps = [a for a in apps if category in [str(c).casefold() for c in a.get('categories') or []]]
+        search = str(args.get('search') or '').strip().casefold()
         if search:
             fields = ('id', 'name', 'description', 'tagline')
-            apps = [a for a in apps if any(search in str(a.get(f) or '').lower() for f in fields)]
+            apps = [a for a in apps if any(search in str(a.get(f) or '').casefold() for f in fields)]
 
         # By name, then the page: a page is a slice of the sorted catalog
         apps = self.catalog_order(apps)
