@@ -32,6 +32,7 @@ token/project/wildcard variants, ``on_rrext_monitor`` argument parsing
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -50,6 +51,7 @@ from ai.modules.task.task_control import RESOLVE_ATTACH
 def _make_conn(*, account_info=None, server=None, monitors=None, connection_id=1):
     """Build a MonitorCommands instance with __init__ bypassed."""
     conn = MonitorCommands.__new__(MonitorCommands)
+    conn._task_order = asyncio.Lock()
     conn._account_info = account_info
     conn._server = server or MagicMock()
     conn._connection_id = connection_id
@@ -195,6 +197,8 @@ def _control(
         owner=f'={kind}/{team_id if kind == "team" else user_id}',
         caller_id=user_id,
         pinned_version=pinned_version,
+        # No end told yet: a running snapshot lists it (TaskControl.run_ended)
+        run_ended=False,
     )
 
 
@@ -845,6 +849,7 @@ async def test_set_monitor_own_team_scope_allowed_before_a_run_exists():
 def test_monitor_commands_init_creates_empty_monitor_registry():
     """The constructor seeds _monitors as an empty dict."""
     conn = MonitorCommands.__new__(MonitorCommands)
+    conn._task_order = asyncio.Lock()
     MonitorCommands.__init__(conn, connection_id=1, server=None, transport=None)
     assert conn._monitors == {}
 

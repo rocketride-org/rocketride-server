@@ -81,6 +81,13 @@ export interface ISourcePanelProps {
 	fetchTimeline: (() => Promise<TaskTimeline>) | null;
 	/** Host-fed live status for this source (live mode renders from it). */
 	liveTaskStatus?: TaskStatus;
+	/**
+	 * Host-fed: whether this source's dev run is running, as the server's
+	 * lifecycle events last said (R222: the host's lifecycle channel, the
+	 * server's own unstamped events included). Undefined until the source
+	 * was told anything; the panel then reads its own feed and status.
+	 */
+	liveRunActive?: boolean;
 	/** Component id → display name for the trace viewer. */
 	componentNames: Map<string, string>;
 	/** Gating flags, forwarded to the panes. */
@@ -232,7 +239,7 @@ function formatTime(time: number | null | undefined): string {
 /**
  * The self-contained per-source monitoring + replay section.
  */
-export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, projectId, liveEvents, openSession, fetchTimeline, liveTaskStatus, componentNames, isSubscribed, isReadonly, serverHost, onCreateEndpointKey, onOpenTool, onPipelineAction, onOpenLink, params, lanes }) => {
+export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, projectId, liveEvents, openSession, fetchTimeline, liveTaskStatus, liveRunActive, componentNames, isSubscribed, isReadonly, serverHost, onCreateEndpointKey, onOpenTool, onPipelineAction, onOpenLink, params, lanes }) => {
 	// --- Section-local view state --------------------------------------------
 	const [pill, setPill] = useState<SourcePill>('status');
 	const [timeline, setTimeline] = useState<TaskTimeline | null>(null);
@@ -698,7 +705,7 @@ export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, proj
 				<div style={styles.body}>{renderPane()}</div>
 
 				{/* This source's own transport + activity bar. */}
-				<PlayBar timeline={timeline} player={player} controller={controller} runActive={runActive} selection={selection} onSelectionChange={handleSelectionChange} />
+				<PlayBar timeline={timeline} player={player} controller={controller} runActive={liveRunActive ?? runActive} selection={selection} onSelectionChange={handleSelectionChange} />
 			</Card>
 
 			{/* One request's full call tree — the stock right-side drawer, fed by
