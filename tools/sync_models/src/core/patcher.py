@@ -42,6 +42,36 @@ def load(file_path: str) -> Dict[str, Any]:
         return json5.load(fh)
 
 
+class B6FormatError(ValueError):
+    """A services file in the B6 node format, which this tool cannot write yet (R271)."""
+
+
+def b6_refusal(file_path: str) -> str | None:
+    """
+    The refusal for writing a services file in the B6 node format, or None for a pre-B6 one.
+
+    This tool reads and writes the pre-B6 shape (``preconfig.profiles`` and the
+    ``fields`` block). A B6 file has neither: its models are the ``model``
+    selector's branches, and its only ``"profiles"`` block is
+    ``legacy.profiles``, the profiles old pipes convert from. A write would
+    replace that block and add no selectable model, so it is refused until the
+    tool is ported (R271).
+
+    Args:
+        file_path: Path to the services.json file
+
+    Returns:
+        The refusal's message, or None when the file may be written
+    """
+    if 'preconfig' in load(file_path):
+        return None
+    return (
+        f'sync_models cannot write {file_path}: it is in the B6 node format (no "preconfig"), which this '
+        'tool does not write yet (R271: port tools/sync_models to B6). A write would replace '
+        'legacy.profiles, the profiles old pipes convert from, and add no selectable model'
+    )
+
+
 def _find_profiles_block(raw: str) -> tuple[int, int, int]:
     """
     Find the character range of the value of "profiles": { ... } in raw text.
@@ -555,9 +585,16 @@ def patch(
         The new file content as a string
 
     Raises:
+        B6FormatError: The file is in the B6 node format and this is not a dry run (R271)
         ValueError: If the profiles or fields block cannot be located
         IOError: If the file cannot be read or written
     """
+    # Every write of this tool comes here: a B6 file is never written (R271)
+    if not dry_run:
+        refusal = b6_refusal(file_path)
+        if refusal:
+            raise B6FormatError(refusal)
+
     with open(file_path, 'r', encoding='utf-8') as fh:
         raw = fh.read()
 

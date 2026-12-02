@@ -16,7 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 
 # tools/sync_models/src is added to sys.path by conftest.py
-from core import merger
+from core import merger, patcher
 from core.merger import (
     merge,
     _make_profile_key,
@@ -28,7 +28,7 @@ from core.merger import (
     CALL_VERIFIED,
 )
 from core.smoke import classify_failure
-from providers.base import is_retirement_anomaly
+from providers.base import CloudProvider, is_retirement_anomaly
 
 
 class _NotFound(Exception):
@@ -1201,6 +1201,61 @@ def _services(tmp_path: Path, text: str) -> Path:
     path = tmp_path / 'services.json'
     path.write_text(text, encoding='utf-8')
     return path
+
+
+class TestB6Guard:
+    """
+    A services file in the B6 node format is never written (R271).
+
+    The tool reads and writes the pre-B6 shape: on a B6 file it would replace
+    legacy.profiles, the profiles old pipes convert from, and add no selectable
+    model. Until it is ported, --apply refuses such a file and leaves it as is.
+    """
+
+    _REPO = Path(__file__).resolve().parents[3]
+
+    #: A shipped B6 node and its services file, relative to the repository root.
+    _NODE = 'llm_gemini'
+    _REL = 'nodes/src/nodes/llm_gemini/services.json'
+
+    def _b6_copy(self, tmp_path):
+        """A copy of a shipped B6 services file at its own path under ``tmp_path``: (path, its bytes)."""
+        source = self._REPO / self._REL
+        assert 'preconfig' not in patcher.load(str(source)), 'the shipped file is expected in the B6 format'
+        path = tmp_path / self._REL
+        path.parent.mkdir(parents=True)
+        path.write_bytes(source.read_bytes())
+        return path, path.read_bytes()
+
+    def test_patch_refuses_a_b6_file_and_leaves_it_untouched(self, tmp_path):
+        path, before = self._b6_copy(tmp_path)
+        with pytest.raises(patcher.B6FormatError, match='R271'):
+            patcher.patch(
+                str(path), {'new-model': {'title': 'New', 'model': 'new-model'}}, added_profile_keys={'new-model'}
+            )
+        assert path.read_bytes() == before
+
+    def test_a_dry_run_on_a_b6_file_is_not_refused_and_writes_nothing(self, tmp_path):
+        path, before = self._b6_copy(tmp_path)
+        patcher.patch(str(path), {}, dry_run=True)
+        assert path.read_bytes() == before
+
+    def test_an_applied_sync_refuses_a_b6_file_before_asking_the_provider(self, tmp_path, monkeypatch):
+        path, before = self._b6_copy(tmp_path)
+
+        def asked(*_args, **_kwargs):
+            raise AssertionError('the provider was asked for models on a refused file')
+
+        monkeypatch.setattr(CloudProvider, 'sync', asked)
+        report = sync_models.sync_provider(self._NODE, sync_models._load_config(), tmp_path, apply=True)
+        assert report.error and 'R271' in report.error and 'legacy.profiles' in report.error
+        assert path.read_bytes() == before
+
+    def test_a_pre_b6_file_is_still_written(self, tmp_path):
+        path = _services(tmp_path, '{"preconfig": {"profiles": {}}}')
+        assert patcher.b6_refusal(str(path)) is None
+        patcher.patch(str(path), {'m': {'title': 'M', 'model': 'm'}}, added_profile_keys={'m'})
+        assert '"m"' in path.read_text(encoding='utf-8')
 
 
 class TestNewProfileFields:

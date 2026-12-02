@@ -44,7 +44,7 @@ from core.merger import (
     get_openrouter_cache,
     is_openrouter_available,
 )
-from core.patcher import get_profiles
+from core.patcher import b6_refusal, get_profiles
 from core.patcher import load as load_services
 from core.reporter import SyncReport, format_console, format_pr_body
 from providers.base import _active_protected_profiles
@@ -244,6 +244,14 @@ def sync_provider(
     if not services_path.exists():
         r = ProviderReport(provider=provider_name)
         r.error = f'services.json not found: {services_path}'
+        return r
+
+    # A B6 file is never written (R271): refused before any provider is asked, so
+    # the run reports it and exits 1 (patch() refuses it too, for every other writer)
+    refusal = b6_refusal(str(services_path)) if apply else None
+    if refusal:
+        r = ProviderReport(provider=provider_name)
+        r.error = refusal
         return r
 
     class_spec = _PROVIDER_REGISTRY.get(provider_name)
