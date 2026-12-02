@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import openai
 import pytest
 import rocketlib
@@ -90,18 +91,29 @@ def _chat(url: str):
 
 
 def _recording(chat):
-    """Record each attempt's egress clients and the timeout each request was sent with: ``(clients, timeouts)``."""
-    build = chat._egress_clients
+    """Record each attempt's egress client and the timeout each request was sent with: ``(clients, timeouts)``."""
+    build = chat._attempt_client
     clients, timeouts = [], []
 
-    def egress_clients(credential, http2):
-        sync, async_ = build(credential, http2)
-        sync.event_hooks['request'].append(lambda request: timeouts.append(request.extensions['timeout']))
-        clients.append(sync)
-        return sync, async_
+    def attempt_client():
+        client = build()
+        client.event_hooks['request'].append(lambda request: timeouts.append(request.extensions['timeout']))
+        clients.append(client)
+        return client
 
-    chat._egress_clients = egress_clients
+    chat._attempt_client = attempt_client
     return clients, timeouts
+
+
+def test_an_attempt_builds_the_sync_client_alone(no_depends, monkeypatch):
+    """The node calls the SDK synchronously: no async client is built to be left unclosed."""
+    chat, _ = _chat('http://127.0.0.1:7480/h/openai/v1')
+    monkeypatch.setattr(chat, '_egress_clients', lambda *_args: pytest.fail('an attempt built both clients'))
+    client = chat._attempt_client()
+    try:
+        assert type(client) is httpx.Client
+    finally:
+        client.close()
 
 
 def _png() -> str:

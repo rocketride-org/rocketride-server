@@ -29,12 +29,14 @@ from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
 from ai.common.egress_chat import EgressChat
 from ai.egress.client import PLACEHOLDER_KEY, Credential
+from ai.egress.sdk import sdk_http_client
 from rocketlib import warning
 
 # Load requirements
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
+import httpx
 import openai as openai_sdk
 
 
@@ -72,6 +74,18 @@ class Chat(EgressChat, ChatBase):
         # The connection at the proxy. Each attempt builds its own egress
         # clients on it (see chat), so the chat keeps no client of its own
         self._credential = credential
+
+    def _attempt_client(self) -> httpx.Client:
+        """
+        The egress client one attempt sends through: the sync client alone.
+
+        The node calls the SDK synchronously on its worker thread, so an async
+        client would only be built to be thrown away unclosed.
+
+        Returns:
+            A client with the proxy's hooks, which the attempt's thread closes.
+        """
+        return sdk_http_client(self._credential)
 
     def getTokens(self, value: str) -> int:
         """Approximate token count (4 chars per token heuristic)."""
@@ -161,10 +175,10 @@ class Chat(EgressChat, ChatBase):
                 exc = [None]
 
                 def _invoke():
-                    # Fresh client per attempt, on egress clients of its own — avoids exhausting
+                    # Fresh client per attempt, on an egress client of its own — avoids exhausting
                     # a shared HTTP connection pool when daemon threads from prior timed-out
-                    # attempts are still running; the thread closes them when its request ends
-                    http_client, _ = self._egress_clients(self._credential, False)
+                    # attempts are still running; the thread closes it when its request ends
+                    http_client = self._attempt_client()
                     try:
                         client = openai_sdk.OpenAI(
                             base_url=self._credential.url,
