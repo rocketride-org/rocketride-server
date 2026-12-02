@@ -1175,6 +1175,48 @@ test("send, chat and tool are free on the conversation's own run; on any other r
 	assert.equal(reached(), 3, 'nothing reached the run it did not start');
 });
 
+test('submit runs a workspace file like use and refuses an inline pipeline; a submit by name, or a tool address beside its own token, gets a card in Ask and is refused in Auto', async () => {
+	const MINE = 'tk_mine0123456789';
+	const runs = new Map<string, { project_id: string; source: string; startTime: number; name: string }>();
+	const { client, calls } = scriptedClient({
+		use: () => {
+			runs.set(MINE, { project_id: 'p1', source: 'chat_1', startTime: 1001, name: 'chat_1' });
+			return { token: MINE, reused: false };
+		},
+		getTaskStatus: (token: string) => ({ ...runs.get(token), completed: false, state: 2 }),
+		submit: { answers: ['ok'] },
+		tool: { ok: true },
+	});
+	const ledger = new RunLedger([], { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
+	const vfs = new MemoryWorkspace(CHAT_PIPE);
+	const asked = fakeAsk([]);
+	const toolIn = (mode: ApprovalPrefs['mode']) => {
+		const approvals = new Approvals({ client: () => client, vfs, ask: asked.ask, settings: fakeSettings(mode), signal: new AbortController().signal, runs: ledger });
+		return toolOf(new RocketRideClientToolkit(approvals.client, vfs, undefined, ledger), 'rocketride_client', approvals);
+	};
+	const inAsk = toolIn('ask');
+	await inAsk.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+
+	await inAsk.execute({ method: 'submit', params: [{ filepath: 'pipelines/chat.pipe', data: 'hello' }] });
+	assert.deepEqual(calls.find(([method]) => method === 'submit')?.[1], [{ pipeline: { components: [] }, data: 'hello' }], 'the saved file is what runs');
+	await assert.rejects(inAsk.execute({ method: 'submit', params: [{ pipeline: { components: [] }, data: 'hello' }] }), /"filepath"/);
+	assert.equal(asked.cards.length, 0, 'a workspace file runs with no card');
+
+	const foreign = [
+		{ method: 'submit', params: [{ name: 'acme.digest', data: 'hello' }] },
+		{ method: 'tool', params: [{ token: MINE, address: 'acme.digest', tool: 'search' }] },
+	];
+	for (const call of foreign) await assert.rejects(inAsk.execute(call), /declined/, call.method);
+	assert.equal(asked.cards.length, 2, 'one card per call');
+	assert.match(asked.cards[0].title, /Run the pipeline acme\.digest/);
+	for (const call of foreign) await assert.rejects(toolIn('auto').execute(call), /did not start the pipeline run .*Call ask_user/, call.method);
+	assert.deepEqual(
+		calls.map(([method]) => method).filter((method) => method === 'submit' || method === 'tool'),
+		['submit'],
+		'only the file run reached the client'
+	);
+});
+
 // =============================================================================
 // USE_APP — one page per app for the turn, refused before any card where it can't run, a view within budget,
 // its limits, a card before it acts, a native call reaching the page, a fresh copy once a page leaves the app,

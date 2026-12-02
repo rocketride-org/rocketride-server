@@ -29,10 +29,10 @@
  * its arguments in order, and returns the result as JSON; the guide is the manual.
  * - Each call is prepared first and named as its act, so the approval list (`approval.ts`) rates it
  *   before the client is touched. Methods that need a callback, bytes or a live object are refused.
- * - `{ "filepath": ... }` for `use`, `validate` and `deploy.add` is read from the run's workspace view,
- *   unsaved edits included, and passed as `pipeline`.
+ * - `{ "filepath": ... }` for `use`, `submit`, `validate` and `deploy.add` is read from the run's workspace
+ *   view, unsaved edits included, and passed as `pipeline`.
  * - Results go through `toolText`, except `getService(s)` (static schemas, not redacted) and the run
- *   token of a `use` or `deploy.run` result, which stays readable.
+ *   token of a `use`, `submit` or `deploy.run` result, which stays readable.
  */
 
 import { Question, type RocketRideClient } from 'rocketride';
@@ -61,13 +61,13 @@ const NOT_JSON: Record<string, string> = {
 const SUB_CLIENTS = new Set(['account', 'billing', 'credentials', 'database', 'deploy', 'log']);
 
 /** The methods whose first argument may name a workspace pipeline by `filepath`. */
-export const PIPELINE_METHODS = new Set(['use', 'restart', 'validate', 'deploy.add']);
+export const PIPELINE_METHODS = new Set(['use', 'submit', 'restart', 'validate', 'deploy.add']);
 
 /** The methods that start a run. They take a pipeline only by `filepath`, so what runs is a file the user can see and undo, validated on save. */
-const RUN_METHODS = new Set(['use', 'restart']);
+const RUN_METHODS = new Set(['use', 'submit', 'restart']);
 
 /** The methods whose top-level `token` is the run token, kept readable. */
-const RUN_TOKEN_METHODS = new Set(['use', 'deploy.run']);
+const RUN_TOKEN_METHODS = new Set(['use', 'submit', 'deploy.run']);
 
 /** The engine's refusal of a second run of a pipeline that is still running. */
 const ALREADY_RUNNING = /already running/i;
@@ -169,8 +169,8 @@ function paramsOf(raw: unknown): unknown[] {
 
 /**
  * Reads a workspace pipeline named by `filepath` and passes it as `pipeline`,
- * so the user's unsaved edits are what runs. A `use` or `restart` given an
- * inline pipeline is refused. For `deploy.add`, a pipe without a name or
+ * so the user's unsaved edits are what runs. A `use`, `submit` or `restart`
+ * given an inline pipeline is refused. For `deploy.add`, a pipe without a name or
  * project id is refused here, before the registry sees it.
  *
  * @throws When the file cannot be read, a run is given an inline pipeline, or `deploy.add`'s pipeline has no name or project id; the message says how to fix it.
@@ -362,12 +362,14 @@ export class RocketRideClientToolkit extends AgentToolkit {
 // TYPES
 // =============================================================================
 
-/** The run a call names: its token, or for restart, its project and source (and a team for a team's deployed run). */
+/** The run a call names: its token, or for restart, its project and source (and a team for a team's deployed run), or a pipe address. */
 export interface RunTarget {
 	token?: string;
 	projectId?: string;
 	source?: string;
 	teamId?: string;
+	/** A pipe address the server resolves (submit by name): it can answer with any run, so it is never this conversation's. */
+	address?: string;
 }
 
 /** What the approvals ask about runs. */
@@ -418,8 +420,8 @@ export class RunLedger implements RunOwnership {
 	) {}
 
 	owned(target: RunTarget): RunRecord | undefined {
-		// a team's deployed run is never one this conversation started with use
-		if (target.teamId) return undefined;
+		// a team's deployed run, or a run an address resolves to, is never one this conversation started with use
+		if (target.teamId || target.address) return undefined;
 		if (target.token) return this.records.find((r) => r.token === target.token);
 		if (target.projectId && target.source) return this.records.find((r) => r.projectId === target.projectId && r.source === target.source);
 		return undefined;

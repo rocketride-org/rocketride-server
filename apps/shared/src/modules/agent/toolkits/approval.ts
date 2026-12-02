@@ -208,7 +208,7 @@ function afterStop(name: string): string {
 }
 
 /** What each call that names a run does to it, in words. */
-const RUN_VERBS: Readonly<Record<string, string>> = { terminate: 'stop', restart: 'restart', send: 'send data to', chat: 'chat with', tool: 'call a tool on' };
+const RUN_VERBS: Readonly<Record<string, string>> = { terminate: 'stop', restart: 'restart', send: 'send data to', chat: 'chat with', tool: 'call a tool on', submit: 'run' };
 
 function verbOf(name: string): string {
 	return (Object.hasOwn(RUN_VERBS, name) && RUN_VERBS[name]) || 'act on';
@@ -288,9 +288,13 @@ const CLIENT_POLICY: ClientPolicy = {
 	validate: FREE,
 	convert: FREE,
 	interfaces: FREE,
-	// rocketride_client refuses a use or restart with an inline pipeline, so both run only workspace files
+	// rocketride_client refuses a use, submit or restart with an inline pipeline, so they run only workspace files.
+	// A submit by name runs whatever the address resolves to: a card in Ask, refused in Auto
 	use: FREE,
-	submit: never('it can run an inline pipeline; run a workspace pipeline with use and send'),
+	submit: ask(async ([o], n) => ({ title: `Run the pipeline ${await n.run(submitRun([o]))}`, detail: isJsonObject(o) && o.data !== undefined ? `With ${quoted(o.data)}` : undefined }), {
+		target: submitRun,
+		freeWhen: ([o]) => !isJsonObject(o) || o.name === undefined,
+	}),
 	send: onRun(
 		([token]) => byToken(token),
 		([, data], run) => ({ title: `Send data to the pipeline run ${run}`, detail: quoted(data) })
@@ -298,7 +302,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	sendFiles: never(NOT_JSON),
 	pipe: never(NOT_JSON),
 	chat: onRun(optionsRun, ([o], run) => ({ title: `Ask the pipeline run ${run} a question`, detail: quoted(questionOf(o)) })),
-	tool: onRun(optionsRun, ([o], run) => ({ title: `Call the tool ${field(o, 'tool')} on the pipeline run ${run}`, detail: isJsonObject(o) && o.input !== undefined ? `With ${text(o.input)}` : undefined })),
+	tool: onRun(toolRun, ([o], run) => ({ title: `Call the tool ${field(o, 'tool')} on the pipeline run ${run}`, detail: isJsonObject(o) && o.input !== undefined ? `With ${text(o.input)}` : undefined })),
 	getTasks: FREE,
 	getTaskStatus: FREE,
 	getTaskToken: FREE,
@@ -576,9 +580,19 @@ function byToken(token: unknown): RunTarget {
 	return { token: typeof token === 'string' && token ? token : undefined };
 }
 
-/** The run chat({ token, ... }) and tool({ token, ... }) name. */
+/** The run chat({ token, ... }) names. */
 function optionsRun([o]: readonly unknown[]): RunTarget {
 	return byToken(isJsonObject(o) ? o.token : undefined);
+}
+
+/** The run tool({ address, token }) acts on: the client sends `address ?? token`, so an address beside a token wins. */
+function toolRun([o]: readonly unknown[]): RunTarget {
+	return byToken(isJsonObject(o) ? (o.address ?? o.token) : undefined);
+}
+
+/** The pipeline submit({ name }) names: an address the server resolves. */
+function submitRun([o]: readonly unknown[]): RunTarget {
+	return { address: isJsonObject(o) && typeof o.name === 'string' && o.name ? o.name : undefined };
 }
 
 /** chat's question as card text: the text of each question it asks. */
@@ -653,7 +667,7 @@ function cardNames(client: ClientGetter, vfs: IWorkspaceFileSystem, signal: Abor
 				signal
 			),
 		run: (target) => {
-			const where = [target.source, target.projectId && `in project ${target.projectId}`, target.teamId && `on team ${target.teamId}`].filter(Boolean).join(' ');
+			const where = [target.address, target.source, target.projectId && `in project ${target.projectId}`, target.teamId && `on team ${target.teamId}`].filter(Boolean).join(' ');
 			if (!target.token) return Promise.resolve(where || 'with no token or project');
 			const token = target.token;
 			return capped(async () => `${(await requireClient(client).getTaskStatus(token)).name || where} (${shortToken(token)})`, where ? `${where} (${shortToken(token)})` : shortToken(token), signal);
