@@ -1982,6 +1982,81 @@ def test_another_nodes_code_is_refused_and_nodes_core_and_the_own_package_are_no
     ]
 
 
+def test_an_alias_of_import_module_imports_by_name_too(tmp_path):
+    """CodeRabbit on #3628: `from importlib import import_module as load_module` loads a model as import_module does."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from importlib import import_module as load_module
+
+                def build():
+                    return load_module('kokoro')
+            """
+        },
+    )
+    assert rules(node) == ['model-load']
+
+
+def test_a_facade_exempts_only_the_calls_that_see_its_binding(tmp_path):
+    """CodeRabbit on #3628: a facade imported in one function does not exempt the module's own binding of that name."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from some_library import Model
+
+                def first():
+                    from ai.common.models import CLIPModel as Model
+                    return Model.from_pretrained('a')
+
+                def second():
+                    return Model.from_pretrained('b')
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.line) for f in findings] == [('model-load', 9)]
+
+
+def test_a_facade_reached_through_the_models_module_is_not_a_model_load(tmp_path):
+    """CodeRabbit on #3628: `models.CLIPModel.from_pretrained` through `import ai.common.models as models` is a facade's."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                import ai.common.models as models
+                import ai.common.models
+                from ai.common import models as common_models
+
+                def build(name):
+                    a = models.CLIPModel.from_pretrained(name)
+                    b = ai.common.models.CLIPModel.from_pretrained(name)
+                    c = common_models.ViTModel.from_pretrained(name)
+                    d = ai.other.Model.from_pretrained(name)
+                    return a, b, c, d
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.line) for f in findings] == [('model-load', 10)]
+
+
+def test_a_node_imported_by_name_from_nodes_is_another_nodes_code(tmp_path):
+    """CodeRabbit on #3628: `from nodes import embedding_image` names the node in what it imports."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from nodes import embedding_image
+                from nodes import core, fixture_node
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.line) for f in findings] == [('other-node-import', 2)]
+
+
 # =============================================================================
 # The catalog
 # =============================================================================

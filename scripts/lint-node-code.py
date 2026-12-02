@@ -1257,11 +1257,71 @@ def imported_names(scope: ast.AST) -> Set[str]:
     }
 
 
-def _imports_by_name(func: ast.AST) -> bool:
-    """Whether a call's function imports a module named by a string (``importlib.import_module``, ``__import__``)."""
+def _imports_by_name(func: ast.AST, aliases: AbstractSet[str] = frozenset()) -> bool:
+    """
+    Whether a call's function imports a module named by a string.
+
+    ``importlib.import_module`` (through any name the module is bound to),
+    ``__import__``, ``import_module``, and each of ``aliases``: the names a
+    ``from importlib import import_module as <name>`` binds.
+    """
     if isinstance(func, ast.Name):
-        return func.id in ('__import__', 'import_module')
+        return func.id in ('__import__', 'import_module') or func.id in aliases
     return isinstance(func, ast.Attribute) and func.attr == 'import_module'
+
+
+def _dotted(expr: ast.AST) -> str:
+    """``a.b.c`` for a chain of attributes on a name; '' for any other expression."""
+    parts: List[str] = []
+    while isinstance(expr, ast.Attribute):
+        parts.append(expr.attr)
+        expr = expr.value
+    if not isinstance(expr, ast.Name):
+        return ''
+    parts.append(expr.id)
+    return '.'.join(reversed(parts))
+
+
+def _is_models_module(name: str) -> bool:
+    """Whether ``name`` is ``ai.common.models`` or a module inside it."""
+    return name == 'ai.common.models' or name.startswith('ai.common.models.')
+
+
+def facade_bindings(scope: ast.AST) -> Dict[str, str]:
+    """
+    What each name the imports of ``scope``'s own body bind stands for, for the model-load rule.
+
+    ``facade``: a name imported from ai.common.models (``from ai.common.models import CLIPModel``).
+    ``facade-module``: ai.common.models itself, or a module inside it, under a name
+    (``import ai.common.models as models``, ``from ai.common import models``).
+    ``ai-package``: the ``ai`` an ``import ai.common.models`` binds; only a chain that
+    goes on through ``ai.common.models.`` reaches a facade through it.
+    ``other``: anything else.
+    """
+    found: Dict[str, str] = {}
+    for sub in own_nodes(scope):
+        if isinstance(sub, ast.ImportFrom):
+            module = '' if sub.level else (sub.module or '')
+            for alias in sub.names:
+                if _is_models_module(module):
+                    kind = 'facade'
+                elif _is_models_module(f'{module}.{alias.name}'):
+                    kind = 'facade-module'
+                else:
+                    kind = 'other'
+                found[alias.asname or alias.name] = kind
+        elif isinstance(sub, ast.Import):
+            for alias in sub.names:
+                if alias.asname:
+                    found[alias.asname] = 'facade-module' if _is_models_module(alias.name) else 'other'
+                    continue
+                # `import a.b.c` binds `a`; for `ai` the chain at the call decides
+                root = alias.name.split('.')[0]
+                if _is_models_module(alias.name):
+                    found[root] = 'ai-package'
+                else:
+                    found.setdefault(root, 'other')
+    return found
 
 
 def unguarded_releases(
@@ -2036,20 +2096,40 @@ class FileLint:
 
     def model_load(self) -> None:
         """An import of a model library or tensor runtime, or a ``from_pretrained`` not on an ai.common.models facade."""
-        # Step 1: the names the file binds from ai.common.models: their from_pretrained is a facade's
-        facades: Set[str] = set()
-        for sub in ast.walk(self.tree):
-            if isinstance(sub, ast.ImportFrom) and not sub.level and (sub.module or '').startswith('ai.common.models'):
-                facades.update(alias.asname or alias.name for alias in sub.names)
+        # Step 1: every name the file binds to importlib.import_module, in any scope: a call through one
+        # imports by name as surely as import_module itself
+        importers: Set[str] = {
+            alias.asname or alias.name
+            for sub in ast.walk(self.tree)
+            if isinstance(sub, ast.ImportFrom) and not sub.level and sub.module == 'importlib'
+            for alias in sub.names
+            if alias.name == 'import_module'
+        }
+
+        # Step 2: what a name stands for at a call: the import of the innermost function around it (or of the
+        # module) that binds it; an import in another function binds nothing there
+        parents = {child: parent for parent in ast.walk(self.tree) for child in ast.iter_child_nodes(parent)}
+        bound: Dict[ast.AST, Dict[str, str]] = {}
+
+        def visible(node: ast.AST, name: str) -> str:
+            scope = parents.get(node)
+            while scope is not None:
+                if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+                    if scope not in bound:
+                        bound[scope] = facade_bindings(scope)
+                    if name in bound[scope]:
+                        return bound[scope][name]
+                scope = parents.get(scope)
+            return 'none'
 
         for sub in ast.walk(self.tree):
-            # Step 2: a model library imported by statement, or by name through importlib / __import__
+            # Step 3: a model library imported by statement, or by name through importlib / __import__
             roots: List[str] = []
             if isinstance(sub, ast.Import):
                 roots = [alias.name.split('.')[0] for alias in sub.names]
             elif isinstance(sub, ast.ImportFrom) and not sub.level and sub.module:
                 roots = [sub.module.split('.')[0]]
-            elif isinstance(sub, ast.Call) and _imports_by_name(sub.func) and sub.args:
+            elif isinstance(sub, ast.Call) and _imports_by_name(sub.func, importers) and sub.args:
                 first = sub.args[0]
                 if isinstance(first, ast.Constant) and isinstance(first.value, str):
                     roots = [first.value.split('.')[0]]
@@ -2062,12 +2142,15 @@ class FileLint:
                         'one copy per process and runs it on the model server when one is configured',
                     )
 
-            # Step 3: from_pretrained on anything but a name imported from ai.common.models
+            # Step 4: from_pretrained on anything but an ai.common.models facade, as the binding visible at
+            # the call names it: a facade imported by name, or one reached through the module
             if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == 'from_pretrained':
-                base = sub.func.value
-                while isinstance(base, ast.Attribute):
-                    base = base.value
-                if not (isinstance(base, ast.Name) and base.id in facades):
+                chain = _dotted(sub.func.value)
+                kind = visible(sub, chain.split('.')[0]) if chain else 'none'
+                facade = kind in ('facade', 'facade-module') or (
+                    kind == 'ai-package' and chain.startswith('ai.common.models.')
+                )
+                if not facade:
                     self.add(
                         'model-load',
                         sub,
@@ -2090,6 +2173,9 @@ class FileLint:
             names: List[str] = []
             if isinstance(sub, ast.Import):
                 names = [alias.name for alias in sub.names]
+            elif isinstance(sub, ast.ImportFrom) and not sub.level and sub.module == 'nodes':
+                # `from nodes import <node>` names the node in what it imports
+                names = [f'nodes.{alias.name}' for alias in sub.names]
             elif isinstance(sub, ast.ImportFrom) and not sub.level and sub.module:
                 names = [sub.module]
             for name in names:
