@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fitTabs } from './tabFit';
+import { createTabFocus, fitTabs, visibleTabs } from './tabFit';
 
 // Five 50px tabs: all five need 258px (four 2px gaps); the chevron takes 24px.
 const widths = [50, 50, 50, 50, 50];
@@ -27,4 +27,59 @@ test('an active tab past the fit stays visible in place of a leading tab', () =>
 test('one tab always shows, even when nothing fits', () => {
 	assert.deepEqual(fitTabs(widths, 30, -1), [0]);
 	assert.deepEqual(fitTabs(widths, 30, 3), [3]);
+});
+
+// =============================================================================
+// TabControl's fit: the active entry by id, nothing hidden until measured
+// =============================================================================
+
+const entries = ['a', 'b', 'c', 'd', 'e'].map((id) => ({ id }));
+
+test('the strip keeps the active entry, found by its id, in view', () => {
+	assert.deepEqual([...visibleTabs(entries, 'e', widths, 180)!], [0, 1, 4]);
+	assert.deepEqual([...visibleTabs(entries, 'none', widths, 180)!], [0, 1, 2]);
+});
+
+test('every tab shows (no fit) on the measure pass or with stale widths', () => {
+	assert.equal(visibleTabs(entries, 'e', widths, null), null);
+	assert.equal(visibleTabs(entries, 'e', [50, 50], 180), null);
+});
+
+// =============================================================================
+// Focus after a close
+// =============================================================================
+
+/** A focusable stand-in that records focus into `doc`. */
+function el(name: string, doc: { activeElement: unknown; body: unknown }): { name: string; focus: () => void } {
+	const node = { name, focus: () => (doc.activeElement = node) };
+	return node;
+}
+
+test('after a close removes the focused tab, focus goes to the active tab, or the add button when none is left', () => {
+	const doc = { activeElement: null as unknown, body: {} };
+	const [a, b, add] = [el('a', doc), el('b', doc), el('add', doc)];
+	const focus = createTabFocus();
+	focus.markClosing();
+	doc.activeElement = doc.body;
+	focus.afterEntriesChange([a, b], 1, add, doc);
+	assert.equal(doc.activeElement, b);
+
+	focus.markClosing();
+	doc.activeElement = doc.body;
+	focus.afterEntriesChange([], -1, add, doc);
+	assert.equal(doc.activeElement, add);
+});
+
+test('focus stays put when the entries change without a close, or the host moved focus itself', () => {
+	const doc = { activeElement: null as unknown, body: {} };
+	const [a, add, elsewhere] = [el('a', doc), el('add', doc), el('elsewhere', doc)];
+	const focus = createTabFocus();
+	doc.activeElement = doc.body;
+	focus.afterEntriesChange([a], 0, add, doc);
+	assert.equal(doc.activeElement, doc.body);
+
+	focus.markClosing();
+	doc.activeElement = elsewhere;
+	focus.afterEntriesChange([a], 0, add, doc);
+	assert.equal(doc.activeElement, elsewhere);
 });

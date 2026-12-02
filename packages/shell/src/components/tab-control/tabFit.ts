@@ -51,12 +51,76 @@ export function fitTabs(widths: number[], avail: number, activeIndex: number): n
 }
 
 /**
- * Finishes TabControl's focus moves after the host re-renders. `focusTab`
- * focuses a tab now and again after the next render, because a tab in the
- * overflow only shows once the host has made it active. `markClosing`
- * notes a close: once the entry set changes, focus goes back to the
- * strip's tab stop, or to the add button when no tab is left, unless the
- * host moved focus itself.
+ * The tabs that show for TabControl's entries: the fit (see fitTabs) with the
+ * entry whose id is `activeId` kept in view, or null while every tab shows,
+ * on the measure pass (`avail` null) or before the widths match the entries.
+ *
+ * @param entries - The entries, in order.
+ * @param activeId - Id of the active entry.
+ * @param widths - Measured width of each tab, in order.
+ * @param avail - Width the tabs may use, in px; null on the measure pass.
+ * @returns The indices of the visible tabs, or null when all show.
+ */
+export function visibleTabs(entries: { id: string }[], activeId: string, widths: number[], avail: number | null): Set<number> | null {
+	if (avail === null || widths.length !== entries.length) return null;
+	return new Set(fitTabs(widths, avail, entries.findIndex((entry) => entry.id === activeId)));
+}
+
+/** What the focus moves need of an element. */
+type Focusable = { focus: () => void };
+/** What the focus moves need of the document. */
+type FocusDoc = { activeElement: unknown; body: unknown };
+
+/** TabControl's focus moves (see {@link createTabFocus}). */
+export interface ITabFocus {
+	focusTab: (entryIds: string[], tabs: (Focusable | null)[], index: number) => void;
+	markClosing: () => void;
+	afterRender: (entryIds: string[], tabs: (Focusable | null)[], doc: FocusDoc) => void;
+	afterEntriesChange: (tabs: (Focusable | null)[], activeIndex: number, add: Focusable | null, doc: FocusDoc) => void;
+}
+
+/**
+ * TabControl's focus moves that a re-render must finish. `focusTab` focuses
+ * a tab now and again after the next render (`afterRender`), because a tab
+ * in the overflow only shows once the host has made it active.
+ * `markClosing` notes a close: once the entry set changes
+ * (`afterEntriesChange`), focus goes back to the active tab, or to the add
+ * button when no tab is left, unless the host moved focus itself.
+ *
+ * @returns The focus moves, holding their own pending state.
+ */
+export function createTabFocus(): ITabFocus {
+	let pending: string | null = null;
+	let closing = false;
+	return {
+		focusTab(entryIds: string[], tabs: (Focusable | null)[], index: number): void {
+			pending = entryIds[index] ?? null;
+			tabs[index]?.focus();
+		},
+		markClosing(): void {
+			closing = true;
+		},
+		afterRender(entryIds: string[], tabs: (Focusable | null)[], doc: FocusDoc): void {
+			const id = pending;
+			if (id === null) return;
+			pending = null;
+			const el = tabs[entryIds.indexOf(id)];
+			const from = doc.activeElement;
+			// Only while focus is still on a tab (or dropped with a hidden one).
+			if (el && el !== from && (!from || from === doc.body || tabs.includes(from as Focusable))) el.focus();
+		},
+		afterEntriesChange(tabs: (Focusable | null)[], activeIndex: number, add: Focusable | null, doc: FocusDoc): void {
+			if (!closing) return;
+			closing = false;
+			if (doc.activeElement && doc.activeElement !== doc.body) return;
+			(tabs[Math.max(activeIndex, 0)] ?? add)?.focus();
+		},
+	};
+}
+
+/**
+ * Runs {@link createTabFocus} for a TabControl: `afterRender` after every
+ * render and `afterEntriesChange` when the entry set changes.
  *
  * @param entryIds - Ids of the entries, in order.
  * @param entriesKey - Key of the entry set; changes when entries are added or removed.
@@ -72,35 +136,16 @@ export function useTabFocus(
 	tabRefs: RefObject<(HTMLElement | null)[]>,
 	addRef: RefObject<HTMLElement | null>
 ): { focusTab: (index: number) => void; markClosing: () => void } {
-	const pendingRef = useRef<string | null>(null);
-	const closingRef = useRef(false);
+	const focusRef = useRef<ITabFocus | null>(null);
+	if (!focusRef.current) focusRef.current = createTabFocus();
+	const focus = focusRef.current;
 
-	useLayoutEffect(() => {
-		const id = pendingRef.current;
-		if (id === null) return;
-		pendingRef.current = null;
-		const tabs = tabRefs.current ?? [];
-		const el = tabs[entryIds.indexOf(id)];
-		const from = document.activeElement;
-		// Only while focus is still on a tab (or dropped with a hidden one).
-		if (el && el !== from && (!from || from === document.body || tabs.includes(from as HTMLElement))) el.focus();
-	});
+	useLayoutEffect(() => focus.afterRender(entryIds, tabRefs.current ?? [], document));
 
 	useEffect(() => {
-		if (!closingRef.current) return;
-		closingRef.current = false;
-		if (document.activeElement && document.activeElement !== document.body) return;
-		(tabRefs.current?.[Math.max(activeIndex, 0)] ?? addRef.current)?.focus();
+		focus.afterEntriesChange(tabRefs.current ?? [], activeIndex, addRef.current, document);
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the entry SET changes
 	}, [entriesKey]);
 
-	return {
-		focusTab: (index) => {
-			pendingRef.current = entryIds[index] ?? null;
-			tabRefs.current?.[index]?.focus();
-		},
-		markClosing: () => {
-			closingRef.current = true;
-		},
-	};
+	return { focusTab: (index) => focus.focusTab(entryIds, tabRefs.current ?? [], index), markClosing: focus.markClosing };
 }

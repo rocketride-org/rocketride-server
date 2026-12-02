@@ -22,7 +22,7 @@ import { cardHeaderChrome } from '../card/Card';
 import { BxChevronDown, BxPlus, BxX } from '../BoxIcon';
 import { ViewMenu, ViewMenuEntry } from '../../types/viewMenu';
 import { ViewMenuBadge } from './ViewMenuBadge';
-import { fitTabs, TAB_GAP, useTabFocus } from './tabFit';
+import { TAB_GAP, useTabFocus, visibleTabs } from './tabFit';
 
 // =============================================================================
 // TYPES
@@ -308,8 +308,7 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 	// first tab stays tabbable so the strip never falls out of the tab order).
 	const activeIndex = menu.entries.findIndex((entry) => entry.id === activeId);
 	// The tabs that fit; the active tab always among them. All on the measure pass.
-	const widths = tabWidthsRef.current;
-	const shown = avail === null || widths.length !== menu.entries.length ? null : new Set(fitTabs(widths, avail, activeIndex));
+	const shown = visibleTabs(menu.entries, activeId, tabWidthsRef.current, avail);
 	const isHidden = (index: number): boolean => shown !== null && !shown.has(index);
 	const hiddenEntries = menu.entries.filter((_, index) => isHidden(index));
 
