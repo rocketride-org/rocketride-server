@@ -497,6 +497,8 @@ async def test_send_updates_task_list_sent_with_monitor_permission():
     assert kwargs['event'] == 'apaevt_task'
     assert kwargs['body']['action'] == 'running'
     assert [task['id'] for task in kwargs['body']['tasks']] == ['task-1']
+    # Each row names its control as the begin and end events do, so a client can match them (R60)
+    assert [task['controlId'] for task in kwargs['body']['tasks']] == [control.control_id]
 
 
 # ---------------------------------------------------------------------------

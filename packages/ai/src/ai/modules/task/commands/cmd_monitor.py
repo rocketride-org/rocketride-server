@@ -501,6 +501,10 @@ class MonitorCommands(DAPConn):
                                 # pinned version of a pinned run (C.36)
                                 'owner': target.owner,
                                 'version': target.pinned_version,
+                                # The control's handle, as every begin and end
+                                # names it, so a client matches this row to the
+                                # events that follow (R60)
+                                'controlId': target.control_id,
                             }
                         )
 

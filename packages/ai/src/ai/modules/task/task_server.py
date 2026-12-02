@@ -88,7 +88,7 @@ from collections.abc import Mapping, MutableMapping
 from contextlib import asynccontextmanager
 from typing import Deque, List
 from fastapi import WebSocket
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Dict, Any, NamedTuple, Optional, Set, Tuple, Union
 from ai.constants import (
     CONST_CLEANUP_DELAY_TIME,
@@ -143,7 +143,7 @@ from .task_control import (
     is_control_id,
     mint_control_id,
 )
-from .engine_key import EngineContent, engine_content, key_owner, properties_digest
+from .engine_key import EngineContent, engine_content, key_for_control, key_owner, key_shape, properties_digest
 from .node_id import node_id
 from .task_engine import (
     TaskEngine,
@@ -4237,11 +4237,15 @@ class TaskServer(DAPBase):
         key = shape.key
 
         def _same_spec(existing: TaskControl) -> bool:
-            """Whether ``existing`` runs this call's spec: its configuration and roots on the engine of this shape."""
+            """Whether ``existing`` runs this call's spec: its configuration and roots on the engine of this shape.
+
+            Keys compare without the control they name: a self-driven source's engine
+            key names its one control, and this call's spec was keyed on its own.
+            """
             return (
                 existing.config_hash == control.config_hash
                 and existing.roots == control.roots
-                and existing.spec_engine_key == key
+                and key_shape(existing.spec_engine_key) == key_shape(key)
             )
 
         def _differing_env(existing: TaskControl) -> List[str]:
@@ -4789,6 +4793,11 @@ class TaskServer(DAPBase):
             ``'none'``, ``'globals'`` (the global key changed on the same
             engine) or ``'engine'`` (the control moved off its engine).
         """
+        # Step 0: the spec was checked on a control of its own; a key that names
+        # a control (a self-driven source's: one control per engine) must name
+        # this one before it is compared or moved to
+        shape = replace(shape, key=key_for_control(shape.key, control.control_id))
+
         # Step 1: the engine the control runs its spec on now (none when a
         # restart already moved it and no request has started the new one),
         # the key it runs on there, and the names its pipeline gives the
@@ -5134,9 +5143,16 @@ class TaskServer(DAPBase):
             if threads != CONST_DEFAULT_MAX_THREADS or engine_args or control.app_id:
                 properties = properties_digest(threads, engine_args, control.app_id)
 
-        # Step 3: the key, its owner kept where the shape serves one owner only
+        # Step 3: the key, its owner kept where the shape serves one owner only,
+        # and its control where the source drives itself (one control's engine)
         private = any(provider in DB_PROVIDERS for provider in content.types.values())
-        key = content.key(rung=control.rung, owner_id=control.owner_id, private=private, properties=properties)
+        key = content.key(
+            rung=control.rung,
+            owner_id=control.owner_id,
+            private=private,
+            properties=properties,
+            control_id=control.control_id,
+        )
         return key, threads, content
 
     @staticmethod
