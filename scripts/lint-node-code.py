@@ -74,8 +74,9 @@ directory and never imports it. One check per rule of the contract:
                    with a reason, is exempt.
   close-unguarded  a release call in a node's ``close`` (or a method it calls
                    through ``self.<m>()``) that no ``try``/``except`` guards:
-                   a ``close`` that raises stops the close pass of every node
-                   after it, so each release is guarded and its failure
+                   a ``close`` that raises skips its own releases after the
+                   raise and fails the object's close (the nodes after it
+                   still close), so each release is guarded and its failure
                    logged. A guard's handler catches the release's failure
                    (not only exceptions no release raises, such as
                    ``ValueError``) and raises nothing; a handler naming a
@@ -1877,8 +1878,8 @@ class FileLint:
                 self.add(
                     'close-unguarded',
                     sub,
-                    f'{what} in {where} is outside try/except: a close that raises stops the close pass '
-                    'of every node after it; guard each release and log its failure',
+                    f'{what} in {where} is outside try/except: a close that raises skips its own releases '
+                    "after the raise and fails the object's close; guard each release and log its failure",
                 )
 
     # -------------------------------------------------------------------------
