@@ -26,4 +26,15 @@ describe('endpointFromChoice', () => {
 	it('keeps a source address in the key', () => {
 		assert.equal(endpointFromChoice({ address: 'acme.p1.chat', nodeId: 'db_main', nodeName: '', pipeName: '' }).key, 'acme.p1.chat:db_main');
 	});
+
+	it('falls back to the address and the node id when the names are blank', () => {
+		const endpoint = endpointFromChoice({ address: 'acme.p1', nodeId: 'ch_1', nodeName: '', pipeName: '' });
+		assert.equal(endpoint.pipelineName, 'acme.p1');
+		assert.equal(endpoint.nodeName, 'ch_1');
+	});
+
+	it('carries no provider: a node learned from interfaces() is known by its classType until dialect answers', () => {
+		const endpoint = endpointFromChoice({ address: 'acme.p1', nodeId: 'pg_1', nodeName: 'Analytics', pipeName: 'Pipeline A' });
+		assert.equal('provider' in endpoint, false);
+	});
 });
