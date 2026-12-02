@@ -838,6 +838,15 @@ def test_a_block_an_earlier_selection_left_behind_never_refuses_or_is_named():
     assert [e['message'] for e in result.errors] == [REFUSED]
 
 
+def test_an_unresolvable_selector_makes_every_block_count():
+    # Which block takes effect is unknown when the selector names no profile (an unknown
+    # name, a case mismatch, a ${...}): fail closed, so a server in any block is read
+    left = {'serverbase': 'http://localhost:8000/v1'}
+    for profile in ('nope', 'API', '${ROCKETRIDE_PROFILE}'):
+        result, _ = _provider({'profile': profile, 'api': {'model': 'm'}, 'other': left})
+        assert [e['message'] for e in result.errors] == [REFUSED], profile
+
+
 def test_an_old_config_with_no_selector_reads_its_default_profiles_block():
     # The legacy default profile takes effect when the old config stores no selector
     result, _ = _provider({'api': {'model': 'm', 'serverbase': 'http://localhost:8000/v1'}})

@@ -140,6 +140,16 @@ def test_a_custom_block_left_behind_by_switching_to_a_cloud_model_does_not_refus
     assert 'serverbase' not in str(kept)
 
 
+@pytest.mark.parametrize('model', ['${ROCKETRIDE_DEEPSEEK_MODEL}', 'Deepseek-Chat', 'no-such-model'])
+def test_a_model_selector_that_names_no_branch_reads_every_block(model):
+    # Fail closed: which block takes effect is unknown, so a left-behind server still refuses
+    config = {'model': model, 'custom': {'customModel': 'my-model', 'serverbase': 'http://localhost:8000/v1'}}
+    result, kept = _convert(config)
+
+    assert _messages(result.errors) == [REFUSED_SERVER]
+    assert kept == config
+
+
 def test_an_old_cloud_profile_pointed_at_another_server_is_refused():
     result, _ = _convert({'profile': 'cloud-chat', 'cloud-chat': {'serverbase': 'http://my-proxy.lan/v1'}})
 

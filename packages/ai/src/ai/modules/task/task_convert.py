@@ -431,17 +431,47 @@ class _Component:
         legacy default profile of an old config that stores no selector. Any
         other block was left by an earlier selection and is never read.
 
+        Fail closed: when a stored selector's value cannot be resolved (not one
+        of the legacy profiles or of the schema selector's branches: an
+        unknown name, a case mismatch, a ``${...}``), which block takes effect
+        is unknown, so EVERY block counts, and an endpoint in any of them is
+        read.
+
         Args:
             config: The stored config.
 
         Returns:
             The block names.
         """
+        if self._selector_unresolved(config):
+            return {name for name, value in config.items() if isinstance(name, str) and isinstance(value, dict)}
         names = {value for value in config.values() if isinstance(value, str)}
         default = self.legacy.get('default')
         if self.selector_key not in config and isinstance(default, str):
             names.add(default)
         return names
+
+    def _selector_unresolved(self, config: Mapping[str, Any]) -> bool:
+        """
+        Whether a selector the config stores holds a value that names no profile or branch.
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            True when the legacy selector's value is not a legacy profile, or a
+            schema selector's value is not one of its branches.
+        """
+        if self.selector_key in config:
+            value = config[self.selector_key]
+            if not isinstance(value, str) or value not in self.profiles:
+                return True
+        for selector in self.plan.selectors:
+            if selector.path in config:
+                value = config[selector.path]
+                if not isinstance(value, str) or value not in selector.branches:
+                    return True
+        return False
 
     def refusal(self, config: Mapping[str, Any]) -> Optional[str]:
         """
