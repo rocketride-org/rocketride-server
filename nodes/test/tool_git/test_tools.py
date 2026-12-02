@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import stat
 import runpy
 import sys
 import tempfile
@@ -1758,6 +1759,46 @@ def test_the_tools_tell_the_agent_to_push_what_it_keeps() -> None:
     # Only a cloned repository has a remote: none of them promises that pushing keeps an initialised one
     for name in ('init', 'push'):
         assert 'no remote' in getattr(IInstance, name).__tool_meta__['description'], name
+
+
+def _cleanup_helpers() -> tuple:
+    """The area cleanup (`_rmtree`) and its retry handler, reached through the module's globals (loaded with stubs)."""
+    rmtree = IInstance.endInstance.__globals__['_rmtree']
+    return rmtree, rmtree.__globals__['_force_writable_then_retry']
+
+
+def test_the_area_is_removed_even_when_its_files_are_read_only(tmp_path) -> None:
+    """libgit2 leaves pack files read-only on Windows: the cleanup clears the bit and removes the whole area."""
+    # Step 1: an area holding a clone's read-only pack files and a read-only file of the caller's
+    rmtree, _handler = _cleanup_helpers()
+    area = tmp_path / 'rocketride_git_area'
+    pack = area / 'repo' / '.git' / 'objects' / 'pack'
+    pack.mkdir(parents=True)
+    for locked in (pack / 'pack-1.pack', pack / 'pack-1.idx', area / 'notes.txt'):
+        locked.write_bytes(b'x')
+        os.chmod(locked, stat.S_IREAD)
+
+    # Step 2: nothing of it is left
+    rmtree(str(area))
+    assert not area.exists()
+
+
+def test_the_cleanup_handler_clears_the_read_only_bit_and_retries(tmp_path) -> None:
+    """The handler shutil.rmtree calls on a failure makes the file writable and runs the failed call again."""
+    _rmtree, handler = _cleanup_helpers()
+    locked = tmp_path / 'pack-1.pack'
+    locked.write_bytes(b'x')
+    os.chmod(locked, stat.S_IREAD)
+
+    handler(os.remove, str(locked), None)
+
+    assert not locked.exists()
+
+
+def test_a_cleanup_failure_never_breaks_the_request(tmp_path) -> None:
+    """A file the handler still cannot remove (already gone, here) is left quietly: cleanup is best effort."""
+    _rmtree, handler = _cleanup_helpers()
+    handler(os.remove, str(tmp_path / 'already-gone.pack'), None)
 
 
 @pytest.mark.usefixtures('areas_in_tmp_path')

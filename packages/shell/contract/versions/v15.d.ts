@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-02T11:24:55.414Z
-// Source commit: 5b1c860ab0522879881abedb0938b01f83ca3651
+// Generated:     2026-12-02T13:03:07.045Z
+// Source commit: def4fae0a061e24baf3f049711802f8c42d458b4
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -3028,6 +3028,27 @@ interface AppManifestEntry {
     seatsUsed?: number;
     /** Feature flags enabled by the subscribed plan (only for subscribed paid apps). */
     features?: string[];
+    /**
+     * The app's settings contribution, in the VS Code `contributes.configuration`
+     * shape (`{ title, properties }`): a permission-gated desktop app, which
+     * never appears in the public probe, still delivers its settings schema.
+     */
+    configuration?: {
+        title?: string;
+        properties: Record<string, unknown>;
+    };
+    /** True when `entry` is a dev-overlay override (a live watch build). */
+    dev?: boolean;
+    /**
+     * Every live dev-server registration for this app, one per editor session,
+     * newest first; `entry` already carries the newest. The server sends all
+     * three keys on every entry (`''` and `0` when unknown).
+     */
+    devEntries?: Array<{
+        url: string;
+        session: string;
+        registeredAt: number;
+    }>;
     /** `'pipe'` on an agent entry: a published pipeline in the catalog or on the desktop. Absent on an app. */
     kind?: "app" | "pipe";
     /** An agent entry's address `developerId.pipeId`; `id` carries the same name. Absent on an app. */

@@ -1781,6 +1781,17 @@ class AccountBase(ABC):
         if shell:
             apps = [a for a in apps if a.get('shells') is None or shell in (a.get('shells') or [])]
 
+        # The filters the command documents (rrext_public_catalog): one of an
+        # entry's categories, and a substring of its id, name, description or
+        # tagline, both case-insensitive, before the page is cut
+        category = str(args.get('category') or '').strip().lower()
+        if category:
+            apps = [a for a in apps if category in [str(c).lower() for c in a.get('categories') or []]]
+        search = str(args.get('search') or '').strip().lower()
+        if search:
+            fields = ('id', 'name', 'description', 'tagline')
+            apps = [a for a in apps if search in ' '.join(str(a.get(f) or '') for f in fields).lower()]
+
         # By name, then the page: a page is a slice of the sorted catalog
         apps = self.catalog_order(apps)
         total = len(apps)

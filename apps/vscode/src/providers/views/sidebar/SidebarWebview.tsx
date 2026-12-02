@@ -30,6 +30,8 @@ import './sidebar.css';
 import { SidebarChrome, ToolPanel } from 'shared/tools/core/chrome/SidebarChrome';
 import { ToolHostProvider, builtinServesHost, getBuiltinTools, useArmedToolPeers } from 'shared/tools/core';
 import { useToolStrip } from 'shared/tools/core/chrome/useToolStrip';
+import { applyPinsEdit } from 'shared/tools/core/chrome/pinEdits';
+import type { PinsBag } from 'shared/tools/core/chrome/pinEdits';
 import type { BuiltinToolServices } from 'shared/tools/core';
 import { ConnectionManager, SidebarFooter, SidebarFooterExtras, realmPrefsHub, createSidebarBusPeer, createWorkspaceFs } from 'shell';
 import { appPartition } from 'shell/src/workspace/workspaceStore';
@@ -170,6 +172,32 @@ const SidebarViewWebview: React.FC = () => {
 	// its toolbar arrangement is one piece of state shared between them.
 	const shellPrefs = useMemo(() => prefsHub.partition(appPartition(PIPE_BUILDER_APP_ID)), [prefsHub]);
 	useEffect(() => prefsHub.dispose, [prefsHub]);
+	// Whether the partition's first snapshot has landed: before it the mirror
+	// is EMPTY whatever the workspace file holds, so a toolbar list built from
+	// it must never be stored over the workspace's own (R139, as rocket-ui's
+	// strip does with the shared pinEdits)
+	const [prefsLoaded, setPrefsLoaded] = useState(false);
+	useEffect(() => {
+		let live = true;
+		setPrefsLoaded(false);
+		void shellPrefs.ready.then(() => {
+			if (live) setPrefsLoaded(true);
+		});
+		return () => {
+			live = false;
+		};
+	}, [shellPrefs]);
+	// The toolbar list as the writes see it: read when an edit applies, so an
+	// edit made before the snapshot waits for it and applies to the stored list
+	const pinsBag = useMemo<PinsBag>(
+		() => ({
+			loaded: prefsLoaded,
+			ready: shellPrefs.ready,
+			read: () => toolbarPins(shellPrefs.snapshot()),
+			write: (next) => shellPrefs.set(DEV_TOOL_PINS_KEY, next),
+		}),
+		[prefsLoaded, shellPrefs]
+	);
 	useEffect(() => {
 		// The strip prefs ride the shell partition. The mode is seeded ONCE —
 		// a user selection made before the first snapshot landed must not be
@@ -360,8 +388,13 @@ const SidebarViewWebview: React.FC = () => {
 		prefsHub,
 		pins,
 		onPinsChange: (next: string[]) => {
+			// A WHOLE list the strip built from `pins`: before the snapshot that
+			// is the empty mirror's default, and storing it would replace the
+			// workspace's own list, so it is refused (the strip shows the stored
+			// list once it lands)
+			if (!pinsBag.loaded) return;
 			setPins(next);              // optimistic; the mirror confirms
-			shellPrefs.set(DEV_TOOL_PINS_KEY, next);
+			pinsBag.write(next);
 		},
 		revealTool,
 	});
@@ -398,9 +431,9 @@ const SidebarViewWebview: React.FC = () => {
 	 *  Entries this chrome never declared keep their slot. */
 	const onReorderTabs = useCallback((orderedIds: string[]) => {
 		setTabOrder(orderedIds);
-		const current = toolbarPins(shellPrefs.snapshot());
-		shellPrefs.set(DEV_TOOL_PINS_KEY, applyContainerOrder(orderedIds, current));
-	}, []);
+		// Applied to the list as stored: at once once loaded, else when the snapshot lands
+		applyPinsEdit(pinsBag, (current) => applyContainerOrder(orderedIds, current));
+	}, [pinsBag]);
 
 	// Arm this realm's sidebar-side peers before any frame traffic arrives.
 	useArmedToolPeers(useMemo(() => tools.map((t) => t.id), [tools]), sidebarPeers);

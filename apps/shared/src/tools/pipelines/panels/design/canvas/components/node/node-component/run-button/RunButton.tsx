@@ -27,6 +27,8 @@ import PadlockIcon from 'shared/assets/icons/PadlockIcon';
 import { useFlowProject } from '../../../../context/FlowProjectContext';
 import { ITaskState } from '../../../../types';
 import { useRunSource } from './useRunSource';
+import { pressOnce } from 'shared/tools/pipelines/components/pipeline-actions/openWhenReady';
+import type { IPressGate } from 'shared/tools/pipelines/components/pipeline-actions/openWhenReady';
 
 // =============================================================================
 // Types
@@ -74,11 +76,16 @@ export default function RunButton({ nodeId }: IRunButtonProps): ReactElement {
 	}, [taskStatuses, currentProject, nodeId]);
 
 	// ── Handlers ───────────────────────────────────────────────────────────
+	// One press at a time: while the save and run of a press are on their way,
+	// a second click (a double click's) sends nothing; the button reads pending
+	const runGate = useRef<IPressGate>({ out: false });
+	const [isPending, setIsPending] = useState(false);
+
 	const handleRun = useCallback(
 		(e?: React.MouseEvent) => {
 			e?.stopPropagation();
 			if (isRunning || !runSource) return;
-			runSource();
+			void pressOnce<void | boolean>(runGate.current, runSource, setIsPending);
 		},
 		[isRunning, runSource]
 	);
@@ -160,6 +167,23 @@ export default function RunButton({ nodeId }: IRunButtonProps): ReactElement {
 					<span style={{ position: 'absolute' as const, top: -8, right: -8 }}>
 						<PadlockIcon size={24} />
 					</span>
+				</span>
+			</div>
+		);
+	}
+
+	// A press's save and run are on their way: spinning, and refusing presses
+	if (isPending) {
+		return (
+			<div
+				className="rr-run-button-wrapper pending-button"
+				onDoubleClick={(e) => {
+					e.stopPropagation();
+					e.preventDefault();
+				}}
+			>
+				<span style={styles.button}>
+					<BxRefresh size={16} color="var(--rr-color-success)" style={styles.icon} className="rotate" />
 				</span>
 			</div>
 		);

@@ -555,6 +555,23 @@ export interface AppManifestEntry {
 	/** Feature flags enabled by the subscribed plan (only for subscribed paid apps). */
 	features?: string[];
 
+	/**
+	 * The app's settings contribution, in the VS Code `contributes.configuration`
+	 * shape (`{ title, properties }`): a permission-gated desktop app, which
+	 * never appears in the public probe, still delivers its settings schema.
+	 */
+	configuration?: { title?: string; properties: Record<string, unknown> };
+
+	/** True when `entry` is a dev-overlay override (a live watch build). */
+	dev?: boolean;
+
+	/**
+	 * Every live dev-server registration for this app, one per editor session,
+	 * newest first; `entry` already carries the newest. The server sends all
+	 * three keys on every entry (`''` and `0` when unknown).
+	 */
+	devEntries?: Array<{ url: string; session: string; registeredAt: number }>;
+
 	/** `'pipe'` on an agent entry: a published pipeline in the catalog or on the desktop. Absent on an app. */
 	kind?: 'app' | 'pipe';
 

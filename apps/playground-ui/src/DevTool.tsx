@@ -33,8 +33,7 @@ import { AgentPicker } from './components/AgentPicker';
 import { ConnectionsTree } from './components/ConnectionsTree';
 import { ConversationPane } from './components/ConversationPane';
 import { loadAgent } from './core/agentInfo';
-import { movedKey, placeholderConfirmed, rowWanted } from './core/connectionRules';
-import { hasConversations } from './core/history';
+import { movedKey, placeholderRemovable, rowWanted } from './core/connectionRules';
 import type { AgentSessionMeta } from './core/history';
 import type { AgentInfo } from './core/model';
 import { useSelection, useViewChoice } from './core/selection';
@@ -105,7 +104,7 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 	const [onItsOwn, setOnItsOwn] = useState<ReadonlySet<string>>(new Set());
 	// Connections opened under a pipe's address whose frame has read the source they belong under, by that address.
 	const [moves, setMoves] = useState<Readonly<Record<string, PendingMove>>>({});
-	const { tree, loaded, commit, openAgent, removeConnection } = connections;
+	const { tree, loaded, commit, openAgent, removeEmptyConnection } = connections;
 	// The tree as of the latest render, for handlers subscribed once.
 	const treeRef = useRef(tree);
 	treeRef.current = tree;
@@ -201,12 +200,10 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 			forgetEarlyRead(move.to);
 			forgetEarlyRead(from);
 			void openAgent(move.to, move.label);
-			// step: the pipe's row goes only when a read tree shows it with nothing under it and the
-			// store, asked about its whole catalog, confirms none is kept there: a removal deletes
-			// every conversation the group has, so anything less certain keeps it (placeholderConfirmed)
-			void placeholderConfirmed(treeRef.current, loaded, from, hasConversations).then((gone) => {
-				if (gone) void removeConnection(from);
-			});
+			// step: the pipe's row goes only when a read tree shows it with nothing under it, and the
+			// store's queue finds no conversation under it when the removal runs: a conversation
+			// committed meanwhile keeps the row (removeEmptyConnection). A failed removal keeps it too
+			if (placeholderRemovable(treeRef.current, loaded, from)) void removeEmptyConnection(from);
 			// step: the source's tab opens before the pipe's closes, so the host never fronts a
 			// third one between; a single-frame host's one frame follows the 'open'
 			documents?.open(move.to, move.label.name);
@@ -214,7 +211,7 @@ export const PlaygroundDevToolSidebar: React.FC<DevToolProps> = ({ channel, docu
 			channel.sendEvent('open', { connectionId: move.to, sessionId: null } satisfies OpenEvent);
 			markActive({ connectionId: move.to, sessionId: null });
 		},
-		[channel, documents, forgetEarlyRead, loaded, markActive, openAgent, removeConnection]
+		[channel, documents, forgetEarlyRead, loaded, markActive, openAgent, removeEmptyConnection]
 	);
 
 	// A connection waiting to move moves when its tab is the one in front: moved from

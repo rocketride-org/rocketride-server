@@ -59,8 +59,8 @@ import { builtinServesHost, getBuiltinTools } from 'shared/tools/core';
 import { appPartition } from 'shell/src/workspace/workspaceStore';
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
 import type { ToolTab } from 'shared/tools/core/chrome/types';
-import { applyPinsEdit, pinEdit, unpinEdit } from './pinEdits';
-import type { PinsBag } from './pinEdits';
+import { applyPinsEdit, pinEdit, unpinEdit } from 'shared/tools/core/chrome/pinEdits';
+import type { PinsBag } from 'shared/tools/core/chrome/pinEdits';
 
 
 /** A manifest entry's dev-tool membership (`categories` contains 'devTool'). */
