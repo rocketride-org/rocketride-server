@@ -301,6 +301,8 @@ async def test_handle_public_applies_the_search_and_category_it_documents():
     assert await ids(category='finance') == (['acme.ledger'], 1)
     assert await ids(search='invoice', category='assistants') == (['acme.chat'], 1)
     assert await ids(search='  ') == (['acme.chat', 'acme.ledger', 'acme.sql'], 3)
+    # Text that runs across two fields (name 'Ledger', description 'Books ...') is in neither
+    assert await ids(search='ledger books') == ([], 0)
 
 
 @pytest.mark.asyncio

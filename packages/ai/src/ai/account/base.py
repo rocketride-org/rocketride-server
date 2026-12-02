@@ -1790,7 +1790,7 @@ class AccountBase(ABC):
         search = str(args.get('search') or '').strip().lower()
         if search:
             fields = ('id', 'name', 'description', 'tagline')
-            apps = [a for a in apps if search in ' '.join(str(a.get(f) or '') for f in fields).lower()]
+            apps = [a for a in apps if any(search in str(a.get(f) or '').lower() for f in fields)]
 
         # By name, then the page: a page is a slice of the sorted catalog
         apps = self.catalog_order(apps)

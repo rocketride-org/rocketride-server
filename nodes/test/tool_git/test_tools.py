@@ -1790,8 +1790,17 @@ def test_the_cleanup_handler_clears_the_read_only_bit_and_retries(tmp_path) -> N
     locked.write_bytes(b'x')
     os.chmod(locked, stat.S_IREAD)
 
-    handler(os.remove, str(locked), None)
+    # The retry records whether the file was writable when it ran: POSIX removes a read-only
+    # file anyway, so the removal alone would not show the bit was cleared first
+    writable_at_retry = []
 
+    def retry(path: str) -> None:
+        writable_at_retry.append(bool(os.stat(path).st_mode & stat.S_IWRITE))
+        os.remove(path)
+
+    handler(retry, str(locked), None)
+
+    assert writable_at_retry == [True]
     assert not locked.exists()
 
 

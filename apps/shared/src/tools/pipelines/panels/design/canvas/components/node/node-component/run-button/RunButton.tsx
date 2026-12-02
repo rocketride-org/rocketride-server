@@ -122,6 +122,7 @@ export default function RunButton({ nodeId }: IRunButtonProps): ReactElement {
 			return (
 				<div
 					className="rr-run-button-wrapper stopping-button"
+					onClick={(e) => e.stopPropagation()}
 					onDoubleClick={(e) => {
 						e.stopPropagation();
 						e.preventDefault();
@@ -177,6 +178,7 @@ export default function RunButton({ nodeId }: IRunButtonProps): ReactElement {
 		return (
 			<div
 				className="rr-run-button-wrapper pending-button"
+				onClick={(e) => e.stopPropagation()}
 				onDoubleClick={(e) => {
 					e.stopPropagation();
 					e.preventDefault();

@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-02T13:11:07.212Z
-// Source commit: 6eea1c8ea2ddeda28385e643209d9ee795fa6d97
+// Generated:     2026-12-02T13:25:04.228Z
+// Source commit: a0788a224b3188f49740bcaa8344fa9a5da0ee26
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -3037,18 +3037,6 @@ interface AppManifestEntry {
         title?: string;
         properties: Record<string, unknown>;
     };
-    /** True when `entry` is a dev-overlay override (a live watch build). */
-    dev?: boolean;
-    /**
-     * Every live dev-server registration for this app, one per editor session,
-     * newest first; `entry` already carries the newest. The server sends all
-     * three keys on every entry (`''` and `0` when unknown).
-     */
-    devEntries?: Array<{
-        url: string;
-        session: string;
-        registeredAt: number;
-    }>;
     /** `'pipe'` on an agent entry: a published pipeline in the catalog or on the desktop. Absent on an app. */
     kind?: "app" | "pipe";
     /** An agent entry's address `developerId.pipeId`; `id` carries the same name. Absent on an app. */
