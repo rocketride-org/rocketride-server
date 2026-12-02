@@ -72,7 +72,7 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
 
-from rocketlib import IGlobalBase, error, warning
+from rocketlib import IGlobalBase, warning
 
 DEFAULT_MAX_EXECUTE_ROWS = 25000
 
@@ -667,7 +667,9 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
             return {col.name: (str(col.type), '') for col in columns}
 
         except Exception as e:
-            error(f'Failed to create table "{table}": {e}')
+            # Not yet a failure: the insert lane looks again, and a table another pipe created meanwhile serves the
+            # batch; one that still does not exist fails it with its own error, after this line's reason (R97)
+            warning(f'Could not create table "{table}" ({e}); checking whether another pipe created it')
             return None
 
     def _getTableSchema(self, conn: Connection, table: str, *, publish: bool = True) -> Optional[List[Tuple[str, str]]]:

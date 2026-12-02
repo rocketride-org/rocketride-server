@@ -17,6 +17,7 @@ from rocketlib import debug
 from ai.web.metrics import metrics
 from ai.common.utils.cuda_utils import model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
+from ..shared import NO_LOCK, SharedModel, acquire
 
 logger = logging.getLogger('rocketlib.models.transformers')
 
@@ -587,6 +588,10 @@ class PipelineProxy:
 class PipelineLocal:
     """Local pipeline wrapper using TransformersLoader."""
 
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
+
     def __init__(
         self,
         task: str,
@@ -601,12 +606,16 @@ class PipelineLocal:
         self.output_fields = output_fields
 
         # Load using loader
-        self._pipeline, self._metadata, _ = TransformersLoader.load(
+        self._shared = acquire(
+            TransformersLoader,
             model_name=model,
             device=device if device != 'server' else None,
             task=task,
             **kwargs,
+            owner=self,
         )
+        self._pipeline, self._metadata = self._shared.model, self._shared.metadata
+        self.lock = self._shared.lock
         device_str = self._metadata.get('device', 'cpu')
         if device_str and 'cuda' in str(device_str):
             logger.info('GPU processing is enabled for transformers pipeline')
@@ -623,9 +632,14 @@ class PipelineLocal:
         preprocessed = TransformersLoader.preprocess(self._pipeline, inputs, self._metadata)
         t_pre = (time.perf_counter() - t0) * 1000
 
+        # One forward pass at a time on the shared copy (R27); preprocess and postprocess stay parallel. The wait
+        # for the copy is queue wait, not compute
         t0 = time.perf_counter()
-        raw_output = TransformersLoader.inference(self._pipeline, preprocessed, self._metadata)
-        t_gpu = (time.perf_counter() - t0) * 1000
+        with self.lock:
+            t_wait = (time.perf_counter() - t0) * 1000
+            t0 = time.perf_counter()
+            raw_output = TransformersLoader.inference(self._pipeline, preprocessed, self._metadata)
+            t_gpu = (time.perf_counter() - t0) * 1000
 
         t0 = time.perf_counter()
         results = TransformersLoader.postprocess(self._pipeline, raw_output, len(inputs), self.output_fields)
@@ -638,7 +652,7 @@ class PipelineLocal:
                 'gpu_preprocess': t_pre,
                 'gpu_compute': t_gpu,
                 'gpu_postprocess': t_post,
-                'gpu_queue_wait': 0,
+                'gpu_queue_wait': t_wait,
                 'gpu_memory': model_gpu_gb(self._pipeline) * inference_sec,
             }
         )
@@ -729,6 +743,10 @@ class ModelProxy:
 class ModelLocal:
     """Local model wrapper using TransformersLoader."""
 
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
+
     def __init__(
         self,
         model_name: str,
@@ -740,11 +758,15 @@ class ModelLocal:
         self.model_name = model_name
         self.output_fields = output_fields
 
-        self._model, self._metadata, _ = TransformersLoader.load(
+        self._shared = acquire(
+            TransformersLoader,
             model_name=model_name,
             device=device if device != 'server' else None,
             **kwargs,
+            owner=self,
         )
+        self._model, self._metadata = self._shared.model, self._shared.metadata
+        self.lock = self._shared.lock
 
     def __call__(self, inputs: Any, **kwargs) -> Any:
         """Run model inference locally with perf timing."""
@@ -756,9 +778,14 @@ class ModelLocal:
         preprocessed = TransformersLoader.preprocess(self._model, inputs, self._metadata)
         t_pre = (time.perf_counter() - t0) * 1000
 
+        # One forward pass at a time on the shared copy (R27); preprocess and postprocess stay parallel. The wait
+        # for the copy is queue wait, not compute
         t0 = time.perf_counter()
-        raw_output = TransformersLoader.inference(self._model, preprocessed, self._metadata)
-        t_gpu = (time.perf_counter() - t0) * 1000
+        with self.lock:
+            t_wait = (time.perf_counter() - t0) * 1000
+            t0 = time.perf_counter()
+            raw_output = TransformersLoader.inference(self._model, preprocessed, self._metadata)
+            t_gpu = (time.perf_counter() - t0) * 1000
 
         t0 = time.perf_counter()
         results = TransformersLoader.postprocess(self._model, raw_output, len(inputs), self.output_fields)
@@ -771,7 +798,7 @@ class ModelLocal:
                 'gpu_preprocess': t_pre,
                 'gpu_compute': t_gpu,
                 'gpu_postprocess': t_post,
-                'gpu_queue_wait': 0,
+                'gpu_queue_wait': t_wait,
                 'gpu_memory': model_gpu_gb(self._model) * inference_sec,
             }
         )
