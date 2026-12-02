@@ -25,6 +25,11 @@
  *
  * All data is received as props; the host (AccountProvider) is responsible for
  * fetching via the BillingApi.
+ *
+ * When the host also hands down the on-demand billing reads (`reads`), the
+ * dashboard draws from them instead of the ledger: the burn rate comes from
+ * daily usage, section 3 is the Usage card (by day and by month) and section
+ * 4 is History (with monthly rollup lines for old months).
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -45,6 +50,12 @@ import { formatDateValue } from '../../../components/data-grid/defaults';
 import type { CreditBalance, LedgerTransaction, PublicationUsage, TransactionsResult, UsageRollup } from '../types';
 import { publicationRows } from './publicationUsage';
 import type { PublicationRow } from './publicationUsage';
+import { BURN_DAYS, TOKEN_RESOURCE, addDays, burnStats } from '../../account/components/billingReads';
+import type { IBillingReads, UsageDaysReply } from '../../account/components/billingReads';
+import { useBillingRead } from '../../account/components/useBillingRead';
+import { useUtcToday } from '../../account/components/useUtcToday';
+import { UsageCard } from '../../account/components/UsageCard';
+import { HistoryCard } from '../../account/components/HistoryCard';
 
 // =============================================================================
 // STYLES
@@ -211,6 +222,11 @@ const styles = {
 	publicationError: {
 		padding: '12px 16px 0',
 	} as CSSProperties,
+
+	/** Space between a failed velocity read's Banner and the last good tiles under it. */
+	velocityError: {
+		marginBottom: 12,
+	} as CSSProperties,
 };
 
 // =============================================================================
@@ -326,6 +342,14 @@ export interface BillingDashboardProps {
 	onBuyTopup?: (plan: TopupPlan) => void;
 	/** Called when the user clicks "Add more capacity" in the velocity card. */
 	onAddCapacity?: () => void;
+	/**
+	 * The on-demand billing reads (lots, daily and monthly usage, history).
+	 * When present the dashboard draws from them: the burn rate from daily
+	 * usage, the Usage card (by day and by month) in place of the leaderboard,
+	 * and History in place of the transaction log. Absent (an older host):
+	 * the ledger-fed leaderboard and transaction log render as before.
+	 */
+	reads?: IBillingReads;
 }
 
 // =============================================================================
@@ -350,8 +374,10 @@ const BalanceBreakdown: React.FC<{ balance: CreditBalance | null; transactions: 
 		// If we don't have transaction data, use balance as fallback
 		const resources = new Set([...Object.keys(balance?.balances ?? {}), ...Object.keys(purchased), ...Object.keys(consumed)]);
 		return Array.from(resources).map((resource) => {
-			const p = purchased[resource] ?? 0;
-			const c = consumed[resource] ?? 0;
+			// The balance row carries the lifetime totals; the loaded ledger page
+			// (twenty rows) stands in only where a host sends none.
+			const p = balance?.granted?.[resource] ?? purchased[resource] ?? 0;
+			const c = balance?.consumed?.[resource] ?? consumed[resource] ?? 0;
 			const net = balance?.balances?.[resource] ?? p - c;
 			return { resource, purchased: p, consumed: c, net, pct: p > 0 ? (c / p) * 100 : 0 };
 		});
@@ -443,6 +469,60 @@ const SpendingVelocity: React.FC<{
 					<Button variant="primary" small onClick={() => onAddCapacity?.()}>
 						Add more capacity...
 					</Button>
+				</div>
+			)}
+		</Card>
+	);
+};
+
+// =============================================================================
+// SPENDING VELOCITY (from daily usage)
+// =============================================================================
+
+/**
+ * Spending velocity read from the daily usage totals: the burn rate over the
+ * last complete days and how long the token balance lasts at it. The same
+ * tiles and low-capacity warning as {@link SpendingVelocity}, which reads the
+ * loaded ledger page instead.
+ */
+const DailyVelocity: React.FC<{ reads: IBillingReads; balance: CreditBalance | null; onAddCapacity?: () => void }> = ({ reads, balance, onAddCapacity }) => {
+	// The UTC day, read again on each balance update and at midnight UTC, so
+	// the window always ends at today. The answer carries the day it was read
+	// for, and the rate is measured over that same window.
+	const today = useUtcToday(balance);
+	const { data, error } = useBillingRead<{ today: string; reply: UsageDaysReply }>(() => reads.usageDays(addDays(today, -BURN_DAYS), today).then((reply) => ({ today, reply })), [reads, balance, today]);
+	const stats = useMemo(() => (data ? burnStats(data.reply.days, balance?.balances?.[TOKEN_RESOURCE] ?? 0, new Date(`${data.today}T00:00:00Z`)) : null), [data, balance]);
+
+	// Nothing used lately and nothing failed: no rate to show, and nothing is running out.
+	if (!stats && !error) return null;
+
+	return (
+		<Card header="Spending Velocity">
+			{/* A failed read says so; the last good rate stays under it. */}
+			{error && (
+				<div style={stats ? styles.velocityError : undefined}>
+					<Banner variant="error">{error}</Banner>
+				</div>
+			)}
+			{stats && (
+				<MiniContainer>
+					<MiniCard value={fmt(stats.dailyRate)} label="tokens / day" />
+					<MiniCard value={fmt(stats.burned)} label={`burned (last ${BURN_DAYS} days)`} />
+					<MiniCard value={stats.daysRemaining !== null ? <span style={stats.low ? styles.urgentValue : undefined}>{fmtInt(stats.daysRemaining)}</span> : '--'} label="days remaining" />
+				</MiniContainer>
+			)}
+			{/* Low-capacity warning + top-up CTA: only when the balance runs out within a week. */}
+			{stats?.low && (
+				<div style={styles.urgentRow}>
+					<div style={styles.urgentText}>
+						Based on your current usage velocity, you will be running out of capacity soon. We suggest you upgrade your current plan or purchase more capacity to ensure
+						uninterrupted service.
+					</div>
+					{onAddCapacity && (
+						<Button variant="primary" small onClick={onAddCapacity}>
+							Add more capacity...
+						</Button>
+					)}
 				</div>
 			)}
 		</Card>
@@ -1071,9 +1151,24 @@ export const BillingDashboard: React.FC<BillingDashboardProps> = ({
 	fetchTransactions,
 	fetchTransactionDistinct,
 	onAddCapacity,
+	reads,
 }) => {
 	if (loading) {
 		return <div style={styles.loading}>Loading billing data...</div>;
+	}
+
+	// The on-demand reads feed the dashboard when the host supplies them: the
+	// ledger is no longer written, so its leaderboard and log would go stale.
+	if (reads) {
+		return (
+			<div style={styles.stack}>
+				<BalanceBreakdown balance={balance} transactions={null} />
+				<DailyVelocity reads={reads} balance={balance} onAddCapacity={onAddCapacity} />
+				<UsageCard reads={reads} refreshKey={balance} />
+				<ActiveTasksView activeTasks={activeTasks} />
+				<HistoryCard reads={reads} refreshKey={balance} />
+			</div>
+		);
 	}
 
 	return (

@@ -200,3 +200,71 @@ def test_the_trace_level_has_one_spelling():
     client = _Client()
     with pytest.raises(TypeError):
         _run(client.submit(name='acme.docBrain', pipelineTraceLevel='full'))
+
+
+# =============================================================================
+# THE APP A SPEC IS RUN FOR (app_id, sent as appId)
+# =============================================================================
+
+APP = 'store.viewer'
+
+
+class _UseClient(_Client):
+    """The recorded client with the ``call`` path ``use()`` sends ``execute`` through."""
+
+    async def call(self, command, **arguments):
+        self.calls.append((command, arguments))
+        if self._fail:
+            raise RuntimeError(self._fail)
+        return {**STAMPS, **({'appId': arguments['appId']} if 'appId' in arguments else {})}
+
+    def debug_message(self, message):
+        return None
+
+
+def test_submit_sends_the_app_of_a_spec_call_as_appid():
+    """snake_case in Python, ``appId`` on the wire; absent when the caller names no app."""
+    client = _Client()
+    _run(client.submit(pipeline={'project_id': 'docBrain', 'components': []}, data=b'x', app_id=APP))
+    _run(client.submit(pipeline={'project_id': 'docBrain', 'components': []}, data=b'x'))
+
+    assert client.calls[0][0] == 'rrext_submit' and client.calls[0][1]['appId'] == APP
+    assert 'app_id' not in client.calls[0][1]
+    assert 'appId' not in client.calls[1][1]
+
+
+def test_submit_sends_an_explicit_app_on_a_name_call_as_given():
+    """A name call's app is the server's to ignore (and to list in ``ignored``), like its threads."""
+    client = _Client()
+    _run(client.submit(name='acme.docBrain', data=b'x', app_id=APP))
+    assert client.calls[0][1]['appId'] == APP
+
+
+def test_the_app_has_one_spelling():
+    """Python public API is snake_case: the wire spelling is not a second accepted name."""
+    client = _Client()
+    with pytest.raises(TypeError):
+        _run(client.submit(name='acme.docBrain', appId=APP))
+    with pytest.raises(TypeError):
+        _run(_UseClient().use(pipeline={'project_id': 'docBrain', 'components': []}, appId=APP))
+
+
+def test_a_malformed_app_keeps_the_servers_code_on_submit():
+    """The server's refusal of an id that is not developerId.slug reaches the caller with its code."""
+    client = _Client(fail="appId 'viewer' is not an app id: expected developerId.appSlug")
+    client.fail_code = 'TASK_INVALID_ARGUMENT'
+    with pytest.raises(RuntimeError) as refused:
+        _run(client.submit(pipeline={'project_id': 'docBrain', 'components': []}, data=b'x', app_id='viewer'))
+    assert refused.value.code == 'TASK_INVALID_ARGUMENT'
+
+
+def test_use_sends_the_app_as_appid_and_answers_with_the_stamp():
+    """``use(app_id=...)`` rides ``execute`` as ``appId``; without it the request carries none."""
+    client = _UseClient()
+    started = _run(client.use(pipeline={'project_id': 'docBrain', 'components': []}, app_id=APP))
+    plain = _run(client.use(pipeline={'project_id': 'docBrain', 'components': []}, use_existing=True))
+
+    command, arguments = client.calls[0]
+    assert command == 'execute' and arguments['appId'] == APP and 'app_id' not in arguments
+    assert started['appId'] == APP
+    assert 'appId' not in client.calls[1][1] and 'appId' not in plain

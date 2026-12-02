@@ -180,8 +180,11 @@ export interface SUBMIT_RESULT {
 	/** `'none'` when an existing control answered, `'started'` when this call created one */
 	converged: 'none' | 'started';
 
-	/** Server-controlled arguments a name call passed (threads/args/env/ttl) */
+	/** Server-controlled arguments a name call passed (threads/args/env/ttl/appId) */
 	ignored: string[];
+
+	/** The app the spec run was started for (absent for a name call and for a spec run started for no app) */
+	appId?: string;
 
 	/** The close body's fields */
 	[key: string]: unknown;

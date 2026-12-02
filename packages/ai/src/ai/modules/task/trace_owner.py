@@ -65,6 +65,9 @@ class TraceOwner:
             ``audience.py``); ``''`` for a dev run. Part of the
             usage row's key, so two publications never share a row (plan 8.2).
         version: The artifact version that answered; None for a dev run.
+        app_id: The app a spec run was started for (``''`` for none): part
+            of the usage row's key, and what the account side pays the
+            app's publisher from.
     """
 
     control_key: str
@@ -75,6 +78,7 @@ class TraceOwner:
     rung: str = ''
     team: str = ''
     version: Optional[int] = None
+    app_id: str = ''
 
 
 # ==== The registry ===============================================================
@@ -106,6 +110,7 @@ class TraceOwners:
         rung: str = '',
         team: str = '',
         version: Optional[int] = None,
+        app_id: str = '',
     ) -> None:
         """
         Record that ``trace_id`` belongs to ``control_key``, opened by ``conn_id``, paid by ``billing``.
@@ -119,6 +124,7 @@ class TraceOwners:
             rung: The control's rung.
             team: The answering publication's audience slot (``''`` on a dev run).
             version: The answering artifact version (None on a dev run).
+            app_id: The app the control's spec run was started for (``''`` for none).
         """
         if not trace_id:
             return
@@ -126,7 +132,16 @@ class TraceOwners:
         # the first owner: a tree never changes hands
         self._live.setdefault(
             trace_id,
-            TraceOwner(control_key, conn_id, billing=billing, address=address, rung=rung, team=team, version=version),
+            TraceOwner(
+                control_key,
+                conn_id,
+                billing=billing,
+                address=address,
+                rung=rung,
+                team=team,
+                version=version,
+                app_id=app_id,
+            ),
         )
 
     def release(self, trace_id: str, now: Optional[float] = None) -> None:
@@ -175,6 +190,7 @@ class TraceOwners:
             rung=owner.rung,
             team=owner.team,
             version=owner.version,
+            app_id=owner.app_id,
         )
 
     def sweep(self, now: Optional[float] = None) -> None:

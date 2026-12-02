@@ -216,4 +216,5 @@ class SUBMIT_RESULT(TypedDict, total=False):
     version: int  # The artifact version (absent on '@spec')
     engineKey: str  # The engine the request ran on (shape key, owner-qualified)
     converged: Literal['none', 'started']  # 'none': an existing control answered; 'started': this call created one
-    ignored: List[str]  # Server-controlled arguments a name call passed (threads/args/env/ttl)
+    ignored: List[str]  # Server-controlled arguments a name call passed (threads/args/env/ttl/appId)
+    appId: str  # The app the spec run was started for (absent for a name call and a spec run for no app)

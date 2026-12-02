@@ -48,7 +48,12 @@ The result carries the stamps of plan 3.1: ``token`` (the control id),
 (``none``/``started``) and ``ignored`` (server-controlled arguments a NAME
 call passed: ``threads``, ``args``, ``env``, ``ttl``; on a SPEC call, what a
 ``useExisting`` attach to a live control of another spec did not apply:
-``pipeline``, ``env``). A spec call whose ``${ROCKETRIDE_*}`` values differ
+``pipeline``, ``env``), and ``appId`` on a spec run started for an app. A
+spec call may name the app it runs for (``appId``, attribution only): the
+run is stamped with it and lives in the app's namespace
+(``TaskCommands.on_execute``); a NAME call ignores it and lists it in
+``ignored``, because a publication is paid for through its publisher. A spec
+call whose ``${ROCKETRIDE_*}`` values differ
 from those its live control runs with puts them on that control in place, so
 the request runs with them under the same control id.
 
@@ -76,8 +81,9 @@ if TYPE_CHECKING:
 
 # ==== Shapes ===================================================================
 
-#: Arguments a NAME call may not set: the artifact and policy decide them (plan 1)
-SERVER_CONTROLLED = ('threads', 'args', 'env', 'ttl')
+#: Arguments a NAME call may not set: the artifact and policy decide them (plan 1),
+#: and the publication, not an app, is what its usage is attributed to
+SERVER_CONTROLLED = ('threads', 'args', 'env', 'ttl', 'appId')
 
 
 class SubmitCommands(DAPConn):
@@ -109,7 +115,8 @@ class SubmitCommands(DAPConn):
                 ``name`` (the address, bare or rooted) or ``pipeline`` (an
                 inline spec), and optionally ``source``, ``data`` (inline
                 payload), ``objinfo``, ``mimetype``, ``pipelineTraceLevel``,
-                and the spec-only ``threads``/``args``/``env``/``ttl``. The
+                and the spec-only ``threads``/``args``/``env``/``ttl``/``appId``
+                (the app the spec is run for, ``TaskCommands.on_execute``). The
                 retired ``team`` option is refused (a root names the rung).
 
         Returns:
@@ -233,6 +240,8 @@ class SubmitCommands(DAPConn):
             stamps['team'] = control.owner_id
         if control.version is not None:
             stamps['version'] = control.version
+        if control.app_id:
+            stamps['appId'] = control.app_id
         return stamps
 
     # ==== Delivery ===============================================================
@@ -303,6 +312,7 @@ class SubmitCommands(DAPConn):
                 rung=control.rung or '',
                 team=team,
                 version=version,
+                app_id=control.app_id,
             )
             control.stats.totalCount += 1
             succeeded = False

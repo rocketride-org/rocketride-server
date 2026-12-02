@@ -876,6 +876,198 @@ def test_a_failed_usage_write_is_logged_as_an_error(monkeypatch):
     assert len(sink.unconfirmed) == 1
 
 
+# ---------------------------------------------------------------------------
+# A spec run started for an app: the key, the rows and the owner's debit
+# ---------------------------------------------------------------------------
+
+
+def _app_usage(app_id='store.viewer', project='docBrain'):
+    """A spec run's tree in an app's namespace, started for that app ('' for none)."""
+    return task_metrics.TraceUsage(
+        control_key='=control/1',
+        billing=_attribution(),
+        address=f'store.{project}.chat',
+        rung='spec',
+        app_id=app_id,
+    )
+
+
+def test_the_usage_key_without_an_app_is_the_key_of_before():
+    """No app hashes exactly the eight facts it always did: the ledger's existing rows keep their keys."""
+    import hashlib
+
+    facts = ('org-1', 'user-a', 'team-home', 'acme.docBrain', 'spec', '', '', 'tokens')
+    expected = 'usage:' + hashlib.sha256('\x1f'.join(facts).encode('utf-8')).hexdigest()
+    plain = task_metrics.usage_key('org-1', 'user-a', 'team-home', 'acme.docBrain', 'spec', None, None, 'tokens')
+    assert plain == expected
+    for absent in (None, ''):
+        assert (
+            task_metrics.usage_key(
+                'org-1', 'user-a', 'team-home', 'acme.docBrain', 'spec', None, None, 'tokens', absent
+            )
+            == expected
+        )
+
+
+def test_the_usage_key_changes_with_the_app():
+    """An app is a fact of the key: two apps, and an app and none, are different rows of one fixed length."""
+    args = ('org-1', 'user-a', 'team-home', 'store.docBrain', 'spec', None, None, 'tokens')
+    keys = {
+        task_metrics.usage_key(*args),
+        task_metrics.usage_key(*args, 'store.viewer'),
+        task_metrics.usage_key(*args, 'store.editor'),
+    }
+    assert len(keys) == 3 and all(len(key) == 70 and key.startswith('usage:') for key in keys)
+    # The app never runs into the resource before it
+    assert task_metrics.usage_key(*args[:7], 'tok', 'ens') != task_metrics.usage_key(*args[:7], 'tokens')
+
+
+def test_a_row_carries_the_app_beside_the_callers_own_columns():
+    """The row names the app as attribution; the payer columns are the caller's org, user and team, unchanged."""
+    sink = task_metrics.UsageSink(post=None)
+    sink.post(_app_usage(), {'tokens': 2.0})
+    [pending] = sink.pending.values()
+    row = pending['row']
+    assert row['app_id'] == 'store.viewer'
+    assert (row['org_id'], row['user_id'], row['team_id']) == ('org-1', 'user-a', 'team-home')
+    assert row['idempotency_key'] == task_metrics.usage_key(
+        'org-1', 'user-a', 'team-home', 'store.docBrain', 'spec', None, None, 'tokens', 'store.viewer'
+    )
+    assert row['context'] == {
+        'address': 'store.docBrain.chat',
+        'pipe': 'store.docBrain',
+        'rung': 'spec',
+        'team': None,
+        'version': None,
+        'app_id': 'store.viewer',
+    }
+
+
+def test_a_row_without_an_app_carries_none():
+    """A named pipe's usage, and a spec run for no app: the write has no app_id argument, and the context says None.
+
+    The argument is left out rather than passed as None so a ledger that
+    predates app attribution still takes the write (the server can land
+    before or after it).
+    """
+    sink = task_metrics.UsageSink(post=None)
+    sink.post(_usage(1), {'hold_time': 0.5})
+    sink.post(_app_usage(app_id=''), {'tokens': 1.0})
+    rows = [pending['row'] for pending in sink.pending.values()]
+    assert ['app_id' in row for row in rows] == [False, False]
+    assert [row['context']['app_id'] for row in rows] == [None, None]
+    # The named pipe's key is the one it had before the app existed
+    assert rows[0]['idempotency_key'] == _key()
+
+
+def test_the_same_spec_for_two_apps_is_two_rows():
+    """One caller, one pipe, two apps: each app's usage adds into its own row and never into the other's."""
+    sink = task_metrics.UsageSink(post=None)
+    sink.post(_app_usage('store.viewer'), {'tokens': 1.0})
+    sink.post(_app_usage('store.editor'), {'tokens': 2.0})
+    sink.post(_app_usage('store.viewer'), {'tokens': 4.0})
+    sink.post(_app_usage(''), {'tokens': 8.0})
+    amounts = {
+        pending['row'].get('app_id'): (pending['amount'], pending['request_count']) for pending in sink.pending.values()
+    }
+    assert amounts == {'store.viewer': (5.0, 2), 'store.editor': (2.0, 1), None: (8.0, 1)}
+
+
+def test_the_write_is_handed_the_app(monkeypatch):
+    """The account's apply_usage receives app_id as its own argument when there is an app, and no such argument otherwise."""
+    writes = []
+
+    async def post(**row):
+        writes.append(row)
+        return True
+
+    sink = task_metrics.UsageSink(post=post)
+    sink.post(_app_usage(), {'tokens': 2.0})
+    sink.post(_usage(1), {'hold_time': 0.5})
+    asyncio.run(sink.flush())
+    assert sorted((w['resource'], w.get('app_id')) for w in writes) == [
+        ('hold_time', None),
+        ('tokens', 'store.viewer'),
+    ]
+    base = {
+        'org_id',
+        'user_id',
+        'team_id',
+        'resource',
+        'amount',
+        'idempotency_key',
+        'request_count',
+        'context',
+        'description',
+        'increment_id',
+    }
+    assert sorted((w['resource'], set(w) - base) for w in writes) == [
+        ('hold_time', set()),
+        ('tokens', {'app_id'}),
+    ]
+
+
+def test_a_ledger_that_predates_app_attribution_takes_the_write_without_an_app():
+    """A write with no app passes no app_id, so an apply_usage without that parameter still takes it (either repo may land first)."""
+    writes = []
+
+    async def post(
+        *,
+        org_id,
+        user_id,
+        team_id,
+        resource,
+        amount,
+        idempotency_key,
+        request_count,
+        context,
+        description,
+        increment_id,
+    ):
+        writes.append(resource)
+        return True
+
+    sink = task_metrics.UsageSink(post=post)
+    sink.post(_usage(1), {'hold_time': 0.5})
+    asyncio.run(sink.flush())
+    assert writes == ['hold_time'] and not sink._unconfirmed
+
+
+def test_the_engine_debit_names_the_app_its_run_was_started_for(fake_psutil, no_gpu, monkeypatch):
+    """A private engine's owner debit carries the app, as an argument and in its context; None for no app."""
+    import sys
+
+    rows = []
+
+    async def apply_debit(**row):
+        rows.append(row)
+        return True
+
+    monkeypatch.setattr(sys.modules['ai.account'].account, 'apply_debit', apply_debit)
+    for app_id in ('store.viewer', ''):
+        tm, status = _make_metrics(fake_psutil)
+        tm.org_id, tm.user_id, tm.team_id, tm.billing_run_id = 'org-1', 'user-a', 'team-1', 'run-1'
+        tm.app_id = app_id
+        status.tokens.cpu_utilization = 2.0
+        asyncio.run(tm._report_to_billing_system())
+
+    # Always named (None for no app): the SaaS debit contract test reads this call's keywords
+    assert [(row['app_id'], row['context']['app_id']) for row in rows] == [
+        ('store.viewer', 'store.viewer'),
+        (None, None),
+    ]
+    # The owner who is debited is the same with and without an app
+    assert [(row['org_id'], row['user_id'], row['team_id']) for row in rows] == [('org-1', 'user-a', 'team-1')] * 2
+
+
+def test_the_metrics_take_the_app_from_the_engines_identity(fake_psutil):
+    """The engine names its app when it builds its metrics; absent, there is none."""
+    named = task_metrics.TaskMetrics(pid=1234, task_status=make_status(), app_id='store.viewer')
+    assert named.app_id == 'store.viewer'
+    plain, _ = _make_metrics(fake_psutil)
+    assert plain.app_id == ''
+
+
 def test_the_engine_debit_of_a_run_with_no_user_names_its_team(fake_psutil, no_gpu, monkeypatch):
     """A team-owned run's engine line is written with the team and no user (plan 8.3)."""
     import sys

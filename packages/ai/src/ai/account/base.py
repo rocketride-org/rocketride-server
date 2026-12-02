@@ -508,6 +508,7 @@ class AccountBase(ABC):
         idempotency_key: str,
         context: dict,
         description: str | None = None,
+        app_id: str | None = None,
     ) -> bool:
         """
         Debit an org's ledger (UPSERT for task usage).
@@ -518,6 +519,12 @@ class AccountBase(ABC):
         The caller passes a **positive** amount; the implementation negates
         it internally.
 
+        A private engine's owner is debited through here
+        (``TaskMetrics._report_to_billing_system``). When that engine's spec
+        run was started for an app (``appId`` on ``use()`` / ``submit()``),
+        the debit names it in ``app_id`` and again in ``context``
+        (``app_id``), exactly as a usage row does (``apply_usage``).
+
         Args:
             org_id:          Organisation to debit.
             user_id:         User the burn is attributed to, or None for a run with no user (a team- or org-owned run).
@@ -527,6 +534,10 @@ class AccountBase(ABC):
             idempotency_key: Namespaced dedup key (e.g. ``task:abc123:gpu_memory``).
             context:         Human-readable audit context — pipeline name, source, etc.
             description:     Line-item detail (e.g. gpu_memory, cpu_utilization).
+            app_id:          The app the run was started for, or None: what
+                             the caller's client named, its grammar checked
+                             and nothing else. Who is paid from it is this
+                             layer's decision.
 
         Returns:
             True on success, False on duplicate or no-op.
@@ -560,6 +571,7 @@ class AccountBase(ABC):
         context: dict,
         description: str | None = None,
         increment_id: str = '',
+        app_id: str | None = None,
     ) -> bool:
         """
         Add one increment of named-pipe usage to its ledger row (plan 8.2, S11).
@@ -569,10 +581,23 @@ class AccountBase(ABC):
         ``idempotency_key`` gains ``amount`` and ``request_count``, atomically
         in the database, so any number of engines and servers may add into one
         row. The key (``task_metrics.usage_key``) is a hash of the paying
-        unit, the publication that answered and the resource, with no day in
+        unit, the publication that answered, the app a spec run was started
+        for (when there is one) and the resource, with no day in
         it: one row holds all the usage of that unit through that publication,
         and the ledger's ``modified_at`` says when it was last charged. OSS
         keeps no ledger and returns False.
+
+        A row may carry ``app_id``: the app a spec run was started for
+        (``appId`` on ``use()`` / ``submit()``). It is attribution the
+        caller's client supplied: the server checks its grammar and nothing
+        else, so it may name an app that does not exist or that the caller
+        never opened. The payer is unchanged by it: ``org_id``, ``user_id``
+        and ``team_id`` are the caller's, exactly as without an app. It is
+        None for usage through a named pipe (its publication is in
+        ``context``) and for a spec run started for no app. The server
+        decides no payout: whether ``app_id`` names a real app, who earns
+        from it, and that an organization earns nothing from its own usage,
+        belong to the implementation.
 
         Args:
             org_id:          The paying org (the caller's).
@@ -582,12 +607,15 @@ class AccountBase(ABC):
             amount:          Positive tokens to add (negated internally, like a debit).
             idempotency_key: The row's key (``task_metrics.usage_key``).
             request_count:   Requests this increment covers.
-            context:         Audit context (the publication served, source, rung).
+            context:         Audit context: ``address``, ``pipe``, ``rung``,
+                             ``team`` (the publication's audience slot),
+                             ``version`` and ``app_id``.
             description:     Line-item detail (the metric name).
             increment_id:    This increment's own id: the ledger records it with
                              the addition in one transaction and refuses a
                              second write of it, so the sender may retry an
                              unanswered write without adding twice.
+            app_id:          The app the spec run was started for, or None.
 
         Returns:
             True when a row was added to, False on a no-op (a repeated increment included).
@@ -1160,6 +1188,28 @@ class AccountBase(ABC):
         except Exception as exc:
             debug(f'[account] the catalog lists no agents: {exc}')
             return []
+
+    async def catalog_costs(self, names: list) -> dict:
+        """
+        ``costPer1k`` of catalog entries, by registry name, in one batched call.
+
+        What ``pipe_deploy.stamp_costs`` puts on the entries of
+        ``rrext_public_catalog``: ``{tokens, cents, period}``, the tokens
+        1,000 requests through the name used in the last full month and their
+        price at the floor price of a token.
+
+        OSS default: no billing, so no name has a cost.
+        SaaS override: the billing tables, withheld below the usage
+        thresholds and kept in process for ten minutes.
+
+        Args:
+            names: Registry names (``developerId.pipeId`` or an app id).
+
+        Returns:
+            ``{name: {'tokens': float, 'cents': int, 'period': int}}`` for the
+            names that have a cost; the others are absent.
+        """
+        return {}
 
     async def desktop_pipe_tiles(self, account_info, desktop_ids: Optional[list] = None) -> list:
         """

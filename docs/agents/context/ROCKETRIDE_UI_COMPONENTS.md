@@ -530,10 +530,12 @@ from starting the pipeline once with `client.use(...)`:
 
 ```tsx
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChatView, useChatMessages, useShellConnection } from 'shell';
+import { ChatView, useChatMessages, useShellConnection, useWorkspace } from 'shell';
 
 function PipelineChat({ pipeline }: { pipeline: object }) {
 	const { client, isConnected } = useShellConnection();
+	// The app's own id rides every spec call (ROCKETRIDE_APPS.md, "Pass your app id")
+	const { activeAppId } = useWorkspace();
 	const [token, setToken] = useState<string | null>(null);
 	const startedRef = useRef(false);
 
@@ -541,10 +543,10 @@ function PipelineChat({ pipeline }: { pipeline: object }) {
 	useEffect(() => {
 		if (!isConnected || !client || startedRef.current) return;
 		startedRef.current = true;
-		client.use({ pipeline, useExisting: true, name: 'My Chat' })
+		client.use({ pipeline, useExisting: true, name: 'My Chat', appId: activeAppId })
 			.then((result) => setToken(result.token))
 			.catch(() => { startedRef.current = false; });
-	}, [isConnected, client]);
+	}, [isConnected, client, activeAppId]);
 
 	const { messages, isTyping, sendMessage } =
 		useChatMessages({ welcomeMessage: 'Hi - ask me anything.' });

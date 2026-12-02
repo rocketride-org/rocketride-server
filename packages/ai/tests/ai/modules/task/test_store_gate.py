@@ -528,3 +528,38 @@ async def test_a_scoped_key_binding_by_control_id_is_refused_on_a_paid_control(c
     dev = TaskControl(address=ADDRESS, orgId='org-2', rung='spec')
     await store_gate.require_access(dev, _stranger(endpoints=[ADDRESS]))
     assert store.asked == []
+
+
+@pytest.mark.asyncio
+async def test_a_restart_of_a_paid_control_is_refused_once_the_subscription_lapses(catalog, engines, store):
+    """A restart is a use of the publication: the gate stands on it, and a refused one leaves the control's spec alone."""
+    ts = _server()
+    store.publish()
+    store.list('subscription')
+    store.subscribers.add(('org-2', PIPE))
+    conn = _conn(ts, _stranger())
+    control = await _resolve(ts, ADDRESS, _stranger(), 'task.data')
+    running = control.pipeline
+    request = {'arguments': {'token': control.control_id, 'pipeline': _pipeline(instructions=['other'])}}
+
+    _expire(control)
+    store.subscribers.clear()
+    with pytest.raises(SubscriptionRequiredError) as refused:
+        await ts.restart_task(request, conn)
+
+    assert refused.value.code == 'SUBSCRIPTION_REQUIRED' and refused.value.address == ADDRESS
+    assert control.pipeline is running and control.key in ts._task_control
+
+
+@pytest.mark.asyncio
+async def test_a_restart_of_a_free_control_asks_nothing(catalog, engines, store):
+    """A free publication, like a caller's own dev run, restarts with no subscription question."""
+    ts = _server()
+    store.publish()
+    conn = _conn(ts, _stranger())
+    control = await _resolve(ts, ADDRESS, _stranger(), 'task.data')
+    request = {'arguments': {'token': control.control_id, 'pipeline': _pipeline(instructions=['other'])}}
+
+    await ts.restart_task(request, conn)
+
+    assert store.asked == []
