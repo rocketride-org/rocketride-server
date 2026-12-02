@@ -339,19 +339,29 @@ In an app on the shell the id is added for you. The client an app gets from `use
 ```typescript
 // Through the app's client: the id rides without being passed. The client is null while the
 // shell is still connecting, so the effect starts the run once the connection is up (and
-// again after a reconnect), keeping the control id for later calls
+// again after a reconnect), keeping the control id for later calls. A refused start lands
+// in `error`: show it with a Retry that bumps `attempt`, which runs the effect again
 const { client, isConnected } = useShellConnection();
 const [token, setToken] = useState<string | null>(null);
+const [error, setError] = useState<string | null>(null);
+const [attempt, setAttempt] = useState(0);
+const retry = () => setAttempt((n) => n + 1);
 useEffect(() => {
 	if (!client || !isConnected) return;
 	let cancelled = false;
-	void client.use({ pipeline, useExisting: true }).then((started) => {
-		if (!cancelled) setToken(started.token);
-	});
+	setError(null);
+	client
+		.use({ pipeline, useExisting: true })
+		.then((started) => {
+			if (!cancelled) setToken(started.token);
+		})
+		.catch((err: unknown) => {
+			if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+		});
 	return () => {
 		cancelled = true;
 	};
-}, [client, isConnected]);
+}, [client, isConnected, attempt]);
 
 // Through getClient() in the app (a component reads the id): pass it, but only a registry
 // name; a local.<slug> preview has none to pass (the server refuses a bare id)
