@@ -44,10 +44,16 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 
+from ai.account import account
 from ai.account.models import AccountInfo
 from ai.egress.credentials_file import FileKeyringBackend
 from ai.egress.keyring import AccountRef, KeyringAdmin, keyring_backend, secret_fields, set_keyring_backend
-from ai.modules.task.commands.cmd_credentials import NOT_YOURS, NOT_YOURS_TO_CHANGE, CredentialsCommands
+from ai.modules.task.commands.cmd_credentials import (
+    NOT_YOURS,
+    NOT_YOURS_TO_CHANGE,
+    SESSION_CHANGED,
+    CredentialsCommands,
+)
 from ai.modules.task.task_credentials import dev_pipeline_key
 from ai.modules.task.types import TaskError
 
@@ -155,7 +161,7 @@ class _Keyring:
 
     It serves picking only (no ``KeyringAdmin``). ``usable`` also answers a
     row of another type, which the server must leave out; ``secret`` fails
-    the test, since only the proxy reads one.
+    the test, since no picking subcommand reads one.
     """
 
     def __init__(self) -> None:
@@ -217,16 +223,32 @@ class _Keyring:
 
 
 class _AdminKeyring(_Keyring):
-    """A keyring people can manage credentials in: it keeps what each management call was handed."""
+    """
+    A keyring people can manage credentials in: it keeps what each management call was handed.
+
+    Every row keeps a sealed secret: one it was given, else ``APIKEY`` under
+    ``<type>.apikey``, so an answer that ever carried a kept secret fails
+    ``_no_secret``. ``secret`` opens an active row's alone, as both real
+    keyrings do.
+    """
 
     def __init__(self) -> None:
         super().__init__()
         self.created: List[Dict[str, Any]] = []
         self.updated: List[Dict[str, Any]] = []
         self.deleted: List[Tuple[str, str]] = []
+        self.secrets: Dict[str, str] = {}
+
+    def secret(self, row_id):
+        self.calls.append(('secret', row_id))
+        row = self.rows.get(row_id)
+        if row is None or row.status != 'active':
+            raise KeyError(row_id)
+        return self.secrets.get(row_id) or json.dumps({f'{row.provider}.apikey': APIKEY})
 
     def create(self, org_id, scope_kind, scope_id, provider, name, secret, origin='', fields=None, scopes=()):
         row_id = f'new-{len(self.created) + 1}'
+        self.secrets[row_id] = secret
         self.created.append(
             {
                 'org_id': org_id,
@@ -252,6 +274,8 @@ class _AdminKeyring(_Keyring):
         if row is None or row.org_id != org_id:
             raise KeyError(row_id)
         changes = {k: v for k, v in given.items() if v is not None and k != 'secret'}
+        if secret is not None:
+            self.secrets[row_id] = secret
         row = dataclasses.replace(row, updated_at=ADDED + timedelta(hours=1), **changes)
         self.rows[row_id] = row
         return row
@@ -717,6 +741,62 @@ async def test_a_keyring_no_one_can_manage_refuses_management_and_serves_picking
     assert _ids(body) == ['own', 'home-team', 'org-wide']
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'missing, refused',
+    [
+        # create alone: a store registered before it implemented the rest still adds credentials
+        (('list', 'update', 'delete'), {'list', 'update', 'delete'}),
+        (('create',), {'create'}),
+        # update and delete find the row through list first
+        (('list',), {'list', 'update', 'delete'}),
+        (('update',), {'update'}),
+        (('delete',), {'delete'}),
+    ],
+)
+async def test_each_management_subcommand_needs_only_the_keyring_calls_it_makes(keyring, missing, refused):
+    for call in missing:
+        setattr(keyring, call, None)
+    verbs = {'create': 'add', 'list': 'list', 'update': 'change', 'delete': 'delete'}
+    requests = {
+        'create': _create_args(),
+        'list': {},
+        'update': {'credentialId': 'own', 'status': 'disabled'},
+        'delete': {'credentialId': 'own-google'},
+    }
+
+    for subcommand, arguments in requests.items():
+        if subcommand in refused:
+            with pytest.raises(RuntimeError, match=f'cannot {verbs[subcommand]} credentials'):
+                await _call(_conn(), subcommand, **arguments)
+        else:
+            await _call(_conn(), subcommand, **arguments)
+
+    assert len(keyring.created) == (0 if 'create' in refused else 1)
+    assert len(keyring.updated) == (0 if 'update' in refused else 1)
+    assert len(keyring.deleted) == (0 if 'delete' in refused else 1)
+
+
+@pytest.mark.asyncio
+async def test_create_is_refused_when_the_session_changes_during_the_role_check(keyring, monkeypatch):
+    # A member asks for a team credential; while the role check runs, the
+    # connection signs in as a team admin of the same team
+    conn = _conn(_info(**MEMBER))
+    check = account.credential_scope_refusal
+
+    async def signed_in_again(connection, scope_kind, scope_id):
+        connection._account_info = _info(user='user-2', **TEAM_ADMIN)
+        return await check(connection, scope_kind, scope_id)
+
+    monkeypatch.setattr(account, 'credential_scope_refusal', signed_in_again)
+
+    with pytest.raises(PermissionError) as refused:
+        await _call(conn, 'create', **_create_args(scope='team'))
+
+    assert str(refused.value) == SESSION_CHANGED
+    assert keyring.created == []
+
+
 # =============================================================================
 # TEST
 # =============================================================================
@@ -873,6 +953,34 @@ async def test_list_answers_every_time_in_utc_text(keyring):
     }
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'kept, answered',
+    [
+        # The ISO 8601 text a keyring may answer: any offset, a fraction, a Z, none (UTC)
+        ('2026-12-01T07:30:00.123+00:00', '2026-12-01T07:30:00Z'),
+        ('2026-12-01T09:30:00.999999+02:00', '2026-12-01T07:30:00Z'),
+        ('2026-12-01T02:30:00-05:00', '2026-12-01T07:30:00Z'),
+        ('2026-12-01T07:30:00.5Z', '2026-12-01T07:30:00Z'),
+        ('2026-12-01T07:30:00Z', '2026-12-01T07:30:00Z'),
+        ('2026-12-01T07:30:00', '2026-12-01T07:30:00Z'),
+        # What is no time is unknown, never passed on as it came
+        ('yesterday', None),
+        ('2026-13-01T07:30:00Z', None),
+        ('', None),
+        (1764574200, None),
+    ],
+)
+async def test_list_answers_a_keyrings_time_text_in_utc_to_the_second_or_not_at_all(keyring, kept, answered):
+    keyring.rows['own'] = dataclasses.replace(keyring.rows['own'], created_at=kept, updated_at=kept)
+
+    body = await _call(_conn(), 'list', scope='user', type='qdrant', status='active')
+
+    assert [(row['id'], row['createdAt'], row['updatedAt']) for row in body['credentials']] == [
+        ('own', answered, answered)
+    ]
+
+
 # =============================================================================
 # UPDATE
 # =============================================================================
@@ -1007,6 +1115,63 @@ async def test_a_name_the_keyring_refuses_is_its_refusal(keyring):
         await _call(_conn(), 'update', credentialId='own', name='org-wide')
 
 
+@pytest.mark.asyncio
+async def test_new_fields_naming_a_kept_secret_field_are_refused_naming_it_never_a_value(keyring):
+    # 'own' keeps the secret field qdrant.apikey; this update sends fields alone
+    fields = {'qdrant.url': 'https://q2.example.com', 'qdrant.apikey': PASSWORD}
+
+    with pytest.raises(TaskError, match='qdrant.apikey') as refused:
+        await _call(_conn(), 'update', credentialId='own', fields=fields)
+
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
+    assert keyring.updated == []
+    _no_secret(str(refused.value))
+
+
+@pytest.mark.asyncio
+async def test_new_secret_fields_naming_a_kept_field_are_refused_naming_it_never_a_value(keyring):
+    # 'own' keeps the field qdrant.url; this rotation sends secret fields alone
+    with pytest.raises(TaskError, match='qdrant.url') as refused:
+        await _call(_conn(), 'update', credentialId='own', secretFields={'qdrant.url': ROTATED})
+
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'secretFields')
+    assert keyring.updated == []
+    _no_secret(str(refused.value))
+
+
+@pytest.mark.asyncio
+async def test_partial_updates_apart_from_what_is_kept_go_through_and_only_new_fields_open_the_secret(keyring):
+    conn = _conn()
+
+    fields = await _call(conn, 'update', credentialId='own', fields={'qdrant.url': 'https://q2.example.com'})
+    rotated = await _call(conn, 'update', credentialId='own', secretFields={'qdrant.apikey': ROTATED})
+
+    # The rotation is checked against the fields kept; new fields against the
+    # kept secret's names, read once and never answered
+    assert [call for call in keyring.calls if call[0] == 'secret'] == [('secret', 'own')]
+    assert [call['row_id'] for call in keyring.updated] == ['own', 'own']
+    _no_secret(fields, rotated)
+
+
+@pytest.mark.asyncio
+async def test_new_fields_for_a_credential_not_active_come_with_new_secret_fields(keyring):
+    # The keyring opens no secret of a disabled credential, so its names are unknown
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'update', credentialId='own-disabled', fields={'qdrant.url': 'https://q2.example.com'})
+
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
+    assert keyring.updated == []
+
+    await _call(
+        _conn(),
+        'update',
+        credentialId='own-disabled',
+        fields={'qdrant.url': 'https://q2.example.com'},
+        secretFields={'qdrant.apikey': ROTATED},
+    )
+    assert [call['row_id'] for call in keyring.updated] == ['own-disabled']
+
+
 # =============================================================================
 # UPDATE AND DELETE: WHO MAY
 # =============================================================================
@@ -1082,6 +1247,72 @@ async def test_a_credential_deleted_between_the_check_and_the_change_is_refused(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('operation', [_update, _delete], ids=['update', 'delete'])
+@pytest.mark.parametrize(
+    'replacement',
+    [
+        # Another person, team admin of the caller's home team
+        _info(user='user-2', **TEAM_ADMIN),
+        # The same person in another org, its admin
+        _info(org='org-2', **ORG_ADMIN),
+        # Signed out
+        None,
+    ],
+    ids=['another-person', 'another-org', 'signed-out'],
+)
+async def test_a_change_is_refused_when_the_session_changes_while_the_keyring_is_read(keyring, operation, replacement):
+    # A member asks to change their home team's credential; while the keyring
+    # read is pending, the connection's session is replaced
+    conn = _conn(_info(**MEMBER))
+    original = keyring.list
+
+    def signed_in_again(**arguments):
+        conn._account_info = replacement
+        return original(**arguments)
+
+    keyring.list = signed_in_again
+
+    with pytest.raises(PermissionError) as refused:
+        await operation(conn, 'home-team')
+
+    assert str(refused.value) == NOT_YOURS_TO_CHANGE
+    assert keyring.updated == [] and keyring.deleted == []
+
+
+@pytest.mark.asyncio
+async def test_an_update_is_refused_when_the_session_changes_while_the_kept_secret_names_are_read(keyring):
+    conn = _conn()
+    original = keyring.secret
+
+    def signed_in_again(row_id):
+        conn._account_info = _info(user='user-2')
+        return original(row_id)
+
+    keyring.secret = signed_in_again
+
+    with pytest.raises(PermissionError, match=NOT_YOURS_TO_CHANGE):
+        await _call(conn, 'update', credentialId='own', fields={'qdrant.url': 'https://q2.example.com'})
+    assert keyring.updated == []
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_of_the_same_persons_session_while_a_change_waits_still_holds(keyring):
+    # The same person, org and home team, with their roles as they are now
+    conn = _conn(_info(**TEAM_ADMIN))
+    original = keyring.list
+
+    def refreshed(**arguments):
+        conn._account_info = _info(**TEAM_ADMIN)
+        return original(**arguments)
+
+    keyring.list = refreshed
+
+    await _update(conn, 'home-team')
+
+    assert [call['row_id'] for call in keyring.updated] == ['home-team']
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'arguments, field',
     [({'credentialId': ''}, 'credentialId'), ({}, 'credentialId'), ({'credentialId': 'x' * 257}, 'credentialId')],
@@ -1135,8 +1366,10 @@ async def test_no_answer_holds_a_secret_and_no_subcommand_reads_one(keyring):
     answers.append(await _call(conn, 'list'))
     answers.append(await _call(conn, 'delete', credentialId='new-1'))
 
-    # _Keyring.secret fails the test when called; every answer is free of the secrets sent
+    # No subcommand here opens a kept secret (a rotation is checked against
+    # the fields kept); every answer is free of the secrets sent
     _no_secret(*answers)
+    assert not [call for call in keyring.calls if call[0] == 'secret']
     assert len(keyring.created) == 3 and len(keyring.updated) == 3
 
 
@@ -1227,3 +1460,27 @@ async def test_the_file_keyring_lists_changes_and_deletes_through_the_command(fi
     state = await _call(conn, 'state', projectId='docBrain', nodeId='qdrant_1', type='qdrant')
     assert _ids(await _call(conn, 'list')) == [org['id']]
     assert state['state'] == 'missing' and 'pickId' not in state
+
+
+@pytest.mark.asyncio
+async def test_the_file_keyring_never_keeps_a_field_both_secret_and_not_through_an_update(file_keyring):
+    conn = _conn()
+    created = await _call(conn, 'create', **_create_args())
+
+    # New fields naming the sealed field (its value would be kept in the
+    # clear), and a rotation naming a field kept in the clear
+    for arguments, field in (
+        ({'fields': {'qdrant.url': 'https://q.example.com', 'qdrant.apikey': APIKEY}}, 'fields'),
+        ({'secretFields': {'qdrant.url': ROTATED}}, 'secretFields'),
+    ):
+        with pytest.raises(TaskError) as refused:
+            await _call(conn, 'update', credentialId=created['id'], **arguments)
+        assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
+        _no_secret(str(refused.value))
+
+    # Nothing changed, and nothing is in the clear
+    [row] = (await _call(conn, 'list'))['credentials']
+    assert row['fields'] == {'qdrant.url': 'https://q.example.com'}
+    assert secret_fields(file_keyring.secret(created['id'])) == {'qdrant.apikey': APIKEY}
+    with open(file_keyring.path, encoding='utf-8') as f:
+        _no_secret(f.read())

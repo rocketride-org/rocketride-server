@@ -65,10 +65,13 @@ for the person's own, ``team.admin`` on the home team for the team's, an org
 admin for the org's (``account.credential_scope_refusal``). A credential the
 caller cannot see, or may not change, is refused with one message whatever
 the reason, so no answer tells another org's or person's credential from
-none. The picks of a dev pipeline are kept under
-``task_credentials.dev_pipeline_key``, the key its run reads them under. No
-secret is logged, and none is returned: an answer carries a credential's
-name, owner, origin and non-secret fields only, and no error quotes a value.
+none. A role is checked against the session that sent the request: one that
+signs in again, or out, while the request waits is refused. The picks of a
+dev pipeline are kept under ``task_credentials.dev_pipeline_key``, the key
+its run reads them under. No secret is logged, and none is returned: an
+answer carries a credential's name, owner, origin and non-secret fields
+only, and no error quotes a value. ``update`` opens a kept secret only to
+read its fields' names, so no field ends both secret and not.
 """
 
 import asyncio
@@ -76,7 +79,7 @@ import copy
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Set
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Iterable, List, Mapping, Optional, Set, cast
 
 from ai.account import account
 from ai.account.models import home_team
@@ -108,6 +111,10 @@ NOT_YOURS = 'No credential with that id is yours to use'
 #: another org's, another person's, another team's, or one they see but have
 #: not the role to change, are not told apart.
 NOT_YOURS_TO_CHANGE = 'No credential with that id is yours to change'
+
+#: The refusal of a credential to add when the connection signed in again, or
+#: out, while the role check ran: the check no longer speaks for the caller.
+SESSION_CHANGED = 'The session changed while the request ran, so nothing was added'
 
 #: The longest credential id taken from a request.
 _MAX_ID = 256
@@ -228,16 +235,21 @@ def _origin(value: Any) -> str:
     return value
 
 
-def _apart(fields: Mapping[str, Any], secrets: Mapping[str, Any]) -> None:
+def _apart(fields: Iterable[str], secrets: Iterable[str], argument: str = 'fields') -> None:
     """
     Refuse a field that is both secret and not: a secret is never also stored in the clear.
+
+    Args:
+        fields: The non-secret fields' names (a mapping's keys).
+        secrets: The secret fields' names (a mapping's keys).
+        argument: The request's argument the refusal names.
 
     Raises:
         TaskError: ``TASK_INVALID_ARGUMENT`` naming the fields, never a value.
     """
     both = sorted(set(fields) & set(secrets))
     if both:
-        raise _refuse('fields', f'{", ".join(both)} cannot be both a secret field and a field')
+        raise _refuse(argument, f'{", ".join(both)} cannot be both a secret field and a field')
 
 
 def _timestamp(value: Any) -> Optional[str]:
@@ -245,19 +257,28 @@ def _timestamp(value: Any) -> Optional[str]:
     A keyring time as the answers carry it: ISO 8601 in UTC to the second.
 
     Args:
-        value: The keyring's: ISO text (the file keyring's), a datetime (the
-            database's; naive is UTC), or None.
+        value: The keyring's: ISO 8601 text (the file keyring's; with an
+            offset, a ``Z`` or none, which is UTC, and any fraction of a
+            second), a datetime (the database's; naive is UTC), or None.
 
     Returns:
-        The text, or None when the keyring does not know.
+        The text (``2026-12-01T07:30:00Z``), or None when the keyring does
+        not know or answers what is no time: never passed on as it came.
     """
-    if value is None or value == '':
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
         return None
-    if isinstance(value, datetime):
-        if value.tzinfo is not None:
+    if value.tzinfo is not None:
+        try:
             value = value.astimezone(timezone.utc)
-        return value.strftime('%Y-%m-%dT%H:%M:%SZ')
-    return str(value)
+        except OverflowError:
+            # An offset that moves the time out of the calendar
+            return None
+    return value.strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
 def _sealed_secret(value: Any) -> str:
@@ -309,22 +330,26 @@ def _backend() -> KeyringBackend:
     return backend
 
 
-def _admin(verb: str) -> KeyringAdmin:
+def _admin(verb: str, *calls: str) -> KeyringAdmin:
     """
-    The registered keyring, as one people can manage credentials in.
+    The registered keyring, as one that has every management call a subcommand makes.
+
+    Checked per subcommand, not for :class:`~ai.egress.keyring.KeyringAdmin`
+    as a whole: a store that has ``create`` alone (one registered before it
+    implemented the rest) still adds credentials, and refuses the rest.
 
     Args:
         verb: What the request would do (``add``, ``list``, ``change``,
             ``delete``), for the refusal.
+        calls: The ``KeyringAdmin`` calls the subcommand makes.
 
     Raises:
-        RuntimeError: The server has no keyring, or one that does not
-            implement :class:`~ai.egress.keyring.KeyringAdmin` (all four calls).
+        RuntimeError: The server has no keyring, or one without one of those calls.
     """
     backend = _backend()
-    if not isinstance(backend, KeyringAdmin):
+    if not all(callable(getattr(backend, call, None)) for call in calls):
         raise RuntimeError(f"This server's keyring cannot {verb} credentials")
-    return backend
+    return cast(KeyringAdmin, backend)
 
 
 async def _usable(backend: KeyringBackend, caller: _Caller, kind: str) -> List[AccountRef]:
@@ -416,6 +441,38 @@ async def _visible(
         ]
         found.extend(sorted(layer, key=lambda row: (row.provider, row.name)))
     return found
+
+
+async def _secret_names(backend: KeyringBackend, row: StoredRow) -> Set[str]:
+    """
+    The names of the secret fields a credential keeps, never their values.
+
+    Read through the keyring's ``secret``, off the event loop. Only the names
+    are kept: the text and its values are dropped in the expression that
+    reads them, never logged, returned or quoted.
+
+    Args:
+        backend: The keyring.
+        row: The credential, one the caller may change.
+
+    Returns:
+        The names; none for a secret that is not one JSON object of fields.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` (``fields``) for a credential
+            that is not active: the keyring opens no such secret, so its
+            fields change only with new ``secretFields``.
+        PermissionError: :data:`NOT_YOURS_TO_CHANGE`, for one deleted or
+            disabled since it was read.
+    """
+    try:
+        return set(secret_fields(await asyncio.to_thread(backend.secret, row.id)) or ())
+    except KeyError:
+        if row.status != 'active':
+            raise _refuse(
+                'fields', 'fields of a credential that is not active change only with secretFields: enable it first'
+            ) from None
+        raise PermissionError(NOT_YOURS_TO_CHANGE) from None
 
 
 def _listed(row: StoredRow, caller: _Caller, can_edit: bool) -> Dict[str, Any]:
@@ -543,6 +600,28 @@ class CredentialsCommands(DAPConn):
             org_name=str(org.get('name') or '') or org_id,
         )
 
+    def _credentials_acts_for(self, caller: _Caller) -> bool:
+        """
+        Whether the connection's session is still the caller's: the same person, org and home team.
+
+        A connection may sign in again, or out, while a request waits
+        (``task_conn`` replaces ``_account_info``), and the role check reads
+        the session, so a request goes on past a role check, and on to a
+        change, only while this holds. A refresh of the same person's
+        session (their roles now) still holds.
+
+        Args:
+            caller: Who the request began for.
+
+        Returns:
+            True while the session is theirs.
+        """
+        try:
+            now = self._credentials_caller()
+        except PermissionError:
+            return False
+        return (now.org_id, now.user_id, now.team_id) == (caller.org_id, caller.user_id, caller.team_id)
+
     async def _credentials_may_change(self, caller: _Caller, scope_kind: str) -> bool:
         """
         Whether the caller may add, change or delete a credential of one of their layers.
@@ -550,6 +629,8 @@ class CredentialsCommands(DAPConn):
         Their own needs no role; their home team's needs ``team.admin`` on it;
         their org's an org admin: the account's rule
         (``account.credential_scope_refusal``), the one ``create`` follows.
+        The rule reads the session, so it counts only while the session is
+        the caller's, before the check and after it.
 
         Args:
             caller: Who asks.
@@ -559,9 +640,10 @@ class CredentialsCommands(DAPConn):
             True when they may.
         """
         scope_id = {'user': caller.user_id, 'team': caller.team_id, 'org': caller.org_id}.get(scope_kind, '')
-        if not scope_id:
+        if not scope_id or not self._credentials_acts_for(caller):
             return False
-        return await account.credential_scope_refusal(self, scope_kind, scope_id) is None
+        allowed = await account.credential_scope_refusal(self, scope_kind, scope_id) is None
+        return allowed and self._credentials_acts_for(caller)
 
     async def _credentials_changeable(self, backend: KeyringAdmin, caller: _Caller, row_id: str) -> StoredRow:
         """
@@ -740,9 +822,10 @@ class CredentialsCommands(DAPConn):
         Raises:
             TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not
                 well formed, or a field that is both secret and not.
-            PermissionError: The caller has no home team (``team``), or may
-                not add a credential at that scope (the account's refusal).
-            RuntimeError: The keyring cannot manage credentials.
+            PermissionError: The caller has no home team (``team``), may
+                not add a credential at that scope (the account's refusal),
+                or the session changed during the check (:data:`SESSION_CHANGED`).
+            RuntimeError: The keyring cannot add credentials.
             ValueError: The keyring refuses an argument or the name is taken.
         """
         caller = self._credentials_caller()
@@ -768,9 +851,12 @@ class CredentialsCommands(DAPConn):
         refusal = await account.credential_scope_refusal(self, scope_kind, scope_id)
         if refusal:
             raise PermissionError(refusal)
+        # The check read the session: it speaks for the caller only while that is still theirs
+        if not self._credentials_acts_for(caller):
+            raise PermissionError(SESSION_CHANGED)
 
-        # Step 4: add it, to a keyring people can manage credentials in
-        backend = _admin('add')
+        # Step 4: add it, to a keyring that can add credentials
+        backend = _admin('add', 'create')
         created = await asyncio.to_thread(
             backend.create,
             org_id=caller.org_id,
@@ -823,7 +909,7 @@ class CredentialsCommands(DAPConn):
             raise _refuse('status', f'status is {", ".join(STATUSES)}')
 
         # Step 2: the caller's layers, then the status asked for
-        rows = await _visible(_admin('list'), caller, provider=kind, scope_kind=scope_kind)
+        rows = await _visible(_admin('list', 'list'), caller, provider=kind, scope_kind=scope_kind)
         if status is not None:
             rows = [row for row in rows if row.status == status]
 
@@ -854,8 +940,13 @@ class CredentialsCommands(DAPConn):
 
         Raises:
             TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not
-                well formed, a field both secret and not, or nothing to change.
-            PermissionError: :data:`NOT_YOURS_TO_CHANGE`; nothing changes.
+                well formed, nothing to change, or a field both secret and
+                not as the credential would be: the fields given, else those
+                it keeps, against the secret fields given, else those it
+                keeps (whose names alone are read, so ``fields`` without
+                ``secretFields`` is refused for a credential not active).
+            PermissionError: :data:`NOT_YOURS_TO_CHANGE`, also when the
+                session changed while the request ran; nothing changes.
             RuntimeError: The keyring cannot manage credentials.
             ValueError: The keyring refuses an argument or the new name is taken.
         """
@@ -883,10 +974,22 @@ class CredentialsCommands(DAPConn):
             raise TaskError(TaskError.INVALID_ARGUMENT, f'update changes at least one of {", ".join(_UPDATABLE)}')
 
         # Step 2: only a credential the caller may change, whatever else it is
-        backend = _admin('change')
+        backend = _admin('change', 'list', 'update')
         row = await self._credentials_changeable(backend, caller, row_id)
 
-        # Step 3: change it in the caller's org; one deleted meanwhile is the protocol's KeyError
+        # Step 3: a field is secret or not, never both, as the credential will
+        # be: the fields given, else those it keeps; the secret fields given,
+        # else the names of those it keeps, read without their values
+        if 'fields' in changes or secrets is not None:
+            plain = changes['fields'] if 'fields' in changes else (row.fields or {})
+            secret_names = secrets if secrets is not None else await _secret_names(backend, row)
+            _apart(plain, secret_names, 'fields' if 'fields' in changes else 'secretFields')
+
+        # Step 4: the role was checked before that read: changed only while the session is still the caller's
+        if not self._credentials_acts_for(caller):
+            raise PermissionError(NOT_YOURS_TO_CHANGE)
+
+        # Step 5: change it in the caller's org; one deleted meanwhile is the protocol's KeyError
         try:
             updated = await asyncio.to_thread(backend.update, row.id, org_id=caller.org_id, **changes)
         except KeyError:
@@ -912,7 +1015,7 @@ class CredentialsCommands(DAPConn):
         row_id = _credential_id(args.get('credentialId'))
 
         # Step 1: only a credential the caller may change, whatever else it is
-        backend = _admin('delete')
+        backend = _admin('delete', 'list', 'delete')
         row = await self._credentials_changeable(backend, caller, row_id)
 
         # Step 2: remove it from the caller's org; its picks go with it (the keyring's rule)

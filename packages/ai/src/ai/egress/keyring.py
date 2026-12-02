@@ -38,9 +38,10 @@ engine. This module is the one door between the server and that store:
 - :class:`KeyringAdmin`: what a store implements beside :class:`KeyringBackend`
   so people can manage their credentials in it: add, change, delete and list
   (``rrext_credentials`` ``create``, ``update``, ``delete`` and ``list``; the
-  picker's Add credential form is ``create``). Optional: a registered backend
-  that does not implement all four serves picking (``usable``, ``state``,
-  ``pick``, ``test``), and every management subcommand is refused.
+  picker's Add credential form is ``create``). Optional, and checked per
+  subcommand: a registered backend serves picking (``usable``, ``state``,
+  ``pick``, ``test``) with none of the four, and each management subcommand
+  whose calls it lacks is refused.
 - :func:`set_keyring_backend` and :func:`keyring_backend`: registration. The
   backend may be registered after the server starts, so every caller reads it
   at the moment it needs it.
@@ -51,7 +52,9 @@ engine. This module is the one door between the server and that store:
 Every backend method is synchronous and may block on a database or a file.
 Server code calls them off its event loop (``asyncio.to_thread``), and the
 proxy off its own (its worker pool). Only :meth:`KeyringBackend.secret`
-returns plaintext, and only the proxy calls it.
+returns plaintext. The proxy calls it to place a credential; the server
+only to read the names of a credential's secret fields (``rrext_credentials``
+``update``), dropping the text at once.
 """
 
 from __future__ import annotations
@@ -135,9 +138,12 @@ class KeyringBackend(Protocol):
 
     def secret(self, row_id: str) -> str:
         """
-        A row's secret, decrypted: the only plaintext. Called by the proxy alone.
+        A row's secret, decrypted: the only plaintext.
 
-        The proxy reads :meth:`get` before and after it and uses the pair only
+        The proxy calls it to place the credential. The server calls it only
+        to read the names of the row's secret fields, so an ``update`` never
+        leaves a field both secret and not; it keeps no value. The proxy
+        reads :meth:`get` before and after it and uses the pair only
         when the row did not change between, so a backend need not read the
         row and its secret in one transaction.
 
@@ -270,15 +276,20 @@ class KeyringAdmin(Protocol):
     A keyring people can manage credentials in: implemented beside :class:`KeyringBackend` by the same store.
 
     Four calls: :meth:`create`, :meth:`update`, :meth:`delete` and
-    :meth:`list`. A store implements all four or none: the server checks for
-    the protocol as a whole before any of them. The server calls them with
-    keyword arguments only (``row_id`` aside), off its event loop, once it has
-    checked that the caller may see and change the row (their own, their home
-    team's or their org's, under the roles of
-    ``account.credential_scope_refusal``); the store checks the arguments'
-    form and refuses a name already taken. Every call takes ``org_id``, the
-    caller's org, and never reaches a row of another org. No call returns a
-    secret, and no error quotes one.
+    :meth:`list`. The server checks, per subcommand, for the calls that
+    subcommand makes (``create``; ``list``; ``list`` and ``update``; ``list``
+    and ``delete``), so a store with ``create`` alone still adds credentials.
+    The server calls them with keyword arguments only (``row_id`` aside), off
+    its event loop. :meth:`list` is asked for everything the caller can see
+    in their org (their own, their home team's and the org's), with no role
+    check; the command, not the store, decides each row's ``canEdit``.
+    :meth:`create`, :meth:`update` and :meth:`delete` are called once the
+    command has checked that the caller may change at that scope (and, for
+    a row, that they see it), under the roles of
+    ``account.credential_scope_refusal``. The store checks no role: it checks
+    the arguments' form and refuses a name already taken. Every call takes
+    ``org_id``, the caller's org, and never reaches a row of another org. No
+    call returns a secret, and no error quotes one.
     """
 
     def create(
