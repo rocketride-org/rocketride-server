@@ -357,15 +357,20 @@ def _subprocess_env_opt_in(environ: Mapping[str, str]) -> Tuple[frozenset, Tuple
 # Engine secrets no task subprocess ever gets, whatever RR_SUBPROCESS_ENV opts
 # in (a prefix such as 'RR_' or a bare '*' would otherwise pass them). The
 # datacore grant key would let pipeline code mint a grant for any tenant's
-# database, and the broker token is the provisioner's bearer (RR_DB_BROKER_TOKEN;
-# its retired ROCKETRIDE_ spelling refuses to start the server, R29).
-# rocketride-saas #975. The server's own API key and its
+# database, and the broker token is the provisioner's bearer (RR_DB_BROKER_TOKEN).
+# rocketride-saas #975. The broker's retired ROCKETRIDE_ spellings refuse to
+# start the server (R29) and nothing reads them; they are kept out of every task
+# here too, as defence in depth: a process started without that startup check
+# (a harness, another entry point) would otherwise hand the bearer to pipeline
+# code through the ROCKETRIDE_ prefix every task gets. The server's own API key and its
 # MCP credential are what every client presents to this server: pipeline code
 # holding them could act as the server's operator.
 CONST_SUBPROCESS_ENV_NEVER = frozenset(
     {
         'RR_DATACORE_GRANT_KEY',
         'RR_DB_BROKER_TOKEN',
+        'ROCKETRIDE_DB_BROKER_TOKEN',
+        'ROCKETRIDE_DB_BROKER_URL',
         'RR_APIKEY',
         'RR_MCP_ENGINE_AUTH',
     }

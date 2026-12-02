@@ -1521,17 +1521,24 @@ def test_filter_subprocess_env_passes_the_mocks_and_not_the_servers_own_keys():
 _OPT_INS = ['', 'RR_*', '*', 'ROCKETRIDE_*']
 
 
-@pytest.mark.parametrize('opt_in', _OPT_INS + ['RR_DATACORE_GRANT_KEY,RR_DB_BROKER_TOKEN'])
+@pytest.mark.parametrize(
+    'opt_in',
+    _OPT_INS + ['RR_DATACORE_GRANT_KEY,RR_DB_BROKER_TOKEN,ROCKETRIDE_DB_BROKER_TOKEN,ROCKETRIDE_DB_BROKER_URL'],
+)
 def test_no_opt_in_forwards_a_datacore_credential(opt_in):
     """The datacore grant key mints a grant for ANY tenant and the broker
     token is the provisioner's bearer (rocketride-saas #975): no operator
-    opt-in hands either to pipeline code.
+    opt-in hands either to pipeline code. The broker's retired ROCKETRIDE_
+    spellings (R29) are kept out too, though the server refuses to start with
+    them: a process started without that check must not pass them on.
     """
-    secrets = {'RR_DATACORE_GRANT_KEY', 'RR_DB_BROKER_TOKEN'}
+    secrets = {'RR_DATACORE_GRANT_KEY', 'RR_DB_BROKER_TOKEN', 'ROCKETRIDE_DB_BROKER_TOKEN', 'ROCKETRIDE_DB_BROKER_URL'}
     env = filter_subprocess_env(
         {
             'RR_DATACORE_GRANT_KEY': 'grant-key',
             'RR_DB_BROKER_TOKEN': 'broker-token',
+            'ROCKETRIDE_DB_BROKER_TOKEN': 'broker-token',
+            'ROCKETRIDE_DB_BROKER_URL': 'https://broker.example/provision',
             'rocketride_db_broker_token': 'broker-token',
             'ROCKETRIDE_X': '1',
             'RR_OTHER': 'x',

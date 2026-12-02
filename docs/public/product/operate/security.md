@@ -70,7 +70,8 @@ to start.
 Four of the engine's own secrets never reach a task, whatever
 `RR_SUBPROCESS_ENV` names, a prefix such as `RR_*` and a bare `*` included:
 `RR_APIKEY`, `RR_MCP_ENGINE_AUTH`, `RR_DATACORE_GRANT_KEY` and
-`RR_DB_BROKER_TOKEN`.
+`RR_DB_BROKER_TOKEN`. The broker's retired `ROCKETRIDE_DB_BROKER_URL` and
+`ROCKETRIDE_DB_BROKER_TOKEN` spellings never reach a task either.
 
 Set both in the engine's own environment or its `.env` file. Pipelines cannot
 change `RR_` variables.
