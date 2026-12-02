@@ -25,13 +25,14 @@
  * and the sample workspace: the agent page's rows, the service page's cards
  * per caller, the node panel's sections, captions and level filtering, the
  * connection panel in add and edit, the pill bar and landing states, and the
- * section source the hosts register. Run via `./builder shared:test`.
+ * section source the shell registers. Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { DetailPanel } from '../../components/detail-panel/DetailPanel';
 
 import type { IConnection } from './api';
 import { AgentConnectionsPage, agentConnectionsSource, identityKey, onIdentityEvents, onSignOutEvent } from './AgentConnectionsSettings';
@@ -79,6 +80,51 @@ function text(markup: string): string {
  */
 function occurrences(haystack: string, needle: string): number {
 	return haystack.split(needle).length - 1;
+}
+
+/**
+ * A tree with each open record drawer drawn in place: its title, subtitle,
+ * body and footer in a dialog. The shell's DetailPanel portals a contained
+ * drawer into the surface that owns it once it has found that surface, which
+ * a static render never reaches, so it would draw nothing here.
+ *
+ * @param node - What a panel returned.
+ * @returns The same tree, its open drawers in place.
+ */
+function drawersInPlace(node: React.ReactNode): React.ReactNode {
+	// Step 1: text and nothing stay as they are
+	if (!React.isValidElement(node)) return node;
+	const props = node.props as { open?: boolean; title?: React.ReactNode; subtitle?: React.ReactNode; footer?: React.ReactNode; children?: React.ReactNode };
+
+	// Step 2: an open drawer is drawn in place; a closed one draws nothing, as the shell's does
+	if (node.type === DetailPanel) {
+		if (!props.open) return null;
+		return (
+			<div role="dialog">
+				<h2>{props.title}</h2>
+				{props.subtitle != null && <p>{props.subtitle}</p>}
+				{props.children}
+				{props.footer != null && <footer>{props.footer}</footer>}
+			</div>
+		);
+	}
+
+	// Step 3: a fragment's members each; any other element renders as it is
+	if (node.type === React.Fragment) return <>{React.Children.map(props.children, drawersInPlace)}</>;
+	return node;
+}
+
+/**
+ * Renders a panel with its drawer in place (see {@link drawersInPlace}). The
+ * panel's function runs inside this component's render, so its hooks are
+ * this component's.
+ *
+ * @param props - `panel`: the panel element (NodePanel, ConnectionPanel).
+ * @returns The panel, drawn.
+ */
+function InPlace({ panel }: { panel: React.ReactElement }): React.ReactElement {
+	const draw = panel.type as (props: unknown) => React.ReactNode;
+	return <>{drawersInPlace(draw(panel.props))}</>;
 }
 
 /**
@@ -177,7 +223,7 @@ test('a service page has a card per level the caller manages', async () => {
 test('the node panel: a section per level, only its own connections, live captions', async () => {
 	const connections = await connectionsFor('admin');
 	const rag = agent('My Rag');
-	const markup = text(renderToStaticMarkup(<NodePanel agent={rag} node={rag.nodes[0]} ctx={CALLERS.admin} connections={connections} types={TYPES} actions={NO_ACTIONS} onClose={() => undefined} />));
+	const markup = text(renderToStaticMarkup(<InPlace panel={<NodePanel agent={rag} node={rag.nodes[0]} ctx={CALLERS.admin} connections={connections} types={TYPES} actions={NO_ACTIONS} onClose={() => undefined} />} />));
 
 	// Header and the four sections, in the accepted words
 	assert.match(markup, /Knowledge base Qdrant · in My Rag/);
@@ -204,13 +250,13 @@ test('the node panel: a section per level, only its own connections, live captio
 test('the node panel: nothing resolves, in red; missing access with Allow', async () => {
 	// A member whose team and workspace have nothing for the node
 	const sales = agent('Sales report');
-	const member = text(renderToStaticMarkup(<NodePanel agent={sales} node={sales.nodes[0]} ctx={CALLERS.member} connections={await connectionsFor('member')} types={TYPES} actions={NO_ACTIONS} onClose={() => undefined} />));
+	const member = text(renderToStaticMarkup(<InPlace panel={<NodePanel agent={sales} node={sales.nodes[0]} ctx={CALLERS.member} connections={await connectionsFor('member')} types={TYPES} actions={NO_ACTIONS} onClose={() => undefined} />} />));
 	assert.match(member, /Neither your team nor the workspace has a connection, so this agent can't be run for you\./);
 	assert.doesNotMatch(member, /Team Development/);
 
 	// A sign-in without the node's scope
 	const email = agent('Email pipeline');
-	const sheet = text(renderToStaticMarkup(<NodePanel agent={email} node={email.nodes[1]} ctx={CALLERS.admin} connections={await connectionsFor('admin')} types={TYPES} actions={NO_ACTIONS} onClose={() => undefined} />));
+	const sheet = text(renderToStaticMarkup(<InPlace panel={<NodePanel agent={email} node={email.nodes[1]} ctx={CALLERS.admin} connections={await connectionsFor('admin')} types={TYPES} actions={NO_ACTIONS} onClose={() => undefined} />} />));
 	assert.match(sheet, /rod-gmail has not allowed Sheets: edit\. Allow/);
 });
 
@@ -220,7 +266,7 @@ test('the node panel: nothing resolves, in red; missing access with Allow', asyn
 
 test('the connection panel adds from a node section: fields generated, no Delete, clean footer', () => {
 	const qdrant = TYPES.find((type) => type.type === 'qdrant')!;
-	const markup = text(renderToStaticMarkup(<ConnectionPanel type={qdrant} level={{ kind: 'team', teamId: DEV.id }} ctx={CALLERS.admin} forNode={{ agentName: 'My Rag', nodeTitle: 'Knowledge base' }} actions={NO_ACTIONS} onClose={() => undefined} />));
+	const markup = text(renderToStaticMarkup(<InPlace panel={<ConnectionPanel type={qdrant} level={{ kind: 'team', teamId: DEV.id }} ctx={CALLERS.admin} forNode={{ agentName: 'My Rag', nodeTitle: 'Knowledge base' }} actions={NO_ACTIONS} onClose={() => undefined} />} />));
 	assert.match(markup, /New Qdrant connection Qdrant · for Team Development/);
 	assert.match(markup, /When you add it, My Rag › Knowledge base will use it for Team Development\./);
 	assert.match(markup, /Name/);
@@ -233,7 +279,7 @@ test('the connection panel adds from a node section: fields generated, no Delete
 
 test('the name field gives the rule in words and an example it accepts', () => {
 	const qdrant = TYPES.find((type) => type.type === 'qdrant')!;
-	const markup = renderToStaticMarkup(<ConnectionPanel type={qdrant} level={{ kind: 'user' }} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />);
+	const markup = renderToStaticMarkup(<InPlace panel={<ConnectionPanel type={qdrant} level={{ kind: 'user' }} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />} />);
 	assert.match(markup, /placeholder="work-qdrant"/);
 	assert.match(text(markup), /Letters, digits, - and _ only, up to 64 characters\./);
 	// The input names the hint, so a screen reader reads the rule with the field
@@ -244,7 +290,7 @@ test('the name field gives the rule in words and an example it accepts', () => {
 test('the connection panel edits: secrets saved securely with Replace, Delete on the left', async () => {
 	const qdrant = TYPES.find((type) => type.type === 'qdrant')!;
 	const prod = (await connectionsFor('admin')).find((connection) => connection.id === 'c3')!;
-	const raw = renderToStaticMarkup(<ConnectionPanel type={qdrant} level={prod.level} connection={prod} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />);
+	const raw = renderToStaticMarkup(<InPlace panel={<ConnectionPanel type={qdrant} level={prod.level} connection={prod} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />} />);
 	const markup = text(raw);
 	assert.match(markup, /prod-vectors Qdrant · for Me/);
 	assert.match(markup, /Saved securely/);
@@ -253,7 +299,7 @@ test('the connection panel edits: secrets saved securely with Replace, Delete on
 	assert.match(markup, /Delete/);
 	assert.doesNotMatch(markup, / Save /);
 	// Unchanged, the saved connection can be tested: Test is enabled, with no hint beside it
-	assert.match(raw, /<button type="button">Test connection<\/button>/);
+	assert.match(raw, /<button type="button" style="[^"]*">Test connection<\/button>/);
 	assert.doesNotMatch(markup, /Save your changes first/);
 });
 
@@ -263,13 +309,13 @@ test('the connection panel of a type with scopes edits what the connection allow
 	const scoped = { ...qdrant, fields: [...qdrant.fields!, { name: 'scopes', path: 'scopes', title: 'Collections', description: 'The collections this connection may reach.', type: 'array', item: { name: 'collection', type: 'string', title: 'Collection' }, default: [] }] };
 	const prod = (await connectionsFor('admin')).find((connection) => connection.id === 'c3')!;
 	const allowing = { ...prod, fields: { ...prod.fields, scopes: ['docs', 'invoices'] }, grants: ['docs', 'invoices'] };
-	const markup = renderToStaticMarkup(<ConnectionPanel type={scoped} level={allowing.level} connection={allowing} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />);
+	const markup = renderToStaticMarkup(<InPlace panel={<ConnectionPanel type={scoped} level={allowing.level} connection={allowing} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />} />);
 	assert.match(text(markup), /Collections/);
 	// Each collection it allows is a value of the form, to change or remove
 	assert.match(markup, /value="docs"/);
 	assert.match(markup, /value="invoices"/);
 	// A new one offers the field too, empty
-	const adding = text(renderToStaticMarkup(<ConnectionPanel type={scoped} level={{ kind: 'user' }} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />));
+	const adding = text(renderToStaticMarkup(<InPlace panel={<ConnectionPanel type={scoped} level={{ kind: 'user' }} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />} />));
 	assert.match(adding, /Collections/);
 });
 
@@ -295,12 +341,12 @@ test('a connection the server says cannot be used shows why on its card and in i
 
 	// Its card: a warning banner under its own row, nowhere else, and its dot warns with the same words
 	const card = renderToStaticMarkup(<ServicePageView type={qdrant} ctx={CALLERS.admin} connections={connections} onAdd={() => undefined} onEdit={() => undefined} />);
-	assert.equal(occurrences(card, 'role="status" data-variant="warning"'), 1);
+	assert.equal(card.match(/role="status"[^>]*border-color:var\(--rr-color-warning\)/g)?.length ?? 0, 1);
 	assert.equal(occurrences(card, `title="${problem}"`), 1);
 	assert.match(text(card), new RegExp(`team-vectors qdrant\\.dev\\.io:6333 used by 1 [^]*?${problem.slice(0, 30)}`));
 
 	// Its panel: the same warning above its fields, and Delete in the footer as for any other
-	const panel = text(renderToStaticMarkup(<ConnectionPanel type={qdrant} level={broken.level} connection={broken} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />));
+	const panel = text(renderToStaticMarkup(<InPlace panel={<ConnectionPanel type={qdrant} level={broken.level} connection={broken} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />} />));
 	assert.match(panel, new RegExp(`team-vectors Qdrant · for Team Development ${problem.slice(0, 30)}`));
 	assert.match(panel, /Delete/);
 
@@ -329,7 +375,7 @@ test('the landing has Add Connection in its header and a row per service the per
 	const connections = await connectionsFor('admin');
 	const markup = renderToStaticMarkup(<LandingPageView rows={serviceRows(TYPES, connections)} onAdd={() => undefined} onOpen={() => undefined} />);
 	// The header, its primary action, then the services: by label, each with its count and Open
-	assert.match(text(markup), /^ Connections .* Add Connection /);
+	assert.match(text(markup), /^ Connections Add Connection /);
 	assert.match(text(markup), /SERVICES|Services/);
 	assert.match(text(markup), /Google 2 connections Open .*OpenAI 3 connections Open .*Qdrant 4 connections Open/);
 	// A service the person has no connection to has no row
@@ -359,7 +405,7 @@ test('a page is the landing or an agent’s page, with no pill bar; the states w
 	// The landing: no pill bar (no pressed-state buttons), its header and rows
 	const landing = renderToStaticMarkup(<AgentConnectionsPage store={store} entry={store.entries()[0]} />);
 	assert.doesNotMatch(landing, /aria-pressed/);
-	assert.match(text(landing), /Connections .* Add Connection .* Qdrant 4 connections/);
+	assert.match(text(landing), /Connections Add Connection .* Qdrant 4 connections/);
 	// An agent's page
 	const entry = store.entries().find((candidate) => candidate.title === 'My Rag')!;
 	const page = renderToStaticMarkup(<AgentConnectionsPage store={store} entry={entry} />);

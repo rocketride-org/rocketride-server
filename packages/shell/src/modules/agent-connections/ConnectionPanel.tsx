@@ -45,8 +45,19 @@
  */
 
 import { CSSProperties, ReactElement, useMemo, useRef, useState } from 'react';
-import { Banner, Button, ConfirmDialog, DetailPanel, EnumWidget, InputField, NodeConfigForm, OAuthEnvProvider, PropertyField, commonStyles } from 'shell';
-import type { IConfigTree, INodeConfigFormHandle, INodeSchema, IOAuthEnv } from 'shell';
+import { Banner } from '../../components/banner/Banner';
+import { Button } from '../../components/button/Button';
+import { DetailPanel } from '../../components/detail-panel/DetailPanel';
+import { InputField } from '../../components/input-field/InputField';
+import { ConfirmDialog } from '../../components/modal/ConfirmDialog';
+import type { IConfigTree, INodeSchema } from '../../components/node-config/model';
+import NodeConfigForm from '../../components/node-config/NodeConfigForm';
+import type { INodeConfigFormHandle } from '../../components/node-config/NodeConfigForm';
+import { OAuthEnvProvider } from '../../components/node-config/OAuthEnvContext';
+import type { IOAuthEnv } from '../../components/node-config/OAuthEnvContext';
+import EnumWidget from '../../components/node-config/widgets/EnumWidget';
+import PropertyField from '../../components/node-config/widgets/PropertyField';
+import { commonStyles } from '../../themes/styles';
 
 import { ConnectionTestView } from './ConnectionTestView';
 import { CREDENTIAL_NAME_HINT, credentialNamePlaceholder, credentialNameProblem, errorMessage, signInRequired } from './connectionForm';

@@ -24,15 +24,15 @@
  * node:test suite for the Agent Connections group's store: its nav (the
  * Connections landing, then the agents with their attention counts), the
  * landing's service rows, whose data is shown, and the reload after every
- * change. Run via `./builder shared:test`.
+ * change. Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { CONNECTIONS_LANDING_SECTION, agentConnectionsSection } from 'rocketride';
 
 import type { AgentConnectionsApi } from './api';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
-import { LANDING_ID, agentSectionId } from './sectionIds';
 import { LANDING_TITLE, createAgentConnectionsStore, serviceRows } from './store';
 import type { IStoreState } from './store';
 import { CONNECTIONS, TYPES, seedFor } from './testSeed';
@@ -61,16 +61,16 @@ test('the nav is the Connections landing, then the agents by name with their cou
 	assert.deepEqual(
 		store.entries().map((entry) => [entry.id, entry.title, entry.count]),
 		[
-			[LANDING_ID, LANDING_TITLE, undefined],
-			[agentSectionId('dev:docs/docs.pipe'), 'Docs search', 1],
-			[agentSectionId('dev:email/email.pipe'), 'Email pipeline', 1],
-			[agentSectionId('dev:rag/my-rag.pipe'), 'My Rag', undefined],
-			[agentSectionId('dev:sales/sales.pipe'), 'Sales report', 1],
+			[CONNECTIONS_LANDING_SECTION, LANDING_TITLE, undefined],
+			[agentConnectionsSection('dev:docs/docs.pipe'), 'Docs search', 1],
+			[agentConnectionsSection('dev:email/email.pipe'), 'Email pipeline', 1],
+			[agentConnectionsSection('dev:rag/my-rag.pipe'), 'My Rag', undefined],
+			[agentConnectionsSection('dev:sales/sales.pipe'), 'Sales report', 1],
 		],
 	);
 	assert.deepEqual(store.entries()[0].page, { kind: 'landing' });
 	// The landing keeps the id the server's links name when no agent is named
-	assert.equal(LANDING_ID, 'agent-connections:agents');
+	assert.equal(CONNECTIONS_LANDING_SECTION, 'agent-connections:agents');
 });
 
 test('the landing is always there, and there is no placeholder: before a load, with no server, with no agents', async () => {

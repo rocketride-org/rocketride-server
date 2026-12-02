@@ -24,12 +24,11 @@
  * node:test suite for the connection form's rules: the create input (secret
  * fields apart, the chosen branch, no origin), the keyring's name rule, a
  * test's outcome and its view, and the words of a failed call. Run via
- * `./builder shared:test`.
+ * `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ServiceProperty } from 'rocketride';
 
@@ -170,11 +169,11 @@ test("a test's view: passed, failed as an error, or a neutral note when there is
 	// No test: the server's reason, or the default words; never the error banner
 	const unavailable = renderToStaticMarkup(<ConnectionTestView typeLabel="Qdrant" result={{ ok: false, available: false }} />);
 	assert.match(unavailable, /role="status"[^>]*>Testing is not available for Qdrant yet\.</);
-	assert.doesNotMatch(unavailable, /data-variant="error"|The test failed/);
+	assert.doesNotMatch(unavailable, /role="alert"|var\(--rr-color-error\)|The test failed/);
 	assert.match(renderToStaticMarkup(<ConnectionTestView typeLabel="Qdrant" result={{ ok: false, available: false, message: 'A connection can be tested once it is added.' }} />), /A connection can be tested once it is added\./);
 
-	// A pass with the provider's words; a failure as an error with them
-	assert.match(renderToStaticMarkup(<ConnectionTestView typeLabel="Qdrant" result={{ ok: true, available: true, message: 'Reached it' }} />), /data-variant="success".*Reached it/);
+	// A pass with the provider's words (the success dot); a failure as an error banner with them
+	assert.match(renderToStaticMarkup(<ConnectionTestView typeLabel="Qdrant" result={{ ok: true, available: true, message: 'Reached it' }} />), /background:var\(--rr-color-success\).*Reached it/);
 	const failed = renderToStaticMarkup(<ConnectionTestView typeLabel="Qdrant" result={{ ok: false, available: true, message: 'Unauthorized' }} />);
-	assert.match(failed, /data-variant="error"[^>]*>The test failed: Unauthorized</);
+	assert.match(failed, /role="alert"[^>]*border-color:var\(--rr-color-error\)[^>]*>The test failed: Unauthorized</);
 });

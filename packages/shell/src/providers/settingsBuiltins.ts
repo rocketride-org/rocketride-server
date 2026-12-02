@@ -21,17 +21,29 @@
 // SOFTWARE.
 
 // =============================================================================
-// AGENT CONNECTIONS — Settings › Agent Connections, for both hosts
+// SETTINGS BUILT-INS — the section sources the shell itself registers
 // =============================================================================
 //
-// A host registers the group once per realm (registerAgentConnectionsSettings);
-// the seam (api.ts) is the server's command spec, and the SDK adapter
-// (sdkApi.ts) serves it from the connected client.
+// Agent Connections (order 25, between Environment Variables and
+// Integrations): the connection each agent node uses, per person, team and
+// workspace, over the realm's connected client. A global group like
+// Environment Variables, not any one app's, so the shell registers its source
+// once per realm, through the same registry an app's source would use
+// (registerSettingsSections). SettingsProvider, which every SettingsPage
+// comes from, imports this module, so the cloud's Settings overlay and VS
+// Code's Settings tab list the group with no app having loaded first.
+//
+// The source is quiet until a settings page listens: its store loads on the
+// first listener and stops listening on the last.
+//
+// Its own module, apart from SettingsProvider, so a test loads exactly what
+// the shell registers without the page's whole import graph.
 // =============================================================================
 
-export { registerAgentConnectionsSettings, realmAgentConnectionsApi, agentConnectionsSource, AgentConnectionsPage, AGENT_CONNECTIONS_SOURCE_ID } from './AgentConnectionsSettings';
-export type { AgentConnectionsApi, IAgent, IAgentNode, IAgentConnectionsContext, IConnection, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, INodeChoices, INodeChoiceChange, IConnectionTestResult, ConnectionTestTarget, ConnectionStatus, LevelKind, LevelRef, ITeamRef } from './api';
-export { sdkAgentConnectionsApi } from './sdkApi';
-export type { IAgentConnectionsClient } from './sdkApi';
-export { createAgentConnectionsStore } from './store';
-export type { AgentConnectionsStore, IStoreState, INavEntry } from './store';
+import { registerAgentConnectionsSettings } from '../modules/agent-connections/AgentConnectionsSettings';
+
+// =============================================================================
+// REGISTRATION
+// =============================================================================
+
+registerAgentConnectionsSettings();

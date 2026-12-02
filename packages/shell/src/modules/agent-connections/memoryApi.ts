@@ -57,7 +57,7 @@
 // the screens' tests run against the rules without a server.
 // =============================================================================
 
-import { flattenLeaves, isFlagged } from 'shell';
+import { flattenLeaves, isFlagged } from '../../components/node-config/model';
 
 import { credentialNameProblem } from './connectionForm';
 import type { AgentConnectionsApi, ConnectionTestTarget, IAgent, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, INodeChoiceChange, IUpdateConnectionInput, LevelRef } from './api';

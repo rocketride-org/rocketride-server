@@ -39,7 +39,11 @@
  */
 
 import { CSSProperties, ReactElement, useEffect, useMemo, useRef, useState } from 'react';
-import { Banner, Button, ConfirmDialog, DetailPanel, commonStyles } from 'shell';
+import { Banner } from '../../components/banner/Banner';
+import { Button } from '../../components/button/Button';
+import { DetailPanel } from '../../components/detail-panel/DetailPanel';
+import { ConfirmDialog } from '../../components/modal/ConfirmDialog';
+import { commonStyles } from '../../themes/styles';
 
 import { credentialTypeLabel, errorMessage } from './connectionForm';
 import type { IAgent, IAgentConnectionsContext, IAgentNode, IConnection, IConnectionType, INodeChoiceChange } from './api';

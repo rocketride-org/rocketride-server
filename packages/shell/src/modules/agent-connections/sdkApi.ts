@@ -52,7 +52,7 @@
 // =============================================================================
 
 import type { AgentConnections, ConnectionsContext, CreateCredentialParams, CredentialListFilter, CredentialRecord, CredentialSummary, CredentialTestResult, CredentialTypeInfo, NodeChoiceChange, NodeChoices, ServiceProperty, UpdateCredentialParams } from 'rocketride';
-import { flattenLeaves, isFlagged } from 'shell';
+import { flattenLeaves, isFlagged } from '../../components/node-config/model';
 
 import { seamError } from './connectionForm';
 import type { AgentConnectionsApi, IAgent, IAgentConnectionsContext, IConnection, IConnectionType, ICreateConnectionInput, INodeChoices, LevelRef } from './api';

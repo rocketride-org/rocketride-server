@@ -26,7 +26,7 @@
  * the server's answers copied as the seam names them (a team connection its
  * own team's, what a connection allows, its use count), what the server does
  * not answer left blank, and a refusal passed on as it came. Run via
- * `./builder shared:test`.
+ * `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';

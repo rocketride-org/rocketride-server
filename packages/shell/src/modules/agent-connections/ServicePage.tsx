@@ -33,7 +33,12 @@
  */
 
 import { CSSProperties, Fragment, ReactElement, useState } from 'react';
-import { Banner, Button, Card, ContentHeader, StatusDot, commonStyles } from 'shell';
+import { Banner } from '../../components/banner/Banner';
+import { Button } from '../../components/button/Button';
+import { Card } from '../../components/card/Card';
+import { ContentHeader } from '../../components/content-header/ContentHeader';
+import { StatusDot } from '../../components/status-badge/StatusBadge';
+import { commonStyles } from '../../themes/styles';
 
 import type { IAgentConnectionsContext, IConnection, IConnectionType, LevelRef } from './api';
 import { ConnectionPanel } from './ConnectionPanel';

@@ -33,7 +33,7 @@
  */
 
 import { CSSProperties, KeyboardEvent, ReactElement, ReactNode } from 'react';
-import { Button } from 'shell';
+import { Button } from '../../components/button/Button';
 
 // =============================================================================
 // STYLES
