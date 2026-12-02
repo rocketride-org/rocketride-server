@@ -57,8 +57,7 @@
 			"id": "llm_gemini_1",
 			"provider": "llm_gemini",
 			"config": {
-				"profile": "gemini",
-				"gemini": { "apikey": "${ROCKETRIDE_GEMINI_KEY}" },
+				"profile": "gemini-3_1-pro-preview",
 				"parameters": {}
 			},
 			"control": [

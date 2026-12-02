@@ -9,18 +9,14 @@ connection by agents and other nodes that need an LLM (`classType: llm`, capabil
 `invoke`). Can also be used directly via lanes: text arriving on the `questions` lane is
 sent to the configured model and the generated text is emitted on the `answers` lane.
 
-Uses the **google-genai** library (`genai.Client`) against the Gemini Developer API with
-API-key authentication. Prompts are sent with `client.models.generate_content` and the
+Uses the **google-genai** library (`genai.Client`) against the Gemini Developer API,
+reaching it through the egress proxy. Prompts are sent with `client.models.generate_content` and the
 plain text response is returned. Token counts for budgeting are estimated locally at
 roughly 0.75 tokens per word: an approximation, not the model's native tokenizer.
 
-When you save the node configuration, it is validated with a minimal live probe (a
-one-word prompt against the configured model). Provider errors (bad key, unknown model,
-quota, etc.) surface as a warning that includes the provider's error code, status, and
-full message. Image-output models that reject a text-only probe with an
-`INVALID_ARGUMENT` "response modalities" error pass validation, since that is a probe
-artifact rather than a configuration problem. The probe never runs with a blank API
-key: the key is required, so configuration resolution rejects it first.
+When you save the node configuration, it is checked against the node's schema. It no
+longer sends a probe request to Gemini: a connection's key is tested in Agent
+Connections.
 
 ## Lanes
 
@@ -30,11 +26,12 @@ key: the key is required, so configuration resolution rejects it first.
 
 ## Configuration
 
-Choose a model from the **Model** selector and supply an API key. Each listed model
+Choose a model from the **Model** selector and choose a connection (see
+Authentication). Each listed model
 pins its model id, context window, and output limit, so most pipelines need no other
 settings. The default is **Gemini 3.1 Pro** (`models/gemini-3.1-pro-preview`).
 
-The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from the key and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
+The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
 
 ### Models
 
@@ -81,16 +78,18 @@ limits of the model you select.
 
 ## Authentication
 
-Provide a Google AI Developer API key in the node's **API Key** field, normally as a
-`${ROCKETRIDE_LLM_GEMINI_APIKEY}` reference to an account variable (create the key in
-Google AI Studio). The key is a single root-level property shared by every model
-branch, stored as a secure field, and required: a blank key fails configuration
-resolution (`"apikey" is required`) before the save-time probe and before any Gemini
-call. Key format validation is delegated to the google-genai library.
+The node has no `apikey` field and holds no key. Its service declares a `gemini`
+credential, so the key is the one held by an **Agent Connections** connection of the
+Google Gemini type: add one in Settings → Agent Connections with your Google AI
+Developer API key (create it in Google AI Studio), then choose it for the node (for
+yourself, your team or the workspace). The node reaches Gemini through the egress
+proxy, which writes the connection's key into each request (`x-goog-api-key`); the
+node's client carries only a placeholder key. A pipeline started with no connection
+chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
+connection chosen"). A pipe saved before connections existed still opens: the
+`apikey` it stored is dropped when it is converted.
 
-Vertex AI is not used by this node; it targets the Gemini Developer API only. (The
-google-genai client also supports Vertex AI via `genai.Client(vertexai=True, ...)`; a
-future refactor could unify the separate Vertex node with this one.)
+Vertex AI is not used by this node; it targets the Gemini Developer API only.
 
 ## Notes
 
@@ -99,7 +98,9 @@ future refactor could unify the separate Vertex node with this one.)
 The node ships a `test` block in `services.json` that runs against a local test server
 with a mocked `google.genai`, so no real API key is required. Set `RR_MOCK` to
 `nodes/test/mocks`; the test sends "What is 2+2?" on `questions` (model
-`models/gemini-2.5-flash`) and expects `answers` to contain "Mock LLM response".
+`models/gemini-2.5-flash`) and expects `answers` to contain "Mock LLM response". Its
+`connection` is the Gemini connection the test adds to the keyring and chooses for the
+node, with a dummy key.
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- Generated by nodes:docs-generate. Do not edit by hand. -->

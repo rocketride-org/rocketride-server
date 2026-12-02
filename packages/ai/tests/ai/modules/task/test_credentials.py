@@ -220,7 +220,7 @@ class _Egress:
     """The running egress service, as far as a control reads it: each node's value, and every forget."""
 
     #: The types it serves: the tests' store's, and the LLM nodes'
-    SERVED = ('qdrant', 'openai', 'anthropic')
+    SERVED = ('qdrant', 'openai', 'anthropic', 'gemini')
 
     def __init__(self) -> None:
         self.forgotten: List[str] = []
@@ -1612,12 +1612,12 @@ async def test_a_literal_scope_field_runs_end_to_end_beside_a_field_no_scope_rea
 
 #: The LLM nodes that reach their providers through a connection, and the type each declares
 #: (``"credentials": {"type": ...}`` in nodes/src/nodes/<node>/services.json): no scopes.
-LLMS = {'llm_openai': 'openai', 'llm_anthropic': 'anthropic'}
+LLMS = {'llm_openai': 'openai', 'llm_anthropic': 'anthropic', 'llm_gemini': 'gemini'}
 
 
 @pytest.fixture
 def llms(catalog, monkeypatch):
-    """The two LLM nodes beside the catalog's: a model leaf and the credentials block of their service."""
+    """The LLM nodes beside the catalog's: a model leaf and the credentials block of their service."""
     for provider in LLMS:
         monkeypatch.setitem(sharing.DEFAULTS, provider, {'model': 'gpt-4o'})
         monkeypatch.setitem(sharing.PATHS, provider, f'nodes.{provider}')
