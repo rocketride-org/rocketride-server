@@ -1,0 +1,237 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+// =============================================================================
+
+//-----------------------------------------------------------------------------
+// The egress accessor for the C++ nodes (egress proxy plan §8, E5 piece A).
+// The credential cases are ai.egress.client.credential's own outputs for the
+// same inputs, so the two clients agree.
+//-----------------------------------------------------------------------------
+
+#include "test.h"
+
+namespace engine::task {
+// Internal to engLib (execute.cpp); declared here to drive the logging path
+Error executeTaskConfigFile(const file::Path &path) noexcept;
+Error executeTaskManifestFile(const file::Path &path) noexcept;
+}  // namespace engine::task
+
+namespace {
+
+/// A token no log line may ever show
+_const TextView Sentinel = "SENTINEL-TOKEN-5f3a"_tv;
+
+/// A full control id, and its label part
+_const TextView Control = "=control/0123456789abcdef0123456789abcdef"_tv;
+_const TextView Hex = "0123456789abcdef0123456789abcdef"_tv;
+
+json::Value parse(TextView text) {
+    auto value = json::parse(text);
+    REQUIRE_NO_ERROR(value);
+    return *value;
+}
+
+json::Value spawnSection() {
+    return parse(_ts(R"({"runtime": "spawn", "host": "127.0.0.1",
+                         "ports": {"http": 7480, "connect": 7489},
+                         "token": ")",
+                     Sentinel, R"("})"));
+}
+
+/// Everything the engine logs while fn runs, at the Job level
+template <typename Fn>
+Text logged(Fn &&fn) {
+    auto path = testPath() / "egress-log.txt";
+    FILE *capture = std::fopen(path.gen().c_str(), "w+");
+    REQUIRE(capture);
+
+    auto &options = log::options();
+    auto saved = options.logFile;
+    options.logFile = capture;
+    {
+        auto scope = log::enableLevelScope(Lvl::Job);
+        fn();
+    }
+    options.logFile = saved;
+    std::fclose(capture);
+
+    auto text = file::fetchString(path);
+    REQUIRE_NO_ERROR(text);
+    return *text;
+}
+
+void write(const file::Path &path, TextView text) {
+    FILE *out = std::fopen(path.gen().c_str(), "w");
+    REQUIRE(out);
+    std::fwrite(text.data(), 1, text.size(), out);
+    std::fclose(out);
+}
+
+}  // namespace
+
+TEST_CASE("egress::Endpoints") {
+    SECTION("spawn: plain loopback, ports by listener") {
+        auto endpoints = egress::Endpoints::fromTaskFile(spawnSection());
+        REQUIRE_NO_ERROR(endpoints);
+        REQUIRE(endpoints->runtime == "spawn");
+        REQUIRE(endpoints->scheme() == "http");
+        REQUIRE(*endpoints->address("http") == "127.0.0.1:7480");
+        REQUIRE(*endpoints->address("connect") == "127.0.0.1:7489");
+        REQUIRE(!endpoints->address("postgres"));
+    }
+
+    SECTION("k8s: TLS with the CA, an IPv6 host bracketed") {
+        auto endpoints = egress::Endpoints::fromTaskFile(
+            parse(R"({"runtime": "k8s", "host": "fd00::7", "ports": {"http": 7480},
+                      "token": "t", "ca": "/etc/rocketride/ca.pem"})"));
+        REQUIRE_NO_ERROR(endpoints);
+        REQUIRE(endpoints->scheme() == "https");
+        REQUIRE(*endpoints->address("http") == "[fd00::7]:7480");
+    }
+
+    SECTION("a section the engine cannot use is refused, never naming the token") {
+        // Each section with the sentinel token added (built, so no line of
+        // this file holds a token value)
+        for (auto fields : {
+                 R"("runtime": "vm", "host": "h", "ports": {})",
+                 R"("runtime": "spawn", "host": "", "ports": {})",
+                 R"("runtime": "spawn", "host": "h", "ports": {"smtp": 25})",
+                 R"("runtime": "spawn", "host": "h", "ports": {"http": 70000})",
+                 R"("runtime": "spawn", "host": "h", "ports": {}, "ca": "/ca.pem")",
+                 R"("runtime": "k8s", "host": "h", "ports": {})",
+             }) {
+            auto section = parse(_ts("{", fields, "}"));
+            section["token"] = Text{Sentinel};
+            auto endpoints = egress::Endpoints::fromTaskFile(section);
+            REQUIRE(!endpoints);
+            REQUIRE(_ts(endpoints.ccode()).find(Sentinel) == Text::npos);
+        }
+
+        // And one with no token at all
+        REQUIRE(!egress::Endpoints::fromTaskFile(
+            parse(R"({"runtime": "spawn", "host": "h", "ports": {}})")));
+    }
+}
+
+TEST_CASE("egress::install") {
+    SECTION("the task file's section is the engine's proxy") {
+        json::Value task;
+        task["egress"] = spawnSection();
+        REQUIRE_NO_ERROR(egress::install(task));
+        auto endpoints = egress::endpoints();
+        REQUIRE_NO_ERROR(endpoints);
+        REQUIRE(endpoints->token == Sentinel);
+    }
+
+    SECTION("no section, no proxy: a node fails closed") {
+        REQUIRE_NO_ERROR(egress::install(parse(R"({"type": "pipeline"})")));
+        REQUIRE(!egress::endpoints());
+    }
+}
+
+TEST_CASE("egress::credential matches ai.egress.client.credential") {
+    auto value = [](TextView extra) {
+        return parse(_ts(R"({"control": ")", Control, R"(", )", extra, "}"));
+    };
+
+    SECTION("the node's own scopes, sorted without repeats") {
+        auto credential = egress::credential(
+            value(R"("node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3",
+                     "scopes": ["write", "read", "read"])"));
+        REQUIRE_NO_ERROR(credential);
+        REQUIRE(credential->label == _ts(Hex, "~objstore_1~read.write"));
+        REQUIRE(credential->url == "http://127.0.0.1:7480/h/s3");
+    }
+
+    SECTION("scopes asked for win over the node's own") {
+        auto credential = egress::credential(
+            value(R"("node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3",
+                     "scopes": ["write"])"),
+            {"read"});
+        REQUIRE_NO_ERROR(credential);
+        REQUIRE(credential->label == _ts(Hex, "~objstore_1~read"));
+    }
+
+    SECTION("no scopes: an empty third part") {
+        auto credential = egress::credential(value(
+            R"("node": "azure-blob_2", "url": "http://127.0.0.1:7480/h/azure_blob")"));
+        REQUIRE_NO_ERROR(credential);
+        REQUIRE(credential->label == _ts(Hex, "~azure-blob_2~"));
+    }
+
+    SECTION("the label is written wherever the URL holds {label}") {
+        auto credential = egress::credential(value(
+            R"("node": "hook", "url": "http://127.0.0.1:7480/h/webhook/{label}/x?l={label}")"));
+        REQUIRE_NO_ERROR(credential);
+        auto label = _ts(Hex, "~hook~");
+        REQUIRE(credential->url ==
+                _ts("http://127.0.0.1:7480/h/webhook/", label, "/x?l=", label));
+    }
+
+    SECTION("what Python refuses is refused") {
+        REQUIRE(!egress::credential(parse(
+            R"({"node": "n", "control": "0123456789abcdef0123456789abcdef", "url": "u"})")));
+        REQUIRE(!egress::credential(parse(
+            R"({"node": "n", "control": "=control/0123456789ABCDEF0123456789abcdef", "url": "u"})")));
+        REQUIRE(!egress::credential(value(R"("node": "a.b", "url": "u")")));
+        REQUIRE(!egress::credential(value(R"("node": "n", "url": "u")"), {"Read"}));
+        REQUIRE(!egress::credential(value(R"("node": "n")")));
+    }
+}
+
+TEST_CASE("egress: no log line carries the token") {
+    SECTION("redacted() blanks every secret under egress, and only there") {
+        auto task = parse(_ts(R"({"egress": {"runtime": "spawn", "host": "h", "token": ")",
+                              Sentinel, R"(", "clientSecret": "s", "accessKey": "k",
+                              "refresh_token": "r", "ca": "/ca.pem"},
+                              "config": {"token": "kept"}})"));
+        auto clean = egress::redacted(task);
+        for (auto key : {"token", "clientSecret", "accessKey", "refresh_token"})
+            REQUIRE(clean["egress"][key].asString() == "***");
+        REQUIRE(clean["egress"]["host"].asString() == "h");
+        REQUIRE(clean["egress"]["ca"].asString() == "/ca.pem");
+        REQUIRE(clean["config"]["token"].asString() == "kept");
+        // The task itself is untouched
+        REQUIRE(task["egress"]["token"].asString() == Sentinel);
+    }
+
+    SECTION("a .json task file logged at the Job level") {
+        auto path = testPath() / "egress-task.json";
+        write(path, _ts(R"({"paths": {"base": ")", (testPath() / "egress-run").gen(),
+                        R"("}, "nodeId": "egress-test", "jobs": [], "egress": )",
+                        spawnSection().stringify(false), "}"));
+        auto text = logged([&] { (void)task::executeTaskConfigFile(path); });
+        REQUIRE(text.find("Job config") != Text::npos);
+        REQUIRE(text.find("***") != Text::npos);
+        REQUIRE(text.find(Sentinel) == Text::npos);
+    }
+
+    SECTION("a .task manifest logged at the Job level") {
+        config::paths() = testPath() / "egress-run";
+        auto path = testPath() / "egress-manifest.task";
+        write(path, _ts(R"({"egress": )", spawnSection().stringify(false),
+                        R"(, "taskOptions": {"config": {}, "taskType": "none"}})"));
+        auto text = logged([&] { (void)task::executeTaskManifestFile(path); });
+        REQUIRE(text.find("Task manifest") != Text::npos);
+        REQUIRE(text.find(Sentinel) == Text::npos);
+    }
+}
