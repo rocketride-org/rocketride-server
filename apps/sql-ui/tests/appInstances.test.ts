@@ -34,7 +34,6 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { IPrefsApi, ToolChannel } from 'shell';
 import type { RocketRideClient } from 'rocketride';
 import type { SavedSqlConnection } from '../src/connect';
 import { getSavedConnections, loadSavedConnections, upsertSavedConnection } from '../src/connect';
@@ -46,6 +45,12 @@ import { createSidebarToolBridge } from '../src/sqlBridge';
 // =============================================================================
 // FAKES
 // =============================================================================
+
+/** The shell's preference accessor, as the history store takes it. */
+type IPrefsApi = Parameters<typeof attachPrefs>[0];
+
+/** The shell's tool channel, as the bridge and the ops client take it. */
+type ToolChannel = Parameters<typeof createSqlOpsClient>[0];
 
 /** A pipeline-bound connection. */
 const PIPE: SavedSqlConnection = { id: 'p1', name: 'Orders', mode: 'pipeline', address: 'acme.p1', pipelineName: 'Pipeline A', nodeId: 'db_1' };
