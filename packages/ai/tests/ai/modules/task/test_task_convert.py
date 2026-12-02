@@ -32,6 +32,7 @@ resolves, and converting a second time changes nothing.
 """
 
 import copy
+import importlib.util
 import json
 import subprocess
 from pathlib import Path
@@ -678,3 +679,214 @@ def test_an_open_group_is_placed_whole_and_judged_by_the_resolver():
     assert [e['message'] for e in result.errors] == [
         'the converted config of tools does not resolve: unknown config key "parameters.query"'
     ]
+
+
+# =============================================================================
+# legacy.refuse (E3a): an endpoint the node no longer reaches is refused, never re-aimed
+# =============================================================================
+
+#: The node's own message, which a refused pipe shows as written.
+REFUSED = (
+    "this node now reaches only Example's API; for your own server use the OpenAI-compatible node "
+    'with an OpenAI-compatible connection'
+)
+
+#: A provider LLM after E3a: a model, the key and its endpoint dropped, its self-hosted profile refused.
+PROVIDER_SCHEMA = {
+    'capabilities': 0,
+    'params': [],
+    'properties': [{'name': 'model', 'path': 'model', 'type': 'string'}],
+}
+PROVIDER_LEGACY = {
+    'selector': 'profile',
+    'default': 'api',
+    'profiles': {'api': {'title': 'Example API'}, 'local': {'title': 'Local server'}},
+    'dropped': ['apikey', 'serverbase'],
+    'refuse': [
+        {'key': 'serverbase', 'notIn': ['https://api.example.com/v1'], 'message': REFUSED},
+        {'key': 'profile', 'in': ['local'], 'message': REFUSED},
+    ],
+}
+
+
+def _provider(config, **legacy):
+    """Convert one provider-LLM component and return (result, its config as it stands); ``legacy`` overrides members."""
+
+    def lookup_provider(provider):
+        return (
+            (PROVIDER_SCHEMA, {'title': 'Example', 'legacy': {**PROVIDER_LEGACY, **legacy}})
+            if provider == 'llm_example'
+            else (None, None)
+        )
+
+    result = convert_pipeline(pipe(config, provider='llm_example'), lookup_provider)
+    return result, result.pipeline['components'][0]['config']
+
+
+def test_a_custom_server_url_is_refused_with_the_nodes_message_and_never_dropped_onto_the_provider():
+    config = {'model': 'm', 'apikey': 'k', 'serverbase': 'http://localhost:8000/v1'}
+    result, kept = _provider(config)
+    assert [e['message'] for e in result.errors] == [REFUSED]
+    # Nothing was dropped or rewritten: the pipe stays as saved, refused
+    assert kept == config and not result.touched
+
+
+def test_the_providers_own_endpoint_is_not_refused_however_it_is_written():
+    for serverbase in (
+        'https://api.example.com/v1',
+        'HTTPS://API.EXAMPLE.COM/v1/',
+        '  https://api.example.com/v1  ',
+        '',
+    ):
+        result, kept = _provider({'model': 'm', 'apikey': 'k', 'serverbase': serverbase})
+        assert not result.errors, serverbase
+        # Current but for the dropped keys: they go, with the usual warning
+        assert kept == {'model': 'm'}
+
+
+def test_a_self_hosted_profile_is_refused_in_an_old_config_too():
+    result, _ = _provider({'profile': 'local', 'local': {'model': 'm'}})
+    assert [e['message'] for e in result.errors] == [REFUSED]
+
+
+def test_a_custom_url_inside_a_profile_block_is_refused():
+    result, _ = _provider({'profile': 'api', 'api': {'model': 'm', 'serverbase': 'https://my-proxy.internal/v1'}})
+    assert [e['message'] for e in result.errors] == [REFUSED]
+
+
+def test_a_malformed_rule_is_skipped_and_never_breaks_the_conversion():
+    # A refuse block or a value list that is not a list is skipped, as every other malformed
+    # rule is (CI's well-formed check catches a shipped one): it never raises out of the
+    # conversion, and a string is never read a character at a time
+    config = {'model': 'm', 'apikey': 'k', 'serverbase': 'http://localhost:8000/v1'}
+    for refuse in (
+        7,
+        {'key': 'serverbase', 'notIn': ['https://api.example.com/v1'], 'message': REFUSED},
+        [{'key': 'serverbase', 'notIn': 7, 'message': REFUSED}],
+        [{'key': 'serverbase', 'notIn': None, 'message': REFUSED}],
+        [{'key': 'serverbase', 'notIn': 'https://api.example.com/v1', 'message': REFUSED}],
+        [{'key': 'serverbase', 'in': 'http://localhost:8000/v1', 'message': REFUSED}],
+    ):
+        result, kept = _provider(config, refuse=refuse)
+        assert not result.errors, refuse
+        assert kept == {'model': 'm'}, refuse
+
+    # A well-formed rule beside a malformed one still refuses
+    result, kept = _provider(
+        config,
+        refuse=[
+            {'key': 'serverbase', 'notIn': 7, 'message': 'malformed'},
+            {'key': 'serverbase', 'notIn': ['https://api.example.com/v1'], 'message': REFUSED},
+        ],
+    )
+    assert [e['message'] for e in result.errors] == [REFUSED]
+    assert kept == config
+
+
+def test_a_node_without_refuse_rules_converts_as_before():
+    result = convert({'strategy': 'token', 'token': {'chunk_size': 400}, 'provider': 'x'})
+    assert not result.errors and result.touched
+
+
+#: The repository root (this file is packages/ai/tests/ai/modules/task/).
+REPO = Path(__file__).resolve().parents[6]
+
+#: The members a refuse rule may have.
+REFUSE_RULE_MEMBERS = {'key', 'message', 'in', 'notIn'}
+
+
+def _strip_jsonc():
+    """The node lint's own JSONC reader (services files carry // comments and trailing commas)."""
+    spec = importlib.util.spec_from_file_location('_lint_node_code_for_refuse', REPO / 'scripts' / 'lint-node-code.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.strip_jsonc
+
+
+def _refuse_rule_problems(root: Path) -> list:
+    """
+    Every malformed ``legacy.refuse`` rule in the services files under ``root``'s nodes, by file and index.
+
+    Args:
+        root: A repository root (``nodes/src/nodes/*/services*.json`` under it).
+
+    Returns:
+        The problems, one line each; empty when every rule is well formed.
+    """
+    strip_jsonc = _strip_jsonc()
+    problems = []
+    for path in sorted((root / 'nodes' / 'src' / 'nodes').glob('*/services*.json')):
+        service = json.loads(strip_jsonc(path.read_text(encoding='utf-8')))
+        legacy = service.get('legacy') if isinstance(service, dict) else None
+        if not isinstance(legacy, dict) or 'refuse' not in legacy:
+            continue
+        where = path.relative_to(root).as_posix()
+        rules = legacy['refuse']
+        if not isinstance(rules, list) or not rules:
+            problems.append(f'{where}: legacy.refuse is not a non-empty list')
+            continue
+        for index, rule in enumerate(rules):
+            at = f'{where} legacy.refuse[{index}]'
+            if not isinstance(rule, dict):
+                problems.append(f'{at}: not an object')
+                continue
+            if set(rule) - REFUSE_RULE_MEMBERS:
+                problems.append(f'{at}: unknown members {sorted(set(rule) - REFUSE_RULE_MEMBERS)}')
+            if not isinstance(rule.get('key'), str) or not rule['key'].strip():
+                problems.append(f'{at}: no string key')
+            if not isinstance(rule.get('message'), str) or not rule['message'].strip():
+                problems.append(f'{at}: no message')
+            modes = [mode for mode in ('in', 'notIn') if mode in rule]
+            if len(modes) != 1:
+                problems.append(f'{at}: needs exactly one of in / notIn, has {modes}')
+                continue
+            values = rule[modes[0]]
+            if not isinstance(values, list) or not values or not all(isinstance(v, str) and v.strip() for v in values):
+                problems.append(f'{at}: {modes[0]} is not a non-empty list of strings')
+    return problems
+
+
+def test_every_shipped_refuse_rule_is_well_formed():
+    """
+    The converter skips a malformed rule at run time, so a typo would fail OPEN: a pipe on a
+    self-hosted server would convert onto the provider. CI catches it here instead: every rule a
+    shipped services file carries has a string key, a non-empty message, and exactly one of
+    `in` / `notIn` as a non-empty list of strings.
+    """
+    problems = _refuse_rule_problems(REPO)
+    assert not problems, '\n'.join(problems)
+
+
+def test_the_well_formed_check_catches_each_kind_of_typo(tmp_path):
+    """The check above, run on a services file with every kind of malformed rule, names each one."""
+    nodes = tmp_path / 'nodes' / 'src' / 'nodes' / 'llm_example'
+    nodes.mkdir(parents=True)
+    (nodes / 'services.json').write_text(
+        json.dumps(
+            {
+                'legacy': {
+                    'refuse': [
+                        'not an object',
+                        {'key': 'serverbase', 'message': 'M'},
+                        {'key': 'serverbase', 'message': 'M', 'in': ['a'], 'notIn': ['b']},
+                        {'key': 'serverbase', 'message': '', 'notIn': ['b']},
+                        {'message': 'M', 'in': ['a']},
+                        {'key': 'serverbase', 'message': 'M', 'notIn': []},
+                        {'key': 'serverbase', 'message': 'M', 'notin': ['b']},
+                    ]
+                }
+            }
+        ),
+        encoding='utf-8',
+    )
+    report = '\n'.join(_refuse_rule_problems(tmp_path))
+    for expected in (
+        '[0]: not an object',
+        '[1]: needs exactly one of in / notIn',
+        '[2]: needs exactly one of in / notIn',
+        '[3]: no message',
+        '[4]: no string key',
+        '[5]: notIn is not a non-empty list of strings',
+        "[6]: unknown members ['notin']",
+    ):
+        assert expected in report, expected

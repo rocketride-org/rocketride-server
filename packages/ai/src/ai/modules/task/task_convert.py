@@ -76,6 +76,11 @@ Per component, in order:
        naming the component, the key and the candidates. The converted config
        must resolve; a resolver error is reported as the component's error.
 
+Before any of that, ``legacy.refuse`` (E3a): a node that now reaches only its
+provider's own API refuses, with its own fixed message, a stored config saved
+against another endpoint (a self-hosted profile, a custom server URL), current
+or old, rather than dropping the endpoint and running on the provider.
+
 Pipeline level: a string component id must be one dot-free segment (B5);
 deleted providers (``autopipe``, ``remote``, ``vectorizer``) are errors; an
 unknown provider is the engine's structural error and is left alone; missing
@@ -332,6 +337,36 @@ def _coerce(value: Any, descriptor: Mapping[str, Any]) -> Tuple[Any, Optional[st
     return value, None
 
 
+def _endpoint_text(value: Any) -> str:
+    """A value as ``legacy.refuse`` compares it: text trimmed, lower case, no trailing slash."""
+    return str(value).strip().rstrip('/').lower() if value is not None else ''
+
+
+def _values_named(config: Mapping[str, Any], key: str) -> List[Any]:
+    """
+    Every value the stored config holds under ``key``.
+
+    Read as a dropped key is: the key itself or a dotted key ending in it at
+    the root, and the key inside any block (a profile- or branch-named group).
+
+    Args:
+        config: The stored config.
+        key: The key's short name.
+
+    Returns:
+        The values found, in no particular order.
+    """
+    found: List[Any] = []
+    for name, value in config.items():
+        if not isinstance(name, str):
+            continue
+        if name == key or name.split('.')[-1] == key:
+            found.append(value)
+        elif isinstance(value, dict):
+            found.extend(inner for inner_name, inner in value.items() if inner_name == key)
+    return found
+
+
 # ============================================================================
 # One component
 # ============================================================================
@@ -353,6 +388,50 @@ class _Component:
         }
         self.selector_key = legacy.get('selector') or 'profile'
         self.dropped: Set[str] = set(legacy.get('dropped') or [])
+
+    # ---- refusal ------------------------------------------------------------
+
+    def refusal(self, config: Mapping[str, Any]) -> Optional[str]:
+        """
+        The fixed message of the first ``legacy.refuse`` rule the stored config meets, or None.
+
+        A node that now reaches only its provider's own API (its service
+        declares the provider's credential) refuses a pipe saved against any
+        other endpoint, a self-hosted profile or a custom server URL, instead
+        of converting it onto the provider: such a pipe never silently runs
+        somewhere else. Each rule names a ``key``, matched as a dropped key is
+        (at the root, by its short name, or inside a profile- or branch-named
+        block), and either the values that are refused (``in``) or the only
+        ones that are not (``notIn``; an empty value, the default, is never
+        refused by it). Strings compare trimmed, case-insensitive and without a
+        trailing slash. Applies to a current config and an old one alike.
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            The rule's ``message``, or None when no rule matches.
+        """
+        # A malformed rule is skipped, never raised on: a refuse block or a value list that is
+        # not a list (a string would be read a character at a time). The shipped rules are
+        # checked well formed in CI (test_every_shipped_refuse_rule_is_well_formed)
+        rules = self.legacy.get('refuse')
+        for rule in rules if isinstance(rules, list) else []:
+            if not isinstance(rule, dict):
+                continue
+            key, message = rule.get('key'), rule.get('message')
+            if not isinstance(key, str) or not isinstance(message, str):
+                continue
+            refused_values, allowed_values = rule.get('in', []), rule.get('notIn', [])
+            if not isinstance(refused_values, list) or not isinstance(allowed_values, list):
+                continue
+            refused = {_endpoint_text(value) for value in refused_values}
+            allowed = {_endpoint_text(value) for value in allowed_values} if 'notIn' in rule else None
+            for value in _values_named(config, key):
+                text = _endpoint_text(value)
+                if text in refused or (allowed is not None and text and text not in allowed):
+                    return message
+        return None
 
     # ---- detection ----------------------------------------------------------
 
@@ -855,6 +934,12 @@ def convert_pipeline(
         if not isinstance(legacy, dict) or not isinstance(config, dict) or not config:
             continue
         worker = _Component(component_id, provider, schema, legacy)
+        # A pipe saved against an endpoint the node no longer reaches is refused with the
+        # node's own message, before anything is dropped: it never runs somewhere else
+        refusal = worker.refusal(config)
+        if refusal is not None:
+            _note(result.errors, component_id, refusal)
+            continue
         less = worker.current_less_dropped(config)
         if less is not None:
             # Current but for keys the node dropped: they go, and nothing else changes
