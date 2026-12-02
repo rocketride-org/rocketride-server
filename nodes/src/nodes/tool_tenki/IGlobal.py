@@ -890,6 +890,9 @@ class CallerSession:
             if state == 'PAUSING':
                 state = self._wait_paused(session)
                 if state == 'RUNNING':
+                    # Counted as a resume is, so a parallel call that failed in the same pause sees it at step 1
+                    # and is sent again too
+                    self._resumes += 1
                     return 'resumed'
             if state == 'RESUMING' or (state == 'RUNNING' and self._given_up == (session.id, resumes)):
                 # Another request of the caller is resuming it, or the ask given up on was carried out after all.

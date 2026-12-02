@@ -1199,6 +1199,16 @@ def test_a_request_that_reconnects_to_a_pausing_session_resumes_it_before_its_fi
     assert len(client.created) == 1
 
 
+def test_a_parallel_wave_over_a_pause_that_reverts_retries_every_call(monkeypatch, logs):
+    """Calls that failed together while a pause was in flight are all sent again once it reverts, nothing resumed."""
+    session = _Session(files={'/home/tenki/a': '1'})
+    inst, _ = _used(monkeypatch, session)
+    session.state, session.pause_lands, session.barrier = 'PAUSING', 'RUNNING', threading.Barrier(3)
+    results = _parallel(*[lambda: inst.read_file({'path': 'a'})] * 3)
+    assert [r['content'] for r in results] == ['1'] * 3
+    assert 'resume' not in session.calls and sum(1 for c in session.calls if c[0] == 'wait_paused') == 1
+
+
 def test_a_parallel_wave_on_a_paused_session_resumes_it_once_and_every_call_says_so(monkeypatch, logs):
     session = _Session(files={'/home/tenki/a': '1'})
     inst, _ = _used(monkeypatch, session)
