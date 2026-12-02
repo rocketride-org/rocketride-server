@@ -53,6 +53,7 @@ from ai.common.schema import Question
 from rocketlib import AVI_ACTION
 from rocketlib.process import ProcessApi
 
+from ._egress import egress_credential
 from .framework.controls import assert_config_refuses, assert_params, bind_call, control_config
 
 # ==== The schemas ================================================================
@@ -124,7 +125,8 @@ def test_the_schema_flags_exactly_the_per_call_knobs(logical_type):
 def test_the_control_config_refuses_every_param(logical_type):
     _require(logical_type)
     stored = DETECT_OPEN_VOCAB if logical_type == 'detect' else {}
-    if logical_type.startswith('image_vision_') and logical_type != 'image_vision_ollama':
+    # Gemini's key is its connection's: its config holds none
+    if logical_type.startswith('image_vision_') and logical_type not in ('image_vision_ollama', 'image_vision_gemini'):
         stored = {'apikey': 'k1'}
     assert_config_refuses(control_config(logical_type, stored), SCHEMAS[logical_type][2])
 
@@ -322,7 +324,7 @@ def test_face_detection_formats_landmarks_per_call(monkeypatch):
 #: node -> (the control's stored config, the schema's default model, another model a call picks)
 DRIVERS = {
     'llm_vision_openai': ({'apikey': 'sk-test'}, 'gpt-4.1', 'gpt-4o'),
-    'llm_vision_gemini': ({'apikey': 'k1'}, 'models/gemini-2.5-flash', 'models/gemini-2.5-pro'),
+    'llm_vision_gemini': ({}, 'models/gemini-2.5-flash', 'models/gemini-2.5-pro'),
     'llm_vision_mistral': ({'apikey': 'k1'}, 'mistral-large-2512', 'mistral-small-2506'),
     'llm_vision_ollama': ({}, 'llama3.2-vision:11b', 'llava:7b'),
 }
@@ -410,7 +412,7 @@ def _gemini_sdk(sent):
     """The ``google.genai`` SDK as gemini_vision uses it."""
 
     class Client:
-        def __init__(self, api_key):
+        def __init__(self, api_key, vertexai=None, http_options=None):
             self.models = self
 
         def generate_content(self, model, contents, config=None):
@@ -508,12 +510,17 @@ def _load_driver(monkeypatch, node: str, module: str, fakes) -> types.ModuleType
 #: The drivers that run each request on a thread they start through the ``process`` their IGlobal passes
 THREADED_DRIVERS = {'llm_vision_openai', 'llm_vision_gemini', 'llm_vision_ollama'}
 
+#: The drivers whose IGlobal passes the node's connection at the egress proxy (``self.server.credential()``),
+#: each with the proxy's URL for its connection type
+EGRESS_DRIVERS = {'llm_vision_gemini': 'http://127.0.0.1:7480/h/gemini'}
+
 
 def _driver_chat(driver: types.ModuleType, node: str, config):
     """The driver's chat over the control's config, as its IGlobal builds it."""
+    connection = {'credential': egress_credential(EGRESS_DRIVERS[node])} if node in EGRESS_DRIVERS else {}
     if node in THREADED_DRIVERS:
-        return driver.Chat('test', config, {}, process=ProcessApi())
-    return driver.Chat('test', config, {})
+        return driver.Chat('test', config, {}, process=ProcessApi(), **connection)
+    return driver.Chat('test', config, {}, **connection)
 
 
 def _image_question() -> Question:
