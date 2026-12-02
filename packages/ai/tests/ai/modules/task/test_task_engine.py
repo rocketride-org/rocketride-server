@@ -123,8 +123,9 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t._last_pipeline_event = 0.0
     t._status_updated = False
     t.info = {}
-    # No metrics until a start sets them up, as __init__ leaves it
+    # No metrics until a start sets them up, and no shares kept from a run, as __init__ leaves it
     t._task_metrics = None
+    t._final_control_tokens = {}
     # Run-log continuum state consulted by _forward_task_event's stamping
     # safety net (see TaskEngine.stamp_log_event): fresh-stream counter + no writer.
     t._log_seq_next = 1
@@ -3354,3 +3355,102 @@ def test_a_hold_and_its_release_reach_the_launchs_metrics():
     t._task_metrics.hold_control.assert_called_once_with('ctrl-1')
     t._task_metrics.release_control.assert_called_once_with('ctrl-1')
     assert t.control_tokens('ctrl-1') == {'total': 1.2}
+
+
+#: A control's share of a shared engine, as ``TaskMetrics.control_tokens`` shows it
+_SHARE = {
+    'cpu_utilization': 0.3,
+    'gpu_inference': 1.0,
+    'gpu_memory': 0.0,
+    'cpu_memory': 0.0,
+    'custom': {'hold_time': 0.2},
+    'total': 1.5,
+}
+
+
+@pytest.mark.asyncio
+async def test_a_shared_engines_holders_keep_their_share_after_the_teardown():
+    """R234: the shares the final report left outlive the metrics; each control reads its own, nobody else's."""
+    t = _ending_task(0)
+    t.shared = True
+    metrics = MagicMock()
+    metrics.stop_monitoring = AsyncMock()
+    metrics.all_control_tokens.return_value = {'ctrl-a': {**_SHARE, 'custom': dict(_SHARE['custom'])}}
+    t._task_metrics = metrics
+
+    await TaskEngine._terminated(t)
+
+    # Read once the final report was through, then the metrics went
+    metrics.stop_monitoring.assert_awaited_once()
+    metrics.all_control_tokens.assert_called_once_with()
+    assert t._task_metrics is None
+    assert t.control_tokens('ctrl-a') == _SHARE
+    assert t.control_tokens('ctrl-b') is None
+    # Each read is a copy: a caller that changes one changes nothing kept
+    t.control_tokens('ctrl-a')['custom']['hold_time'] = 9.0
+    assert t.control_tokens('ctrl-a') == _SHARE
+
+
+@pytest.mark.asyncio
+async def test_a_failed_final_report_still_keeps_the_shares_posted_before_it():
+    """R234: a final report that raised still leaves each control the share posted before it."""
+    t = _ending_task(0)
+    t.shared = True
+    metrics = MagicMock()
+    metrics.stop_monitoring = AsyncMock(side_effect=RuntimeError('ledger down'))
+    metrics.all_control_tokens.return_value = {'ctrl-a': {**_SHARE, 'custom': dict(_SHARE['custom'])}}
+    t._task_metrics = metrics
+
+    await TaskEngine._terminated(t)
+
+    assert t._task_metrics is None and t.control_tokens('ctrl-a') == _SHARE
+
+
+async def test_the_next_launch_drops_the_last_runs_shares(monkeypatch):
+    """R234: the last run's shares are shown until a launch replaces the metrics, never beside the new run's."""
+    import ai.account
+    from ai.modules.task import task_engine
+
+    t, _ = _startable_task(monkeypatch)
+    t._status.name = ''
+    t.shared = True
+    t.app_id = ''  # the metrics' identity names the app a spec run was started for
+    key = 'dev.user-1.acme.proj-test.src-id'
+    t._final_control_tokens = {key: {**_SHARE, 'custom': dict(_SHARE['custom'])}}
+    assert t.control_tokens(key) == _SHARE  # no metrics yet: the last run's share
+    control = SimpleNamespace(
+        owner='=user/user-1',
+        owner_id='user-1',
+        project_id='proj-test',
+        source='src-id',
+        run_kind='dev',
+        teamId='team-1',
+        orgId='org-1',
+        pinned_version=None,
+        trigger='manual',
+        userId='user-1',
+        pipeline={},
+        trace_level=None,
+    )
+    t._server.control_by_key = lambda _key: control
+    t._forward_task_event = AsyncMock()
+    t._status_update_loop = AsyncMock()
+    monkeypatch.setattr(
+        task_engine.asyncio, 'create_subprocess_exec', AsyncMock(return_value=SimpleNamespace(pid=4321))
+    )
+    monkeypatch.setattr(TaskEngine, 'TaskDbgStdio', MagicMock(return_value=SimpleNamespace(connect=AsyncMock())))
+    monkeypatch.setattr(ai.account.Store, 'file_store', MagicMock())
+    run_log = SimpleNamespace(open=AsyncMock(), chapter_begin_seq=1)
+    monkeypatch.setattr(task_engine, 'RunLogWriter', MagicMock(return_value=run_log))
+    metrics = MagicMock()
+    metrics.return_value.control_tokens.return_value = None  # the new run has charged nothing yet
+    monkeypatch.setattr(task_engine, 'TaskMetrics', metrics)
+
+    await TaskEngine.start_task(t)
+
+    metrics.assert_called_once()
+    assert t._final_control_tokens == {}
+    assert t.control_tokens(key) is None
+    # The stubbed run started a status loop and wrote a task file: end both
+    await t._status_update_task
+    await t._launch.cleanup()

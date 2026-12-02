@@ -139,7 +139,8 @@ class ControlUsage:
         counters: The same, for counters.
         shown: The tokens posted under it, by status token field
             (``CONST_STATUS_TOKEN_FIELDS``): what its own status shows on a
-            shared engine.
+            shared engine. Each request's amounts are added as they were
+            posted, rounded as ``tokens_for`` rounds them (R235).
         shown_custom: The same, for every other metered name.
         ended: Its control released this engine: the entry is dropped once
             everything it used is posted.
@@ -564,6 +565,13 @@ class TaskMetrics:
         # share at the rate it was posted at (the task's tokens show it). A
         # share with no org to charge is charged to nobody and is not in it
         self._shared_cpu_tokens: float = 0.0
+        # The tokens posted to the callers for their requests and the usage
+        # added for their controls, by status token field and by every other
+        # metered name, each as posted (R235). A shared engine's token fields
+        # show these: it has no owner to charge the rest. Usage with no org to
+        # charge is in neither
+        self._posted_fields: Dict[str, float] = {}
+        self._posted_custom: Dict[str, float] = {}
         # The ops stream, and the health lines the last split found (sent by the report)
         self._ops = ops
         self._health: Optional[Dict[str, float]] = None
@@ -939,6 +947,10 @@ class TaskMetrics:
         - OS-level resource usage (CPU ms, memory GB-sec, GPU memory GB-sec)
         - Subprocess-reported GPU inference timing (from >MET* protocol, ms)
         - Subprocess-reported timers/counters with matching DB rate keys
+
+        A shared engine has no owner to charge what its callers were not: its
+        GPU and metered token fields are what was posted to them, as posted
+        (R235), as its CPU field is their shares.
         """
         from ai.account import account
 
@@ -990,6 +1002,15 @@ class TaskMetrics:
             if rate > 0:
                 custom_tokens[counter_name] = round(counter_value * rate, 1)
 
+        # A shared engine's figures above are every holder's work, posted per
+        # request with each amount rounded: it shows what was posted, so a
+        # figure no request was charged (2,500 requests at 0.00004 tokens) is
+        # never shown as one
+        if not self.debit_remainder:
+            gpu_inference_tokens = self._posted_fields.get('gpu_inference', 0.0)
+            gpu_memory_tokens = self._posted_fields.get('gpu_memory', 0.0)
+            custom_tokens = {name: round(tokens, 1) for name, tokens in self._posted_custom.items()}
+
         # Update status tokens in-place
         self._status.tokens.cpu_utilization = round(cpu_tokens, 1)
         self._status.tokens.cpu_memory = round(memory_tokens, 1)
@@ -1039,8 +1060,9 @@ class TaskMetrics:
                 self._seen_busy_ms = max(self._seen_busy_ms, self._engine_block.get('busy_cpu_ms', 0.0))
                 self._seen_children_ms = max(self._seen_children_ms, self._engine_block.get('children_cpu_ms', 0.0))
                 self._seen_unheld_ms = max(self._seen_unheld_ms, self._engine_block.get('unheld_busy_ms', 0.0))
-        self._update_tokens()
         self._merge_traces(metrics_dict.get('traces') or {})
+        # After the trees: what they posted is what a shared engine's tokens show
+        self._update_tokens()
 
         # Notify that metrics were updated
         if self._on_update_callback:
@@ -1149,54 +1171,52 @@ class TaskMetrics:
         ]:
             del self._controls[key]
 
-    def _status_tokens(self, usage: TraceUsage) -> Tuple[Dict[str, float], Dict[str, float]]:
+    @staticmethod
+    def _status_tokens(priced: List[Tuple[str, str, float]]) -> Tuple[Dict[str, float], Dict[str, float]]:
         """
-        A request's (or a control's added) usage as the status token fields it shows in, at the current rates.
+        Posted usage as the status token fields it shows in.
 
-        The same conversion ``tokens_for`` posts: GPU inference and GPU memory
-        show in their own fields, every other metered name with a rate under
-        ``custom``.
+        GPU inference and GPU memory show in their own fields, every other
+        metered name under ``custom``.
 
         Args:
-            usage: The tree's accumulator, or the usage added to a control.
+            priced: The usage as ``_priced`` converted it for the post.
 
         Returns:
             ``(fields, custom)``: tokens by status field, and by metered name.
         """
-        from ai.account import account
-
-        rates = account.get_billing_rates()
         fields: Dict[str, float] = {}
         custom: Dict[str, float] = {}
-        for name, value in [*usage.timers.items(), *usage.counters.items()]:
-            tokens = float(value) * rates.get(name, 0.0)
-            if tokens <= 0:
-                continue
+        for name, _resource, amount in priced:
             if name == 'gpu_compute':
-                fields['gpu_inference'] = fields.get('gpu_inference', 0.0) + tokens
+                fields['gpu_inference'] = fields.get('gpu_inference', 0.0) + amount
             elif name == 'gpu_memory':
-                fields['gpu_memory'] = fields.get('gpu_memory', 0.0) + tokens
+                fields['gpu_memory'] = fields.get('gpu_memory', 0.0) + amount
             else:
-                custom[name] = custom.get(name, 0.0) + tokens
+                custom[name] = custom.get(name, 0.0) + amount
         return fields, custom
 
-    def _show(self, control: ControlUsage, usage: TraceUsage) -> None:
+    def _show(self, control: ControlUsage, usage: TraceUsage, priced: List[Tuple[str, str, float]]) -> None:
         """
-        Add usage just posted under a control to what the control's own status shows (R107).
+        Add usage just posted under a control to what the control's own status shows (R107), and the task's.
 
-        Usage with no org to charge is charged to nobody and shows nowhere.
+        The amounts are the ones posted (R235). Usage with no org to charge is
+        charged to nobody and shows nowhere.
 
         Args:
             control: The control it was posted under.
             usage: The usage, as posted.
+            priced: The same usage as ``_priced`` converted it for the post.
         """
         if not has_payer(usage):
             return
-        fields, custom = self._status_tokens(usage)
+        fields, custom = self._status_tokens(priced)
         for name, tokens in fields.items():
             control.shown[name] = control.shown.get(name, 0.0) + tokens
+            self._posted_fields[name] = self._posted_fields.get(name, 0.0) + tokens
         for name, tokens in custom.items():
             control.shown_custom[name] = control.shown_custom.get(name, 0.0) + tokens
+            self._posted_custom[name] = self._posted_custom.get(name, 0.0) + tokens
 
     def _post_cpu_share(self, control: ControlUsage, ms: float, rate: float) -> None:
         """
@@ -1242,6 +1262,18 @@ class TaskMetrics:
             1,
         )
         return body
+
+    def all_control_tokens(self) -> Dict[str, Dict[str, Any]]:
+        """
+        What every control still on this engine was charged here, as ``control_tokens`` shows each.
+
+        Read once the final report is through, so a control's status keeps
+        showing its share after the metrics are gone (R234).
+
+        Returns:
+            ``{control_key: TASK_TOKENS body}``.
+        """
+        return {key: self.control_tokens(key) for key in self._controls}
 
     def _open_totals(self) -> Dict[str, Dict[str, float]]:
         """
@@ -1332,10 +1364,11 @@ class TaskMetrics:
                     counters={name: int(value) for name, value in control.counters.items()},
                     billing=control.attribution.billing,
                 )
-                tokens = self.tokens_for(extra)
+                priced = self._priced(extra)
+                tokens = self._by_resource(priced)
                 if tokens:
                     self.usage_sink.post(control.attribution, tokens, requests=0)
-                    self._show(control, extra)
+                    self._show(control, extra, priced)
                 control.timers, control.counters = {}, {}
 
         # Step 3: the engine's own CPU since the last report; before its
@@ -1872,9 +1905,10 @@ class TaskMetrics:
         if claimed:
             self._settle_claim(trace_id, control, usage.control_key)
         if bucket.get('closed'):
-            tokens = self.tokens_for(usage)
+            priced = self._priced(usage)
+            tokens = self._by_resource(priced)
             self.usage_sink.post(usage, tokens)
-            self._show(control, usage)
+            self._show(control, usage, priced)
             for resource, amount in tokens.items():
                 self._attributed[resource] = self._attributed.get(resource, 0.0) + float(amount)
             # Its final split figures stay with its control for the reports to come
@@ -1911,7 +1945,9 @@ class TaskMetrics:
         The same conversion ``_update_tokens`` applies engine-wide: a timer
         or counter bills only against a ``metrics_conversions`` row of its
         own name; GPU inference and memory bill under ``tokens`` like the
-        engine totals, every other metered key under its own resource.
+        engine totals, every other metered key under its own resource. Each
+        metric's amount is rounded to 4 places before the sum (``_priced``),
+        as the status shows it.
 
         Args:
             usage: The tree's accumulator.
@@ -1919,25 +1955,60 @@ class TaskMetrics:
         Returns:
             ``{resource: tokens}`` with only positive entries.
         """
+        return self._by_resource(self._priced(usage))
+
+    @staticmethod
+    def _priced(usage: TraceUsage) -> List[Tuple[str, str, float]]:
+        """
+        Each metered name of one usage at the current rates, rounded as it is posted.
+
+        The one conversion behind both the post (``tokens_for``) and what the
+        status shows of it (``_show``), so a status never shows an amount no
+        post carried (R235): each name's amount is rounded to 4 places, and
+        one that rounds to nothing is charged nothing and shown nowhere. A
+        GPU timer is posted under ``tokens``, every other metered name under
+        its own resource.
+
+        Args:
+            usage: The tree's accumulator, or the usage added to a control.
+
+        Returns:
+            ``[(name, resource, tokens)]``, every amount positive.
+        """
         from ai.account import account
 
         rates = account.get_billing_rates()
-        tokens: Dict[str, float] = {}
+        priced: List[Tuple[str, str, float]] = []
 
-        def _add(resource: str, value: float) -> None:
-            if value > 0:
-                tokens[resource] = round(tokens.get(resource, 0.0) + value, 4)
-
-        for name, ms in usage.timers.items():
+        def _add(name: str, resource: str, value: float) -> None:
             rate = rates.get(name, 0.0)
             if rate <= 0:
-                continue
-            _add('tokens' if name in ('gpu_compute', 'gpu_memory') else name, ms * rate)
+                return
+            amount = round(float(value) * rate, 4)
+            if amount > 0:
+                priced.append((name, resource, amount))
+
+        for name, ms in usage.timers.items():
+            _add(name, 'tokens' if name in ('gpu_compute', 'gpu_memory') else name, ms)
         for name, count in usage.counters.items():
-            rate = rates.get(name, 0.0)
-            if rate > 0:
-                _add(name, count * rate)
-        return tokens
+            _add(name, name, count)
+        return priced
+
+    @staticmethod
+    def _by_resource(priced: List[Tuple[str, str, float]]) -> Dict[str, float]:
+        """
+        The amount posted per resource: the sum of its names' rounded amounts.
+
+        Args:
+            priced: ``_priced``'s list.
+
+        Returns:
+            ``{resource: tokens}``.
+        """
+        amounts: Dict[str, float] = {}
+        for _name, resource, amount in priced:
+            amounts[resource] = round(amounts.get(resource, 0.0) + amount, 4)
+        return amounts
 
     def trace(self, trace_id: int, control_key: str) -> TraceUsage:
         """
