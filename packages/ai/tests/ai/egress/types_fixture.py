@@ -1,0 +1,119 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+The credential types the egress tests run on.
+
+``credential_types.json`` beside this module is ``{type: resolved type}``
+exactly as the engine hands it over (``rocketlib.getCredentialTypes``, the
+shared ``services.credentials.json``): the 22 providers the proxy served
+before the types existed, ported. It was written by the engine; outside the
+engine, tests that need the engine's types patch ``load_credential_types`` to
+read it (:func:`use_fixture_types`). :func:`kind` builds a type of the same
+shape for one test.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Dict, Iterable, List
+
+from ai.egress import credential_types as credential_types_module
+from ai.egress.credential_types import CredentialTypes
+
+#: The fixture: ``{type: resolved type}``, as the engine resolves the shared file.
+FIXTURE = Path(__file__).with_name('credential_types.json')
+
+#: The placement most types use.
+BEARER = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
+
+#: The fields the tests' types hold that are secret.
+SECRET_FIELDS = frozenset({'apikey', 'token', 'signing', 'password'})
+
+
+def fixture_schemas() -> Dict[str, Any]:
+    """The fixture's types, read afresh."""
+    return json.loads(FIXTURE.read_text(encoding='utf-8'))
+
+
+def fixture_types() -> CredentialTypes:
+    """The fixture's types, every one of which must parse."""
+    return CredentialTypes.from_mapping(fixture_schemas(), strict=True)
+
+
+def types_of(**schemas: Dict[str, Any]) -> CredentialTypes:
+    """A table of the given types, every one of which must parse."""
+    return CredentialTypes.from_mapping(schemas, strict=True)
+
+
+def field(name: str, kind: str = 'string') -> Dict[str, Any]:
+    """One expanded field, as the engine resolves a property definition: secret when its name is one."""
+    expanded: Dict[str, Any] = {'name': name, 'path': name, 'type': kind, 'title': name}
+    if name in SECRET_FIELDS:
+        expanded['secret'] = True
+    return expanded
+
+
+def kind(
+    auth: List[Dict[str, Any]],
+    origin: str = '$url',
+    names: Iterable[str] = ('url', 'apikey'),
+    scoped: bool = False,
+    **extra: Any,
+) -> Dict[str, Any]:
+    """
+    A resolved type, as the engine hands one over.
+
+    Args:
+        auth: Where its credential goes.
+        origin: Its origin: the connection's ``url`` by default.
+        names: Its fields' short names.
+        scoped: Whether it holds scopes (a field at ``scopes``).
+        **extra: Its other members (``allow``, ``usage`` ...).
+    """
+    properties = [field(name) for name in names] + ([field('scopes', 'array')] if scoped else [])
+    return {'label': 'Test', 'properties': properties, 'origin': origin, 'auth': auth, **extra}
+
+
+def bearer(origin: str = '$url', **extra: Any) -> Dict[str, Any]:
+    """A type whose key is ``Authorization: Bearer $apikey``, its origin the connection's ``url`` by default."""
+    names = extra.pop('names', None)
+    if names is None:
+        names = ('url', 'apikey') if isinstance(origin, str) and origin.startswith('$') else ('apikey',)
+    return kind(BEARER, origin, names, **extra)
+
+
+def use_fixture_types(monkeypatch: Any) -> CredentialTypes:
+    """
+    Make the engine's types the fixture's, for one test.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+
+    Returns:
+        The table ``credential_types()`` now answers.
+    """
+    schemas = fixture_schemas()
+    monkeypatch.setattr(credential_types_module, 'load_credential_types', lambda: schemas)
+    return credential_types_module.credential_types()

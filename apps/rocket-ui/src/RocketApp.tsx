@@ -64,12 +64,17 @@ import { AGENT_ENABLED } from 'shared/tools/agent/enabled';
 import { registerRocketHostOps } from './ops/hostOps';
 import { registerRocketFsOps } from './ops/fsOps';
 import { registerRocketAppDevOps } from './ops/appdevOps';
+import { registerAgentConnectionsSettings } from 'shared/components/agent-connections';
 
 // This app IS the cloud host: its `host.*` implementations register once at
 // module scope on the root realm's bus (idempotent across remounts).
 registerRocketHostOps();
 registerRocketFsOps();
 registerRocketAppDevOps();
+// Settings › Agent Connections: the shell-owned Settings overlay cannot
+// import shared code, so the cloud host registers the group's section source
+// in the root realm, where every SettingsPage lists it.
+registerAgentConnectionsSettings();
 
 // =============================================================================
 // STYLES

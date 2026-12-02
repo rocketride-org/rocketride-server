@@ -25,9 +25,10 @@
 /**
  * Keyring credential type definitions for the RocketRide TypeScript SDK.
  *
- * A node that reaches an outside service declares a credential type; each
- * person picks one keyring credential per node of a pipeline, and the
- * `.pipe` names none. These are the shapes the `rrext_credentials` command's
+ * A node that reaches an outside service declares a credential type. A
+ * connection is a keyring credential owned by one level (a person, a team or
+ * the org); each level chooses one of its own connections per node of an
+ * agent (a pipeline), and the `.pipe` names none. These are the shapes the `rrext_credentials` command's
  * subcommands take and answer with. No answer here ever carries a secret;
  * only the secret fields a person sends to `create` or `update` do.
  */
@@ -36,7 +37,7 @@
 // CREDENTIAL TYPES
 // =============================================================================
 
-/** Whose credential it is: the person's own, their home team's, or the org's. */
+/** Whose credential it is: the person's own, a team's, or the org's. */
 export type CredentialScope = 'user' | 'team' | 'org';
 
 /** Whether a credential can be used now: an OAuth credential may need a new sign-in. */
@@ -44,10 +45,12 @@ export type CredentialStatus = 'active' | 'disabled' | 'auth_required';
 
 /** A keyring credential as a person may see it: everything but its fields and secret. */
 export interface CredentialSummary {
-	/** The keyring row id; picks point at it, so a rename changes nothing. */
+	/** The keyring row id; choices point at it, so a rename changes nothing. */
 	id: string;
 	/** Whose credential it is. */
 	scope: CredentialScope;
+	/** The owner's id: the person's, the team's (which team) or the org's. */
+	scopeId: string;
 	/** The owner's display name (the person, the team or the org), or its id when the server has no name for it. */
 	scopeName: string;
 	/** The credential type (a provider of the egress catalog, such as `qdrant`). */
@@ -60,29 +63,17 @@ export interface CredentialSummary {
 	status: CredentialStatus;
 }
 
-/** One node's credential for the calling person, as the server resolves it. */
-export interface NodeCredentialState {
-	/** The node's component id in the `.pipe`. */
-	nodeId: string;
-	/** The credential type the node declares. */
-	type: string;
-	/** The credential the person picked for this node, when they picked one (`state` says whether it is usable). */
-	pickId?: string;
-	/** The scopes the node asks for, resolved from its config (empty until approvals arrive). */
-	scopes: string[];
-	/** Picked and usable; nothing usable picked; or picked with scopes beyond the approval. */
-	state: 'satisfied' | 'missing' | 'scope_upgrade';
-}
-
 /** What adding a credential sends: non-secret fields and secret fields apart. */
 export interface CreateCredentialParams {
 	/** The credential type. */
 	type: string;
-	/** Whose credential it becomes: `team` is the caller's home team, `org` their org. */
+	/** Whose credential it becomes: the caller, a team they administer, or their org. */
 	scope: CredentialScope;
+	/** For `team`: the team, one the caller administers; their home team when omitted. */
+	teamId?: string;
 	/** The name people choose it by. */
 	name: string;
-	/** The non-secret fields, keyed by the field's path. */
+	/** The non-secret fields, keyed by the field's path; for a type with scopes, `scopes` among them is what the connection allows. */
 	fields?: Record<string, unknown>;
 	/** The secret fields, keyed by the field's path, each non-empty; the keyring seals them together. */
 	secretFields: Record<string, string>;
@@ -92,23 +83,25 @@ export interface CreateCredentialParams {
 
 /** A credential as the person's credential list shows it: the summary, its non-secret fields, and whether they may change it. */
 export interface CredentialRecord extends CredentialSummary {
-	/** The non-secret fields, keyed by the field's path. */
+	/** The non-secret fields, keyed by the field's path; for a type with scopes they also hold them, as `scopes`. */
 	fields: Record<string, unknown>;
-	/** The scopes the credential holds (an OAuth grant's, a key's tier). */
+	/** What the credential allows: scope names and targets (a collection's name). */
 	scopes: string[];
 	/** When it was added, ISO 8601 in UTC, or null when the keyring does not know. */
 	createdAt: string | null;
 	/** When it last changed, ISO 8601 in UTC, or null when the keyring does not know. */
 	updatedAt: string | null;
-	/** Whether the person may change or delete it: their own always, their home team's as its team admin, the org's as an org admin. */
+	/** Whether the person may change or delete it: their own always, a team's as its team admin, the org's as an org admin. */
 	canEdit: boolean;
+	/** How many node choices (any level's, in any agent) name it; `list` answers it. */
+	usedBy?: number;
 }
 
 /** Which of the person's credentials a list answers: each filter is optional. */
 export interface CredentialListFilter {
 	/** Only credentials of this type. */
 	type?: string;
-	/** Only the person's own, their home team's or the org's. */
+	/** Only the person's own, their teams' or the org's. */
 	scope?: CredentialScope;
 	/** Only credentials in this status. */
 	status?: CredentialStatus;
@@ -118,7 +111,7 @@ export interface CredentialListFilter {
 export interface UpdateCredentialParams {
 	/** A new name. */
 	name?: string;
-	/** New non-secret fields, replacing the old. */
+	/** New non-secret fields, replacing the old; for a type with scopes, `scopes` among them replaces what it allows. */
 	fields?: Record<string, unknown>;
 	/** New secret fields, replacing the old, each non-empty; the keyring seals them together. */
 	secretFields?: Record<string, string>;
@@ -140,4 +133,87 @@ export interface CredentialTestResult {
 	available?: boolean;
 	/** What the test found or why it failed, in words a person reads. */
 	message?: string;
+}
+
+// =============================================================================
+// AGENT CONNECTIONS
+// =============================================================================
+
+/** A team, as the Agent Connections screens name it. */
+export interface ConnectionsTeam {
+	/** The team's id. */
+	id: string;
+	/** Its display name, or its id when the server has no name for it. */
+	name: string;
+}
+
+/** Who the person is to the Agent Connections screens (`context`). */
+export interface ConnectionsContext {
+	/** The person. */
+	user: { id: string; name: string };
+	/** Their home team, whose choices their runs fall back to; null without one. */
+	homeTeam: ConnectionsTeam | null;
+	/** The teams they administer, in their team order. */
+	teamsAdministered: ConnectionsTeam[];
+	/** The workspace (the org). */
+	workspace: { id: string; name: string };
+	/** Whether they administer the workspace. */
+	workspaceAdmin: boolean;
+}
+
+/** A credential type: what a connection of it is made of (`types`). */
+export interface CredentialTypeInfo {
+	/** The type's id (`qdrant`). */
+	type: string;
+	/** Its display name (`Qdrant`). */
+	label: string;
+	/** A sentence for people. */
+	description: string;
+	/** Its resolved property definitions, each with its `name` and `path`; `secret` is true on a secret one. */
+	fields: Record<string, unknown>[];
+}
+
+/** One level, addressed: a team level names its team. */
+export type ConnectionLevel = { kind: 'user' } | { kind: 'team'; teamId: string } | { kind: 'org' };
+
+/** The choices made for one node, by level: connection ids. A level absent here chose none. */
+export interface NodeChoices {
+	/** The person's own choice. */
+	user?: string;
+	/** Each team's choice, by team id: their home team's and those of the teams they administer. */
+	teams: Record<string, string>;
+	/** The workspace's choice. */
+	org?: string;
+}
+
+/** One level's change to one node's choice (`choose`). */
+export interface NodeChoiceChange {
+	/** The level whose choice changes. */
+	level: ConnectionLevel;
+	/** One of that level's own connections, or null to clear its choice. */
+	connectionId: string | null;
+}
+
+/** One node of an agent that needs a connection. */
+export interface AgentNode {
+	/** The node's component id in the `.pipe`. */
+	nodeId: string;
+	/** Its display title, or its id when none is recorded. */
+	title: string;
+	/** The credential type it declares. */
+	type: string;
+	/** What it needs, resolved from its config: scope names and targets (a collection's name); a connection must allow each. */
+	scopes: string[];
+	/** The choices made for it. */
+	choices: NodeChoices;
+}
+
+/** An agent (a pipeline) with the nodes that need a connection (`agents`). */
+export interface AgentConnections {
+	/** The agent's key, as its run reads its choices. */
+	key: string;
+	/** Its display name, or its key when none is recorded. */
+	name: string;
+	/** Its credentialed nodes, in pipeline order. */
+	nodes: AgentNode[];
 }

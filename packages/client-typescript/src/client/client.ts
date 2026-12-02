@@ -3965,12 +3965,14 @@ export class RocketRideClient extends DAPClient {
 
 	/**
 	 * Lazily-initialised credentials API namespace: the signed-in person's
-	 * keyring, picking a credential per node and managing their credentials.
+	 * keyring, choosing a connection per node at each level and managing
+	 * their connections.
 	 *
 	 * @example
 	 * ```typescript
-	 * const usable = await client.credentials.usable('qdrant');
-	 * await client.credentials.pick(projectId, 'qdrant_1', usable[0].id);
+	 * const [agent] = await client.credentials.agents();
+	 * const [mine] = await client.credentials.list({ scope: 'user' });
+	 * await client.credentials.choose(agent.key, 'qdrant_1', [{ level: { kind: 'user' }, connectionId: mine.id }]);
 	 * ```
 	 */
 	get credentials(): CredentialsApi {

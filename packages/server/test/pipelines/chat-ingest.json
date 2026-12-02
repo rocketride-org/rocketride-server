@@ -94,9 +94,7 @@
       "config": {
         "profile": "local",
         "local": {
-          "collection": "ROCKETRIDE",
-          "host": "localhost",
-          "port": 6333
+          "collection": "ROCKETRIDE"
         }
       },
       "input": [
@@ -112,9 +110,7 @@
       "config": {
         "profile": "local",
         "local": {
-          "collection": "ROCKETRIDE",
-          "host": "localhost",
-          "port": 6333
+          "collection": "ROCKETRIDE"
         }
       },
       "input": [

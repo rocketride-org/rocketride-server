@@ -40,18 +40,22 @@ from httpx_ws import WebSocketDisconnect, WebSocketUpgradeError, connect_ws
 from websockets.sync.client import connect as ws_connect
 from websockets.sync.server import serve as ws_serve
 
-from ai.egress.catalog import Catalog, Placement, Provider
 from ai.egress.core import ProxyCore
 from ai.egress.http_relay import create_http_app, create_upstream_client
 from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
 from ai.egress.label import Label
 from ai.egress.ws_relay import install_websocket_relay, sendable_close_code
 
+from .types_fixture import bearer, kind, types_of
+
 HEX = '0123456789abcdef0123456789abcdef'
 OTHER = 'fedcba9876543210fedcba9876543210'
 REVOCABLE = '00112233445566778899aabbccddeeff'
 LABEL = str(Label(HEX, 'work'))
 TOKEN = 'engine-token-1'
+# The connection's two secret fields, told apart so a test sees which one a placement wrote
+APIKEY = 'sk-REAL'  # gitleaks:allow (a fixture: the key a handshake type writes into its bearer header)
+BOT_TOKEN = 'bot-REAL'  # gitleaks:allow (a fixture: the token a frame type writes into IDENTIFY and RESUME)
 
 
 def _upstream(state):
@@ -59,6 +63,8 @@ def _upstream(state):
 
     @app.websocket('/v1/realtime')
     async def realtime(ws: WebSocket):
+        # every socket that reaches it, so a test can show one never did
+        state['reached'].append(ws.scope['raw_path'])
         offered = ws.scope.get('subprotocols') or []
         await ws.accept(subprotocol=offered[0] if offered else None)
         await ws.send_text(json.dumps({'headers': dict(ws.headers), 'query': ws.url.query}))
@@ -87,7 +93,10 @@ def _upstream(state):
         await ws.send_text(json.dumps(seen))
         await ws.close()
 
+    # /blocked and /open: the scoped gateway's connect URLs, one its deny rule names
     @app.websocket('/gateway')
+    @app.websocket('/blocked/{rest:path}')
+    @app.websocket('/open/{rest:path}')
     async def gateway(ws: WebSocket):
         await ws.accept()
         while True:
@@ -110,7 +119,7 @@ def _vanish(ws):
 def stack():
     core = ProxyCore(workers=2, name='egress-ws-test')
     core.start()
-    state = {'frames': [], 'closes': {}, 'granted': {HEX, REVOCABLE}}
+    state = {'frames': [], 'closes': {}, 'granted': {HEX, REVOCABLE}, 'reached': []}
     upstream = core.add_http_app('upstream', _upstream(state), '127.0.0.1')
     origin = f'http://127.0.0.1:{upstream.port}'
     vanishing = ws_serve(_vanish, '127.0.0.1', 0)
@@ -125,36 +134,70 @@ def stack():
         async def grant(self, engine, label, provider):
             if label.control not in state['granted'] or label.account not in ('work', 'elsewhere'):
                 raise IdentityError(403, 'not_granted', 'no')
-            # 'elsewhere' is an account that names its own origin
+            # 'elsewhere' is an account that names its own origin; every grant
+            # holds the target docs, which the scoped gateway's deny rule names
             where = 'https://elsewhere.example' if label.account == 'elsewhere' else origin
-            return Grant(label.control_id, label.account, provider, where, 'sk-REAL')
+            secrets = {'apikey': APIKEY, 'token': BOT_TOKEN}
+            return Grant(label.control_id, label.account, provider, where, secrets, targets=('docs',))
 
-    catalog = Catalog(
-        [
-            Provider('realtime', Placement('header', 'authorization', 'Bearer ')),
-            Provider('gw', Placement('frame', '/d/token', when=(('/op', (2, 6)),)), origin=origin),
-            Provider(
-                'vanishing',
-                Placement('frame', '/d/token', when=(('/op', (2,)),)),
-                origin=f'http://127.0.0.1:{vanishing.socket.getsockname()[1]}',
-            ),
-        ]
+    def frame(*ops):
+        return {'type': 'frame', 'pointer': '/d/token', 'when': {'/op': list(ops)}, 'value': '$token'}
+
+    types = types_of(
+        realtime=bearer(),
+        # the same API, its connect URL held to one path
+        locked=bearer(allow=[{'url': '^/v1/realtime$', 'method': 'GET'}]),
+        # the same API, its connect URL refused: what a decoded path would slip past
+        realtime_denied=bearer(deny=[{'url': '^/v1/realtime$'}]),
+        # header rules on the bearer slot, whose engine value the relay replaces with the key
+        sent_key_allowed=bearer(allow=[{'url': '^/', 'header': {'authorization': f'^Bearer {APIKEY}$'}}]),
+        placeholder_allowed=bearer(allow=[{'url': '^/', 'header': {'authorization': '^Bearer placeholder$'}}]),
+        placeholder_denied=bearer(deny=[{'header': {'authorization': '^Bearer placeholder$'}}]),
+        sent_key_denied=bearer(deny=[{'header': {'authorization': f'^Bearer {APIKEY}$'}}]),
+        gw=kind([frame(2, 6)], origin, ('token',)),
+        # a gateway whose deny rule names the grant's targets: its handshake has
+        # no grant, so the rule can only hold once a frame's grant is known
+        scopedgw=kind(
+            [frame(2, 6)],
+            origin,
+            ('token',),
+            scoped=True,
+            allow=[{'url': '^/'}],
+            deny=[{'url': '^/blocked/($scopes)(/|$)'}],
+        ),
+        vanishing=kind([frame(2)], f'http://127.0.0.1:{vanishing.socket.getsockname()[1]}', ('token',)),
     )
 
     async def make_clients():
-        return create_upstream_client(http2=False), create_upstream_client(http2=False)
+        return (
+            create_upstream_client(http2=False),
+            create_upstream_client(http2=False),
+            create_upstream_client(http2=False, public_only=True),
+        )
 
     # the WebSocket relay asks through a cache, so a forget can be seen reaching an open socket
     cached = CachedIdentity(Identity())
-    http_client, ws_client = core.call(make_clients(), 5)
-    app = create_http_app(identity=Identity(), catalog=catalog, client=http_client)
-    install_websocket_relay(app, identity=cached, catalog=catalog, client=ws_client)
+    http_client, ws_client, public_client = core.call(make_clients(), 5)
+    app = create_http_app(identity=Identity(), types=types, client=http_client)
+    install_websocket_relay(app, identity=cached, types=types, client=ws_client)
     proxy = core.add_http_app('http', app, '127.0.0.1')
+    # the same relay over a client that checks every destination, as the
+    # cloud's proxy runs: the stand-in provider's ws://127.0.0.1 is refused
+    public_app = FastAPI()
+    install_websocket_relay(public_app, identity=cached, types=types, client=public_client)
+    public = core.add_http_app('public', public_app, '127.0.0.1')
     try:
-        yield {'proxy': f'http://127.0.0.1:{proxy.port}', 'state': state, 'core': core, 'identity': cached}
+        yield {
+            'proxy': f'http://127.0.0.1:{proxy.port}',
+            'public': f'http://127.0.0.1:{public.port}',
+            'state': state,
+            'core': core,
+            'identity': cached,
+        }
     finally:
         core.call(http_client.aclose(), 5)
         core.call(ws_client.aclose(), 5)
+        core.call(public_client.aclose(), 5)
         vanishing.shutdown()
         core.stop()
 
@@ -180,7 +223,7 @@ def test_a_handshake_key_is_written_into_the_upstream_handshake(stack):
             assert ws.receive_text() == 'echo:hello'
             ws.send_bytes(b'\x00\x01')
             assert ws.receive_bytes() == b'echo:\x00\x01'
-    assert seen['headers']['authorization'] == 'Bearer sk-REAL'
+    assert seen['headers']['authorization'] == f'Bearer {APIKEY}'
     assert 'x-rr-credential' not in seen['headers'] and 'x-rr-engine' not in seen['headers']
     assert seen['query'] == 'model=gpt-realtime'
 
@@ -191,6 +234,17 @@ def test_an_escaped_path_reaches_the_provider_as_the_engine_sent_it(stack):
         with connect_ws(f'{stack["proxy"]}/ws/realtime/raw/a%2Fb%3Fc?x=1', client, headers=_hooks()) as ws:
             seen = json.loads(ws.receive_text())
     assert seen == {'raw_path': '/raw/a%2Fb%3Fc', 'query': 'x=1'}
+
+
+def test_a_header_byte_above_0x7f_reaches_the_provider_as_the_engine_sent_it(stack):
+    # the server reads a header's bytes as latin-1, and httpx writes a str value
+    # in ASCII: handed over as text, this handshake failed with a 500
+    headers = httpx.Headers([*_hooks().items(), (b'x-note', b'caf\xe9')])
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/realtime/v1/realtime', client, headers=headers) as ws:
+            seen = json.loads(ws.receive_text())
+    assert seen['headers']['x-note'] == 'caf\xe9'
+    assert seen['headers']['authorization'] == f'Bearer {APIKEY}'
 
 
 def test_a_provider_that_vanishes_is_closed_to_the_engine_with_1011(stack):
@@ -249,13 +303,115 @@ def test_the_providers_close_code_reaches_the_engine(stack):
     'headers', [_hooks(token='stolen'), _hooks(label=None), _hooks(label=str(Label(OTHER, 'work')))]
 )
 def test_a_handshake_that_does_not_check_out_is_refused_before_the_provider(stack, headers):
+    # httpx-ws raises WebSocketUpgradeError from the connect itself when the
+    # answer is not a 101, so a socket that opened and then closed fails here
     with httpx.Client() as client:
-        with pytest.raises((WebSocketUpgradeError, WebSocketDisconnect)):
+        with pytest.raises(WebSocketUpgradeError) as refused:
             with connect_ws(f'{stack["proxy"]}/ws/realtime/v1/realtime', client, headers=headers) as ws:
                 ws.receive_text()
+    assert refused.value.response.status_code == 403
 
 
-def test_a_frame_key_goes_only_into_the_frames_and_pointer_the_catalog_names(stack):
+# Starlette routes on the decoded path, so an escaped letter in the type's name
+# still finds the type; read decoded, a %3F or %23 would be a literal "?" or
+# "#" the rules judge as path while the upstream reads a query or a fragment,
+# and /v1/realtime would slip past realtime_denied's deny rule
+@pytest.mark.parametrize(
+    'path',
+    ['/ws/%72ealtime/v1/realtime', '/ws/%72ealtime_denied/v1/realtime%3Fx', '/ws/%72ealtime_denied/v1/realtime%23x'],
+)
+def test_an_escaped_type_name_is_refused_before_the_provider(stack, path):
+    reached = list(stack['state']['reached'])
+    with httpx.Client() as client:
+        with pytest.raises(WebSocketUpgradeError) as refused:
+            with connect_ws(f'{stack["proxy"]}{path}', client, headers=_hooks()) as ws:
+                ws.receive_text()
+    assert refused.value.response.status_code == 403
+    assert stack['state']['reached'] == reached
+
+
+def test_a_literal_hash_in_the_path_is_refused_before_the_provider(stack):
+    # a client strips a fragment, so the request line is written by hand: the
+    # rules would see /v1/realtime#x, which the deny rule does not match, and
+    # the upstream URL's fragment would be dropped, reaching /v1/realtime
+    reached = list(stack['state']['reached'])
+    host, port = stack['proxy'].removeprefix('http://').split(':')
+    hooks = ''.join(f'{name}: {value}\r\n' for name, value in _hooks().items())
+    request = (
+        'GET /ws/realtime_denied/v1/realtime#x HTTP/1.1\r\n'
+        f'Host: {host}:{port}\r\n'
+        'Upgrade: websocket\r\nConnection: Upgrade\r\n'
+        # RFC 6455's own sample nonce, not a secret
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n'  # gitleaks:allow
+        f'{hooks}\r\n'
+    )
+    with socket.create_connection((host, int(port)), timeout=10) as raw:
+        raw.sendall(request.encode('ascii'))
+        status = raw.recv(4096).split(b'\r\n', 1)[0]
+    assert status.split(b' ')[1] == b'403'
+    assert stack['state']['reached'] == reached
+
+
+# a handshake type, and a frame type whose socket opens before any grant
+@pytest.mark.parametrize('path, label', [('/ws/realtime/v1/realtime', LABEL), ('/ws/gw/gateway', None)])
+def test_a_refused_destination_refuses_the_handshake_before_the_provider(stack, path, label):
+    close = stack['state']['closes']['refused'] = {'event': threading.Event(), 'code': None}
+    with httpx.Client() as client:
+        with pytest.raises(WebSocketUpgradeError) as refused:
+            with connect_ws(f'{stack["public"]}{path}?tag=refused', client, headers=_hooks(label=label)) as ws:
+                ws.receive_text()
+    # a controlled refusal (a 403, as the HTTP lane's destination_refused), never an error
+    assert refused.value.response.status_code == 403
+    # the provider never saw a socket
+    assert not close['event'].wait(0.5)
+
+
+def test_a_connect_url_the_type_allows_opens(stack):
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/locked/v1/realtime', client, headers=_hooks()) as ws:
+            seen = json.loads(ws.receive_text())
+    assert seen['headers']['authorization'] == f'Bearer {APIKEY}'
+
+
+@pytest.mark.parametrize('path', ['/raw/x', '/v1/realtime/more', '/v1/realtime%2F', '/v1//realtime'])
+def test_a_connect_url_the_type_does_not_allow_is_refused_before_the_provider(stack, path):
+    # the upgrade is answered 403 before any socket is accepted: httpx-ws raises
+    # WebSocketUpgradeError from the connect itself, never a disconnect from inside
+    with httpx.Client() as client:
+        with pytest.raises(WebSocketUpgradeError) as refused:
+            with connect_ws(f'{stack["proxy"]}/ws/locked{path}', client, headers=_hooks()) as ws:
+                ws.receive_text()
+    assert refused.value.response.status_code == 403
+
+
+# the engine sends "Bearer placeholder" in the bearer slot; the rules see "Bearer <key>"
+@pytest.mark.parametrize('provider', ['sent_key_allowed', 'placeholder_denied'])
+def test_a_header_rule_judges_the_key_sent_so_the_handshake_opens(stack, provider):
+    with httpx.Client() as client:
+        with connect_ws(
+            f'{stack["proxy"]}/ws/{provider}/v1/realtime',
+            client,
+            headers={**_hooks(), 'authorization': 'Bearer placeholder'},
+        ) as ws:
+            seen = json.loads(ws.receive_text())
+    assert seen['headers']['authorization'] == f'Bearer {APIKEY}'
+
+
+@pytest.mark.parametrize('provider', ['placeholder_allowed', 'sent_key_denied'])
+def test_a_header_rule_judges_the_key_sent_so_the_handshake_is_refused(stack, provider):
+    # an allow rule the engine's own value would meet, or a deny rule only the key meets
+    with httpx.Client() as client:
+        with pytest.raises(WebSocketUpgradeError) as refused:
+            with connect_ws(
+                f'{stack["proxy"]}/ws/{provider}/v1/realtime',
+                client,
+                headers={**_hooks(), 'authorization': 'Bearer placeholder'},
+            ) as ws:
+                ws.receive_text()
+    assert refused.value.response.status_code == 403
+
+
+def test_a_frame_key_goes_only_into_the_frames_and_pointer_the_type_names(stack):
     frames = stack['state']['frames']
     frames.clear()
     identify = {'op': 2, 'd': {'token': LABEL, 'properties': {'note': LABEL}}}
@@ -269,8 +425,9 @@ def test_a_frame_key_goes_only_into_the_frames_and_pointer_the_catalog_names(sta
             ws.send_text('not json')
             assert ws.receive_text() == 'ack'
     sent_identify, sent_heartbeat, sent_text = (json.loads(frames[0]), json.loads(frames[1]), frames[2])
-    assert sent_identify['d']['token'] == 'sk-REAL'
-    # the same label elsewhere in the same frame, and in a frame the catalog does not name, stays a label
+    # the type's $token: the connection's token, never its apikey
+    assert sent_identify['d']['token'] == BOT_TOKEN
+    # the same label elsewhere in the same frame, and in a frame the type does not name, stays a label
     assert sent_identify['d']['properties']['note'] == LABEL
     assert sent_heartbeat['d']['token'] == LABEL
     assert sent_text == 'not json'
@@ -327,5 +484,34 @@ def test_a_revoked_grant_stops_the_next_identify_on_an_open_socket(stack):
             with pytest.raises(WebSocketDisconnect) as closed:
                 ws.receive_text()
     assert closed.value.code == 1008
-    # both frames before the revocation carried the key; the one after it was never sent
-    assert [json.loads(frame)['d']['token'] for frame in frames] == ['sk-REAL', 'sk-REAL']
+    # both frames before the revocation (IDENTIFY, RESUME) carried the token; the one after it was never sent
+    assert [json.loads(frame)['d']['token'] for frame in frames] == [BOT_TOKEN, BOT_TOKEN]
+
+
+def test_a_frame_grant_whose_targets_a_deny_rule_names_closes_the_socket_unsent(stack):
+    # the handshake has no grant, so the deny rule naming $scopes is left out
+    # and the socket opens at /blocked/docs; IDENTIFY's grant holds docs, which
+    # the rule then names, so the key is never written and the socket closes
+    frames = stack['state']['frames']
+    frames.clear()
+    identify = json.dumps({'op': 2, 'd': {'token': LABEL}})
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/scopedgw/blocked/docs', client, headers=_hooks(label=None)) as ws:
+            ws.send_text(identify)
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_text()
+    assert (closed.value.code, closed.value.reason) == (1008, 'request_not_allowed')
+    assert frames == []
+
+
+# a path outside the deny rule, and one inside its prefix naming a target the grant does not hold
+@pytest.mark.parametrize('path', ['/open/docs', '/blocked/other'])
+def test_a_frame_grant_whose_targets_no_deny_rule_names_gets_its_key(stack, path):
+    frames = stack['state']['frames']
+    frames.clear()
+    identify = json.dumps({'op': 2, 'd': {'token': LABEL}})
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/scopedgw{path}', client, headers=_hooks(label=None)) as ws:
+            ws.send_text(identify)
+            assert ws.receive_text() == 'ack'
+    assert [json.loads(frame)['d']['token'] for frame in frames] == [BOT_TOKEN]

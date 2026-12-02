@@ -30,6 +30,7 @@ from .engine import configureLogger
 from .engine import debug
 from .engine import error
 from .engine import expand
+from .engine import getCredentialTypes
 from .engine import getServiceDefinition
 from .engine import getServiceDefinitions
 from .engine import getServiceSchema
@@ -134,6 +135,7 @@ __all__ = [
     'freeze_caller',
     'GatewayError',
     'getObject',
+    'getCredentialTypes',
     'getServiceDefinition',
     'getServiceDefinitions',
     'getServiceSchema',

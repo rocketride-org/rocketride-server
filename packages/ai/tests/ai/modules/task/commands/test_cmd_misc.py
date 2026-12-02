@@ -540,17 +540,18 @@ async def test_on_rrext_validate_moves_a_stored_secret_into_secure_parameters():
     branch_secret = 'kb-1'
     unselected_secret = 'ku-1'
     root_secret = 'kr-1'
+    # milvus: a store whose key is its own config, under its cloud branch (qdrant's is its connection's)
     pipeline = {
         'source': 'q1',
         'components': [
             {
                 'id': 'q1',
-                'provider': 'qdrant',
-                'config': {'profile': 'cloud', 'cloud': {'host': 'https://x.cloud.qdrant.io', 'apikey': branch_secret}},
+                'provider': 'milvus',
+                'config': {'profile': 'cloud', 'cloud': {'host': 'https://x.zillizcloud.com', 'apikey': branch_secret}},
             },
             {
                 'id': 'q2',
-                'provider': 'qdrant',
+                'provider': 'milvus',
                 'config': {'profile': 'local', 'local': {'host': 'localhost'}, 'cloud': {'apikey': unselected_secret}},
             },
             {'id': 'd1', 'provider': 'tool_deepl', 'config': {'apikey': root_secret, 'targetLang': 'DE'}},
@@ -565,11 +566,11 @@ async def test_on_rrext_validate_moves_a_stored_secret_into_secure_parameters():
     for secret in (branch_secret, unselected_secret, root_secret):
         assert secret not in json.dumps(body), f'{secret} is in plaintext somewhere in the response'
 
-    qdrant, unselected, deepl = (c['config'] for c in body['pipeline']['components'])
-    assert 'apikey' not in qdrant['cloud'], 'the branch secret must leave its stored position'
-    assert qdrant['secureParameters']['secure'] == ['cloud.apikey'], 'registered and reported by its stored path'
-    assert isinstance(qdrant['secureParameters']['token'], str) and qdrant['secureParameters']['token']
-    assert qdrant['cloud']['host'] == 'https://x.cloud.qdrant.io', 'plain leaves stay where they are'
+    keyed, unselected, deepl = (c['config'] for c in body['pipeline']['components'])
+    assert 'apikey' not in keyed['cloud'], 'the branch secret must leave its stored position'
+    assert keyed['secureParameters']['secure'] == ['cloud.apikey'], 'registered and reported by its stored path'
+    assert isinstance(keyed['secureParameters']['token'], str) and keyed['secureParameters']['token']
+    assert keyed['cloud']['host'] == 'https://x.zillizcloud.com', 'plain leaves stay where they are'
     assert 'apikey' not in unselected['cloud'], 'a secret under the unselected branch block is a stored secret too'
     assert unselected['secureParameters']['secure'] == ['cloud.apikey']
     assert 'apikey' not in deepl, 'the root secret must leave its stored position'
@@ -2158,6 +2159,105 @@ async def test_on_rrext_convert_refuses_a_payload_without_components():
     conn = _make_conn()
     with pytest.raises(ValueError):
         await MiscCommands.on_rrext_convert(conn, {'arguments': {'pipeline': {'version': 1, 'component': {}}}})
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_records_the_pipelines_requirements_under_its_dev_key(monkeypatch):
+    """A validated dev pipeline's credentialed nodes are recorded for the connections screens, under the key its run reads."""
+    recorded = []
+
+    async def record(org_id, key, nodes, user_id=None):
+        recorded.append((org_id, key, nodes, user_id))
+
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})
+    monkeypatch.setattr(cmd_misc, 'record_requirements', record)
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline, env: [{'node_id': 'qdrant_1', 'env': env}])
+    conn = _validate_conn(monkeypatch, env={'ROCKETRIDE_X': '1'})
+    info = conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
+    component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {}}
+    pipeline = {'project_id': 'docBrain', 'source': 'qdrant_1', 'components': [component]}
+
+    await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+
+    # For the caller: a dev pipeline is theirs alone to see
+    assert recorded == [('org-1', 'dev:docBrain', [{'node_id': 'qdrant_1', 'env': {'ROCKETRIDE_X': '1'}}], 'user-1')]
+
+    # No project id, one that is no segment, the single-component form, nobody signed in, or no person: nothing is recorded
+    recorded.clear()
+    for payload, who in (
+        ({'source': 'qdrant_1', 'components': [component]}, info),
+        ({**pipeline, 'project_id': 'doc.Brain'}, info),
+        ({'version': 1, 'component': component}, info),
+        (pipeline, None),
+        (pipeline, SimpleNamespace(userId='', devTeam='team-1', organization={'id': 'org-1'})),
+    ):
+        conn._account_info = who
+        await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': payload}})
+    assert recorded == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'replacement, kept',
+    [
+        # Another person, or the same person in another org: nothing is recorded, for either
+        (SimpleNamespace(userId='user-2', devTeam='team-1', organization={'id': 'org-1'}), False),
+        (SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-2'}), False),
+        # A refresh of the same person's session in the same org: still theirs
+        (SimpleNamespace(userId='user-1', devTeam='team-9', organization={'id': 'org-1'}), True),
+    ],
+    ids=['another person', 'another org', 'the same person refreshed'],
+)
+async def test_on_rrext_validate_records_requirements_only_for_the_session_that_resolved_them(
+    monkeypatch, replacement, kept
+):
+    """A sign-in that replaces the session while validation awaits never gets the earlier person's requirements."""
+    recorded = []
+
+    async def record(org_id, key, nodes, user_id=None):
+        recorded.append((org_id, key, nodes, user_id))
+
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})
+    monkeypatch.setattr(cmd_misc, 'record_requirements', record)
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline, env: [{'node_id': 'qdrant_1', 'env': env}])
+    conn = _validate_conn(monkeypatch)
+    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
+
+    # The environment is user-1's; while it is read, the connection signs in again
+    async def merged_then_replaced(user_id, org_id, team_id):
+        conn._account_info = replacement
+        return {'ROCKETRIDE_X': f'of-{user_id}'}
+
+    from ai.account import account
+
+    monkeypatch.setattr(account, 'get_merged_env', merged_then_replaced)
+    component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {}}
+    pipeline = {'project_id': 'docBrain', 'source': 'qdrant_1', 'components': [component]}
+
+    await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+
+    expected = [('org-1', 'dev:docBrain', [{'node_id': 'qdrant_1', 'env': {'ROCKETRIDE_X': 'of-user-1'}}], 'user-1')]
+    assert recorded == (expected if kept else [])
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_answers_even_when_the_requirements_cannot_be_read(monkeypatch):
+    def failing(pipeline, env):
+        raise RuntimeError('a service that does not parse')
+
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', failing)
+    conn = _validate_conn(monkeypatch, env={})
+    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
+    pipeline = {
+        'project_id': 'docBrain',
+        'source': 'a',
+        'components': [{'id': 'a', 'provider': 'webhook', 'config': {}}],
+    }
+
+    reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+
+    assert reply['body']['errors'] == []
 
 
 def test_the_monitor_label_names_a_pinned_runs_version():

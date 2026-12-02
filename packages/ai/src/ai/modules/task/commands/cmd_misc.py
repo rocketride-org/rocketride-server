@@ -53,7 +53,8 @@ from ai.common.node_config import node_schema, resolve_node_config
 from ai.common.parameters import validate_parameters
 from ai.common.list_rows import paginate_rows
 from ai.account.models import resolve_run_permissions
-from ..address import in_endpoint_scope
+from ..address import SEGMENT_PATTERN, in_endpoint_scope
+from ..task_credentials import dev_pipeline_key, pipeline_requirements, record_requirements
 from ..task_convert import convert_pipeline
 from ..pipeline import (
     MultipleSourcesError,
@@ -90,6 +91,27 @@ def _submitted_ids(resolved: Any, submitted: Any) -> Dict[str, Any]:
         if isinstance(after, dict) and isinstance(before, dict) and isinstance(after.get('id'), str):
             ids[after['id']] = before.get('id')
     return ids
+
+
+def _session_identity(info: Any) -> Tuple[str, str]:
+    """
+    Whose a session is, as validation reads it: ``(user id, org id)``.
+
+    The same reading builds a validation's merged environment and later
+    checks the connection still has that session, so requirements resolved
+    from one person's environment are never recorded for another.
+
+    Args:
+        info: The connection's ``_account_info``, or None.
+
+    Returns:
+        The person's and their org's ids; '' for one the session lacks.
+    """
+    if not info:
+        return '', ''
+    org = getattr(info, 'organization', None)
+    org_id = (org.get('id', '') if isinstance(org, dict) else getattr(org, 'id', '')) if org else ''
+    return str(getattr(info, 'userId', '') or ''), str(org_id or '')
 
 
 def _template_message(substituted: Dict[str, str], kind: str) -> str:
@@ -394,23 +416,22 @@ class MiscCommands(DAPConn):
                 elif not conversion.errors:
                     conversion = None
 
-            # Build merged environment for variable resolution (same as execute)
+            # Build merged environment for variable resolution (same as execute),
+            # and keep whose session built it: the requirements recorded below
+            # are recorded for that identity or not at all
             merged_env: Dict[str, str] = {}
-            if hasattr(self, '_account_info') and self._account_info:
-                # Determine org and team IDs from account info
-                org_id = ''
+            info = getattr(self, '_account_info', None)
+            identity = _session_identity(info)
+            if info:
                 # The dev team's environment layer — one of devTeam's two
                 # legitimate jobs (billing being the other).
-                team_id = getattr(self._account_info, 'devTeam', '') or ''
-                org = getattr(self._account_info, 'organization', None)
-                if org:
-                    org_id = org.get('id', '') if isinstance(org, dict) else getattr(org, 'id', '')
+                team_id = getattr(info, 'devTeam', '') or ''
 
                 # Layer org → team → user secrets on top
                 merged_env.update(
                     await account.get_merged_env(
-                        user_id=self._account_info.userId,
-                        org_id=org_id,
+                        user_id=info.userId,
+                        org_id=identity[1],
                         team_id=team_id,
                     )
                 )
@@ -554,6 +575,13 @@ class MiscCommands(DAPConn):
                 data['conversion'] = list(conversion.warnings)
                 if conversion.errors:
                     data['errors'] = list(data.get('errors') or []) + list(conversion.errors)
+
+            # What the pipeline's credentialed nodes need, recorded for the
+            # Agent Connections screens under the key its dev run reads its
+            # choices under; the single-component form names no pipeline
+            if 'components' in submitted:
+                await self._record_validated_requirements(submitted, merged_env, identity)
+
             # Return the results
             return self.build_response(request, body=data)
 
@@ -565,6 +593,50 @@ class MiscCommands(DAPConn):
             if substituted:
                 raise RuntimeError(message) from None
             raise
+
+    async def _record_validated_requirements(
+        self, pipeline: Dict[str, Any], env: Dict[str, str], identity: Tuple[str, str]
+    ) -> None:
+        """
+        Record a validated dev pipeline's credential requirements in the keyring.
+
+        Only for a signed-in caller with an org, and a pipeline that names
+        its ``project_id``: the key is the one its dev run reads its choices
+        under (``task_credentials.dev_pipeline_key``). They are recorded for
+        the caller, who alone is shown them (``rrext_credentials``
+        ``agents``): a dev pipeline is one person's unpublished work. The
+        caller is the identity whose session built ``env``; a connection
+        that signed in as another person or org since (``task_conn``
+        replaces ``_account_info`` while a request waits) records nothing,
+        for either. Never raises: a validation does not fail over what the
+        connections screens list.
+
+        Args:
+            pipeline: The pipeline as submitted (after conversion).
+            env: The caller's merged environment, for the config's placeholders.
+            identity: ``(user id, org id)`` of the session that built ``env``
+                (:func:`_session_identity`).
+        """
+        try:
+            user_id, org_id = identity
+            project_id = pipeline.get('project_id')
+            if (
+                not org_id
+                or not user_id
+                or not isinstance(project_id, str)
+                or not SEGMENT_PATTERN.fullmatch(project_id)
+            ):
+                return
+            # The environment was resolved for that identity: recorded for it
+            # while the session is still its own, never for the one now in place
+            if _session_identity(getattr(self, '_account_info', None)) != identity:
+                self.debug_message('The requirements of a validated pipeline were not recorded: the session changed')
+                return
+            await record_requirements(
+                org_id, dev_pipeline_key(project_id), pipeline_requirements(pipeline, env), user_id
+            )
+        except Exception as e:
+            self.debug_message(f'The requirements of a validated pipeline were not recorded: {type(e).__name__}')
 
     async def on_rrext_convert(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """

@@ -265,7 +265,10 @@ function makeStageFilesAction() {
 			// no server is reachable. Synced BEFORE the early return — it
 			// changes when the vendored shell is refreshed, which the
 			// vscode source hash cannot see.
-			const shellTgzSrc = path.join(PROJECT_ROOT, '.rocketride', 'shell.tgz');
+			// pack-shell writes it to .rocketride/shell/shell.tgz; the old
+			// top-level .rocketride/shell.tgz is written by no build step,
+			// so a fresh checkout had none and vsce failed on the missing file
+			const shellTgzSrc = path.join(PROJECT_ROOT, '.rocketride', 'shell', 'shell.tgz');
 			if (await exists(shellTgzSrc)) {
 				await mkdir(BUILD_DIR);
 				await copyFile(shellTgzSrc, path.join(BUILD_DIR, 'shell.tgz'));
