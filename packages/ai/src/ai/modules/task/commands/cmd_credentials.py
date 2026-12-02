@@ -465,13 +465,16 @@ async def _secret_names(backend: KeyringBackend, row: StoredRow) -> Set[str]:
         PermissionError: :data:`NOT_YOURS_TO_CHANGE`, for one deleted or
             disabled since it was read.
     """
+    # A credential that is not active is refused before its secret is asked
+    # for: the protocol does not require a backend to refuse it there
+    if row.status != 'active':
+        raise _refuse(
+            'fields', 'fields of a credential that is not active change only with secretFields: enable it first'
+        )
     try:
         return set(secret_fields(await asyncio.to_thread(backend.secret, row.id)) or ())
     except KeyError:
-        if row.status != 'active':
-            raise _refuse(
-                'fields', 'fields of a credential that is not active change only with secretFields: enable it first'
-            ) from None
+        # Active when listed, gone or disabled by the time it was read
         raise PermissionError(NOT_YOURS_TO_CHANGE) from None
 
 

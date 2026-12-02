@@ -1172,6 +1172,20 @@ async def test_new_fields_for_a_credential_not_active_come_with_new_secret_field
     assert [call['row_id'] for call in keyring.updated] == ['own-disabled']
 
 
+@pytest.mark.asyncio
+async def test_a_credential_not_active_is_refused_before_its_secret_is_asked_for(keyring, monkeypatch):
+    # A keyring that would open a disabled credential's secret: the protocol
+    # does not require it to refuse, so the command must not rely on that
+    monkeypatch.setattr(keyring, 'secret', lambda row_id: (keyring.calls.append(('secret', row_id)), '{"x": "y"}')[1])
+
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'update', credentialId='own-disabled', fields={'qdrant.url': 'https://q2.example.com'})
+
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
+    assert [call for call in keyring.calls if call[0] == 'secret'] == []
+    assert keyring.updated == []
+
+
 # =============================================================================
 # UPDATE AND DELETE: WHO MAY
 # =============================================================================
