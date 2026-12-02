@@ -152,6 +152,9 @@ LEGACY_LLM_BLOCK = {'profile': 'openai-5-4', 'openai-5-4': {'apikey': 'sk-test'}
 #: The same again with the profile's key written flat beside the profile name.
 LEGACY_LLM_FLAT = {'profile': 'openai-5-4', 'apikey': 'sk-test'}
 
+#: The current form as a v3 pipe saved it, while the node still took a key: current but for the key.
+CURRENT_LLM_WITH_KEY = {**CURRENT_LLM, 'apikey': 'sk-test'}
+
 #: The connection every person chose for the LLM node.
 OPENAI_ROW = AccountRef('row-openai', 'user', 'openai', 'llm', '', {}, ())
 
@@ -220,7 +223,7 @@ async def test_an_old_format_spec_converts_to_the_current_ones_engine_key_and_gl
     # current (left as written), each converting to the current config
     current = _llm_pipeline(CURRENT_LLM)
     assert _require_converted(copy.deepcopy(current)).touched is False
-    for legacy in (LEGACY_LLM_BLOCK, LEGACY_LLM_FLAT):
+    for legacy in (LEGACY_LLM_BLOCK, LEGACY_LLM_FLAT, CURRENT_LLM_WITH_KEY):
         converted = _require_converted(_llm_pipeline(legacy))
         assert converted.touched is True
         assert converted.pipeline['components'][1]['config'] == CURRENT_LLM
@@ -231,6 +234,7 @@ async def test_an_old_format_spec_converts_to_the_current_ones_engine_key_and_gl
     expected = await _proxied_keys(ts, current)
     assert await _proxied_keys(ts, _llm_pipeline(LEGACY_LLM_BLOCK)) == expected
     assert await _proxied_keys(ts, _llm_pipeline(LEGACY_LLM_FLAT)) == expected
+    assert await _proxied_keys(ts, _llm_pipeline(CURRENT_LLM_WITH_KEY)) == expected
 
 
 # =============================================================================

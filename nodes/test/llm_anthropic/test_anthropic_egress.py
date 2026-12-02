@@ -54,6 +54,29 @@ _MESSAGE = {
 }
 
 
+def _sse(events):
+    """An Anthropic event stream: an ``event:`` and a ``data:`` line per event."""
+    return ''.join(f'event: {e["type"]}\ndata: {json.dumps(e)}\n\n' for e in events).encode()
+
+
+#: The stream the stand-in answers a streamed message with: the answer in two pieces.
+_STREAM = _sse(
+    [
+        {'type': 'message_start', 'message': {**_MESSAGE, 'content': [], 'stop_reason': None}},
+        {'type': 'content_block_start', 'index': 0, 'content_block': {'type': 'text', 'text': ''}},
+        {'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'text_delta', 'text': 'Fo'}},
+        {'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'text_delta', 'text': 'ur.'}},
+        {'type': 'content_block_stop', 'index': 0},
+        {
+            'type': 'message_delta',
+            'delta': {'stop_reason': 'end_turn', 'stop_sequence': None},
+            'usage': {'output_tokens': 2},
+        },
+        {'type': 'message_stop'},
+    ]
+)
+
+
 def _module():
     """The node's anthropic.py, loaded standalone."""
     spec = importlib.util.spec_from_file_location('_llm_anthropic_egress_test', NODE / 'anthropic.py')
@@ -129,6 +152,22 @@ def test_a_question_goes_to_the_connections_url_with_the_label_and_no_key():
     (request,) = proxy.requests
     _assert_through_the_proxy(request)
     assert request['body']['model'] == 'claude-sonnet-4-6'
+
+
+def test_a_streamed_question_goes_through_the_proxy_with_the_label():
+    """The demo streams: the stream's request carries the hooks' headers like any other."""
+    chunks = []
+    with StandInProxy(_MESSAGE, _STREAM) as proxy:
+        chat, view = _chat(proxy)
+        question = Question()
+        question.addQuestion('What is 2+2?')
+        with chat.calling(chat.resolve_call(view)):
+            answer = chat.chat(question, on_chunk=chunks.append)
+
+    assert ''.join(chunks) == 'Four.' and answer.getText() == 'Four.'
+    (request,) = proxy.requests
+    _assert_through_the_proxy(request)
+    assert request['body']['stream'] is True
 
 
 def test_the_native_streams_sdk_client_goes_through_the_proxy_too():

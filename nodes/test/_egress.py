@@ -10,8 +10,9 @@ A node's connection at the egress proxy, and a stand-in proxy, for tests that bu
 whose service declares a credential: the proxy's URL for the connection, the
 label and the engine's token (which only the client hooks ever send).
 ``StandInProxy`` is an HTTP server on a local port that records each request
-(method, path, headers, JSON body) and answers with a canned JSON reply, so a
-test can check what a node's real SDK client sent to the proxy.
+(method, path, headers, JSON body) and answers with a canned JSON reply, or a
+canned event stream for a request that asks to stream, so a test can check
+what a node's real SDK client sent to the proxy.
 """
 
 from __future__ import annotations
@@ -56,12 +57,15 @@ class StandInProxy:
     the headers with lowercase names.
     """
 
-    def __init__(self, reply: Dict[str, Any]) -> None:
+    def __init__(self, reply: Dict[str, Any], stream: Optional[bytes] = None) -> None:
         """
         Args:
             reply: The JSON every request is answered with.
+            stream: The ``text/event-stream`` body a request whose JSON asks
+                to stream (``"stream": true``) is answered with instead.
         """
         self.reply = reply
+        self.stream = stream
         self.requests: List[Dict[str, Any]] = []
         self._httpd: Optional[ThreadingHTTPServer] = None
 
@@ -83,9 +87,10 @@ class StandInProxy:
                         'body': json.loads(raw) if raw else None,
                     }
                 )
-                data = json.dumps(proxy.reply).encode()
+                streamed = proxy.stream is not None and (proxy.requests[-1]['body'] or {}).get('stream') is True
+                data = proxy.stream if streamed else json.dumps(proxy.reply).encode()
                 self.send_response(200)
-                self.send_header('content-type', 'application/json')
+                self.send_header('content-type', 'text/event-stream' if streamed else 'application/json')
                 self.send_header('content-length', str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)

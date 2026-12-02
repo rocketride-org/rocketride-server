@@ -39,7 +39,11 @@ Per component, in order:
        (when the new selector has another name), a profile-named block, a key
        the legacy block lists, an old editor stamp with no leaf, or a branch
        leaf written flat at the root. Anything else is a current config with a
-       mistake, which stays the resolver's error.
+       mistake, which stays the resolver's error. A config that resolves once
+       its ``legacy.dropped`` keys are removed (bare or profile-qualified) is
+       CURRENT too, written before the node lost those keys (a pipe saved
+       while an LLM node still took its ``apikey``): those keys go, with one
+       warning naming them, and nothing else is converted.
     2. FLATTEN the old way. The profile is the stored ``profile`` key, else the
        old default; its values come first, overlaid by the profile-named block
        and then the top-level keys (the old ``overlay_top_level`` rule). A
@@ -357,6 +361,11 @@ class _Component:
         # named (a new branch block may share a name with an old profile)
         if _resolves(self.schema, dict(config)) is None:
             return False
+        # So is one the resolver accepts once its dropped keys are gone: a
+        # current config written before the node lost them, which
+        # convert_pipeline drops those keys from (current_less_dropped)
+        if self._less_dropped(config) is not None:
+            return False
         # Not resolvable as written: it is OLD only when it carries a signal of
         # the old format; otherwise it is a current config with a mistake, which
         # the resolver reports at the door as before (never a conversion error)
@@ -382,6 +391,75 @@ class _Component:
             if key in branch_only and not isinstance(value, dict):
                 return True
         return False
+
+    def _without_dropped(self, config: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+        """
+        The config less the keys its legacy block drops, and their names.
+
+        A key goes at the root when it is dropped bare or by its short name,
+        and inside a block when it is dropped bare, by its short name or
+        qualified by the block's name (``<profile>.<key>``), as
+        :meth:`_is_dropped` reads a key.
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            ``(the config without those keys, their names as paths)``.
+        """
+        kept: Dict[str, Any] = {}
+        gone: List[str] = []
+        for key, value in config.items():
+            if isinstance(key, str) and self._is_dropped(key, None):
+                gone.append(key)
+                continue
+            if isinstance(key, str) and isinstance(value, dict):
+                inner: Dict[str, Any] = {}
+                for name, item in value.items():
+                    if isinstance(name, str) and self._is_dropped(name, key):
+                        gone.append(f'{key}.{name}')
+                    else:
+                        inner[name] = item
+                value = inner
+            kept[key] = value
+        return kept, gone
+
+    def _less_dropped(self, config: Mapping[str, Any]) -> Optional[Tuple[Dict[str, Any], List[str]]]:
+        """
+        The config less its dropped keys, when it carries some and resolves without them.
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            ``(the config without those keys, their names)``, or None.
+        """
+        kept, gone = self._without_dropped(config)
+        if gone and _resolves(self.schema, kept) is None:
+            return kept, gone
+        return None
+
+    def current_less_dropped(self, config: Mapping[str, Any]) -> Optional[Tuple[Dict[str, Any], List[str]]]:
+        """
+        A current config that carries keys the node dropped: the config without them, and their names.
+
+        The config as written does not resolve, and does once those keys are
+        removed. It is current, written before the node lost the keys (a v3
+        LLM pipe's ``apikey``, which is its connection's now): nothing is
+        derived from an old profile, so a custom model's windows and every
+        other value stay as written.
+
+        Args:
+            config: The stored config.
+
+        Returns:
+            ``(the config without those keys, their names)``, or None when the
+            config resolves as written or is not current without them.
+        """
+        less = self._less_dropped(config)
+        if less is None or _resolves(self.schema, dict(config)) is None:
+            return None
+        return less
 
     # ---- flatten ------------------------------------------------------------
 
@@ -777,6 +855,18 @@ def convert_pipeline(
         if not isinstance(legacy, dict) or not isinstance(config, dict) or not config:
             continue
         worker = _Component(component_id, provider, schema, legacy)
+        less = worker.current_less_dropped(config)
+        if less is not None:
+            # Current but for keys the node dropped: they go, and nothing else changes
+            kept, gone = less
+            component['config'] = kept
+            result.touched = True
+            _note(
+                result.warnings,
+                component_id,
+                f'removed {", ".join(gone)}, which {provider} no longer takes; the rest of its config is kept as written',
+            )
+            continue
         if not worker.is_old_shape(config):
             continue
         converted = worker.convert(config)

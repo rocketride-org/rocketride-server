@@ -322,6 +322,30 @@ def test_dropped_keys_and_the_parameters_stub_go_silently():
     assert not [w for w in result.warnings if 'parameters' in w['message']]
 
 
+def test_a_current_config_that_still_carries_a_dropped_key_loses_only_that_key():
+    """Written before the node dropped a key, it is current: the key goes, with one warning, and nothing is re-derived."""
+    config = {'strategy': 'token', 'token': {'chunk_size': 400, 'provider': 'x'}, 'limit': 12, 'provider': 'x'}
+    result = convert(config)
+
+    assert not result.errors and result.touched
+    # No profile's values are filled in: the branch block and every value stay as written
+    assert config_of(result) == {'strategy': 'token', 'token': {'chunk_size': 400}, 'limit': 12}
+    assert [w['message'] for w in result.warnings] == [
+        'removed token.provider, provider, which chunker no longer takes; the rest of its config is kept as written'
+    ]
+    again = convert_pipeline(result.pipeline, lookup)
+    assert not again.touched and not again.errors and again.pipeline == result.pipeline
+
+
+def test_a_legacy_config_that_carries_a_dropped_key_still_converts_the_old_way():
+    """A profile shape does not resolve without its dropped keys either: the full conversion runs, silently for them."""
+    result = convert({'profile': 'token', 'token': {'chunk_size': 400, 'encoding_name': 'o200k_base'}, 'provider': 'x'})
+
+    assert not result.errors and result.touched
+    assert config_of(result) == {'strategy': 'token', 'token': {'chunk_size': 400, 'encoding_name': 'o200k_base'}}
+    assert not [w for w in result.warnings if w['message'].startswith('removed ')]
+
+
 def test_a_renamed_key_moves_to_its_new_leaf():
     result = convert({'profile': 'token', 'tag_list': ['a', 'b']})
     assert config_of(result)['tags'] == ['a', 'b']
@@ -584,9 +608,43 @@ def test_the_mcp_client_profile_server_name_is_carried_and_an_explicit_one_wins(
 
 
 @engine
-def test_a_profile_qualified_dropped_key_goes_silently_from_the_profile_block():
+def test_a_profile_qualified_dropped_key_goes_from_a_current_branch_block_and_nothing_else_changes():
+    # scan_cropper's selector is still "profile": the config is current but for album.tune, which goes alone
     result, config = _one('scan_cropper', {'profile': 'album', 'album': {'tune': 3}})
-    assert not result.errors and not result.warnings and config == {}
+    assert not result.errors and config == {'profile': 'album', 'album': {}}
+    assert [w['message'] for w in result.warnings] == [
+        'removed album.tune, which scan_cropper no longer takes; the rest of its config is kept as written'
+    ]
+
+
+#: A v3 LLM config: a custom model with its own windows, and the key the node took then.
+V3_CUSTOM = {'model': 'custom', 'custom': {'customModel': 'my-model', 'modelTotalTokens': 8192}, 'apikey': 'k'}
+
+
+@engine
+@pytest.mark.parametrize(
+    'provider, config',
+    [
+        ('llm_openai', V3_CUSTOM),
+        ('llm_openai', {'model': 'gpt-5.4', 'temperature': 0.3, 'apikey': '${ROCKETRIDE_OPENAI_KEY}'}),
+        ('llm_anthropic', V3_CUSTOM),
+        ('llm_anthropic', {'model': 'claude-opus-4-6', 'extendedThinking': True, 'apikey': 'sk-ant-k'}),
+    ],
+    ids=['openai-custom', 'openai-catalog', 'anthropic-custom', 'anthropic-catalog'],
+)
+def test_a_v3_llm_config_keeps_every_value_and_loses_only_its_key(provider, config):
+    """The key is the node's connection's now; the model, a custom block and its windows stay as written."""
+    result, converted = _one(provider, config)
+
+    kept = {key: value for key, value in config.items() if key != 'apikey'}
+    assert not result.errors and result.touched
+    assert converted == kept
+    assert [w['message'] for w in result.warnings] == [
+        f'removed apikey, which {provider} no longer takes; the rest of its config is kept as written'
+    ]
+    view = _view(provider, converted)
+    if config['model'] == 'custom':
+        assert (view['customModel'], view['modelTotalTokens']) == ('my-model', 8192)
 
 
 @engine

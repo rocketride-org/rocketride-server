@@ -56,6 +56,22 @@ _COMPLETION = {
 }
 
 
+def _sse(events):
+    """An OpenAI event stream: a ``data:`` line per event, then the end marker."""
+    return (''.join(f'data: {json.dumps(e)}\n\n' for e in events) + 'data: [DONE]\n\n').encode()
+
+
+#: The stream the stand-in answers a streamed chat completion with: the answer in two pieces, then the usage.
+_CHUNK = {'id': 'chatcmpl-1', 'object': 'chat.completion.chunk', 'created': 0, 'model': 'gpt-4o'}
+_STREAM = _sse(
+    [
+        {**_CHUNK, 'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': 'Fo'}, 'finish_reason': None}]},
+        {**_CHUNK, 'choices': [{'index': 0, 'delta': {'content': 'ur.'}, 'finish_reason': 'stop'}]},
+        {**_CHUNK, 'choices': [], 'usage': {'prompt_tokens': 5, 'completion_tokens': 2, 'total_tokens': 7}},
+    ]
+)
+
+
 def _view(**config):
     """The node's config resolved through the engine's schema."""
     schema = rocketlib.getServiceSchema(_LOGICAL_TYPE)
@@ -116,6 +132,22 @@ def test_a_question_goes_to_the_connections_url_with_the_label_and_no_key():
     (request,) = proxy.requests
     _assert_through_the_proxy(request, '/chat/completions')
     assert request['body']['model'] == 'gpt-4o'
+
+
+def test_a_streamed_question_goes_through_the_proxy_with_the_label():
+    """The demo streams: the stream's request carries the hooks' headers like any other."""
+    chunks = []
+    with StandInProxy(_COMPLETION, _STREAM) as proxy:
+        chat, view = _chat(proxy)
+        question = Question()
+        question.addQuestion('What is 2+2?')
+        with chat.calling(chat.resolve_call(view)):
+            answer = chat.chat(question, on_chunk=chunks.append)
+
+    assert ''.join(chunks) == 'Four.' and answer.getText() == 'Four.'
+    (request,) = proxy.requests
+    _assert_through_the_proxy(request, '/chat/completions')
+    assert request['body']['stream'] is True
 
 
 def test_the_raw_client_of_the_responses_path_goes_through_the_proxy_too():
