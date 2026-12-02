@@ -28,7 +28,7 @@ import assert from 'node:assert/strict';
 import type { RocketRideClient } from 'shell';
 import type { DirectConnection, SqlEndpoint } from '../src/connect';
 import { createSqlSession } from '../src/connect/session';
-import { resolveEndpoint } from '../src/connect/resolver';
+import { resolveEndpoint, setDirectAppId } from '../src/connect/resolver';
 
 // =============================================================================
 // FAKES
@@ -181,6 +181,32 @@ describe('retry policy', () => {
 			await run.call(createSqlSession(fake.client, endpoint));
 			assert.deepEqual(fake.calls.map((c) => c.tool), [run.tool, run.tool]);
 			assert.equal(fake.starts, 2);
+		}
+	});
+
+	it('revives a direct connection under the app that opened it, after the shell switched apps', async () => {
+		const appIds: Array<string | undefined> = [];
+		let toolCalls = 0;
+		const client = {
+			use: async (spec: { appId?: string }) => {
+				appIds.push(spec.appId);
+				return { token: 'acme.sqlconn-c1.tools_1' };
+			},
+			terminate: async () => undefined,
+			tool: async () => {
+				toolCalls += 1;
+				if (toolCalls === 1) throw new Error('tool call failed');
+				return { rows: [], affected_rows: 0 };
+			},
+		} as unknown as RocketRideClient;
+		try {
+			setDirectAppId('acme.appA');
+			const endpoint = await resolveEndpoint(client, DIRECT);
+			setDirectAppId('acme.appB');
+			await createSqlSession(client, endpoint).execute('SELECT 1', { idempotent: true });
+			assert.deepEqual(appIds, ['acme.appA', 'acme.appA']);
+		} finally {
+			setDirectAppId(undefined);
 		}
 	});
 });

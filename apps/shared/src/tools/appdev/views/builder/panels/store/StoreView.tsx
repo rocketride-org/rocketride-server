@@ -51,6 +51,7 @@ import { EmptyState } from 'shell';
 import { StatusBadge } from 'shell';
 import { commonStyles } from 'shell';
 import { PlanPanel } from './PlanPanel';
+import { RevenueShareBlock } from './RevenueShareBlock';
 import type { AppBuilderStage, AppSummary, BillingPlan, IAppBuilderHost, ListingDraft, PreflightCheck } from '../../../../types';
 
 // =============================================================================
@@ -519,6 +520,8 @@ export const StoreView: React.FC<IStoreViewProps> = ({ host, app, readOnly, onNa
 								)}
 							</div>
 						)}
+						{/* What the publisher receives: read-only, set by RocketRide. */}
+						<RevenueShareBlock appId={draft?.appId ?? app.id} noun="app" />
 					</Card>
 
 					{/* ── Right: store requirements + the deploy handoff ─────── */}

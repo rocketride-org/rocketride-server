@@ -42,6 +42,7 @@ const {
 	formatSyncStats,
 	execCommand,
 	runPytest,
+	pytestPatternArgs,
 	PROJECT_ROOT,
 	BUILD_ROOT,
 	DIST_ROOT,
@@ -1354,23 +1355,30 @@ function makeTestAction() {
 	};
 }
 
-// Pytest runner for the rocketlib Python package
-// (packages/server/engine-lib/rocketlib-python). Lives in the ``server``
-// namespace because ``server:setup-python`` is what makes ``rocketlib``
-// importable in dist — the test step is just the natural follow-up.
-//
-// Mirrors the structure of ``syncRocketlibPythonLib`` above: a single
-// top-level function, source path inlined, early-return on missing source.
-// ``rocketlib-python/lib`` has already been synced into ``dist/server`` by
-// the time we run, so ``from rocketlib import ...`` resolves at runtime —
-// the only thing pytest still needs from the source tree is the ``tests/``
-// directory itself (not copied to dist).
+/**
+ * Pytest runner for the rocketlib Python package
+ * (packages/server/engine-lib/rocketlib-python). Lives in the ``server``
+ * namespace because ``server:setup-python`` is what makes ``rocketlib``
+ * importable in dist — the test step is just the natural follow-up.
+ *
+ * Mirrors the structure of ``syncRocketlibPythonLib`` above: a single
+ * top-level function, source path inlined, early-return on missing source.
+ * ``rocketlib-python/lib`` has already been synced into ``dist/server`` by
+ * the time we run, so ``from rocketlib import ...`` resolves at runtime —
+ * the only thing pytest still needs from the source tree is the ``tests/``
+ * directory itself (not copied to dist).
+ *
+ * @param {object} [options]  Builder options: `pytest` (arguments, split on spaces)
+ *                            and `pytestPattern` (a `-k` expression).
+ * @returns {object} The action, its run step.
+ */
 function makeRocketlibPythonTestAction(options = {}) {
 	return {
 		run: async (_ctx, task) => {
 			const rocketrideTests = path.join(SERVER_DIR, 'engine-lib', 'rocketlib-python', 'tests');
 			const engine = path.join(DIST_DIR, getExecName('engine'));
 
+			// --pytest values are split into arguments on spaces
 			const extraArgs = ['-v'];
 			if (options.pytest) {
 				const tokens =
@@ -1379,6 +1387,8 @@ function makeRocketlibPythonTestAction(options = {}) {
 						: options.pytest.flatMap((o) => String(o).split(/\s+/).filter(Boolean));
 				extraArgs.push(...tokens);
 			}
+			// --pytest-pattern goes last, so it wins over a -k given through --pytest
+			extraArgs.push(...pytestPatternArgs(options));
 
 			await runPytest({
 				engine,

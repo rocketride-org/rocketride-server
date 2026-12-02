@@ -40,7 +40,7 @@ CONST_TASK_DATA_PATH = os.path.abspath(os.path.join(os.path.dirname(sys.executab
 # Metrics Sampling and Reporting Intervals
 # =============================================================================
 CONST_METRICS_SAMPLE_INTERVAL = 0.25  # seconds between metric samples (250ms)
-CONST_BILLING_REPORT_INTERVAL = 15.0  # 5 * 60.0  # seconds between billing reports (5 minutes)
+CONST_BILLING_REPORT_INTERVAL = 15.0  # seconds between billing reports (15 seconds)
 CONST_METRICS_STOP_TIMEOUT = 5.0  # seconds to wait for metrics monitoring to stop gracefully
 
 # =============================================================================

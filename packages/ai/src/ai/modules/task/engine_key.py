@@ -403,18 +403,28 @@ def content_hash(
     return hashlib.sha256(content.encode('utf-8')).hexdigest()
 
 
-def properties_digest(threads: Any, args: Any) -> str:
+def properties_digest(threads: Any, args: Any, app_id: str = '') -> str:
     """
-    The digest of an engine's off-policy properties: what a ``@spec`` call's ``threads``/``args`` add to its key.
+    The digest of an engine's own properties: what a ``@spec`` call's ``threads``/``args`` and its app add to its key.
+
+    A spec run started for an app gets an engine of that app's own: a
+    private engine's remainder is debited to its owner in one row per
+    engine run, so an engine serving two apps (or an app and no app) could
+    not say which app that usage belongs to.
 
     Args:
         threads: The requested thread count.
         args: The requested engine arguments, in order (order is meaning on a command line).
+        app_id: The app the spec run was started for, or '' for none. With
+            none the digest is the one of ``threads`` and ``args`` alone.
 
     Returns:
-        A short hex digest of the pair.
+        A short hex digest of the properties.
     """
-    content = json.dumps([threads, list(args or [])], default=str)
+    properties = [threads, list(args or [])]
+    if app_id:
+        properties.append(app_id)
+    content = json.dumps(properties, default=str)
     return hashlib.sha256(content.encode('utf-8')).hexdigest()[:CONST_PROPERTIES_DIGEST_LENGTH]
 
 

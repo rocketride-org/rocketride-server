@@ -159,6 +159,7 @@ class ExecutionMixin(DAPClient):
         ttl: int = None,
         env: Dict[str, str] = None,
         pipeline_trace_level: Optional[PipelineTraceLevel] = None,
+        app_id: str = None,
     ) -> SUBMIT_RESULT:
         """
         Run ONE request through a named or inline pipeline: ``use()`` plus one ``send()``.
@@ -179,8 +180,12 @@ class ExecutionMixin(DAPClient):
         call (``invalid_argument`` naming the field).
 
         The pipeline stays up after the call and expires on its idle ttl.
-        ``threads``/``args``/``env``/``ttl`` apply to spec calls only; a name
-        call ignores them and lists them in ``ignored``.
+        ``threads``/``args``/``env``/``ttl``/``app_id`` apply to spec calls
+        only; a name call ignores them and lists them in ``ignored``.
+        ``app_id`` names the app a spec is run for, exactly as on ``use()``:
+        attribution only, the server runs the spec in the app's namespace
+        and stamps the usage with it; a named pipeline's usage is attributed
+        to its own publication, whoever calls it.
 
         Data up to ``SUBMIT_INLINE_MAX`` bytes travels inline in the one
         request; larger data, and every call with ``on_sse``, streams through
@@ -202,13 +207,15 @@ class ExecutionMixin(DAPClient):
             env: ``ROCKETRIDE_*`` overrides (spec calls only).
             pipeline_trace_level: Trace level for this pipeline's requests
                 (``'none'``, ``'metadata'``, ``'summary'``, ``'full'``).
+            app_id: The app the spec is run for, ``developerId.slug`` (spec
+                calls only; sent as ``appId``).
 
         Returns:
             SUBMIT_RESULT: the pipe close body plus ``token`` (the control
             id: opaque, transient, valid for the life of the control; never
             persist it), ``address``, ``resolved``, ``team`` (on ``@team``),
-            ``version`` (not on ``@spec``), ``engineKey``, ``converged`` and
-            ``ignored``.
+            ``version`` (not on ``@spec``), ``engineKey``, ``converged``,
+            ``ignored`` and, for a spec run started for an app, ``appId``.
 
         Raises:
             ValueError: Not exactly one of name/pipeline/filepath, or data
@@ -252,6 +259,7 @@ class ExecutionMixin(DAPClient):
             'args': args,
             'ttl': ttl,
             'pipelineTraceLevel': pipeline_trace_level,
+            'appId': app_id,
         }
         arguments.update({key: value for key, value in optional.items() if value is not None})
         rocket_env = self._rocket_env(env) if name is None else (env or {})
@@ -303,6 +311,7 @@ class ExecutionMixin(DAPClient):
         pipelineTraceLevel: Optional[PipelineTraceLevel] = None,
         name: str = None,
         env: Dict[str, str] = None,
+        app_id: str = None,
     ) -> Dict[str, Any]:
         """
         Start an RocketRide pipeline for processing data.
@@ -333,6 +342,16 @@ class ExecutionMixin(DAPClient):
         the same ``project_id`` is a NEW control on the same engine, and the
         earlier one lives until it is stopped or its idle ttl ends.
 
+        An app that runs its own pipeline passes its ``app_id`` (its registry
+        name, ``developerId.slug``). It is attribution only: the server
+        checks its grammar, runs the spec in the APP's developer namespace
+        (so ``address`` reads ``<app developerId>.pipelineId.source``, and an
+        organization that has claimed no developer id can still run a store
+        app's pipeline) and stamps the usage with the app. You pay for the
+        run exactly as without it. A control started for an app is that
+        app's alone: the same spec without ``app_id``, or with another one,
+        is another control.
+
         Args:
             token: Overrides the pipeline-id segment of the task address (the
                 ``project_id`` of the spec): the run is addressed
@@ -353,6 +372,8 @@ class ExecutionMixin(DAPClient):
             pipelineTraceLevel: Pipeline trace level ('none', 'metadata', 'summary',
                 'full'). When set, captures every lane write and invoke call in the
                 response under '_trace'.
+            app_id: The app this pipeline is run for: its registry name
+                ``developerId.slug`` (sent as ``appId``). Omit it outside an app
 
         Returns:
             Dict containing:
@@ -363,11 +384,14 @@ class ExecutionMixin(DAPClient):
               restart keeps the control and its id
             - address: The task address ``developerId.pipelineId[.source]``,
               the stable identity, beside the id
+            - appId: The app the run was started for, when ``app_id`` was passed
             - Additional pipeline startup information
 
         Raises:
             ValueError: If neither filepath nor pipeline provided, or API key missing
-            RuntimeError: If pipeline execution fails to start
+            RuntimeError: If pipeline execution fails to start. An
+                ``app_id`` that is not ``developerId.slug`` is refused with
+                the server's code ``TASK_INVALID_ARGUMENT``
             FileNotFoundError: If filepath doesn't exist
             json.JSONDecodeError: If configuration file has invalid JSON
 
@@ -458,6 +482,9 @@ class ExecutionMixin(DAPClient):
             arguments['useExisting'] = use_existing
         if pipelineTraceLevel is not None:
             arguments['pipelineTraceLevel'] = pipelineTraceLevel
+        # The app the spec is run for: the server stamps the run with it
+        if app_id is not None:
+            arguments['appId'] = app_id
         # Build ROCKETRIDE_* env from client's .env + caller overrides
         rocket_env = self._rocket_env(env)
         if rocket_env:

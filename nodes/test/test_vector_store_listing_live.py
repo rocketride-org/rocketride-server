@@ -17,7 +17,7 @@ import types
 
 import pytest
 
-from .test_vector_store_writes_live import _doc
+from .test_vector_store_writes_live import _doc, _resolved
 from .test_vector_store_writes_live import store_env as _shared_store_env
 
 # pytest registers a fixture under the name it is bound to in the module, so the
@@ -289,7 +289,9 @@ def test_stats_tool_loads_the_control_row_for_a_reader_that_never_wrote(store_en
     store, _, _ = store_env
     _seed(store)
     # A second store on the same table, never written through: model unknown until stats checks.
-    reader = type(store)(store.node if store.node != 'rocketride' else 'rocketride_vector', _reader_config(store), {})
+    # The provider the store was built with is the service's logical type (store_postgres registers as postgres)
+    provider = store.node if store.node != 'rocketride' else 'rocketride_vector'
+    reader = type(store)(provider, _resolved(provider, _reader_config(store)), {})
     try:
         assert (reader.modelName, reader.vectorSize) == ('', 0)
         stats = _tools(reader, allow_write=False).stats({})

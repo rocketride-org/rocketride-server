@@ -53,12 +53,12 @@ The actual task execution and management is delegated to the TaskServer.
 
 from typing import TYPE_CHECKING, Dict, Any
 from ai.common.dap import DAPConn, TransportBase
-from ai.account.app_deploy import _developer_id_of
+from ai.account.app_deploy import _developer_id_of, namespace_of
 from ai.account.audience import deploy_scope_of
 from ai.account.roots import KIND_ME, KIND_TEAM, format_root
 from ai.modules.task.address import build_address
 from ai.account.models import home_team, resolve_run_permissions
-from ..address import in_endpoint_scope
+from ..address import in_endpoint_scope, validate_app_id
 from ..engine_key import key_owner
 from ..task_control import RESOLVE_ATTACH
 
@@ -129,7 +129,12 @@ class TaskCommands(DAPConn):
 
         Args:
             request (Dict[str, Any]): Execute request containing:
-                - arguments: Task configuration including apikey for authentication
+                - arguments: Task configuration including apikey for authentication.
+                  ``appId`` (optional) names the app the spec is run for:
+                  attribution only. Its grammar is checked, the run is
+                  stamped with it (its usage rows carry ``app_id``) and
+                  runs in the app's developer namespace instead of the
+                  caller's. The caller pays exactly as without it
             apply_env: Set by ``submit`` only, never by the DAP dispatch: a
                 live ``@spec`` control of the same spec with other
                 environment values takes the call's values in place
@@ -139,6 +144,8 @@ class TaskCommands(DAPConn):
             Dict[str, Any]: Execute response with the task address and initialization event
 
         Raises:
+            TaskError: TASK_INVALID_ARGUMENT (``field='appId'``) for an
+                ``appId`` that is not an app's registry name
             Exception: If task creation or execution startup fails
         """
         try:
@@ -219,9 +226,22 @@ class TaskCommands(DAPConn):
             raw_env = args.get('env', {})
             caller_env = {k: v for k, v in raw_env.items() if k.startswith('ROCKETRIDE_')}
 
+            # The app the spec is run for, when the call names one:
+            # attribution only. Nothing is checked but its grammar: the
+            # caller (user, team, org) pays exactly as without it, so naming
+            # an app grants nothing. The run lives in the APP's namespace, so
+            # a user whose org has claimed no developer id can run a store
+            # app's pipeline; who earns from its usage is the account side's
+            # decision from app_id
+            developer_id = _developer_id_of(self) or ''
+            app_id = ''
+            if args.get('appId') is not None:
+                app_id = validate_app_id(args.get('appId'))
+                developer_id = namespace_of(app_id)
+
             # Start the task without debugger attachment. The address namespace
-            # is the session org's developer id; start_task refuses a run
-            # without one.
+            # is the session org's developer id, or the app's for a run
+            # started for one; start_task refuses a run without one.
             response = await self._server.start_task(
                 request,
                 self,
@@ -230,11 +250,12 @@ class TaskCommands(DAPConn):
                 user_id=self._account_info.userId,
                 team_id=team_id,
                 org_id=org_id,
-                developer_id=_developer_id_of(self) or '',
+                developer_id=developer_id,
                 caller_env=caller_env,
                 env_team=home_team(self._account_info) or team_id,
                 owner_account=self._account_info,
                 apply_env=apply_env,
+                app_id=app_id,
             )
 
             # Confirm successful task execution startup

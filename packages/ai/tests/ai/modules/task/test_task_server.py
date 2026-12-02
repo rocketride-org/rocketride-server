@@ -1316,6 +1316,8 @@ def _seed_running_task(ts):
         env={},
         draining=[],
         last_activity=0.0,
+        # Started for no app (a control names the app its spec run is for)
+        app_id='',
     )
     ts._task_control[LAUNCH_ID] = control
     return control

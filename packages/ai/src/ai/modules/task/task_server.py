@@ -3935,6 +3935,7 @@ class TaskServer(DAPBase):
         deployment_epoch: Optional[float] = None,
         listing: Optional[Listing] = None,
         apply_env: bool = False,
+        app_id: str = '',
     ) -> Dict[str, Any]:
         """
         Resolve a spec to a control and acquire its hold on an engine, starting one if needed.
@@ -4006,6 +4007,12 @@ class TaskServer(DAPBase):
                 the request runs on it. Without it such a call is refused
                 (``TASK_ENV_CHANGED``), or with ``useExisting`` attached as it
                 runs and the values listed in ``ignored``.
+            app_id: The app a ``@spec`` run is started for (attribution
+                only, its grammar already checked); '' for none. The caller passes
+                the app's namespace as ``developer_id``. The control carries
+                it to its usage rows, its index key holds it (the same spec
+                for another app, or for none, is another control) and so
+                does its engine's key. Only a dev run takes one.
 
         Returns:
             Dict[str, Any]: The task's identity; ``token`` carries the CONTROL
@@ -4132,6 +4139,12 @@ class TaskServer(DAPBase):
                 field='developerId',
             )
         control.developer_id = developer_id
+        # The app the run is started for: a dev run's only. A published rung
+        # is paid for through its publication, so an app there is a caller's
+        # mistake in the trusted dispatch, refused rather than dropped
+        if app_id and run_kind != 'dev':
+            raise ValueError('only a spec run is started for an app')
+        control.app_id = app_id
         control.pipeline = args.get('pipeline', None)
         control.source = args.get('source', None)
 
@@ -4704,8 +4717,9 @@ class TaskServer(DAPBase):
 
         Returns:
             ``{id, token, address, projectId, source, provider, reused,
-            engineKey}``, plus ``converted`` and ``conversion`` when the
-            submitted pipeline was converted.
+            engineKey}``, plus ``appId`` for a run started for an app, and
+            ``converted`` and ``conversion`` when the submitted pipeline was
+            converted.
         """
         # Step 1: who answered, and the engine its spec runs on (for a control
         # a restart moved, the one its next request starts or joins)
@@ -4719,6 +4733,8 @@ class TaskServer(DAPBase):
             'reused': reused,
             'engineKey': control.spec_engine_key,
         }
+        if control.app_id:
+            result['appId'] = control.app_id
 
         # Step 2: the converted text, so the caller can make its file current
         if conversion is not None and conversion.touched:
@@ -5063,7 +5079,10 @@ class TaskServer(DAPBase):
         shape holds the one engine. Threads and args come from policy outside
         ``@spec``; a ``@spec`` call may set them, and one that departs from
         policy gets an engine of its own (``hash+digest:ownerId``), so a name
-        call never attaches to a developer's non-default engine. The starter's
+        call never attaches to a developer's non-default engine. A ``@spec``
+        run started for an app gets an engine of that app's own the same way
+        (the app is in the digest): the engine's remainder is its owner's
+        debit, one row per engine run, which then names one app. The starter's
         values hold for the engine's life.
 
         Two kinds of shape keep their owner on every rung (``private``): a
@@ -5112,8 +5131,8 @@ class TaskServer(DAPBase):
             if requested_threads is not None:
                 threads = requested_threads
             engine_args = list(launch_args.get('args') or [])
-            if threads != CONST_DEFAULT_MAX_THREADS or engine_args:
-                properties = properties_digest(threads, engine_args)
+            if threads != CONST_DEFAULT_MAX_THREADS or engine_args or control.app_id:
+                properties = properties_digest(threads, engine_args, control.app_id)
 
         # Step 3: the key, its owner kept where the shape serves one owner only
         private = any(provider in DB_PROVIDERS for provider in content.types.values())
@@ -5308,6 +5327,7 @@ class TaskServer(DAPBase):
             owner_kind=control.owner_kind,
             trigger=control.trigger,
             self_driven=shape.self_driven,
+            app_id=control.app_id,
         )
 
         # Step 2: a source that drives itself runs on the values of the control
@@ -5704,8 +5724,11 @@ class TaskServer(DAPBase):
         Raises:
             ValueError: A missing control id or pipeline, or a source or
                 project_id change.
-            PermissionError: The control is not the caller's, or it was
-                removed while the checks ran.
+            PermissionError: The control is not the caller's, it was
+                removed while the checks ran, or a scoped key restarts a
+                control of a publication that is not free.
+            SubscriptionRequiredError: The control serves a paid publication
+                the caller's org holds no subscription to.
             TaskError: The spec cannot be keyed (engine_start_failed), breaks
                 a door check (invalid_argument), or the deployment the control
                 resolved through was revoked (engine_unavailable,
@@ -5731,6 +5754,12 @@ class TaskServer(DAPBase):
             account_info = getattr(conn, '_account_info', None) if conn else None
             control = self.control_by_id(control_id, account_info, 'task.control')
             self.debug_message(f'Restart requested for task "{control.id}"')
+
+            # The store gate (plan 0 S9/S10, 8.4): a restart is a use of the
+            # publication the control serves through, so it stands here as it
+            # does on every start and every binding. A caller whose
+            # subscription lapsed changes nothing on a paid control
+            await store_gate.require_access(control, account_info)
 
             # The source is part of the task's identity: checked on the REQUEST,
             # before normalisation stamps the control's source onto it
