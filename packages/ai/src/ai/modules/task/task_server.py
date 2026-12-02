@@ -147,6 +147,7 @@ from .engine_key import EngineContent, engine_content, key_owner, properties_dig
 from .node_id import node_id
 from .task_engine import (
     TaskEngine,
+    _is_saas_engine,
     authorize_db_targets,
     presenting_credential,
     component_facts,
@@ -3487,11 +3488,18 @@ class TaskServer(DAPBase):
         Start the egress proxy with the server: on its own thread, loop and listeners.
 
         Configured by the optional ``egress`` section of the server config
-        (``{"enabled": bool, "host": str, "ports": {...}}``): on by default,
-        bound to 127.0.0.1, every listener on a port the system picks. A proxy
-        that cannot start is logged with its error and the server runs
-        without it, as with ``enabled`` false: its engines get no egress
-        block in their task files.
+        (``{"enabled": bool, "host": str, "ports": {...}, "allow_private":
+        bool}``): on by default, bound to 127.0.0.1, every listener on a port
+        the system picks. A proxy that cannot start is logged with its error
+        and the server runs without it, as with ``enabled`` false: its
+        engines get no egress block in their task files.
+
+        ``allow_private`` is whether a connection may reach loopback and the
+        private ranges (a local model server, a Qdrant on the LAN). Unset,
+        it follows where the server runs: allowed on a server that is not
+        hosted, where the network is its operator's own, and refused on the
+        hosted one, where it is the provider's. Link-local and metadata
+        addresses are refused either way (``ai.egress.destination``).
         """
         # Step 1: the operator's settings; turned off, there is nothing to start
         settings = self._config.get('egress') or {}
@@ -3500,6 +3508,12 @@ class TaskServer(DAPBase):
             return
         if not settings.get('enabled', True):
             debug('The egress proxy is turned off by the server config')
+            return
+        allow_private = settings.get('allow_private')
+        if allow_private is None:
+            allow_private = not _is_saas_engine()
+        elif not isinstance(allow_private, bool):
+            warning('The egress proxy did not start: the "egress.allow_private" setting must be true or false')
             return
 
         # Step 2: build and start it. Imported here, so its libraries load only
@@ -3520,6 +3534,7 @@ class TaskServer(DAPBase):
                 host=settings.get('host') or '127.0.0.1',
                 ports=settings.get('ports') or None,
                 meter=self._egress_meter,
+                allow_private=allow_private,
             )
             service.start()
         except Exception as e:
@@ -4630,7 +4645,7 @@ class TaskServer(DAPBase):
         control.config_hash = config_hash(content)
 
         # Step 5a: each node whose service declares a credential: the keyring
-        # row its caller picked, and the value its config carries under
+        # row a level chose for its caller, and the value its config carries under
         # ``credential`` (egress proxy plan §4). Before the global key, which
         # hashes that value: it names this control, so a pipeline with a
         # credential never shares an IGlobal with another control
@@ -4789,7 +4804,7 @@ class TaskServer(DAPBase):
         # is compared after: a submit's credential values named the call's
         # own control until put_spec made them this one's. The proxy drops
         # what it cached of a control whose credentials were resolved again,
-        # so a row picked or rotated since reaches its next request
+        # so a row chosen or rotated since reaches its next request
         control.put_spec(spec)
         changes_globals = control.global_key != old_key
         if had_credentials or control.credentials:

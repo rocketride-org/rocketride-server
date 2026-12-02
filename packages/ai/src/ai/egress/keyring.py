@@ -38,10 +38,10 @@ engine. This module is the one door between the server and that store:
 - :class:`KeyringAdmin`: what a store implements beside :class:`KeyringBackend`
   so people can manage their credentials in it: add, change, delete and list
   (``rrext_credentials`` ``create``, ``update``, ``delete`` and ``list``; the
-  picker's Add credential form is ``create``). Optional, and checked per
-  subcommand: a registered backend serves picking (``usable``, ``state``,
-  ``pick``, ``test``) with none of the four, and each management subcommand
-  whose calls it lacks is refused.
+  Add connection form is ``create``). Optional, and checked per
+  subcommand: a registered backend serves choosing (``agents``, ``choose``,
+  ``test``) with none of the four, and each management subcommand whose
+  calls it lacks is refused.
 - :func:`set_keyring_backend` and :func:`keyring_backend`: registration. The
   backend may be registered after the server starts, so every caller reads it
   at the moment it needs it.
@@ -105,8 +105,10 @@ class KeyringBackend(Protocol):
     """
     A keyring store: the server's database in the cloud, a file on OSS.
 
-    Every method is synchronous. A pick is one person's choice of a row for
-    one node of one pipeline, kept so the next run uses it without asking.
+    Every method is synchronous. A choice is one level's (a person's, a
+    team's or the org's) row for one node of one pipeline; each level chooses
+    only among its own rows, and a run walks the levels. A requirement is
+    what one node of a pipeline needs: its credential type and scopes.
     """
 
     def get(self, row_id: str) -> Optional[AccountRef]:
@@ -162,38 +164,110 @@ class KeyringBackend(Protocol):
         """
         ...
 
-    def pick(self, *, org_id: str, user_id: Optional[str], pipeline_key: str, node_id: str) -> Optional[str]:
+    def choice(self, *, org_id: str, owner_kind: str, owner_id: str, pipeline_key: str, node_id: str) -> Optional[str]:
         """
-        The row a person picked for one node of one pipeline.
+        The row one level chose for one node of one pipeline.
+
+        One level only: the walk from a person's own choice to their home
+        team's to the org's is the caller's (``task_credentials.select_account``),
+        one call per level.
 
         Args:
             org_id: The org.
-            user_id: The person.
-            pipeline_key: The pipeline (``<developerId>.<pipeId>``).
+            owner_kind: The level: ``user``, ``team`` or ``org``.
+            owner_id: That user's, team's or org's id (an org's is ``org_id``).
+            pipeline_key: The pipeline (``task_credentials.pipeline_key``).
             node_id: The node's id in that pipeline.
 
         Returns:
-            The row's id, or None when the person picked none.
+            The row's id as stored (the row may since have been disabled:
+            :meth:`get` says whether it is usable), or None when that level
+            chose none.
         """
         ...
 
-    def set_pick(self, *, org_id: str, user_id: Optional[str], pipeline_key: str, node_id: str, row_id: str) -> None:
+    def set_choice(
+        self,
+        *,
+        org_id: str,
+        owner_kind: str,
+        owner_id: str,
+        pipeline_key: str,
+        node_id: str,
+        row_id: Optional[str],
+    ) -> None:
         """
-        Keep a person's pick for one node of one pipeline, replacing an earlier one.
+        Keep, or clear, the row one level chose for one node of one pipeline, replacing an earlier choice.
 
-        Only an active row is kept, checked in the same write that keeps it:
-        a row disabled after the caller listed it is never kept as a pick.
+        A level chooses only its own rows: the row must be in ``org_id``, of
+        this owner (its scope kind and id are ``owner_kind`` and ``owner_id``)
+        and active, checked in the same write that keeps it. Whether the
+        caller may choose for this level (the person themselves, a team's
+        admin, an org admin) is the server's check, made before this call.
 
         Args:
             org_id: The org.
-            user_id: The person.
+            owner_kind: The level: ``user``, ``team`` or ``org``.
+            owner_id: That user's, team's or org's id (an org's is ``org_id``).
             pipeline_key: The pipeline (``task_credentials.pipeline_key``).
             node_id: The node's id in that pipeline.
-            row_id: The row picked.
+            row_id: The row chosen, or None to clear the choice (clearing a
+                choice never made does nothing).
 
         Raises:
-            KeyError: No such row (deleted meanwhile), or the row is not
-                active (disabled meanwhile): the caller selects again.
+            ValueError: The owner, pipeline key or node id is not well formed.
+            KeyError: No such row of this owner (another owner's, another
+                org's and a missing one read the same), or the row is not
+                active.
+        """
+        ...
+
+    def choices_of(self, *, org_id: str, row_id: str) -> int:
+        """
+        How many node choices name one row: every level's, in every pipeline.
+
+        Args:
+            org_id: The caller's org: a row of another org counts none.
+            row_id: The row.
+
+        Returns:
+            The number of (level, pipeline, node) choices that name it.
+        """
+        ...
+
+    def put_requirements(self, *, org_id: str, pipeline_key: str, nodes: Iterable[Mapping[str, Any]]) -> None:
+        """
+        Record what each credentialed node of one pipeline needs, replacing what was recorded for that pipeline.
+
+        Args:
+            org_id: The org.
+            pipeline_key: The pipeline (``task_credentials.pipeline_key``).
+            nodes: One mapping per node that needs a credential: ``node_id``,
+                ``type`` (the credential type) and ``scopes`` (a list: the
+                fixed names and targets the node needs). The server also
+                sends ``title`` (the node's display title) and ``pipeline``
+                (the pipeline's display name); a store may keep them and
+                answer them from :meth:`requirements`, or drop them. Empty
+                removes the pipeline's rows.
+
+        Raises:
+            ValueError: The pipeline key or a node is not well formed, or a
+                node id is given twice. Nothing is written.
+        """
+        ...
+
+    def requirements(self, *, org_id: str, pipeline_key: Optional[str] = None) -> List[Dict[str, Any]]:
+        """
+        What the credentialed nodes of one pipeline, or of every pipeline of the org, need.
+
+        Args:
+            org_id: The org.
+            pipeline_key: Only this pipeline; None for all of the org's.
+
+        Returns:
+            One dict per node, by pipeline key and node id: ``pipeline_key``,
+            ``node_id``, ``type``, ``scopes`` and ``updated_at``; ``title``
+            and ``pipeline`` too from a store that keeps them.
         """
         ...
 
@@ -374,7 +448,7 @@ class KeyringAdmin(Protocol):
 
     def delete(self, row_id: str, *, org_id: str) -> None:
         """
-        Remove a row and every pick of it.
+        Remove a row and every choice of it.
 
         Args:
             row_id: The row's id.

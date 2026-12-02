@@ -55,13 +55,26 @@ The file:
           "ciphertext": "<base64: the sealed secret and its 16-byte tag>"
         }
       ],
-      "picks": [
+      "choices": [
         {
           "org_id": "...",
-          "user_id": "<the person's id, or null for a run with no person>",
+          "owner_kind": "user",
+          "owner_id": "<the user's, team's or org's id (an org's is its org_id)>",
           "pipeline_key": "<developerId>.<pipeId>",
           "node_id": "...",
-          "credential_id": "<an account's id>",
+          "credential_id": "<an account's id, one of that owner's own>",
+          "updated_at": "2026-11-30T18:04:05Z"
+        }
+      ],
+      "requirements": [
+        {
+          "org_id": "...",
+          "pipeline_key": "<developerId>.<pipeId>",
+          "node_id": "...",
+          "type": "qdrant",
+          "scopes": ["<a fixed name or a target the node needs>"],
+          "title": "<the node's display title, or ''>",
+          "pipeline": "<the pipeline's display name, or ''>",
           "updated_at": "2026-11-30T18:04:05Z"
         }
       ]
@@ -74,13 +87,19 @@ The file:
   edited to another org, scope or name, no longer opens. Everything else sits
   outside the ciphertext, so listing and resolving never touch a secret.
 - **Orgs.** Every account names its org, a person's own and a team's as well
-  as the org's, and nothing resolves or is picked across orgs: a person's own
+  as the org's, and nothing resolves or is chosen across orgs: a person's own
   account in one org is not theirs to use in another.
 - **key_id** is an HMAC-SHA256 of a fixed string under the master key. It tells
   a wrong key file apart from a tampered entry and says nothing about the key.
-- **Picks** are each person's choice of credential for one node of one
-  pipeline, keyed by (org, user, pipeline, node); a ``.pipe`` names no
-  credential. Deleting a credential deletes its picks.
+- **Choices** are each level's (a person's, a team's, the org's) credential
+  for one node of one pipeline, keyed by (org, owner kind, owner id, pipeline,
+  node); a ``.pipe`` names no credential. A level chooses only its own
+  accounts. Deleting a credential deletes its choices.
+- **Requirements** are what each credentialed node of a pipeline needs (its
+  credential type and scopes), keyed by (org, pipeline, node) and replaced
+  per pipeline: what the Agent Connections screens list.
+- **Scopes** of an account are what it allows: catalog short names and
+  targets (a collection's name), each any non-empty printable text.
 - **Writes** go to a temporary file in the same folder, are flushed to disk and
   swapped in with ``os.replace``, under an exclusive lock on
   ``credentials.json.lock`` (and a thread lock), so a crash or two writers
@@ -147,9 +166,8 @@ STATUSES = ('active', 'disabled', 'auth_required')
 # An account name travels inside labels, so it follows the label's rule (label.py)
 _NAME = re.compile(r'[A-Za-z0-9_-]{1,64}')
 
-# A provider (the credential type) and a scope are catalog short names
+# A provider (the credential type) is a catalog short name
 _PROVIDER = re.compile(r'[a-z0-9_]{1,64}')
-_SCOPE = re.compile(r'[a-z0-9_]{1,64}')
 
 # Account ids and the key id: 32 lowercase hex digits
 _HEX32 = re.compile(r'[0-9a-f]{32}')
@@ -161,6 +179,8 @@ _TAG_BYTES = 16
 # Bounds that keep a mistaken call from bloating the file
 _MAX_SECRET = 65536
 _MAX_ID = 256
+_MAX_SCOPE = 256
+_MAX_TITLE = 256
 _MAX_PIPELINE_KEY = 512
 _MAX_ORIGIN = 2048
 _MAX_TIME = 64
@@ -413,7 +433,7 @@ def _check_fields(value: Any) -> Dict[str, Any]:
 
 def _check_scopes(value: Any) -> List[str]:
     """
-    Check the scopes a credential holds and put them in their one canonical order.
+    Check the scopes a credential holds (catalog short names and targets) and put them in their one canonical order.
 
     Args:
         value: The value given; None is no scopes.
@@ -422,16 +442,20 @@ def _check_scopes(value: Any) -> List[str]:
         The scopes, sorted and without repeats.
 
     Raises:
-        CredentialsInvalid: It is text rather than a list, or a scope is not a catalog short name.
+        CredentialsInvalid: It is text rather than a list, or a scope is not
+            a name or a target: 1 to 256 printable characters.
     """
     if value is None:
         return []
     if isinstance(value, (str, bytes)) or not isinstance(value, collections.abc.Iterable):
-        raise CredentialsInvalid('scopes', 'Scopes are a list of catalog short names')
+        raise CredentialsInvalid('scopes', 'Scopes are a list of names and targets')
     scopes = list(value)
     for scope in scopes:
-        if not isinstance(scope, str) or not _SCOPE.fullmatch(scope):
-            raise CredentialsInvalid('scopes', f'A scope is 1 to 64 lowercase letters, digits or "_", not {scope!r}')
+        # A catalog short name (sheets) or a target read from a node's config
+        # (a collection's name): any text a person can read back, never a
+        # control character
+        if not isinstance(scope, str) or not 0 < len(scope) <= _MAX_SCOPE or not scope.isprintable():
+            raise CredentialsInvalid('scopes', f'A scope is 1 to {_MAX_SCOPE} printable characters')
     return sorted(set(scopes))
 
 
@@ -451,7 +475,7 @@ def _check_file_scopes(value: Any) -> List[str]:
         The scopes, sorted and without repeats.
 
     Raises:
-        CredentialsInvalid: It is not a JSON array, or a scope is not a catalog short name.
+        CredentialsInvalid: It is not a JSON array, or a scope is not a name or a target.
     """
     if not isinstance(value, list):
         raise CredentialsInvalid('scopes', 'Scopes in the keyring file are a JSON array')
@@ -584,17 +608,131 @@ def _identity(account: Mapping[str, Any]) -> Tuple[str, str, str, str, str]:
     return (account['org_id'], account['scope_kind'], account['scope_id'], account['provider'], account['name'])
 
 
-def _pick_key(pick: Mapping[str, Any]) -> Tuple[str, Optional[str], str, str]:
+def _choice_key(choice: Mapping[str, Any]) -> Tuple[str, str, str, str, str]:
     """
-    What makes a pick unique: whose it is and which node of which pipeline it is for.
+    What makes a choice unique: whose it is and which node of which pipeline it is for.
 
     Args:
-        pick: The pick's entry.
+        choice: The choice's entry.
 
     Returns:
-        ``(org_id, user_id, pipeline_key, node_id)``.
+        ``(org_id, owner_kind, owner_id, pipeline_key, node_id)``.
     """
-    return (pick['org_id'], pick['user_id'], pick['pipeline_key'], pick['node_id'])
+    return (choice['org_id'], choice['owner_kind'], choice['owner_id'], choice['pipeline_key'], choice['node_id'])
+
+
+def _requirement_key(requirement: Mapping[str, Any]) -> Tuple[str, str, str]:
+    """
+    What makes a requirement unique: which node of which pipeline of which org it is for.
+
+    Args:
+        requirement: The requirement's entry.
+
+    Returns:
+        ``(org_id, pipeline_key, node_id)``.
+    """
+    return (requirement['org_id'], requirement['pipeline_key'], requirement['node_id'])
+
+
+def _check_owner(org_id: Any, owner_kind: Any, owner_id: Any) -> Tuple[str, str, str]:
+    """
+    Check the level a choice belongs to.
+
+    Args:
+        org_id: The org.
+        owner_kind: ``user``, ``team`` or ``org``.
+        owner_id: That user's, team's or org's id.
+
+    Returns:
+        ``(org_id, owner_kind, owner_id)``.
+
+    Raises:
+        CredentialsInvalid: An id is not well formed, the kind is unknown, or
+            the org level names another org.
+    """
+    org_id = _check_text('org_id', org_id, _MAX_ID)
+    if owner_kind not in SCOPE_KINDS:
+        raise CredentialsInvalid('owner_kind', f'A choice belongs to a user, a team or an org, not {owner_kind!r}')
+    owner_id = _check_text('owner_id', owner_id, _MAX_ID)
+    if owner_kind == 'org' and owner_id != org_id:
+        raise CredentialsInvalid('owner_id', "The org level's owner id is the org's id")
+    return org_id, owner_kind, owner_id
+
+
+def _check_title(field: str, value: Any) -> str:
+    """
+    Check a display name kept beside a requirement (a node's title, a pipeline's name).
+
+    Args:
+        field: The entry's key, for the message.
+        value: The value given; None is none.
+
+    Returns:
+        The text, ``''`` for none.
+
+    Raises:
+        CredentialsInvalid: It is not text of at most 256 printable characters.
+    """
+    if value is None or value == '':
+        return ''
+    if not isinstance(value, str) or len(value) > _MAX_TITLE or not value.isprintable():
+        raise CredentialsInvalid(field, f'{field} is at most {_MAX_TITLE} printable characters')
+    return value
+
+
+def _check_requirement(org_id: str, pipeline_key: str, node: Any, updated_at: str) -> Dict[str, Any]:
+    """
+    Check one node's requirement and build its entry.
+
+    Args:
+        org_id: The org, already checked.
+        pipeline_key: The pipeline, already checked.
+        node: ``{node_id, type, scopes, title?, pipeline?}``.
+        updated_at: When it is recorded.
+
+    Returns:
+        The entry, with only the known keys.
+
+    Raises:
+        CredentialsInvalid: The node is not such a mapping.
+    """
+    if not isinstance(node, collections.abc.Mapping):
+        raise CredentialsInvalid('nodes', 'Each node is {node_id, type, scopes}')
+    try:
+        provider = _check_provider(node.get('type'))
+    except CredentialsInvalid:
+        raise CredentialsInvalid('type', "A node's type is a credential type") from None
+    return {
+        'org_id': org_id,
+        'pipeline_key': pipeline_key,
+        'node_id': _check_text('node_id', node.get('node_id'), _MAX_ID),
+        'type': provider,
+        'scopes': _check_requirement_scopes(node.get('scopes')),
+        'title': _check_title('title', node.get('title')),
+        'pipeline': _check_title('pipeline', node.get('pipeline')),
+        'updated_at': updated_at,
+    }
+
+
+def _check_requirement_scopes(value: Any) -> List[str]:
+    """
+    Check the scopes a node needs: names and targets, kept in the node's own order.
+
+    Args:
+        value: The value given; None is none.
+
+    Returns:
+        The scopes, each once, in the order given.
+
+    Raises:
+        CredentialsInvalid: It is not a list of names and targets.
+    """
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)):
+        raise CredentialsInvalid('scopes', "A node's scopes are a list of names and targets")
+    _check_scopes(value)
+    return list(dict.fromkeys(value))
 
 
 def _aad(account: Mapping[str, Any]) -> bytes:
@@ -915,26 +1053,40 @@ class _Doc:
     reader that took one under the lock can keep using it after letting go.
     """
 
-    def __init__(self, key_id: Optional[str], accounts: List[Dict[str, Any]], picks: List[Dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        key_id: Optional[str],
+        accounts: List[Dict[str, Any]],
+        choices: List[Dict[str, Any]],
+        requirements: List[Dict[str, Any]],
+    ) -> None:
         """
         Args:
             key_id: The master key's fingerprint, or None before any secret was sealed.
             accounts: The account entries.
-            picks: The pick entries.
+            choices: The choice entries.
+            requirements: The requirement entries.
         """
         self.key_id = key_id
         self.accounts = accounts
         self.by_id: Dict[str, Dict[str, Any]] = {account['id']: account for account in accounts}
         self.by_identity = {_identity(account): account for account in accounts}
 
-        # A pick naming an account that is gone names nothing: it is left out
+        # A choice naming an account that is gone names nothing: it is left out
         # here and dropped from the file on the next write
-        self.picks = [pick for pick in picks if pick['credential_id'] in self.by_id]
-        self.by_pick = {_pick_key(pick): pick for pick in self.picks}
+        self.choices = [choice for choice in choices if choice['credential_id'] in self.by_id]
+        self.by_choice = {_choice_key(choice): choice for choice in self.choices}
+        self.requirements = requirements
 
     def to_bytes(self) -> bytes:
         """The file's content for this document."""
-        content = {'version': FILE_VERSION, 'key_id': self.key_id, 'accounts': self.accounts, 'picks': self.picks}
+        content = {
+            'version': FILE_VERSION,
+            'key_id': self.key_id,
+            'accounts': self.accounts,
+            'choices': self.choices,
+            'requirements': self.requirements,
+        }
         return json.dumps(content, indent=2).encode('utf-8') + b'\n'
 
 
@@ -971,7 +1123,7 @@ class FileKeyringBackend:
 
         # Reentrant: a write holds it while it fetches the master key, which takes it too
         self._lock = threading.RLock()
-        self._doc = _Doc(None, [], [])
+        self._doc = _Doc(None, [], [], [])
         self._stamp: Optional[_Stamp] = None
         self._key: Optional[bytes] = None
         self._key_stamp: Optional[_Stamp] = None
@@ -1079,79 +1231,177 @@ class FileKeyringBackend:
             key = self._master_key(doc, create=False)
         return self._open(key, account)
 
-    def pick(self, *, org_id: str, user_id: Optional[str], pipeline_key: str, node_id: str) -> Optional[str]:
+    def choice(self, *, org_id: str, owner_kind: str, owner_id: str, pipeline_key: str, node_id: str) -> Optional[str]:
         """
-        The credential a person picked for one node of one pipeline.
+        The credential one level chose for one node of one pipeline.
 
         Args:
             org_id: The org.
-            user_id: The person, or None for the pick of a run with no person.
+            owner_kind: The level: ``user``, ``team`` or ``org``.
+            owner_id: That user's, team's or org's id.
             pipeline_key: The pipeline (``<developerId>.<pipeId>``).
             node_id: The node's id in that pipeline.
 
         Returns:
-            The account's id, or None when they picked none. The account may
-            since have been disabled: :meth:`get` says whether it is usable.
+            The account's id, or None when that level chose none. The account
+            may since have been disabled: :meth:`get` says whether it is usable.
 
         Raises:
             CredentialsFileError: The keyring file cannot be read or is corrupt.
         """
         with self._lock:
-            found = self._current().by_pick.get((org_id, user_id, pipeline_key, node_id))
+            found = self._current().by_choice.get((org_id, owner_kind, owner_id, pipeline_key, node_id))
         return found['credential_id'] if found is not None else None
 
-    def set_pick(self, *, org_id: str, user_id: Optional[str], pipeline_key: str, node_id: str, row_id: str) -> None:
+    def set_choice(
+        self,
+        *,
+        org_id: str,
+        owner_kind: str,
+        owner_id: str,
+        pipeline_key: str,
+        node_id: str,
+        row_id: Optional[str],
+    ) -> None:
         """
-        Record the credential a person picked for one node of one pipeline, replacing any earlier pick.
+        Record, or clear, the credential one level chose for one node of one pipeline, replacing any earlier choice.
 
-        Only the refusals this file can make on its own are made here: any
-        account of another org (a person's own and a team's included),
-        another person's own account, and an account that is not active.
-        Whether a team account belongs to the person's home team is the
-        server's to check, with :meth:`usable`.
+        A level chooses only its own accounts: the account must be in the
+        same org, of this owner and active, checked in the same write that
+        keeps the choice. Whether the caller may choose for this level is the
+        server's to check.
 
         Args:
             org_id: The org.
-            user_id: The person, or None for the pick of a run with no person
-                (which can never pick a person's own account).
+            owner_kind: The level: ``user``, ``team`` or ``org``.
+            owner_id: That user's, team's or org's id (an org's is ``org_id``).
             pipeline_key: The pipeline (``<developerId>.<pipeId>``).
             node_id: The node's id in that pipeline.
-            row_id: The account picked.
+            row_id: The account chosen, or None to clear the choice.
 
         Raises:
-            CredentialsInvalid: An argument is not well formed, or the account
-                is another person's or another org's.
-            AccountNotFound: No account has this id.
+            CredentialsInvalid: An argument is not well formed.
+            AccountNotFound: No account of this owner has this id (another
+                owner's, another org's and a missing one read the same).
             AccountInactive: The account is not active (a ``KeyError`` too,
-                so the caller selects again).
+                so the caller chooses again).
             CredentialsFileError: The keyring file cannot be read, written or locked.
         """
         key = (
-            _check_text('org_id', org_id, _MAX_ID),
-            None if user_id is None else _check_text('user_id', user_id, _MAX_ID),
+            *_check_owner(org_id, owner_kind, owner_id),
             _check_text('pipeline_key', pipeline_key, _MAX_PIPELINE_KEY),
             _check_text('node_id', node_id, _MAX_ID),
         )
-        _check_hex32('row_id', row_id)
+        where = dict(zip(('org_id', 'owner_kind', 'owner_id', 'pipeline_key', 'node_id'), key))
+        if row_id is not None:
+            _check_hex32('row_id', row_id)
+        elif self.choice(**where) is None:
+            # Clearing a choice never made writes nothing
+            return
 
         def change(doc: _Doc) -> Tuple[_Doc, None]:
+            kept = [existing for existing in doc.choices if _choice_key(existing) != key]
+            if row_id is None:
+                return _Doc(doc.key_id, doc.accounts, kept, doc.requirements), None
             account = doc.by_id.get(row_id)
-            if account is None:
-                raise AccountNotFound(f'No account has the id {row_id!r}')
-            if account['org_id'] != org_id:
-                raise CredentialsInvalid('row_id', f"The account {row_id} is another org's")
-            if account['scope_kind'] == 'user' and account['scope_id'] != user_id:
-                raise CredentialsInvalid('row_id', f"The account {row_id} is another person's")
-            # Checked in the same write that keeps the pick: one disabled since
+            # Another org's, another owner's and none at all read the same, so
+            # a choice cannot probe which ids exist
+            if (
+                account is None
+                or account['org_id'] != org_id
+                or account['scope_kind'] != owner_kind
+                or account['scope_id'] != owner_id
+            ):
+                raise AccountNotFound(f'No account of this owner has the id {row_id!r}')
+            # Checked in the same write that keeps the choice: one disabled since
             # the caller listed it is refused, as get, usable and secret refuse it
             if account['status'] != ACTIVE:
                 raise AccountInactive(f'The account {row_id} is {account["status"]}, not active')
-            pick = dict(zip(('org_id', 'user_id', 'pipeline_key', 'node_id'), key))
-            pick.update(credential_id=row_id, updated_at=_now())
-            picks = [existing for existing in doc.picks if _pick_key(existing) != key] + [pick]
-            return _Doc(doc.key_id, doc.accounts, picks), None
+            choice = dict(where, credential_id=row_id, updated_at=_now())
+            return _Doc(doc.key_id, doc.accounts, kept + [choice], doc.requirements), None
 
         self._mutate(change)
+
+    def choices_of(self, *, org_id: str, row_id: str) -> int:
+        """
+        How many node choices name one account: every level's, in every pipeline.
+
+        Args:
+            org_id: The caller's org: an account of another org counts none.
+            row_id: The account.
+
+        Returns:
+            The number of choices that name it.
+
+        Raises:
+            CredentialsFileError: The keyring file cannot be read or is corrupt.
+        """
+        with self._lock:
+            doc = self._current()
+        return sum(1 for choice in doc.choices if choice['org_id'] == org_id and choice['credential_id'] == row_id)
+
+    def put_requirements(self, *, org_id: str, pipeline_key: str, nodes: Iterable[Mapping[str, Any]]) -> None:
+        """
+        Record what each credentialed node of one pipeline needs, replacing what was recorded for that pipeline.
+
+        Args:
+            org_id: The org.
+            pipeline_key: The pipeline (``<developerId>.<pipeId>``).
+            nodes: One mapping per node: ``node_id``, ``type`` (the credential
+                type), ``scopes`` (the names and targets it needs) and,
+                optional, ``title`` (the node's display title) and
+                ``pipeline`` (the pipeline's display name). Empty removes the
+                pipeline's requirements.
+
+        Raises:
+            CredentialsInvalid: An argument or a node is not well formed, or
+                a node id is given twice. Nothing is written.
+            CredentialsFileError: The keyring file cannot be read, written or locked.
+        """
+        org_id = _check_text('org_id', org_id, _MAX_ID)
+        pipeline_key = _check_text('pipeline_key', pipeline_key, _MAX_PIPELINE_KEY)
+        if isinstance(nodes, (str, bytes, collections.abc.Mapping)) or not isinstance(nodes, collections.abc.Iterable):
+            raise CredentialsInvalid('nodes', 'nodes is a list of {node_id, type, scopes}')
+        now = _now()
+        entries = [_check_requirement(org_id, pipeline_key, node, now) for node in nodes]
+        if len({entry['node_id'] for entry in entries}) != len(entries):
+            raise CredentialsInvalid('nodes', 'A node id is given twice')
+
+        def change(doc: _Doc) -> Tuple[_Doc, None]:
+            others = [
+                existing
+                for existing in doc.requirements
+                if (existing['org_id'], existing['pipeline_key']) != (org_id, pipeline_key)
+            ]
+            return _Doc(doc.key_id, doc.accounts, doc.choices, others + entries), None
+
+        self._mutate(change)
+
+    def requirements(self, *, org_id: str, pipeline_key: Optional[str] = None) -> List[Dict[str, Any]]:
+        """
+        What the credentialed nodes of one pipeline, or of every pipeline of the org, need.
+
+        Args:
+            org_id: The org.
+            pipeline_key: Only this pipeline; None for all of the org's.
+
+        Returns:
+            One dict per node, by pipeline key and then in the order recorded
+            (pipeline order): ``pipeline_key``, ``node_id``, ``type``,
+            ``scopes``, ``title``, ``pipeline`` and ``updated_at``; copies.
+
+        Raises:
+            CredentialsFileError: The keyring file cannot be read or is corrupt.
+        """
+        with self._lock:
+            doc = self._current()
+        found = [
+            {key: copy.deepcopy(value) for key, value in existing.items() if key != 'org_id'}
+            for existing in doc.requirements
+            if existing['org_id'] == org_id and (pipeline_key is None or existing['pipeline_key'] == pipeline_key)
+        ]
+        # Stable: within a pipeline, the order its nodes were recorded in
+        return sorted(found, key=lambda entry: entry['pipeline_key'])
 
     # -------------------------------------------------------------------------
     # Management: create, update, delete and list are the KeyringAdmin the
@@ -1222,7 +1472,7 @@ class FileKeyringBackend:
             row['id'] = self._new_id(doc)
             row['created_at'] = row['updated_at'] = _now()
             _seal(key, row, secret)
-            return _Doc(_key_id(key), doc.accounts + [row], doc.picks), _stored(row)
+            return _Doc(_key_id(key), doc.accounts + [row], doc.choices, doc.requirements), _stored(row)
 
         return self._mutate(change)
 
@@ -1295,13 +1545,13 @@ class FileKeyringBackend:
                 key = self._master_key(doc, create=False)
                 _seal(key, row, secret if secret is not None else self._open(key, old))
             accounts = [row if account['id'] == row_id else account for account in doc.accounts]
-            return _Doc(doc.key_id, accounts, doc.picks), _stored(row)
+            return _Doc(doc.key_id, accounts, doc.choices, doc.requirements), _stored(row)
 
         return self._mutate(change)
 
     def delete(self, row_id: str, *, org_id: str) -> None:
         """
-        Remove an account and every pick of it.
+        Remove an account and every choice of it.
 
         Args:
             row_id: The account's id.
@@ -1317,8 +1567,8 @@ class FileKeyringBackend:
             if row is None or row['org_id'] != org_id:
                 raise AccountNotFound(f'No account has the id {row_id!r}')
             accounts = [account for account in doc.accounts if account['id'] != row_id]
-            picks = [pick for pick in doc.picks if pick['credential_id'] != row_id]
-            return _Doc(doc.key_id, accounts, picks), None
+            choices = [choice for choice in doc.choices if choice['credential_id'] != row_id]
+            return _Doc(doc.key_id, accounts, choices, doc.requirements), None
 
         self._mutate(change)
 
@@ -1384,7 +1634,7 @@ class FileKeyringBackend:
         try:
             stamp = _stamp_of(os.stat(self._path))
         except FileNotFoundError:
-            self._doc, self._stamp = _Doc(None, [], []), None
+            self._doc, self._stamp = _Doc(None, [], [], []), None
             return self._doc
         except OSError:
             raise CredentialsFileError(f'The keyring file {self._path} cannot be read') from None
@@ -1411,7 +1661,7 @@ class FileKeyringBackend:
                 stamp = _stamp_of(os.fstat(f.fileno()))
                 raw = f.read()
         except FileNotFoundError:
-            return _Doc(None, [], []), None
+            return _Doc(None, [], [], []), None
         except OSError:
             raise CredentialsFileError(f'The keyring file {self._path} cannot be read') from None
         return self._parse(raw), stamp
@@ -1480,15 +1730,23 @@ class FileKeyringBackend:
         if len({_identity(account) for account in accounts}) != len(accounts):
             raise self._corrupt('two accounts have the same org, scope, provider and name')
 
-        # Step 4: the picks, unique per person, pipeline and node
-        listed = content.get('picks', [])
+        # Step 4: the choices, unique per level, pipeline and node
+        listed = content.get('choices', [])
         if not isinstance(listed, list):
-            raise self._corrupt('its picks are not a list')
-        picks = [self._pick_from_file(index, item) for index, item in enumerate(listed)]
-        if len({_pick_key(pick) for pick in picks}) != len(picks):
-            raise self._corrupt('two picks are for the same person, pipeline and node')
+            raise self._corrupt('its choices are not a list')
+        choices = [self._choice_from_file(index, item) for index, item in enumerate(listed)]
+        if len({_choice_key(choice) for choice in choices}) != len(choices):
+            raise self._corrupt('two choices are for the same level, pipeline and node')
 
-        return _Doc(key_id, accounts, picks)
+        # Step 5: the requirements, unique per org, pipeline and node
+        listed = content.get('requirements', [])
+        if not isinstance(listed, list):
+            raise self._corrupt('its requirements are not a list')
+        requirements = [self._requirement_from_file(index, item) for index, item in enumerate(listed)]
+        if len({_requirement_key(entry) for entry in requirements}) != len(requirements):
+            raise self._corrupt('two requirements are for the same pipeline and node')
+
+        return _Doc(key_id, accounts, choices, requirements)
 
     def _account_from_file(self, index: int, item: Any) -> Dict[str, Any]:
         """
@@ -1529,9 +1787,9 @@ class FileKeyringBackend:
             raise self._corrupt(f'account {index} has no valid {e.field}') from None
         return account
 
-    def _pick_from_file(self, index: int, item: Any) -> Dict[str, Any]:
+    def _choice_from_file(self, index: int, item: Any) -> Dict[str, Any]:
         """
-        Check one pick entry read from the file.
+        Check one choice entry read from the file.
 
         Args:
             index: Its position in the list, for the message.
@@ -1544,19 +1802,48 @@ class FileKeyringBackend:
             CredentialsFileError: The entry is not well formed.
         """
         if not isinstance(item, dict):
-            raise self._corrupt(f'pick {index} is not an object')
-        user_id = item.get('user_id')
+            raise self._corrupt(f'choice {index} is not an object')
         try:
+            org_id, owner_kind, owner_id = _check_owner(
+                item.get('org_id'), item.get('owner_kind'), item.get('owner_id')
+            )
             return {
-                'org_id': _check_text('org_id', item.get('org_id'), _MAX_ID),
-                'user_id': None if user_id is None else _check_text('user_id', user_id, _MAX_ID),
+                'org_id': org_id,
+                'owner_kind': owner_kind,
+                'owner_id': owner_id,
                 'pipeline_key': _check_text('pipeline_key', item.get('pipeline_key'), _MAX_PIPELINE_KEY),
                 'node_id': _check_text('node_id', item.get('node_id'), _MAX_ID),
                 'credential_id': _check_hex32('credential_id', item.get('credential_id')),
                 'updated_at': _check_text('updated_at', item.get('updated_at'), _MAX_TIME),
             }
         except CredentialsInvalid as e:
-            raise self._corrupt(f'pick {index} has no valid {e.field}') from None
+            raise self._corrupt(f'choice {index} has no valid {e.field}') from None
+
+    def _requirement_from_file(self, index: int, item: Any) -> Dict[str, Any]:
+        """
+        Check one requirement entry read from the file.
+
+        Args:
+            index: Its position in the list, for the message.
+            item: The entry.
+
+        Returns:
+            The entry, with only the known keys.
+
+        Raises:
+            CredentialsFileError: The entry is not well formed.
+        """
+        if not isinstance(item, dict):
+            raise self._corrupt(f'requirement {index} is not an object')
+        try:
+            return _check_requirement(
+                _check_text('org_id', item.get('org_id'), _MAX_ID),
+                _check_text('pipeline_key', item.get('pipeline_key'), _MAX_PIPELINE_KEY),
+                item,
+                _check_text('updated_at', item.get('updated_at'), _MAX_TIME),
+            )
+        except CredentialsInvalid as e:
+            raise self._corrupt(f'requirement {index} has no valid {e.field}') from None
 
     # -------------------------------------------------------------------------
     # The master key and sealed secrets

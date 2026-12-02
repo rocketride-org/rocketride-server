@@ -26,7 +26,7 @@ import { describe, it, expect, jest } from '@jest/globals';
 import { CredentialsApi } from '../src/client/credentials';
 import { redactProtocolMessage } from '../src/client/core/TransportBase';
 
-const summary = { id: 'row-1', scope: 'user', scopeName: 'Ada Lovelace', type: 'qdrant', name: 'prod-vectors', origin: 'https://q.example.com', status: 'active' };
+const summary = { id: 'row-1', scope: 'user', scopeId: 'user-1', scopeName: 'Ada Lovelace', type: 'qdrant', name: 'prod-vectors', origin: 'https://q.example.com', status: 'active' };
 const record = { ...summary, fields: { 'qdrant.url': 'https://q.example.com' }, scopes: [], createdAt: '2026-11-30T18:04:05Z', updatedAt: '2026-11-30T18:04:05Z', canEdit: true };
 
 function fakeClient(body: unknown) {
@@ -34,28 +34,46 @@ function fakeClient(body: unknown) {
 }
 
 describe('CredentialsApi', () => {
-	it('usable sends the usable subcommand with the type and unwraps the list', async () => {
-		const client = fakeClient({ credentials: [summary] });
-		const rows = await new CredentialsApi(client).usable('qdrant');
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'usable', type: 'qdrant' });
-		expect(rows).toEqual([summary]);
+	it('context sends the context subcommand and returns who the person is', async () => {
+		const context = { user: { id: 'user-1', name: 'Ada Lovelace' }, homeTeam: { id: 'team-1', name: 'Builders' }, teamsAdministered: [], workspace: { id: 'org-1', name: 'Acme' }, workspaceAdmin: false };
+		const client = fakeClient(context);
+		expect(await new CredentialsApi(client).context()).toEqual(context);
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'context' });
 	});
 
-	it('usable answers an empty list when the server sends none', async () => {
-		expect(await new CredentialsApi(fakeClient({})).usable('qdrant')).toEqual([]);
+	it('types sends the types subcommand and unwraps the list', async () => {
+		const type = { type: 'qdrant', label: 'Qdrant', description: 'A Qdrant cluster', fields: [{ name: 'apikey', path: 'apikey', type: 'string', secret: true }] };
+		const client = fakeClient({ types: [type] });
+		expect(await new CredentialsApi(client).types()).toEqual([type]);
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'types' });
+		expect(await new CredentialsApi(fakeClient({})).types()).toEqual([]);
 	});
 
-	it('state sends the project, node and type and returns the state', async () => {
-		const state = { nodeId: 'qdrant_1', type: 'qdrant', pickId: 'row-1', scopes: [], state: 'satisfied' };
-		const client = fakeClient(state);
-		expect(await new CredentialsApi(client).state('docBrain', 'qdrant_1', 'qdrant')).toEqual(state);
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'state', projectId: 'docBrain', nodeId: 'qdrant_1', type: 'qdrant' });
+	it('agents sends the agents subcommand and unwraps the list', async () => {
+		const agent = { key: 'dev:docBrain', name: 'Doc brain', nodes: [{ nodeId: 'qdrant_1', title: 'Knowledge base', type: 'qdrant', scopes: ['invoices'], choices: { user: 'row-1', teams: {} } }] };
+		const client = fakeClient({ agents: [agent] });
+		expect(await new CredentialsApi(client).agents()).toEqual([agent]);
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'agents' });
+		expect(await new CredentialsApi(fakeClient({})).agents()).toEqual([]);
 	});
 
-	it('pick sends the project, node and credential and resolves to undefined', async () => {
-		const client = fakeClient({ nodeId: 'qdrant_1', pickId: 'row-1' });
-		expect(await new CredentialsApi(client).pick('docBrain', 'qdrant_1', 'row-1')).toBeUndefined();
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'pick', projectId: 'docBrain', nodeId: 'qdrant_1', credentialId: 'row-1' });
+	it('choose sends the agent, node and one change per level and returns the choices', async () => {
+		const choices = { user: 'row-1', teams: {} };
+		const client = fakeClient({ agentKey: 'dev:docBrain', nodeId: 'qdrant_1', choices });
+		const changes = [
+			{ level: { kind: 'user' as const }, connectionId: 'row-1' },
+			{ level: { kind: 'team' as const, teamId: 'team-1' }, connectionId: null },
+		];
+		expect(await new CredentialsApi(client).choose('dev:docBrain', 'qdrant_1', changes)).toEqual(choices);
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'choose', agentKey: 'dev:docBrain', nodeId: 'qdrant_1', changes });
+		expect(await new CredentialsApi(fakeClient({})).choose('dev:docBrain', 'qdrant_1', changes)).toEqual({ teams: {} });
+	});
+
+	it('allow sends the credential and the scopes and returns the record', async () => {
+		const client = fakeClient({ ...record, scopes: ['invoices'] });
+		const allowed = await new CredentialsApi(client).allow('row-1', ['invoices']);
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'allow', credentialId: 'row-1', scopes: ['invoices'] });
+		expect(allowed.scopes).toEqual(['invoices']);
 	});
 
 	it('create sends fields and secret fields apart and returns the summary', async () => {
@@ -69,6 +87,12 @@ describe('CredentialsApi', () => {
 		const client = fakeClient(summary);
 		await new CredentialsApi(client).create({ type: 'qdrant', scope: 'team', name: 'shared', secretFields: { 'qdrant.apikey': 'k' }, origin: 'https://q.example.com' });
 		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'create', type: 'qdrant', scope: 'team', name: 'shared', fields: {}, secretFields: { 'qdrant.apikey': 'k' }, origin: 'https://q.example.com' });
+	});
+
+	it('create names the team only when one is given', async () => {
+		const client = fakeClient(summary);
+		await new CredentialsApi(client).create({ type: 'qdrant', scope: 'team', teamId: 'team-2', name: 'shared', secretFields: { 'qdrant.apikey': 'k' } });
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'create', type: 'qdrant', scope: 'team', name: 'shared', fields: {}, secretFields: { 'qdrant.apikey': 'k' }, teamId: 'team-2' });
 	});
 
 	it('test sends the credential and returns the result', async () => {

@@ -25,16 +25,18 @@
 /**
  * Credentials API namespace for the RocketRide TypeScript SDK.
  *
- * The signed-in person's keyring: the credentials of a type they may pick,
- * their pick for one node of a dev pipeline, keeping a pick and testing a
- * credential; and managing their credentials: adding, listing, changing and
- * deleting them. Every method sends one subcommand of the `rrext_credentials`
- * command and acts for the connection's own person, org and home team; none
+ * The signed-in person's keyring, as the Agent Connections screens use it. A
+ * connection is a keyring credential owned by one level: the person, a team or
+ * the workspace (the org). Each level chooses, per node of an agent (a
+ * pipeline), one of its own connections; a run resolves a node for its person
+ * by the ladder: their own choice, else their home team's, else the
+ * workspace's. Every method sends one subcommand of the `rrext_credentials`
+ * command and acts for the connection's own person, org and teams; none
  * returns a secret.
  */
 
 import type { RocketRideClient } from './client.js';
-import type { CreateCredentialParams, CredentialListFilter, CredentialRecord, CredentialSummary, CredentialTestResult, NodeCredentialState, UpdateCredentialParams } from './types/credentials.js';
+import type { AgentConnections, ConnectionsContext, CreateCredentialParams, CredentialListFilter, CredentialRecord, CredentialSummary, CredentialTestResult, CredentialTypeInfo, NodeChoiceChange, NodeChoices, UpdateCredentialParams } from './types/credentials.js';
 
 // =============================================================================
 // CREDENTIALS API CLASS
@@ -52,48 +54,76 @@ export class CredentialsApi {
 	constructor(private client: RocketRideClient) {}
 
 	// =========================================================================
-	// PICKING
+	// THE SCREENS
 	// =========================================================================
 
 	/**
-	 * Lists the active credentials of one type the person may pick.
+	 * Reads who the person is to the Agent Connections screens.
 	 *
-	 * @param type - The credential type a node declares (such as `qdrant`).
-	 * @returns Their own credentials first, then their home team's, then the org's.
+	 * @returns The person, their home team, the teams they administer, the workspace and whether they administer it.
 	 */
-	async usable(type: string): Promise<CredentialSummary[]> {
-		const body = await this.client.call<{ credentials?: CredentialSummary[] }>('rrext_credentials', { subcommand: 'usable', type });
-		return body.credentials ?? [];
+	async context(): Promise<ConnectionsContext> {
+		return this.client.call<ConnectionsContext>('rrext_credentials', { subcommand: 'context' });
 	}
 
 	/**
-	 * Reads the person's credential for one node of a dev pipeline.
+	 * Lists the credential types a connection can be of.
 	 *
-	 * @param projectId - The pipeline's project id.
+	 * @returns Each type with its label, description and resolved fields, by label.
+	 */
+	async types(): Promise<CredentialTypeInfo[]> {
+		const body = await this.client.call<{ types?: CredentialTypeInfo[] }>('rrext_credentials', { subcommand: 'types' });
+		return body.types ?? [];
+	}
+
+	/**
+	 * Lists the agents (pipelines) with a node that needs a connection.
+	 *
+	 * @returns Each agent with its credentialed nodes: what each needs and the choices of the levels the person sees.
+	 */
+	async agents(): Promise<AgentConnections[]> {
+		const body = await this.client.call<{ agents?: AgentConnections[] }>('rrext_credentials', { subcommand: 'agents' });
+		return body.agents ?? [];
+	}
+
+	// =========================================================================
+	// CHOOSING
+	// =========================================================================
+
+	/**
+	 * Sets or clears the choices of one node of one agent, one change per level.
+	 * Each level takes only its own connections. The person changes their own
+	 * level, a team's as its team admin, the workspace's as an org admin; the
+	 * server refuses any other.
+	 *
+	 * @param agentKey - The agent's key, from {@link agents}.
 	 * @param nodeId - The node's component id in the pipeline.
-	 * @param type - The credential type the node declares.
-	 * @returns The node's state: `satisfied` when a usable credential is picked, else `missing`.
+	 * @param changes - One change per level; `connectionId: null` clears the level's choice.
+	 * @returns The node's choices as they now are.
 	 */
-	async state(projectId: string, nodeId: string, type: string): Promise<NodeCredentialState> {
-		return this.client.call<NodeCredentialState>('rrext_credentials', { subcommand: 'state', projectId, nodeId, type });
+	async choose(agentKey: string, nodeId: string, changes: NodeChoiceChange[]): Promise<NodeChoices> {
+		const body = await this.client.call<{ choices?: NodeChoices }>('rrext_credentials', { subcommand: 'choose', agentKey, nodeId, changes });
+		return body.choices ?? { teams: {} };
 	}
 
 	/**
-	 * Picks a credential for the person's use of one node of a dev pipeline, replacing an earlier pick.
-	 * The server refuses a credential the person may not use.
+	 * Adds scopes or targets (a collection's name) to what a connection allows.
+	 * What a refused run names as needing additional access is what this takes.
+	 * The same roles as {@link update}.
 	 *
-	 * @param projectId - The pipeline's project id.
-	 * @param nodeId - The node's component id in the pipeline.
-	 * @param credentialId - The credential's id, from {@link usable}.
+	 * @param credentialId - The connection's id, from {@link list}.
+	 * @param scopes - The names and targets to add, at least one.
+	 * @returns The connection as it now is; it never carries a secret.
 	 */
-	async pick(projectId: string, nodeId: string, credentialId: string): Promise<void> {
-		await this.client.call('rrext_credentials', { subcommand: 'pick', projectId, nodeId, credentialId });
+	async allow(credentialId: string, scopes: string[]): Promise<CredentialRecord> {
+		return this.client.call<CredentialRecord>('rrext_credentials', { subcommand: 'allow', credentialId, scopes });
 	}
 
 	/**
+	 * Runs a credential's test: one cheap request to its provider.	/**
 	 * Runs a credential's test: one cheap request to its provider.
 	 *
-	 * @param credentialId - A credential the person may use.
+	 * @param credentialId - An active connection of one of the person's levels.
 	 * @returns Whether the provider accepted it, and why not; `available: false` when its type has no test yet.
 	 */
 	async test(credentialId: string): Promise<CredentialTestResult> {
@@ -105,14 +135,14 @@ export class CredentialsApi {
 	// =========================================================================
 
 	/**
-	 * Adds a credential for the person, their home team or their org. A team
-	 * credential needs `team.admin` on the home team, an org credential an org admin.
+	 * Adds a connection for the person, a team they administer or their org. A
+	 * team connection needs `team.admin` on that team, an org connection an org admin.
 	 *
-	 * @param params - The type, scope, name, non-secret fields and secret fields.
+	 * @param params - The type, scope (and team), name, non-secret fields and secret fields.
 	 * @returns The new credential's summary; it never carries a secret.
 	 */
 	async create(params: CreateCredentialParams): Promise<CredentialSummary> {
-		const { type, scope, name, fields, secretFields, origin } = params;
+		const { type, scope, teamId, name, fields, secretFields, origin } = params;
 		return this.client.call<CredentialSummary>('rrext_credentials', {
 			subcommand: 'create',
 			type,
@@ -121,15 +151,17 @@ export class CredentialsApi {
 			fields: fields ?? {},
 			secretFields,
 			...(origin !== undefined && { origin }),
+			...(teamId !== undefined && { teamId }),
 		});
 	}
 
 	/**
-	 * Lists every credential the person can see, whatever its status: their own,
-	 * their home team's and the org's, with whether they may change each.
+	 * Lists every connection the person can see, whatever its status: their own,
+	 * their home team's, those of the teams they administer and the org's, with
+	 * whether they may change each and how many node choices name it.
 	 *
 	 * @param filter - Only this type, scope or status; each optional.
-	 * @returns Their own first, then their home team's, then the org's; none carries a secret.
+	 * @returns Their own first, then each team's, then the org's; none carries a secret.
 	 */
 	async list(filter: CredentialListFilter = {}): Promise<CredentialRecord[]> {
 		const { type, scope, status } = filter;
@@ -145,8 +177,8 @@ export class CredentialsApi {
 	/**
 	 * Changes a credential: renames it, seals new secret fields, changes its
 	 * destination or fields, or enables or disables it. Their own needs no role,
-	 * the home team's `team.admin` on it, the org's an org admin; the server
-	 * refuses any other with one message.
+	 * a team's `team.admin` on it, the org's an org admin; the server refuses
+	 * any other with one message.
 	 *
 	 * @param credentialId - The credential's id, from {@link list}.
 	 * @param changes - What changes; at least one.
@@ -166,7 +198,7 @@ export class CredentialsApi {
 	}
 
 	/**
-	 * Deletes a credential and every pick of it. The same roles as {@link update}.
+	 * Deletes a credential and every choice of it. The same roles as {@link update}.
 	 *
 	 * @param credentialId - The credential's id, from {@link list}.
 	 */

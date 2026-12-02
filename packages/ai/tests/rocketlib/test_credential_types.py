@@ -131,7 +131,7 @@ def test_a_type_comes_back_resolved():
     assert qdrant['origin'] == '$url'
     assert [field['path'] for field in qdrant['properties']] == ['url', 'apikey', 'scopes']
     assert qdrant['properties'][2]['type'] == 'array'
-    assert qdrant['allow'] == [{'url': '^/collections/($scopes)(/|$)'}]
+    assert qdrant['allow'] == [{'url': '^/collections/($scopes)(/|$)'}, {'url': '^/collections/?$', 'method': 'GET'}]
     assert 'deny' not in qdrant and 'usage' not in qdrant
 
     assert types['discord_gateway']['auth'] == [

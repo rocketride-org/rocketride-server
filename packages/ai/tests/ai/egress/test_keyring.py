@@ -106,11 +106,20 @@ class _Backend:
             raise RuntimeError(f'the database is down while opening {SECRET}')
         return self.secrets[row_id]
 
-    def pick(self, *, org_id, user_id, pipeline_key, node_id):
+    def choice(self, *, org_id, owner_kind, owner_id, pipeline_key, node_id):
         return None
 
-    def set_pick(self, *, org_id, user_id, pipeline_key, node_id, row_id):
+    def set_choice(self, *, org_id, owner_kind, owner_id, pipeline_key, node_id, row_id):
         pass
+
+    def choices_of(self, *, org_id, row_id):
+        return 0
+
+    def put_requirements(self, *, org_id, pipeline_key, nodes):
+        pass
+
+    def requirements(self, *, org_id, pipeline_key=None):
+        return []
 
 
 @pytest.fixture

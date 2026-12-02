@@ -436,7 +436,7 @@ class RocketRideClient(
 
     @cached_property
     def credentials(self) -> CredentialsApi:
-        """The signed-in person's keyring: picking (usable, state, pick, test) and managing (create, list, update, delete)."""
+        """The signed-in person's keyring: the screens (context, types, agents), choosing (choose, allow, test) and managing (create, list, update, delete)."""
         return CredentialsApi(self)
 
     @cached_property

@@ -151,7 +151,8 @@ def test_reading_a_missing_file_is_an_empty_keyring_and_makes_nothing(ring, path
     assert ring.usable(org_id=ORG, user_id=USER, team_id=TEAM, provider='openai') == []
     assert ring.list() == []
     assert ring.get('0' * 32) is None
-    assert ring.pick(org_id=ORG, user_id=USER, pipeline_key='p', node_id='n') is None
+    assert ring.choice(org_id=ORG, owner_kind='user', owner_id=USER, pipeline_key='p', node_id='n') is None
+    assert ring.choices_of(org_id=ORG, row_id='0' * 32) == 0 and ring.requirements(org_id=ORG) == []
     assert not os.path.exists(os.path.dirname(path))
 
 
@@ -257,11 +258,11 @@ def test_nothing_crosses_an_org(ring):
     found = ring.usable(org_id='org-2', user_id=USER, team_id=TEAM, provider='openai')
     assert [ref.row_id for ref in found] == [in_b]
 
-    # and cannot pick org A's accounts there
-    for row_id in (own, team):
-        with pytest.raises(CredentialsInvalid):
-            ring.set_pick(**_pick_args(org_id='org-2'), row_id=row_id)
-    assert ring.pick(**_pick_args(org_id='org-2')) is None
+    # and cannot choose org A's accounts there
+    for kind, owner, row_id in (('user', USER, own), ('team', TEAM, team)):
+        with pytest.raises(AccountNotFound):
+            ring.set_choice(**_choice_args(org_id='org-2', owner_kind=kind, owner_id=owner), row_id=row_id)
+        assert ring.choice(**_choice_args(org_id='org-2', owner_kind=kind, owner_id=owner)) is None
 
     # while in org A both are still theirs
     assert {ref.row_id for ref in ring.usable(org_id=ORG, user_id=USER, team_id=TEAM, provider='openai')} == {own, team}
@@ -308,7 +309,7 @@ def test_the_backend_meets_the_keyring_protocol(ring):
 
     stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
     assert isinstance(ring.get(stored.id), AccountRef)
-    for method in ('get', 'usable', 'secret', 'pick', 'set_pick'):
+    for method in ('get', 'usable', 'secret', 'choice', 'set_choice', 'choices_of', 'put_requirements', 'requirements'):
         assert callable(getattr(ring, method)), method
         assert hasattr(KeyringBackend, method), method
 
@@ -323,105 +324,295 @@ def test_the_fields_handed_out_cannot_change_the_keyring(ring):
 
 
 # =============================================================================
-# Picks
+# Choices: each level's row for one node of one pipeline
 # =============================================================================
 
 
-def _pick_args(**overrides):
-    args = {'org_id': ORG, 'user_id': USER, 'pipeline_key': 'dev.pipe-1', 'node_id': 'llm_1'}
+def _choice_args(**overrides):
+    args = {'org_id': ORG, 'owner_kind': 'user', 'owner_id': USER, 'pipeline_key': 'dev.pipe-1', 'node_id': 'llm_1'}
     args.update(overrides)
     return args
 
 
-def test_a_pick_is_recorded_and_replaced(ring, path):
+def test_a_choice_is_recorded_replaced_and_cleared(ring, path):
     first = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
-    second = ring.create(ORG, 'org', ORG, 'openai', 'shared', SECRET).id
-    assert ring.pick(**_pick_args()) is None
+    second = ring.create(ORG, 'user', USER, 'openai', 'other', SECRET).id
+    assert ring.choice(**_choice_args()) is None
 
-    ring.set_pick(**_pick_args(), row_id=first)
-    assert ring.pick(**_pick_args()) == first
+    ring.set_choice(**_choice_args(), row_id=first)
+    assert ring.choice(**_choice_args()) == first
 
-    ring.set_pick(**_pick_args(), row_id=second)
-    assert ring.pick(**_pick_args()) == second
-    assert len(_load(path)['picks']) == 1
+    ring.set_choice(**_choice_args(), row_id=second)
+    assert ring.choice(**_choice_args()) == second
+    assert len(_load(path)['choices']) == 1
 
     # another backend sees it, as the server would after a restart
-    assert FileKeyringBackend(path).pick(**_pick_args()) == second
+    assert FileKeyringBackend(path).choice(**_choice_args()) == second
+
+    ring.set_choice(**_choice_args(), row_id=None)
+    assert ring.choice(**_choice_args()) is None and _load(path)['choices'] == []
 
 
-def test_picks_are_per_person_pipeline_and_node(ring):
-    mine = ring.create(ORG, 'org', ORG, 'openai', 'shared', SECRET).id
-    ring.set_pick(**_pick_args(), row_id=mine)
-    for other in ({'user_id': 'user-2'}, {'pipeline_key': 'dev.pipe-2'}, {'node_id': 'llm_2'}, {'org_id': 'org-2'}):
-        assert ring.pick(**_pick_args(**other)) is None
+def test_clearing_a_choice_never_made_writes_nothing(ring, path):
+    ring.set_choice(**_choice_args(), row_id=None)
+    assert not os.path.exists(path)
 
 
-def test_a_pick_names_an_account_that_exists(ring):
+def test_each_level_keeps_its_own_choice_for_a_node(ring):
+    mine = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
+    teams = ring.create(ORG, 'team', TEAM, 'openai', 'shared', SECRET).id
+    orgs = ring.create(ORG, 'org', ORG, 'openai', 'shared', SECRET).id
+    ring.set_choice(**_choice_args(), row_id=mine)
+    ring.set_choice(**_choice_args(owner_kind='team', owner_id=TEAM), row_id=teams)
+    ring.set_choice(**_choice_args(owner_kind='org', owner_id=ORG), row_id=orgs)
+
+    assert ring.choice(**_choice_args()) == mine
+    assert ring.choice(**_choice_args(owner_kind='team', owner_id=TEAM)) == teams
+    assert ring.choice(**_choice_args(owner_kind='org', owner_id=ORG)) == orgs
+
+
+def test_choices_are_per_owner_pipeline_and_node(ring):
+    mine = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
+    ring.set_choice(**_choice_args(), row_id=mine)
+    others = (
+        {'owner_id': 'user-2'},
+        {'owner_kind': 'team'},
+        {'pipeline_key': 'dev.pipe-2'},
+        {'node_id': 'llm_2'},
+        {'org_id': 'org-2'},
+    )
+    for other in others:
+        assert ring.choice(**_choice_args(**other)) is None
+
+
+def test_a_choice_names_an_account_that_exists(ring):
     with pytest.raises(AccountNotFound):
-        ring.set_pick(**_pick_args(), row_id='a' * 32)
+        ring.set_choice(**_choice_args(), row_id='a' * 32)
 
 
 @pytest.mark.parametrize(
     'org_id, scope_kind, scope_id',
-    [(ORG, 'user', 'user-2'), ('org-2', 'org', 'org-2'), ('org-2', 'user', USER), ('org-2', 'team', TEAM)],
-    ids=['another-person', 'another-org', 'own-in-another-org', 'team-in-another-org'],
+    [
+        (ORG, 'user', 'user-2'),
+        (ORG, 'team', TEAM),
+        (ORG, 'org', ORG),
+        ('org-2', 'org', 'org-2'),
+        ('org-2', 'user', USER),
+    ],
+    ids=['another-person', 'their-team', 'their-org', 'another-org', 'own-in-another-org'],
 )
-def test_a_pick_of_another_persons_or_orgs_account_is_refused(ring, org_id, scope_kind, scope_id):
+def test_a_level_chooses_only_its_own_accounts(ring, org_id, scope_kind, scope_id):
+    """A person's choice names their own account: never their team's or org's, which choose for themselves."""
     theirs = ring.create(org_id, scope_kind, scope_id, 'openai', 'theirs', SECRET).id
-    with pytest.raises(CredentialsInvalid):
-        ring.set_pick(**_pick_args(), row_id=theirs)
-    assert ring.pick(**_pick_args()) is None
+    with pytest.raises(AccountNotFound) as caught:
+        ring.set_choice(**_choice_args(), row_id=theirs)
+    # The protocol's KeyError, and the same text as for an id that names nothing
+    assert isinstance(caught.value, KeyError)
+    assert str(caught.value) == f'No account of this owner has the id {theirs!r}'
+    assert ring.choice(**_choice_args()) is None
 
 
 @pytest.mark.parametrize('status', ['disabled', 'auth_required'])
-def test_a_pick_of_an_account_that_is_not_active_is_refused_and_keeps_the_old_pick(ring, status):
-    # Disabled after the caller listed it: refused in the write itself, as the protocol's KeyError,
-    # so the caller selects again
-    kept = ring.create(ORG, 'org', ORG, 'openai', 'shared', SECRET).id
+def test_a_choice_of_an_account_that_is_not_active_is_refused_and_keeps_the_old_choice(ring, status):
+    # Disabled after the caller listed it: refused in the write itself, as the protocol's KeyError
+    kept = ring.create(ORG, 'user', USER, 'openai', 'kept', SECRET).id
     inactive = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
-    ring.set_pick(**_pick_args(), row_id=kept)
+    ring.set_choice(**_choice_args(), row_id=kept)
     ring.update(inactive, org_id=ORG, status=status)
 
     with pytest.raises(AccountInactive) as caught:
-        ring.set_pick(**_pick_args(), row_id=inactive)
+        ring.set_choice(**_choice_args(), row_id=inactive)
     assert isinstance(caught.value, KeyError)
     assert str(caught.value) == f'The account {inactive} is {status}, not active'
-    assert ring.pick(**_pick_args()) == kept
-
-
-def test_a_run_with_no_person_has_picks_of_its_own(ring):
-    org_account = ring.create(ORG, 'org', ORG, 'openai', 'shared', SECRET).id
-    personal = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
-    ring.set_pick(**_pick_args(user_id=None), row_id=org_account)
-    assert ring.pick(**_pick_args(user_id=None)) == org_account
-    assert ring.pick(**_pick_args()) is None
-    with pytest.raises(CredentialsInvalid):
-        ring.set_pick(**_pick_args(user_id=None), row_id=personal)
+    assert ring.choice(**_choice_args()) == kept
 
 
 @pytest.mark.parametrize(
-    'field, value', [('org_id', ''), ('user_id', ''), ('pipeline_key', 'x' * 513), ('node_id', 'a\nb')]
+    'field, value',
+    [
+        ('org_id', ''),
+        ('owner_kind', 'group'),
+        ('owner_id', ''),
+        ('owner_id', None),
+        ('pipeline_key', 'x' * 513),
+        ('node_id', 'a\nb'),
+    ],
 )
-def test_a_pick_with_a_malformed_key_is_refused(ring, field, value):
+def test_a_choice_with_a_malformed_key_is_refused(ring, field, value):
+    row_id = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
+    for chosen in (row_id, None):
+        with pytest.raises(CredentialsInvalid) as caught:
+            ring.set_choice(**_choice_args(**{field: value}), row_id=chosen)
+        assert isinstance(caught.value, ValueError)
+
+
+def test_the_org_levels_owner_is_the_org(ring):
     row_id = ring.create(ORG, 'org', ORG, 'openai', 'shared', SECRET).id
-    with pytest.raises(CredentialsInvalid):
-        ring.set_pick(**_pick_args(**{field: value}), row_id=row_id)
+    with pytest.raises(CredentialsInvalid) as caught:
+        ring.set_choice(**_choice_args(owner_kind='org', owner_id='org-2'), row_id=row_id)
+    assert caught.value.field == 'owner_id'
 
 
-def test_deleting_an_account_deletes_its_picks(ring, path):
+def test_choices_of_counts_every_levels_choices_of_an_account_in_its_org(ring):
+    mine = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
+    other = ring.create(ORG, 'user', USER, 'openai', 'other', SECRET).id
+    ring.set_choice(**_choice_args(node_id='a'), row_id=mine)
+    ring.set_choice(**_choice_args(node_id='b', pipeline_key='dev.pipe-2'), row_id=mine)
+    ring.set_choice(**_choice_args(node_id='c'), row_id=other)
+
+    assert ring.choices_of(org_id=ORG, row_id=mine) == 2
+    assert ring.choices_of(org_id=ORG, row_id=other) == 1
+    assert ring.choices_of(org_id='org-2', row_id=mine) == 0
+
+
+def test_deleting_an_account_deletes_its_choices(ring, path):
     doomed = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
-    kept = ring.create(ORG, 'org', ORG, 'openai', 'shared', SECRET).id
-    ring.set_pick(**_pick_args(node_id='a'), row_id=doomed)
-    ring.set_pick(**_pick_args(node_id='b'), row_id=doomed)
-    ring.set_pick(**_pick_args(node_id='c'), row_id=kept)
+    kept = ring.create(ORG, 'user', USER, 'openai', 'kept', SECRET).id
+    ring.set_choice(**_choice_args(node_id='a'), row_id=doomed)
+    ring.set_choice(**_choice_args(node_id='b'), row_id=doomed)
+    ring.set_choice(**_choice_args(node_id='c'), row_id=kept)
 
     ring.delete(doomed, org_id=ORG)
-    assert ring.pick(**_pick_args(node_id='a')) is None
-    assert ring.pick(**_pick_args(node_id='b')) is None
-    assert ring.pick(**_pick_args(node_id='c')) == kept
-    assert [pick['credential_id'] for pick in _load(path)['picks']] == [kept]
+    assert ring.choice(**_choice_args(node_id='a')) is None
+    assert ring.choice(**_choice_args(node_id='b')) is None
+    assert ring.choice(**_choice_args(node_id='c')) == kept
+    assert ring.choices_of(org_id=ORG, row_id=doomed) == 0
+    assert [choice['credential_id'] for choice in _load(path)['choices']] == [kept]
     with pytest.raises(AccountNotFound):
         ring.delete(doomed, org_id=ORG)
+
+
+def test_the_picks_of_a_file_written_before_choices_are_dropped_on_the_next_write(ring, path):
+    row_id = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
+    content = _load(path)
+    content['picks'] = [{'org_id': ORG, 'user_id': USER, 'pipeline_key': 'p', 'node_id': 'n', 'credential_id': row_id}]
+    del content['choices'], content['requirements']
+    _save(path, content)
+
+    assert ring.choice(**_choice_args(pipeline_key='p', node_id='n')) is None
+    ring.set_choice(**_choice_args(), row_id=row_id)
+    assert 'picks' not in _load(path)
+
+
+# =============================================================================
+# Requirements: what each credentialed node of a pipeline needs
+# =============================================================================
+
+
+def _needs(*nodes):
+    return [{'node_id': node_id, 'type': 'qdrant', 'scopes': list(scopes)} for node_id, scopes in nodes]
+
+
+def test_requirements_are_recorded_per_pipeline_and_replaced_whole(ring, path):
+    ring.put_requirements(org_id=ORG, pipeline_key='dev:b', nodes=_needs(('store_1', ['docs'])))
+    ring.put_requirements(
+        org_id=ORG,
+        pipeline_key='dev:a',
+        nodes=[
+            {'node_id': 'store_2', 'type': 'qdrant', 'scopes': ['read', 'My Collection'], 'title': 'Knowledge base'},
+            {'node_id': 'store_1', 'type': 'qdrant', 'scopes': ('docs',), 'pipeline': 'Doc brain'},
+        ],
+    )
+
+    found = ring.requirements(org_id=ORG)
+    # By pipeline key, then in the order the pipeline's nodes were recorded in
+    assert [(row['pipeline_key'], row['node_id']) for row in found] == [
+        ('dev:a', 'store_2'),
+        ('dev:a', 'store_1'),
+        ('dev:b', 'store_1'),
+    ]
+    first = found[0]
+    assert (first['type'], first['scopes'], first['title'], first['pipeline']) == (
+        'qdrant',
+        ['read', 'My Collection'],
+        'Knowledge base',
+        '',
+    )
+    assert found[1]['pipeline'] == 'Doc brain' and first['updated_at'].endswith('Z') and 'org_id' not in first
+
+    # One pipeline's, and another backend's read of the same file
+    assert [row['node_id'] for row in FileKeyringBackend(path).requirements(org_id=ORG, pipeline_key='dev:b')] == [
+        'store_1'
+    ]
+
+    # Replaced whole; none removes the pipeline's
+    ring.put_requirements(org_id=ORG, pipeline_key='dev:a', nodes=_needs(('store_9', [])))
+    assert [row['node_id'] for row in ring.requirements(org_id=ORG, pipeline_key='dev:a')] == ['store_9']
+    ring.put_requirements(org_id=ORG, pipeline_key='dev:a', nodes=[])
+    assert [row['pipeline_key'] for row in ring.requirements(org_id=ORG)] == ['dev:b']
+
+
+def test_requirements_never_cross_an_org_and_what_is_read_cannot_change_the_keyring(ring):
+    ring.put_requirements(org_id=ORG, pipeline_key='dev:a', nodes=_needs(('store_1', ['docs'])))
+    ring.put_requirements(org_id='org-2', pipeline_key='dev:a', nodes=_needs(('store_7', ['theirs'])))
+
+    (mine,) = ring.requirements(org_id=ORG)
+    assert mine['node_id'] == 'store_1'
+    mine['scopes'].append('more')
+    assert ring.requirements(org_id=ORG)[0]['scopes'] == ['docs']
+
+
+def test_requirements_stay_when_accounts_and_choices_change(ring):
+    ring.put_requirements(org_id=ORG, pipeline_key='dev:a', nodes=_needs(('store_1', ['docs'])))
+    row_id = ring.create(ORG, 'user', USER, 'qdrant', 'work', SECRET).id
+    ring.set_choice(**_choice_args(pipeline_key='dev:a', node_id='store_1'), row_id=row_id)
+    ring.update(row_id, org_id=ORG, name='renamed')
+    ring.delete(row_id, org_id=ORG)
+
+    assert [row['node_id'] for row in ring.requirements(org_id=ORG)] == ['store_1']
+
+
+@pytest.mark.parametrize(
+    'nodes',
+    [
+        'store_1',
+        {'node_id': 'store_1'},
+        ['store_1'],
+        [{'type': 'qdrant'}],
+        [{'node_id': 'store_1', 'type': 'Qdrant'}],
+        [{'node_id': 'store_1', 'type': 'qdrant', 'scopes': 'docs'}],
+        [{'node_id': 'store_1', 'type': 'qdrant', 'scopes': ['']}],
+        [{'node_id': 'store_1', 'type': 'qdrant', 'scopes': {'docs': True}}],
+        [{'node_id': 'store_1', 'type': 'qdrant', 'title': 'a\nb'}],
+        [{'node_id': 'store_1', 'type': 'qdrant'}, {'node_id': 'store_1', 'type': 'qdrant'}],
+    ],
+    ids=[
+        'text',
+        'one-mapping',
+        'a-node-that-is-text',
+        'no-node-id',
+        'type-not-a-type',
+        'scopes-text',
+        'an-empty-scope',
+        'scopes-an-object',
+        'a-title-with-a-line-break',
+        'a-node-twice',
+    ],
+)
+def test_malformed_requirements_are_refused_and_nothing_is_written(ring, path, nodes):
+    with pytest.raises(CredentialsInvalid):
+        ring.put_requirements(org_id=ORG, pipeline_key='dev:a', nodes=nodes)
+    assert not os.path.exists(path)
+
+
+@pytest.mark.parametrize('where', [{'org_id': ''}, {'pipeline_key': ''}, {'pipeline_key': 'x' * 513}])
+def test_requirements_with_a_malformed_key_are_refused(ring, where):
+    with pytest.raises(CredentialsInvalid):
+        ring.put_requirements(**{'org_id': ORG, 'pipeline_key': 'dev:a', 'nodes': [], **where})
+
+
+# =============================================================================
+# Scopes: catalog short names and targets
+# =============================================================================
+
+
+def test_an_accounts_scopes_hold_names_and_targets(ring):
+    scopes = ['read', 'My Collection', 'invoices-2026.v2', 'gmail.readonly', 'Ünïcode']
+    stored = ring.create(ORG, 'user', USER, 'qdrant', 'work', SECRET, scopes=scopes)
+    assert set(stored.scopes) == set(scopes) and ring.get(stored.id).scopes == stored.scopes
+
+    updated = ring.update(stored.id, org_id=ORG, scopes=['docs'])
+    assert updated.scopes == ('docs',)
 
 
 # =============================================================================
@@ -522,8 +713,10 @@ def test_list_filters_and_never_carries_a_secret(ring):
         {'fields': {'x': object()}},
         {'fields': {'x': float('nan')}},
         {'scopes': 'read'},
-        {'scopes': ['Read']},
-        {'scopes': ['gmail.readonly']},
+        {'scopes': ['']},
+        {'scopes': ['a\nb']},
+        {'scopes': ['x' * 257]},
+        {'scopes': [7]},
     ],
 )
 def test_create_refuses_a_malformed_argument(ring, path, args):
@@ -710,7 +903,7 @@ def test_a_replace_refused_while_another_process_holds_the_file_goes_through_onc
     refusals.clear()
     monkeypatch.setattr(cf, '_REPLACE_TRIES', 2)
     with pytest.raises(PermissionError):
-        _save(path, {'version': 1, 'accounts': [], 'picks': []})
+        _save(path, {'version': 1, 'accounts': [], 'choices': []})
     assert _load(path) == {'version': 1, 'accounts': []}
 
 
@@ -797,7 +990,10 @@ def _one_account(**overrides):
         json.dumps({'version': 1, 'key_id': '0' * 32, 'accounts': [KEY]}).encode(),
         # A complete entry, so the parser reaches the name; "!" is a character no label carries
         json.dumps(_one_account(name=KEY + '!')).encode(),
-        json.dumps({'version': 1, 'picks': [{'org_id': KEY}]}).encode(),
+        json.dumps({'version': 1, 'choices': [{'org_id': KEY}]}).encode(),
+        json.dumps({'version': 1, 'choices': {KEY: 1}}).encode(),
+        json.dumps({'version': 1, 'requirements': [{'org_id': ORG, 'pipeline_key': KEY}]}).encode(),
+        json.dumps({'version': 1, 'requirements': KEY}).encode(),
         # Deeper than the JSON parser recurses: a RecursionError, not a parse error
         b'[' * 200_000 + json.dumps(KEY).encode() + b']' * 200_000,
     ],
@@ -810,7 +1006,10 @@ def _one_account(**overrides):
         'accounts-not-a-list',
         'account-not-an-object',
         'account-bad-name',
-        'pick-incomplete',
+        'choice-incomplete',
+        'choices-not-a-list',
+        'requirement-incomplete',
+        'requirements-not-a-list',
         'nested-too-deep',
     ],
 )
