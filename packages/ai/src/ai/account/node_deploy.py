@@ -50,8 +50,8 @@ PACKAGE_FILE = 'package.rrnode'
 # Off unless set: a published node runs user code, which needs the per-run container
 RAIL_ENV = 'RR_NODE_RAIL_ENABLED'
 
-# A requirement line that names an index, a URL or a local path, instead of a package
-_UNSAFE_REQUIREMENT = re.compile(r'^\s*-|://|^\s*[./~\\]|\bfile:|^\s*[a-z]:[\\/]', re.IGNORECASE)
+# A requirement line that names an index, a direct reference (name @ ...), a URL or a local path, instead of a package
+_UNSAFE_REQUIREMENT = re.compile(r'^\s*[-.~]|[/\\@]|\bfile:', re.IGNORECASE)
 
 # The drawing an icon may hold; the canvas inlines it, so nothing that runs, loads or styles the page
 _SVG_ELEMENTS = {
@@ -194,10 +194,13 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
             _check_icon(f'{name}: icon {icon!r}', icons[icon])
 
     for name, entry in files.items():
-        # A run solves the node's overrides.txt along with its requirements
-        if re.fullmatch(r'(requirement[^/]*|overrides)\.txt', name, re.IGNORECASE):
+        # A run solves the node's overrides.txt along with its requirements, the ones at its top only
+        folder, _, base = name.rpartition('/')
+        if re.fullmatch(r'(requirement[^/]*|overrides)\.txt', base, re.IGNORECASE):
+            if folder:
+                raise NodePackageInvalid(f'{name}: requirements go at the top of the node, where the run solves them')
             for line in _text(archive, entry, name).splitlines():
-                if line.strip() and not line.lstrip().startswith('#') and _UNSAFE_REQUIREMENT.search(line):
+                if _UNSAFE_REQUIREMENT.search(line.split('#', 1)[0]):
                     raise NodePackageInvalid(f'{name}: {line.strip()!r} is not a package name')
 
     return {
@@ -259,7 +262,7 @@ def _check_icon(what: str, svg: str) -> None:
                 # A backslash is a CSS escape, which could spell url( past the check below
                 or '\\' in value
                 or 'javascript:' in value.lower()
-                or re.search(r'url\(\s*[\'"]?(?!#)', value, re.IGNORECASE)
+                or re.search(r'url\((?!\s*[\'"]?\s*#)', value, re.IGNORECASE)
             ):
                 raise NodePackageInvalid(f'{what} sets {local}="{value[:40]}", which an icon may not')
 
