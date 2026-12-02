@@ -56,6 +56,7 @@ using namespace engine;
 #include <engLib/monitor/Counts.hpp>
 #include <engLib/monitor/Monitor.hpp>
 #include <engLib/config/global.hpp>
+#include <engLib/egress/egress.hpp>
 #include <engLib/monitor/macros.h>
 #include <engLib/monitor/Console.hpp>
 #include <engLib/monitor/Test.hpp>

@@ -1,0 +1,373 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+// =============================================================================
+
+#include <engLib/eng.h>
+
+namespace engine::egress {
+namespace {
+
+//-------------------------------------------------------------------------
+// CONSTANTS: the same as ai.egress (client.py, label.py); a change to one
+// is a change to both
+//-------------------------------------------------------------------------
+
+/// The engine runtimes (client.RUNTIMES)
+constexpr std::array<const char *, 3> Runtimes{"spawn", "docker", "k8s"};
+
+/// The listeners an engine may reach (client.LISTENERS)
+constexpr std::array<const char *, 10> Listeners{
+    "http",  "doors", "connect",    "postgres", "mysql",
+    "redis", "bolt",  "clickhouse", "mongo",    "iggy"};
+
+/// The prefix every control id carries (label.CONTROL_ID_PREFIX)
+constexpr char ControlIdPrefix[] = "=control/";
+
+/// Where the label goes in a URL whose secret is the URL itself
+/// (client.LABEL_PLACEHOLDER)
+constexpr char LabelPlaceholder[] = "{label}";
+
+/// What a redacted secret reads as in a log line
+constexpr char Redacted[] = "***";
+
+/// Is name one of the given set?
+template <size_t N>
+bool oneOf(const std::array<const char *, N> &set, TextView name) noexcept {
+    for (auto entry : set)
+        if (name == entry) return true;
+    return false;
+}
+
+/// 32 lowercase hex digits (label._CONTROL)
+bool isControlHex(TextView text) noexcept {
+    if (text.size() != 32) return false;
+    for (auto c : text)
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    return true;
+}
+
+/// 1 to 64 letters, digits, "-" or "_" (label._ACCOUNT)
+bool isAccount(TextView text) noexcept {
+    if (text.empty() || text.size() > 64) return false;
+    for (auto c : text)
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+              (c >= 'A' && c <= 'Z') || c == '-' || c == '_'))
+            return false;
+    return true;
+}
+
+/// 1 to 64 lowercase letters, digits or "_" (label._SCOPE)
+bool isScope(TextView text) noexcept {
+    if (text.empty() || text.size() > 64) return false;
+    for (auto c : text)
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || c == '_'))
+            return false;
+    return true;
+}
+
+/// Does a key under `egress` name a secret? Its name holds token, secret or
+/// key, in any case
+bool isSecretKey(TextView name) noexcept {
+    Text lower{name};
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return (char)std::tolower(c); });
+    return lower.find("token") != Text::npos ||
+           lower.find("secret") != Text::npos ||
+           lower.find("key") != Text::npos;
+}
+
+/// Every value of each object member named env, at any depth, reads ***;
+/// the names stay (an env is the owner's ROCKETRIDE_* values, which can
+/// carry keys)
+void maskEnvs(json::Value &value) noexcept {
+    if (value.isArray()) {
+        for (auto &item : value) maskEnvs(item);
+        return;
+    }
+    if (!value.isObject()) return;
+    for (const auto &name : value.getMemberNames()) {
+        auto &member = value[name];
+        if (name == "env" && member.isObject()) {
+            for (const auto &key : member.getMemberNames())
+                member[key] = Redacted;
+        } else {
+            maskEnvs(member);
+        }
+    }
+}
+
+/// This process's proxy, installed once when its first task starts
+Opt<Endpoints> &installed() noexcept {
+    static Opt<Endpoints> endpoints;
+    return endpoints;
+}
+
+/// Guards installed(): a node may read it on one thread while a nested
+/// task (an Exec job) reaches install() on another
+std::mutex &installedLock() noexcept {
+    static std::mutex lock;
+    return lock;
+}
+
+/// Whether this process's first task has been read for a proxy: it decides
+/// once, whether it named a usable one or not (guarded by installedLock)
+bool &decided() noexcept {
+    static bool done = false;
+    return done;
+}
+
+}  // namespace
+
+//-------------------------------------------------------------------------
+/// @details
+///		host:port of one listener, the host bracketed when it is IPv6
+///	@param[in]	listener
+///		The listener's name
+//-------------------------------------------------------------------------
+ErrorOr<Text> Endpoints::address(TextView listener) const noexcept {
+    auto port = ports.find(Text{listener});
+    if (port == ports.end())
+        return APERR(Ec::InvalidParam, "This engine reaches no listener",
+                     listener);
+    auto bracketed =
+        host.find(':') != Text::npos ? _ts("[", host, "]") : Text{host};
+    return _ts(bracketed, ":", port->second);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Read the task file's egress section, checked as
+///		ProxyEndpoints.from_task_file checks it. No error names the token
+///	@param[in]	section
+///		{runtime, host, ports: {name: port}, token, ca?}
+//-------------------------------------------------------------------------
+ErrorOr<Endpoints> Endpoints::fromTaskFile(
+    const json::Value &section) noexcept {
+    if (!section.isObject())
+        return APERR(Ec::InvalidParam, "The egress section is not an object");
+
+    // Step 1: the fields every runtime has
+    for (auto field : {"runtime", "host", "token", "ports"})
+        if (!section.isMember(field))
+            return APERR(Ec::InvalidParam, "The egress section lacks", field);
+    if (!section["runtime"].isString() || !section["host"].isString() ||
+        !section["token"].isString() || !section["ports"].isObject())
+        return APERR(Ec::InvalidParam,
+                     "The egress section's fields are not the right types");
+
+    Endpoints endpoints;
+    endpoints.runtime = section["runtime"].asString();
+    endpoints.host = section["host"].asString();
+    endpoints.token = section["token"].asString();
+    if (!oneOf(Runtimes, endpoints.runtime))
+        return APERR(Ec::InvalidParam, "Unknown runtime", endpoints.runtime);
+    if (!endpoints.host || !endpoints.token)
+        return APERR(Ec::InvalidParam,
+                     "The egress section names no proxy host or token");
+
+    // Step 2: every port is a known listener on a real port
+    const auto &ports = section["ports"];
+    for (const auto &name : ports.getMemberNames()) {
+        const auto &port = ports[name];
+        if (!oneOf(Listeners, name) || !port.isInt() || port.asInt() <= 0 ||
+            port.asInt() >= 65536)
+            return APERR(Ec::InvalidParam, "Listener has no usable port", name);
+        endpoints.ports[Text{name}] = port.asInt();
+    }
+
+    // Step 3: TLS on the hop exactly under k8s
+    if (section.isMember("ca") && !section["ca"].isNull()) {
+        if (!section["ca"].isString())
+            return APERR(Ec::InvalidParam, "The egress CA is not a path");
+        endpoints.ca = section["ca"].asString();
+    }
+    if ((endpoints.runtime == "k8s") != bool(endpoints.ca))
+        return APERR(Ec::InvalidParam,
+                     "A CA bundle is given under k8s, and only there");
+    return endpoints;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Install this process's proxy from the task file, once per process:
+///		the server launches each engine with one task file and one token.
+///		The process's first task decides: a later task in the same process
+///		(an Exec job, run through executeTask while its outer task runs)
+///		neither clears nor replaces its proxy, nor installs one when the
+///		first task had none. A task with no egress section installs none,
+///		and a section this engine cannot use installs none either (the
+///		error says why, never with the token); a node then fails closed
+///	@param[in]	task
+///		The task file's JSON
+//-------------------------------------------------------------------------
+Error install(const json::Value &task) noexcept {
+    std::lock_guard guard{installedLock()};
+
+    // Step 1: the process's first task decides, whatever it names: a later
+    // task with a usable section must not give the outer task's nodes a
+    // proxy the outer task never had (they fail closed instead)
+    if (decided()) return {};
+    decided() = true;
+
+    // Step 2: its section, if it has a usable one
+    if (!task.isObject() || !task.isMember("egress") || task["egress"].isNull())
+        return {};
+    auto endpoints = Endpoints::fromTaskFile(task["egress"]);
+    if (!endpoints) return endpoints.ccode();
+    installed() = _mv(*endpoints);
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Drop this process's proxy, so the next task installs its own. For
+///		tests: an engine process installs once and keeps it
+//-------------------------------------------------------------------------
+void uninstall() noexcept {
+    std::lock_guard guard{installedLock()};
+    installed().reset();
+    decided() = false;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		This engine's proxy. With none installed a node fails closed,
+///		never around the proxy
+//-------------------------------------------------------------------------
+ErrorOr<Endpoints> endpoints() noexcept {
+    std::lock_guard guard{installedLock()};
+    if (!installed())
+        return APERR(Ec::InvalidParam,
+                     "This engine has no egress proxy: the task file named "
+                     "none, or one it cannot use");
+    return *installed();
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A credential's proxy URL and label, as ai.egress.client.credential
+///		builds them: the label is <control>~<node>~<scopes>, the scopes
+///		sorted without repeats; the URL is the value's url with the label
+///		written where it holds {label}
+///	@param[in]	value
+///		The credential's resolved value: {node, control, url, ...}
+///	@param[in]	scopes
+///		The scope names asked for; none given, the value's own scopes
+//-------------------------------------------------------------------------
+ErrorOr<Credential> credential(const json::Value &value,
+                               const std::vector<Text> &scopes) noexcept {
+    if (!value.isObject())
+        return APERR(Ec::InvalidParam,
+                     "The credential's resolved value is not an object");
+
+    // Step 1: the control part, from the full control id
+    if (!value.isMember("control") || !value["control"].isString())
+        return APERR(Ec::InvalidParam,
+                     "The credential's resolved value lacks its control");
+    Text control = value["control"].asString();
+    if (!control.starts_with(ControlIdPrefix))
+        return APERR(Ec::InvalidParam, "A control id starts with",
+                     ControlIdPrefix);
+    control = control.substr(sizeof(ControlIdPrefix) - 1);
+    if (!isControlHex(control))
+        return APERR(Ec::InvalidParam,
+                     "A label names a control by its 32 hex digits");
+
+    // Step 2: the node whose credential it is
+    if (!value.isMember("node") || !value["node"].isString())
+        return APERR(Ec::InvalidParam,
+                     "The credential's resolved value lacks its node");
+    Text node = value["node"].asString();
+    if (!isAccount(node))
+        return APERR(Ec::InvalidParam,
+                     "An account name is 1 to 64 letters, digits, - or _",
+                     node);
+
+    // Step 3: the scopes asked for, else the node's own, sorted without
+    // repeats. The node's own are absent, null or a list of names; anything
+    // else is refused, never read as none (none asks for everything the
+    // approval holds)
+    std::set<Text> asked{scopes.begin(), scopes.end()};
+    if (asked.empty() && value.isMember("scopes") && !value["scopes"].isNull()) {
+        const auto &own = value["scopes"];
+        if (!own.isArray())
+            return APERR(Ec::InvalidParam,
+                         "The credential's resolved scopes are not a list");
+        for (const auto &scope : own) {
+            if (!scope.isString())
+                return APERR(Ec::InvalidParam,
+                             "The credential's resolved scopes hold a value "
+                             "that is not a name");
+            asked.insert(scope.asString());
+        }
+    }
+    Text joined;
+    for (const auto &scope : asked) {
+        if (!isScope(scope))
+            return APERR(Ec::InvalidParam,
+                         "A scope is 1 to 64 lowercase letters, digits or _",
+                         scope);
+        if (joined) joined += ".";
+        joined += scope;
+    }
+    auto label = _ts(control, "~", node, "~", joined);
+
+    // Step 4: the URL the server computed, the label written in where the
+    // provider's secret is the URL itself
+    if (!value.isMember("url") || !value["url"].isString() ||
+        value["url"].asString().empty())
+        return APERR(Ec::InvalidParam,
+                     "The credential's resolved value names no proxy URL");
+    Text url = value["url"].asString();
+    for (auto at = url.find(LabelPlaceholder); at != Text::npos;
+         at = url.find(LabelPlaceholder, at + label.size()))
+        url.replace(at, sizeof(LabelPlaceholder) - 1, label);
+    return Credential{_mv(url), _mv(label)};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The task JSON for a log line, with two things replaced by ***:
+///		under `egress`, every value whose key names a secret (token,
+///		secret or key, in any case); and every value of each `env` object
+///		at any depth (the task's config.env, a manifest's
+///		taskOptions.config.env), whose names stay. The rest is unchanged
+///	@param[in]	task
+///		The task file's JSON
+//-------------------------------------------------------------------------
+json::Value redacted(const json::Value &task) noexcept {
+    json::Value copy = task;
+    if (!copy.isObject()) return copy;
+
+    // Step 1: the env values, wherever an env sits
+    maskEnvs(copy);
+
+    // Step 2: the egress section's secrets
+    if (copy.isMember("egress") && copy["egress"].isObject()) {
+        auto &egress = copy["egress"];
+        for (const auto &name : egress.getMemberNames())
+            if (isSecretKey(name)) egress[name] = Redacted;
+    }
+    return copy;
+}
+
+}  // namespace engine::egress
