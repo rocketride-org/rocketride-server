@@ -25,6 +25,7 @@ describe('endpointFromChoice', () => {
 
 	it('keeps a source address when the node answered under one', () => {
 		const endpoint = endpointFromChoice({ address: 'acme.p1.chat', nodeId: 'db_main', nodeName: 'Ops DB', pipeName: 'Doc brain' });
+		assert.equal(endpoint.address, 'acme.p1.chat');
 		assert.equal(endpoint.key, 'acme.p1.chat:db_main');
 	});
 

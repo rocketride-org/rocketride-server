@@ -22,6 +22,12 @@
 // =============================================================================
 // SESSION — tool calls by address, and the revival retry of direct connections
 // =============================================================================
+//
+// What SQL Explorer passes the shared session: its tool names and inputs, its
+// dialect mapping, its idempotent tools, its resolver's address and revival
+// hooks, and its refreshSchema fallback. The session's own addressing and
+// retry rules are proved in apps/shared/src/explorer/session.test.ts.
+// =============================================================================
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -144,12 +150,10 @@ describe('tool calls by address', () => {
 // =============================================================================
 
 describe('retry policy', () => {
-	it('never retries on a pipeline-bound endpoint: the server starts a dormant engine itself', async () => {
-		const fake = fakeClient(failFirst({ rows: [], affected_rows: 0 }));
-		const session = createSqlSession(fake.client, ENDPOINT);
-		await assert.rejects(session.execute('SELECT 1', { idempotent: true }), /tool call failed/);
-		assert.equal(fake.calls.length, 1);
-	});
+	// A pipeline-bound endpoint has no revival (the server starts a dormant
+	// engine itself): the refreshSchema fallback cases below call it and
+	// never see refresh_schema re-sent, and the shared suite proves a session
+	// without a revival never retries.
 
 	it('does NOT re-send a statement that was not marked idempotent, even with a revival at hand', async () => {
 		const fake = fakeClient(failFirst({ rows: [], affected_rows: 1 }));
