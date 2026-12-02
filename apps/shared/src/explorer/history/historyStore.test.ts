@@ -321,3 +321,41 @@ describe('history store — reloading bounded entries', () => {
 		}
 	});
 });
+
+// =============================================================================
+// THE STORED FORMAT
+// =============================================================================
+
+describe('history store — the stored format', () => {
+	it('writes both preference keys byte for byte', async () => {
+		// A store of its own, so the bag and the flags hold only this test's
+		// writes and the whole file can be compared as one string.
+		const runs = createRunEvents<HistoryEntry>();
+		const store = createHistoryStore<HistoryEntry>({
+			historyKey: 'sql.history',
+			recordingKey: 'sql.historyRecording',
+			textField: 'sql',
+			readEntry: historyEntryReader<HistoryEntry>('sql'),
+			subscribeRuns: runs.subscribeRuns,
+		});
+		const prefs = fakePrefs();
+		const detach = store.attachPrefs(prefs.api);
+		try {
+			runs.emitRun('conn-a', run('a-1', 'SELECT 1', 10));
+			runs.emitRun('conn-a', { id: 'a-2', sql: 'DELETE FROM t', at: 20, ms: 4, outcome: 'error', error: 'denied', kind: 'write' });
+			store.togglePin('conn-a', 'a-1');
+			store.setNote('conn-a', 'a-1', 'smoke');
+			store.setRecording('conn-b', false);
+			await settle();
+			assert.equal(
+				JSON.stringify(prefs.values),
+				'{"sql.history":{"conn-a":['
+					+ '{"id":"a-2","sql":"DELETE FROM t","at":20,"ms":4,"outcome":"error","error":"denied","kind":"write"},'
+					+ '{"id":"a-1","sql":"SELECT 1","at":10,"ms":3,"outcome":"rows","rows":1,"kind":"read","pinned":true,"note":"smoke"}'
+					+ ']},"sql.historyRecording":{"conn-b":false}}',
+			);
+		} finally {
+			detach();
+		}
+	});
+});

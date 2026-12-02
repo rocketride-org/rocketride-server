@@ -182,6 +182,28 @@ describe('owner load', () => {
 });
 
 // =============================================================================
+// STORED FORMAT
+// =============================================================================
+
+describe('stored format', () => {
+	it('writes the file as the plain array of records, byte for byte', async () => {
+		// Read back as stored, a field the app no longer names included.
+		const stored = '[{"id":"p1","name":"Orders","mode":"pipeline","address":"acme.p1","pipelineName":"Pipeline A","nodeId":"db_1","provider":"db_postgres"}]';
+		const fake = fakeStore(JSON.parse(stored));
+		await loadSavedConnections(fake.client);
+		upsertSavedConnection(DIRECT);
+		assert.equal(fake.writes.length, 1);
+		const [path, list] = fake.writes[0] as [string, unknown];
+		assert.equal(path, '.workspace/rocketride.sql.json');
+		assert.equal(
+			JSON.stringify(list),
+			'[{"id":"p1","name":"Orders","mode":"pipeline","address":"acme.p1","pipelineName":"Pipeline A","nodeId":"db_1","provider":"db_postgres"},'
+				+ '{"id":"d1","name":"Shop","mode":"direct","provider":"db_mysql","config":{"host":"localhost"}}]',
+		);
+	});
+});
+
+// =============================================================================
 // MUTATIONS
 // =============================================================================
 
