@@ -805,13 +805,24 @@ TEST_CASE("store::Services::credentials") {
 //-----------------------------------------------------------------------------
 namespace {
 
-// A fixture node whose credentials block is the given one
+// A fixture node whose credentials block is the given one. The fxdb fields
+// are a login type's, its scopes field holding its tiers and databases;
+// fxdb.limits is a group holding that field, which is then not at the top
 json::Value credentialNode(const json::Value &block) {
     auto node = fixture(R"js({
         "fx.url": { "type": "string", "title": "Server" },
         "fx.apikey": { "type": "string", "title": "Key", "secret": true },
         "fx.scopes": { "type": "array", "title": "Allowed", "item": { "name": "one", "type": "string" } },
-        "fx.collection": { "type": "string", "title": "Collection" }
+        "fx.collection": { "type": "string", "title": "Collection" },
+        "fxdb.host": { "type": "string", "title": "Host" },
+        "fxdb.port": { "type": "integer", "title": "Port" },
+        "fxdb.user": { "type": "string", "title": "User" },
+        "fxdb.password": { "type": "string", "title": "Password", "secret": true },
+        "fxdb.readUser": { "type": "string", "title": "Read-only user" },
+        "fxdb.readPassword": { "type": "string", "title": "Read-only password", "secret": true },
+        "fxdb.scopes": { "type": "array", "title": "Access and databases",
+            "item": { "name": "scope", "type": "string", "title": "Access or database" } },
+        "fxdb.limits": { "title": "Limits", "properties": ["fxdb.scopes"] }
     })js"_json,
                         R"js(["fx.collection"])js"_json);
     node["credentials"] = block;
@@ -829,6 +840,22 @@ json::Value ownType() {
         "allow": [{ "url": "^/c/($scopes)(/|$)", "method": ["GET", "POST"] }],
         "deny": [{ "method": "DELETE", "header": { "x-mode": "^admin$" } }],
         "scopes": [{ "field": "collection" }]
+    })js"_json;
+}
+
+// A valid login type a node declares for itself, which a test breaks one
+// member of
+json::Value loginType() {
+    return R"js({
+        "type": "fixture_db",
+        "label": "Database",
+        "protocol": "postgres",
+        "properties": ["fxdb.host", "fxdb.port", "fxdb.user", "fxdb.password",
+                       "fxdb.readUser", "fxdb.readPassword", "fxdb.scopes"],
+        "origin": { "host": "$host", "port": "$port" },
+        "auth": [{ "type": "login", "user": "$user", "password": "$password" }],
+        "tiers": { "read": { "user": "$readUser", "password": "$readPassword" } },
+        "scopes": ["write", { "field": "collection" }]
     })js"_json;
 }
 
@@ -956,6 +983,53 @@ TEST_CASE("store::Services::credentialTypes") {
 
         CHECK((*types)["pipedrive"]["auth"][0]["type"] == "query");
         CHECK((*types)["pipedrive"]["auth"][0]["name"] == "api_token");
+    }
+
+    SECTION("the shared login types load: PostgreSQL, MySQL and MariaDB") {
+        const std::vector<const char *> paths{
+            "host",     "port",         "user",    "password",
+            "readUser", "readPassword", "sslmode", "scopes"};
+        for (const auto *name : {"postgres", "mysql", "mariadb"}) {
+            INFO(name);
+            REQUIRE(types->isMember(name));
+            const auto &type = (*types)[name];
+            CHECK(type["type"] == name);
+            CHECK(type["protocol"] == name);
+            CHECK(type["description"].isString());
+            CHECK(type["origin"] ==
+                  R"js({ "host": "$host", "port": "$port" })js"_json);
+            CHECK(type["auth"] == R"js([
+                { "type": "login", "user": "$user", "password": "$password" }
+            ])js"_json);
+            CHECK(type["tiers"] == R"js({
+                "read": { "user": "$readUser", "password": "$readPassword" }
+            })js"_json);
+            for (const auto *key : {"allow", "deny", "bodyTargets", "usage",
+                                    "includeUsage", "clientBase"})
+                CHECK_FALSE(type.isMember(key));
+
+            // The shared database fields, the passwords secret, and the
+            // scopes field a list of free text: the tiers and the databases
+            size_t at = 0;
+            for (const auto &field : type["properties"]) {
+                REQUIRE(at < paths.size());
+                CHECK(field["path"] == paths[at]);
+                ++at;
+            }
+            CHECK(at == paths.size());
+            CHECK(type["properties"][3]["secret"] == true);
+            CHECK(type["properties"][5]["secret"] == true);
+            CHECK(type["properties"][6]["default"] == "prefer");
+            const auto &scopes = type["properties"][7];
+            CHECK(scopes["type"] == "array");
+            CHECK(scopes["title"] == "Access and databases");
+            CHECK(scopes["item"]["type"] == "string");
+            CHECK(scopes["item"]["path"] == "scopes[].scope");
+            CHECK_FALSE(scopes["item"].isMember("enum"));
+        }
+        CHECK((*types)["postgres"]["label"] == "PostgreSQL");
+        CHECK((*types)["mysql"]["label"] == "MySQL");
+        CHECK((*types)["mariadb"]["label"] == "MariaDB");
     }
 
     SECTION("a node that references a shared type carries it resolved") {
@@ -1189,6 +1263,14 @@ TEST_CASE("store::Services::credentialTypes") {
              "of type frame has the unknown member \"optional\""},
             {R"js({ "auth": [{ "type": "sign", "sign": "aws-sigv4", "values": { "secret": "$apikey" }, "optional": true }] })js"_json,
              "of type sign has the unknown member \"optional\""},
+            // A login type's members on an HTTP type
+            {R"js({ "tiers": { "read": { "user": "$url", "password": "$apikey" } } })js"_json,
+             "has \"tiers\", which only a login type (one with a \"protocol\") "
+             "takes"},
+            {R"js({ "auth": [{ "type": "login", "user": "$url", "password": "$apikey" }] })js"_json,
+             "has the type \"login\", not header, query, url, frame or sign"},
+            {R"js({ "origin": { "host": "$url", "port": 443 } })js"_json,
+             "has an origin that is neither"},
         };
         for (const auto &[change, expected] : broken) {
             auto type = ownType();
@@ -1279,6 +1361,233 @@ TEST_CASE("store::Services::credentialTypes") {
         builtins["token"] = "google";
         builtins["refresh"] = "google";
         REQUIRE_NO_ERROR(resolveDefinition(credentialNode(builtins)));
+
+        // A login type (one with a "protocol"): each breaks one member of a
+        // valid one. The same rules as the egress proxy's
+        // (credential_types.py, _parse_login_type)
+        const std::vector<std::pair<json::Value, const char *>> loginBroken{
+            // What every type shares
+            {R"js({ "label": null })js"_json, "has no \"label\""},
+            {R"js({ "bogus": 1 })js"_json, "has the unknown member \"bogus\""},
+            {R"js({ "properties": [] })js"_json, "lists no \"properties\""},
+            // A wire protocol the login lane knows of; without one, the
+            // tiers are an HTTP type's, which takes none
+            {R"js({ "protocol": "oracle" })js"_json,
+             "has a \"protocol\" that names no login protocol (postgres, "
+             "mysql, mariadb, clickhouse, redis, bolt, mongo or iggy)"},
+            {R"js({ "protocol": "Postgres" })js"_json,
+             "names no login protocol"},
+            {R"js({ "protocol": 5 })js"_json, "names no login protocol"},
+            {R"js({ "protocol": null })js"_json,
+             "has \"tiers\", which only a login type"},
+            // None of the HTTP lane's members
+            {R"js({ "allow": [{ "url": "^/" }] })js"_json,
+             "has \"allow\", which a login type (one with a \"protocol\") "
+             "does not take"},
+            {R"js({ "deny": [] })js"_json, "has \"deny\", which a login type"},
+            {R"js({ "bodyTargets": [] })js"_json,
+             "has \"bodyTargets\", which a login type"},
+            {R"js({ "clientBase": "/v1" })js"_json,
+             "has \"clientBase\", which a login type"},
+            {R"js({ "usage": "" })js"_json, "has \"usage\", which a login type"},
+            {R"js({ "includeUsage": false })js"_json,
+             "has \"includeUsage\", which a login type"},
+            {R"js({ "authorize": "google" })js"_json,
+             "has \"authorize\", which a login type"},
+            {R"js({ "token": "google" })js"_json,
+             "has \"token\", which a login type"},
+            {R"js({ "refresh": "google" })js"_json,
+             "has \"refresh\", which a login type"},
+            // Its origin: a host and a port, each a field or a literal
+            {R"js({ "origin": null })js"_json, "has no \"origin\""},
+            {R"js({ "origin": "$host" })js"_json,
+             "has an origin that is not {\"host\": ..., \"port\": ...}"},
+            {R"js({ "origin": "postgres://db.example.com:5432" })js"_json,
+             "has an origin that is not {\"host\""},
+            {R"js({ "origin": { "host": "$host" } })js"_json,
+             "has an origin that does not name both its \"host\" and its "
+             "\"port\""},
+            {R"js({ "origin": { "port": "$port" } })js"_json,
+             "does not name both its \"host\" and its \"port\""},
+            {R"js({ "origin": { "host": "$host", "port": "$port", "database": "x" } })js"_json,
+             "has an origin that has the unknown member \"database\""},
+            {R"js({ "origin": { "host": "postgres://db.example.com", "port": "$port" } })js"_json,
+             "has the host \"postgres://db.example.com\", which is neither "
+             "one \"$field\" nor a host name or address"},
+            {R"js({ "origin": { "host": "db.example.com/x", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "user@db.example.com", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db.example.com?x", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db#x", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db\\x", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db x", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db\tx", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db\u007fx", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db-$host", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "$", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "", "port": "$port" } })js"_json,
+             "has a host that is neither one \"$field\" nor a host name"},
+            {R"js({ "origin": { "host": 5, "port": "$port" } })js"_json,
+             "has a host that is neither"},
+            {R"js({ "origin": { "host": "$nope", "port": "$port" } })js"_json,
+             "reads $nope, which is none of its fields"},
+            {R"js({ "origin": { "host": "$host", "port": 0 } })js"_json,
+             "has an origin that has a port that is neither one \"$field\" "
+             "nor a number from 1 to 65535"},
+            {R"js({ "origin": { "host": "$host", "port": 65536 } })js"_json,
+             "has a port that is neither"},
+            {R"js({ "origin": { "host": "$host", "port": -1 } })js"_json,
+             "has a port that is neither"},
+            {R"js({ "origin": { "host": "$host", "port": "5432" } })js"_json,
+             "has a port that is neither"},
+            {R"js({ "origin": { "host": "$host", "port": 5432.5 } })js"_json,
+             "has a port that is neither"},
+            {R"js({ "origin": { "host": "$host", "port": true } })js"_json,
+             "has a port that is neither"},
+            {R"js({ "origin": { "host": "$host", "port": "$nope" } })js"_json,
+             "reads $nope, which is none of its fields"},
+            // Its auth: one login placement, and no other
+            {R"js({ "auth": null })js"_json,
+             "does not list exactly one \"auth\" entry - a login type takes "
+             "one login placement"},
+            {R"js({ "auth": [] })js"_json, "does not list exactly one"},
+            {R"js({ "auth": [{ "type": "login", "user": "$user", "password": "$password" },
+                             { "type": "login", "user": "$user", "password": "$password" }] })js"_json,
+             "does not list exactly one"},
+            {R"js({ "auth": ["login"] })js"_json,
+             "has an auth entry that is not an object with a \"type\""},
+            {R"js({ "auth": [{ "type": "header", "name": "authorization", "value": "Bearer $password" }] })js"_json,
+             "has an auth entry of the type \"header\" - a login type takes a "
+             "login placement and no other"},
+            {R"js({ "auth": [{ "type": "login", "user": "$user", "password": "$password", "database": "x" }] })js"_json,
+             "has a login placement with the unknown member \"database\""},
+            {R"js({ "auth": [{ "type": "login", "password": "$password" }] })js"_json,
+             "has a login placement whose user is neither one \"$field\" nor "
+             "a literal name holding no \"$\""},
+            {R"js({ "auth": [{ "type": "login", "user": "", "password": "$password" }] })js"_json,
+             "whose user is neither"},
+            {R"js({ "auth": [{ "type": "login", "user": "app_$user", "password": "$password" }] })js"_json,
+             "whose user is neither"},
+            {R"js({ "auth": [{ "type": "login", "user": "$nope", "password": "$password" }] })js"_json,
+             "reads $nope, which is none of its fields"},
+            {R"js({ "auth": [{ "type": "login", "user": "$user" }] })js"_json,
+             "whose password is not one \"$field\""},
+            {R"js({ "auth": [{ "type": "login", "user": "$user", "password": "hunter2" }] })js"_json,
+             "has a login placement whose password is not one \"$field\" - a "
+             "password is never written in a type"},
+            // A test fixture: not a secret
+            {R"js({ "auth": [{ "type": "login", "user": "$user", "password": "x$password" }] })js"_json, // gitleaks:allow
+             "whose password is not one \"$field\""},
+            {R"js({ "auth": [{ "type": "login", "user": "$user", "password": "$nope" }] })js"_json,
+             "reads $nope, which is none of its fields"},
+            // Its tiers: a read tier and no other, each value a field
+            {R"js({ "tiers": {} })js"_json,
+             "has \"tiers\" that are not {\"read\": {\"user\": \"$field\", "
+             "\"password\": \"$field\"}}"},
+            {R"js({ "tiers": [] })js"_json, "has \"tiers\" that are not"},
+            {R"js({ "tiers": { "write": { "user": "$user", "password": "$password" } } })js"_json,
+             "has the tier \"write\" - a login type has a read tier only"},
+            {R"js({ "tiers": { "read": "$readUser" } })js"_json,
+             "has a read tier that is not {\"user\""},
+            {R"js({ "tiers": { "read": { "user": "$readUser", "password": "$readPassword", "database": "x" } } })js"_json,
+             "has a read tier with the unknown member \"database\""},
+            {R"js({ "tiers": { "read": { "user": "reader", "password": "$readPassword" } } })js"_json,
+             "has a read tier whose user and password are not each one "
+             "\"$field\""},
+            {R"js({ "tiers": { "read": { "user": "$readUser" } } })js"_json,
+             "has a read tier whose user and password are not each one"},
+            {R"js({ "tiers": { "read": { "user": "$readUser", "password": "$nope" } } })js"_json,
+             "reads $nope, which is none of its fields"},
+            // Its scopes field, at its top level: without one it could never
+            // log in
+            {R"js({ "properties": ["fxdb.host", "fxdb.port", "fxdb.user", "fxdb.password",
+                                   "fxdb.readUser", "fxdb.readPassword"] })js"_json,
+             "has no \"scopes\" field at its top level - a login connection "
+             "lists there read and/or write and the databases it may log in "
+             "to, so without one it could never log in"},
+            {R"js({ "properties": ["fxdb.host", "fxdb.port", "fxdb.user", "fxdb.password",
+                                   "fxdb.readUser", "fxdb.readPassword", "fxdb.limits"] })js"_json,
+             "has no \"scopes\" field at its top level"},
+            {R"js({ "scopes": "write" })js"_json,
+             "\"scopes\" that are not a list"},
+        };
+        for (const auto &[change, expected] : loginBroken) {
+            auto type = loginType();
+            for (const auto &member : change.getMemberNames()) {
+                if (change[member].isNull())
+                    type.removeMember(member);
+                else
+                    type[member] = change[member];
+            }
+            INFO(_ts(change.toStyledString(), " -> ", expected));
+            auto rejected = resolveDefinition(credentialNode(type));
+            REQUIRE_FALSE(rejected);
+            CHECK(refusal(rejected.ccode()).contains(expected));
+        }
+
+        // What the checks accept for a login type, and pass through as
+        // authored: its protocol, origin, login placement and read tier
+        auto loginDef = resolveDefinition(credentialNode(loginType()));
+        REQUIRE_NO_ERROR(loginDef);
+        const auto &loginBlock = loginDef->serviceSchema["credentials"];
+        CHECK(loginBlock["protocol"] == "postgres");
+        CHECK(loginBlock["origin"] == loginType()["origin"]);
+        CHECK(loginBlock["auth"] == loginType()["auth"]);
+        CHECK(loginBlock["tiers"] == loginType()["tiers"]);
+        CHECK(loginBlock["scopes"] == loginType()["scopes"]);
+        REQUIRE(loginBlock["properties"].size() == 7u);
+        CHECK(loginBlock["properties"][6]["path"] == "scopes");
+        CHECK(loginDef->secureParameters.empty());
+
+        // Literals for the host, the port and the user
+        for (const auto *host :
+             {"db.example.com", "10.0.0.5", "::1", "[::1]", "db_1.internal"}) {
+            INFO(host);
+            auto literal = loginType();
+            literal["origin"]["host"] = host;
+            literal["origin"]["port"] = 5432;
+            literal["auth"][0]["user"] = "app";
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(literal)));
+        }
+        for (const auto port : {1, 65535}) {
+            auto edge = loginType();
+            edge["origin"]["port"] = port;
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(edge)));
+        }
+
+        // No read tier (and no read-only fields)
+        auto untiered = loginType();
+        untiered.removeMember("tiers");
+        untiered["properties"] = R"js([
+            "fxdb.host", "fxdb.port", "fxdb.user", "fxdb.password", "fxdb.scopes"
+        ])js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(untiered)));
+
+        // Any scopes field at its top level: its values are not restricted,
+        // since it holds the databases as well as the tiers
+        auto anyScopes = loginType();
+        anyScopes["properties"][6] = "fx.scopes";
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(anyScopes)));
+
+        // Every protocol the engine knows of: the egress proxy keeps one it
+        // has no terminator for out of its table, saying so
+        for (const auto *protocol : {"postgres", "mysql", "mariadb",
+                                     "clickhouse", "redis", "bolt", "mongo",
+                                     "iggy"}) {
+            INFO(protocol);
+            auto speaking = loginType();
+            speaking["protocol"] = protocol;
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(speaking)));
+        }
     }
 
     SECTION(

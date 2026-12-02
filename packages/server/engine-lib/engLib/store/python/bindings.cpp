@@ -618,8 +618,10 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		caller's custom services declare, which only this call
     ///		sees. Each is {type, label, description, properties (the
     ///		connection's fields, expanded), origin, auth, and allow,
-    ///		deny, usage, includeUsage, clientBase, authorize, token,
-    ///		refresh when the type has them}. The engine is the one
+    ///		deny, bodyTargets, usage, includeUsage, clientBase,
+    ///		authorize, token, refresh, protocol, tiers when the type has
+    ///		them}: a login type has protocol and, optionally, tiers, and
+    ///		none of the HTTP lane's members. The engine is the one
     ///		parser of the types: the server and the egress proxy read
     ///		them here.
     ///------------------------------------------------------------

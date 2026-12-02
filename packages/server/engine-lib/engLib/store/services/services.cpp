@@ -110,10 +110,11 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 14> TypeKeys{
-    "label",      "description", "properties",  "origin", "auth",
-    "allow",      "deny",        "bodyTargets", "usage",  "includeUsage",
-    "clientBase", "authorize",   "token",       "refresh"};
+static constexpr std::array<const char *, 16> TypeKeys{
+    "label",      "description", "properties",  "origin",   "auth",
+    "allow",      "deny",        "bodyTargets", "usage",    "includeUsage",
+    "clientBase", "authorize",   "token",       "refresh",  "protocol",
+    "tiers"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -840,11 +841,233 @@ static Text checkBodyTargets(const json::Value &targets) {
 
 //-------------------------------------------------------------------------
 /// @details
+///		The wire protocols a login type may speak: the databases the
+///		egress proxy's login lane knows of. The proxy serves postgres,
+///		mysql and mariadb, and keeps a type speaking another out of its
+///		table as not built yet. The same lists as the proxy's
+///		LOGIN_PROTOCOLS and UNBUILT_PROTOCOLS (packages/ai/src/ai/egress/
+///		credential_types.py); a change to one is a change to both
+//-------------------------------------------------------------------------
+static constexpr std::array<const char *, 8> LoginProtocols{
+    "postgres", "mysql", "mariadb", "clickhouse",
+    "redis",    "bolt",  "mongo",   "iggy"};
+
+//-------------------------------------------------------------------------
+/// @details
+///		The members a login type never takes: they read the requests of
+///		the HTTP lane, which the login lane never sees
+//-------------------------------------------------------------------------
+static constexpr std::array<const char *, 9> HttpOnlyKeys{
+    "allow",        "deny",      "bodyTargets", "clientBase", "usage",
+    "includeUsage", "authorize", "token",       "refresh"};
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a value that is exactly one "$field", the whole of it, and
+///		collects the field's short name into refs for the check once the
+///		type's fields are expanded
+///	@param[in] value
+///		The value as authored
+///	@param[out] refs
+///		The field it reads, when it is one
+///	@returns
+///		Whether it is one "$field"
+//-------------------------------------------------------------------------
+static bool readsField(const json::Value &value, std::vector<Text> &refs) {
+    if (!value.isString()) return false;
+    const std::string text = value.asString();
+    if (text.size() < 2 || text[0] != '$' || !isNameStart(text[1]))
+        return false;
+    for (size_t at = 2; at < text.size(); ++at)
+        if (!isNameChar(text[at])) return false;
+    refs.push_back(Text{text.substr(1)});
+    return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a login type's "origin": exactly
+///			{"host": <host>, "port": <port>}
+///		each one "$field" or a literal. A literal host is a host name or
+///		address: no scheme, and no /, ?, #, @, \, $, space or control
+///		character. A literal port is a JSON integer from 1 to 65535
+///	@param[in] origin
+///		The origin as authored
+///	@param[out] refs
+///		The fields it reads
+//-------------------------------------------------------------------------
+static Text checkLoginOrigin(const json::Value &origin,
+                             std::vector<Text> &refs) {
+    if (!origin.isObject())
+        return "is not {\"host\": ..., \"port\": ...}, as a login type's is";
+    for (const auto &member : origin.getMemberNames())
+        if (member != "host" && member != "port")
+            return _ts("has the unknown member \"", member, "\"");
+    if (!origin.isMember("host") || !origin.isMember("port"))
+        return "does not name both its \"host\" and its \"port\"";
+
+    // The host: a field, or a host name or address
+    const auto &host = origin["host"];
+    if (!readsField(host, refs)) {
+        if (!host.isString() || host.asString().empty())
+            return "has a host that is neither one \"$field\" nor a host "
+                   "name or address";
+        for (const auto c : host.asString())
+            if (c == '$' || c == '/' || c == '?' || c == '#' || c == '@' ||
+                c == '\\' || c == 0x7f || static_cast<unsigned char>(c) <= ' ')
+                return _ts("has the host \"", host.asString(),
+                           "\", which is neither one \"$field\" nor a host "
+                           "name or address (no scheme, and no /, ?, #, @, "
+                           "\\, $, space or control character)");
+    }
+
+    // The port: a field, or a number from 1 to 65535 (a JSON integer: the
+    // proxy reads a real or a string as no port)
+    const auto &port = origin["port"];
+    if (!readsField(port, refs)) {
+        const bool number =
+            (port.type() == json::ValueType::intValue &&
+             port.asInt64() >= 1 && port.asInt64() <= 65535) ||
+            (port.type() == json::ValueType::uintValue &&
+             port.asUInt64() >= 1 && port.asUInt64() <= 65535);
+        if (!number)
+            return "has a port that is neither one \"$field\" nor a number "
+                   "from 1 to 65535";
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a login type's "auth": exactly one login placement.
+///			[{"type": "login", "user": <user>, "password": "$field"}]
+///		The user is one "$field" or a literal name holding no "$"; the
+///		password is one "$field", never a literal - a password is never
+///		written in a type
+///	@param[in] auth
+///		The list as authored
+///	@param[out] refs
+///		The fields it reads
+//-------------------------------------------------------------------------
+static Text checkLoginAuth(const json::Value &auth, std::vector<Text> &refs) {
+    if (!auth.isArray() || auth.size() != 1u)
+        return "does not list exactly one \"auth\" entry - a login type "
+               "takes one login placement";
+    const auto &entry = auth[0];
+    if (!entry.isObject() || !entry["type"].isString())
+        return "has an auth entry that is not an object with a \"type\"";
+    if (entry["type"].asString() != "login")
+        return _ts("has an auth entry of the type \"", entry["type"].asString(),
+                   "\" - a login type takes a login placement and no other");
+    for (const auto &member : entry.getMemberNames())
+        if (member != "type" && member != "user" && member != "password")
+            return _ts("has a login placement with the unknown member \"",
+                       member, "\"");
+
+    const auto &user = entry["user"];
+    if (!readsField(user, refs) &&
+        (!user.isString() || user.asString().empty() ||
+         user.asString().find('$') != std::string::npos))
+        return "has a login placement whose user is neither one \"$field\" "
+               "nor a literal name holding no \"$\"";
+    if (!readsField(entry["password"], refs))
+        return "has a login placement whose password is not one \"$field\" "
+               "- a password is never written in a type";
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads a login type's "tiers": the read-only user a connection that
+///		allows "read" and not "write" logs in as.
+///			{"read": {"user": "$field", "password": "$field"}}
+///		The read tier is the only one, and each of its values is one
+///		"$field"
+///	@param[in] tiers
+///		The member as authored
+///	@param[out] refs
+///		The fields it reads
+//-------------------------------------------------------------------------
+static Text checkLoginTiers(const json::Value &tiers,
+                            std::vector<Text> &refs) {
+    if (!tiers.isObject() || tiers.empty())
+        return "has \"tiers\" that are not {\"read\": {\"user\": \"$field\", "
+               "\"password\": \"$field\"}}";
+    for (const auto &member : tiers.getMemberNames())
+        if (member != "read")
+            return _ts("has the tier \"", member,
+                       "\" - a login type has a read tier only");
+    const auto &read = tiers["read"];
+    if (!read.isObject())
+        return "has a read tier that is not {\"user\": \"$field\", "
+               "\"password\": \"$field\"}";
+    for (const auto &member : read.getMemberNames())
+        if (member != "user" && member != "password")
+            return _ts("has a read tier with the unknown member \"", member,
+                       "\"");
+    if (!readsField(read["user"], refs) || !readsField(read["password"], refs))
+        return "has a read tier whose user and password are not each one "
+               "\"$field\"";
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Reads the rest of a login type's schema - one whose "protocol"
+///		names a database wire protocol - once checkTypeShape has read what
+///		every type shares (its members, label, description and
+///		properties). The login lane serves it: it reads no request, so it
+///		takes none of the HTTP lane's members (HttpOnlyKeys), and its
+///		origin, auth and tiers have shapes of their own
+///	@param[in] decl
+///		The type as authored
+///	@param[in] inNode
+///		A node's block, which may list the node's "scopes"
+///	@param[out] refs
+///		The credential fields its origin, login placement and read tier
+///		read
+//-------------------------------------------------------------------------
+static Text checkLoginType(const json::Value &decl, bool inNode,
+                           std::vector<Text> &refs) {
+    // A wire protocol the login lane knows of
+    const auto &protocol = decl["protocol"];
+    bool known = false;
+    for (const auto *name : LoginProtocols)
+        if (protocol.isString() && protocol.asString() == name) known = true;
+    if (!known)
+        return "has a \"protocol\" that names no login protocol (postgres, "
+               "mysql, mariadb, clickhouse, redis, bolt, mongo or iggy)";
+
+    // None of the HTTP lane's members
+    for (const auto *key : HttpOnlyKeys)
+        if (decl.isMember(key))
+            return _ts("has \"", key,
+                       "\", which a login type (one with a \"protocol\") does "
+                       "not take");
+
+    // Where it logs in, as whom, and as whom to read only
+    if (!decl.isMember("origin")) return "has no \"origin\"";
+    if (auto wrong = checkLoginOrigin(decl["origin"], refs))
+        return _ts("has an origin that ", wrong);
+    if (auto wrong = checkLoginAuth(decl["auth"], refs)) return wrong;
+    if (decl.isMember("tiers"))
+        if (auto wrong = checkLoginTiers(decl["tiers"], refs)) return wrong;
+
+    // The node's own scopes ride along; the server reads them
+    if (inNode && decl.isMember("scopes") && !decl["scopes"].isArray())
+        return "has \"scopes\" that are not a list";
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a credential type's schema as authored - everything but its
 ///		fields, which expand once every property definition is known -
 ///		collecting the "$name" references of its origin and auth
 ///		templates (refs) and of its rules (ruleRefs) for the check
-///		against the expanded fields
+///		against the expanded fields. A login type (one with a
+///		"protocol") is read the same way up to its properties, and the
+///		rest by checkLoginType
 ///	@param[in] decl
 ///		The type as authored: an entry of a shared file's "credentials",
 ///		or a node's block that declares one
@@ -852,7 +1075,8 @@ static Text checkBodyTargets(const json::Value &targets) {
 ///		A node's block, which also names its "type" and may list the
 ///		node's "scopes"
 ///	@param[out] refs
-///		The credential fields the origin and the auth templates read
+///		The credential fields the origin and the auth templates read (a
+///		login type's origin, login placement and read tier)
 ///	@param[out] ruleRefs
 ///		The references the allow and deny rules make
 //-------------------------------------------------------------------------
@@ -890,6 +1114,13 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
     for (const auto &name : properties)
         if (!name.isString() || name.asString().empty())
             return "has \"properties\" that are not property definition names";
+
+    // A login type - one with a "protocol" - is read on its own from here;
+    // a read tier is a login type's alone
+    if (decl.isMember("protocol")) return checkLoginType(decl, inNode, refs);
+    if (decl.isMember("tiers"))
+        return "has \"tiers\", which only a login type (one with a "
+               "\"protocol\") takes";
 
     // Where its requests go, and where the credential goes in them
     if (!decl.isMember("origin")) return "has no \"origin\"";
@@ -1264,7 +1495,9 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //	and how the egress proxy uses it. The shared types are declared in
 //	the "credentials" of one property definition file (core/
 //	services.credentials.json) and no other; a node may declare one only
-//	it uses in its own "credentials" block. A type is:
+//	it uses in its own "credentials" block. A type is an HTTP type, which
+//	the proxy's HTTP relays serve, or a login type (one with a
+//	"protocol", below), which its login lane serves. A type is:
 //
 //		"label", "description" (required, optional):
 //			What the Add connection form shows. A description may be a
@@ -1280,7 +1513,8 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //		"origin" (required):
 //			Where its requests go: a fixed https://host[:port] (plain http
 //			on loopback only) or "$field", a field of the connection. The
-//			node never chooses it. A type with a frame has a fixed one.
+//			node never chooses it. A type with a frame has a fixed one. A
+//			login type's is its own (see "protocol").
 //		"auth" (required):
 //			Where the credential goes, one or more of
 //				{"type": "header", "name": <header>, "value": <template>,
@@ -1337,9 +1571,41 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //		"authorize", "token", "refresh" (optional):
 //			The OAuth flows, named built-ins. A signer is one too
 //			("sign": "aws-sigv4").
+//		"protocol" (a login type only):
+//			Makes it a login type: the database wire protocol its
+//			connections speak, one of LoginProtocols (postgres, mysql,
+//			mariadb, clickhouse, redis, bolt, mongo, iggy). The egress
+//			proxy's login lane serves it: the node's own driver logs in to
+//			the proxy, which logs in to the database and relays the bytes.
+//			The proxy serves postgres, mysql and mariadb and keeps a type
+//			speaking another out of its table as not built yet. A login
+//			type reads no request, so it takes none of "allow", "deny",
+//			"bodyTargets", "usage", "includeUsage", "clientBase",
+//			"authorize", "token" or "refresh" (HttpOnlyKeys), and its
+//			"origin", "auth" and "tiers" are:
+//				"origin": {"host": <host>, "port": <port>}
+//					Each one "$field", or a literal: a host name or address
+//					(no scheme, and no /, ?, #, @, \, $, space or control
+//					character), a port a JSON integer from 1 to 65535.
+//				"auth": [{"type": "login", "user": <user>,
+//				          "password": "$field"}]
+//					Exactly one placement; the user one "$field" or a
+//					literal name holding no "$", the password one "$field"
+//					and never a literal. A login placement is a login
+//					type's only, and a login type takes no other.
+//				"tiers" (optional): {"read": {"user": "$field",
+//				                              "password": "$field"}}
+//					The read-only user a connection that allows "read" and
+//					not "write" logs in as; "read" is the only tier.
+//			It must have the "scopes" field (at its top level, as above):
+//			its connection lists there "read" and/or "write", its tiers,
+//			and the databases it may log in to, its targets. Without one
+//			it could never log in, so it is refused.
+//		"tiers" (a login type only):
+//			See "protocol"; any other type holding it is refused.
 //
-//	Every "$name" a template or the origin reads must be one of the
-//	type's fields. A type's name is 1 to 64 lowercase letters, digits or
+//	Every "$name" a template, the origin or a tier reads must be one of
+//	the type's fields. A type's name is 1 to 64 lowercase letters, digits or
 //	"_" (it travels in a label). The types are settled once the whole
 //	directory is scanned, so the order files load in changes nothing: a
 //	type the shared file declares is the shared file's, and a node that
@@ -2248,8 +2514,8 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
 ///		Resolves one credential type - see "Credential types" at the top
 ///		of this file: its schema is checked, its fields expanded like a
 ///		node's properties (in a namespace of their own, never the node's
-///		config), and every "$name" its origin, auth and rules read must be
-///		one of those fields
+///		config), and every "$name" its origin, auth, tiers and rules read
+///		must be one of those fields
 ///	@param[in,out] context
 ///		The context its fields expand in: a node's (its local property
 ///		definitions), or the walk's for a shared type
@@ -2261,8 +2527,8 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
 ///		A node's block, which also carries "type" and "scopes"
 ///	@returns
 ///		{type, label, description, properties, origin, auth, and the
-///		optional members it declares}, properties expanded and the
-///		description joined
+///		optional members it declares (a login type's protocol and
+///		tiers)}, properties expanded and the description joined
 //-------------------------------------------------------------------------
 ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
                                                       const Text &name,
@@ -2290,7 +2556,8 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
     context.credential = false;
     if (!fields) return fields.ccode();
 
-    // Every "$name" reads one of them
+    // Every "$name" reads one of them: an HTTP type's origin and auth
+    // templates, a login type's origin, login placement and read tier
     std::vector<Text> names;
     collectFieldNames(*fields, names);
     for (const auto &ref : refs)
@@ -2316,6 +2583,15 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
         return refuse(
             "has \"bodyTargets\" but no \"scopes\" field at its top level - "
             "the targets a body may name are the connection's scopes");
+
+    // A login type's connection lists there its tiers (read, write) and the
+    // databases it may log in to, so a login type without the field could
+    // never log in (credential_types.py)
+    if (decl.isMember("protocol") && !scoped)
+        return refuse(
+            "has no \"scopes\" field at its top level - a login connection "
+            "lists there read and/or write and the databases it may log in "
+            "to, so without one it could never log in");
 
     // The resolved type
     json::Value type;

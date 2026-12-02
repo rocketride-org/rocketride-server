@@ -178,6 +178,30 @@ def test_a_type_comes_back_resolved():
     assert types['anthropic']['auth'] == [{'type': 'header', 'name': 'x-api-key', 'value': '$apikey'}]
 
 
+def test_the_login_types_come_back_resolved():
+    """The database login types (plan §18 R75): a protocol, a host and port, a user and a read-only one."""
+    types = _types()
+    for name in ('postgres', 'mysql', 'mariadb'):
+        kind = types[name]
+        assert (kind['type'], kind['protocol']) == (name, name)
+        assert kind['origin'] == {'host': '$host', 'port': '$port'}
+        assert kind['auth'] == [{'type': 'login', 'user': '$user', 'password': '$password'}]
+        assert kind['tiers'] == {'read': {'user': '$readUser', 'password': '$readPassword'}}
+        assert [field['path'] for field in kind['properties']] == [
+            'host',
+            'port',
+            'user',
+            'password',
+            'readUser',
+            'readPassword',
+            'sslmode',
+            'scopes',
+        ]
+        # None of the HTTP lane's members
+        assert not {'allow', 'deny', 'bodyTargets', 'usage', 'includeUsage', 'clientBase'} & set(kind)
+    assert [types[name]['label'] for name in ('postgres', 'mysql', 'mariadb')] == ['PostgreSQL', 'MySQL', 'MariaDB']
+
+
 def test_a_type_a_custom_service_declares_is_seen_by_its_call_only():
     seen = _types([_declared('types_own', 'types_own')])
     assert seen['types_own']['label'] == 'Own'
