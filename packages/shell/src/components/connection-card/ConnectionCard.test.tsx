@@ -130,6 +130,16 @@ test('Enter and Space on the card body prevent the default action; other keys do
 	assert.equal(dispatch(body, 'onKeyDown', 'a'), false);
 });
 
+test('the card body button holds the icon, name, address and status, so it is announced by name', () => {
+	const tree = renderCard({ ...spies().props, icon: <svg data-icon="src" /> });
+	const body = bodyPath(tree);
+	const markup = renderToStaticMarkup(body[body.length - 1]);
+	for (const text of ['data-icon="src"', 'Prod', 'wss://x', 'Connected']) {
+		assert.ok(markup.includes(text), `card body is missing ${text}`);
+	}
+	assert.doesNotMatch(markup, /aria-label="(Edit|Delete)"/);
+});
+
 test('without onClick, only Edit and Delete are buttons', () => {
 	const { onEdit, onDelete } = spies().props;
 	const buttons = paths(renderCard({ onEdit, onDelete }))
