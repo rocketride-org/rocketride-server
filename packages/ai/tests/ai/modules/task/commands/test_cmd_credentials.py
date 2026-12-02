@@ -243,7 +243,7 @@ class _Keyring:
         self.calls.append(('choices_of', row_id))
         return sum(1 for key, chosen in self.choices.items() if key[0] == org_id and chosen == row_id)
 
-    def put_requirements(self, *, org_id, pipeline_key, nodes):
+    def put_requirements(self, *, org_id, pipeline_key, nodes, recorded_by=None):
         raise AssertionError('no command records a requirement: a run and a validation do')
 
     def requirements(self, *, org_id, pipeline_key=None):
@@ -255,9 +255,22 @@ class _Keyring:
         ]
 
     def need(self, node_id: str, kind: str = 'qdrant', *, key: str = AGENT, org_id: str = ORG, **more: Any) -> None:
-        """Record one node's requirement, as a run or a validation would have."""
+        """
+        Record one node's requirement, as a run or a validation would have.
+
+        A dev pipeline's is recorded for USER unless ``recorded_by`` says who; a published one's for nobody.
+        """
+        recorder = USER if key.startswith('dev:') else None
         self.needs.append(
-            {'org_id': org_id, 'pipeline_key': key, 'node_id': node_id, 'type': kind, 'scopes': [], **more}
+            {
+                'org_id': org_id,
+                'pipeline_key': key,
+                'node_id': node_id,
+                'type': kind,
+                'scopes': [],
+                'recorded_by': recorder,
+                **more,
+            }
         )
 
     def chosen(self) -> Dict[tuple, str]:
@@ -599,6 +612,45 @@ async def test_agents_lists_each_pipelines_credentialed_nodes_with_what_they_nee
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('role', [MEMBER, TEAM_ADMIN, ORG_ADMIN], ids=['member', 'team admin', 'org admin'])
+async def test_agents_shows_a_dev_pipeline_to_the_person_who_recorded_it_alone(keyring, role):
+    keyring.need('qdrant_1', pipeline='Mine')
+    # The same dev key recorded by a colleague too, their own dev pipeline, and one recorded for nobody
+    keyring.need('qdrant_1', recorded_by='user-2', scopes=['theirs'], pipeline='Theirs')
+    keyring.need('qdrant_2', key='dev:theirWork', recorded_by='user-2')
+    keyring.need('qdrant_3', key='dev:nobodys', recorded_by=None)
+    # A published agent is everyone's in the org
+    keyring.need('store_1', key='acme.search')
+
+    mine = await _call(_conn(_info(**role)), 'agents')
+    theirs = await _call(_conn(_info(user='user-2', **role)), 'agents')
+    third = await _call(_conn(_info(user='user-3', **role)), 'agents')
+
+    # Whatever the role: an admin is shown no more of another person's dev work than a member
+    assert [(agent['key'], agent['name']) for agent in mine['agents']] == [
+        ('acme.search', 'acme.search'),
+        (AGENT, 'Mine'),
+    ]
+    assert [node['scopes'] for node in mine['agents'][1]['nodes']] == [[]]
+    assert [(agent['key'], agent['name']) for agent in theirs['agents']] == [
+        ('acme.search', 'acme.search'),
+        (AGENT, 'Theirs'),
+        ('dev:theirWork', 'dev:theirWork'),
+    ]
+    assert [node['scopes'] for node in theirs['agents'][1]['nodes']] == [['theirs']]
+    assert [agent['key'] for agent in third['agents']] == ['acme.search']
+
+
+@pytest.mark.asyncio
+async def test_choose_checks_a_connections_type_against_the_requirement_the_caller_is_shown(keyring):
+    # A colleague recorded the same dev node as an openai one: not this person's requirement
+    keyring.need('qdrant_1', 'openai', recorded_by='user-2')
+    keyring.need('qdrant_1')
+
+    assert (await _choose(_conn(), user='own'))['choices'] == {'user': 'own', 'teams': {}}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'role, seen',
     [
@@ -831,7 +883,8 @@ async def test_choices_are_each_persons_own(keyring):
     keyring.need('qdrant_1')
     await _choose(_conn(), user='own')
 
-    # Another person of the same org, same agent and node: nothing chosen for them
+    # Another person of the same org, same agent and node (which they recorded too): nothing chosen for them
+    keyring.need('qdrant_1', recorded_by='user-2')
     other = _conn(_info(user='user-2'))
     assert (await _call(other, 'agents'))['agents'][0]['nodes'][0]['choices'] == {'teams': {}}
 
@@ -1885,6 +1938,7 @@ async def test_the_file_keyring_adds_lists_chooses_and_seals_through_the_command
         org_id=ORG,
         pipeline_key=AGENT,
         nodes=[{'node_id': 'qdrant_1', 'type': 'qdrant', 'scopes': ['My Collection'], 'title': 'Knowledge base'}],
+        recorded_by=USER,
     )
 
     fields = {'url': 'https://q.example.com', 'scopes': ['My Collection']}

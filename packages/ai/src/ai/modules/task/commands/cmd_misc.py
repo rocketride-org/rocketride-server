@@ -580,20 +580,32 @@ class MiscCommands(DAPConn):
 
         Only for a signed-in caller with an org, and a pipeline that names
         its ``project_id``: the key is the one its dev run reads its choices
-        under (``task_credentials.dev_pipeline_key``). Never raises: a
-        validation does not fail over what the connections screens list.
+        under (``task_credentials.dev_pipeline_key``). They are recorded for
+        the caller, who alone is shown them (``rrext_credentials``
+        ``agents``): a dev pipeline is one person's unpublished work. Never
+        raises: a validation does not fail over what the connections screens
+        list.
 
         Args:
             pipeline: The pipeline as submitted (after conversion).
             env: The caller's merged environment, for the config's placeholders.
         """
         try:
-            org = getattr(getattr(self, '_account_info', None), 'organization', None) or {}
+            info = getattr(self, '_account_info', None)
+            org = getattr(info, 'organization', None) or {}
             org_id = str(org.get('id') or '') if isinstance(org, dict) else ''
+            user_id = str(getattr(info, 'userId', '') or '')
             project_id = pipeline.get('project_id')
-            if not org_id or not isinstance(project_id, str) or not SEGMENT_PATTERN.fullmatch(project_id):
+            if (
+                not org_id
+                or not user_id
+                or not isinstance(project_id, str)
+                or not SEGMENT_PATTERN.fullmatch(project_id)
+            ):
                 return
-            await record_requirements(org_id, dev_pipeline_key(project_id), pipeline_requirements(pipeline, env))
+            await record_requirements(
+                org_id, dev_pipeline_key(project_id), pipeline_requirements(pipeline, env), user_id
+            )
         except Exception as e:
             self.debug_message(f'The requirements of a validated pipeline were not recorded: {type(e).__name__}')
 

@@ -49,7 +49,9 @@ says what to do, for the caller of the connection:
     teamsAdministered, workspace, workspaceAdmin}``;
   - ``types``: the credential types, each with its label and resolved fields;
   - ``agents``: the agents with a credentialed node, each node with what it
-    needs and the choices of the levels the caller sees;
+    needs and the choices of the levels the caller sees: every published
+    agent of the org, and the caller's own dev pipelines (never another
+    person's);
   - ``choose`` ``{agentKey, nodeId, changes: [{level: {kind, teamId?},
     connectionId|null}]}``: set or clear a level's choice for one node; each
     level needs the right to set it, and takes only its own connections;
@@ -122,7 +124,7 @@ from ai.egress.credential_types import credential_types, load_credential_types
 from ai.egress.keyring import AccountRef, KeyringAdmin, KeyringBackend, StoredRow, keyring_backend, secret_fields
 
 from ..address import validate_segment
-from ..task_credentials import SHORT_NAME
+from ..task_credentials import SHORT_NAME, is_dev_key
 from ..types import TaskError
 
 if TYPE_CHECKING:
@@ -708,6 +710,26 @@ def _listed(row: StoredRow, reach: _Reach, used_by: Optional[int] = None) -> Dic
     return listed
 
 
+def _shown(row: Mapping[str, Any], caller: _Caller) -> bool:
+    """
+    Whether a requirement row is the caller's to see.
+
+    A dev pipeline is one person's unpublished work: its rows are shown to
+    the person they were recorded for and to nobody else, one recorded for
+    nobody included. A published pipeline's are shown to everyone in the org.
+
+    Args:
+        row: The keyring's requirement row (``pipeline_key``, ``recorded_by``).
+        caller: Who asks.
+
+    Returns:
+        True when the caller is shown it.
+    """
+    if not is_dev_key(row.get('pipeline_key')):
+        return True
+    return row.get('recorded_by') == caller.user_id
+
+
 def _node_choices(backend: KeyringBackend, reach: _Reach, key: str, node_id: str) -> Dict[str, Any]:
     """
     The choices made for one node by the levels the caller sees; called off the event loop.
@@ -962,7 +984,10 @@ class CredentialsCommands(DAPConn):
 
     async def _credentials_agents(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
-        ``agents``: the org's agents with a credentialed node, from their recorded requirements.
+        ``agents``: the agents with a credentialed node the caller is shown, from their recorded requirements.
+
+        Every published agent of the org, and the dev pipelines recorded for
+        the caller: another person's dev pipeline is never listed.
 
         Args:
             request: The DAP request.
@@ -985,6 +1010,8 @@ class CredentialsCommands(DAPConn):
             for row in backend.requirements(org_id=caller.org_id):
                 key, node_id, kind = row.get('pipeline_key'), row.get('node_id'), row.get('type')
                 if not all(isinstance(value, str) and value for value in (key, node_id, kind)):
+                    continue
+                if not _shown(row, caller):
                     continue
                 agent = agents.setdefault(key, {'key': key, 'name': '', 'nodes': []})
                 agent['name'] = agent['name'] or str(row.get('pipeline') or '')
@@ -1065,12 +1092,14 @@ class CredentialsCommands(DAPConn):
             raise PermissionError(NOT_YOUR_LEVEL)
 
         # Step 3: each connection: active, of that kind of level and, when the
-        # node's requirement is recorded, of its type. That it is this very
-        # owner's is the keyring's check, in the write that keeps the choice
+        # node's requirement is recorded (as the caller is shown it), of its
+        # type. That it is this very owner's is the keyring's check, in the
+        # write that keeps the choice
         def check() -> None:
             needs = {
                 row.get('node_id'): row.get('type')
                 for row in backend.requirements(org_id=caller.org_id, pipeline_key=key)
+                if _shown(row, caller)
             }
             for kind, _, chosen in writes:
                 if chosen is None:

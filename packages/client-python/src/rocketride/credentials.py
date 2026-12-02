@@ -109,6 +109,9 @@ class CredentialsApi:
         """
         List the agents (pipelines) with a node that needs a connection.
 
+        Every published agent of the org, and the person's own dev pipelines
+        (never another person's).
+
         Returns:
             Each agent with its credentialed nodes: what each needs and the
             choices of the levels the person sees.

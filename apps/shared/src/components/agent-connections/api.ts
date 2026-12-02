@@ -28,17 +28,13 @@
 // interface and nothing else. Its shape IS the server's command spec: every
 // method is one operation the server answers for the CALLER of the connection
 // (their org, their person, their teams come from the session, never from the
-// arguments). Three implementations exist:
+// arguments). Two implementations exist:
 //
-//   - sdkApi.ts: over the connected client. Where the SDK already has a call
-//     (`client.credentials` list / create / update / delete / test, the
-//     account info, the services catalog) it is used; every other method
-//     throws {@link NotAvailableYetError}.
-//   - memoryApi.ts: the in-memory stand-in, which answers everything by the
-//     rules below. Tests use it, and so do the hosts while the server lacks
-//     an operation.
-//   - fallbackApi.ts: the hosts' composition — the SDK first, the stand-in
-//     only where the SDK throws NotAvailableYetError.
+//   - sdkApi.ts: over the connected client; every operation is one
+//     subcommand of the server's `rrext_credentials` command
+//     (`client.credentials`). The hosts use it and nothing else.
+//   - memoryApi.ts: an in-memory stand-in that answers by the rules below.
+//     Only tests use it; no host ever shows a person its answers.
 //
 // THE MODEL. A CONNECTION is a keyring credential: a named entry of one
 // credential TYPE (`qdrant`, `google`) owned by one LEVEL — the person
@@ -48,6 +44,10 @@
 // node's type — never another level's. A run resolves the node's connection
 // for the person running it by the ladder: their own choice, else their HOME
 // team's, else the workspace's, else none (the node cannot run for them).
+// The FIRST level that chose decides: when its connection can no longer be
+// used (deleted, disabled, needing a new sign-in) the run is refused; it does
+// not fall to the next level. A node NEEDS scopes (names and targets, such as
+// a collection); the connection it resolves to must ALLOW each of them.
 //
 // No secret ever comes back through this seam: a connection carries its
 // non-secret fields, the paths of the secret fields it holds, and at most a
@@ -77,8 +77,7 @@ export interface ITeamRef {
 /**
  * The caller, as the screens need them: which sections and cards they see.
  *
- * Server: `rrext_connections` `context` — derived from the session (the SDK
- * adapter reads the connection's account info until the command exists).
+ * Server: `rrext_credentials` `context`, derived from the session.
  */
 export interface IAgentConnectionsContext {
 	/** The person. */
@@ -100,9 +99,9 @@ export interface IAgentConnectionsContext {
 /**
  * A credential type: what a connection of it is made of.
  *
- * Server: the types the services catalog declares (each node's `credentials`
- * block, later `core/services.credentials.json`); the SDK adapter reads them
- * from `getServices({ definitions: true })`.
+ * Server: `rrext_credentials` `types`, the shared credential types as the
+ * engine resolved them (`core/services.credentials.json`). A type with scopes
+ * has a `scopes` field among them: what a connection of it allows.
  */
 export interface IConnectionType {
 	/** The type id (`qdrant`). */
@@ -154,10 +153,10 @@ export interface IAgentNode {
 /**
  * An agent (a pipeline) with the nodes that connect to a service.
  *
- * Server: `rrext_connections` `agents` — every agent the caller can run that
- * has a credentialed node: their dev pipelines, their desktop's agents and
- * apps, keyed as the run reads its choices (`dev:<project>/<path>`,
- * `<developerId>.<pipeId>`, `app:<developerId>.<slug>/<project>`).
+ * Server: `rrext_credentials` `agents`: every published agent of the
+ * workspace with a credentialed node, and the caller's own dev pipelines
+ * (never another person's), keyed as the run reads its choices
+ * (`dev:<project>`, `<developerId>.<pipeId>`).
  */
 export interface IAgent {
 	/** The agent's key, as its run reads its choices. */
@@ -172,7 +171,7 @@ export interface IAgent {
  * One level's change to one node's choice: a connection of that level, or
  * null to go back to the level's default.
  *
- * Server: `rrext_connections` `choose` — refused for a level the caller may
+ * Server: `rrext_credentials` `choose`, refused for a level the caller may
  * not change, or a connection the level does not own.
  */
 export interface INodeChoiceChange {
@@ -192,9 +191,11 @@ export type ConnectionStatus = 'active' | 'disabled' | 'auth_required';
 /**
  * A connection as the caller may see it: never a secret.
  *
- * Server: `rrext_credentials` `list`, widened to every team the caller
- * administers, with `usedBy`, `secretsSet`, `secretHint`, `grants` and
- * `lastTest` added.
+ * Server: `rrext_credentials` `list`: the caller's own, their home team's,
+ * those of the teams they administer and the workspace's, with `usedBy`,
+ * `canEdit` and what each allows (`grants`). The server answers no
+ * `secretHint`, `account` or `lastTest`, and not which secret fields a
+ * connection holds (`secretsSet` is then what its type declares).
  */
 export interface IConnection {
 	/** The keyring row id; choices point at it, so a rename changes nothing. */
@@ -217,7 +218,11 @@ export interface IConnection {
 	secretHint?: string;
 	/** The account a sign-in connection signed in as. */
 	account?: string;
-	/** The scopes it grants (an OAuth sign-in's); absent for a type that grants no scopes (anything goes). */
+	/**
+	 * What it allows: scope names and targets (a collection's name). The server
+	 * always answers it, and a connection that lists none allows none. Absent
+	 * (a stand-in that does not model scopes), nothing is taken as missing.
+	 */
 	grants?: string[];
 	/** Whether it can be used now. */
 	status: ConnectionStatus;
@@ -232,8 +237,9 @@ export interface IConnection {
 /**
  * What adding a connection sends: non-secret and secret fields apart.
  *
- * Server: `rrext_credentials` `create`, with `level` naming the team (today a
- * team credential is always the caller's home team's).
+ * Server: `rrext_credentials` `create`, with `level` naming the team (one the
+ * caller administers). For a type with scopes, `scopes` among the fields is
+ * what the connection allows.
  */
 export interface ICreateConnectionInput {
 	/** The credential type. */
@@ -255,7 +261,8 @@ export interface ICreateConnectionInput {
  *
  * Server: `rrext_credentials` `update`. The secret fields named are REPLACED
  * and the others KEPT (the server's update today replaces the whole sealed
- * set, which is the same thing for every type with one secret).
+ * set, which is the same thing for every type with one secret). For a type
+ * with scopes, `scopes` among the fields replaces what the connection allows.
  */
 export interface IUpdateConnectionInput {
 	/** A new name. */
@@ -305,42 +312,6 @@ export interface AgentConnectionsApi {
 	deleteConnection(connectionId: string): Promise<void>;
 	/** Tests a saved connection, or one not added yet. */
 	testConnection(target: ConnectionTestTarget): Promise<IConnectionTestResult>;
-	/** Grants a connection the scopes a node needs (a Google sign-in's incremental consent). */
+	/** Adds to what a connection allows the scopes a node needs (`rrext_credentials` `allow`); nothing is removed. */
 	allowAccess(connectionId: string, scopes: string[]): Promise<IConnection>;
-}
-
-// =============================================================================
-// NOT AVAILABLE YET
-// =============================================================================
-
-/**
- * The server has no such operation yet. The SDK adapter throws it for every
- * method the SDK cannot serve; the hosts' fallback lets the stand-in answer
- * instead. A refusal of an operation the server HAS is an ordinary Error.
- */
-export class NotAvailableYetError extends Error {
-	/** The seam operation that is not available. */
-	readonly operation: string;
-
-	/**
-	 * @param operation - The seam operation.
-	 * @param message - Words for a person; a default names the operation.
-	 */
-	constructor(operation: string, message?: string) {
-		// Words for a person, a name that survives a realm boundary, and the operation for callers that route on it
-		super(message ?? `${operation} is not available on this server yet`);
-		this.name = 'NotAvailableYetError';
-		this.operation = operation;
-	}
-}
-
-/**
- * Whether an error is {@link NotAvailableYetError} (by name too, so one thrown
- * across a realm boundary still counts).
- *
- * @param error - What was thrown.
- * @returns True for not-available-yet.
- */
-export function isNotAvailableYet(error: unknown): error is NotAvailableYetError {
-	return error instanceof NotAvailableYetError || (error instanceof Error && error.name === 'NotAvailableYetError');
 }

@@ -25,7 +25,10 @@
  * "Nodes" card listing each node that connects to a service, the service, and
  * the connection the PERSON will use with where it comes from ("yours", "the
  * Development team's default", "the workspace's default"), or a red "Not
- * set" / a "needs access" warning. Edit (or the row) opens the node panel.
+ * set" / a "needs access" warning. Each is worked out by the server's own
+ * rules from what it answered: the node's choices and needs (`agents`)
+ * against the connections and what each allows (`list`), so a row says what
+ * a run would be refused for. Edit (or the row) opens the node panel.
  */
 
 import { CSSProperties, KeyboardEvent, ReactElement, useMemo, useState } from 'react';
@@ -35,7 +38,7 @@ import { credentialTypeLabel } from './connectionForm';
 import type { IAgent, IAgentConnectionsContext, IConnection, IConnectionType } from './api';
 import { NodePanel } from './NodePanel';
 import type { INodePanelActions } from './NodePanel';
-import { agentProblemCount, attentionWords, connectionIndex, nodeRowStatus, scopeWords } from './model';
+import { agentProblemCount, attentionWords, connectionIndex, nodeRowStatus, scopeWords, unusableWords } from './model';
 import { TypeTile } from './TypeTile';
 
 // =============================================================================
@@ -164,6 +167,7 @@ export function AgentPageView({ agent, ctx, connections, types, onEdit }: IAgent
 							const type = types.find((candidate) => candidate.type === node.type);
 							let status: ReactElement;
 							if (row.kind === 'not_set') status = <span style={styles.notSet}>Not set</span>;
+							else if (row.kind === 'unusable') status = <span style={styles.notSet}>{unusableWords(row.level, ctx)}</span>;
 							else if (row.kind === 'needs_access') status = <span style={styles.needsAccess}>{`${row.connection.name}: needs access (${scopeWords(row.missing, type)})`}</span>;
 							else
 								status = (

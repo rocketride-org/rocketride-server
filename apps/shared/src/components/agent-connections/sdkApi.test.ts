@@ -21,81 +21,99 @@
 // SOFTWARE.
 
 /**
- * node:test suite for the Agent Connections seam over the SDK and its
- * fallback: the caller read from the account info, the types from the
- * catalog's credentials blocks, keyring records as connections, the
- * operations the server lacks throwing NotAvailableYetError, and the fallback
- * reaching the stand-in for exactly those. Run via `./builder shared:test`.
+ * node:test suite for the Agent Connections seam over the SDK: every seam
+ * operation served by one `client.credentials` call (`rrext_credentials`),
+ * the server's answers copied as the seam names them (a team connection its
+ * own team's, what a connection allows, its use count), what the server does
+ * not answer left blank, and a refusal passed on as it came. Run via
+ * `./builder shared:test`.
  */
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { ConnectResult, CredentialRecord, ServiceDefinitionsResponse } from 'rocketride';
+import type { AgentConnections, ConnectionsContext, CredentialRecord, CredentialTypeInfo } from 'rocketride';
 
-import { NotAvailableYetError, isNotAvailableYet } from './api';
-import type { AgentConnectionsApi } from './api';
-import { withStandIn } from './fallbackApi';
-import { createMemoryAgentConnectionsApi } from './memoryApi';
-import { contextFromAccount, sdkAgentConnectionsApi, typesFromCatalog } from './sdkApi';
+import { agentProblemCount, connectionIndex, nodeRowStatus } from './model';
+import { sdkAgentConnectionsApi } from './sdkApi';
 import type { IAgentConnectionsClient } from './sdkApi';
-import { seedFor } from './testSeed';
 
 // =============================================================================
 // FIXTURES
 // =============================================================================
 
-/**
- * An account: home team dev, a member of dev and ds.
- *
- * @param orgPermissions - The org-level permissions.
- * @param devPermissions - The dev team's permissions.
- * @returns The account info.
- */
-function account(orgPermissions: string[], devPermissions: string[]): ConnectResult {
-	return {
-		userId: 'u1',
-		displayName: 'Rod',
-		devTeam: 'dev',
-		teamOrder: ['dev', 'ds'],
-		organization: {
-			id: 'acme',
-			name: 'acme',
-			permissions: orgPermissions,
-			teams: [
-				{ id: 'ds', name: 'Data Science', permissions: [] },
-				{ id: 'dev', name: 'Development', permissions: devPermissions },
-			],
-		},
-	} as unknown as ConnectResult;
-}
+/** The caller, as `context` answers: a team admin of Development, home there. */
+const CONTEXT: ConnectionsContext = {
+	user: { id: 'u1', name: 'Rod' },
+	homeTeam: { id: 'dev', name: 'Development' },
+	teamsAdministered: [{ id: 'dev', name: 'Development' }],
+	workspace: { id: 'acme', name: 'acme' },
+	workspaceAdmin: false,
+};
 
-/** A catalog with a Qdrant block declared twice (the first unresolved) and a service without one. */
-const CATALOG = {
-	services: {
-		filesys: { title: 'Files' },
-		store_qdrant_old: { credentials: { type: 'qdrant', properties: ['qdrant.url'] } },
-		store_qdrant: { credentials: { type: 'qdrant', label: 'Qdrant', properties: [{ name: 'url', path: 'url', type: 'string' }, { name: 'apikey', path: 'apikey', type: 'string', secret: true }] } },
-		llm_openai: { credentials: { type: 'openai', properties: [{ name: 'apikey', path: 'apikey', type: 'string', secret: true }] } },
+/** The types, as `types` answers: Qdrant with its scopes field, OpenAI with a key alone. */
+const TYPES: CredentialTypeInfo[] = [
+	{ type: 'openai', label: 'OpenAI', description: 'The OpenAI API, with an API key.', fields: [{ name: 'apikey', path: 'apikey', type: 'string', secret: true }] },
+	{
+		type: 'qdrant',
+		label: 'Qdrant',
+		description: 'A Qdrant cluster.',
+		fields: [
+			{ name: 'url', path: 'url', type: 'string' },
+			{ name: 'apikey', path: 'apikey', type: 'string', secret: true },
+			{ name: 'scopes', path: 'scopes', type: 'array', item: { name: 'collection', type: 'string' }, default: [] },
+		],
 	},
-} as unknown as ServiceDefinitionsResponse;
+];
 
-/** A keyring record. */
-const RECORD: CredentialRecord = { id: 'k1', scope: 'team', scopeName: 'Development', type: 'qdrant', name: 'team-vectors', origin: 'https://q:6333', status: 'active', fields: { url: 'https://q:6333' }, scopes: [], createdAt: null, updatedAt: null, canEdit: true };
+/** The agents, as `agents` answers: one node that needs a collection, chosen by the team. */
+const AGENTS: AgentConnections[] = [{ key: 'dev:docBrain', name: 'Doc brain', nodes: [{ nodeId: 'qdrant_1', title: 'Knowledge base', type: 'qdrant', scopes: ['docs'], choices: { teams: { dev: 'k1' } } }] }];
+
+/** A keyring record, as `list` answers: a team's, allowing one collection, chosen once. */
+const RECORD: CredentialRecord = {
+	id: 'k1',
+	scope: 'team',
+	scopeId: 'dev',
+	scopeName: 'Development',
+	type: 'qdrant',
+	name: 'team-vectors',
+	origin: 'https://q:6333',
+	status: 'active',
+	fields: { url: 'https://q:6333', scopes: ['other'] },
+	scopes: ['other'],
+	createdAt: null,
+	updatedAt: null,
+	canEdit: true,
+	usedBy: 1,
+};
 
 /**
  * A fake client over the fixtures, recording what it was sent.
  *
- * @param info - The account info.
+ * @param overrides - Calls to answer differently.
  * @returns The client and its record of calls.
  */
-function fakeClient(info: ConnectResult | undefined) {
+function fakeClient(overrides: Partial<IAgentConnectionsClient['credentials']> = {}) {
 	const sent: Array<[string, unknown]> = [];
 	const client: IAgentConnectionsClient = {
 		credentials: {
+			context: async () => CONTEXT,
+			types: async () => {
+				sent.push(['types', null]);
+				return TYPES;
+			},
+			agents: async () => AGENTS,
+			choose: async (agentKey, nodeId, changes) => {
+				sent.push(['choose', { agentKey, nodeId, changes }]);
+				return { teams: {} };
+			},
+			allow: async (credentialId, scopes) => {
+				sent.push(['allow', { credentialId, scopes }]);
+				return { ...RECORD, scopes: [...RECORD.scopes, ...scopes], fields: { ...RECORD.fields, scopes: [...RECORD.scopes, ...scopes] } };
+			},
 			list: async () => [RECORD],
 			create: async (params) => {
 				sent.push(['create', params]);
-				return { id: 'k2', scope: params.scope, scopeName: 'Rod', type: params.type, name: params.name, origin: params.origin ?? '', status: 'active' };
+				return { id: 'k2', scope: params.scope, scopeId: params.teamId ?? 'u1', scopeName: 'Data Science', type: params.type, name: params.name, origin: params.origin ?? '', status: 'active' };
 			},
 			update: async (id, changes) => {
 				sent.push(['update', { id, changes }]);
@@ -104,10 +122,9 @@ function fakeClient(info: ConnectResult | undefined) {
 			delete: async (id) => {
 				sent.push(['delete', id]);
 			},
-			test: async () => ({ ok: true, available: true, message: 'ok' }),
+			test: async () => ({ ok: false, available: false, message: 'Testing is not available for qdrant yet' }),
+			...overrides,
 		},
-		getAccountInfo: () => info,
-		getServices: async () => CATALOG,
 	};
 	return { client, sent };
 }
@@ -116,68 +133,106 @@ function fakeClient(info: ConnectResult | undefined) {
 // TESTS
 // =============================================================================
 
-test('the caller comes from the account info: home team, team and org admin roles', () => {
-	// A team admin of Development: that team, home first
-	const teamAdmin = contextFromAccount(account([], ['team.admin']));
-	assert.deepEqual(teamAdmin.homeTeam, { id: 'dev', name: 'Development' });
-	assert.deepEqual(teamAdmin.teamsAdministered, [{ id: 'dev', name: 'Development' }]);
-	assert.equal(teamAdmin.workspaceAdmin, false);
-	// An org admin administers every team, in their team order
-	const admin = contextFromAccount(account(['org.admin'], []));
-	assert.equal(admin.workspaceAdmin, true);
-	assert.deepEqual(admin.teamsAdministered.map((team) => team.id), ['dev', 'ds']);
-	assert.deepEqual(admin.workspace, { id: 'acme', name: 'acme' });
+test('the caller, the types and the agents are the server’s answers', async () => {
+	const { client, sent } = fakeClient();
+	const api = sdkAgentConnectionsApi(client);
+	assert.deepEqual(await api.context(), CONTEXT);
+	// The types with their resolved fields (the form draws from them), read once per adapter
+	const types = await api.connectionTypes();
+	assert.deepEqual(types.map((type) => [type.type, type.label, type.fields?.map((field) => field.path)]), [
+		['openai', 'OpenAI', ['apikey']],
+		['qdrant', 'Qdrant', ['url', 'apikey', 'scopes']],
+	]);
+	await api.connectionTypes();
+	assert.equal(sent.filter(([call]) => call === 'types').length, 1);
+	// The agents, each node with what it needs and its choices
+	assert.deepEqual(await api.listAgents(), [{ key: 'dev:docBrain', name: 'Doc brain', nodes: [{ nodeId: 'qdrant_1', title: 'Knowledge base', type: 'qdrant', scopes: ['docs'], choices: { teams: { dev: 'k1' } } }] }]);
 });
 
-test('the types come from the catalog’s credentials blocks, resolved fields winning', () => {
-	const types = typesFromCatalog(CATALOG);
-	assert.deepEqual(types.map((type) => [type.type, type.label, type.fields?.length ?? null]), [
-		['openai', 'Openai', 1],
-		['qdrant', 'Qdrant', 2],
+test('a keyring record is a connection: its own team’s, what it allows, its use count; the rest blank', async () => {
+	const [connection] = await sdkAgentConnectionsApi(fakeClient().client).listConnections();
+	// The team is the one the record names, not the caller's home team
+	assert.deepEqual(connection.level, { kind: 'team', teamId: 'dev' });
+	assert.equal(connection.ownerName, 'Development');
+	assert.deepEqual(connection.grants, ['other']);
+	assert.deepEqual(connection.fields, { url: 'https://q:6333', scopes: ['other'] });
+	assert.equal(connection.usedBy, 1);
+	assert.equal(connection.canEdit, true);
+	// The server does not say which secrets are held: its type's are taken as held
+	assert.deepEqual(connection.secretsSet, ['apikey']);
+	// Nor a key's hint, the account signed in as, or a last test
+	assert.equal(connection.secretHint, undefined);
+	assert.equal(connection.account, undefined);
+	assert.equal(connection.lastTest, undefined);
+});
+
+test('a connection that lists nothing allows nothing, as the run holds it', async () => {
+	const { client } = fakeClient({ list: async () => [{ ...RECORD, scopes: [], fields: { url: 'https://q:6333', scopes: [] } }] });
+	const [connection] = await sdkAgentConnectionsApi(client).listConnections();
+	assert.deepEqual(connection.grants, []);
+});
+
+test('the agent page’s states come from the server’s agents and connections', async () => {
+	const api = sdkAgentConnectionsApi(fakeClient().client);
+	const [ctx, agents, connections] = await Promise.all([api.context(), api.listAgents(), api.listConnections()]);
+	// The team's connection allows "other", the node needs "docs": needs access, and one node needing attention
+	const status = nodeRowStatus(agents[0].nodes[0], ctx, connectionIndex(connections));
+	assert.equal(status.kind, 'needs_access');
+	assert.deepEqual(status.kind === 'needs_access' ? status.missing : null, ['docs']);
+	assert.equal(agentProblemCount(agents[0], ctx, connectionIndex(connections)), 1);
+	// Allowed (what Allow sends), the same node is set
+	const allowed = await api.allowAccess('k1', ['docs']);
+	assert.deepEqual(allowed.grants, ['other', 'docs']);
+	assert.equal(nodeRowStatus(agents[0].nodes[0], ctx, connectionIndex([allowed])).kind, 'set');
+});
+
+test('choices and access go to the server as the seam was given them', async () => {
+	const { client, sent } = fakeClient();
+	const api = sdkAgentConnectionsApi(client);
+	await api.setNodeChoices('dev:docBrain', 'qdrant_1', [{ level: { kind: 'team', teamId: 'dev' }, connectionId: 'k1' }, { level: { kind: 'user' }, connectionId: null }]);
+	await api.allowAccess('k1', ['docs']);
+	assert.deepEqual(sent.filter(([call]) => call !== 'types'), [
+		['choose', { agentKey: 'dev:docBrain', nodeId: 'qdrant_1', changes: [{ level: { kind: 'team', teamId: 'dev' }, connectionId: 'k1' }, { level: { kind: 'user' }, connectionId: null }] }],
+		['allow', { credentialId: 'k1', scopes: ['docs'] }],
 	]);
 });
 
-test('keyring records are connections: a team one is the home team’s, its type’s secrets held', async () => {
-	const api = sdkAgentConnectionsApi(fakeClient(account([], ['team.admin'])).client);
-	const [connection] = await api.listConnections();
-	assert.deepEqual(connection.level, { kind: 'team', teamId: 'dev' });
-	assert.deepEqual(connection.secretsSet, ['apikey']);
-	assert.equal(connection.grants, undefined);
-	assert.equal(connection.usedBy, undefined);
-});
-
-test('a create goes to the keyring; a non-home team is refused, not stood in for', async () => {
-	const { client, sent } = fakeClient(account(['org.admin'], []));
+test('a create names its team and sends its scopes among the fields; update, delete and test follow', async () => {
+	const { client, sent } = fakeClient();
 	const api = sdkAgentConnectionsApi(client);
-	const created = await api.createConnection({ type: 'qdrant', level: { kind: 'team', teamId: 'dev' }, name: 'x', fields: { url: 'u' }, secretFields: { apikey: 'k' }, origin: 'https://u' });
-	assert.deepEqual(created.level, { kind: 'team', teamId: 'dev' });
-	assert.deepEqual(sent[0], ['create', { type: 'qdrant', scope: 'team', name: 'x', fields: { url: 'u' }, secretFields: { apikey: 'k' }, origin: 'https://u' }]);
-	// Data Science is not the home team: an ordinary refusal
-	const refusal = await api.createConnection({ type: 'qdrant', level: { kind: 'team', teamId: 'ds' }, name: 'y', fields: {}, secretFields: {} }).catch((caught: unknown) => caught);
-	assert.ok(refusal instanceof Error);
-	assert.equal(isNotAvailableYet(refusal), false);
+	// Any team the caller administers, not only their home team: the server judges
+	const created = await api.createConnection({ type: 'qdrant', level: { kind: 'team', teamId: 'ds' }, name: 'x', fields: { url: 'u', scopes: ['docs'] }, secretFields: { apikey: 'k' }, origin: 'https://u' });
+	assert.deepEqual(sent[0], ['create', { type: 'qdrant', scope: 'team', teamId: 'ds', name: 'x', fields: { url: 'u', scopes: ['docs'] }, secretFields: { apikey: 'k' }, origin: 'https://u' }]);
+	assert.deepEqual(created.level, { kind: 'team', teamId: 'ds' });
+	assert.deepEqual(created.grants, ['docs']);
+	assert.deepEqual(created.secretsSet, ['apikey']);
+	// A person's own names no team
+	await api.createConnection({ type: 'openai', level: { kind: 'user' }, name: 'y', fields: {}, secretFields: { apikey: 'k' } });
+	assert.deepEqual(sent[1], ['create', { type: 'openai', scope: 'user', name: 'y', fields: {}, secretFields: { apikey: 'k' } }]);
+
+	// An update sends only the changes named
+	await api.updateConnection('k1', { fields: { url: 'u', scopes: ['docs', 'more'] } });
+	assert.deepEqual(sent.find(([call]) => call === 'update'), ['update', { id: 'k1', changes: { fields: { url: 'u', scopes: ['docs', 'more'] } } }]);
+	await api.deleteConnection('k1');
+	assert.deepEqual(sent.at(-1), ['delete', 'k1']);
+
+	// A saved one's test is the server's; one not added yet has no test, which is never a failure
+	assert.deepEqual(await api.testConnection({ connectionId: 'k1' }), { ok: false, available: false, message: 'Testing is not available for qdrant yet' });
+	const unsaved = await api.testConnection({ input: { type: 'qdrant', level: { kind: 'user' }, name: 'x', fields: {}, secretFields: {} } });
+	assert.equal(unsaved.available, false);
 });
 
-test('what the server lacks throws NotAvailableYetError', async () => {
-	const api = sdkAgentConnectionsApi(fakeClient(account([], [])).client);
-	await assert.rejects(api.listAgents(), NotAvailableYetError);
-	await assert.rejects(api.setNodeChoices('a', 'n', []), NotAvailableYetError);
-	await assert.rejects(api.allowAccess('k1', ['x']), NotAvailableYetError);
-	await assert.rejects(api.testConnection({ input: { type: 'qdrant', level: { kind: 'user' }, name: 'x', fields: {}, secretFields: {} } }), NotAvailableYetError);
-	// No identity on the connection: no context either
-	await assert.rejects(sdkAgentConnectionsApi(fakeClient(undefined).client).context(), NotAvailableYetError);
-});
-
-test('the fallback reaches the stand-in only for what the server lacks', async () => {
-	const { client } = fakeClient(account([], ['team.admin']));
-	const standIn = createMemoryAgentConnectionsApi(seedFor('teamAdmin'));
-	const api = withStandIn(sdkAgentConnectionsApi(client), standIn);
-	// Served by the server: its connections, not the stand-in's
-	assert.deepEqual((await api.listConnections()).map((connection) => connection.id), ['k1']);
-	// The server has no agents yet: the stand-in's
-	assert.equal((await api.listAgents()).length, 4);
-	// A refusal from the server stands
-	const failing: AgentConnectionsApi = { ...sdkAgentConnectionsApi(client), deleteConnection: async () => { throw new Error('refused'); } };
-	await assert.rejects(withStandIn(failing, standIn).deleteConnection('c3'), /refused/);
-	assert.equal((await standIn.listConnections()).some((connection) => connection.id === 'c3'), true);
+test('a refusal is the server’s answer, passed on as an Error with its words', async () => {
+	const { client } = fakeClient({
+		choose: async () => {
+			throw new Error('That level is not yours to choose for');
+		},
+		agents: async () => {
+			throw { message: 'This server has no keyring, so it holds no credentials' };
+		},
+	});
+	const api = sdkAgentConnectionsApi(client);
+	await assert.rejects(api.setNodeChoices('a', 'n', [{ level: { kind: 'org' }, connectionId: 'k1' }]), /not yours to choose for/);
+	// Anything thrown that is no Error still reads as words, never as an object
+	await assert.rejects(api.listAgents(), (caught: unknown) => caught instanceof Error && /no keyring/.test(caught.message));
 });

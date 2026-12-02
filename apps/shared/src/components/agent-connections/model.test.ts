@@ -30,9 +30,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import type { ServiceProperty } from 'rocketride';
+
 import type { IAgentNode, IConnection } from './api';
 import {
 	CANT_RUN_CAPTION,
+	UNUSABLE_CAPTION,
 	agentProblemCount,
 	buildConnectionCreate,
 	buildConnectionUpdate,
@@ -48,11 +51,14 @@ import {
 	footerVerbs,
 	levelKey,
 	levelOfKey,
+	missingScopes,
 	nodePanelSections,
 	nodeRowStatus,
 	rebaseDraft,
+	resolveChoices,
 	sectionCaption,
 	sectionMissing,
+	unusableWords,
 	usedByWords,
 	withChoice,
 } from './model';
@@ -93,6 +99,9 @@ function section(caller: keyof typeof CALLERS, key: string) {
 }
 
 const QDRANT = TYPES.find((type) => type.type === 'qdrant')!;
+
+/** Qdrant's fields as the server answers them: with `scopes`, the collections a connection allows. */
+const SCOPED_FIELDS: ServiceProperty[] = [...QDRANT.fields!, { name: 'scopes', path: 'scopes', title: 'Collections', type: 'array', item: { name: 'collection', type: 'string', title: 'Collection' }, default: [] } as unknown as ServiceProperty];
 const GOOGLE = TYPES.find((type) => type.type === 'google')!;
 
 // =============================================================================
@@ -133,11 +142,54 @@ test('a node resolves by the ladder: own, home team, workspace, else not set', (
 	assert.deepEqual(nodeRowStatus(node('Email pipeline', 'r2'), ctx, BY_ID), { kind: 'needs_access', connection: BY_ID.get('c1'), missing: ['sheets'] });
 });
 
-test("a choice whose connection is gone falls to the next level", () => {
+test('the first level that chose decides, as in a run: a connection gone or not active is not skipped', () => {
+	// The home team chose c4, which is gone: the run is refused, it does not fall further
 	const gone = connectionIndex(CONNS.filter((connection) => connection.id !== 'c4'));
-	assert.equal(nodeRowStatus(node('My Rag', 'r3'), CALLERS.admin, gone).kind, 'not_set');
-	const fallsToOrg = connectionIndex(CONNS.filter((connection) => connection.id !== 'c7'));
-	assert.deepEqual(nodeRowStatus(node('My Rag', 'r6'), CALLERS.admin, fallsToOrg), { kind: 'set', connection: BY_ID.get('c8'), from: "the workspace's default" });
+	assert.deepEqual(nodeRowStatus(node('My Rag', 'r3'), CALLERS.admin, gone), { kind: 'unusable', level: { kind: 'team', teamId: DEV.id } });
+	assert.equal(unusableWords({ kind: 'team', teamId: DEV.id }, CALLERS.admin), 'Not set: the connection Team Development chose can no longer be used');
+	assert.equal(unusableWords({ kind: 'user' }, CALLERS.admin), 'Not set: the connection you chose can no longer be used');
+	// The team chose c7 and the workspace c8: with c7 gone the workspace's is NOT used
+	const noTeamKey = connectionIndex(CONNS.filter((connection) => connection.id !== 'c7'));
+	assert.equal(nodeRowStatus(node('My Rag', 'r6'), CALLERS.admin, noTeamKey).kind, 'unusable');
+	assert.equal(resolveChoices(node('My Rag', 'r6').choices, CALLERS.admin, noTeamKey), null);
+	// A disabled connection is as unusable as a deleted one, and counts as a node needing attention
+	const disabled = connectionIndex(CONNS.map((connection) => (connection.id === 'c7' ? { ...connection, status: 'disabled' as const } : connection)));
+	assert.equal(nodeRowStatus(node('My Rag', 'r6'), CALLERS.admin, disabled).kind, 'unusable');
+	assert.equal(agentProblemCount(AGENTS.find((agent) => agent.name === 'My Rag')!, CALLERS.admin, disabled), 1);
+	// The captions say so: under the section that chose it, and under Me, whose default it is
+	const draft = draftOf(node('My Rag', 'r6').choices);
+	assert.deepEqual(sectionCaption(section('admin', `team:${DEV.id}`), draft, CALLERS.admin, disabled), { text: UNUSABLE_CAPTION, bad: true });
+	assert.deepEqual(sectionCaption(section('admin', 'user'), draft, CALLERS.admin, disabled), { text: 'The connection the Development team chose can no longer be used.', bad: true });
+});
+
+test('what a connection allows is the server’s: one that lists nothing allows nothing', () => {
+	const needsDocs = { scopes: ['read', 'docs'] };
+	const base = BY_ID.get('c3')!;
+	// The server always says what a connection allows
+	assert.deepEqual(missingScopes({ ...base, grants: [] }, needsDocs), ['read', 'docs']);
+	assert.deepEqual(missingScopes({ ...base, grants: ['docs'] }, needsDocs), ['read']);
+	assert.deepEqual(missingScopes({ ...base, grants: ['docs', 'read', 'more'] }, needsDocs), []);
+	// A node that needs nothing is never missing anything
+	assert.deepEqual(missingScopes({ ...base, grants: [] }, { scopes: [] }), []);
+	// The row and the node panel's section (with its Allow) read the same rule
+	const r4 = node('Email pipeline', 'r4');
+	const narrow = connectionIndex(CONNS.map((connection) => (connection.id === 'c3' ? { ...connection, grants: ['other'] } : connection)));
+	assert.deepEqual(nodeRowStatus(r4, CALLERS.admin, narrow), { kind: 'needs_access', connection: narrow.get('c3'), missing: ['tickets'] });
+	assert.deepEqual(sectionMissing(section('admin', 'user'), draftOf(r4.choices), r4, narrow), { connection: narrow.get('c3'), missing: ['tickets'] });
+});
+
+test('a type with scopes: the connection opens with what it allows, and an update replaces it', () => {
+	const connection = { ...BY_ID.get('c3')!, fields: { url: 'https://qdrant.acme.io:6333', scopes: ['docs'] }, grants: ['docs'] };
+	const config = configOfConnection(connection, SCOPED_FIELDS);
+	assert.deepEqual(config, { url: 'https://qdrant.acme.io:6333', scopes: ['docs'], secureParameters: { secure: ['apikey'] } });
+	// Opened and saved untouched: nothing to send, whatever order the server answered the fields in
+	assert.equal(buildConnectionUpdate({ ...connection, fields: { scopes: ['docs'], url: 'https://qdrant.acme.io:6333' } }, 'prod-vectors', SCOPED_FIELDS, config), null);
+	// A collection added: the fields go whole, the scopes among them; the kept key is not sent
+	assert.deepEqual(buildConnectionUpdate(connection, 'prod-vectors', SCOPED_FIELDS, { ...config, scopes: ['docs', 'invoices'] }), { fields: { url: 'https://qdrant.acme.io:6333', scopes: ['docs', 'invoices'] } });
+	// Every collection removed: an empty list replaces them (it then allows none)
+	assert.deepEqual(buildConnectionUpdate(connection, 'prod-vectors', SCOPED_FIELDS, { ...config, scopes: [] }), { fields: { url: 'https://qdrant.acme.io:6333', scopes: [] } });
+	// A new connection sends them with its fields
+	assert.deepEqual(buildConnectionCreate('qdrant', { kind: 'user' }, 'new', SCOPED_FIELDS, { url: 'https://q.example:6333', apikey: 'k-12345', scopes: ['docs'] }).fields, { url: 'https://q.example:6333', scopes: ['docs'] });
 });
 
 test("an agent's count is its nodes that need attention", () => {

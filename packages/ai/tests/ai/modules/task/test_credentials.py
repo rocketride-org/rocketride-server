@@ -180,18 +180,23 @@ class _Keyring:
         """Keep one level's choice, as ``rrext_credentials`` ``choose`` would have."""
         self.choices[('org-1', kind, owner, key, node_id)] = row_id
 
-    def put_requirements(self, *, org_id, pipeline_key, nodes):
-        self._note('put_requirements', org_id=org_id, pipeline_key=pipeline_key)
-        self.needs[(org_id, pipeline_key)] = [dict(node) for node in nodes]
+    def put_requirements(self, *, org_id, pipeline_key, nodes, recorded_by=None):
+        self._note('put_requirements', org_id=org_id, pipeline_key=pipeline_key, recorded_by=recorded_by)
+        self.needs[self._needs_key(org_id, pipeline_key, recorded_by)] = [dict(node) for node in nodes]
 
     def requirements(self, *, org_id, pipeline_key=None):
         self._note('requirements', org_id=org_id, pipeline_key=pipeline_key)
         return [
-            {'pipeline_key': key, **node}
-            for (org, key), nodes in self.needs.items()
-            if org == org_id and pipeline_key in (None, key)
+            {'pipeline_key': held[1], 'recorded_by': held[2] if len(held) > 2 else None, **node}
+            for held, nodes in self.needs.items()
+            if held[0] == org_id and pipeline_key in (None, held[1])
             for node in nodes
         ]
+
+    @staticmethod
+    def _needs_key(org_id, pipeline_key, recorded_by):
+        """``(org, key)`` for rows recorded for nobody, ``(org, key, person)`` for a person's."""
+        return (org_id, pipeline_key) if recorded_by is None else (org_id, pipeline_key, recorded_by)
 
     def named(self, name: str) -> List[Dict[str, Any]]:
         """The arguments of every call of one name, in order."""
@@ -660,8 +665,9 @@ async def test_a_run_records_what_its_credentialed_nodes_need_under_the_runs_key
     pipeline['name'] = 'Doc brain'
     await _start(_proxied(), pipeline)
 
+    # A dev pipeline's, recorded for the person who ran it
     need = {**_need(scopes=('read', 'points_read', 'stinky'), title='Knowledge base'), 'pipeline': 'Doc brain'}
-    assert keyring.needs == {('org-1', DEV_KEY): [need]}
+    assert keyring.needs == {('org-1', DEV_KEY, 'user-a'): [need]}
 
 
 @pytest.mark.asyncio
@@ -676,7 +682,7 @@ async def test_a_refused_run_has_recorded_its_nodes_so_they_can_be_chosen_for(ca
 
     assert refused.value.code == TaskError.AUTH_REQUIRED
     named = [{**_need(node), 'pipeline': 'Doc brain'} for node in ('store_1', 'store_2')]
-    assert ring.needs == {('org-1', DEV_KEY): named}
+    assert ring.needs == {('org-1', DEV_KEY, 'user-a'): named}
 
 
 @pytest.mark.asyncio
@@ -684,26 +690,42 @@ async def test_a_run_whose_requirements_did_not_change_writes_nothing(catalog, e
     ts = _proxied()
     await _start(ts, _stored())
     await _publish(ts, _stored(), user='user-b')
-    await _start(ts, _stored(_node(collection='other')), user='user-b')
+    await _start(ts, _stored(_node(collection='other')))
+    await _start(ts, _stored(_node(collection='other')))
 
-    # The first dev run, the publication's key, and the dev pipeline again once its collection changed
-    assert [call['pipeline_key'] for call in keyring.named('put_requirements')] == [
-        DEV_KEY,
-        'acme.docBrain',
-        DEV_KEY,
+    # The first dev run (the person's), the publication's key (nobody's: the
+    # org's), and the dev pipeline again once its collection changed
+    assert [(call['pipeline_key'], call['recorded_by']) for call in keyring.named('put_requirements')] == [
+        (DEV_KEY, 'user-a'),
+        ('acme.docBrain', None),
+        (DEV_KEY, 'user-a'),
     ]
+
+
+@pytest.mark.asyncio
+async def test_two_people_running_one_dev_pipeline_each_keep_their_own_requirements(catalog, engines, stores, keyring):
+    ts = _proxied()
+    await _start(ts, _stored())
+    await _start(ts, _stored(_node(collection='other')), user='user-b')
+    await _start(ts, _stored())
+
+    # The second person's run neither replaces the first's nor makes theirs be written again
+    assert [call['recorded_by'] for call in keyring.named('put_requirements')] == ['user-a', 'user-b']
+    assert keyring.needs[('org-1', DEV_KEY, 'user-a')][0]['scopes'][-1] == 'docs'
+    assert keyring.needs[('org-1', DEV_KEY, 'user-b')][0]['scopes'][-1] == 'other'
 
 
 @pytest.mark.asyncio
 async def test_a_pipeline_that_lost_its_credentialed_nodes_loses_its_requirements(catalog, engines, stores, keyring):
     ts = _proxied()
     await _start(ts, _stored())
-    await _start(ts, _pipeline(), user='user-b')
-    assert keyring.needs == {('org-1', DEV_KEY): []}
+    await _start(ts, _pipeline())
+    assert keyring.needs == {('org-1', DEV_KEY, 'user-a'): []}
 
-    # One with none, and none recorded, writes nothing
+    # One with none, and none recorded (for this person), writes nothing
     keyring.calls.clear()
     await _start(ts, _pipeline(project_id='plain'), user='user-b')
+    await _start(ts, _pipeline(), user='user-b')
     assert keyring.named('put_requirements') == []
 
 
@@ -716,26 +738,37 @@ async def test_recording_requirements_never_fails_a_run_and_needs_a_keyring_and_
         raise OSError('the keyring file at /secret/path cannot be written')
 
     keyring.put_requirements = failing
-    await record_requirements('org-1', DEV_KEY, [_need()])
+    await record_requirements('org-1', DEV_KEY, [_need()], 'user-a')
     # The error's type only: its text may name a row or a path
     assert len(warned) == 1 and 'OSError' in warned[0] and '/secret/path' not in warned[0]
 
+    # No org, a dev pipeline with no person (nobody would be shown it), or no keyring: nothing is asked
     keyring.calls.clear()
-    await record_requirements('', DEV_KEY, [_need()])
-    set_keyring_backend(None)
+    await record_requirements('', DEV_KEY, [_need()], 'user-a')
     await record_requirements('org-1', DEV_KEY, [_need()])
+    await record_requirements('org-1', DEV_KEY, [_need()], '')
+    set_keyring_backend(None)
+    await record_requirements('org-1', DEV_KEY, [_need()], 'user-a')
     assert keyring.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_published_pipelines_requirements_are_recorded_for_nobody(stores, keyring):
+    await record_requirements('org-1', 'acme.docBrain', [_need()], 'user-a')
+
+    assert keyring.named('put_requirements')[0]['recorded_by'] is None
+    assert keyring.needs == {('org-1', 'acme.docBrain'): [_need()]}
 
 
 @pytest.mark.asyncio
 async def test_a_store_that_keeps_no_titles_is_not_written_again_for_them(stores, keyring):
     """The SaaS store answers node id, type and scopes only: a title it dropped is no change."""
-    keyring.needs[('org-1', DEV_KEY)] = [{'node_id': 'store_1', 'type': 'qdrant', 'scopes': ['read', 'docs']}]
+    keyring.needs[('org-1', DEV_KEY, 'user-a')] = [{'node_id': 'store_1', 'type': 'qdrant', 'scopes': ['read', 'docs']}]
 
-    await record_requirements('org-1', DEV_KEY, [_need(scopes=('read', 'docs'), title='Knowledge base')])
+    await record_requirements('org-1', DEV_KEY, [_need(scopes=('read', 'docs'), title='Knowledge base')], 'user-a')
     assert keyring.named('put_requirements') == []
 
-    await record_requirements('org-1', DEV_KEY, [_need(scopes=('read', 'other'), title='Knowledge base')])
+    await record_requirements('org-1', DEV_KEY, [_need(scopes=('read', 'other'), title='Knowledge base')], 'user-a')
     assert len(keyring.named('put_requirements')) == 1
 
 

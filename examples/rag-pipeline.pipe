@@ -41,8 +41,6 @@
 			"config": {
 				"profile": "local",
 				"local": {
-					"host": "${ROCKETRIDE_QDRANT_HOST}",
-					"port": 6333,
 					"collection": "${ROCKETRIDE_COLLECTION_NAME}"
 				},
 				"parameters": {}
@@ -69,8 +67,6 @@
 			"config": {
 				"profile": "local",
 				"local": {
-					"host": "${ROCKETRIDE_QDRANT_HOST}",
-					"port": 6333,
 					"collection": "${ROCKETRIDE_COLLECTION_NAME}"
 				},
 				"parameters": {}

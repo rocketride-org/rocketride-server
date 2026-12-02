@@ -77,7 +77,9 @@ export class CredentialsApi {
 	}
 
 	/**
-	 * Lists the agents (pipelines) with a node that needs a connection.
+	 * Lists the agents (pipelines) with a node that needs a connection: every
+	 * published agent of the org, and the person's own dev pipelines (never
+	 * another person's).
 	 *
 	 * @returns Each agent with its credentialed nodes: what each needs and the choices of the levels the person sees.
 	 */
@@ -120,7 +122,6 @@ export class CredentialsApi {
 	}
 
 	/**
-	 * Runs a credential's test: one cheap request to its provider.	/**
 	 * Runs a credential's test: one cheap request to its provider.
 	 *
 	 * @param credentialId - An active connection of one of the person's levels.

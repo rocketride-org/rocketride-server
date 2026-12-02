@@ -28,8 +28,10 @@
 // renderer:
 //   - levels: their keys, names and headings;
 //   - level filtering: a level chooses only among ITS OWN connections;
-//   - resolution: the connection a node uses for the person (own, else home
-//     team's, else the workspace's) and the captions that say so;
+//   - resolution, by the server's rule: the connection a node uses for the
+//     person (the first level that chose: own, else home team's, else the
+//     workspace's), whether it can still be used, whether it allows what the
+//     node needs, and the captions that say so;
 //   - the node panel's sections, its choice draft, dirty state and the
 //     changes Save writes (only the sections the person sees), and the
 //     stacking return (an Add from a section selects the new connection);
@@ -61,7 +63,9 @@ export interface IResolution {
 export type NodeRowStatus =
 	/** Nothing resolves: the agent cannot run this node for the person. */
 	| { kind: 'not_set' }
-	/** It resolves, but the connection has not granted every scope the node needs. */
+	/** A level chose a connection that can no longer be used; the run is refused until that level chooses again. */
+	| { kind: 'unusable'; level: LevelRef }
+	/** It resolves, but the connection does not allow every scope the node needs. */
 	| { kind: 'needs_access'; connection: IConnection; missing: string[] }
 	/** It resolves: the connection, and where it comes from in words. */
 	| { kind: 'set'; connection: IConnection; from: string };
@@ -123,6 +127,9 @@ export const SECTION_WORDS = {
 
 /** The red caption when nothing resolves for the person. */
 export const CANT_RUN_CAPTION = "Neither your team nor the workspace has a connection, so this agent can't be run for you.";
+
+/** The red caption under a section whose own chosen connection can no longer be used. */
+export const UNUSABLE_CAPTION = 'The connection chosen here can no longer be used. Choose another, or the default.';
 
 // =============================================================================
 // LEVELS
@@ -331,9 +338,41 @@ export function deleteConfirmMessage(connection: IConnection): string {
 // =============================================================================
 
 /**
- * The connection a node uses for the person: their own choice, else their
- * home team's, else the workspace's. A choice whose connection is gone is
- * skipped, as the server skips it.
+ * The connection a chosen id names, when it can be used now: listed (the
+ * caller sees every level of their ladder) and active. The server refuses a
+ * run whose chosen connection is deleted, disabled or needs a new sign-in.
+ *
+ * @param connectionId - The id a level chose, if any.
+ * @param byId - Connections by id.
+ * @returns The connection, or undefined when none is chosen or it cannot be used.
+ */
+export function usableConnection(connectionId: string | undefined, byId: ReadonlyMap<string, IConnection>): IConnection | undefined {
+	const connection = connectionId ? byId.get(connectionId) : undefined;
+	return connection && connection.status === 'active' ? connection : undefined;
+}
+
+/**
+ * The level whose choice decides a node for the person, by the server's
+ * ladder: their own, else their home team's, else the workspace's. The FIRST
+ * level that chose decides, whether or not its connection can still be used.
+ *
+ * @param choices - The node's choices.
+ * @param ctx - The caller.
+ * @returns The level and the id it chose, or null when no level chose.
+ */
+export function decidingChoice(choices: INodeChoices, ctx: IAgentConnectionsContext): { level: LevelRef; connectionId: string } | null {
+	// Their own, then their home team's, then the workspace's
+	if (choices.user) return { level: { kind: 'user' }, connectionId: choices.user };
+	const home = ctx.homeTeam ? choices.teams[ctx.homeTeam.id] : undefined;
+	if (home && ctx.homeTeam) return { level: { kind: 'team', teamId: ctx.homeTeam.id }, connectionId: home };
+	return choices.org ? { level: { kind: 'org' }, connectionId: choices.org } : null;
+}
+
+/**
+ * The connection a node uses for the person, as a run resolves it: the first
+ * level that chose decides, and a choice whose connection can no longer be
+ * used resolves to nothing (the server refuses the run; it does not fall to
+ * the next level).
  *
  * @param choices - The node's choices.
  * @param ctx - The caller.
@@ -341,27 +380,20 @@ export function deleteConfirmMessage(connection: IConnection): string {
  * @returns The resolution, or null when nothing resolves.
  */
 export function resolveChoices(choices: INodeChoices, ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>): IResolution | null {
-	// Step 1: the person's own
-	const own = choices.user ? byId.get(choices.user) : undefined;
-	if (own) return { level: { kind: 'user' }, connection: own };
-
-	// Step 2: their home team's
-	const home = ctx.homeTeam ? choices.teams[ctx.homeTeam.id] : undefined;
-	const team = home ? byId.get(home) : undefined;
-	if (team && ctx.homeTeam) return { level: { kind: 'team', teamId: ctx.homeTeam.id }, connection: team };
-
-	// Step 3: the workspace's
-	const org = choices.org ? byId.get(choices.org) : undefined;
-	return org ? { level: { kind: 'org' }, connection: org } : null;
+	const deciding = decidingChoice(choices, ctx);
+	const connection = deciding ? usableConnection(deciding.connectionId, byId) : undefined;
+	return deciding && connection ? { level: deciding.level, connection } : null;
 }
 
 /**
- * The scopes a node needs that a connection has not granted. A connection
- * whose type grants no scopes (no `grants`) allows anything.
+ * The scopes a node needs that a connection does not allow: the server's
+ * rule for a run (`needs additional access`). The server always says what a
+ * connection allows, and one that lists nothing allows nothing; only a
+ * connection with no `grants` at all (a stand-in's) is taken to allow anything.
  *
  * @param connection - The connection.
  * @param node - The node.
- * @returns The missing scopes.
+ * @returns The missing scopes, in the node's order.
  */
 export function missingScopes(connection: IConnection, node: Pick<IAgentNode, 'scopes'>): string[] {
 	if (!connection.grants) return [];
@@ -394,6 +426,17 @@ export function fromWords(level: LevelRef, ctx: IAgentConnectionsContext): strin
 }
 
 /**
+ * The row's words for a choice whose connection can no longer be used.
+ *
+ * @param level - The level that chose it.
+ * @param ctx - The caller.
+ * @returns `Not set: the connection <you | Team x | Workspace y> chose can no longer be used`.
+ */
+export function unusableWords(level: LevelRef, ctx: IAgentConnectionsContext): string {
+	return `Not set: the connection ${levelObject(level, ctx)} chose can no longer be used`;
+}
+
+/**
  * What a node's row on the agent page shows.
  *
  * @param node - The node.
@@ -402,9 +445,11 @@ export function fromWords(level: LevelRef, ctx: IAgentConnectionsContext): strin
  * @returns The status.
  */
 export function nodeRowStatus(node: IAgentNode, ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>): NodeRowStatus {
-	// Nothing resolves; or it resolves without the node's access; or it is set, with whence
+	// Nothing chosen; a choice that can no longer be used; one without the node's access; or set, with whence
+	const deciding = decidingChoice(node.choices, ctx);
+	if (!deciding) return { kind: 'not_set' };
 	const resolved = resolveChoices(node.choices, ctx, byId);
-	if (!resolved) return { kind: 'not_set' };
+	if (!resolved) return { kind: 'unusable', level: deciding.level };
 	const missing = missingScopes(resolved.connection, node);
 	if (missing.length > 0) return { kind: 'needs_access', connection: resolved.connection, missing };
 	return { kind: 'set', connection: resolved.connection, from: fromWords(resolved.level, ctx) };
@@ -547,18 +592,20 @@ export function withChoice(draft: ChoiceDraft, key: string, connectionId: string
  * @returns The caption, or null when the section has chosen a connection.
  */
 export function sectionCaption(section: INodePanelSection, draft: ChoiceDraft, ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>): ICaption | null {
-	// Step 1: a section with a connection of its own says nothing
+	// Step 1: a section with a usable connection of its own says nothing; one that can no longer be used says so
 	const own = draft[section.key];
-	if (own && byId.has(own)) return null;
+	if (own) return usableConnection(own, byId) ? null : { text: UNUSABLE_CAPTION, bad: true };
 	if (section.level.kind === 'org') return { text: 'No workspace connection is set for this node.', bad: false };
 
-	// Step 2: what its default falls to: Me → home team, then the workspace; a team → the workspace
+	// Step 2: what its default falls to: Me → home team, then the workspace; a team → the workspace.
+	// The first level that chose decides, as in a run: one whose connection cannot be used stops there
 	const chain = section.level.kind === 'user' && ctx.homeTeam ? [`team:${ctx.homeTeam.id}`, 'org'] : ['org'];
 	for (const key of chain) {
-		const connection = draft[key] ? byId.get(draft[key]) : undefined;
-		if (!connection) continue;
-		const whose = key === 'org' ? "the workspace's connection" : `the ${teamName(ctx, key.slice(5))} team's connection`;
-		return { text: `That is ${connection.name}, ${whose}.`, bad: false };
+		if (!draft[key]) continue;
+		const connection = usableConnection(draft[key], byId);
+		const whose = key === 'org' ? 'the workspace' : `the ${teamName(ctx, key.slice(5))} team`;
+		if (!connection) return { text: `The connection ${whose} chose can no longer be used.`, bad: section.level.kind === 'user' };
+		return { text: `That is ${connection.name}, ${whose}'s connection.`, bad: false };
 	}
 
 	// Step 3: nothing below: Me cannot run, a team falls to nothing
@@ -576,7 +623,7 @@ export function sectionCaption(section: INodePanelSection, draft: ChoiceDraft, c
  */
 export function sectionMissing(section: INodePanelSection, draft: ChoiceDraft, node: IAgentNode, byId: ReadonlyMap<string, IConnection>): { connection: IConnection; missing: string[] } | null {
 	// Only the section's OWN choice is checked: an inherited one is its owner's to allow
-	const connection = draft[section.key] ? byId.get(draft[section.key]) : undefined;
+	const connection = usableConnection(draft[section.key], byId);
 	if (!connection) return null;
 	const missing = missingScopes(connection, node);
 	return missing.length > 0 ? { connection, missing } : null;
@@ -661,8 +708,24 @@ export function buildConnectionCreate(type: string, level: LevelRef, name: strin
 }
 
 /**
+ * Whether two sets of non-secret fields hold the same values, whatever order
+ * their keys are in (the server answers a type's `scopes` after its other
+ * fields, wherever the form lists it).
+ *
+ * @param a - One set, keyed by path.
+ * @param b - The other.
+ * @returns True when equal.
+ */
+function sameFields(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+	const keys = Object.keys(a).sort();
+	if (keys.length !== Object.keys(b).length) return false;
+	return keys.every((key) => key in b && JSON.stringify(a[key]) === JSON.stringify(b[key]));
+}
+
+/**
  * The update from the form: only what changed. A secret kept (not replaced)
- * is never sent; a replaced one is.
+ * is never sent; a replaced one is. For a type with scopes, the `scopes`
+ * field (what the connection allows) travels among the fields.
  *
  * @param connection - The connection as saved.
  * @param name - The name now.
@@ -678,7 +741,7 @@ export function buildConnectionUpdate(connection: IConnection, name: string, fie
 	// Step 2: the fields as a create would send them, compared with what is saved
 	if (fields) {
 		const input = buildCreateInput({ type: connection.type, level: connection.level, name, properties: fields, config });
-		if (JSON.stringify(input.fields) !== JSON.stringify(connection.fields)) changes.fields = input.fields;
+		if (!sameFields(input.fields, connection.fields)) changes.fields = input.fields;
 		// Only a secret typed this time is in the config as text: the kept ones are not
 		const replaced = Object.fromEntries(Object.entries(input.secretFields).filter(([path]) => typeof getAtPath(config, path, dottedNames(fields)) === 'string'));
 		if (Object.keys(replaced).length > 0) changes.secretFields = replaced;

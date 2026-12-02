@@ -25,17 +25,13 @@
 // =============================================================================
 //
 // A host registers the group once per realm (registerAgentConnectionsSettings);
-// the seam (api.ts) is the server's command spec; the SDK adapter, the
-// stand-in and their composition are the three implementations of it.
+// the seam (api.ts) is the server's command spec, and the SDK adapter
+// (sdkApi.ts) serves it from the connected client.
 // =============================================================================
 
 export { registerAgentConnectionsSettings, realmAgentConnectionsApi, agentConnectionsSource, AgentConnectionsPage, AGENT_CONNECTIONS_SOURCE_ID } from './AgentConnectionsSettings';
-export { NotAvailableYetError, isNotAvailableYet } from './api';
 export type { AgentConnectionsApi, IAgent, IAgentNode, IAgentConnectionsContext, IConnection, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, INodeChoices, INodeChoiceChange, IConnectionTestResult, ConnectionTestTarget, ConnectionStatus, LevelKind, LevelRef, ITeamRef } from './api';
 export { sdkAgentConnectionsApi } from './sdkApi';
 export type { IAgentConnectionsClient } from './sdkApi';
-export { createMemoryAgentConnectionsApi } from './memoryApi';
-export type { MemoryAgentConnectionsApi, IMemoryAgentConnectionsOptions, IMemoryConnectionSeed } from './memoryApi';
-export { withStandIn } from './fallbackApi';
 export { createAgentConnectionsStore } from './store';
 export type { AgentConnectionsStore, IStoreState, INavEntry, Pill } from './store';

@@ -75,6 +75,7 @@ The file:
           "scopes": ["<a fixed name or a target the node needs>"],
           "title": "<the node's display title, or ''>",
           "pipeline": "<the pipeline's display name, or ''>",
+          "recorded_by": "<the person a dev pipeline's requirement was recorded for, or null>",
           "updated_at": "2026-11-30T18:04:05Z"
         }
       ]
@@ -96,8 +97,11 @@ The file:
   node); a ``.pipe`` names no credential. A level chooses only its own
   accounts. Deleting a credential deletes its choices.
 - **Requirements** are what each credentialed node of a pipeline needs (its
-  credential type and scopes), keyed by (org, pipeline, node) and replaced
-  per pipeline: what the Agent Connections screens list.
+  credential type and scopes), keyed by (org, pipeline, recorder, node) and
+  replaced per pipeline and recorder: what the Agent Connections screens
+  list. The recorder is the person a dev pipeline (``dev:...``) was
+  validated or run by, so each person's unpublished work is theirs alone to
+  see; a published pipeline's requirements have none and are the org's.
 - **Scopes** of an account are what it allows: catalog short names and
   targets (a collection's name), each any non-empty printable text.
 - **Writes** go to a temporary file in the same folder, are flushed to disk and
@@ -621,17 +625,41 @@ def _choice_key(choice: Mapping[str, Any]) -> Tuple[str, str, str, str, str]:
     return (choice['org_id'], choice['owner_kind'], choice['owner_id'], choice['pipeline_key'], choice['node_id'])
 
 
-def _requirement_key(requirement: Mapping[str, Any]) -> Tuple[str, str, str]:
+def _requirement_key(requirement: Mapping[str, Any]) -> Tuple[str, str, str, str]:
     """
-    What makes a requirement unique: which node of which pipeline of which org it is for.
+    What makes a requirement unique: which node of which pipeline of which org it is for, and who recorded it.
 
     Args:
         requirement: The requirement's entry.
 
     Returns:
-        ``(org_id, pipeline_key, node_id)``.
+        ``(org_id, pipeline_key, recorded_by, node_id)``; ``recorded_by`` is
+        ``''`` for an entry nobody recorded (a person's id is never empty).
     """
-    return (requirement['org_id'], requirement['pipeline_key'], requirement['node_id'])
+    return (
+        requirement['org_id'],
+        requirement['pipeline_key'],
+        requirement.get('recorded_by') or '',
+        requirement['node_id'],
+    )
+
+
+def _check_recorded_by(value: Any) -> Optional[str]:
+    """
+    Check who a requirement is recorded for.
+
+    Args:
+        value: The person's id; None or ``''`` is nobody.
+
+    Returns:
+        The id, or None for nobody.
+
+    Raises:
+        CredentialsInvalid: It is not a person's id.
+    """
+    if value is None or value == '':
+        return None
+    return _check_text('recorded_by', value, _MAX_ID)
 
 
 def _check_owner(org_id: Any, owner_kind: Any, owner_id: Any) -> Tuple[str, str, str]:
@@ -680,7 +708,9 @@ def _check_title(field: str, value: Any) -> str:
     return value
 
 
-def _check_requirement(org_id: str, pipeline_key: str, node: Any, updated_at: str) -> Dict[str, Any]:
+def _check_requirement(
+    org_id: str, pipeline_key: str, node: Any, updated_at: str, recorded_by: Optional[str]
+) -> Dict[str, Any]:
     """
     Check one node's requirement and build its entry.
 
@@ -689,6 +719,7 @@ def _check_requirement(org_id: str, pipeline_key: str, node: Any, updated_at: st
         pipeline_key: The pipeline, already checked.
         node: ``{node_id, type, scopes, title?, pipeline?}``.
         updated_at: When it is recorded.
+        recorded_by: The person it is recorded for, already checked; None for nobody.
 
     Returns:
         The entry, with only the known keys.
@@ -710,6 +741,7 @@ def _check_requirement(org_id: str, pipeline_key: str, node: Any, updated_at: st
         'scopes': _check_requirement_scopes(node.get('scopes')),
         'title': _check_title('title', node.get('title')),
         'pipeline': _check_title('pipeline', node.get('pipeline')),
+        'recorded_by': recorded_by,
         'updated_at': updated_at,
     }
 
@@ -1340,18 +1372,29 @@ class FileKeyringBackend:
             doc = self._current()
         return sum(1 for choice in doc.choices if choice['org_id'] == org_id and choice['credential_id'] == row_id)
 
-    def put_requirements(self, *, org_id: str, pipeline_key: str, nodes: Iterable[Mapping[str, Any]]) -> None:
+    def put_requirements(
+        self,
+        *,
+        org_id: str,
+        pipeline_key: str,
+        nodes: Iterable[Mapping[str, Any]],
+        recorded_by: Optional[str] = None,
+    ) -> None:
         """
-        Record what each credentialed node of one pipeline needs, replacing what was recorded for that pipeline.
+        Record what each credentialed node of one pipeline needs, replacing what the same recorder recorded for it.
 
         Args:
             org_id: The org.
-            pipeline_key: The pipeline (``<developerId>.<pipeId>``).
+            pipeline_key: The pipeline (``<developerId>.<pipeId>``, or ``dev:...``).
             nodes: One mapping per node: ``node_id``, ``type`` (the credential
                 type), ``scopes`` (the names and targets it needs) and,
                 optional, ``title`` (the node's display title) and
                 ``pipeline`` (the pipeline's display name). Empty removes the
-                pipeline's requirements.
+                pipeline's requirements of this recorder.
+            recorded_by: The person a dev pipeline is recorded for; None for
+                a published pipeline, whose requirements are the org's. What
+                another person (or nobody) recorded for the same pipeline is
+                left as it is.
 
         Raises:
             CredentialsInvalid: An argument or a node is not well formed, or
@@ -1360,19 +1403,17 @@ class FileKeyringBackend:
         """
         org_id = _check_text('org_id', org_id, _MAX_ID)
         pipeline_key = _check_text('pipeline_key', pipeline_key, _MAX_PIPELINE_KEY)
+        recorder = _check_recorded_by(recorded_by)
         if isinstance(nodes, (str, bytes, collections.abc.Mapping)) or not isinstance(nodes, collections.abc.Iterable):
             raise CredentialsInvalid('nodes', 'nodes is a list of {node_id, type, scopes}')
         now = _now()
-        entries = [_check_requirement(org_id, pipeline_key, node, now) for node in nodes]
+        entries = [_check_requirement(org_id, pipeline_key, node, now, recorder) for node in nodes]
         if len({entry['node_id'] for entry in entries}) != len(entries):
             raise CredentialsInvalid('nodes', 'A node id is given twice')
+        replaced = (org_id, pipeline_key, recorder or '')
 
         def change(doc: _Doc) -> Tuple[_Doc, None]:
-            others = [
-                existing
-                for existing in doc.requirements
-                if (existing['org_id'], existing['pipeline_key']) != (org_id, pipeline_key)
-            ]
+            others = [existing for existing in doc.requirements if _requirement_key(existing)[:3] != replaced]
             return _Doc(doc.key_id, doc.accounts, doc.choices, others + entries), None
 
         self._mutate(change)
@@ -1388,7 +1429,9 @@ class FileKeyringBackend:
         Returns:
             One dict per node, by pipeline key and then in the order recorded
             (pipeline order): ``pipeline_key``, ``node_id``, ``type``,
-            ``scopes``, ``title``, ``pipeline`` and ``updated_at``; copies.
+            ``scopes``, ``title``, ``pipeline``, ``recorded_by`` (the person
+            it was recorded for, or None) and ``updated_at``; copies. A dev
+            pipeline two people recorded is answered once for each.
 
         Raises:
             CredentialsFileError: The keyring file cannot be read or is corrupt.
@@ -1744,7 +1787,7 @@ class FileKeyringBackend:
             raise self._corrupt('its requirements are not a list')
         requirements = [self._requirement_from_file(index, item) for index, item in enumerate(listed)]
         if len({_requirement_key(entry) for entry in requirements}) != len(requirements):
-            raise self._corrupt('two requirements are for the same pipeline and node')
+            raise self._corrupt('two requirements are for the same pipeline, recorder and node')
 
         return _Doc(key_id, accounts, choices, requirements)
 
@@ -1841,6 +1884,8 @@ class FileKeyringBackend:
                 _check_text('pipeline_key', item.get('pipeline_key'), _MAX_PIPELINE_KEY),
                 item,
                 _check_text('updated_at', item.get('updated_at'), _MAX_TIME),
+                # Absent from a file written before requirements named their recorder
+                _check_recorded_by(item.get('recorded_by')),
             )
         except CredentialsInvalid as e:
             raise self._corrupt(f'requirement {index} has no valid {e.field}') from None

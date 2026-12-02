@@ -529,6 +529,8 @@ def test_requirements_are_recorded_per_pipeline_and_replaced_whole(ring, path):
         '',
     )
     assert found[1]['pipeline'] == 'Doc brain' and first['updated_at'].endswith('Z') and 'org_id' not in first
+    # Recorded for nobody: the org's
+    assert {row['recorded_by'] for row in found} == {None}
 
     # One pipeline's, and another backend's read of the same file
     assert [row['node_id'] for row in FileKeyringBackend(path).requirements(org_id=ORG, pipeline_key='dev:b')] == [
@@ -540,6 +542,47 @@ def test_requirements_are_recorded_per_pipeline_and_replaced_whole(ring, path):
     assert [row['node_id'] for row in ring.requirements(org_id=ORG, pipeline_key='dev:a')] == ['store_9']
     ring.put_requirements(org_id=ORG, pipeline_key='dev:a', nodes=[])
     assert [row['pipeline_key'] for row in ring.requirements(org_id=ORG)] == ['dev:b']
+
+
+def test_each_recorder_keeps_their_own_requirements_of_one_dev_pipeline(ring, path):
+    ring.put_requirements(org_id=ORG, pipeline_key='dev:a', nodes=_needs(('store_1', ['docs'])), recorded_by=USER)
+    ring.put_requirements(org_id=ORG, pipeline_key='dev:a', nodes=_needs(('store_1', ['other'])), recorded_by='user-2')
+    ring.put_requirements(org_id=ORG, pipeline_key='acme.search', nodes=_needs(('store_1', [])))
+
+    def held(backend=ring):
+        return sorted(
+            (row['pipeline_key'], row['recorded_by'] or '', row['scopes']) for row in backend.requirements(org_id=ORG)
+        )
+
+    # The same key and node twice, once for each person, and read back from the file the same
+    both = [('acme.search', '', []), ('dev:a', USER, ['docs']), ('dev:a', 'user-2', ['other'])]
+    assert held() == both and held(FileKeyringBackend(path)) == both
+
+    # One person's replaces their own alone; none removes theirs and leaves the other's
+    ring.put_requirements(org_id=ORG, pipeline_key='dev:a', nodes=_needs(('store_2', ['docs'])), recorded_by=USER)
+    assert [row['node_id'] for row in ring.requirements(org_id=ORG) if row['recorded_by'] == USER] == ['store_2']
+    ring.put_requirements(org_id=ORG, pipeline_key='dev:a', nodes=[], recorded_by=USER)
+    assert held() == [('acme.search', '', []), ('dev:a', 'user-2', ['other'])]
+
+    # '' is nobody, as None is; anything that is no id is refused
+    ring.put_requirements(org_id=ORG, pipeline_key='acme.search', nodes=[], recorded_by='')
+    assert held() == [('dev:a', 'user-2', ['other'])]
+    for recorder in (7, 'a\nb', 'x' * 257):
+        with pytest.raises(CredentialsInvalid):
+            ring.put_requirements(org_id=ORG, pipeline_key='dev:a', nodes=[], recorded_by=recorder)
+
+
+def test_a_file_whose_requirements_name_no_recorder_is_read_as_recorded_for_nobody(ring, path):
+    ring.put_requirements(org_id=ORG, pipeline_key='acme.search', nodes=_needs(('store_1', ['docs'])))
+    with open(path, encoding='utf-8') as f:
+        content = json.load(f)
+    # As a file written before requirements named their recorder
+    del content['requirements'][0]['recorded_by']
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(content, f)
+
+    [row] = FileKeyringBackend(path).requirements(org_id=ORG)
+    assert (row['node_id'], row['recorded_by']) == ('store_1', None)
 
 
 def test_requirements_never_cross_an_org_and_what_is_read_cannot_change_the_keyring(ring):

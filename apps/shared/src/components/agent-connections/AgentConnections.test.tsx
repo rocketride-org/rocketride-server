@@ -239,6 +239,36 @@ test('the connection panel edits: secrets saved securely with Replace, Delete on
 	assert.doesNotMatch(markup, / Save /);
 });
 
+test('the connection panel of a type with scopes edits what the connection allows', async () => {
+	// Qdrant as the server answers it: its collections are a field of the form
+	const qdrant = TYPES.find((type) => type.type === 'qdrant')!;
+	const scoped = { ...qdrant, fields: [...qdrant.fields!, { name: 'scopes', path: 'scopes', title: 'Collections', description: 'The collections this connection may reach.', type: 'array', item: { name: 'collection', type: 'string', title: 'Collection' }, default: [] }] };
+	const prod = (await connectionsFor('admin')).find((connection) => connection.id === 'c3')!;
+	const allowing = { ...prod, fields: { ...prod.fields, scopes: ['docs', 'invoices'] }, grants: ['docs', 'invoices'] };
+	const markup = renderToStaticMarkup(<ConnectionPanel type={scoped} level={allowing.level} connection={allowing} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />);
+	assert.match(text(markup), /Collections/);
+	// Each collection it allows is a value of the form, to change or remove
+	assert.match(markup, /value="docs"/);
+	assert.match(markup, /value="invoices"/);
+	// A new one offers the field too, empty
+	const adding = text(renderToStaticMarkup(<ConnectionPanel type={scoped} level={{ kind: 'user' }} ctx={CALLERS.admin} actions={NO_ACTIONS} onClose={() => undefined} />));
+	assert.match(adding, /Collections/);
+});
+
+test('an agent page says when a chosen connection can no longer be used, and when one allows too little', async () => {
+	const rag = agent('My Rag');
+	const connections = (await connectionsFor('admin')).map((connection) => {
+		// The team's Qdrant is disabled; the team's OpenAI key allows nothing the node needs
+		if (connection.id === 'c4') return { ...connection, status: 'disabled' as const };
+		return connection.id === 'c7' ? { ...connection, grants: [] } : connection;
+	});
+	const needy = { ...rag, nodes: rag.nodes.map((node) => (node.nodeId === 'r6' ? { ...node, scopes: ['chat'] } : node)) };
+	const markup = text(renderToStaticMarkup(<AgentPageView agent={needy} ctx={CALLERS.admin} connections={connections} types={TYPES} onEdit={() => undefined} />));
+	assert.match(markup, /Not set: the connection Team Development chose can no longer be used/);
+	assert.match(markup, /team-key: needs access \(chat\)/);
+	assert.match(markup, /2 nodes need attention/);
+});
+
 // =============================================================================
 // THE GROUP: PILLS, LANDING STATES, THE SOURCE
 // =============================================================================

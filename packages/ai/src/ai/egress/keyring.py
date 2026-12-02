@@ -235,24 +235,41 @@ class KeyringBackend(Protocol):
         """
         ...
 
-    def put_requirements(self, *, org_id: str, pipeline_key: str, nodes: Iterable[Mapping[str, Any]]) -> None:
+    def put_requirements(
+        self,
+        *,
+        org_id: str,
+        pipeline_key: str,
+        nodes: Iterable[Mapping[str, Any]],
+        recorded_by: Optional[str] = None,
+    ) -> None:
         """
-        Record what each credentialed node of one pipeline needs, replacing what was recorded for that pipeline.
+        Record what each credentialed node of one pipeline needs, replacing what the same recorder recorded for it.
+
+        Rows are unique per ``(org_id, pipeline_key, recorded_by, node_id)``
+        and replaced per ``(org_id, pipeline_key, recorded_by)``: two people
+        who validate the same dev pipeline (one ``dev:`` key, the project's)
+        each keep their own rows, and neither's call removes the other's.
 
         Args:
             org_id: The org.
             pipeline_key: The pipeline (``task_credentials.pipeline_key``).
             nodes: One mapping per node that needs a credential: ``node_id``,
-                ``type`` (the credential type) and ``scopes`` (a list: the
-                fixed names and targets the node needs). The server also
-                sends ``title`` (the node's display title) and ``pipeline``
-                (the pipeline's display name); a store may keep them and
-                answer them from :meth:`requirements`, or drop them. Empty
-                removes the pipeline's rows.
+                ``type`` (the credential type), ``scopes`` (a list: the
+                fixed names and targets the node needs), ``title`` (the
+                node's display title, ``''`` for none) and ``pipeline`` (the
+                pipeline's display name, ``''`` for none). A store keeps all
+                five and answers them from :meth:`requirements`: the Agent
+                Connections screens show the two names. Empty removes this
+                recorder's rows of the pipeline.
+            recorded_by: The person the rows are recorded for: the server
+                sends the caller's id for a dev pipeline (a ``dev:`` key),
+                whose rows only that person is shown, and None for a
+                published one, whose rows everyone in the org is shown.
 
         Raises:
-            ValueError: The pipeline key or a node is not well formed, or a
-                node id is given twice. Nothing is written.
+            ValueError: The pipeline key, the recorder or a node is not well
+                formed, or a node id is given twice. Nothing is written.
         """
         ...
 
@@ -265,9 +282,13 @@ class KeyringBackend(Protocol):
             pipeline_key: Only this pipeline; None for all of the org's.
 
         Returns:
-            One dict per node, by pipeline key and node id: ``pipeline_key``,
-            ``node_id``, ``type``, ``scopes`` and ``updated_at``; ``title``
-            and ``pipeline`` too from a store that keeps them.
+            One dict per row, by pipeline key and then in the order recorded
+            (pipeline order): ``pipeline_key``, ``node_id``, ``type``,
+            ``scopes``, ``title``, ``pipeline``, ``recorded_by`` (the
+            person's id, or None for rows nobody recorded) and
+            ``updated_at``. Every recorder's rows are answered: who is shown
+            which is the server's rule (``rrext_credentials`` ``agents``),
+            not the store's.
         """
         ...
 

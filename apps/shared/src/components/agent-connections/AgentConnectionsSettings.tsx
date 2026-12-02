@@ -44,8 +44,6 @@ import type { ISettingsRichContext, SettingsRichSection, SettingsSectionSource }
 
 import type { AgentConnectionsApi } from './api';
 import { AgentPage } from './AgentPage';
-import { withStandIn } from './fallbackApi';
-import { createMemoryAgentConnectionsApi } from './memoryApi';
 import { sdkAgentConnectionsApi } from './sdkApi';
 import type { IAgentConnectionsClient } from './sdkApi';
 import { ServicePage } from './ServicePage';
@@ -304,15 +302,12 @@ export function agentConnectionsSource(store: AgentConnectionsStore): SettingsSe
 // REGISTRATION
 // =============================================================================
 
-/** The realm's stand-in: one for the realm's life, so its answers persist between visits. */
-let realmStandIn: AgentConnectionsApi | null = null;
-
 /** The seam over the realm's current client, rebuilt only when the client changes. */
 let realmSeam: { client: IAgentConnectionsClient; api: AgentConnectionsApi } | null = null;
 
 /**
- * The seam for the realm's connected client: the server first, the stand-in
- * where the server has no operation yet; null while not connected.
+ * The seam for the realm's connected client, every operation the server's
+ * (`rrext_credentials`); null while not connected.
  *
  * @returns The seam, or null.
  */
@@ -323,8 +318,7 @@ export function realmAgentConnectionsApi(): AgentConnectionsApi | null {
 	if (!client) return null;
 
 	// Step 2: one seam per client (a reconnect or a workspace switch brings a new one)
-	realmStandIn ??= createMemoryAgentConnectionsApi();
-	if (!realmSeam || realmSeam.client !== client) realmSeam = { client, api: withStandIn(sdkAgentConnectionsApi(client), realmStandIn) };
+	if (!realmSeam || realmSeam.client !== client) realmSeam = { client, api: sdkAgentConnectionsApi(client) };
 	return realmSeam.api;
 }
 
@@ -333,7 +327,7 @@ export function realmAgentConnectionsApi(): AgentConnectionsApi | null {
  * realm's connected client. Registering again replaces the earlier
  * registration (one group per realm).
  *
- * @param getApi - Where the seam comes from (default: the realm's client, with the stand-in behind it).
+ * @param getApi - Where the seam comes from (default: the realm's connected client).
  * @returns Unregister function.
  */
 export function registerAgentConnectionsSettings(getApi: () => AgentConnectionsApi | null = realmAgentConnectionsApi): () => void {

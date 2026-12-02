@@ -67,6 +67,9 @@ keyring as the pipeline's REQUIREMENTS (:func:`record_requirements`): when a
 control's credentials are resolved, a run that is then refused included, and
 when a dev pipeline is validated (``rrext_validate``). ``rrext_credentials``
 ``agents`` lists them, so a person can choose before a run or after one failed.
+A dev pipeline's are recorded for the person who validated or ran it
+(``recorded_by``) and listed to them alone; a published pipeline's are the
+org's.
 
 The keyring is synchronous and may block, so every call to it runs on a
 worker thread; service definitions and schemas are read on the server's loop,
@@ -99,6 +102,10 @@ CREDENTIALS_BLOCK = 'credentials'
 #: A credential type, a fixed scope name and a map's scope name: short names,
 #: the label's scope rule (``ai.egress.label``), since they travel in it.
 SHORT_NAME = re.compile(r'[a-z0-9_]{1,64}')
+
+#: What a dev pipeline's key starts with (:func:`dev_pipeline_key`): one
+#: person's unpublished work, whose requirements are recorded for them.
+DEV_KEY_PREFIX = 'dev:'
 
 #: Why a node cannot run, as a refusal's ``missing`` entry says it.
 REASON_NOT_CHOSEN = 'no connection chosen'
@@ -494,7 +501,20 @@ def dev_pipeline_key(project_id: Optional[str]) -> str:
     Returns:
         ``dev:<project id>``.
     """
-    return f'dev:{project_id}'
+    return f'{DEV_KEY_PREFIX}{project_id}'
+
+
+def is_dev_key(key: Any) -> bool:
+    """
+    Whether a pipeline key is a dev pipeline's: one person's unpublished work.
+
+    Args:
+        key: A pipeline key (:func:`pipeline_key`).
+
+    Returns:
+        True for the dev form (``dev:...``).
+    """
+    return isinstance(key, str) and key.startswith(DEV_KEY_PREFIX)
 
 
 def pipeline_key(control: 'TaskControl') -> str:
@@ -682,7 +702,7 @@ def pipeline_requirements(pipeline: Mapping[str, Any], env: Mapping[str, Any]) -
     return list(found.values())
 
 
-async def record_requirements(org_id: str, key: str, nodes: List[Dict[str, Any]]) -> None:
+async def record_requirements(org_id: str, key: str, nodes: List[Dict[str, Any]], user_id: Any = None) -> None:
     """
     Record a pipeline's requirements in the keyring, when they differ from what it holds.
 
@@ -690,19 +710,35 @@ async def record_requirements(org_id: str, key: str, nodes: List[Dict[str, Any]]
     Never raises: the requirements are what the Agent Connections screens
     list, and neither a run nor a validation fails over them.
 
+    A dev pipeline's (:func:`is_dev_key`) are recorded for the person
+    (``recorded_by``), beside any another person recorded for the same key,
+    and ``rrext_credentials`` ``agents`` shows them to that person alone;
+    with no person they are not recorded, since nobody would be shown them.
+    A published pipeline's are recorded for nobody: they are the org's.
+
     Args:
         org_id: The org; with none, nothing is recorded.
         key: The pipeline's key (:func:`pipeline_key`).
         nodes: Its requirements (:func:`requirement`), in pipeline order;
             none removes what was recorded.
+        user_id: The person who validated or ran the pipeline; read only for a dev key.
     """
     backend = keyring_backend()
     if backend is None or not org_id:
         return
+    recorder: Optional[str] = None
+    if is_dev_key(key):
+        if not isinstance(user_id, str) or not user_id:
+            return
+        recorder = user_id
 
     def record() -> None:
-        # Compared on what the store answers: one that keeps no title answers none
-        held = backend.requirements(org_id=org_id, pipeline_key=key)
+        # Compared on what the store answers for this recorder: another's rows are theirs
+        held = [
+            row
+            for row in backend.requirements(org_id=org_id, pipeline_key=key)
+            if (row.get('recorded_by') or None) == recorder
+        ]
         if len(held) == len(nodes):
             by_id = {row.get('node_id'): row for row in held}
             if all(
@@ -715,7 +751,7 @@ async def record_requirements(org_id: str, key: str, nodes: List[Dict[str, Any]]
                 for node in nodes
             ):
                 return
-        backend.put_requirements(org_id=org_id, pipeline_key=key, nodes=nodes)
+        backend.put_requirements(org_id=org_id, pipeline_key=key, nodes=nodes, recorded_by=recorder)
 
     try:
         await asyncio.to_thread(record)
@@ -824,7 +860,7 @@ async def resolve_credentials(control: 'TaskControl', value_of: Optional[Credent
 
     # Step 5: what the pipeline's nodes need, recorded before any refusal, so
     # the nodes of a run that cannot start are there to choose for
-    await record_requirements(control.orgId, pipeline_key(control), needs)
+    await record_requirements(control.orgId, pipeline_key(control), needs, control.userId)
 
     for node_id, decl, scopes, value in resolved_nodes:
         # Step 6: the row the ladder gives the person for it, kept with its

@@ -24,31 +24,37 @@
 // AGENT CONNECTIONS — the seam over the client SDK
 // =============================================================================
 //
-// What the connected client can already answer, it answers:
-//   - context: the connection's account info (person, home team, team and
-//     org admin roles: `team.admin`, `org.admin`);
-//   - connectionTypes: the services catalog's `credentials` blocks;
-//   - listConnections / create / update / delete / test (a saved one):
-//     `client.credentials` (the `rrext_credentials` command).
-// Everything else throws NotAvailableYetError, and the hosts' fallback lets
-// the stand-in answer. A refusal of an operation the server HAS (a team
-// connection for a team that is not the caller's home team, which the keyring
-// cannot hold yet) is an ordinary Error, shown to the person, and never
-// served by the stand-in: a connection must not be "saved" where nobody
-// will find it again.
+// Every operation of the seam is one subcommand of the server's
+// `rrext_credentials` command, reached through `client.credentials`:
+//   - context            → `context`  (who the caller is to these screens);
+//   - connectionTypes    → `types`    (the credential types and their fields);
+//   - listAgents         → `agents`   (credentialed nodes and their choices);
+//   - setNodeChoices     → `choose`;
+//   - listConnections    → `list`     (with `scopeId`, `usedBy`, `canEdit`);
+//   - create / update / delete / test (a saved one) / allowAccess → `create`,
+//     `update`, `delete`, `test`, `allow`.
+// A refusal is the server's answer: an ordinary Error, shown to the person.
+//
+// WHAT THE SERVER DOES NOT ANSWER, and the screens therefore leave blank:
+//   - `secretHint` (the last characters of a key) and `account` (who a
+//     sign-in signed in as): never set here;
+//   - `lastTest`: the keyring keeps no test result, so a row's dot says
+//     Active, Disabled or Needs a new sign-in only;
+//   - which secret fields a connection holds: a listing opens no secret, so
+//     every secret field its TYPE declares is taken as held (the form shows
+//     it saved, with Replace);
+//   - a test of a connection not added yet: answered here as "no test".
 //
 // Each answer is copied field by field, so nothing the seam does not name
 // reaches the screens; the adapter logs nothing, so no secret can reach a
 // console from here.
 // =============================================================================
 
-import type { ConnectResult, CreateCredentialParams, CredentialListFilter, CredentialRecord, CredentialSummary, CredentialTestResult, ServiceDefinitionsResponse, UpdateCredentialParams } from 'rocketride';
+import type { AgentConnections, ConnectionsContext, CreateCredentialParams, CredentialListFilter, CredentialRecord, CredentialSummary, CredentialTestResult, CredentialTypeInfo, NodeChoiceChange, NodeChoices, ServiceProperty, UpdateCredentialParams } from 'rocketride';
 
-import { credentialFieldSchema, credentialsDeclOf } from '../node-config/credentialFields';
-import { credentialTypeLabel, seamError } from './connectionForm';
+import { seamError } from './connectionForm';
 import { flattenLeaves, isFlagged } from '../node-config/model';
-import { NotAvailableYetError } from './api';
-import type { AgentConnectionsApi, IAgentConnectionsContext, IConnection, IConnectionType, ICreateConnectionInput, ITeamRef, LevelRef } from './api';
+import type { AgentConnectionsApi, IAgent, IAgentConnectionsContext, IConnection, IConnectionType, ICreateConnectionInput, INodeChoices, LevelRef } from './api';
 
 // =============================================================================
 // TYPES
@@ -59,8 +65,18 @@ import type { AgentConnectionsApi, IAgentConnectionsContext, IConnection, IConne
  * shell's client (root or realm) and a test's fake both fit.
  */
 export interface IAgentConnectionsClient {
-	/** The SDK's credentials namespace (management half). */
+	/** The SDK's credentials namespace (`rrext_credentials`). */
 	readonly credentials: {
+		/** Who the caller is to the screens. */
+		context(): Promise<ConnectionsContext>;
+		/** The credential types. */
+		types(): Promise<CredentialTypeInfo[]>;
+		/** The agents with a credentialed node. */
+		agents(): Promise<AgentConnections[]>;
+		/** Sets or clears one node's choices. */
+		choose(agentKey: string, nodeId: string, changes: NodeChoiceChange[]): Promise<NodeChoices>;
+		/** Adds scopes to what a connection allows. */
+		allow(credentialId: string, scopes: string[]): Promise<CredentialRecord>;
 		/** Every credential the person can see. */
 		list(filter?: CredentialListFilter): Promise<CredentialRecord[]>;
 		/** Adds a credential. */
@@ -72,11 +88,17 @@ export interface IAgentConnectionsClient {
 		/** Tests a credential. */
 		test(credentialId: string): Promise<CredentialTestResult>;
 	};
-	/** The signed-in identity, when there is one. */
-	getAccountInfo(): ConnectResult | undefined;
-	/** The services catalog, full definitions. */
-	getServices(options: { definitions: true }): Promise<ServiceDefinitionsResponse>;
 }
+
+// =============================================================================
+// CONSTANTS
+// =============================================================================
+
+/** The field a type with scopes lists what a connection allows in; the server keeps it as the row's scopes. */
+const SCOPES_FIELD = 'scopes';
+
+/** What a test of a connection not added yet answers: the keyring tests saved credentials only. */
+const TEST_ONCE_ADDED = 'A connection can be tested once it is added.';
 
 // =============================================================================
 // HELPERS
@@ -97,113 +119,119 @@ async function surfaced<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /**
- * The caller, from the connection's account info: the home team is the first
- * of their team order; a team admin administers their team, a workspace
- * admin every team they belong to.
+ * The server's context as the seam names it.
  *
- * @param info - The account info.
- * @returns The context.
+ * @param context - The SDK's answer.
+ * @returns The caller.
  */
-export function contextFromAccount(info: ConnectResult): IAgentConnectionsContext {
-	// Step 1: the teams in the person's own order (the first is home)
-	const org = info.organization;
-	const teams = [...(org?.teams ?? [])];
-	const order = info.teamOrder ?? [];
-	teams.sort((a, b) => rank(order, a.id) - rank(order, b.id));
-	const homeId = info.devTeam || order[0] || teams[0]?.id || '';
-	const home = teams.find((team) => team.id === homeId);
-
-	// Step 2: the roles: org.admin on the org, team.admin on a team (an org admin holds it everywhere)
-	const workspaceAdmin = (org?.permissions ?? []).includes('org.admin');
-	const administered: ITeamRef[] = teams.filter((team) => workspaceAdmin || team.permissions.includes('team.admin')).map((team) => ({ id: team.id, name: team.name }));
-
+export function contextFromServer(context: ConnectionsContext): IAgentConnectionsContext {
 	return {
-		user: { id: info.userId, name: info.displayName || info.preferredUsername || info.email || 'You' },
-		homeTeam: home ? { id: home.id, name: home.name } : null,
-		teamsAdministered: administered,
-		workspace: { id: org?.id ?? '', name: org?.name ?? 'Workspace' },
-		workspaceAdmin,
+		user: { id: context.user.id, name: context.user.name },
+		homeTeam: context.homeTeam ? { id: context.homeTeam.id, name: context.homeTeam.name } : null,
+		teamsAdministered: context.teamsAdministered.map((team) => ({ id: team.id, name: team.name })),
+		workspace: { id: context.workspace.id, name: context.workspace.name },
+		workspaceAdmin: context.workspaceAdmin === true,
 	};
 }
 
 /**
- * A team id's place in the person's order (unknown ids last, in listing order).
+ * The server's credential types as the seam names them. The fields are the
+ * engine's resolved property definitions (each with its `name` and `path`),
+ * which is what the node-config form draws from.
  *
- * @param order - The team order.
- * @param id - The team.
- * @returns Its rank.
+ * @param types - The SDK's answer.
+ * @returns The types.
  */
-function rank(order: readonly string[], id: string): number {
-	const index = order.indexOf(id);
-	return index < 0 ? order.length : index;
+export function typesFromServer(types: readonly CredentialTypeInfo[]): IConnectionType[] {
+	return types.map((info) => ({ type: info.type, label: info.label || info.type, fields: info.fields as unknown as ServiceProperty[] }));
 }
 
 /**
- * The credential types the catalog declares: one per type, from the first
- * service whose block resolves its fields.
+ * The server's choices as the seam names them.
  *
- * @param catalog - The full service definitions.
- * @returns The types, sorted by label.
+ * @param choices - One node's choices.
+ * @returns A copy, a level that chose none absent.
  */
-export function typesFromCatalog(catalog: ServiceDefinitionsResponse): IConnectionType[] {
-	const byType = new Map<string, IConnectionType>();
-	for (const definition of Object.values(catalog.services ?? {})) {
-		// Step 1: only a service with a well-formed credentials block
-		const decl = credentialsDeclOf(definition);
-		if (!decl) continue;
-		const fields = credentialFieldSchema(decl);
-		const known = byType.get(decl.type);
-		// Step 2: the first service wins, unless only a later one resolved the fields
-		if (known && (known.fields || !fields)) continue;
-		const block = (definition as Record<string, unknown>).credentials as Record<string, unknown>;
-		const label = typeof block.label === 'string' && block.label ? block.label : credentialTypeLabel(decl.type);
-		byType.set(decl.type, { type: decl.type, label, fields });
-	}
-	return [...byType.values()].sort((a, b) => a.label.localeCompare(b.label));
+function choicesFromServer(choices: NodeChoices): INodeChoices {
+	return { ...(choices.user ? { user: choices.user } : {}), teams: { ...(choices.teams ?? {}) }, ...(choices.org ? { org: choices.org } : {}) };
 }
 
 /**
- * A keyring record as the seam names it. The keyring does not say which
- * secret fields a record holds, so every secret field its type declares is
- * taken as held (the form shows it saved, with Replace).
+ * The server's agents as the seam names them.
+ *
+ * @param agents - The SDK's answer.
+ * @returns The agents, each node with what it needs and its choices.
+ */
+export function agentsFromServer(agents: readonly AgentConnections[]): IAgent[] {
+	return agents.map((agent) => ({
+		key: agent.key,
+		name: agent.name,
+		nodes: agent.nodes.map((node) => ({ nodeId: node.nodeId, title: node.title, type: node.type, scopes: [...(node.scopes ?? [])], choices: choicesFromServer(node.choices) })),
+	}));
+}
+
+/**
+ * A keyring owner as a level: a team's is the team its `scopeId` names.
+ *
+ * @param scope - The owner's kind.
+ * @param scopeId - The owner's id.
+ * @returns The level.
+ */
+function levelOfScope(scope: CredentialSummary['scope'], scopeId: string): LevelRef {
+	if (scope === 'team') return { kind: 'team', teamId: scopeId };
+	return scope === 'org' ? { kind: 'org' } : { kind: 'user' };
+}
+
+/**
+ * The secret (and sign-in) fields a type declares, by path. The keyring does
+ * not say which a connection holds, so they are taken as held.
+ *
+ * @param type - The credential type.
+ * @param types - The types.
+ * @returns The paths.
+ */
+function secretPathsOf(type: string, types: readonly IConnectionType[]): string[] {
+	const fields = types.find((candidate) => candidate.type === type)?.fields ?? [];
+	return flattenLeaves(fields)
+		.filter((entry) => isFlagged(entry.property, 'secret') || entry.property.type === 'oauth2')
+		.map((entry) => entry.path);
+}
+
+/**
+ * A keyring record as the seam names it. `grants` is always what the server
+ * says the connection allows (its scopes): a connection that lists none
+ * allows none, which is the rule a run is held to.
  *
  * @param record - The SDK record.
- * @param homeTeamId - The caller's home team (a team record is always theirs today).
  * @param types - The types, for their secret fields.
  * @returns The connection.
  */
-export function connectionFromRecord(record: CredentialRecord, homeTeamId: string, types: readonly IConnectionType[]): IConnection {
-	// Step 1: the secret (and sign-in) fields the record's type declares, taken as held
-	const fields = types.find((type) => type.type === record.type)?.fields ?? [];
-	const secretPaths = flattenLeaves(fields)
-		.filter((entry) => isFlagged(entry.property, 'secret') || entry.property.type === 'oauth2')
-		.map((entry) => entry.path);
-	// Step 2: the record field by field; a scope list is a grant only when it holds something
+export function connectionFromRecord(record: CredentialRecord, types: readonly IConnectionType[]): IConnection {
 	return {
 		id: record.id,
 		type: record.type,
 		name: record.name,
-		level: levelOfScope(record.scope, homeTeamId),
+		level: levelOfScope(record.scope, record.scopeId),
 		ownerName: record.scopeName,
 		origin: record.origin,
 		fields: { ...record.fields },
-		secretsSet: secretPaths,
-		...(record.scopes.length > 0 ? { grants: [...record.scopes] } : {}),
+		secretsSet: secretPathsOf(record.type, types),
+		grants: [...(record.scopes ?? [])],
 		status: record.status,
+		...(record.usedBy !== undefined ? { usedBy: record.usedBy } : {}),
 		canEdit: record.canEdit,
 	};
 }
 
 /**
- * A keyring scope as a level.
+ * The scopes a create sent among its fields (a type with scopes), as names.
  *
- * @param scope - The scope.
- * @param homeTeamId - The home team (the team a team scope means today).
- * @returns The level.
+ * @param fields - The non-secret fields sent.
+ * @returns The names; none when the fields list none.
  */
-function levelOfScope(scope: CredentialSummary['scope'], homeTeamId: string): LevelRef {
-	if (scope === 'team') return { kind: 'team', teamId: homeTeamId };
-	return scope === 'org' ? { kind: 'org' } : { kind: 'user' };
+function scopesSent(fields: Record<string, unknown>): string[] {
+	const listed = fields[SCOPES_FIELD];
+	return Array.isArray(listed) ? listed.filter((scope): scope is string => typeof scope === 'string') : [];
 }
 
 // =============================================================================
@@ -214,68 +242,75 @@ function levelOfScope(scope: CredentialSummary['scope'], homeTeamId: string): Le
  * Creates the seam over a connected client.
  *
  * @param client - The connected client.
- * @returns The seam; methods the server cannot serve throw {@link NotAvailableYetError}.
+ * @returns The seam, every operation served by the server.
  */
 export function sdkAgentConnectionsApi(client: IAgentConnectionsClient): AgentConnectionsApi {
-	// The catalog's types, read once per adapter (the catalog changes only with the engine)
+	// The types, read once per adapter (they change only with the engine); a failed read is asked again
 	let typesOnce: Promise<IConnectionType[]> | null = null;
 	const types = (): Promise<IConnectionType[]> => {
-		typesOnce ??= surfaced(() => client.getServices({ definitions: true })).then(typesFromCatalog, (error: unknown) => {
+		typesOnce ??= surfaced(() => client.credentials.types()).then(typesFromServer, (error: unknown) => {
 			typesOnce = null;
 			throw error;
 		});
 		return typesOnce;
 	};
 
-	/** The caller's home team id, '' without one. */
-	const homeTeamId = (): string => {
-		const info = client.getAccountInfo();
-		return info ? (contextFromAccount(info).homeTeam?.id ?? '') : '';
-	};
-
 	return {
 		async context() {
-			// No identity on the connection: the server cannot say who is asking
-			const info = client.getAccountInfo();
-			if (!info) throw new NotAvailableYetError('context', 'Sign in to manage connections');
-			return contextFromAccount(info);
+			return contextFromServer(await surfaced(() => client.credentials.context()));
 		},
 
 		connectionTypes: types,
 
 		async listAgents() {
-			throw new NotAvailableYetError('listAgents');
+			return agentsFromServer(await surfaced(() => client.credentials.agents()));
 		},
 
-		async setNodeChoices() {
-			throw new NotAvailableYetError('setNodeChoices');
+		async setNodeChoices(agentKey, nodeId, changes) {
+			// One change per level; the server refuses a level or a connection that is not the caller's
+			await surfaced(() => client.credentials.choose(agentKey, nodeId, changes));
 		},
 
 		async listConnections() {
 			// Every credential the person can see, each as a connection
 			const [records, known] = await Promise.all([surfaced(() => client.credentials.list()), types()]);
-			const home = homeTeamId();
-			return records.map((record) => connectionFromRecord(record, home, known));
+			return records.map((record) => connectionFromRecord(record, known));
 		},
 
 		async createConnection(input: ICreateConnectionInput) {
-			// Step 1: the keyring holds team connections for the caller's home team only
-			const home = homeTeamId();
-			if (input.level.kind === 'team' && input.level.teamId !== home) throw new Error('A connection for a team other than your home team cannot be added yet.');
-
-			// Step 2: the input as the SDK takes it
-			const params: CreateCredentialParams = { type: input.type, scope: input.level.kind, name: input.name, fields: input.fields, secretFields: input.secretFields, ...(input.origin !== undefined ? { origin: input.origin } : {}) };
+			// Step 1: the input as the SDK takes it; a team level names its team
+			const params: CreateCredentialParams = {
+				type: input.type,
+				scope: input.level.kind,
+				...(input.level.kind === 'team' ? { teamId: input.level.teamId } : {}),
+				name: input.name,
+				fields: input.fields,
+				secretFields: input.secretFields,
+				...(input.origin !== undefined ? { origin: input.origin } : {}),
+			};
 			const summary = await surfaced(() => client.credentials.create(params));
 
-			// Step 3: the summary as a connection; it holds the secrets just sent
-			return { id: summary.id, type: summary.type, name: summary.name, level: levelOfScope(summary.scope, home), ownerName: summary.scopeName, origin: summary.origin, fields: { ...input.fields }, secretsSet: Object.keys(input.secretFields), status: summary.status, canEdit: true };
+			// Step 2: the summary as a connection; it holds the secrets and allows the scopes just sent
+			return {
+				id: summary.id,
+				type: summary.type,
+				name: summary.name,
+				level: levelOfScope(summary.scope, summary.scopeId),
+				ownerName: summary.scopeName,
+				origin: summary.origin,
+				fields: { ...input.fields },
+				secretsSet: Object.keys(input.secretFields),
+				grants: scopesSent(input.fields),
+				status: summary.status,
+				canEdit: true,
+			};
 		},
 
 		async updateConnection(connectionId, changes) {
 			// Only the changes named; the keyring answers the record as it now is
 			const params: UpdateCredentialParams = { ...(changes.name !== undefined ? { name: changes.name } : {}), ...(changes.fields !== undefined ? { fields: changes.fields } : {}), ...(changes.secretFields !== undefined ? { secretFields: changes.secretFields } : {}), ...(changes.origin !== undefined ? { origin: changes.origin } : {}) };
 			const [record, known] = await Promise.all([surfaced(() => client.credentials.update(connectionId, params)), types()]);
-			return connectionFromRecord(record, homeTeamId(), known);
+			return connectionFromRecord(record, known);
 		},
 
 		async deleteConnection(connectionId) {
@@ -283,14 +318,16 @@ export function sdkAgentConnectionsApi(client: IAgentConnectionsClient): AgentCo
 		},
 
 		async testConnection(target) {
-			// The keyring tests saved credentials only
-			if (!('connectionId' in target)) throw new NotAvailableYetError('testConnection', 'A connection can be tested once it is added.');
+			// The keyring tests saved credentials only: one not added yet has no test (never a failure)
+			if (!('connectionId' in target)) return { ok: false, available: false, message: TEST_ONCE_ADDED };
 			const result = await surfaced(() => client.credentials.test(target.connectionId));
 			return { ok: result.ok, ...(result.available !== undefined ? { available: result.available } : {}), ...(result.message !== undefined ? { message: result.message } : {}) };
 		},
 
-		async allowAccess() {
-			throw new NotAvailableYetError('allowAccess');
+		async allowAccess(connectionId, scopes) {
+			// What the node needs is added to what the connection allows; nothing is removed
+			const [record, known] = await Promise.all([surfaced(() => client.credentials.allow(connectionId, scopes)), types()]);
+			return connectionFromRecord(record, known);
 		},
 	};
 }

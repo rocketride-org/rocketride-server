@@ -21,7 +21,7 @@
 // SOFTWARE.
 
 // =============================================================================
-// AGENT CONNECTIONS — the in-memory stand-in for the server
+// AGENT CONNECTIONS — the in-memory stand-in for the server (tests only)
 // =============================================================================
 //
 // An AgentConnectionsApi held in memory, following the server's rules as the
@@ -29,17 +29,14 @@
 // behaviour:
 //   - a level is written only by whoever may write it: the person their own,
 //     a team its admins, the workspace its admins;
-//   - a level chooses only among its OWN connections of the node's type (a
-//     connection the stand-in does not hold is taken as the server's: in the
-//     hosts' fallback the connections come from the keyring, the choices from
-//     here);
+//   - a level chooses only among its OWN connections of the node's type;
 //   - deleting a connection sends every choice of it back to its default;
 //   - `usedBy` counts the choices, at every level, that name a connection;
 //   - names follow the keyring's rule; secrets are kept apart and never
 //     returned (a connection carries only their paths and a short hint).
 //
-// Seeded empty, it is what the hosts fall back on while the server lacks an
-// operation: nothing is invented for a real person to see.
+// No host uses it: the hosts' seam is the server's (sdkApi.ts). It exists so
+// the screens' tests run against the rules without a server.
 // =============================================================================
 
 import { credentialNameProblem } from './connectionForm';
@@ -206,7 +203,7 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 			for (const change of changes) {
 				if (!canWriteLevel(change.level, ctx)) throw new Error(levelRefusal(change.level));
 				const row = change.connectionId ? rows.get(change.connectionId) : undefined;
-				// A level chooses only its own connections of the node's type (an id held elsewhere is the server's to judge)
+				// A level chooses only its own connections of the node's type
 				if (row && (!sameLevel(row.connection.level, change.level) || row.connection.type !== node.type)) throw new Error(`${row.connection.name} cannot be chosen at that level for this node`);
 			}
 

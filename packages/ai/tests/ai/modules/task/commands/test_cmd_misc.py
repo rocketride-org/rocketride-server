@@ -2166,8 +2166,8 @@ async def test_on_rrext_validate_records_the_pipelines_requirements_under_its_de
     """A validated dev pipeline's credentialed nodes are recorded for the connections screens, under the key its run reads."""
     recorded = []
 
-    async def record(org_id, key, nodes):
-        recorded.append((org_id, key, nodes))
+    async def record(org_id, key, nodes, user_id=None):
+        recorded.append((org_id, key, nodes, user_id))
 
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})
     monkeypatch.setattr(cmd_misc, 'record_requirements', record)
@@ -2179,15 +2179,17 @@ async def test_on_rrext_validate_records_the_pipelines_requirements_under_its_de
 
     await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
-    assert recorded == [('org-1', 'dev:docBrain', [{'node_id': 'qdrant_1', 'env': {'ROCKETRIDE_X': '1'}}])]
+    # For the caller: a dev pipeline is theirs alone to see
+    assert recorded == [('org-1', 'dev:docBrain', [{'node_id': 'qdrant_1', 'env': {'ROCKETRIDE_X': '1'}}], 'user-1')]
 
-    # No project id, one that is no segment, the single-component form, or nobody signed in: nothing is recorded
+    # No project id, one that is no segment, the single-component form, nobody signed in, or no person: nothing is recorded
     recorded.clear()
     for payload, who in (
         ({'source': 'qdrant_1', 'components': [component]}, info),
         ({**pipeline, 'project_id': 'doc.Brain'}, info),
         ({'version': 1, 'component': component}, info),
         (pipeline, None),
+        (pipeline, SimpleNamespace(userId='', devTeam='team-1', organization={'id': 'org-1'})),
     ):
         conn._account_info = who
         await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': payload}})

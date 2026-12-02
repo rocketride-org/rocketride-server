@@ -115,7 +115,7 @@ class _Backend:
     def choices_of(self, *, org_id, row_id):
         return 0
 
-    def put_requirements(self, *, org_id, pipeline_key, nodes):
+    def put_requirements(self, *, org_id, pipeline_key, nodes, recorded_by=None):
         pass
 
     def requirements(self, *, org_id, pipeline_key=None):

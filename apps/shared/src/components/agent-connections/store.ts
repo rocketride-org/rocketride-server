@@ -28,8 +28,8 @@
 // loaded through the seam, which pill (Agents | Connections) the group lists,
 // and the nav entries that follow from both. It loads when the first
 // settings page listens and again after every change made through it, so
-// every count and caption the screens show is the server's (or the
-// stand-in's) answer, never a guess.
+// every count and caption the screens show is the server's answer, never a
+// guess.
 //
 // THE LANDING ID. Before anything loads, or when a pill lists nothing, the
 // group holds one placeholder entry whose id is the pill's landing id
@@ -106,7 +106,7 @@ export interface IStoreActions {
 	remove(connectionId: string): Promise<void>;
 	/** Tests a connection. */
 	test(target: ConnectionTestTarget): Promise<IConnectionTestResult>;
-	/** Grants a connection scopes. */
+	/** Adds scopes to what a connection allows. */
 	allow(connectionId: string, scopes: string[]): Promise<void>;
 }
 
