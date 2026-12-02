@@ -161,6 +161,21 @@ export interface WorkspaceSnapshot {
 	/** Setting OVERRIDES (deltas only) — the MERGED view across the shell
 	 *  partition and every loaded partition's own `settings` section. */
 	settings: Record<string, SettingValue>;
+	/** The writers the view is handed. See {@link ViewWriters}. */
+	writers: ViewWriters;
+}
+
+/**
+ * The active-app writers the view is handed, bound to the signed-in user they
+ * were handed out under. One handed out before a user change refuses every
+ * write after it: whatever the view built from the previous user's state
+ * (Documents' open tabs) is that user's, and never reaches the next user's
+ * file. One handed out to the new user's view before their workspace has
+ * loaded holds the write and applies it once the load lands.
+ */
+export interface ViewWriters {
+	updatePrefs: (patch: Partial<WorkspacePrefs>) => void;
+	updateAppState: (updater: (prev: Record<string, unknown>) => Record<string, unknown>) => void;
 }
 
 /** Construction options. */
@@ -218,6 +233,10 @@ export class WorkspaceStore {
 	private loadedUserId: string | null | undefined = undefined;
 	/** Bumped on a user change: a read started for the previous user is discarded. */
 	private userEpoch = 0;
+	/** The writers handed to the view under the current user. */
+	private viewWriters: ViewWriters = this.bindViewWriters();
+	/** Writes the new user's view made before their workspace loaded. */
+	private pendingViewWrites: Array<() => void> = [];
 
 	/** ONE debounce timer PER PARTITION. A single shared timer would drop a
 	 *  write to partition A when B changed inside the same window — which the
@@ -312,6 +331,7 @@ export class WorkspaceStore {
 			prefs: slice.prefs,
 			appState: slice.appState,
 			settings: this.mergedSettings(),
+			writers: this.viewWriters,
 		};
 	}
 
@@ -377,6 +397,8 @@ export class WorkspaceStore {
 		this.requestedAppId = null;
 		this.loaded = false;
 		this.diskLoaded = false;
+		this.pendingViewWrites = [];
+		this.viewWriters = this.bindViewWriters();
 		// Republish so mirrored topics stop carrying the previous user's bags.
 		this.notifyPrefs(SHELL_PARTITION);
 		for (const partition of dropped) this.notifyPrefs(partition);
@@ -413,6 +435,29 @@ export class WorkspaceStore {
 	 */
 	private refusedDuringUserLoad(partition: Partition): boolean {
 		return this.awaitingUserLoad() && (partition === SHELL_PARTITION || partition === this.loadOwnedPartition());
+	}
+
+	/**
+	 * Mints the writers for the current user (see {@link ViewWriters}).
+	 *
+	 * @returns Writers bound to the current user epoch.
+	 */
+	private bindViewWriters(): ViewWriters {
+		const epoch = this.userEpoch;
+		const run = (write: () => void): void => {
+			if (epoch !== this.userEpoch) return;
+			if (this.awaitingUserLoad()) this.pendingViewWrites.push(write);
+			else write();
+		};
+		return {
+			updatePrefs: (patch) => run(() => this.updatePrefs(patch)),
+			updateAppState: (updater) => run(() => this.updateAppState(updater)),
+		};
+	}
+
+	/** Applies the view writes held for the new user's load, in order. */
+	private drainViewWrites(): void {
+		for (const write of this.pendingViewWrites.splice(0)) write();
 	}
 
 	/**
@@ -456,6 +501,7 @@ export class WorkspaceStore {
 				this.seeded = true;
 				this.loaded = true;
 				this.commit();
+				this.drainViewWrites();
 			}
 			return;
 		}
@@ -502,6 +548,7 @@ export class WorkspaceStore {
 			this.seeded = true;
 			this.loaded = true;
 			this.commit();
+			this.drainViewWrites();
 		} catch {
 			// Best-effort: a missing or corrupt workspace must not block the shell.
 			if (epoch !== this.userEpoch) return;
@@ -510,6 +557,7 @@ export class WorkspaceStore {
 			this.seeded = true;
 			this.loaded = true;
 			this.commit();
+			this.drainViewWrites();
 		} finally {
 			if (owned && this.partitionLoads.get(owned) === reading) this.partitionLoads.delete(owned);
 			landed();
@@ -658,7 +706,8 @@ export class WorkspaceStore {
 	 * Refused between a user change and the new user's load: the view still
 	 * shows the previous user's state, so a write then (Documents' teardown
 	 * flush, an edit in the old view) carries that state into the new user's
-	 * file, or seeds defaults over it.
+	 * file, or seeds defaults over it. The new user's own view writes through
+	 * {@link ViewWriters}, which hold such a write until the load lands.
 	 *
 	 * @param updater - Functional updater over the active slice.
 	 * @returns False when the write was refused.

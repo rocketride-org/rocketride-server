@@ -95,8 +95,10 @@ export function useWorkspaceState(
 		appState: snapshot.appState,
 		settings: snapshot.settings,
 		switchApp: store.switchApp,
-		updatePrefs: store.updatePrefs,
-		updateAppState: store.updateAppState,
+		// Bound to the signed-in user (ViewWriters): what a view built for the
+		// previous user writes never reaches the next user's file.
+		updatePrefs: snapshot.writers.updatePrefs,
+		updateAppState: snapshot.writers.updateAppState,
 		flushWorkspaceNow: store.flushNow,
 		/** Partition-routed (the context resolves the owner from the registry). */
 		updateSetting: store.updateSetting,
