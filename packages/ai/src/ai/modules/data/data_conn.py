@@ -1338,14 +1338,19 @@ class DataConn(DAPConn):
 
                     return pipe_id, trace_id
 
-                except Exception:
+                except BaseException:
                     # Clean up pipe if allocated. The pipe was HELD from getPipe
                     # to here, so the failed open books its hold like any other
-                    # (plan 8.1); a failure before the pipe was taken bills nothing
+                    # (plan 8.1); a failure before the pipe was taken bills nothing.
+                    # BaseException: a cancellation (or SystemExit) from node code
+                    # must not leak the pipe and leave the held-pipe count up (R106)
                     if pipe_instance:
                         # Read before putPipe: the slot may be re-stamped by
                         # another binding the moment it is back in the pool
-                        failed_trace_id = pipe_instance.traceId
+                        try:
+                            failed_trace_id = pipe_instance.traceId
+                        except Exception:
+                            failed_trace_id = None
                         try:
                             self._require_target().putPipe(pipe_instance)
                             self.debug_message(f'Returned pipe {pipe_instance.pipeId} due to error')

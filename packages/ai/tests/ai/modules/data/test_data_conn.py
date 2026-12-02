@@ -2052,6 +2052,42 @@ async def test_a_failed_open_books_its_cpu_to_the_tree_before_the_hold_closes_it
     assert holds[0][1] >= 150.0
 
 
+@pytest.mark.asyncio
+async def test_an_open_cancelled_by_node_code_still_returns_the_pipe_and_books_its_hold(fresh_metrics, monkeypatch):
+    """A cancellation (a BaseException, not an Exception) raised at open: the pipe still goes back and its hold
+    is booked, so the request's held-pipe count comes back down (R106) instead of staying up for good.
+    """
+    busy, pipes = _busy_counter()
+    monkeypatch.setattr(data_conn, 'REQUEST_PIPES', pipes)
+    conn = _make_conn()
+    pipe = MagicMock(pipeId=7, traceId=3)
+    pipe.open.side_effect = asyncio.CancelledError()
+    target = MagicMock()
+    target.getPipe.return_value = pipe
+    conn._server._target = target
+    conn._pipe_sem = asyncio.Semaphore(2)
+    conn._thread_count = 2
+    conn._pipe_map = {}
+    conn._pipe_timeout = 60
+    conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
+    conn._determine_lane = lambda mime, p: 'raw'
+    conn._warn_on_unconsumed_lane = lambda *a: None
+    monkeypatch.setattr(data_conn, 'getObject', lambda obj: MagicMock(hasSize=False))
+    holds = []
+    conn._record_hold = lambda started, bytes_in, trace_id=None: (holds.append(trace_id), pipes.returned())
+
+    with pytest.raises(asyncio.CancelledError):
+        await conn._open(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+            {'object': {'name': 'x'}, 'mimeType': 'application/octet-stream', '_caller': {'userId': 'u1'}},
+        )
+
+    target.putPipe.assert_called_once_with(pipe)
+    assert holds == [3]
+    busy['ms'] += 10.0
+    assert pipes.unheld_busy_ms() == pytest.approx(10.0)  # released: nothing is held
+
+
 def test_record_hold_closes_the_tree_even_when_its_pool_items_fail_to_go_back(fresh_metrics, monkeypatch):
     """HELD.request_ended raising (a pool item that will not close) still leaves the request's tree closed."""
     import time
