@@ -40,6 +40,9 @@ namespace {
 /// A token no log line may ever show
 _const TextView Sentinel = "SENTINEL-TOKEN-5f3a"_tv;
 
+/// An owner's env value (it can carry a key) no log line may ever show
+_const TextView EnvSentinel = "SENTINEL-ENV-VALUE-8c1d"_tv;
+
 /// A full control id, and its label part
 _const TextView Control = "=control/0123456789abcdef0123456789abcdef"_tv;
 _const TextView Hex = "0123456789abcdef0123456789abcdef"_tv;
@@ -214,24 +217,42 @@ TEST_CASE("egress: no log line carries the token") {
         REQUIRE(task["egress"]["token"].asString() == Sentinel);
     }
 
+    SECTION("redacted() blanks every env value, wherever the env sits, and keeps the names") {
+        auto task = parse(R"({"env": {"ROCKETRIDE_A": "a"},
+                              "config": {"env": {"ROCKETRIDE_B": "b"}, "pipeline": {"name": "kept"}},
+                              "taskOptions": {"config": {"env": {"ROCKETRIDE_C": "c"}}},
+                              "jobs": [{"config": {"env": {"ROCKETRIDE_D": "d"}}}]})");
+        auto clean = egress::redacted(task);
+        REQUIRE(clean["env"]["ROCKETRIDE_A"].asString() == "***");
+        REQUIRE(clean["config"]["env"]["ROCKETRIDE_B"].asString() == "***");
+        REQUIRE(clean["taskOptions"]["config"]["env"]["ROCKETRIDE_C"].asString() == "***");
+        REQUIRE(clean["jobs"][0]["config"]["env"]["ROCKETRIDE_D"].asString() == "***");
+        REQUIRE(clean["config"]["pipeline"]["name"].asString() == "kept");
+    }
+
     SECTION("a .json task file logged at the Job level") {
         auto path = testPath() / "egress-task.json";
         write(path, _ts(R"({"paths": {"base": ")", (testPath() / "egress-run").gen(),
-                        R"("}, "nodeId": "egress-test", "jobs": [], "egress": )",
-                        spawnSection().stringify(false), "}"));
+                        R"("}, "nodeId": "egress-test", "jobs": [],
+                        "config": {"env": {"ROCKETRIDE_OPENAI_KEY": ")", EnvSentinel,
+                        R"("}}, "egress": )", spawnSection().stringify(false), "}"));
         auto text = logged([&] { (void)task::executeTaskConfigFile(path); });
         REQUIRE(text.find("Job config") != Text::npos);
+        REQUIRE(text.find("ROCKETRIDE_OPENAI_KEY") != Text::npos);
         REQUIRE(text.find("***") != Text::npos);
         REQUIRE(text.find(Sentinel) == Text::npos);
+        REQUIRE(text.find(EnvSentinel) == Text::npos);
     }
 
     SECTION("a .task manifest logged at the Job level") {
         config::paths() = testPath() / "egress-run";
         auto path = testPath() / "egress-manifest.task";
         write(path, _ts(R"({"egress": )", spawnSection().stringify(false),
-                        R"(, "taskOptions": {"config": {}, "taskType": "none"}})"));
+                        R"(, "taskOptions": {"config": {"env": {"ROCKETRIDE_OPENAI_KEY": ")",
+                        EnvSentinel, R"("}}, "taskType": "none"}})"));
         auto text = logged([&] { (void)task::executeTaskManifestFile(path); });
         REQUIRE(text.find("Task manifest") != Text::npos);
         REQUIRE(text.find(Sentinel) == Text::npos);
+        REQUIRE(text.find(EnvSentinel) == Text::npos);
     }
 }

@@ -95,6 +95,26 @@ bool isSecretKey(TextView name) noexcept {
            lower.find("key") != Text::npos;
 }
 
+/// Every value of each object member named env, at any depth, reads ***;
+/// the names stay (an env is the owner's ROCKETRIDE_* values, which can
+/// carry keys)
+void maskEnvs(json::Value &value) noexcept {
+    if (value.isArray()) {
+        for (auto &item : value) maskEnvs(item);
+        return;
+    }
+    if (!value.isObject()) return;
+    for (const auto &name : value.getMemberNames()) {
+        auto &member = value[name];
+        if (name == "env" && member.isObject()) {
+            for (const auto &key : member.getMemberNames())
+                member[key] = Redacted;
+        } else {
+            maskEnvs(member);
+        }
+    }
+}
+
 /// This process's proxy, installed once when the task starts
 Opt<Endpoints> &installed() noexcept {
     static Opt<Endpoints> endpoints;
@@ -275,20 +295,27 @@ ErrorOr<Credential> credential(const json::Value &value,
 
 //-------------------------------------------------------------------------
 /// @details
-///		The task JSON for a log line: under `egress`, every value whose
-///		key names a secret (token, secret or key, in any case) reads ***.
-///		The rest of the task is unchanged
+///		The task JSON for a log line, with two things replaced by ***:
+///		under `egress`, every value whose key names a secret (token,
+///		secret or key, in any case); and every value of each `env` object
+///		at any depth (the task's config.env, a manifest's
+///		taskOptions.config.env), whose names stay. The rest is unchanged
 ///	@param[in]	task
 ///		The task file's JSON
 //-------------------------------------------------------------------------
 json::Value redacted(const json::Value &task) noexcept {
     json::Value copy = task;
-    if (!copy.isObject() || !copy.isMember("egress") ||
-        !copy["egress"].isObject())
-        return copy;
-    auto &egress = copy["egress"];
-    for (const auto &name : egress.getMemberNames())
-        if (isSecretKey(name)) egress[name] = Redacted;
+    if (!copy.isObject()) return copy;
+
+    // Step 1: the env values, wherever an env sits
+    maskEnvs(copy);
+
+    // Step 2: the egress section's secrets
+    if (copy.isMember("egress") && copy["egress"].isObject()) {
+        auto &egress = copy["egress"];
+        for (const auto &name : egress.getMemberNames())
+            if (isSecretKey(name)) egress[name] = Redacted;
+    }
     return copy;
 }
 
