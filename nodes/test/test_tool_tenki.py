@@ -109,6 +109,7 @@ def _stubs() -> dict:
     for name in ('PermissionDeniedError', 'QuotaExceededError'):
         setattr(tenki, name, type(name, (_SandboxError,), {}))
     tenki.ResumeWaitTimeoutError = type('ResumeWaitTimeoutError', (_SandboxError, TimeoutError), {})
+    tenki.PauseFailedError = type('PauseFailedError', (_SandboxError,), {})
     names = ('depends', 'ai', 'ai.common', 'ai.common.config')
     return {'rocketlib': rocketlib, 'luxor_ai': tenki, **{name: MagicMock() for name in names}}
 
@@ -371,7 +372,7 @@ class _Git:
 
 
 class _Session:
-    """tenki.Sandbox. While PAUSED or ended, file and git calls fail and a command never starts, as measured.
+    """tenki.Sandbox. While PAUSING, PAUSED or ended, file and git calls fail and a command never starts, as measured.
 
     ``script(argv)`` may return keyword arguments for a tool command's _Process (and change the state).
     """
@@ -384,11 +385,12 @@ class _Session:
         self.paused_error = mod.InvalidStateError('session is paused')
         self.paused_start_error = None  # raised by start itself, as Sandbox.start raises a plain RuntimeError
         self.resume_refusals, self.ready_error, self.ready_gate, self.barrier = 0, None, None, None
+        self.pause_lands = 'PAUSED'  # what a pause in flight ends as: PAUSED, RUNNING (reverted), or still PAUSING
         self.kill_tree_error = self.kill_tree_report = self.client = None
         self.fs, self.git = _FS(self), _Git(self)
 
     def _down(self):
-        if self.state == 'PAUSED':
+        if self.state in ('PAUSING', 'PAUSED'):
             return self.paused_error
         if self.state == 'GONE':
             return mod.SessionNotFoundError('session not found')
@@ -448,6 +450,18 @@ class _Session:
 
     def _reset_data_plane(self):
         self.calls.append('reset_data_plane')
+
+    def wait_paused(self, timeout=None):
+        """The SDK's wait for a pause in flight: it lands as ``pause_lands``, reverts, ends, or runs out of time."""
+        self.calls.append(('wait_paused', timeout))
+        if self.state == 'PAUSING':
+            self.state = self.pause_lands
+        if self.state == 'RUNNING':
+            raise mod.PauseFailedError(f'pause failed: sandbox {self.id} reverted to RUNNING')
+        if self.state in ('PAUSING', 'GONE'):
+            raise TimeoutError(f'timeout waiting for sandbox {self.id} to pause')
+        if self.state in ('TERMINATING', 'TERMINATED'):
+            raise RuntimeError(f'sandbox entered terminal state: {self.state}')
 
     def wait_ready(self, timeout=None):
         self.calls.append(('wait_ready', timeout))
@@ -1129,6 +1143,60 @@ def test_a_paused_session_is_resumed_never_replaced_warmed_up_again_and_the_call
     }
     assert session.calls.count('resume') == 1 and len(client.created) == 1
     assert [call for call in session.calls if call[0] == 'start'][-1] == ('start', ('true',), 10)
+
+
+def test_a_call_caught_by_a_pause_in_flight_waits_for_it_then_resumes_and_is_retried(monkeypatch, logs):
+    """Luxor is pausing the session (its max duration ran out): the pause is waited for, the session resumed, the call
+    sent again, never failed for the one call that landed during the pause.
+    """
+    session = _Session(files={'/home/tenki/notes.txt': 'kept'})
+    inst, client = _used(monkeypatch, session)
+    session.state = 'PAUSING'
+
+    assert inst.read_file({'path': 'notes.txt'}) == {
+        'path': '/home/tenki/notes.txt',
+        'content': 'kept',
+        'truncated': False,
+        'session': 'resumed',
+    }
+    assert ('wait_paused', 180) in session.calls and session.calls.count('resume') == 1
+    assert len(client.created) == 1 and session.state == 'RUNNING'
+
+
+def test_a_pause_that_reverts_leaves_the_session_running_and_the_call_is_retried(monkeypatch, logs):
+    """The pause in flight failed and the session runs on: nothing is resumed, the call is sent again on it."""
+    session = _Session(files={'/home/tenki/notes.txt': 'kept'})
+    inst, client = _used(monkeypatch, session)
+    session.state, session.pause_lands = 'PAUSING', 'RUNNING'
+
+    assert inst.read_file({'path': 'notes.txt'})['content'] == 'kept'
+    assert 'resume' not in session.calls and len(client.created) == 1
+
+
+def test_a_session_still_pausing_when_the_wait_runs_out_fails_the_call_saying_so(monkeypatch, logs):
+    """A pause that never lands within the SDK's wait fails the call as unavailable, the session neither resumed nor
+    replaced.
+    """
+    session = _Session(files={'/home/tenki/notes.txt': 'kept'})
+    inst, client = _used(monkeypatch, session)
+    session.state, session.pause_lands = 'PAUSING', 'PAUSING'
+
+    result = inst.read_file({'path': 'notes.txt'})
+    assert 'still pausing' in result['error']
+    assert 'resume' not in session.calls and len(client.created) == 1
+
+
+def test_a_request_that_reconnects_to_a_pausing_session_resumes_it_before_its_first_call(monkeypatch, logs):
+    """The caller's next request finds the session pausing: it waits for the pause and resumes it before it uses it."""
+    session = _Session('sb-1', files={'/home/tenki/notes.txt': 'kept'})
+    inst, client = _used(monkeypatch, session)
+    inst.endInstance()
+    session.state = 'PAUSING'
+
+    following = _request(inst.IGlobal, inst.state)
+    assert following.read_file({'path': 'notes.txt'})['content'] == 'kept'
+    assert ('wait_paused', 180) in session.calls and session.calls.count('resume') == 1
+    assert len(client.created) == 1
 
 
 def test_a_parallel_wave_on_a_paused_session_resumes_it_once_and_every_call_says_so(monkeypatch, logs):
