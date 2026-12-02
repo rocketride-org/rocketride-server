@@ -53,13 +53,15 @@ class IGlobal(IGlobalBase):
         The schema marks the API key and database required, so the resolver
         has refused anything this cannot run with. The collection and the
         result count are per-call parameters: every client method takes the
-        collection per call, so the instance passes its own.
+        collection per call, so the instance passes its own. The API endpoint is
+        the control's own config, never the engine process's environment, which
+        belongs to no caller.
         """
         config = self.config
 
         self.database = config.database.strip()
 
-        self.client = HydraDBClient(config.api_key.strip(), self.database)
+        self.client = HydraDBClient(config.api_key.strip(), self.database, base_url=config.base_url.strip())
 
     def endGlobal(self) -> None:
         """Clear the API key from memory and drop the client."""
