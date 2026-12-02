@@ -33,9 +33,7 @@ import { useToolStrip } from 'shared/tools/core/chrome/useToolStrip';
 import { applyPinsEdit } from 'shared/tools/core/chrome/pinEdits';
 import type { PinsBag } from 'shared/tools/core/chrome/pinEdits';
 import type { BuiltinToolServices } from 'shared/tools/core';
-import { ConnectionManager, SidebarFooter, SidebarFooterExtras, realmPrefsHub, createSidebarBusPeer, createWorkspaceFs } from 'shell';
-import { appPartition } from 'shell/src/workspace/workspaceStore';
-import { applyContainerOrder, containerIdOf, readDevToolPinsOrDefault, DEV_TOOL_PINS_KEY } from 'shell/src/workspace/devToolPins';
+import { ConnectionManager, SidebarFooter, SidebarFooterExtras, realmPrefsHub, createSidebarBusPeer, createWorkspaceFs, appPartition, applyContainerOrder, containerIdOf, readDevToolPinsOrDefault, DEV_TOOL_PINS_KEY } from 'shell';
 import { registerBuiltinTools } from 'shared/tools/builtins';
 import { pushSourceDiagnostics } from 'shared/tools/pipelines/diagnostics';
 import type { ConnectionInfo, SidebarMode, ToolTab } from 'shared/tools/core/chrome/types';
@@ -498,7 +496,7 @@ const SidebarViewWebview: React.FC = () => {
 			setSidebarMode(mode);
 			shellPrefs.set('sidebarMode', mode);
 		},
-		[deactivateReplacedTab, announceBuiltinSelected]
+		[deactivateReplacedTab, announceBuiltinSelected, shellPrefs]
 	);
 
 	// ── Footer ──────────────────────────────────────────────────────────────
