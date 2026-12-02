@@ -1817,6 +1817,25 @@ class TestRunConstraints:
         with pytest.raises(depends.RequirementsConflict, match='llm_bad cannot be installed with the server'):
             depends.ensure_run_constraints([bad])
 
+    def test_the_probes_that_name_a_conflict_solve_with_the_runs_overrides(self, exe_dir, solver, monkeypatch):
+        a = self._node(exe_dir, 'store_a', 'shared==1\n')
+        b = self._node(exe_dir, 'store_b', 'shared==2\n')
+        _write(exe_dir / 'nodes' / 'store_a' / 'overrides.txt', 'beta==3\n')
+        depends.ensure_constraints()
+        compile_, applied = depends._compile_constraints, []
+
+        def compile_with(*args, **kwargs):
+            applied.append(depends._active_overrides_path())
+            return compile_(*args, **kwargs)
+
+        monkeypatch.setattr(depends, '_compile_constraints', compile_with)
+        with pytest.raises(depends.RequirementsConflict, match='store_a and store_b'):
+            depends.ensure_run_constraints([a, b])
+
+        # The failed solve and every probe after it apply the run's overrides, which the end clears
+        assert len(applied) > 1 and set(applied) == {applied[0]} != {depends._get_overrides_path()}
+        assert depends._run_state is None
+
     def test_installs_after_the_solve_use_the_runs_constraints_and_overrides(self, exe_dir, solver, monkeypatch):
         a = self._node(exe_dir, 'llm_a', 'alpha==1\n')
         _write(exe_dir / 'nodes' / 'llm_a' / 'overrides.txt', 'beta==3\n')

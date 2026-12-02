@@ -2147,8 +2147,11 @@ def ensure_run_constraints(node_dirs: list[str]) -> str:
             try:
                 _solve(requirements, constraints, root, baseline)
             except RuntimeError:
-                _run_state = None
-                raise RequirementsConflict(_conflict(requirements, root, baseline)) from None
+                # The probes solve with the run's overrides, as the failed solve did
+                try:
+                    raise RequirementsConflict(_conflict(requirements, root, baseline)) from None
+                finally:
+                    _run_state = None
             finally:
                 _stop_heartbeat()
         _run_state = (constraints, overrides_path)

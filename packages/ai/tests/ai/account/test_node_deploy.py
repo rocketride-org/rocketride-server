@@ -288,6 +288,10 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         (lambda: _package(files={'requirements.txt': 'pkg @ file:/tmp/pkg'}), 'not a package name'),
         (lambda: _package(files={'REQUIREMENTS.TXT': '--index-url https://evil.example/simple'}), 'not a package name'),
         (lambda: _package(files={'requirements.txt': 'C:\\wheels\\pkg.whl'}), 'not a package name'),
+        (lambda: _package(files={'requirements.txt': 'vendor/pkg.whl'}), 'not a package name'),
+        (lambda: _package(files={'requirements.txt': 'demo @ /tmp/demo.whl'}), 'not a package name'),
+        (lambda: _package(files={'helper/requirements.txt': 'requests'}), 'requirements go at the top of the node'),
+        (lambda: _package(files={'helper/overrides.txt': 'requests'}), 'requirements go at the top of the node'),
         (lambda: _package(files={'overrides.txt': '-r /etc/shared/pins.in'}), 'not a package name'),
         (lambda: _package(files={'overrides.txt': 'pkg @ https://evil.example/pkg.whl'}), 'not a package name'),
         (lambda: _package(files={'acme__echo/services.json.': '{"node": "cpp"}'}), r'ends in "\." or a space'),
@@ -352,6 +356,10 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         'requirement-file',
         'requirement-uppercase-file',
         'requirement-windows-path',
+        'requirement-bare-relative-path',
+        'requirement-direct-reference-to-a-path',
+        'requirements-below-the-top',
+        'overrides-below-the-top',
         'overrides-include',
         'overrides-url',
         'trailing-dot-definition',
@@ -388,6 +396,7 @@ def test_an_icon_that_is_only_a_drawing_is_kept():
         '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">'
         '<defs><linearGradient id="g"><stop offset="0"/></linearGradient></defs>'
         '<rect fill="url(#g)" style="opacity:.5; fill:#123; stroke-width:2"/><use xlink:href="#g"/>'
+        '<rect fill=\'url("#g")\'/><rect stroke="url( #g)"/>'
         '<image href="data:image/png;base64,iVBORw0KGgo="/></svg>'
     )
 
@@ -398,7 +407,12 @@ def test_an_icon_that_is_only_a_drawing_is_kept():
 
 def test_a_requirement_that_names_a_package_is_kept():
     node = node_deploy.inspect_package(
-        _package(files={'requirements.txt': '# pinned by the server\nrequests\nnumpy[extra]; python_version>"3"'}),
+        _package(
+            files={
+                'requirements.txt': '# pinned by the server\nrequests  # see https://pypi.org\n'
+                'numpy[extra]; python_version>"3"'
+            }
+        ),
         'acme',
     )
 

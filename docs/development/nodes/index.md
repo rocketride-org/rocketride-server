@@ -922,8 +922,10 @@ node is refused.
   named `<developerId>__<name>`. The upload is refused if the package holds a
   symlink, a C++ node, a `_depends_hooks.py`, a folder named `services.*`, a
   name Windows rewrites on extraction (`\ : < > " | ? *`, a trailing dot or
-  space), two paths that differ only in case, a requirement line that names an
-  index, a URL or a local path, or an icon that is not a plain SVG drawing.
+  space), two paths that differ only in case, a requirements or `overrides.txt`
+  file below the node's top folder, a requirement line that names an index, a
+  URL, a direct reference (`name @ ...`) or a local path, or an icon that is
+  not a plain SVG drawing.
 - **Publish.** `--deploy-to @me` or a team on the upload, or
   `rocketride deploy` later, points a rung at a version, as for a pipe.
   `@public` takes a version only once its review is approved (on a server
