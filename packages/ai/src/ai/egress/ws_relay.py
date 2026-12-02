@@ -64,7 +64,7 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any, Callable, List, Optional, Sequence, Tuple
-from urllib.parse import urlencode, parse_qsl, urlsplit
+from urllib.parse import quote, urlencode, parse_qsl, urlsplit
 
 import anyio
 import httpx
@@ -248,6 +248,12 @@ def install_websocket_relay(
         if not raw_path.startswith(prefix):
             await websocket.close(code=POLICY_VIOLATION, reason='bad_path')
             return
+        # A "#" anywhere in the target: one parser keeps it in the query, and no
+        # upstream gets what follows it, so no rule judges it
+        raw_query = (websocket.scope.get('query_string') or b'').decode('latin-1')
+        if '#' in raw_path or '#' in raw_query:
+            await websocket.close(code=POLICY_VIOLATION, reason='bad_path')
+            return
         text, node_path = label_and_path(
             provider, websocket.headers.get, websocket.query_params.get, '/' + raw_path[len(prefix) :]
         )
@@ -297,6 +303,14 @@ def install_websocket_relay(
         subprotocols = [p.strip() for p in websocket.headers.get('sec-websocket-protocol', '').split(',') if p.strip()]
         offered = [('sec-websocket-protocol', ', '.join(subprotocols))] if subprotocols else []
         sent = header_values_in(headers + offered)
+        # The engine's query as the connect URL sends it, the type's own slots
+        # left out (the connection's credential goes there): what the rules judge
+        slots = {p.name for p in provider.placements('query')}
+        engine_pairs = [(k, v) for k, v in parse_qsl(raw_query, keep_blank_values=True) if k not in slots]
+        # with the connection's credential in the type's query slots, as the
+        # connect URL carries it: a space written %20, as it is sent, never
+        # "+", which the rules read as a plus
+        query = urlencode([*engine_pairs, *(rendered.query if rendered is not None else ())], quote_via=quote)
 
         def check_connect(targets: Sequence[str]) -> None:
             """
@@ -308,7 +322,7 @@ def install_websocket_relay(
             Raises:
                 Refused: 403 ``request_not_allowed``.
             """
-            check_request(provider, targets, 'GET', node_path, sent)
+            check_request(provider, targets, 'GET', node_path, sent, query)
 
         try:
             check_connect(grant.targets if grant else ())
@@ -320,9 +334,7 @@ def install_websocket_relay(
         # websocket.url (Starlette builds that URL from the decoded path, so a
         # %3F in the path would shift into it), the type's query slots
         # replaced, and a url placement's prefix
-        query = (websocket.scope.get('query_string') or b'').decode('latin-1')
-        slots = {p.name for p in provider.placements('query')}
-        pairs = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k not in slots]
+        pairs = list(engine_pairs)
         path_prefix = ''
         if rendered is not None:
             pairs.extend(rendered.query)
@@ -331,7 +343,9 @@ def install_websocket_relay(
         if not origin:
             await websocket.close(code=POLICY_VIOLATION, reason='no upstream origin')
             return
-        url = f'{_ws_origin(origin)}{path_prefix}{node_path}' + (f'?{urlencode(pairs)}' if pairs else '')
+        url = f'{_ws_origin(origin)}{path_prefix}{node_path}' + (
+            f'?{urlencode(pairs, quote_via=quote)}' if pairs else ''
+        )
 
         # Step 7: open the provider's socket, then accept the engine's with the
         # subprotocol the provider chose. The headers go to httpx as bytes, each

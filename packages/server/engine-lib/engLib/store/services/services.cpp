@@ -610,11 +610,14 @@ static Text checkMethod(const json::Value &methods) {
 /// @details
 ///		Reads an "allow" or "deny" list:
 ///			[{"url": <path regex>, "method": <METHOD> | [<METHOD>, ...],
-///			  "header": {<name>: <regex>}}]
-///		Each rule names at least one of the three; every regex is checked
-///		by checkPattern. An allow list names at least one rule (leaving
-///		it out is how a type allows every request), and "$scopes" stands
-///		only in a url, never in a header's regex
+///			  "header": {<name>: <regex>}, "query": {<name>: <regex>},
+///			  "queryNames": <regex>}]
+///		Each rule names at least one condition; every regex is checked by
+///		checkPattern. "query" holds a query parameter that must be present
+///		with a value its regex matches; "queryNames" a regex every
+///		parameter's name must match (none at all matches). An allow list
+///		names at least one rule (leaving it out is how a type allows every
+///		request), and "$scopes" stands only in a url
 ///	@param[in] rules
 ///		The list
 ///	@param[in] allow
@@ -629,9 +632,11 @@ static Text checkRules(const json::Value &rules, bool allow,
         return "names no rule - leave \"allow\" out to allow every request";
     for (const auto &rule : rules) {
         if (!rule.isObject() || rule.empty())
-            return "has a rule that is not {url, method, header}";
+            return "has a rule that is not {url, method, header, query, "
+                   "queryNames}";
         for (const auto &member : rule.getMemberNames())
-            if (member != "url" && member != "method" && member != "header")
+            if (member != "url" && member != "method" && member != "header" &&
+                member != "query" && member != "queryNames")
                 return _ts("has a rule with the unknown member \"", member,
                            "\"");
 
@@ -659,6 +664,36 @@ static Text checkRules(const json::Value &rules, bool allow,
                 if (auto wrong = checkPattern(headers[name], refs))
                     return _ts("has a header ", name, " ", wrong);
             }
+        }
+
+        // A query parameter that must be there, and what every parameter's
+        // name may be; neither names $scopes, which stands only in a url
+        if (rule.isMember("query")) {
+            const auto &params = rule["query"];
+            if (!params.isObject() || params.empty())
+                return "has a query that is not {<name>: <regex>}";
+            for (const auto &name : params.getMemberNames()) {
+                if (!isWord(name, "-_.~", 128))
+                    return _ts("has the query parameter \"", name,
+                               "\", which is no parameter name");
+                if (params[name].isString() &&
+                    params[name].asString().find("$scopes") !=
+                        std::string::npos)
+                    return _ts("has a query parameter ", name,
+                               " that names $scopes, which stands only in a "
+                               "url");
+                if (auto wrong = checkPattern(params[name], refs))
+                    return _ts("has a query parameter ", name, " ", wrong);
+            }
+        }
+        if (rule.isMember("queryNames")) {
+            const auto &names = rule["queryNames"];
+            if (names.isString() &&
+                names.asString().find("$scopes") != std::string::npos)
+                return "has queryNames that names $scopes, which stands only "
+                       "in a url";
+            if (auto wrong = checkPattern(names, refs))
+                return _ts("has queryNames ", wrong);
         }
     }
     return {};

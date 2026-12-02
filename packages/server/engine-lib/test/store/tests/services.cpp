@@ -1049,7 +1049,7 @@ TEST_CASE("store::Services::credentialTypes") {
              "reads $nope"},
             {R"js({ "allow": {} })js"_json, "is not a list of rules"},
             {R"js({ "allow": [{}] })js"_json,
-             "a rule that is not {url, method, header}"},
+             "a rule that is not {url, method, header, query, queryNames}"},
             {R"js({ "allow": [{ "path": "^/" }] })js"_json,
              "has a rule with the unknown member \"path\""},
             {R"js({ "allow": [{ "url": "/c/($scopes)" }] })js"_json,
@@ -1080,6 +1080,20 @@ TEST_CASE("store::Services::credentialTypes") {
              "is not anchored"},
             {R"js({ "deny": [{ "header": { "x mode": "^admin" } }] })js"_json,
              "which is no header name"},
+            {R"js({ "deny": [{ "query": [] }] })js"_json,
+             "has a query that is not {<name>: <regex>}"},
+            {R"js({ "deny": [{ "query": { "a b": "^x" } }] })js"_json,
+             "which is no parameter name"},
+            {R"js({ "deny": [{ "query": { "comp": "acl" } }] })js"_json,
+             "is not anchored"},
+            {R"js({ "allow": [{ "url": "^/", "query": { "c": "^($scopes)$" } }] })js"_json,
+             "has a query parameter c that names $scopes"},
+            {R"js({ "deny": [{ "queryNames": "acl" }] })js"_json,
+             "is not anchored"},
+            {R"js({ "deny": [{ "queryNames": "^($scopes)$" }] })js"_json,
+             "has queryNames that names $scopes"},
+            {R"js({ "deny": [{ "queryNames": ["^acl$"] }] })js"_json,
+             "has queryNames"},
             {R"js({ "includeUsage": true })js"_json,
              "has \"includeUsage\", which the proxy does for the openai usage "
              "parser only"},
@@ -1357,10 +1371,19 @@ TEST_CASE("store::Services::credentialTypes") {
         for (size_t count = 1; count < 16; ++count)
             valid["bodyTargets"][3]["paths"].append(_ts("/p", count));
         valid["bodyTargets"][4]["paths"][0] = _ts("/", std::string(255, 'a'));
+        // Rules that read the query: a parameter that must be there, and
+        // what every parameter's name may be
+        valid["allow"] = R"js([
+            { "url": "^/($scopes)/?$", "method": ["GET", "HEAD"], "query": { "restype": "^container$" } },
+            { "url": "^/($scopes)/?$", "queryNames": "^(list-type|prefix)$" }
+        ])js"_json;
+        valid["deny"] = R"js([{ "url": "^/[^/]+/.", "queryNames": "^(acl|retention)$" }])js"_json;
         auto def = resolveDefinition(credentialNode(valid));
         REQUIRE_NO_ERROR(def);
         CHECK(def->serviceSchema["credentials"]["bodyTargets"] ==
               valid["bodyTargets"]);
+        CHECK(def->serviceSchema["credentials"]["allow"] == valid["allow"]);
+        CHECK(def->serviceSchema["credentials"]["deny"] == valid["deny"]);
     }
 
     SECTION("a rule std::regex would compile too deep is refused first") {

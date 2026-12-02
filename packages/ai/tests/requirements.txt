@@ -25,6 +25,14 @@ pillow
 # Pinned to the version the SaaS dist ships.
 httptools==0.9.0
 
+# The providers' own SDKs, as the reference the egress proxy's signers are
+# checked against: every AWS Signature Version 4 the aws-sigv4 signer writes
+# is compared with botocore's, every Shared Key with azure-storage-blob's
+# (tests/ai/egress/test_signer_*.py import them at collection). Test-only:
+# the proxy signs without them.
+botocore
+azure-storage-blob
+
 # AI module dependencies — each sub-package declares its own deps and
 # installs them via depends() at import time. Listing them here pre-installs
 # them so test runs do not pay the depends() pip cost on first import.

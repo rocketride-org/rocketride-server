@@ -75,6 +75,8 @@ from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Map
 from urllib.parse import urlsplit
 
 from .rules import SCOPES, BodyTarget, RuleError, RuleSet, parse_body_targets, parse_rules
+from .flows import FLOWS, TokenFlow
+from .signers import SIGNERS, Signer
 from .usage import USAGE_KINDS
 
 #: A type's name: a path segment of ``/h/<type>/`` and a scope-short name, as a node's block names it.
@@ -122,9 +124,6 @@ INCLUDE_USAGE_PARSER = 'openai'
 #: none yet (plan §15, E3), so a type that names one is refused, saying which.
 OAUTH_FLOWS: FrozenSet[str] = frozenset()
 
-#: The signers the proxy knows of. None is built yet (plan §15, E3), so a
-#: type that names one is refused, saying which.
-SIGNERS = frozenset({'aws-sigv4'})
 
 #: Headers a placement may never write: the request's own framing, and the proxy's.
 _RESERVED_HEADERS = frozenset(
@@ -271,19 +270,24 @@ class Placement:
     One place a type's credential goes.
 
     Attributes:
-        kind: ``header``, ``query``, ``url`` or ``frame``.
-        value: What is written there.
+        kind: ``header``, ``query``, ``url``, ``frame`` or ``sign``.
+        value: What is written there; None for ``sign``, which writes its signature.
         name: The header's or the query parameter's name.
         pointer: For ``frame``, the JSON pointer (RFC 6901) of the value in the frame.
         when: For ``frame``, the frames it goes into: pairs of a JSON pointer
             and the values it may hold (Discord: ``(('/op', (2, 6)),)``).
+        signer: For ``sign``, the signer (:mod:`ai.egress.signers`).
+        values: For ``sign``, what it signs with: pairs of the signer's value
+            name and its template over the connection's fields.
     """
 
     kind: str
-    value: Template
+    value: Optional[Template] = None
     name: str = ''
     pointer: str = ''
     when: Tuple[Tuple[str, Tuple[Any, ...]], ...] = ()
+    signer: Optional[Signer] = None
+    values: Tuple[Tuple[str, Template], ...] = ()
 
     def split_path(self, path: str) -> Optional[Tuple[str, str]]:
         """
@@ -342,6 +346,9 @@ class CredentialType:
         label: Its name for people.
         description: A sentence for people.
         fields: Its fields' short names, in declaration order.
+        token_flow: The token trade minting the fields its placements write
+            for each request (``token``, :mod:`ai.egress.flows`); None when
+            the keyring's fields are written as they are.
     """
 
     name: str
@@ -356,11 +363,17 @@ class CredentialType:
     label: str = ''
     description: str = ''
     fields: Tuple[str, ...] = ()
+    token_flow: Optional[TokenFlow] = None
 
     @property
     def scoped(self) -> bool:
         """Whether a connection of this type holds scopes: what it allows."""
         return self.rules.scoped
+
+    @property
+    def signing(self) -> Optional[Placement]:
+        """Its ``sign`` placement, the only one a type that signs has; None for a type whose credential is placed."""
+        return next((p for p in self.auth if p.kind == 'sign'), None)
 
     @property
     def frames(self) -> Tuple[Placement, ...]:
@@ -588,14 +601,32 @@ def _placement(raw: Any, where: str, fields: Tuple[str, ...]) -> Placement:
     if unknown:
         raise CredentialTypeError(f'{where} holds {", ".join(unknown)}, which a {kind} placement does not take')
 
-    # Step 2: a signer, which the proxy does not have yet
+    # Step 2: a signer the proxy runs, and the values it signs with, each a
+    # template over the type's fields: every one it needs, none it does not take
     if kind == 'sign':
-        signer = raw.get('sign')
-        if isinstance(signer, str) and signer in SIGNERS:
-            raise CredentialTypeError(
-                f'{where} needs the {signer} signer, which the proxy does not have yet: this type cannot be used'
-            )
-        raise CredentialTypeError(f'{where} names {signer!r}, which is no signer the proxy knows')
+        name = raw.get('sign')
+        signer = SIGNERS.get(name) if isinstance(name, str) else None
+        if signer is None:
+            raise CredentialTypeError(f'{where} names {name!r}, which is no signer the proxy knows')
+        raw_values = raw.get('values', {})
+        if not isinstance(raw_values, Mapping):
+            raise CredentialTypeError(f'{where}\'s values are an object of templates, such as {{"key": "$apikey"}}')
+        missing = sorted(signer.required - set(raw_values))
+        if missing:
+            raise CredentialTypeError(f'{where} gives the {name} signer no {", ".join(missing)}')
+        extra = sorted(str(key) for key in raw_values if key not in signer.required | signer.optional)
+        if extra:
+            raise CredentialTypeError(f'{where} gives the {name} signer {", ".join(extra)}, which it does not take')
+        values = []
+        for key in sorted(raw_values):
+            template = Template.parse(raw_values[key], f"{where}'s value {key}")
+            unread = sorted(set(template.names) - set(fields))
+            if unread:
+                raise CredentialTypeError(
+                    f"{where}'s value {key} reads {', '.join(unread)}, which is no field of the type"
+                )
+            values.append((key, template))
+        return Placement(kind, signer=signer, values=tuple(values))
 
     # Step 3: the value, reading only the type's fields, then where it goes
     value = Template.parse(raw.get('value'), f"{where}'s value")
@@ -669,6 +700,8 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         raise CredentialTypeError(f'{where}: a type that takes its credential in a frame takes it nowhere else')
     if len([p for p in placements if p.kind == 'url']) > 1:
         raise CredentialTypeError(f'{where}: auth holds one url placement at most')
+    if any(p.kind == 'sign' for p in placements) and len(placements) != 1:
+        raise CredentialTypeError(f'{where}: a type whose requests are signed takes its credential nowhere else')
 
     # Step 4: its origin, fixed or a connection's field; a frame socket opens before any grant, so it is fixed
     origin = schema.get('origin')
@@ -714,8 +747,59 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         raise CredentialTypeError(
             f'{where}: includeUsage asks a stream for its usage, which the proxy does for {INCLUDE_USAGE_PARSER} only'
         )
-    for key in ('authorize', 'token', 'refresh'):
+    # Step 8: its token trade, which reads fields the type declares and mints
+    # fields its placements write; then the person's sign-in and its refresh,
+    # which the proxy does not run yet
+    token_flow = None
+    flow_name = schema.get('token', '')
+    if not isinstance(flow_name, str):
+        raise CredentialTypeError(f'{where}: token names {flow_name!r}, which is no OAuth flow the proxy runs yet')
+    if flow_name:
+        token_flow = FLOWS.get(flow_name)
+        if token_flow is None:
+            raise CredentialTypeError(f'{where}: token names {flow_name!r}, which is no OAuth flow the proxy runs yet')
+        undeclared = sorted((token_flow.required | token_flow.provides) - set(fields))
+        if undeclared:
+            raise CredentialTypeError(
+                f'{where}: its {flow_name} token flow reads or mints {", ".join(undeclared)}, which is no field of the type'
+            )
+    for key in ('authorize', 'refresh'):
         _builtin(schema, key, where, OAUTH_FLOWS, 'OAuth flow')
+
+    # Step 9: what its rules judge is what the relay holds when it judges: a
+    # request is judged before a token is minted (with a stand-in where the
+    # minted fields go, so a refused request mints nothing) and before it is
+    # signed. A rule on a header or query parameter a placement writes from
+    # a minted field would judge the stand-in, and one on a header the signer
+    # writes would judge nothing, refusing what the request as sent passes
+    judged = {
+        (kind, name.lower())
+        for rule in (*(allow or ()), *deny)
+        for kind, conditions in (('header', rule.headers), ('query', rule.query))
+        for name, _ in conditions
+    }
+    if token_flow is not None:
+        minted_at = {
+            (placement.kind, placement.name.lower())
+            for placement in placements
+            if placement.kind in ('header', 'query')
+            and placement.value is not None
+            and set(placement.value.names) & token_flow.provides
+        }
+        clash = sorted(f'{kind} {name}' for kind, name in minted_at & judged)
+        if clash:
+            raise CredentialTypeError(
+                f'{where}: a rule judges the {", ".join(clash)} its {flow_name} token flow mints, '
+                'which the proxy judges before the token is minted'
+            )
+    signer = next((p.signer for p in placements if p.kind == 'sign' and p.signer is not None), None)
+    if signer is not None:
+        clash = sorted(name for kind, name in judged if kind == 'header' and name in signer.drops)
+        if clash:
+            raise CredentialTypeError(
+                f'{where}: a rule judges the {", ".join(clash)} header, which the {signer.name} signer '
+                'writes after the rules judge a request'
+            )
 
     return CredentialType(
         name=name,
@@ -730,6 +814,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         label=_text(schema, 'label', where),
         description=_text(schema, 'description', where),
         fields=fields,
+        token_flow=token_flow,
     )
 
 
