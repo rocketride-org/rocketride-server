@@ -21,6 +21,15 @@
 # SOFTWARE.
 # =============================================================================
 
+"""
+Gemini Vision binding for the ChatLLM.
+
+The node reaches the Gemini API through the egress proxy, on the connection
+its caller's levels chose (its service declares a ``gemini`` credential): the
+google-genai client is aimed at the connection's proxy URL with a placeholder
+key, and the proxy writes the connection's own key into each request.
+"""
+
 import os
 import time
 import base64
@@ -28,6 +37,8 @@ from depends import depends  # type: ignore
 from typing import Any, Dict
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.egress_chat import EgressChat
+from ai.egress.client import PLACEHOLDER_KEY, Credential
 from rocketlib import warning
 
 # Load requirements
@@ -38,39 +49,70 @@ from google import genai
 from google.genai.types import Part, Content
 
 
-class Chat(ChatBase):
+class Chat(EgressChat, ChatBase):
     """
     Google Gemini Vision chat for general-purpose image analysis.
 
     The model and its context window are the call's (``self.call``, which
     ``ChatBase.calling`` publishes for the request): one chat serves every
-    call of its control.
+    call of its control. The chat holds no key: the proxy writes the
+    connection's own in.
     """
 
     _client: genai.Client
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], process: Any):
-        """Initialize the Gemini Vision chat instance."""
+    def __init__(
+        self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], process: Any, credential: Credential
+    ):
+        """
+        Initialize the Gemini Vision chat instance.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            process: The IGlobal's ``self.process``.
+            credential: The node's connection at the egress proxy
+                (``self.server.credential()`` in the IGlobal).
+        """
         super().__init__(provider, connConfig, bag)
-        config = self._config
 
         # The IGlobal's self.process: each request's inference thread is started through it
         self._process = process
 
-        api_key = config.get('apikey')
-
-        if not api_key:
-            raise ValueError('Missing Google AI API key. Get one at https://aistudio.google.com/apikey')
-        if api_key.startswith('sk-'):
-            raise ValueError(
-                'Invalid API key format. This appears to be an OpenAI key. Please provide a Google AI API key.'
-            )
-
+        # Every client sends to the proxy's URL for the connection, through
+        # the same two httpx clients (EgressChat)
+        self._egress_begin(credential)
         try:
-            self._api_key = api_key
-            self._client = genai.Client(api_key=api_key)
+            self._client = self._genai_client()
         except Exception as e:
             raise ValueError(f'Failed to initialize Google AI client: {e!s}') from e
+
+    def _genai_client(self) -> genai.Client:
+        """
+        Build a google-genai client on the connection.
+
+        It sends through the chat's httpx clients, which google-genai uses as
+        given and never closes. The SDK requires a key and sends it as
+        x-goog-api-key, where the type places the connection's: it gets a
+        placeholder, which the proxy replaces. No timeout is set on the
+        clients: google-genai sends its own with each request
+        (HttpOptions.timeout, none by default), as it did before the proxy.
+        vertexai=False: the connection is the Gemini Developer API, whatever
+        GOOGLE_GENAI_USE_VERTEXAI says.
+
+        Returns:
+            The client.
+        """
+        return genai.Client(
+            vertexai=False,
+            api_key=PLACEHOLDER_KEY,
+            http_options={
+                'base_url': self._credential.url,
+                'httpx_client': self._http_client,
+                'httpx_async_client': self._http_async_client,
+            },
+        )
 
     def getTokens(self, value: str) -> int:
         """Approximate token count (4 chars per token heuristic)."""
@@ -82,7 +124,7 @@ class Chat(ChatBase):
         """Convert API error messages to user-friendly format."""
         error_lower = error_msg.lower()
         if any(p in error_lower for p in ['unauthorized', 'invalid api key', 'authentication', 'api_key']):
-            return 'Authentication failed. Please check your Google AI API key.'
+            return "Authentication failed. Please check the Google AI API key of the node's Gemini connection."
         if any(p in error_lower for p in ['rate limit', 'too many requests', '429', 'quota']):
             return 'Rate limit exceeded. Please wait a moment before trying again.'
         if any(p in error_lower for p in ['billing', 'insufficient', 'credits']):
@@ -183,9 +225,10 @@ class Chat(ChatBase):
 
                 def _invoke():
                     try:
-                        # Fresh client per call — isolates the httpx session so concurrent
-                        # calls from multiple threads don't share a non-thread-safe connection
-                        client = genai.Client(api_key=self._api_key)
+                        # Fresh SDK client per call, so concurrent calls from multiple
+                        # threads share no SDK state; each sends through the chat's
+                        # httpx client, whose pool gives each request its own connection
+                        client = self._genai_client()
                         result[0] = client.models.generate_content(
                             model=model,
                             contents=contents,
