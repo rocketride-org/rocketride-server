@@ -580,7 +580,7 @@ message; `addSystemMessage(text)` appends a system note. Persist only
 (Shell surface export used by ChatView's bot bubbles; also usable directly.)
 Renders markdown/GFM to themed React — the one renderer for chat responses,
 README previews, and pipeline-produced rich text. Props: `content: string`
-(in, req). Verified behavior:
+(in, req); `untrusted?: boolean` (in, default `false`). Verified behavior:
 
 - **GFM** — tables (in a horizontally-scrolling wrapper), task lists,
   strikethrough.
@@ -596,10 +596,17 @@ README previews, and pipeline-produced rich text. Props: `content: string`
 - **Other fenced code** gets syntax highlighting by language tag.
 - **Links** restricted to `http(s)` / `mailto` / `tel`; open in a new tab
   with `rel="noopener noreferrer"`.
+- **`untrusted`** — set it for content you do not control (model output,
+  tool or pipeline data). Raw HTML shows as literal text, an image shows
+  as a marked placeholder holding its alt text, or `image` when it has none
+  (no `<img>`, so nothing is fetched), and ` ```html ` /
+  ` ```chartjs ` blocks show as highlighted code instead of a live frame or
+  chart. Links still render under the rules above.
 
 ```tsx
 import { MarkdownRenderer } from 'shell';
 <MarkdownRenderer content={readmeText} />
+<MarkdownRenderer content={modelReply} untrusted />
 ```
 
 ### Chip / ChipAdd
