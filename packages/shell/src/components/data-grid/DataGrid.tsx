@@ -62,7 +62,7 @@ import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, us
 import type { Options } from 'tabulator-tables';
 import { Tabulator } from './modules';
 import { createPortal } from 'react-dom';
-import { applyDefaultLayout, buildAutoColumns, closeHeaderPopup, defaultGroupFields, defaultSorters, exportRowsAsCsv, exportRowsAsJson, floorSavedWidths, matchesSearch, normalizeColumns, rowMatchesFilters, toggleColumnWithFit } from './defaults';
+import { applyDefaultLayout, buildAutoColumns, closeHeaderPopup, defaultGroupFields, defaultSorters, exportRowsAsCsv, exportRowsAsJson, matchesSearch, normalizeColumns, readSavedWidths, rowMatchesFilters, toggleColumnWithFit } from './defaults';
 import { BxCog, BxSearch } from '../BoxIcon';
 import type { GridColumnDefinition, HeaderFilterMode, IColumnFormat, IExportColumn, IGridInstanceState, IHeaderFilterBridge, IHeaderFormatBridge } from './defaults';
 import { FilterStrip } from './FilterStrip';
@@ -1225,7 +1225,7 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 	const autoKeysRef = useRef<Set<string>>(new Set());
 
 	/** A saved columns blob with every width floored at its column's minimum. */
-	const readSavedColumns = (blob: unknown): unknown => floorSavedWidths(blob, columnsRef.current, options?.columnDefaults?.minWidth);
+	const readSavedColumns = (blob: unknown): unknown => readSavedWidths(blob, columnsRef.current, options);
 
 	/**
 	 * Extend the column set with hidden columns for any row keys not covered

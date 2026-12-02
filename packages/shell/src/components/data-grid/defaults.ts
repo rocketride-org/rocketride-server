@@ -17,7 +17,7 @@
  * themes stay in sync automatically.
  */
 
-import type { CellComponent, ColumnDefinition, ColumnComponent } from 'tabulator-tables';
+import type { CellComponent, ColumnDefinition, ColumnComponent, Options } from 'tabulator-tables';
 import type { Tabulator } from './modules';
 
 // =============================================================================
@@ -527,8 +527,10 @@ function csvEscape(text: string): string {
  * Text a spreadsheet would read as a plain number: optional sign, digits with
  * an optional decimal point (or a bare leading point), optional exponent.
  * '-5', '-5.00', '+3', '-.5' and '1e5' match; '-1+1', '-' and '-Infinity' do not.
+ * The digits before the point have one parse, so a long digit run is checked
+ * in linear time.
  */
-const PLAIN_NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
+const PLAIN_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 
 /**
  * Neutralize spreadsheet formula injection (CSV injection): text starting
@@ -972,6 +974,20 @@ export function floorSavedWidths(saved: unknown, columns: ColumnDefinition[], de
 			return next;
 		});
 	return floor(saved as IPersistedColumn[]);
+}
+
+/**
+ * Floor a saved columns blob against the column list the grid is built with:
+ * `options.columns` when given (it is spread over the `columns` prop), else
+ * the prop, with `options.columnDefaults.minWidth` as the grid default.
+ *
+ * @param saved - The persisted Tabulator columns blob.
+ * @param columns - The grid's `columns` prop.
+ * @param options - The grid's Tabulator `options` prop, if any.
+ * @returns The blob with floored widths.
+ */
+export function readSavedWidths(saved: unknown, columns: ColumnDefinition[], options?: Options): unknown {
+	return floorSavedWidths(saved, options?.columns ?? columns, options?.columnDefaults?.minWidth);
 }
 
 /**

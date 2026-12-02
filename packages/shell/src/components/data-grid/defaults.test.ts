@@ -8,7 +8,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { floorSavedWidths, rowsToCsv, SAVED_WIDTH_FLOOR } from './defaults';
+import { floorSavedWidths, readSavedWidths, rowsToCsv, SAVED_WIDTH_FLOOR } from './defaults';
 
 /** Export one value in a one-column grid and return its data line. */
 function exportCell(value: unknown): string {
@@ -44,6 +44,13 @@ test('ordinary text, nulls, arrays and objects keep their existing export text',
 	assert.equal(exportCell(null), '');
 	assert.equal(exportCell({ a: 1 }), '"{""a"":1}"');
 	assert.equal(exportCell(['=1', 'b']), "'=1; b");
+});
+
+test('a long signed digit run is checked in linear time', () => {
+	const cell = '-' + '1'.repeat(100_000) + 'x';
+	const started = performance.now();
+	assert.equal(exportCell(cell), `'${cell}`);
+	assert.ok(performance.now() - started < 1000, 'export of one long cell took over a second');
 });
 
 test('header titles are guarded like cells', () => {
@@ -93,6 +100,14 @@ test('group children are floored, and the stored blob is not mutated', () => {
 	const out = floorSavedWidths(saved, [{ title: 'A', field: 'a', minWidth: 100 }]);
 	assert.deepEqual(out, [{ title: 'G', columns: [{ field: 'a', width: 100 }] }]);
 	assert.equal(saved[0].columns[0].width, 40);
+});
+
+test('the width floor reads the column list the grid builds with: options.columns over the columns prop', () => {
+	const saved = [{ field: 'a', width: 60 }];
+	const prop = [{ title: 'A', field: 'a', minWidth: 100 }];
+	assert.deepEqual(readSavedWidths(saved, prop, { columns: [{ title: 'A', field: 'a', minWidth: 20 }] }), [{ field: 'a', width: 60 }]);
+	assert.deepEqual(readSavedWidths(saved, prop, undefined), [{ field: 'a', width: 100 }]);
+	assert.deepEqual(readSavedWidths([{ field: 'a', width: 40 }], [{ title: 'A', field: 'a' }], { columnDefaults: { minWidth: 90 } }), [{ field: 'a', width: 90 }]);
 });
 
 test('anything that is not a saved column list passes through untouched', () => {
