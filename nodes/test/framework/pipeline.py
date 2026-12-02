@@ -115,10 +115,10 @@ def _parse_credential_env_var(env_var: str, provider: str) -> Optional[str]:
 # Placeholder credentials for LLM nodes when RR_MOCK is set (mocks handle requests)
 # apikey: format must pass each provider's validation (sk-ant, xai-, sk-, AI..., etc.)
 # Bedrock uses accessKey/secretKey; Vertex uses GCP service account (not covered here)
+# A node whose service declares a credential is not here: its key is its
+# connection's (``test.connection``), and its config holds none
 _LLM_MOCK_CREDENTIALS = {
-    'llm_anthropic': {'apikey': 'sk-ant-mock-placeholder-for-tests'},
     'llm_xai': {'apikey': 'xai-mock-placeholder-for-tests'},
-    'llm_openai': {'apikey': 'sk-mock-placeholder-for-tests'},
     'llm_perplexity': {'apikey': 'sk-mock-placeholder-for-tests'},
     'llm_deepseek': {'apikey': 'sk-mock-placeholder-for-tests'},
     'llm_mistral': {'apikey': 'mock-mistral-placeholder-for-tests'},
@@ -350,8 +350,11 @@ class PipelineBuilder:
         #                                        path even under mocked SDK)
         #   avoidMocks=true + requires=[…]     → env vars only (real API)
         #   MOCK unset + requires=[…]          → env vars only (real SDK)
+        #
+        # A node whose service declares a credential takes none of these: its
+        # key is the connection the runner adds (``test.connection``).
         creds: Dict[str, Any] = {}
-        if profile:
+        if profile and not (node and node.credentials):
             if os.environ.get('RR_MOCK') and not self.config.avoid_mocks and provider in _LLM_MOCK_CREDENTIALS:
                 creds.update(_LLM_MOCK_CREDENTIALS[provider])
             if self.config.requires:

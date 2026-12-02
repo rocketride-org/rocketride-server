@@ -44,8 +44,8 @@
 			"id": "llm_anthropic_1",
 			"provider": "llm_anthropic",
 			"config": {
-				"profile": "claude",
-				"claude": { "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}" },
+				"profile": "claude-sonnet-4-6",
+				"claude-sonnet-4-6": { "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}" },
 				"parameters": {}
 			},
 			"control": [
