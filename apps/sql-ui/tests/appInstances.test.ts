@@ -26,18 +26,20 @@
 //
 // The shared explorer suites build their own stores. These tests drive the
 // app's own module-scope instances instead, so the names SQL Explorer passes
-// are pinned where it passes them: the workspace preference keys and the
-// statement field of its history, the file and the pre-address filter of its
-// saved connections, and the sql.* op names its controller serves and its
-// frames call. Every expected value is repeated here on purpose.
+// are pinned where it passes them: the workspace preference keys, the
+// statement field, the entry reader, the bounds and the budget of its
+// history, the file and the pre-address filter of its saved connections,
+// and the sql.* op names its controller serves and its frames call. Every
+// expected value is repeated here on purpose.
 // =============================================================================
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import type { RocketRideClient } from 'rocketride';
 import type { SavedSqlConnection } from '../src/connect';
 import { getSavedConnections, loadSavedConnections, upsertSavedConnection } from '../src/connect';
-import { attachPrefs, setRecording } from '../src/history/historyStore';
+import { attachPrefs, clearForKey, setRecording } from '../src/history/historyStore';
 import { emitRun } from '../src/history/runEvents';
 import { createSqlOpsClient } from '../src/ops';
 import { createSidebarToolBridge } from '../src/sqlBridge';
@@ -51,6 +53,16 @@ type IPrefsApi = Parameters<typeof attachPrefs>[0];
 
 /** The shell's tool channel, as the bridge and the ops client take it. */
 type ToolChannel = Parameters<typeof createSqlOpsClient>[0];
+
+/** Long statements of the bounds case that fit the 256 KiB history budget. */
+const BULK_KEPT = 28;
+
+/**
+ * SHA-256 of both preferences as the bounds case writes them. The history
+ * modules SQL Explorer shipped before the move to shared/explorer write the
+ * same bytes.
+ */
+const WRITTEN_SHA256 = '742454d3ef79b853ced24997ff22b2dcfd9de6e6aae4eb38a76cffb577d11c0e';
 
 /** A pipeline-bound connection. */
 const PIPE: SavedSqlConnection = { id: 'p1', name: 'Orders', mode: 'pipeline', address: 'acme.p1', pipelineName: 'Pipeline A', nodeId: 'db_1' };
@@ -118,6 +130,66 @@ describe('the app history store', () => {
 				'{"sql.history":{"conn-a":[{"id":"a-1","sql":"SELECT 1","at":10,"ms":3,"outcome":"rows","rows":1,"kind":"read"}]},'
 					+ '"sql.historyRecording":{"conn-b":false}}',
 			);
+		} finally {
+			detach();
+		}
+	});
+
+	it('reads stored entries and bounds every write with SQL\'s reader, limits and budget, byte for byte', () => {
+		// The first case's run is still in this module's memory; start without it.
+		clearForKey('conn-a');
+		const values: Record<string, unknown> = {
+			'sql.history': {
+				stored: [
+					{ id: 's-1', sql: 'SELECT 9', at: 'bad', ms: null, rows: '3', pinned: 1, note: 5, extra: 'dropped' },
+					{ id: 7, sql: 'no string id' },
+					'junk',
+					{ id: 's-2' },
+					{ id: 's-0', sql: 'y'.repeat(9000), at: 5, pinned: true },
+				],
+				empty: [],
+				notAList: 'x',
+			},
+			'sql.historyRecording': { stored: 'yes' },
+		};
+		const api = {
+			getPref: (key: string) => values[key],
+			setPref: (key: string, value: unknown) => { values[key] = JSON.parse(JSON.stringify(value)); },
+		} as IPrefsApi;
+		const detach = attachPrefs(api);
+		try {
+			// Forty long statements, older than everything below: the bag budget
+			// drops the oldest of them.
+			for (let i = 0; i < 40; i += 1) {
+				emitRun('bulk', { id: `b-${i}`, sql: `SELECT ${i} -- ${'b'.repeat(9000)}`, at: 100 + i, ms: 1, outcome: 'rows', rows: 0, kind: 'read' });
+			}
+			// 101 short statements and one long failing one: the count cap keeps 100.
+			for (let i = 0; i <= 100; i += 1) {
+				emitRun('bounds', { id: `n-${i}`, sql: `SELECT ${i}`, at: 1000 + i, ms: 2, outcome: 'rows', rows: 1, kind: 'read' });
+			}
+			emitRun('bounds', { id: 'long', sql: `UPDATE t SET v = '${'v'.repeat(9000)}'`, at: 2000, ms: 3, outcome: 'error', error: 'e'.repeat(1100), kind: 'write' });
+			// The switch writes through, carrying every batched run with it.
+			setRecording('bounds', false);
+
+			const history = values['sql.history'] as Record<string, Array<Record<string, unknown>>>;
+			assert.deepEqual(Object.keys(history), ['stored', 'bulk', 'bounds']);
+			assert.equal(
+				JSON.stringify(history.stored),
+				'[{"id":"s-1","sql":"SELECT 9","at":0,"ms":0,"outcome":"rows","kind":"other","pinned":true},'
+					+ `{"id":"s-0","sql":"${'y'.repeat(8192)}","at":5,"ms":0,"outcome":"rows","kind":"other","pinned":true,"truncated":true}]`,
+			);
+			const bounds = history.bounds ?? [];
+			assert.equal(bounds.length, 100);
+			assert.equal((bounds[0]?.sql as string).length, 8192);
+			assert.equal(bounds[0]?.truncated, true);
+			assert.equal((bounds[0]?.error as string).length, 1024);
+			assert.equal(bounds[99]?.sql, 'SELECT 2');
+			assert.equal(history.bulk?.length, BULK_KEPT);
+			assert.equal(history.bulk?.[BULK_KEPT - 1]?.id, `b-${40 - BULK_KEPT}`);
+			assert.ok(JSON.stringify(history).length <= 256 * 1024);
+			assert.equal(JSON.stringify(values['sql.historyRecording']), '{"bounds":false}');
+			// Every byte written, pinned.
+			assert.equal(createHash('sha256').update(JSON.stringify(values)).digest('hex'), WRITTEN_SHA256);
 		} finally {
 			detach();
 		}
