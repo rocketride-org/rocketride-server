@@ -51,16 +51,14 @@
 // =============================================================================
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { ConnectionManager, realmPrefsHub, registerSettings, useWorkspace } from 'shell';
+import { ConnectionManager, applyContainerOrder, appPartition, containerIdOf, readDevToolPins, readDevToolPinsOrDefault, realmPrefsHub, registerSettings, storeToolIds, useWorkspace, DEV_TOOL_PINS_KEY } from 'shell';
 import { TOOL_SETTINGS_GROUP } from 'shared/tools/toolSettings';
 import type { AppManifestEntry, PrefsStore } from 'shell';
-import { applyContainerOrder, containerIdOf, readDevToolPins, readDevToolPinsOrDefault, storeToolIds, DEV_TOOL_PINS_KEY } from 'shell/src/workspace/devToolPins';
 import { builtinServesHost, getBuiltinTools } from 'shared/tools/core';
-import { appPartition } from 'shell/src/workspace/workspaceStore';
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
 import type { ToolTab } from 'shared/tools/core/chrome/types';
-import { applyPinsEdit, pinEdit, unpinEdit } from './pinEdits';
-import type { PinsBag } from './pinEdits';
+import { applyPinsEdit, pinEdit, unpinEdit } from 'shared/tools/core/chrome/pinEdits';
+import type { PinsBag } from 'shared/tools/core/chrome/pinEdits';
 
 
 /** A manifest entry's dev-tool membership (`categories` contains 'devTool'). */

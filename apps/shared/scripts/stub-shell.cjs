@@ -93,6 +93,10 @@ const stub = {
 				),
 			),
 		),
+	// The connected client: the one a test installs on globalThis.__shellTestClient, none by default.
+	getClient: () => globalThis.__shellTestClient,
+	// The bus: a test's emits (file-change notices and the like) go nowhere.
+	ConnectionManager: { getInstance: () => ({ emit: () => {}, on: () => () => {} }) },
 	// registerBuiltinTool contributes settings for builtins that declare a
 	// configuration; the test runner has no settings registry to receive them.
 	registerSettings: () => () => {},

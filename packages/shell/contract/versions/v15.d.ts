@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-02T11:24:55.414Z
-// Source commit: 5b1c860ab0522879881abedb0938b01f83ca3651
+// Generated:     2026-12-02T13:25:04.228Z
+// Source commit: a0788a224b3188f49740bcaa8344fa9a5da0ee26
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -3028,6 +3028,15 @@ interface AppManifestEntry {
     seatsUsed?: number;
     /** Feature flags enabled by the subscribed plan (only for subscribed paid apps). */
     features?: string[];
+    /**
+     * The app's settings contribution, in the VS Code `contributes.configuration`
+     * shape (`{ title, properties }`): a permission-gated desktop app, which
+     * never appears in the public probe, still delivers its settings schema.
+     */
+    configuration?: {
+        title?: string;
+        properties: Record<string, unknown>;
+    };
     /** `'pipe'` on an agent entry: a published pipeline in the catalog or on the desktop. Absent on an app. */
     kind?: "app" | "pipe";
     /** An agent entry's address `developerId.pipeId`; `id` carries the same name. Absent on an app. */
@@ -12771,6 +12780,62 @@ export declare function createPrefsHub(bus: IPrefsBus): IPrefsHub;
  * @returns The current value, or undefined before hydration / when unset.
  */
 export declare function usePref<M, K extends keyof M & string>(store: TypedPrefsStore<M>, key: K): M[K] | undefined;
+/** Prefs key: the one ordered toolbar list. */
+export declare const DEV_TOOL_PINS_KEY = "devToolPins";
+/**
+ * The chrome container id for a pin id — the inverse of {@link pinIdOf}.
+ *
+ * @param pinId - A `builtin.<id>` or a store tool's app id.
+ * @returns The container id.
+ */
+export declare function containerIdOf(pinId: string): string;
+/**
+ * Reads the list out of a prefs bag, tolerating anything that is not one.
+ *
+ * @param prefs - A shell-partition prefs snapshot.
+ * @returns The pins, or an empty list.
+ */
+export declare function readDevToolPins(prefs: Record<string, unknown> | undefined): string[];
+/**
+ * Reads the list a host shows: the stored one, or, while the workspace has
+ * none, today's default with the default store tools added where a first
+ * install puts them (the host's builtins first, as that install materialises
+ * them, then {@link DEFAULT_STORE_TOOL_PINS}).
+ *
+ * @param prefs - A HYDRATED prefs snapshot (see {@link hasDevToolPins}).
+ * @param builtinPins - This host's builtin pin ids in registration order;
+ *                      empty for a host that cannot know them.
+ * @returns The pins.
+ */
+export declare function readDevToolPinsOrDefault(prefs: Record<string, unknown> | undefined, builtinPins: readonly string[]): string[];
+/**
+ * The store-tool app ids in the list, in order — what a host must load.
+ *
+ * @param pins - The pin list.
+ * @returns The store tool app ids.
+ */
+export declare function storeToolIds(pins: readonly string[]): string[];
+/**
+ * Folds a chrome's new container order back into the full pin list.
+ *
+ * Only the containers THIS chrome declares were draggable, so every other
+ * entry (a store tool the server has not listed, a container belonging to a
+ * different app) is preserved at its existing index rather than dropped.
+ *
+ * @param orderedContainerIds - The chrome's containers, in their new order.
+ * @param pins - The current pin list.
+ * @returns The list to persist.
+ */
+export declare function applyContainerOrder(orderedContainerIds: readonly string[], pins: readonly string[]): string[];
+type Partition = string;
+/**
+ * The partition an app's state lives in.
+ *
+ * @param appId - The app id.
+ * @param preview - True when this is an App Builder preview of the app.
+ * @returns The partition name.
+ */
+export declare function appPartition(appId: string, preview?: boolean): Partition;
 /** How a path differs from the base, for badges and review. */
 export type ChangeKind = "added" | "modified" | "deleted";
 /** One commit/undo blocker: the base moved underneath a staged change. */
@@ -18125,6 +18190,13 @@ export declare const shellApi: {
     readonly createPrefsHub: typeof createPrefsHub;
     readonly realmPrefsHub: typeof realmPrefsHub;
     readonly usePref: typeof usePref;
+    readonly applyContainerOrder: typeof applyContainerOrder;
+    readonly containerIdOf: typeof containerIdOf;
+    readonly readDevToolPins: typeof readDevToolPins;
+    readonly readDevToolPinsOrDefault: typeof readDevToolPinsOrDefault;
+    readonly storeToolIds: typeof storeToolIds;
+    readonly DEV_TOOL_PINS_KEY: string;
+    readonly appPartition: typeof appPartition;
     readonly ToolHostProvider: import("react").Provider<ToolHostServices | null>;
     readonly useToolHost: typeof useToolHost;
     readonly createLoopbackPeer: typeof createLoopbackPeer;
