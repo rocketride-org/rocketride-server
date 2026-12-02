@@ -2950,6 +2950,13 @@ class TaskEngine(DAPBase):
         # event (one logSeq) once, the first receiving control's copy
         recorded: set = set()
         for key, opener, late in targets:
+            # The engine's lifecycle is the control's only while its spec runs
+            # here: a restart that moved it during the awaits above recorded
+            # its own end, so this engine's begin or end is neither appended
+            # after it nor delivered. No await separates this check from the
+            # append, so the run log keeps the restart's order
+            if event_name == 'apaevt_task' and not self._runs_here(key):
+                continue
             copy = {**body, 'controlId': key} if isinstance(body, dict) else body
             writer = writers.get(key)
             if isinstance(copy, dict):

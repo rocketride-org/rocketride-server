@@ -499,6 +499,31 @@ async def test_an_engines_begin_never_reaches_a_control_a_restart_moved_off_mean
     assert [(body['action'], body.get('reason')) for body in _bodies(listener)] == [('end', 'restart')]
 
 
+@pytest.mark.asyncio
+async def test_an_engines_begin_is_not_recorded_for_a_control_a_restart_moved_off_meanwhile(catalog, engines):
+    """The control's run log keeps the restart's order: this engine's begin is not appended after the move."""
+    # A running control with a run log, moved by a restart while the begin awaits that log
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    writer = _Writer(41)
+
+    async def moved_meanwhile(key):
+        """The run-log lookup the begin awaits after routing: a restart moves the control during it."""
+        await _restart(ts, control, _rewired())
+        return writer
+
+    engine._run_log_for = moved_meanwhile
+
+    began = engine.build_event(
+        'apaevt_task', body={'action': 'begin', 'name': 'x', 'projectId': 'docBrain', 'beginSeq': 41}, id=engine.id
+    )
+    await engine._forward_task_event(EVENT_TYPE.TASK, began)
+
+    # Nothing of this engine's lifecycle reached the moved control's log
+    assert control.moved and writer.appended == []
+
+
 # =============================================================================
 # THE CHAPTER OF A CONTROL THAT KEEPS NO RUN LOG
 # =============================================================================
