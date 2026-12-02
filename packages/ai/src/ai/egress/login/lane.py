@@ -51,12 +51,13 @@ carries a stable code and a message safe to show the node.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import ipaddress
 import socket
 import ssl
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from ..credential_types import CredentialType, CredentialTypes, FieldMissing
@@ -91,6 +92,25 @@ LOGIN_TIER_REFUSAL = (
 
 #: Seconds to reach one upstream address before trying the next
 CONNECT_TIMEOUT = 10.0
+
+#: Logins not yet proven to come from an engine, across every listener: past
+#: this a new connection is refused at once (no fd held by a stranger for long)
+MAX_PENDING_LOGINS = 128
+
+#: Seconds a connection has to prove its engine (startup through the token or
+#: scramble check) before it is cut: a half-open login holds a slot this long at most
+PRE_PROOF_TIMEOUT = 5.0
+
+#: Logins one proven engine may have in progress at once, so one tenant's
+#: logins cannot hold every slot another's need
+MAX_ENGINE_LOGINS = 32
+
+#: The largest root certificate a connection may carry (PEM text)
+MAX_ROOTCERT = 64 * 1024
+
+#: How many revoked engines and forgotten controls the lane remembers, to
+#: refuse a login that was in progress when one of them was cut
+_CUTS_KEPT = 10_000
 
 # =============================================================================
 # REFUSALS
@@ -152,7 +172,12 @@ class TlsPolicy:
 
     @classmethod
     def for_upstream(
-        cls, host: str, addresses: Iterable[IPAddress], sslmode: Optional[str], hosted: bool
+        cls,
+        host: str,
+        addresses: Iterable[IPAddress],
+        sslmode: Optional[str],
+        hosted: bool,
+        rootcert: Optional[str] = None,
     ) -> 'TlsPolicy':
         """
         The policy for one upstream (R75; D5).
@@ -161,42 +186,58 @@ class TlsPolicy:
         ``verify-full``, whatever the connection says: plaintext to a public
         host is refused. Otherwise (a private upstream, or any upstream on
         OSS) the connection's ``sslmode`` holds, ``prefer`` when it names none.
+        ``allow`` asks for TLS first, as ``prefer`` does (the safer order).
+
+        A connection's ``sslrootcert`` (PEM) is trusted IN ADDITION to the
+        system's roots where the certificate is checked (``verify-ca``,
+        ``verify-full``): a provider's own CA (RDS, Cloud SQL, Supabase).
 
         Args:
             host: The connection's host, as written (checked against the certificate under ``verify-full``).
             addresses: The checked addresses it resolved to.
             sslmode: The connection's ``sslmode`` field, or None.
             hosted: True on the hosted (SaaS) server.
+            rootcert: The connection's ``sslrootcert`` field (PEM), or None.
 
         Returns:
             The policy.
 
         Raises:
-            LoginRefused: ``bad_sslmode`` for a value that is no sslmode.
+            LoginRefused: ``bad_sslmode`` for a value that is no sslmode,
+                ``bad_sslrootcert`` for a root certificate that does not load.
         """
         mode = sslmode or 'prefer'
         if mode not in SSLMODES:
             raise LoginRefused('bad_sslmode', f"The connection's sslmode {mode!r} is not one of {', '.join(SSLMODES)}")
         if hosted and any(address.is_global for address in addresses):
             mode = 'verify-full'
-        return cls(mode, _context(mode), host if mode != 'disable' else None)
+        return cls(mode, _context(mode, rootcert), host if mode != 'disable' else None)
 
 
-def _context(mode: str) -> Optional[ssl.SSLContext]:
+def _context(mode: str, rootcert: Optional[str] = None) -> Optional[ssl.SSLContext]:
     """
     The SSL context for one sslmode.
 
     Args:
         mode: One of :data:`SSLMODES`.
+        rootcert: PEM certificates trusted beside the system's roots, where the certificate is checked.
 
     Returns:
         ``verify-full``: the default context, the certificate and its name
         checked. ``verify-ca``: the certificate checked, not its name. The
         others that use TLS: encryption with no check. ``disable``: None.
+
+    Raises:
+        LoginRefused: ``bad_sslrootcert`` when the root certificate does not load.
     """
     if mode == 'disable':
         return None
     context = ssl.create_default_context()
+    if rootcert and mode in ('verify-ca', 'verify-full'):
+        problem = rootcert_problem(rootcert)
+        if problem is not None:
+            raise LoginRefused('bad_sslrootcert', problem)
+        context.load_verify_locations(cadata=rootcert)
     if mode == 'verify-full':
         return context
     context.check_hostname = False
@@ -277,6 +318,14 @@ class LoginLane:
         self._connect_timeout = connect_timeout
         self._by_engine: Dict[str, Set[asyncio.StreamWriter]] = {}
         self._by_control: Dict[str, Set[asyncio.StreamWriter]] = {}
+        # Revocations, by epoch: a login records the epoch before its engine
+        # is proven, and track() refuses it if its engine or control was cut since
+        self._epoch = 0
+        self._cut_engine: Dict[str, int] = {}
+        self._cut_control: Dict[str, int] = {}
+        # Logins in progress: not yet proven (all listeners), and per proven engine
+        self._pending = 0
+        self._engine_logins: Dict[str, int] = {}
 
     # -------------------------------------------------------------------------
     # The engine
@@ -405,6 +454,10 @@ class LoginLane:
         if not login_user or not login_password:
             what = 'read-only user' if missing == 'no_read_user' else 'user and password'
             raise LoginRefused(missing, f'The {name} connection has no {what}')
+        # A NUL ends a field in both wire protocols: in the user it would start
+        # a parameter of its own (replication=database), so none is sent
+        if '\x00' in login_user or '\x00' in login_password:
+            raise LoginRefused('bad_login', f"The {name} connection's user or password holds a NUL character")
 
         # Step 5: where: the connection's host and port, resolved once through
         # the destination check, on the worker pool (a DNS lookup blocks)
@@ -420,8 +473,10 @@ class LoginLane:
         except DestinationRefused as error:
             raise LoginRefused('bad_destination', str(error)) from None
 
-        # Step 6: the TLS policy for the hop
-        tls = TlsPolicy.for_upstream(host, addresses, grant.value('sslmode'), self._hosted)
+        # Step 6: the TLS policy for the hop, with the connection's own root
+        # certificate (in this login's context only, never a shared one)
+        rootcert = grant.value('sslrootcert') or None
+        tls = TlsPolicy.for_upstream(host, addresses, grant.value('sslmode'), self._hosted, rootcert)
         return grant, Upstream(
             protocol=protocol,
             host=host,
@@ -468,18 +523,83 @@ class LoginLane:
     # Sessions
     # -------------------------------------------------------------------------
 
-    def track(self, engine_id: str, control_id: str, *writers: asyncio.StreamWriter) -> Callable[[], None]:
+    def epoch(self) -> int:
+        """
+        The revocation epoch now: a login takes it BEFORE its engine is proven and hands it to :meth:`track`.
+
+        Returns:
+            A number that grows with every :meth:`close_engine` and :meth:`close_control`.
+        """
+        return self._epoch
+
+    @contextlib.contextmanager
+    def pending_login(self) -> Iterator[None]:
+        """
+        Hold one of the :data:`MAX_PENDING_LOGINS` slots while a connection proves its engine.
+
+        Raises:
+            LoginRefused: ``busy`` when every slot is taken.
+        """
+        if self._pending >= MAX_PENDING_LOGINS:
+            raise LoginRefused('busy', 'Too many logins are in progress; try again')
+        self._pending += 1
+        try:
+            yield
+        finally:
+            self._pending -= 1
+
+    @contextlib.contextmanager
+    def engine_login(self, engine_id: str) -> Iterator[None]:
+        """
+        Hold one of a proven engine's :data:`MAX_ENGINE_LOGINS` slots for the rest of its login.
+
+        Args:
+            engine_id: The engine the login was proven to come from.
+
+        Raises:
+            LoginRefused: ``busy`` when the engine already has that many logins in progress.
+        """
+        held = self._engine_logins.get(engine_id, 0)
+        if held >= MAX_ENGINE_LOGINS:
+            raise LoginRefused('busy', 'This engine has too many logins in progress; try again')
+        self._engine_logins[engine_id] = held + 1
+        try:
+            yield
+        finally:
+            left = self._engine_logins.get(engine_id, 1) - 1
+            if left > 0:
+                self._engine_logins[engine_id] = left
+            else:
+                self._engine_logins.pop(engine_id, None)
+
+    def track(
+        self, engine_id: str, control_id: str, *writers: asyncio.StreamWriter, since: Optional[int] = None
+    ) -> Callable[[], None]:
         """
         Register a session's sockets, so a revocation or the end of a hold closes them.
+
+        A login in progress is not yet tracked, so a revocation in that window
+        would miss it: with ``since`` (the :meth:`epoch` taken before the
+        engine was proven), a login whose engine or control was cut since is
+        refused here and its sockets are aborted.
 
         Args:
             engine_id: The engine the session belongs to.
             control_id: The control its label names.
             writers: Both sides' writers.
+            since: The epoch the login began at.
 
         Returns:
             The call that unregisters them, for the session's own close.
+
+        Raises:
+            LoginRefused: ``revoked`` when the engine or the control was cut since ``since``.
         """
+        if since is not None and (
+            self._cut_engine.get(engine_id, -1) > since or self._cut_control.get(control_id, -1) > since
+        ):
+            _abort(writers)
+            raise LoginRefused('revoked', "The connection's access was withdrawn during the login")
         for table, key in ((self._by_engine, engine_id), (self._by_control, control_id)):
             table.setdefault(key, set()).update(writers)
 
@@ -501,6 +621,7 @@ class LoginLane:
         Args:
             engine_id: The engine's id.
         """
+        self._mark(self._cut_engine, engine_id)
         self._cut(self._by_engine.pop(engine_id, set()), self._by_control)
 
     def close_control(self, control_id: str) -> None:
@@ -510,7 +631,22 @@ class LoginLane:
         Args:
             control_id: The control's id (``=control/<hex>``).
         """
+        self._mark(self._cut_control, control_id)
         self._cut(self._by_control.pop(control_id, set()), self._by_engine)
+
+    def _mark(self, cuts: Dict[str, int], key: str) -> None:
+        """
+        Record a cut at a new epoch, for logins in progress; the oldest records go past :data:`_CUTS_KEPT`.
+
+        Args:
+            cuts: The engines' or the controls' records.
+            key: The engine's or the control's id.
+        """
+        self._epoch += 1
+        cuts.pop(key, None)
+        cuts[key] = self._epoch
+        while len(cuts) > _CUTS_KEPT:
+            del cuts[next(iter(cuts))]
 
     def open_sessions(self) -> int:
         """The number of sockets tracked, for tests and the status."""
@@ -570,6 +706,50 @@ def _host_and_port(origin: str, protocol: str, name: str) -> Tuple[str, int]:
     return parts.hostname, port
 
 
+def rootcert_problem(value: Any) -> Optional[str]:
+    """
+    What is wrong with a connection's root certificate (``sslrootcert``), or None when it loads.
+
+    The one check, made when a connection is saved (so the form refuses a bad
+    one) and again when a login builds its TLS context.
+
+    Args:
+        value: The field's value.
+
+    Returns:
+        A sentence naming the field, never its value; None for PEM text of at
+        most :data:`MAX_ROOTCERT` bytes holding at least one certificate.
+    """
+    if not isinstance(value, str):
+        return 'sslrootcert is the PEM text of one or more certificates'
+    if len(value) > MAX_ROOTCERT:
+        return f'sslrootcert is over {MAX_ROOTCERT // 1024} KB'
+    try:
+        ssl.create_default_context().load_verify_locations(cadata=value)
+    except (ssl.SSLError, ValueError):
+        return 'sslrootcert is not the PEM text of a certificate'
+    return None
+
+
+def buffered(reader: asyncio.StreamReader) -> int:
+    """
+    The bytes a stream has read and not yet handed out.
+
+    Before a STARTTLS upgrade (``start_tls``) this must be 0: asyncio keeps
+    the reader's buffer across the upgrade, so a byte read before it would be
+    handed out afterwards as if TLS had protected it (an on-path attacker
+    appending a plaintext answer, CVE-2021-23222's class). There is no public
+    way to see the buffer, so this reads asyncio's own.
+
+    Args:
+        reader: The stream about to be upgraded.
+
+    Returns:
+        The number of buffered bytes.
+    """
+    return len(getattr(reader, '_buffer', b''))
+
+
 def is_loopback(peer: Optional[str]) -> bool:
     """
     Whether a connection comes from this machine (IPv4, IPv6 or IPv4-mapped loopback).
@@ -604,6 +784,10 @@ def is_ip_literal(host: str) -> bool:
 
 __all__: List[str] = [
     'CONNECT_TIMEOUT',
+    'MAX_ENGINE_LOGINS',
+    'MAX_PENDING_LOGINS',
+    'MAX_ROOTCERT',
+    'PRE_PROOF_TIMEOUT',
     'LOGIN_TIERS',
     'LOGIN_TIER_REFUSAL',
     'READ_SCOPE',
@@ -614,6 +798,8 @@ __all__: List[str] = [
     'LoginRefused',
     'TlsPolicy',
     'Upstream',
+    'buffered',
     'is_ip_literal',
+    'rootcert_problem',
     'is_loopback',
 ]

@@ -57,7 +57,7 @@ BEARER = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}
 SECRET_FIELDS = frozenset({'apikey', 'token', 'signing', 'password', 'readPassword'})
 
 #: A login type's fields, as the shared database fields name them (its scopes field aside).
-LOGIN_FIELDS = ('host', 'port', 'user', 'password', 'readUser', 'readPassword', 'sslmode')
+LOGIN_FIELDS = ('host', 'port', 'user', 'password', 'readUser', 'readPassword', 'sslmode', 'sslrootcert')
 
 #: The login placement every test login type uses.
 LOGIN = [{'type': 'login', 'user': '$user', 'password': '$password'}]

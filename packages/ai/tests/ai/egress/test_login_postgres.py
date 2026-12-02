@@ -42,6 +42,7 @@ import asyncio
 import base64
 import contextlib
 import datetime
+import gc
 import hashlib
 import hmac
 import io
@@ -55,26 +56,42 @@ import ssl
 import struct
 import subprocess
 import sys
+import threading
 import time
 from types import SimpleNamespace
-from typing import Dict, List, Optional, Tuple
+from typing import Awaitable, Callable, Dict, List, Optional, Tuple
 
 import pytest
 
 from ai.egress.core import ProxyCore
 from ai.egress.identity import EngineRef, Grant
 from ai.egress.label import Label, parse_label
-from ai.egress.login.lane import LoginLane, LoginRefused, TlsPolicy, Upstream
+from ai.egress.login import postgres
+from ai.egress.login.lane import (
+    MAX_ENGINE_LOGINS,
+    MAX_PENDING_LOGINS,
+    LoginLane,
+    LoginRefused,
+    TlsPolicy,
+    Upstream,
+)
 from ai.egress.login.postgres import (
+    BUSY_SQLSTATE,
     CANCEL_REQUEST,
     GSSENC_REQUEST,
     LOGIN_FAILED,
+    MAX_DERIVATIONS,
+    MAX_SCRAM_ITERATIONS,
+    PRE_PROOF_CUT,
     PROTOCOL_3_0,
+    SCRAM_TOO_COSTLY,
     SSL_REQUEST,
     PostgresTerminator,
 )
 
 TOKEN = 'rr-engine-token-' + 'Q7x' * 14
+OTHER_TOKEN = 'rr-engine-token-' + 'W4m' * 14
+OTHER_ENGINE = 'engine-2'
 UPSTREAM_USER = 'realuser_writer'
 UPSTREAM_PASSWORD = 'upstream-Pa55word-' + 'K9z' * 6
 ENGINE = 'engine-1'
@@ -174,7 +191,8 @@ class FakePostgres:
     SCRAM's end), ``refuse`` (an ErrorResponse naming the user),
     ``refuse-after-ok`` (one after AuthenticationOk), ``gss`` (a method the
     lane does not speak) or ``close`` (gone after the startup). ``tls`` is
-    None (answers ``N``), a server context, or ``stuff`` (bytes after ``S``).
+    None (answers ``N``), a server context, or bytes (sent right after ``S``,
+    before any handshake).
     ``refusal`` replaces the two refuse modes' ErrorResponse fields.
     """
 
@@ -187,8 +205,10 @@ class FakePostgres:
         tls=None,
         refuse_text: Optional[str] = None,
         refusal: Optional[List[Tuple[str, str]]] = None,
+        iterations: int = 4096,
     ) -> None:
         self.auth = auth
+        self.iterations = iterations
         self.password = password
         self.key = key
         self.tls = tls
@@ -232,8 +252,8 @@ class FakePostgres:
                 self.ssl_requests += 1
                 if self.tls is None:
                     writer.write(b'N')
-                elif self.tls == 'stuff':
-                    writer.write(b'S' + message(b'Z', b'I'))
+                elif isinstance(self.tls, bytes):
+                    writer.write(b'S' + self.tls)
                     await writer.drain()
                     await reader.read()
                     return
@@ -322,7 +342,7 @@ class FakePostgres:
 
         # the challenge
         nonce = client_nonce + base64.b64encode(os.urandom(18)).decode()
-        salt, iterations = os.urandom(16), 4096
+        salt, iterations = os.urandom(16), self.iterations
         server_first = f'r={nonce},s={base64.b64encode(salt).decode()},i={iterations}'
         writer.write(message(b'R', struct.pack('!i', 11) + server_first.encode()))
         await writer.drain()
@@ -358,6 +378,13 @@ class FakePostgres:
 
 
 class FakeLane(LoginLane):
+    """
+    The test's engine and grant answers; the real open, epoch, track, close and login slots.
+
+    ``on_authorize(lane, engine)`` runs inside authorize, before it answers:
+    a gate, or a revocation in the middle of a login.
+    """
+
     def __init__(
         self,
         port: int,
@@ -366,6 +393,8 @@ class FakeLane(LoginLane):
         tls: Optional[TlsPolicy] = None,
         refusal: Optional[Exception] = None,
         ports: Optional[Dict[str, int]] = None,
+        tokens: Optional[Dict[str, str]] = None,
+        on_authorize: Optional[Callable[['FakeLane', EngineRef], Awaitable[None]]] = None,
     ) -> None:
         super().__init__(None, None, allow_private=True, hosted=False, connect_timeout=2.0)  # type: ignore[arg-type]
         self.port = port
@@ -373,17 +402,21 @@ class FakeLane(LoginLane):
         self.tls = tls or TlsPolicy('disable')
         self.refusal = refusal
         self.ports = ports or {}
+        self.tokens = tokens or {TOKEN: ENGINE}
+        self.on_authorize = on_authorize
         self.logins: List[Tuple[str, str, str, str]] = []
         self.peers: List[Optional[str]] = []
 
     async def engine_by_token(self, token, peer):
         self.peers.append(peer)
-        if token != TOKEN:
+        if token not in self.tokens:
             raise LoginRefused('unknown_engine', 'The calling engine is not one of this server')
-        return EngineRef(ENGINE)
+        return EngineRef(self.tokens[token])
 
     async def authorize(self, protocol, user, database, engine):
         self.logins.append((protocol, user, database, engine.engine_id))
+        if self.on_authorize is not None:
+            await self.on_authorize(self, engine)
         if self.refusal is not None:
             raise self.refusal
         port = self.ports.get(database, self.port)
@@ -404,17 +437,23 @@ class FakeLane(LoginLane):
             password=self.password,
             database=database,
             tls=self.tls,
-            engine_id=ENGINE,
+            engine_id=engine.engine_id,
             control_id=CONTROL_ID,
         )
         return grant, upstream
 
 
 @contextlib.asynccontextmanager
-async def stack(server: Optional[FakePostgres] = None, *, login_timeout: float = 5.0, **lane_options):
+async def stack(
+    server: Optional[FakePostgres] = None,
+    *,
+    login_timeout: float = 5.0,
+    pre_proof_timeout: float = 5.0,
+    **lane_options,
+):
     server = await (server or FakePostgres()).start()
     lane = FakeLane(server.port, **lane_options)
-    terminator = PostgresTerminator(lane, login_timeout=login_timeout)
+    terminator = PostgresTerminator(lane, login_timeout=login_timeout, pre_proof_timeout=pre_proof_timeout)
     listener = await asyncio.start_server(terminator.handle, '127.0.0.1', 0)
     try:
         yield SimpleNamespace(
@@ -968,12 +1007,15 @@ def test_prefer_falls_back_to_plain_when_the_database_says_n():
     run(scenario())
 
 
-def test_bytes_between_s_and_the_handshake_are_refused():
+@pytest.mark.parametrize('stuffed', [message(b'Z', b'I'), b'Z'])
+def test_bytes_between_s_and_the_handshake_are_refused(stuffed):
+    # any byte the lane's buffered() sees before start_tls refuses the login, a whole message or one byte
     async def scenario():
-        async with stack(FakePostgres(tls='stuff'), tls=unverified('require')) as s:
+        async with stack(FakePostgres(tls=stuffed), tls=unverified('require')) as s:
             _, writer, messages = await node_login(s.port)
             assert error_of(messages)['C'] == '28000'
-            assert s.server.startups == []
+            assert error_of(messages)['M'] == 'The database sent data before its TLS handshake'
+            assert s.server.startups == [] and s.server.tls_sessions == 0
             writer.close()
 
     run(scenario())
@@ -1157,9 +1199,219 @@ def test_close_control_cuts_a_session_mid_login():
     run(scenario())
 
 
+@pytest.mark.parametrize('cut', ['engine', 'control'])
+def test_a_revocation_during_the_login_refuses_it(cut, caplog):
+    # the cut lands after the engine's proof and before the session is tracked:
+    # the epoch taken before the proof catches it when track() is called
+    caplog.set_level(logging.INFO)
+
+    async def revoke(lane, engine):
+        if cut == 'engine':
+            lane.close_engine(engine.engine_id)
+        else:
+            lane.close_control(CONTROL_ID)
+
+    async def scenario():
+        async with stack(on_authorize=revoke) as s:
+            _, writer, messages = await node_login(s.port)
+            # the lane cut both sockets in track(): no AuthenticationOk, nothing relayed
+            assert (b'R', struct.pack('!i', 0)) not in messages
+            assert messages[-1][0] == b'EOF' or error_of(messages)['C'] == '28000'
+            assert s.server.startups == []
+            await eventually(lambda: s.lane.open_sessions() == 0 and s.server.ended == 1)
+            assert s.terminator.open_cancels() == 0
+            writer.close()
+
+            # a login that begins after the cut is not caught by it
+            s.lane.on_authorize = None
+            _, writer, messages = await node_login(s.port)
+            assert logged_in(messages)
+            writer.close()
+
+    run(scenario())
+    assert any('(revoked)' in record.getMessage() for record in caplog.records)
+
+
+# =============================================================================
+# SCRAM'S COST
+# =============================================================================
+
+
+def test_scram_over_the_iteration_cap_is_refused_with_nothing_derived(monkeypatch):
+    derived = []
+    monkeypatch.setattr(postgres, '_pbkdf2', lambda *args: derived.append(args[3]) or hashlib.pbkdf2_hmac(*args))
+    assert SCRAM_TOO_COSTLY == (
+        'the database asks for more than 1,000,000 SCRAM iterations, the most the login lane derives'
+    )
+
+    async def scenario():
+        async with stack(FakePostgres('scram', iterations=MAX_SCRAM_ITERATIONS + 1)) as s:
+            started = asyncio.get_running_loop().time()
+            _, writer, messages = await node_login(s.port)
+            assert error_of(messages) == {'S': 'FATAL', 'V': 'FATAL', 'C': '28000', 'M': SCRAM_TOO_COSTLY}
+            assert asyncio.get_running_loop().time() - started < 2
+            writer.close()
+
+    run(scenario())
+    assert derived == []
+
+
+def test_scram_at_the_iteration_cap_is_derived(monkeypatch):
+    derived = []
+    monkeypatch.setattr(postgres, '_pbkdf2', lambda *args: derived.append(args[3]) or hashlib.pbkdf2_hmac(*args))
+
+    async def scenario():
+        async with stack(FakePostgres('scram', iterations=MAX_SCRAM_ITERATIONS)) as s:
+            _, writer, messages = await node_login(s.port)
+            assert logged_in(messages)
+            writer.close()
+
+    run(scenario())
+    assert derived == [MAX_SCRAM_ITERATIONS]
+
+
+def test_at_most_four_derivations_run_at_once(monkeypatch):
+    lock = threading.Lock()
+    running, peak = [0], [0]
+
+    def slow(*args):
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        time.sleep(0.3)
+        with lock:
+            running[0] -= 1
+        return hashlib.pbkdf2_hmac(*args)
+
+    monkeypatch.setattr(postgres, '_pbkdf2', slow)
+
+    async def scenario():
+        async with stack(FakePostgres('scram')) as s:
+            logins = await asyncio.gather(*(node_login(s.port) for _ in range(MAX_DERIVATIONS + 1)))
+            assert all(logged_in(messages) for _, _, messages in logins)
+            for _, writer, _ in logins:
+                writer.close()
+
+    run(scenario())
+    assert MAX_DERIVATIONS == 4 and peak[0] == MAX_DERIVATIONS
+
+
+# =============================================================================
+# LOGIN SLOTS
+# =============================================================================
+
+
+def test_the_129th_pending_login_is_refused_at_once():
+    async def scenario():
+        async with stack(login_timeout=30, pre_proof_timeout=30) as s:
+            # 128 connections that never send a startup: every pending slot held
+            held = [await asyncio.open_connection('127.0.0.1', s.port) for _ in range(MAX_PENDING_LOGINS)]
+            await eventually(lambda: s.lane._pending == MAX_PENDING_LOGINS)
+
+            started = asyncio.get_running_loop().time()
+            _, writer, messages = await node_login(s.port)
+            assert error_of(messages)['C'] == BUSY_SQLSTATE
+            assert asyncio.get_running_loop().time() - started < 1
+            assert s.lane.peers == []
+            writer.close()
+
+            # the slots come back with their connections
+            for _, held_writer in held:
+                held_writer.close()
+            await eventually(lambda: s.lane._pending == 0)
+            _, writer, messages = await node_login(s.port)
+            assert logged_in(messages)
+            writer.close()
+
+    run(scenario())
+
+
+@pytest.mark.parametrize('sends', ['nothing', 'a startup but no password'])
+def test_a_connection_that_does_not_prove_its_engine_in_time_is_cut(sends):
+    async def scenario():
+        async with stack(pre_proof_timeout=0.2) as s:
+            reader, writer = await asyncio.open_connection('127.0.0.1', s.port)
+            if sends != 'nothing':
+                writer.write(startup({'user': LOGIN_USER, 'database': 'appdb'}))
+                assert (await read_message(reader)) == (b'R', struct.pack('!i', 3))
+            kind, body = await read_message(reader)
+            assert kind == b'E'
+            assert fields_of(body)['C'] == '08P01' and fields_of(body)['M'] == PRE_PROOF_CUT
+            assert await read_to_end(reader) == b''
+            assert s.lane._pending == 0 and s.lane.peers == []
+            writer.close()
+
+    run(scenario())
+
+
+def test_one_engine_holds_at_most_32_logins_while_another_engines_passes():
+    async def scenario():
+        gate = asyncio.Event()
+
+        async def hold(lane, engine):
+            if engine.engine_id == ENGINE:
+                await gate.wait()
+
+        tokens = {TOKEN: ENGINE, OTHER_TOKEN: OTHER_ENGINE}
+        async with stack(login_timeout=30, tokens=tokens, on_authorize=hold) as s:
+            # 32 logins of one engine, each held in authorize with its engine slot
+            held = [asyncio.ensure_future(node_login(s.port)) for _ in range(MAX_ENGINE_LOGINS)]
+            await eventually(lambda: len(s.lane.logins) == MAX_ENGINE_LOGINS)
+
+            # the 33rd of that engine: refused at once, after its proof and before any grant
+            _, writer, messages = await node_login(s.port)
+            assert error_of(messages)['C'] == BUSY_SQLSTATE
+            assert len(s.lane.logins) == MAX_ENGINE_LOGINS
+            writer.close()
+
+            # another engine's login passes meanwhile
+            _, writer, messages = await node_login(s.port, token=OTHER_TOKEN)
+            assert logged_in(messages)
+            writer.close()
+
+            # the held logins finish once let go
+            gate.set()
+            for _, held_writer, held_messages in await asyncio.gather(*held):
+                assert logged_in(held_messages)
+                held_writer.close()
+
+    run(scenario())
+
+
 # =============================================================================
 # SECRETS
 # =============================================================================
+
+
+def test_no_secret_outlives_the_login():
+    async def scenario():
+        async with stack(FakePostgres('cleartext')) as s:
+            _, writer, messages = await node_login(s.port)
+            assert logged_in(messages) and s.server.passwords == [UPSTREAM_PASSWORD]
+
+            # the live session, relaying: neither secret is held by it
+            gc.collect()
+            sessions = [
+                found
+                for found in gc.get_objects()
+                if isinstance(found, postgres._Session)
+                and found.upstream is not None
+                and found.upstream.port == s.server.port
+            ]
+            assert len(sessions) == 1
+            session = sessions[0]
+            assert session.secrets == [] and session.upstream.password == ''
+            assert all(value not in (TOKEN, UPSTREAM_PASSWORD) for value in vars(session).values())
+
+            # nor by the cancel map, whose entry still reaches the session
+            assert [target.password for target in s.terminator._cancels.values()] == ['']
+            reader, cancel = await asyncio.open_connection('127.0.0.1', s.port)
+            cancel.write(struct.pack('!IIII', 16, CANCEL_REQUEST, *s.server.key))
+            assert await read_to_end(reader) == b''
+            await eventually(lambda: s.server.cancels == [s.server.key])
+            writer.close()
+
+    run(scenario())
 
 
 def test_the_token_and_the_password_appear_in_no_log_and_no_error(caplog):

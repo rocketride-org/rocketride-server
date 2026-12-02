@@ -987,8 +987,8 @@ TEST_CASE("store::Services::credentialTypes") {
 
     SECTION("the shared login types load: PostgreSQL, MySQL and MariaDB") {
         const std::vector<const char *> paths{
-            "host",     "port",         "user",    "password",
-            "readUser", "readPassword", "sslmode", "scopes"};
+            "host",     "port",         "user",    "password",    "readUser",
+            "readPassword", "sslmode", "sslrootcert", "scopes"};
         for (const auto *name : {"postgres", "mysql", "mariadb"}) {
             INFO(name);
             REQUIRE(types->isMember(name));

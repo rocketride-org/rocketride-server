@@ -58,7 +58,14 @@ import pytest
 from ai.egress.identity import EngineRef, Grant
 from ai.egress.label import Label
 from ai.egress.login import mysql as terminator_module
-from ai.egress.login.lane import LoginLane, LoginRefused, TlsPolicy, Upstream
+from ai.egress.login.lane import (
+    MAX_ENGINE_LOGINS,
+    MAX_PENDING_LOGINS,
+    LoginLane,
+    LoginRefused,
+    TlsPolicy,
+    Upstream,
+)
 from ai.egress.login.mysql import PROXY_CAPS, UPSTREAM_REFUSED, MySqlTerminator, scramble_check
 
 try:
@@ -88,6 +95,8 @@ needs_cryptography = pytest.mark.skipif(not HAVE_CRYPTOGRAPHY, reason='cryptogra
 TOKEN = 'per-launch-token-5d1c0e7b9a'
 DIGEST = hashlib.sha256(TOKEN.encode()).digest()
 ENGINE_ID = 'engine-1'
+OTHER_TOKEN = 'per-launch-token-of-engine-2'
+OTHER_ENGINE_ID = 'engine-2'
 CONTROL = '0123456789abcdef0123456789abcdef'
 CONTROL_ID = f'=control/{CONTROL}'
 LOGIN_USER = 'mysql/' + str(Label(CONTROL, 'db_node', ('write',)))
@@ -120,6 +129,7 @@ CONNECT_ATTRS = 0x100000
 LENENC_AUTH = 0x200000
 SESSION_TRACK = 0x800000
 DEPRECATE_EOF = 0x1000000
+ZSTD = 0x4000000
 
 #: What a MySQL 8 server offers: every bit below 2^27
 SERVER_CAPS = 0x07FFFFFF
@@ -156,7 +166,8 @@ def test_the_proxy_caps_are_the_designs_list():
         | LENENC_AUTH
         | DEPRECATE_EOF
     )
-    assert not PROXY_CAPS & (SSL_FLAG | COMPRESS | LOCAL_FILES | SESSION_TRACK)
+    assert not PROXY_CAPS & (SSL_FLAG | COMPRESS | ZSTD | LOCAL_FILES | SESSION_TRACK)
+    assert SERVER_CAPS & COMPRESS and SERVER_CAPS & ZSTD  # the stand-in database offers both
 
 
 # =============================================================================
@@ -407,12 +418,17 @@ class Wire:
             return await self.reader.readexactly(count)
         while len(self._plain) < count:
             try:
-                self._plain += self.tls.read(65536)
+                chunk = self.tls.read(65536)
             except ssl.SSLWantReadError:
                 await self._flush()
                 await self._feed()
+                continue
             except ssl.SSLZeroReturnError:
-                raise asyncio.IncompleteReadError(bytes(self._plain), count) from None
+                chunk = b''
+            if not chunk:
+                # the peer's close_notify: read() gives b'' from here on
+                raise asyncio.IncompleteReadError(bytes(self._plain), count)
+            self._plain += chunk
         out = bytes(self._plain[:count])
         del self._plain[:count]
         return out
@@ -450,6 +466,10 @@ class FakeMySql:
     (caching_sha2 greeting, then a switch to native), ``ed25519`` (a switch to
     a plugin the lane does not speak), ``greet_error`` (``error`` for a
     greeting), ``reject`` (``error`` answering the handshake response).
+
+    inject: a plaintext OK sent in the clear around STARTTLS: ``greeting``
+    (in the greeting's own write) or ``after_request`` (once the SSLRequest
+    has arrived, before TLS).
     """
 
     auth: str = 'fast'
@@ -459,8 +479,10 @@ class FakeMySql:
     password: str = DB_PASSWORD
     status: int = SERVER_STATUS
     error: Tuple[int, Optional[str], str] = (1040, '08004', 'Too many connections')
+    inject: Optional[str] = None
     seen: List[Dict[str, Any]] = field(default_factory=list)
     queries: List[bytes] = field(default_factory=list)
+    commands: List[int] = field(default_factory=list)
     quits: int = 0
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -482,11 +504,17 @@ class FakeMySql:
         caps = self.caps if self.tls is not None else self.caps & ~SSL_FLAG
         nonce = server_nonce()
         plugin = NATIVE if self.auth == 'native' else CACHING_SHA2
-        writer.write(frame(0, greeting_packet('8.0.36-fake', caps, nonce, plugin)))
+        greeting = frame(0, greeting_packet('8.0.36-fake', caps, nonce, plugin))
+        if self.inject == 'greeting':
+            greeting += frame(2, ok_packet(self.status))
+        writer.write(greeting)
         await writer.drain()
         seq, payload = await read_packet(reader)
         seen: Dict[str, Any] = {'tls': False}
         if len(payload) == 32 and struct.unpack_from('<I', payload)[0] & SSL_FLAG:
+            if self.inject == 'after_request':
+                writer.write(frame(2, ok_packet(self.status)))
+                await writer.drain()
             await writer.start_tls(self.tls)
             seen['tls'] = True
             seq, payload = await read_packet(reader)
@@ -550,6 +578,7 @@ class FakeMySql:
         while True:
             _, payload = await read_packet(reader)
             command = payload[:1]
+            self.commands.append(payload[0] if payload else -1)
             if command == b'\x01':
                 self.quits += 1
                 return
@@ -573,7 +602,13 @@ class FakeMySql:
 
 
 class FakeLane(LoginLane):
-    """The real open() and session table; the engine check and the grant are stand-ins."""
+    """
+    The real open(), login slots, revocation epochs and session table; the engine check and the grant are stand-ins.
+
+    A test can park logins at a gate: in ``authorize`` (before the grant) or
+    in ``open`` (once the database's socket is connected), for every engine
+    or the ones named.
+    """
 
     def __init__(
         self,
@@ -586,9 +621,36 @@ class FakeLane(LoginLane):
         self.upstream = upstream
         self.refusal = refusal
         self.digests = (
-            {ENGINE_ID: DIGEST, 'engine-2': hashlib.sha256(b'other').digest()} if digests is None else digests
+            {ENGINE_ID: DIGEST, OTHER_ENGINE_ID: hashlib.sha256(OTHER_TOKEN.encode()).digest()}
+            if digests is None
+            else digests
         )
         self.authorized: List[Tuple[str, str, str, str]] = []
+        self.gate: Optional[asyncio.Event] = None
+        self.gate_in: Optional[str] = None
+        self.gated_engines: Optional[set] = None
+        self.waiting = 0
+
+    def park(self, where: str, engines: Optional[set] = None) -> asyncio.Event:
+        """Park logins at a gate; set the event to let them on."""
+        self.gate, self.gate_in, self.gated_engines = asyncio.Event(), where, engines
+        return self.gate
+
+    async def _at_gate(self, where: str, engine_id: str) -> None:
+        if self.gate is None or self.gate_in != where:
+            return
+        if self.gated_engines is not None and engine_id not in self.gated_engines:
+            return
+        self.waiting += 1
+        try:
+            await self.gate.wait()
+        finally:
+            self.waiting -= 1
+
+    async def open(self, upstream: Upstream) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        streams = await super().open(upstream)
+        await self._at_gate('open', upstream.engine_id)
+        return streams
 
     async def engine_by_check(self, peer: Optional[str], check: Callable[[bytes], bool]) -> EngineRef:
         # as identity.engine_matching: loopback only, exactly one digest passes
@@ -601,6 +663,7 @@ class FakeLane(LoginLane):
 
     async def authorize(self, protocol: str, user: str, database: str, engine: EngineRef) -> Tuple[Grant, Upstream]:
         self.authorized.append((protocol, user, database, engine.engine_id))
+        await self._at_gate('authorize', engine.engine_id)
         if self.refusal is not None:
             raise self.refusal
         grant = Grant(CONTROL_ID, 'db_node', protocol, f'{protocol}://localhost:{self.upstream.port}', {})
@@ -655,6 +718,7 @@ async def running(
     upstream: Optional[Upstream] = None,
     dead_port: Optional[int] = None,
     login_timeout: Optional[float] = None,
+    pre_proof_timeout: Optional[float] = None,
 ) -> AsyncIterator[Stack]:
     """The stand-in database (unless an upstream is given) and the terminator on its own listener."""
     fake = fake or FakeMySql()
@@ -672,7 +736,11 @@ async def running(
             tls=tls or TlsPolicy('disable'),
         )
     lane = FakeLane(upstream, refusal=refusal)
-    options = {} if login_timeout is None else {'login_timeout': login_timeout}
+    options: Dict[str, float] = {}
+    if login_timeout is not None:
+        options['login_timeout'] = login_timeout
+    if pre_proof_timeout is not None:
+        options['pre_proof_timeout'] = pre_proof_timeout
     terminator = MySqlTerminator(lane, flavor=flavor, **options)
     sessions = Sessions()
     proxy = await asyncio.start_server(sessions.wrap(terminator.handle), '127.0.0.1', 0)
@@ -756,6 +824,26 @@ class RawNode:
         seq, payload = await self.read()
         assert seq == 0
         return parse_greeting(payload)
+
+    async def prove(self, token: str = TOKEN) -> None:
+        """Read the greeting and answer it with the token's fast-auth scramble."""
+        nonce = (await self.greeting())['nonce']
+        await self.send(1, handshake_response(auth=sha2_scramble(token.encode(), nonce)))
+
+    async def log_in(self, token: str = TOKEN) -> None:
+        """A whole login: the proof, the fast-auth success and the OK."""
+        await self.prove(token)
+        assert await self.read() == (2, b'\x01\x03')
+        seq, ok = await self.read()
+        assert seq == 3 and ok[:1] == b'\x00'
+
+    async def ended(self) -> bool:
+        """True once the terminator has closed the connection (nothing more arrives)."""
+        try:
+            await self.read()
+        except (asyncio.IncompleteReadError, ConnectionError):
+            return True
+        return False
 
     def close(self) -> None:
         self.writer.close()
@@ -1054,7 +1142,8 @@ async def test_prefer_goes_plain_to_a_database_without_tls(pki):
 
 
 async def test_the_database_gets_the_drivers_flags_within_proxy_caps_and_its_own():
-    flags = NODE_FLAGS | LOCAL_FILES | COMPRESS | INTERACTIVE | SESSION_TRACK | MULTI_STATEMENTS | DEPRECATE_EOF
+    # both sides offer both compressions (the driver asks, SERVER_CAPS offers): neither is asked
+    flags = NODE_FLAGS | LOCAL_FILES | COMPRESS | ZSTD | INTERACTIVE | SESSION_TRACK | MULTI_STATEMENTS | DEPRECATE_EOF
     fake = FakeMySql()
     async with running(fake) as stack:
         node = await RawNode.open(stack.port)
@@ -1073,7 +1162,7 @@ async def test_the_database_gets_the_drivers_flags_within_proxy_caps_and_its_own
             node.close()
     seen = fake.seen[0]
     assert seen['flags'] == flags & PROXY_CAPS & SERVER_CAPS & ~SSL_FLAG
-    assert not seen['flags'] & (LOCAL_FILES | COMPRESS | INTERACTIVE | SESSION_TRACK)
+    assert not seen['flags'] & (LOCAL_FILES | COMPRESS | ZSTD | INTERACTIVE | SESSION_TRACK)
     assert seen['flags'] & DEPRECATE_EOF and seen['flags'] & MULTI_STATEMENTS
     assert seen['attrs'] == {'_client_name': 'raw', 'program_name': 'test'}
     assert (seen['max_packet'], seen['collation'], seen['database']) == (4096, 33, DATABASE)
@@ -1326,6 +1415,228 @@ async def test_the_lane_cuts_a_live_session(cut):
             assert not stack.lane._by_engine and not stack.lane._by_control
         finally:
             await close(conn)
+
+
+# =============================================================================
+# A CUT DURING THE LOGIN (the revocation epoch)
+# =============================================================================
+
+
+@pytest.mark.parametrize('where', ['authorize', 'open'])
+@pytest.mark.parametrize('cut', ['engine', 'control'])
+async def test_a_cut_during_the_login_refuses_it(where, cut):
+    fake = FakeMySql()
+    async with running(fake) as stack:
+        lane = stack.lane
+        gate = lane.park(where)
+        node = await RawNode.open(stack.port)
+        try:
+            await node.prove()
+            assert await eventually(lambda: lane.waiting == 1)
+
+            # the real lane's cut, while the login is past its proof but not yet tracked
+            if cut == 'engine':
+                lane.close_engine(ENGINE_ID)
+            else:
+                lane.close_control(CONTROL_ID)
+            gate.set()
+
+            seq, error = await node.read()
+            assert seq == 2
+            assert parse_err(error) == (1045, '28000', "The connection's access was withdrawn during the login")
+            assert await node.ended()
+        finally:
+            node.close()
+        assert await stack.sessions.idle()
+        assert lane.open_sessions() == 0
+        assert not lane._by_engine and not lane._by_control
+
+    # nothing reached the database: no handshake response, no command
+    assert fake.seen == [] and fake.commands == []
+
+
+# =============================================================================
+# STARTTLS: NOTHING BUFFERED ACROSS THE UPGRADE
+# =============================================================================
+
+
+@needs_cryptography
+@pytest.mark.parametrize('inject', ['greeting', 'after_request'])
+async def test_plaintext_sent_around_starttls_refuses_the_login(caplog, pki, inject):
+    caplog.set_level(logging.DEBUG)
+    fake = FakeMySql(tls=pki.server_context(), inject=inject)
+    async with running(fake, tls=pki.verify_full()) as stack:
+        node = await RawNode.open(stack.port)
+        try:
+            await node.prove()
+            seq, error = await node.read()
+            assert await node.ended()
+        finally:
+            node.close()
+    errno, sqlstate, message = parse_err(error)
+    assert (seq, errno, sqlstate) == (2, 1045, '28000')
+    if inject == 'greeting':
+        # in the greeting's own write: in the buffer before the upgrade
+        assert message == 'The database sent data before TLS began; the login is refused'
+        assert 'before TLS began' in caplog.text
+    else:
+        # after the SSLRequest: in the buffer (refused the same way), or fed
+        # to the TLS handshake, which fails on it
+        assert message in (
+            'The database sent data before TLS began; the login is refused',
+            'The TLS handshake with the database failed',
+        )
+    # the node got no OK: the ERR was its last packet
+    assert fake.seen == []
+
+
+# =============================================================================
+# THE RELAY READS THE NODE'S FRAMING: COM_CHANGE_USER CLOSES THE SESSION
+# =============================================================================
+
+
+async def test_com_change_user_closes_the_session_and_never_reaches_the_database(caplog):
+    caplog.set_level(logging.DEBUG)
+    fake = FakeMySql()
+    async with running(fake) as stack:
+        node = await RawNode.open(stack.port)
+        try:
+            await node.log_in()
+
+            # commands pass: COM_PING, COM_QUERY
+            await node.send(0, b'\x0e')
+            assert (await node.read())[1][:1] == b'\x00'
+            await node.send(0, b'\x03SET @a = 1')
+            assert (await node.read())[1][:1] == b'\x00'
+
+            # COM_CHANGE_USER: the session ends, nothing of it is sent on
+            await node.send(0, b'\x11' + DB_USER.encode() + b'\0' + bytes([20]) + bytes(20) + b'appdb\0')
+            assert await node.ended()
+        finally:
+            node.close()
+        assert await stack.sessions.idle()
+        assert stack.lane.open_sessions() == 0
+    assert fake.commands == [0x0E, 0x03]
+    assert fake.queries == [b'SET @a = 1']
+    assert 'COM_CHANGE_USER' in caplog.text
+
+
+async def test_a_split_packet_passes_intact_with_0x11_starting_its_continuation():
+    # a COM_QUERY of 16 MiB + 5 bytes: two packets, the second (sequence 1)
+    # starting with 0x11, which is not a command
+    payload = b'\x03SET ' + b'a' * (0xFFFFFF - 5) + b'\x11tail'
+    wire = frame(0, payload)
+    assert wire[:4] == b'\xff\xff\xff\x00'
+    assert wire[4 + 0xFFFFFF : 4 + 0xFFFFFF + 5] == b'\x05\x00\x00\x01\x11'
+    fake = FakeMySql()
+    async with running(fake) as stack:
+        node = await RawNode.open(stack.port)
+        try:
+            await node.log_in()
+            node.writer.write(wire)
+            await node.writer.drain()
+            assert (await asyncio.wait_for(read_packet(node.reader), 30.0))[1][:1] == b'\x00'
+
+            # the next command is read as one again
+            await node.send(0, b'\x0e')
+            assert (await node.read())[1][:1] == b'\x00'
+        finally:
+            node.close()
+    assert fake.queries == [payload[1:]]
+    assert fake.commands == [0x03, 0x0E]
+
+
+# =============================================================================
+# LOGIN SLOTS
+# =============================================================================
+
+
+async def test_the_pending_login_past_the_limit_is_refused_at_once():
+    async with running(pre_proof_timeout=60.0) as stack:
+        holders = []
+        try:
+            # every pending slot held by a connection that never proves its engine
+            for _ in range(MAX_PENDING_LOGINS):
+                holder = await RawNode.open(stack.port)
+                holders.append(holder)
+                await holder.greeting()
+
+            # the next is refused before any greeting: too many connections
+            loop = asyncio.get_running_loop()
+            started = loop.time()
+            late = await RawNode.open(stack.port)
+            try:
+                seq, error = await late.read()
+            finally:
+                late.close()
+            assert loop.time() - started < 2.0
+            assert seq == 0
+            assert parse_err(error) == (1040, '08004', 'Too many logins are in progress; try again')
+        finally:
+            for holder in holders:
+                holder.close()
+        assert await stack.sessions.idle()
+        assert stack.lane._pending == 0
+
+
+async def test_a_silent_client_is_cut_at_the_pre_proof_timeout():
+    async with running(pre_proof_timeout=0.3) as stack:
+        node = await RawNode.open(stack.port)
+        loop = asyncio.get_running_loop()
+        try:
+            await node.greeting()
+            started = loop.time()
+            seq, error = await node.read()
+            assert loop.time() - started < 3.0
+            assert await node.ended()
+        finally:
+            node.close()
+        assert await stack.sessions.idle()
+        assert stack.lane._pending == 0
+    assert seq == 1
+    assert parse_err(error) == (1045, '28000', 'The login did not prove its engine in time')
+
+
+async def test_one_engine_past_its_login_limit_is_refused_while_another_engine_logs_in():
+    async with running() as stack:
+        lane = stack.lane
+        gate = lane.park('authorize', {ENGINE_ID})
+        parked = []
+        try:
+            # every slot of one engine held by a login parked after its proof
+            for _ in range(MAX_ENGINE_LOGINS):
+                node = await RawNode.open(stack.port)
+                parked.append(node)
+                await node.prove()
+            assert await eventually(lambda: lane.waiting == MAX_ENGINE_LOGINS)
+
+            # its next login is refused after the proof, before the grant
+            late = await RawNode.open(stack.port)
+            try:
+                await late.prove()
+                seq, error = await late.read()
+            finally:
+                late.close()
+            assert seq == 2
+            assert parse_err(error) == (1040, '08004', 'This engine has too many logins in progress; try again')
+            assert sum(1 for entry in lane.authorized if entry[3] == ENGINE_ID) == MAX_ENGINE_LOGINS
+
+            # another engine's login passes
+            other = await RawNode.open(stack.port)
+            try:
+                await other.log_in(OTHER_TOKEN)
+            finally:
+                other.close()
+
+            # and the parked ones finish once let on
+            gate.set()
+            for node in parked:
+                assert await node.read() == (2, b'\x01\x03')
+        finally:
+            for node in parked:
+                node.close()
+        assert await stack.sessions.idle()
+        assert not lane._engine_logins
 
 
 # =============================================================================

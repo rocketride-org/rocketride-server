@@ -195,6 +195,7 @@ def test_the_login_types_come_back_resolved():
             'readUser',
             'readPassword',
             'sslmode',
+            'sslrootcert',
             'scopes',
         ]
         # None of the HTTP lane's members

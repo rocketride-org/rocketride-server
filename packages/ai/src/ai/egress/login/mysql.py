@@ -28,6 +28,10 @@ A database node's driver (PyMySQL) connects to the ``mysql`` or ``mariadb``
 listener on loopback and logs in as ``<type>/<label>``, with the engine's
 per-launch token as its password. Toward the node the proxy is the server:
 
+0. Until the engine is proven a connection holds one of the lane's pending
+   login slots, for :data:`~.lane.PRE_PROOF_TIMEOUT` at most; after it, one
+   of its engine's slots until the login ends. Full slots refuse the login
+   as 1040 / ``08004`` (too many connections: drivers and pools retry later).
 1. It greets (protocol 10) with a fixed version, ``8.0.40-rocketride-login``,
    or ``5.5.5-10.6.0-MariaDB-rocketride-login`` on the ``mariadb`` listener
    (the proxy greets before it knows the upstream, D3), a connection id, a
@@ -47,9 +51,13 @@ per-launch token as its password. Toward the node the proxy is the server:
 
 Toward the database the proxy is the client:
 
-5. It opens the connection, reads the greeting, and asks for TLS when the
-   policy wants it and the server offers it (an SSLRequest, then TLS on the
-   same socket). A policy that needs TLS refuses a server without it.
+5. It opens the connection and registers both sockets on the lane, against
+   the revocation epoch taken before the proof: an engine or control cut in
+   between refuses the login. It reads the greeting, and asks for TLS when
+   the policy wants it and the server offers it (an SSLRequest, then TLS on
+   the same socket); bytes buffered at the upgrade refuse the login, since
+   they would be read as if TLS had carried them. A policy that needs TLS
+   refuses a server without it.
 6. Its HandshakeResponse41 carries the driver's flags within
    :data:`PROXY_CAPS` and the server's. A driver flag that shapes the wire
    format (:data:`WIRE_FLAGS`) which the server lacks refuses the login: the
@@ -67,16 +75,18 @@ Toward the database the proxy is the client:
    speaks 4.1) keeps its number with ``HY000``; one with no number reaches
    the node as 1045 / ``28000``.
 8. On the server's OK the node gets the fast-auth success and an OK with the
-   server's status flags, and the proxy relays raw bytes both ways until
-   either side closes. Both sockets are tracked on the lane, so revoking the
-   engine's token or ending the control's hold cuts the session.
+   server's status flags, and the proxy relays both ways until either side
+   closes: the database's bytes raw, the node's packet by packet (their
+   framing read, their bytes unchanged). Both sockets are tracked on the
+   lane, so revoking the engine's token or ending the control's hold cuts
+   the session.
 
-What the lane does not do after the login, because it does not parse the
-command stream:
+After the login:
 
-- ``COM_CHANGE_USER`` is not supported on the lane. It is relayed to the
-  database like any command, which refuses it: the node holds no database
-  password, and its token proves nothing there.
+- ``COM_CHANGE_USER`` is not supported on the lane: it closes the session
+  at once, is logged, and never reaches the database (the node's commands
+  are told apart by their framing, which is why compression is never
+  offered or asked).
 - The database check holds at login only (D1): a later ``USE`` or
   ``COM_INIT_DB`` reaches the database unchecked; the database user's own
   grants are the boundary.
@@ -102,7 +112,8 @@ import struct
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Tuple
 
-from .lane import LoginLane, LoginRefused, Upstream
+from ..identity import EngineRef
+from .lane import PRE_PROOF_TIMEOUT, LoginLane, LoginRefused, Upstream, buffered
 
 _log = logging.getLogger(__name__)
 
@@ -129,6 +140,11 @@ CLIENT_CONNECT_ATTRS = 0x00100000
 CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA = 0x00200000
 CLIENT_SESSION_TRACK = 0x00800000
 CLIENT_DEPRECATE_EOF = 0x01000000
+CLIENT_ZSTD_COMPRESSION_ALGORITHM = 0x04000000
+
+#: Compression, never offered or asked: the relay reads the node's packet
+#: framing, which only holds uncompressed
+_COMPRESSION = CLIENT_COMPRESS | CLIENT_ZSTD_COMPRESSION_ALGORITHM
 
 #: What the proxy offers the node, and the most it passes on to the database
 PROXY_CAPS = (
@@ -146,7 +162,7 @@ PROXY_CAPS = (
     | CLIENT_CONNECT_ATTRS
     | CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA
     | CLIENT_DEPRECATE_EOF
-)
+) & ~_COMPRESSION
 
 #: Flags that change the bytes after the login: one the node asked for that the
 #: database lacks refuses the login, since the relay cannot translate
@@ -200,9 +216,15 @@ MAX_LOGIN_PACKET = 128 * 1024
 #: Seconds from the greeting to the node's OK, both hops included
 LOGIN_TIMEOUT = 30.0
 
-#: The node's errors: a login refused, and a handshake the lane does not speak
+#: The node's errors: a login refused, a handshake the lane does not speak,
+#: and the lane's login slots full (``busy``: "too many connections", which
+#: drivers and pools understand as try again later)
 ER_ACCESS_DENIED = (1045, '28000')
 ER_HANDSHAKE_ERROR = (1043, '08S01')
+ER_CON_COUNT = (1040, '08004')
+
+#: The command byte of COM_CHANGE_USER, which closes a session on the lane
+_COM_CHANGE_USER = b'\x11'
 
 #: A well-formed SQLSTATE: five digits or capitals
 _SQLSTATE = re.compile(r'[0-9A-Z]{5}')
@@ -274,14 +296,15 @@ class MySqlTerminator:
     """
     The ``mysql`` and ``mariadb`` listeners' connection handler, for ``ProxyCore.add_tcp_listener``.
 
-    ``COM_CHANGE_USER`` is not supported on the lane: the relay does not parse
-    commands, so it reaches the database, which refuses it.
+    ``COM_CHANGE_USER`` is not supported on the lane: it closes the session,
+    and never reaches the database.
 
     Args:
-        lane: The checks and session table the terminators share.
+        lane: The checks, login slots and session table the terminators share.
         flavor: ``mysql`` or ``mariadb``: the greeting's version and the
             protocol the lane checks the login type against.
         login_timeout: Seconds from the greeting to the node's OK.
+        pre_proof_timeout: Seconds from the greeting to the engine's proof.
 
     Attributes:
         lane: The lane.
@@ -289,9 +312,17 @@ class MySqlTerminator:
         server_version: The version the greeting names.
         collation: The collation id the greeting names.
         login_timeout: Seconds from the greeting to the node's OK.
+        pre_proof_timeout: Seconds from the greeting to the engine's proof.
     """
 
-    def __init__(self, lane: LoginLane, *, flavor: str = 'mysql', login_timeout: float = LOGIN_TIMEOUT) -> None:
+    def __init__(
+        self,
+        lane: LoginLane,
+        *,
+        flavor: str = 'mysql',
+        login_timeout: float = LOGIN_TIMEOUT,
+        pre_proof_timeout: float = PRE_PROOF_TIMEOUT,
+    ) -> None:
         """
         Build the handler; it holds no socket of its own.
 
@@ -305,6 +336,7 @@ class MySqlTerminator:
         self.server_version = SERVER_VERSIONS[flavor]
         self.collation = _GREETING_COLLATIONS[flavor]
         self.login_timeout = login_timeout
+        self.pre_proof_timeout = pre_proof_timeout
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """
@@ -487,11 +519,8 @@ class _Session:
             try:
                 await asyncio.wait_for(self._login(), self._terminator.login_timeout)
             except LoginRefused as refusal:
-                # The database's own refusal keeps its number and SQLSTATE
-                # (D6); the lane's are access denied
-                error = refusal.error if isinstance(refusal, _UpstreamRefused) else ER_ACCESS_DENIED
                 _log.info('A %s login was refused (%s): %s', protocol, refusal.code, refusal.message)
-                await self._refuse(error, refusal.message)
+                await self._refuse(_node_error(refusal), refusal.message)
                 return
             except _BadHandshake as bad:
                 _log.info('A %s login was refused (bad_handshake): %s', protocol, bad.message)
@@ -525,7 +554,45 @@ class _Session:
         Both hops' logins: the node's proof, the lane's grant, the database's login.
 
         Raises:
-            LoginRefused: Any refusal; its message is what the node is told.
+            LoginRefused: Any refusal; its message is what the node is told
+                (``busy`` when the lane's login slots are full,
+                ``proof_timeout``, ``revoked`` when the engine or its control
+                was cut during the login).
+            _BadHandshake: The node's handshake is not one the lane speaks.
+        """
+        terminator = self._terminator
+
+        # Step 1: the engine's proof, holding one of the lane's pending slots
+        # and within the pre-proof timeout, so a stranger holds neither for long
+        with self._lane.pending_login():
+            try:
+                login, engine, since = await asyncio.wait_for(self._prove(), terminator.pre_proof_timeout)
+            except asyncio.TimeoutError:
+                raise LoginRefused('proof_timeout', 'The login did not prove its engine in time') from None
+
+        # Step 2: the rest of the login, holding one of the engine's own slots
+        with self._lane.engine_login(engine.engine_id):
+            # the grant names the upstream: its user, host, database and TLS
+            _grant, upstream = await self._lane.authorize(terminator.protocol, login.user, login.database, engine)
+
+            # the database's login
+            status = await self._upstream_login(upstream, login, since)
+
+            # the node's login succeeds: fast-auth success, then an OK
+            # carrying the database's status flags
+            self._node.write(_FAST_AUTH_OK)
+            self._node.write(_ok(status))
+            await self._node.writer.drain()
+
+    async def _prove(self) -> Tuple[_NodeLogin, EngineRef, int]:
+        """
+        The pre-proof phase: greeting, handshake response, auth switch, the engine's proof.
+
+        Returns:
+            ``(the node's handshake, its engine, the revocation epoch taken before the proof)``.
+
+        Raises:
+            LoginRefused: No password, a scramble of the wrong length, or no engine's.
             _BadHandshake: The node's handshake is not one the lane speaks.
         """
         terminator = self._terminator
@@ -554,20 +621,11 @@ class _Session:
         if len(scramble) != _SHA2_SCRAMBLE_LENGTH:
             raise LoginRefused('bad_scramble', 'The login is not a caching_sha2_password scramble')
 
-        # Step 4: the engine, proven by its stored digest
+        # Step 4: the engine, proven by its stored digest; the revocation
+        # epoch is taken first, so a cut from here on refuses the login
+        since = self._lane.epoch()
         engine = await self._lane.engine_by_check(self._peer, scramble_check(scramble, nonce))
-
-        # Step 5: the grant names the upstream: its user, host, database and TLS
-        _grant, upstream = await self._lane.authorize(terminator.protocol, login.user, login.database, engine)
-
-        # Step 6: the database's login
-        status = await self._upstream_login(upstream, login)
-
-        # Step 7: the node's login succeeds: fast-auth success, then an OK
-        # carrying the database's status flags
-        self._node.write(_FAST_AUTH_OK)
-        self._node.write(_ok(status))
-        await self._node.writer.drain()
+        return login, engine, since
 
     async def _refuse(self, error: Tuple[int, str], message: str) -> None:
         """
@@ -586,28 +644,41 @@ class _Session:
     # The login, toward the database
     # -------------------------------------------------------------------------
 
-    async def _upstream_login(self, upstream: Upstream, login: _NodeLogin) -> int:
+    async def _upstream_login(self, upstream: Upstream, login: _NodeLogin, since: int) -> int:
         """
         Open the database's connection, register the session, and log in.
 
         Args:
             upstream: What the lane named.
             login: The node's handshake.
+            since: The revocation epoch taken before the engine's proof.
 
         Returns:
             The status flags of the database's OK.
 
         Raises:
-            LoginRefused: The lane's (``upstream_unreachable``), or the
-                database lacked a capability or TLS, or broke off.
+            LoginRefused: The lane's (``upstream_unreachable``, ``revoked``),
+                or the database lacked a capability or TLS, sent data before
+                TLS began, or broke off.
             _UpstreamRefused: The database sent an ERR: its number and
                 SQLSTATE for the node, its text logged here.
         """
-        # Step 1: connect, and register both sockets at once, so a revocation
-        # during the login cuts it too
+        # Step 1: connect, and register both sockets before the database's
+        # login, so a revocation from here on cuts it. The database's socket
+        # goes first, against the epoch the login began at: a cut since the
+        # proof refuses the login (``revoked``) and aborts that socket, while
+        # the node's stays open to hear why. The node's joins in the same step
+        # (no await between), so no cut can fall in between
         reader, writer = await self._lane.open(upstream)
         channel = self._upstream = _Channel(reader, writer)
-        self._untrack = self._lane.track(upstream.engine_id, upstream.control_id, self._node.writer, writer)
+        untrack_upstream = self._lane.track(upstream.engine_id, upstream.control_id, writer, since=since)
+        untrack_node = self._lane.track(upstream.engine_id, upstream.control_id, self._node.writer)
+
+        def untrack() -> None:
+            untrack_upstream()
+            untrack_node()
+
+        self._untrack = untrack
 
         # Step 2: the login; the database's own words go to the log only
         where = f'{upstream.host}:{upstream.port}'
@@ -658,6 +729,14 @@ class _Session:
         if tls.wants and tls.context is not None and greeting.caps & CLIENT_SSL:
             flags |= CLIENT_SSL
             await channel.send(_ssl_request(flags, login.max_packet, login.collation))
+
+            # Nothing may be buffered across the upgrade: asyncio keeps the
+            # reader's buffer, so plaintext appended to the greeting would be
+            # read after it as if TLS had carried it (an injected OK). Checked
+            # before, and after for bytes that arrived during the SSLRequest's
+            # drain: a server sends nothing between the TLS handshake and the
+            # handshake response
+            _refuse_injected(channel.reader, upstream)
             try:
                 await channel.writer.start_tls(tls.context, server_hostname=tls.server_hostname)
             except (ssl.SSLError, ssl.CertificateError, ConnectionError, OSError) as error:
@@ -665,6 +744,7 @@ class _Session:
                     'TLS to the %s database at %s:%d failed: %s', upstream.protocol, upstream.host, upstream.port, error
                 )
                 raise LoginRefused('tls_failed', 'The TLS handshake with the database failed') from None
+            _refuse_injected(channel.reader, upstream)
             secure = True
         elif tls.needs:
             raise LoginRefused('tls_unavailable', 'The database does not offer TLS, which the connection requires')
@@ -722,13 +802,13 @@ class _Session:
 
     async def _relay(self, upstream: _Channel) -> None:
         """
-        Copy raw bytes both ways until either side closes or the lane cuts the session.
+        Relay both ways until either side closes, the node sends COM_CHANGE_USER, or the lane cuts the session.
 
         Args:
             upstream: The database's connection, logged in.
         """
         tasks = [
-            asyncio.ensure_future(_pump(self._node.reader, upstream.writer)),
+            asyncio.ensure_future(self._pump_commands(self._node.reader, upstream.writer)),
             asyncio.ensure_future(_pump(upstream.reader, self._node.writer)),
         ]
         try:
@@ -737,6 +817,58 @@ class _Session:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _pump_commands(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        """
+        Copy the node's packets to the database unchanged, ending the session at a COM_CHANGE_USER.
+
+        The node's direction is read packet by packet (3-byte length, 1-byte
+        sequence id) and forwarded byte for byte. A command is a packet with
+        sequence id 0 that does not continue a full one (``0xffffff`` bytes,
+        whose continuations follow as 1, 2 ...), as the server reads it; its
+        first payload byte names it. COM_CHANGE_USER would log in again
+        through the lane's session as another user: it is logged and the
+        session ends, before any of it is sent. Other packets (a split
+        packet's continuations, a command's later packets) pass unread.
+
+        Args:
+            reader: The node's stream.
+            writer: The database's stream.
+        """
+        continuing = False
+        try:
+            while True:
+                header = await reader.readexactly(4)
+                length = int.from_bytes(header[:3], 'little')
+                head, remaining = header, length
+
+                # Step 1: a command's first byte, checked before anything of it is sent
+                if header[3] == 0 and not continuing and length:
+                    command = await reader.readexactly(1)
+                    if command == _COM_CHANGE_USER:
+                        _log.warning(
+                            'A %s session sent COM_CHANGE_USER, which the login lane does not allow: closed',
+                            self._terminator.protocol,
+                        )
+                        return
+                    head, remaining = header + command, length - 1
+
+                # Step 2: the packet, unchanged; a long one streamed in chunks
+                if remaining <= _CHUNK:
+                    writer.write(head + await reader.readexactly(remaining))
+                else:
+                    writer.write(head)
+                    while remaining:
+                        chunk = await reader.read(min(remaining, _CHUNK))
+                        if not chunk:
+                            return
+                        writer.write(chunk)
+                        remaining -= len(chunk)
+                        await writer.drain()
+                await writer.drain()
+                continuing = length == _MAX_PAYLOAD
+        except (asyncio.IncompleteReadError, ConnectionError, OSError):
+            return
 
 
 # =============================================================================
@@ -1092,7 +1224,7 @@ def _upstream_flags(login: _NodeLogin, server_caps: int) -> int:
     for name, flag in needed:
         if not server_caps & flag:
             raise LoginRefused('missing_capability', f'the database server lacks {name}')
-    return login.flags & PROXY_CAPS & server_caps
+    return login.flags & PROXY_CAPS & server_caps & ~_COMPRESSION
 
 
 # =============================================================================
@@ -1199,6 +1331,48 @@ def _take(data: bytes, pos: int, count: int) -> bytes:
 # =============================================================================
 # HELPERS
 # =============================================================================
+
+
+def _node_error(refusal: LoginRefused) -> Tuple[int, str]:
+    """
+    The error number and SQLSTATE a refusal reaches the node with.
+
+    Args:
+        refusal: The refusal.
+
+    Returns:
+        The database's own for its refusal (D6); 1040 / ``08004`` (too many
+        connections) when the lane's login slots are full (``busy``); else
+        1045 / ``28000``.
+    """
+    if isinstance(refusal, _UpstreamRefused):
+        return refusal.error
+    if refusal.code == 'busy':
+        return ER_CON_COUNT
+    return ER_ACCESS_DENIED
+
+
+def _refuse_injected(reader: asyncio.StreamReader, upstream: Upstream) -> None:
+    """
+    Refuse a login whose database stream holds bytes at the STARTTLS upgrade.
+
+    Args:
+        reader: The database's stream.
+        upstream: What the lane named, for the log.
+
+    Raises:
+        LoginRefused: ``tls_injected`` when any byte is buffered.
+    """
+    count = buffered(reader)
+    if count:
+        _log.warning(
+            'The %s database at %s:%d sent %d bytes before TLS began; the login is refused',
+            upstream.protocol,
+            upstream.host,
+            upstream.port,
+            count,
+        )
+        raise LoginRefused('tls_injected', 'The database sent data before TLS began; the login is refused')
 
 
 def _xor(left: bytes, right: bytes) -> bytes:

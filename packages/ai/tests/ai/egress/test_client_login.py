@@ -281,7 +281,10 @@ def test_under_docker_a_raw_connection_sends_no_password():
     assert calls == [{'host': '127.0.0.1', 'port': 7482, 'user': f'mysql/{HEX}~db_1~write', 'database': 'crm'}]
 
 
-@pytest.mark.parametrize('key', ['host', 'port', 'user', 'password', 'passwd', 'dbname', 'sslmode'])
+@pytest.mark.parametrize(
+    'key',
+    ['host', 'port', 'user', 'password', 'passwd', 'dbname', 'sslmode', 'hostaddr', 'dsn', 'service', 'unix_socket'],
+)
 def test_the_caller_cannot_set_what_the_lane_sets(key):
     calls = []
     with pytest.raises(EgressConfigError, match='sets'):

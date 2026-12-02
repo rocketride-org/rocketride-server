@@ -31,35 +31,49 @@ client to the database, and once both logins are done it relays bytes.
 
 Toward the node (the proxy as the server):
 
-1. The startup packet. An ``SSLRequest`` or ``GSSENCRequest`` is answered
-   ``N`` (the hop is loopback) and the startup is read again. A
+1. The startup packet. Until its engine is proven (step 2) a connection
+   holds one of the lane's pending slots (:data:`~.lane.MAX_PENDING_LOGINS`,
+   across every listener) for :data:`~.lane.PRE_PROOF_TIMEOUT` at most: past the slots it
+   is refused at once, and one that has not proven its engine in time is cut
+   ``08P01`` (:data:`PRE_PROOF_CUT`). An ``SSLRequest`` or ``GSSENCRequest``
+   is answered ``N`` (the hop is loopback) and the startup is read again. A
    ``CancelRequest`` is looked up in this terminator's cancel map (its own
    sessions only), forwarded to that session's database under the session's
-   TLS policy, and the connection closes. Only protocol 3.0 is spoken: another
-   version is refused ``08P01``, a ``replication`` parameter or a protocol
-   extension (``_pq_.``) ``0A000``.
+   TLS policy within the same window, and the connection closes. Only
+   protocol 3.0 is spoken: another version is refused ``08P01``, a
+   ``replication`` parameter or a protocol extension (``_pq_.``) ``0A000``.
 2. ``AuthenticationCleartextPassword``; the ``PasswordMessage`` is the
    engine's token, which :meth:`LoginLane.engine_by_token` checks. The token
    travels in clear text, so until the lane speaks TLS toward the node a
    login from any address but loopback (a wildcard bind) is refused
    ``28000`` BEFORE the password is asked for: it never crosses a network.
-3. :meth:`LoginLane.authorize` turns the login user and the database into
-   the upstream to log in to. A :class:`LoginRefused` from either step
-   reaches the node as SQLSTATE ``28000`` with the refusal's message.
+   The lane's revocation epoch is taken before this proof.
+3. From the proof to ``ReadyForQuery`` the login holds one of its engine's
+   slots (:data:`~.lane.MAX_ENGINE_LOGINS`), so one engine's logins cannot take
+   every slot. :meth:`LoginLane.authorize` turns the login user and the
+   database into the upstream to log in to. A :class:`LoginRefused` reaches
+   the node as SQLSTATE ``28000`` with the refusal's message, except a full
+   lane (``busy``: no pending or engine slot), which is ``53300``
+   (too_many_connections, which drivers understand as "try again").
 
 Toward the database (the proxy as the client):
 
 4. :meth:`LoginLane.open`, then TLS as the upstream's policy says: an
    ``SSLRequest``; ``S`` upgrades the stream, ``N`` is refused when the policy
-   needs TLS. Bytes the server sent after ``S`` and before the handshake are
-   refused (they would be read as if TLS had protected them).
+   needs TLS. Any byte buffered after ``S`` and before the handshake
+   (:func:`~.lane.buffered`) refuses the login: it would be read as if TLS had
+   protected it.
 5. The ``StartupMessage``: the node's parameters, the connection's user in
    place of the login user, the database the node named, never
    ``replication``.
 6. Authentication as a client: trust, cleartext, MD5 and SASL
    ``SCRAM-SHA-256`` (gs2 header ``n,,``, no channel binding; the server's
    signature is verified, and an ``AuthenticationOk`` before it is refused).
-   A database's ErrorResponse reaches the node with the database's own
+   SCRAM's PBKDF2 runs on the shared worker pool, at most
+   :data:`MAX_DERIVATIONS` at once per terminator, each holding its slot
+   until its worker is done; a database asking for more than
+   :data:`MAX_SCRAM_ITERATIONS` rounds is refused ``28000`` with nothing
+   derived. A database's ErrorResponse reaches the node with the database's own
    SQLSTATE and severity (``28P01`` when it sent no usable SQLSTATE) and the
    fixed :data:`LOGIN_FAILED` as its message; every other field is dropped,
    and its text, which names the real user, goes only to the server log (D6).
@@ -71,12 +85,19 @@ Toward the database (the proxy as the client):
    extended protocol pass untouched.
 
 The session's two sockets are tracked with the lane from the moment the
-database answers, so a revoked engine or an ended hold cuts it, mid-login or
-mid-relay; its close untracks them and drops its cancel entry.
+database answers, with the epoch taken before the engine's proof: a login
+whose engine or control was cut in between is refused there (``revoked``,
+``28000``; the lane has already cut both sockets, so the node sees its
+connection close). Once tracked, a revoked engine or an ended hold cuts the
+session, mid-login or mid-relay; its close untracks the sockets and drops its
+cancel entry.
 
 Neither the token nor the connection's password is ever logged or put in an
 error: what the node is told is the lane's safe message or fixed text, and
-every message and log line is scrubbed of both as a last guard.
+every message and log line is scrubbed of both as a last guard. Neither
+outlives the login: when it ends (``ReadyForQuery`` or a refusal) the session
+drops both, and the cancel map keeps a session's address and TLS policy,
+never its password.
 """
 
 from __future__ import annotations
@@ -95,9 +116,10 @@ import stringprep
 import struct
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Awaitable, Callable, Dict, Iterable, List, Optional, Tuple
 
-from .lane import LoginLane, LoginRefused, Upstream, is_loopback
+from ..identity import EngineRef
+from .lane import PRE_PROOF_TIMEOUT, LoginLane, LoginRefused, Upstream, buffered, is_loopback
 
 _log = logging.getLogger(__name__)
 
@@ -139,6 +161,23 @@ NOT_LOCAL = 'the login lane takes Postgres logins from this machine only'
 #: The SQLSTATE the node gets when the database's refusal carries no usable one
 LOGIN_FAILED_SQLSTATE = '28P01'
 
+#: The SQLSTATE of a lane with no slot free (``busy``): too_many_connections, which drivers retry
+BUSY_SQLSTATE = '53300'
+
+#: What a connection that has not proven its engine within PRE_PROOF_TIMEOUT is told (08P01)
+PRE_PROOF_CUT = 'the connection did not prove its engine in time'
+
+#: The most PBKDF2 rounds a database may ask SCRAM for: past this the login is refused, nothing derived
+MAX_SCRAM_ITERATIONS = 1_000_000
+
+#: What the node is told when the database asks for more (28000)
+SCRAM_TOO_COSTLY = (
+    f'the database asks for more than {MAX_SCRAM_ITERATIONS:,} SCRAM iterations, the most the login lane derives'
+)
+
+#: PBKDF2 derivations one terminator runs at once, so its logins never take the shared pool's every worker
+MAX_DERIVATIONS = 4
+
 #: An ErrorResponse's severities (its non-localized ``V`` field), the only ones passed on from a database
 _SEVERITIES = ('ERROR', 'FATAL', 'PANIC')
 
@@ -159,8 +198,8 @@ SCRAM_SHA_256 = 'SCRAM-SHA-256'
 #: Encryption requests a node may make before its startup (one GSS, one SSL)
 _MAX_NEGOTIATIONS = 2
 
-#: The most PBKDF2 rounds a database may ask for (the work runs on the worker pool)
-_MAX_SCRAM_ITERATIONS = 10_000_000
+#: SCRAM's key derivation, by a module name so a test can watch or slow it
+_pbkdf2 = hashlib.pbkdf2_hmac
 
 #: Bytes read per step while relaying
 _CHUNK = 64 * 1024
@@ -220,8 +259,9 @@ class _Session:
         upstream_writer: The database's stream, write side, once open.
         untrack: The lane's untrack for the session's sockets, once tracked.
         cancel_key: The ``(pid, secret)`` this session holds in the cancel map.
-        cancel_target: The upstream that key forwards a cancel to.
-        secrets: The token and the upstream password, scrubbed from every message and log line.
+        cancel_target: The upstream that key forwards a cancel to (without its password).
+        secrets: The token and the upstream password, scrubbed from every message
+            and log line while the login lasts, and dropped when it ends.
     """
 
     reader: asyncio.StreamReader
@@ -244,15 +284,25 @@ class PostgresTerminator:
     logged in, so a ``CancelRequest`` reaches only a session of this proxy.
 
     Args:
-        lane: The login lane: the engine, the grant, the upstream connection and the session table.
+        lane: The login lane: the engine, the grant, the upstream connection,
+            the session table and the login slots.
         login_timeout: Seconds from the node's connection to ReadyForQuery.
+        pre_proof_timeout: Seconds from the node's connection to its engine's proof.
     """
 
-    def __init__(self, lane: LoginLane, *, login_timeout: float = LOGIN_TIMEOUT) -> None:
+    def __init__(
+        self,
+        lane: LoginLane,
+        *,
+        login_timeout: float = LOGIN_TIMEOUT,
+        pre_proof_timeout: float = PRE_PROOF_TIMEOUT,
+    ) -> None:
         """Build the terminator; it holds no session until a node connects."""
         self._lane = lane
         self._login_timeout = login_timeout
+        self._pre_proof_timeout = pre_proof_timeout
         self._cancels: Dict[Tuple[int, bytes], Upstream] = {}
+        self._derivations = asyncio.Semaphore(MAX_DERIVATIONS)
 
     def open_cancels(self) -> int:
         """The number of sessions a CancelRequest can reach, for tests and the status."""
@@ -281,7 +331,8 @@ class PostgresTerminator:
             try:
                 ready = await asyncio.wait_for(self._login(session), self._login_timeout)
             except LoginRefused as refusal:
-                self._refuse(session, '28000', refusal.message, refusal.code)
+                sqlstate = BUSY_SQLSTATE if refusal.code == 'busy' else '28000'
+                self._refuse(session, sqlstate, refusal.message, refusal.code)
                 return
             except _Fail as fail:
                 self._refuse(session, fail.sqlstate, fail.message, fail.sqlstate, fail.severity)
@@ -293,7 +344,9 @@ class PostgresTerminator:
                 # The node went away during its login
                 return
 
-            # Step 2: a logged-in session relays; a cancel request is done
+            # Step 2: the login is over, and no secret outlives it; a logged-in
+            # session relays, a cancel request is done
+            _forget_secrets(session)
             if ready:
                 await self._relay(session)
         except Exception as error:
@@ -304,11 +357,12 @@ class PostgresTerminator:
                 _scrub(f'{type(error).__name__}: {error}', session.secrets),
             )
         finally:
+            _forget_secrets(session)
             self._close(session)
 
     async def _login(self, session: _Session) -> bool:
         """
-        Log a node in: its startup, its token, the grant, and the database's own login.
+        Log a node in: its engine proven in a pending slot, then the rest in one of the engine's slots.
 
         Args:
             session: The connection.
@@ -317,8 +371,45 @@ class PostgresTerminator:
             True when the session is ready to relay; False for a cancel request, already forwarded.
 
         Raises:
-            LoginRefused: The lane refused the engine or the login, or the database could not be reached as the policy says.
-            _Fail: A protocol error, or the database refused the login.
+            LoginRefused: The lane refused the engine or the login (``busy``
+                when no slot is free, ``revoked`` when the engine or the
+                control was cut during it), or the database could not be
+                reached as the policy says.
+            _Fail: A protocol error, no proof in time, or the database refused the login.
+        """
+        # Step 1: the revocation epoch, BEFORE the engine is proven: a cut
+        # from here on refuses the login when its sockets are tracked
+        since = self._lane.epoch()
+
+        # Step 2: a pending slot while the connection proves its engine, for
+        # the pre-proof window at most (a cancel is forwarded within it)
+        with self._lane.pending_login():
+            try:
+                proof = await asyncio.wait_for(self._prove(session), self._pre_proof_timeout)
+            except asyncio.TimeoutError:
+                raise _Fail('08P01', PRE_PROOF_CUT) from None
+        if proof is None:
+            return False
+
+        # Step 3: the rest of the login in one of the engine's own slots
+        engine, user, database, params = proof
+        with self._lane.engine_login(engine.engine_id):
+            await self._connect(session, engine, user, database, params, since)
+        return True
+
+    async def _prove(self, session: _Session) -> Optional[Tuple[EngineRef, str, str, Dict[str, str]]]:
+        """
+        The login's first half: its startup packet and its engine's proof (a cancel request is forwarded here).
+
+        Args:
+            session: The connection.
+
+        Returns:
+            ``(engine, login user, database, startup parameters)``, or None for a cancel request.
+
+        Raises:
+            LoginRefused: A login from another machine, or a token the lane does not know.
+            _Fail: A protocol error.
         """
         reader, writer = session.reader, session.writer
 
@@ -330,7 +421,7 @@ class PostgresTerminator:
             # A cancel proves no engine: only one from this machine is forwarded
             if is_loopback(session.peer):
                 await self._cancel(body)
-            return False
+            return None
         if code != PROTOCOL_3_0:
             raise _Fail(
                 '08P01', f'unsupported frontend protocol {code >> 16}.{code & 0xFFFF}: the login lane speaks 3.0'
@@ -357,30 +448,73 @@ class PostgresTerminator:
         token = _password(body)
         session.secrets.append(token)
         engine = await self._lane.engine_by_token(token, session.peer)
+        return engine, user, database, params
 
-        # Step 3: the grant names the upstream and the user to log in as
+    async def _connect(
+        self, session: _Session, engine: EngineRef, user: str, database: str, params: Dict[str, str], since: int
+    ) -> None:
+        """
+        The login's second half: the grant, the database's own login, and its messages up to ReadyForQuery.
+
+        Args:
+            session: The connection, its engine proven.
+            engine: The engine.
+            user: The login user (``<type>/<label>``).
+            database: The database the node named.
+            params: The node's startup parameters.
+            since: The revocation epoch taken before the engine was proven.
+
+        Raises:
+            LoginRefused: The lane refused the login (``revoked`` among its
+                codes), or the database could not be reached as the policy says.
+            _Fail: A protocol error, or the database refused the login.
+        """
+        writer = session.writer
+
+        # Step 1: the grant names the upstream and the user to log in as
         _grant, upstream = await self._lane.authorize(PROTOCOL, user, database, engine)
         session.secrets.append(upstream.password)
         session.upstream = upstream
 
-        # Step 4: the database, tracked at once so a revocation cuts the login
-        # too, then TLS as the policy says
+        # Step 2: the database, tracked at once so a revocation cuts the login
+        # too; one that came after the epoch refuses it here
         up_reader, up_writer = await self._lane.open(upstream)
         session.upstream_reader, session.upstream_writer = up_reader, up_writer
-        session.untrack = self._lane.track(upstream.engine_id, upstream.control_id, writer, up_writer)
-        await _negotiate_tls(up_reader, up_writer, upstream)
+        session.untrack = self._lane.track(upstream.engine_id, upstream.control_id, writer, up_writer, since=since)
 
-        # Step 5: the startup, as the connection's user
+        # Step 3: TLS as the policy says, then the startup as the connection's user
+        await _negotiate_tls(up_reader, up_writer, upstream)
         up_writer.write(_startup_message(upstream, params))
         await up_writer.drain()
 
-        # Step 6: the database's login, as its client
-        await _authenticate(up_reader, up_writer, upstream, session.secrets)
+        # Step 4: the database's login, as its client
+        await _authenticate(up_reader, up_writer, upstream, session.secrets, self._derive)
 
-        # Step 7: the node is in; the database's messages up to ReadyForQuery
+        # Step 5: the node is in; the database's messages up to ReadyForQuery
         writer.write(_message(b'R', struct.pack('!i', AUTH_OK)))
         await self._until_ready(session)
-        return True
+
+    async def _derive(self, password: bytes, salt: bytes, iterations: int) -> bytes:
+        """
+        SCRAM's salted password, on the worker pool, at most :data:`MAX_DERIVATIONS` at once.
+
+        A derivation keeps its slot until its worker is done, even when its
+        login is cut meanwhile (a running worker cannot be stopped), so the
+        terminator never has more than that many workers busy.
+
+        Args:
+            password: The SASLprep'd password.
+            salt: The database's salt.
+            iterations: The rounds, at most :data:`MAX_SCRAM_ITERATIONS`.
+
+        Returns:
+            PBKDF2-HMAC-SHA-256 of the password.
+        """
+        await self._derivations.acquire()
+        loop = asyncio.get_running_loop()
+        future = loop.run_in_executor(None, _pbkdf2, 'sha256', password, salt, iterations)
+        future.add_done_callback(lambda _: self._derivations.release())
+        return await asyncio.shield(future)
 
     async def _until_ready(self, session: _Session) -> None:
         """
@@ -466,7 +600,8 @@ class PostgresTerminator:
         Record a session's BackendKeyData, so a CancelRequest naming it reaches its database.
 
         The entry names the address the session is connected to, so the cancel
-        reaches the same server even when the host has several addresses.
+        reaches the same server even when the host has several addresses, and
+        its TLS policy; it holds no password (a cancel sends none).
 
         Args:
             session: The connection.
@@ -564,9 +699,13 @@ async def _negotiate_tls(reader: asyncio.StreamReader, writer: asyncio.StreamWri
     if answer != b'S':
         raise _Fail('08P01', 'the database answered the TLS request with neither S nor N')
 
-    # Step 3: nothing may arrive between 'S' and the handshake: such bytes
-    # would be read as if TLS had protected them
-    if _buffered(reader) or tls.context is None:
+    # Step 3: not one byte may arrive between 'S' and the handshake: asyncio
+    # keeps the buffer across start_tls, so it would be read as if TLS had
+    # protected it
+    if buffered(reader):
+        _log.warning('The database at %s:%s sent bytes before its TLS handshake', upstream.host, upstream.port)
+        raise LoginRefused('tls_failed', 'The database sent data before its TLS handshake')
+    if tls.context is None:
         raise LoginRefused('tls_failed', 'The TLS to the database could not be set up')
 
     # Step 4: the handshake, the certificate checked as the policy says
@@ -578,7 +717,11 @@ async def _negotiate_tls(reader: asyncio.StreamReader, writer: asyncio.StreamWri
 
 
 async def _authenticate(
-    reader: asyncio.StreamReader, writer: asyncio.StreamWriter, upstream: Upstream, scrubbed: List[str]
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    upstream: Upstream,
+    scrubbed: List[str],
+    derive: Callable[[bytes, bytes, int], Awaitable[bytes]],
 ) -> None:
     """
     Log in to the database as its client, with the connection's user and password.
@@ -588,6 +731,7 @@ async def _authenticate(
         writer: The database's stream, write side.
         upstream: The upstream: its user and password.
         scrubbed: The secrets to keep out of the log.
+        derive: SCRAM's PBKDF2 (``(password, salt, rounds) -> salted``), bounded by the terminator.
 
     Raises:
         _Fail: The database's own SQLSTATE (``28P01`` when it sent none
@@ -623,7 +767,7 @@ async def _authenticate(
             scram = _Scram(upstream.password)
             writer.write(_message(b'p', scram.initial_response()))
         elif code == AUTH_SASL_CONTINUE and scram is not None:
-            writer.write(_message(b'p', await scram.final_response(data)))
+            writer.write(_message(b'p', await scram.final_response(data, derive)))
         elif code == AUTH_SASL_FINAL and scram is not None:
             scram.verify(data, upstream)
             continue
@@ -753,19 +897,24 @@ class _Scram:
         first = f'n,,{self._first_bare}'.encode('ascii')
         return SCRAM_SHA_256.encode('ascii') + b'\x00' + struct.pack('!i', len(first)) + first
 
-    async def final_response(self, server_first: bytes) -> bytes:
+    async def final_response(
+        self, server_first: bytes, derive: Callable[[bytes, bytes, int], Awaitable[bytes]]
+    ) -> bytes:
         """
         The client-final-message, with the proof, for the database's server-first-message.
 
         Args:
             server_first: The AuthenticationSASLContinue data.
+            derive: PBKDF2 (``(password, salt, rounds) -> salted``), run as the terminator bounds it.
 
         Returns:
             The SASLResponse body.
 
         Raises:
-            _Fail: The challenge is malformed, its nonce is not ours extended,
-                or it asks for more rounds than :data:`_MAX_SCRAM_ITERATIONS`.
+            _Fail: ``08P01`` when the challenge is malformed or its nonce is
+                not ours extended; ``28000`` (:data:`SCRAM_TOO_COSTLY`) when it
+                asks for more rounds than :data:`MAX_SCRAM_ITERATIONS`, before
+                anything is derived.
         """
         # Step 1: the challenge: our nonce extended, a salt, a round count
         if self._server_signature is not None:
@@ -783,13 +932,19 @@ class _Scram:
             or not nonce.startswith(self._nonce)
             or len(nonce) <= len(self._nonce)
             or not salt
-            or not 1 <= iterations <= _MAX_SCRAM_ITERATIONS
+            or iterations < 1
         ):
             raise _Fail('08P01', 'the database sent an invalid SCRAM challenge')
+        if iterations > MAX_SCRAM_ITERATIONS:
+            _log.warning(
+                'A database asked for %s SCRAM iterations; the login lane derives at most %s',
+                iterations,
+                MAX_SCRAM_ITERATIONS,
+            )
+            raise _Fail('28000', SCRAM_TOO_COSTLY)
 
-        # Step 2: the salted password, on the worker pool (it is deliberately slow)
-        loop = asyncio.get_running_loop()
-        salted = await loop.run_in_executor(None, hashlib.pbkdf2_hmac, 'sha256', self._password, salt, iterations)
+        # Step 2: the salted password, on the worker pool (deliberately slow), as the terminator bounds it
+        salted = await derive(self._password, salt, iterations)
 
         # Step 3: the proof, and the signature the database must send back
         client_key = _hmac(salted, b'Client Key')
@@ -1105,36 +1260,36 @@ async def _upstream_read(reader: asyncio.StreamReader, count: int) -> bytes:
 # =============================================================================
 
 
-def _buffered(reader: asyncio.StreamReader) -> int:
-    """
-    How many bytes a stream holds unread (asyncio keeps them in ``_buffer``; no public call says).
-
-    Args:
-        reader: The stream.
-
-    Returns:
-        The count, 0 when the stream does not say.
-    """
-    return len(getattr(reader, '_buffer', b''))
-
-
 def _pinned(upstream: Upstream, writer: Optional[asyncio.StreamWriter]) -> Upstream:
     """
-    The upstream narrowed to the address a session is connected to, for its cancels.
+    The upstream for a session's cancels: narrowed to the address it is connected to, without its password.
 
     Args:
         upstream: The session's upstream.
         writer: The database's stream.
 
     Returns:
-        The upstream with that one address, or as it is when the address is not known.
+        The upstream with that one address (all of them when it is not
+        known), its TLS policy, and an empty password.
     """
     peer = writer.get_extra_info('peername') if writer is not None else None
     try:
-        address = ipaddress.ip_address(peer[0])
+        addresses = (ipaddress.ip_address(peer[0]),)
     except (TypeError, IndexError, ValueError):
-        return upstream
-    return dataclasses.replace(upstream, addresses=(address,))
+        addresses = upstream.addresses
+    return dataclasses.replace(upstream, addresses=addresses, password='')
+
+
+def _forget_secrets(session: _Session) -> None:
+    """
+    Drop a session's token and upstream password: its login is over.
+
+    Args:
+        session: The connection.
+    """
+    session.secrets.clear()
+    if session.upstream is not None and session.upstream.password:
+        session.upstream = dataclasses.replace(session.upstream, password='')
 
 
 async def _pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -1180,13 +1335,18 @@ __all__: List[str] = [
     'AUTH_SASL',
     'AUTH_SASL_CONTINUE',
     'AUTH_SASL_FINAL',
+    'BUSY_SQLSTATE',
     'CANCEL_REQUEST',
     'GSSENC_REQUEST',
     'LOGIN_FAILED',
     'LOGIN_FAILED_SQLSTATE',
     'LOGIN_TIMEOUT',
+    'MAX_DERIVATIONS',
+    'MAX_SCRAM_ITERATIONS',
+    'PRE_PROOF_CUT',
     'PROTOCOL',
     'PROTOCOL_3_0',
+    'SCRAM_TOO_COSTLY',
     'SSL_REQUEST',
     'PostgresTerminator',
 ]

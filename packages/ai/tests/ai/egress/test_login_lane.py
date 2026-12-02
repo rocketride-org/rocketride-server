@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import socket
 import ssl
@@ -329,3 +330,149 @@ def test_closing_a_control_cuts_its_sessions_and_untrack_forgets_one():
     # Nothing left to cut, and closing again is harmless
     lane.close_control(CONTROL_ID)
     lane.close_engine('e1')
+
+
+# ==== Review fixes: revocation mid-login, login slots, NUL, root certificates =========
+
+
+@pytest.mark.parametrize('cut', ['engine', 'control'])
+def test_a_login_whose_engine_or_control_was_cut_after_it_began_is_refused_at_track(cut):
+    """A revocation lands while the login awaits its grant or the database: track refuses it and aborts its sockets."""
+    lane = _lane()
+    since = lane.epoch()
+    # The revocation the login has not seen yet
+    lane.close_engine('e1') if cut == 'engine' else lane.close_control(CONTROL_ID)
+    writers = (_Writer(), _Writer())
+    with pytest.raises(LoginRefused) as info:
+        lane.track('e1', CONTROL_ID, *writers, since=since)
+    assert info.value.code == 'revoked'
+    assert all(writer.transport.aborted for writer in writers) and lane.open_sessions() == 0
+
+
+def test_a_revocation_before_the_login_began_or_of_another_does_not_refuse_it():
+    lane = _lane()
+    lane.close_engine('e1')
+    lane.close_control(CONTROL_ID)
+    since = lane.epoch()
+    # Another engine's and another control's cuts after it began
+    lane.close_engine('e2')
+    lane.close_control('=control/other')
+    lane.track('e1', CONTROL_ID, _Writer(), _Writer(), since=since)
+    assert lane.open_sessions() == 2
+
+
+def test_the_pending_logins_are_capped_and_each_engine_has_its_own_cap():
+    from ai.egress.login import lane as module
+
+    lane = _lane()
+    with contextlib.ExitStack() as held:
+        for _ in range(module.MAX_PENDING_LOGINS):
+            held.enter_context(lane.pending_login())
+        with pytest.raises(LoginRefused) as info:
+            with lane.pending_login():
+                pass
+        assert info.value.code == 'busy'
+    # Released: there is room again
+    with lane.pending_login():
+        pass
+
+    with contextlib.ExitStack() as held:
+        for _ in range(module.MAX_ENGINE_LOGINS):
+            held.enter_context(lane.engine_login('e1'))
+        with pytest.raises(LoginRefused) as info:
+            with lane.engine_login('e1'):
+                pass
+        assert info.value.code == 'busy'
+        # Another engine's logins are not held up by e1's
+        with lane.engine_login('e2'):
+            pass
+    assert lane._engine_logins == {}
+
+
+@pytest.mark.parametrize(
+    'fields, secrets', [({'user': 'app\x00replication=database'}, {}), ({}, {'password': 'pw\x00x'})]
+)
+async def test_a_login_or_password_holding_a_nul_is_refused(fields, secrets):
+    """A NUL would end the field on the wire and start a parameter of its own (replication=database)."""
+    with pytest.raises(LoginRefused) as info:
+        await _lane(_Identity(fields=fields, secrets=secrets)).authorize(
+            'postgres', f'postgres/{_label()}', 'sales', ENGINE
+        )
+    assert info.value.code == 'bad_login'
+
+
+def _root(name):
+    """A self-signed CA certificate named ``name``, as PEM text."""
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    return cert.public_bytes(serialization.Encoding.PEM).decode('ascii')
+
+
+def _trusts(policy, name):
+    """Whether a policy's context holds the CA named ``name`` among the ones it was given."""
+    return any(
+        dict(part[0] for part in ca['subject']).get('commonName') == name for ca in policy.context.get_ca_certs()
+    )
+
+
+def test_a_connections_root_certificate_is_trusted_by_its_own_context_only():
+    """Beside the system roots, for verify-ca and verify-full; never in another connection's context."""
+    root = _root('Provider Root CA')
+    mine = TlsPolicy.for_upstream('db.provider.example', PUBLIC, 'verify-full', True, root)
+    theirs = TlsPolicy.for_upstream('db.other.example', PUBLIC, 'verify-full', True, None)
+    assert mine.mode == theirs.mode == 'verify-full'
+    assert _trusts(mine, 'Provider Root CA') and not _trusts(theirs, 'Provider Root CA')
+    assert mine.context is not theirs.context and mine.context.check_hostname
+
+    ca = TlsPolicy.for_upstream('10.0.0.7', PRIVATE, 'verify-ca', False, root)
+    assert _trusts(ca, 'Provider Root CA')
+    # Where nothing is checked, a root certificate changes nothing
+    loose = TlsPolicy.for_upstream('10.0.0.7', PRIVATE, 'require', False, root)
+    assert loose.context.verify_mode == ssl.CERT_NONE
+
+
+@pytest.mark.parametrize(
+    'rootcert, problem',
+    [('not pem', 'not the PEM text'), ('x' * (64 * 1024 + 1), 'over 64 KB'), (None, None)],
+    ids=['not pem', 'too large', 'none'],
+)
+def test_a_root_certificate_that_would_not_load_is_a_refusal(rootcert, problem):
+    from ai.egress.login.lane import rootcert_problem
+
+    if rootcert is None:
+        assert rootcert_problem(_root('Fine CA')) is None
+        return
+    assert problem in rootcert_problem(rootcert)
+    with pytest.raises(LoginRefused) as info:
+        TlsPolicy.for_upstream('db.example.com', PUBLIC, 'verify-full', True, rootcert)
+    assert info.value.code == 'bad_sslrootcert'
+
+
+async def test_buffered_counts_what_a_stream_has_read_and_not_handed_out():
+    from ai.egress.login.lane import buffered
+
+    reader = asyncio.StreamReader()
+    assert buffered(reader) == 0
+    reader.feed_data(b'\x07\x00\x00\x02\x00\x00\x00')
+    assert buffered(reader) == 7
+    await reader.readexactly(4)
+    assert buffered(reader) == 3

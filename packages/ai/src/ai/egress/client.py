@@ -337,8 +337,10 @@ def sqlalchemy_token_hook(endpoints: ProxyEndpoints) -> Optional[Callable[..., N
 LOGIN_DRIVERS = {'postgres': 'postgresql+psycopg2', 'mysql': 'mysql+pymysql', 'mariadb': 'mariadb+pymysql'}
 
 #: What a raw driver's ``connect`` is told by the login lane itself, never by the caller: where the listener is,
-#: who logs in, and the password (the engine's token under spawn). ``passwd`` is PyMySQL's old name for it.
-_LOGIN_KEYS = frozenset({'host', 'port', 'user', 'password', 'passwd'})
+#: who logs in, and the password (the engine's token under spawn). ``passwd`` is PyMySQL's old name for it;
+#: libpq's ``hostaddr`` (an address used instead of the host's), ``dsn`` and ``service`` (a pg_service.conf
+#: entry) could each send the token somewhere else, and ``unix_socket`` (PyMySQL) another way in
+_LOGIN_KEYS = frozenset({'host', 'port', 'user', 'password', 'passwd', 'hostaddr', 'dsn', 'service', 'unix_socket'})
 
 
 def _login_protocol(account_value: Mapping[str, Any], protocol: Optional[str] = None) -> str:
