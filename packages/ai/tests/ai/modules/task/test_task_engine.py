@@ -2775,6 +2775,36 @@ async def test_a_stop_recorded_after_a_crash_leaves_it_a_crash():
 
 
 @pytest.mark.asyncio
+async def test_a_stop_that_ends_a_process_still_alive_at_the_teardown_is_why_it_ended():
+    """R219: the teardown began with the process alive (a failed start); an idle expiry ends it during the exit wait,
+    so the run ended by that stop, not by a crash.
+    """
+    # A start that failed with its process still alive; the idle expiry terminates it while the teardown waits
+    t = _ending_task(-15, was_running=False)
+    t._launch = SimpleNamespace(returncode=None)
+    exit_code = t._process_exit_code
+
+    async def stopped_meanwhile():
+        """The exit wait, during which the stop is recorded and ends the process."""
+        t._stop_reason = 'ttl'
+        t._launch.returncode = -15
+        return await exit_code()
+
+    t._process_exit_code = stopped_meanwhile
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    await TaskEngine._terminated(t)
+
+    # The requested stop: no crash, the run log closed ok with the stop's reason
+    assert (t._status.status, t._status.state) == ('Stopped', TASK_STATE.CANCELLED.value)
+    assert t._crash is None and t.dormant_reason is None
+    t._server.engine_crashed.assert_not_called()
+    assert run_log.end_run.await_args.args[0] == 'ok'
+    assert run_log.end_run.await_args.kwargs['reason'] == 'ttl'
+
+
+@pytest.mark.asyncio
 async def test_a_crash_the_engine_did_not_report_reaches_the_console():
     """A process ended by a crash signal with no >EXIT gets its console line from the server, through the engine-level route."""
     import signal as signal_module

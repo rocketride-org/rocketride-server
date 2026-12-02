@@ -2402,11 +2402,15 @@ class TaskEngine(DAPBase):
         was_running = self.state is EngineState.RUNNING
         self.state = EngineState.STOPPING
 
-        # So does the stop asked for before it ended, read once here (R219): a
-        # stop recorded while the run tears down (an idle expiry, a user's stop
-        # arriving after a crash) changes nothing of how it ended, its exit
-        # code, final state, end reason and run-log outcome alike
+        # So does the stop asked for before it ended (R219): a stop recorded
+        # once the run's end was observed (a crash it reported, a process
+        # already gone) changes nothing of how it ended, its exit code, final
+        # state, end reason and run-log outcome alike. A process still alive
+        # here has not ended yet (a start that failed, an output closed before
+        # the exit): a stop that ends it during the exit wait below is why it
+        # ended, so the reason is read again after that wait
         stop_reason = self._stop_reason
+        end_observed = self._crash is not None or self._launch is None or self._launch.returncode is not None
 
         # Update status to stopping
         self._status.status = 'Stopping'
@@ -2414,6 +2418,8 @@ class TaskEngine(DAPBase):
         await self._send_status_update()
 
         exit_code = await self._process_exit_code()
+        if stop_reason is None and not end_observed:
+            stop_reason = self._stop_reason
 
         self.debug_message(f'Subprocess for task exited with code {exit_code}')
 
