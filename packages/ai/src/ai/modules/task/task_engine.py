@@ -2070,12 +2070,13 @@ class TaskEngine(DAPBase):
             Response from pipeline's data processing system
 
         Raises:
-            RuntimeError: If task is terminating or connection fails
+            TaskError: ``TASK_STOPPED`` if the task is terminating
+            RuntimeError: If the connection fails
         """
         # Prevent operations during termination (activity is recorded on the
         # control the request came through, by the caller)
         if self._is_terminating:
-            raise RuntimeError('Task is terminating, cannot process data requests')
+            raise TaskError(TaskError.STOPPED, 'Task is terminating, cannot process data requests')
 
         if self._channel_signalled:
             # Outside the lock: the dial the signal started runs under the lock

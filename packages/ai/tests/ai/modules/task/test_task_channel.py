@@ -19,7 +19,7 @@ import tenacity
 
 from ai.modules.task import task_engine
 from ai.modules.task.task_engine import TaskEngine
-from ai.modules.task.types import EngineState
+from ai.modules.task.types import EngineState, TaskError
 
 
 def _engine(client=None):
@@ -448,6 +448,19 @@ async def test_send_data_waiting_during_a_reconnect_gets_the_new_client():
     asyncio.ensure_future(connect_later())
     response = await TaskEngine._send_data(t, {'command': 'x', 'arguments': {}})
     assert response == {'success': True}
+
+
+async def test_send_data_to_a_terminating_task_is_refused_with_task_stopped():
+    t = _engine()
+    t._is_terminating = True
+
+    with pytest.raises(TaskError) as err:
+        await TaskEngine._send_data(t, {'command': 'x', 'arguments': {}})
+
+    # The code is new; the RuntimeError type and the text stay for older callers
+    assert err.value.code == TaskError.STOPPED
+    assert isinstance(err.value, RuntimeError)
+    assert str(err.value) == 'Task is terminating, cannot process data requests'
 
 
 # ---------------------------------------------------------------------------
