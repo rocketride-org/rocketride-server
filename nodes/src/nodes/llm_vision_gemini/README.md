@@ -121,7 +121,6 @@ Retry behavior: one retry for transient errors (timeout, connection, `500`/`502`
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `image_vision_gemini.apikey` | `string` | **API Key**<br/>Google AI API key. Get one at https://aistudio.google.com/apikey |  |
 | `image_vision_gemini.profile` | `string` | **Vision Model**<br/>Select the Gemini vision model to use | `"gemini-2_5-flash"` |
 | `model` | `string` | **Model**<br/>Gemini Vision model |  |
 | `modelTotalTokens` | `number` | **Tokens**<br/>Maximum context length in tokens |  |

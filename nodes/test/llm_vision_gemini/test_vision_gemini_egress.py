@@ -217,13 +217,14 @@ def test_an_async_request_goes_through_the_proxy_with_the_async_hook():
     _assert_through_the_proxy(request, _GENERATE)
 
 
-def test_each_request_carries_the_sdks_own_timeout_not_the_clients_default():
+def test_each_request_is_bounded_a_little_past_the_calls_own_limit():
     """
-    google-genai sends a timeout with every request (``HttpOptions.timeout``, none by default), as before the proxy.
+    Every request carries a 35 s limit, past the call's 30 s wait on its worker thread.
 
-    The egress clients set no timeout of their own; a request sent without one
-    would get httpx's 5 s default. The node's own bound is unchanged: each
-    call waits on its worker thread for 30 s at most.
+    A call that gives up leaves its thread's request running on the chat's one
+    shared httpx pool; with no limit (google-genai's default, which httpx takes
+    as none whatever the client's own) enough abandoned calls would hold every
+    pooled connection. Bounded, each one ends on its own and frees its connection.
     """
     seen = []
     with StandInProxy(_RESPONSE) as proxy:
@@ -232,7 +233,8 @@ def test_each_request_carries_the_sdks_own_timeout_not_the_clients_default():
         with chat.calling(chat.resolve_call(view)):
             chat.chat(_question())
 
-    assert seen == [{'connect': None, 'read': None, 'write': None, 'pool': None}]
+    assert seen == [{'connect': 35.0, 'read': 35.0, 'write': 35.0, 'pool': 35.0}]
+    assert gemini_vision._REQUEST_TIMEOUT_MS / 1000 > gemini_vision._HARD_TIMEOUT
 
 
 def test_closing_the_chat_closes_the_client_the_sdk_sends_through():

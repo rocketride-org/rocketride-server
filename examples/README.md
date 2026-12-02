@@ -37,7 +37,7 @@ chat -> agent (Gemini)     ->
 - All answers are collected into a single response for comparison
 - Uses RocketRide, CrewAI, and LangChain agent frameworks
 
-**Required env vars:** `ROCKETRIDE_OPENAI_KEY`, `ROCKETRIDE_ANTHROPIC_KEY`, `ROCKETRIDE_GEMINI_KEY`
+**Required connections:** the three LLM nodes hold no key: choose an OpenAI, an Anthropic and a Gemini connection for them in Settings > Agent Connections.
 
 ---
 

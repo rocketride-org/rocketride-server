@@ -510,13 +510,14 @@ def _load_driver(monkeypatch, node: str, module: str, fakes) -> types.ModuleType
 #: The drivers that run each request on a thread they start through the ``process`` their IGlobal passes
 THREADED_DRIVERS = {'llm_vision_openai', 'llm_vision_gemini', 'llm_vision_ollama'}
 
-#: The drivers whose IGlobal passes the node's connection at the egress proxy (``self.server.credential()``)
-EGRESS_DRIVERS = {'llm_vision_gemini'}
+#: The drivers whose IGlobal passes the node's connection at the egress proxy (``self.server.credential()``),
+#: each with the proxy's URL for its connection type
+EGRESS_DRIVERS = {'llm_vision_gemini': 'http://127.0.0.1:7480/h/gemini'}
 
 
 def _driver_chat(driver: types.ModuleType, node: str, config):
     """The driver's chat over the control's config, as its IGlobal builds it."""
-    connection = {'credential': egress_credential()} if node in EGRESS_DRIVERS else {}
+    connection = {'credential': egress_credential(EGRESS_DRIVERS[node])} if node in EGRESS_DRIVERS else {}
     if node in THREADED_DRIVERS:
         return driver.Chat('test', config, {}, process=ProcessApi(), **connection)
     return driver.Chat('test', config, {}, **connection)

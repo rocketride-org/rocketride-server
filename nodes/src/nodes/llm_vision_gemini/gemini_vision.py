@@ -48,6 +48,13 @@ depends(requirements)
 from google import genai
 from google.genai.types import Part, Content
 
+#: How long a call waits for its worker thread, in seconds.
+_HARD_TIMEOUT = 30
+
+#: Each request's own limit, in milliseconds (HttpOptions.timeout): a little past
+#: _HARD_TIMEOUT, so a request its call gave up on still ends and frees its connection.
+_REQUEST_TIMEOUT_MS = 35_000
+
 
 class Chat(EgressChat, ChatBase):
     """
@@ -95,11 +102,15 @@ class Chat(EgressChat, ChatBase):
         It sends through the chat's httpx clients, which google-genai uses as
         given and never closes. The SDK requires a key and sends it as
         x-goog-api-key, where the type places the connection's: it gets a
-        placeholder, which the proxy replaces. No timeout is set on the
-        clients: google-genai sends its own with each request
-        (HttpOptions.timeout, none by default), as it did before the proxy.
-        vertexai=False: the connection is the Gemini Developer API, whatever
-        GOOGLE_GENAI_USE_VERTEXAI says.
+        placeholder, which the proxy replaces. vertexai=False: the connection
+        is the Gemini Developer API, whatever GOOGLE_GENAI_USE_VERTEXAI says.
+
+        Each request is bounded at _REQUEST_TIMEOUT_MS. google-genai sends
+        HttpOptions.timeout with every request (none by default, which httpx
+        takes as no limit, whatever the client's own). A call gives up on its
+        worker thread after _HARD_TIMEOUT, but the thread's request goes on: a
+        request bound a little past that ends on its own and frees its pooled
+        connection, so abandoned calls cannot fill the one shared pool.
 
         Returns:
             The client.
@@ -111,6 +122,7 @@ class Chat(EgressChat, ChatBase):
                 'base_url': self._credential.url,
                 'httpx_client': self._http_client,
                 'httpx_async_client': self._http_async_client,
+                'timeout': _REQUEST_TIMEOUT_MS,
             },
         )
 
@@ -216,7 +228,7 @@ class Chat(EgressChat, ChatBase):
         # The call's model, read once here before the inference thread starts
         model = self.call.model
 
-        hard_timeout = 30
+        hard_timeout = _HARD_TIMEOUT
 
         for attempt in range(max_retries + 1):
             try:
