@@ -183,15 +183,23 @@ const EXT_TO_LANGUAGE: Record<string, string> = {
 	'.vb': 'vb',
 	'.vbs': 'vb',
 
-	// Lock / config files (by exact name handled via special case)
+	// Lock / config files. A dotfile with no second dot (.gitignore, .env) has
+	// its whole name as its extension, so its entry lives HERE and never in
+	// NAME_TO_LANGUAGE: no key is in both tables, so the two cannot disagree.
+	// The ignore files read as ini, so their # comments are highlighted.
 	'.lock': 'plaintext',
-	'.gitignore': 'plaintext',
+	'.gitignore': 'ini',
+	'.dockerignore': 'ini',
 	'.editorconfig': 'ini',
 	'.eslintrc': 'json',
 	'.prettierrc': 'json',
 };
 
-/** Well-known filenames that don't rely on extensions. */
+/**
+ * Well-known filenames whose last extension says nothing: names with no
+ * extension (Dockerfile, Makefile) and dotfiles with a second dot (.env.local
+ * would read as `.local`). Single-dot dotfiles belong in EXT_TO_LANGUAGE.
+ */
 const NAME_TO_LANGUAGE: Record<string, string> = {
 	'dockerfile': 'dockerfile',
 	'makefile': 'makefile',
@@ -199,10 +207,6 @@ const NAME_TO_LANGUAGE: Record<string, string> = {
 	'gemfile': 'ruby',
 	'rakefile': 'ruby',
 	'vagrantfile': 'ruby',
-	'.gitignore': 'ini',
-	'.dockerignore': 'ini',
-	'.editorconfig': 'ini',
-	'.env': 'ini',
 	'.env.local': 'ini',
 	'.env.development': 'ini',
 	'.env.production': 'ini',

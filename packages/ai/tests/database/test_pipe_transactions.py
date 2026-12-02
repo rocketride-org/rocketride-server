@@ -1778,6 +1778,8 @@ def test_the_tools_describe_transactions_on_a_pipe(glb):
     execute = _describe(inst, 'execute')
     assert 'rolls nothing back and leaves the transaction open' in execute
     assert 'rollback to savepoint' in execute and 'commit is refused' in execute
+    # A result over the row cap ran in the transaction: it does not abort it, and a commit would keep the write
+    assert 'over the row cap' in execute and 'a commit keeps what that statement wrote' in execute
     assert 'Closing the pipe without commit rolls the transaction back' in execute
     assert _describe(inst, 'begin').startswith("Begin a transaction on this pipe's connection to the TestDB database.")
     assert 'Needs an open pipe' in _describe(inst, 'begin')

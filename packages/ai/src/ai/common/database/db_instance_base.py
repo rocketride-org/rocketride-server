@@ -281,14 +281,18 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
                 f'so rollback discards nothing and savepoints do not exist. A failed statement leaves the pipe '
                 f'open for the next one.'
             )
-        # A transactional one: outside a transaction each statement commits; inside, a failure leaves it open
+        # A transactional one: outside a transaction each statement commits; inside, a failure leaves it open.
+        # A result over the row cap is refused after the statement ran, so on PostgreSQL it does not abort the
+        # transaction, and a commit keeps what it wrote (the rocketride_sql README says the same)
         return (
             'Outside a transaction (a standalone call, or a pipe without begin) the statement is committed when it '
             'succeeds and rolled back when it fails. After begin on an open pipe it runs in that transaction. A '
             'failed statement inside a transaction rolls nothing back and leaves the transaction open: recover '
             'with rollback, or rollback to savepoint <name>, before sending more work on that pipe. On PostgreSQL '
-            'the transaction stays aborted until you do, and commit is refused. Closing the pipe without commit '
-            'rolls the transaction back.'
+            'a statement the database refuses leaves the transaction aborted until you do, and commit is refused. '
+            'A result over the row cap is different: it is refused after the statement ran, so the transaction is '
+            'not aborted and a commit keeps what that statement wrote; send rollback, or rollback to savepoint '
+            '<name>, before the commit to discard it. Closing the pipe without commit rolls the transaction back.'
         )
 
     # ------------------------------------------------------------------
