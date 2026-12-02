@@ -709,12 +709,12 @@ PROVIDER_LEGACY = {
 }
 
 
-def _provider(config):
-    """Convert one provider-LLM component and return (result, its config as it stands)."""
+def _provider(config, **legacy):
+    """Convert one provider-LLM component and return (result, its config as it stands); ``legacy`` overrides members."""
 
     def lookup_provider(provider):
         return (
-            (PROVIDER_SCHEMA, {'title': 'Example', 'legacy': PROVIDER_LEGACY})
+            (PROVIDER_SCHEMA, {'title': 'Example', 'legacy': {**PROVIDER_LEGACY, **legacy}})
             if provider == 'llm_example'
             else (None, None)
         )
@@ -752,6 +752,35 @@ def test_a_self_hosted_profile_is_refused_in_an_old_config_too():
 def test_a_custom_url_inside_a_profile_block_is_refused():
     result, _ = _provider({'profile': 'api', 'api': {'model': 'm', 'serverbase': 'https://my-proxy.internal/v1'}})
     assert [e['message'] for e in result.errors] == [REFUSED]
+
+
+def test_a_malformed_rule_is_skipped_and_never_breaks_the_conversion():
+    # A refuse block or a value list that is not a list is skipped, as every other malformed
+    # rule is (CI's well-formed check catches a shipped one): it never raises out of the
+    # conversion, and a string is never read a character at a time
+    config = {'model': 'm', 'apikey': 'k', 'serverbase': 'http://localhost:8000/v1'}
+    for refuse in (
+        7,
+        {'key': 'serverbase', 'notIn': ['https://api.example.com/v1'], 'message': REFUSED},
+        [{'key': 'serverbase', 'notIn': 7, 'message': REFUSED}],
+        [{'key': 'serverbase', 'notIn': None, 'message': REFUSED}],
+        [{'key': 'serverbase', 'notIn': 'https://api.example.com/v1', 'message': REFUSED}],
+        [{'key': 'serverbase', 'in': 'http://localhost:8000/v1', 'message': REFUSED}],
+    ):
+        result, kept = _provider(config, refuse=refuse)
+        assert not result.errors, refuse
+        assert kept == {'model': 'm'}, refuse
+
+    # A well-formed rule beside a malformed one still refuses
+    result, kept = _provider(
+        config,
+        refuse=[
+            {'key': 'serverbase', 'notIn': 7, 'message': 'malformed'},
+            {'key': 'serverbase', 'notIn': ['https://api.example.com/v1'], 'message': REFUSED},
+        ],
+    )
+    assert [e['message'] for e in result.errors] == [REFUSED]
+    assert kept == config
 
 
 def test_a_node_without_refuse_rules_converts_as_before():

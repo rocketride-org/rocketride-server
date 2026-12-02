@@ -412,14 +412,21 @@ class _Component:
         Returns:
             The rule's ``message``, or None when no rule matches.
         """
-        for rule in self.legacy.get('refuse') or []:
+        # A malformed rule is skipped, never raised on: a refuse block or a value list that is
+        # not a list (a string would be read a character at a time). The shipped rules are
+        # checked well formed in CI (test_every_shipped_refuse_rule_is_well_formed)
+        rules = self.legacy.get('refuse')
+        for rule in rules if isinstance(rules, list) else []:
             if not isinstance(rule, dict):
                 continue
             key, message = rule.get('key'), rule.get('message')
             if not isinstance(key, str) or not isinstance(message, str):
                 continue
-            refused = {_endpoint_text(value) for value in rule.get('in') or []}
-            allowed = {_endpoint_text(value) for value in rule.get('notIn') or []} if 'notIn' in rule else None
+            refused_values, allowed_values = rule.get('in', []), rule.get('notIn', [])
+            if not isinstance(refused_values, list) or not isinstance(allowed_values, list):
+                continue
+            refused = {_endpoint_text(value) for value in refused_values}
+            allowed = {_endpoint_text(value) for value in allowed_values} if 'notIn' in rule else None
             for value in _values_named(config, key):
                 text = _endpoint_text(value)
                 if text in refused or (allowed is not None and text and text not in allowed):
