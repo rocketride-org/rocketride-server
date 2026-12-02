@@ -1273,6 +1273,11 @@ state survives switches.
 | `trailing` | `ReactNode` | in | TabControl — right-aligned slot (e.g. an id note). |
 | `panels` | `Record<string, { content: ReactNode }>` | in (req) | TabPanel — panel id to content. Hidden panels measure 0x0: canvases must lazy-mount on first activation. |
 | `onSelect` | `(id: string) => void` | out (req) | TabControl — entry selected. |
+| `iconsOnly` | `boolean` | in | TabControl — each entry's icon replaces its label (the label becomes the tooltip and accessible name). |
+| `onReorder` | `(dragId, targetId, position: 'before' \| 'after') => void` | out | TabControl — drag-reordering of entries marked `draggable`. |
+| `onClose` | `(id: string) => void` | out | TabControl — a close button beside each tab, in the tab order only with the active tab; Delete on a focused tab closes it too. The host removes the entry and picks the next active one; focus returns to the strip. |
+| `onAdd` | `() => void` | out | TabControl — an add button after the tabs, always in the tab order. |
+| `addLabel` | `string` | in | TabControl — the add button's accessible name and tooltip (default `Add tab`). |
 
 ```tsx
 import { TabControl, TabPanel } from 'shell';
