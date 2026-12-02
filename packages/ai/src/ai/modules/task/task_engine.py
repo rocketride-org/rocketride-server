@@ -4026,6 +4026,7 @@ class TaskEngine(DAPBase):
             RuntimeError: If already started or critical startup failure
             ValueError: If pipeline configuration invalid
             OSError: If subprocess creation or resource allocation fails
+            ConnectionError, TypeError: If the engine's stdio cannot be read; the run is ended first
         """
         # Validate not already started
         if self._status.state != TASK_STATE.NONE.value:
@@ -4205,18 +4206,17 @@ class TaskEngine(DAPBase):
                 self._launch.kill()
                 raise RuntimeError('the task was stopped before it started')
 
-            # Initialize stdio interface
-            try:
-                self._debug_stdio = TaskEngine.TaskDbgStdio(
-                    parent_task=self,
-                    id=self.id,
-                    process=self._launch.process,
-                )
-                await self._debug_stdio.connect()
-
-            except Exception as e:
-                self._debug_stdio = None
-                self.debug_message(f'Failed to initialize stdio interface: {e}')
+            # The stdio reader carries the engine's events, and its end is what
+            # ends the run (on_disconnected calls _terminated()). A run without
+            # it would leave the process unread, and its exit would release
+            # nothing, so a reader that cannot be set up fails the start: the
+            # handler below ends what was launched
+            self._debug_stdio = TaskEngine.TaskDbgStdio(
+                parent_task=self,
+                id=self.id,
+                process=self._launch.process,
+            )
+            await self._debug_stdio.connect()
 
             # Open the run-log continuum of every control holding the engine at
             # start (plan 7.5: one continuum per control; a holder that joins

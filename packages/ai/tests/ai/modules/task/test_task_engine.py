@@ -3033,3 +3033,60 @@ async def test_an_engine_that_ends_while_the_run_log_opens_ends_the_start(monkey
     assert sent == [TASK_STATE.STARTING.value]
     # The stubbed _terminated() released nothing: remove the task file the runtime wrote
     await t._launch.cleanup()
+
+
+@pytest.mark.parametrize(
+    ('stdio', 'error'),
+    [
+        # The reader cannot be built: the runtime's process is not one it can read
+        (MagicMock(side_effect=TypeError('DbgStdio requires an asyncio subprocess.Process instance')), TypeError),
+        # The reader is built, but refuses to start before it watches the process
+        (
+            MagicMock(return_value=SimpleNamespace(connect=AsyncMock(side_effect=ValueError('not a process')))),
+            ValueError,
+        ),
+    ],
+    ids=['build', 'connect'],
+)
+async def test_a_start_whose_stdio_cannot_be_read_ends_its_run(monkeypatch, stdio, error):
+    """A start that cannot read the engine's stdio fails, and its run ends through _terminated().
+
+    The stdio reader's end is what ends a run. A start that went on without it would leave the process
+    unread, and the process's exit would end nothing: the launch would keep its port, its task file and
+    its egress token, and a stop would wait for an end that never comes.
+    """
+    from ai.modules.task import task_engine
+
+    # An engine whose runtime launches a stand-in process. Its run ends through the real
+    # _terminated(), with the teardown stubbed and the egress revocation recorded
+    t, _ = _startable_task(monkeypatch)
+    t._status.name = ''
+    del t._terminated
+    t._teardown = AsyncMock()
+    t._server.egress_revoke = MagicMock()
+    spawn = AsyncMock(return_value=SimpleNamespace(pid=4321))
+    monkeypatch.setattr(task_engine.asyncio, 'create_subprocess_exec', spawn)
+
+    # The reader under test, and stand-ins for what a running engine starts after it
+    monkeypatch.setattr(TaskEngine, 'TaskDbgStdio', stdio)
+    metrics = MagicMock()
+    monkeypatch.setattr(task_engine, 'TaskMetrics', metrics)
+    t._status_update_loop = AsyncMock()
+    t._forward_task_event = AsyncMock()
+
+    # The start fails with the reader's own error, after the process was launched
+    with pytest.raises(error):
+        await TaskEngine.start_task(t)
+    spawn.assert_awaited_once()
+
+    # The run ended: the egress token is revoked and the teardown ran, once each
+    t._server.egress_revoke.assert_called_once_with(t)
+    t._teardown.assert_awaited_once()
+
+    # Nothing of a running engine was started: no metrics, no status loop, no begin event
+    metrics.assert_not_called()
+    t._status_update_loop.assert_not_called()
+    t._forward_task_event.assert_not_awaited()
+
+    # The stubbed teardown released nothing: remove the task file the runtime wrote
+    await t._launch.cleanup()
