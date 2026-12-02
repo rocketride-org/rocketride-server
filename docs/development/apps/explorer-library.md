@@ -101,6 +101,10 @@ text, 1 KiB error) and `MAX_HISTORY_BAG_CHARS` (256 KiB).
   the store drops what it holds instead of merging it into the new file. The
   bridge passes the workspace's per-user `updatePrefs` and stays detached
   while a new user's workspace loads.
+- When two realms write one key (a dev-tool frame and the full app), each
+  write re-reads the stored bag and keeps the entries the other realm added
+  or removed since this store last read or wrote it, including across a
+  detach. Only a realm that flipped a switch writes the switch map.
 - Before each write, `history/trim.ts` collapses repeats, bounds text and
   errors, caps the count (pins go last) and keeps the bag within budget.
 
