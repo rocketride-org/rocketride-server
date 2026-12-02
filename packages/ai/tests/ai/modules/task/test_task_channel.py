@@ -463,8 +463,15 @@ async def test_send_data_to_a_terminating_task_is_refused_with_task_stopped():
     assert str(err.value) == 'Task is terminating, cannot process data requests'
 
 
-@pytest.mark.parametrize('torn_down', [False, True])
-async def test_send_data_that_waited_for_the_lock_while_a_stop_began_gets_task_stopped(torn_down):
+@pytest.mark.parametrize(
+    'torn_down, message',
+    [
+        (False, 'Task is terminating, cannot process data requests'),
+        # Teardown cleared the client: the text this path always had
+        (True, 'Task is not running, cannot open the data channel'),
+    ],
+)
+async def test_send_data_that_waited_for_the_lock_while_a_stop_began_gets_task_stopped(torn_down, message):
     client = _client('c1')
     client.dap_request = AsyncMock(return_value={'success': True})
     t = _engine(client)
@@ -483,6 +490,7 @@ async def test_send_data_that_waited_for_the_lock_while_a_stop_began_gets_task_s
     with pytest.raises(TaskError) as err:
         await request
     assert err.value.code == TaskError.STOPPED
+    assert str(err.value) == message
     client.dap_request.assert_not_awaited()
     t._dial.assert_not_awaited()
 
