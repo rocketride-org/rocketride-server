@@ -1082,9 +1082,13 @@ build to import it directly:
 import summarizer from './summarizer.pipe';
 import { useShellConnection } from 'shell';
 
-// Your app's client: the run carries your app's id (appId) without you passing it
-const { client } = useShellConnection();
-const { token } = await client.use({ pipeline: summarizer });
+// Your app's client: the run carries your app's id (appId) without you passing it. The
+// client is null while the shell is still connecting, so a run waits for it (render the
+// disconnected state meanwhile)
+const { client, isConnected } = useShellConnection();
+if (client && isConnected) {
+	const { token } = await client.use({ pipeline: summarizer });
+}
 ```
 
 ### Your app id: `appId`

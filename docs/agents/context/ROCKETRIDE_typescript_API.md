@@ -337,9 +337,12 @@ An app that runs its own pipeline runs it with its own id, so the run is attribu
 In an app on the shell the id is added for you. The client an app gets from `useShellConnection()` or `useClient()` stamps the app's registry name on a spec `use()` or `submit()` that sets no `appId` (a call's own `appId` wins; a name call is left alone). It stamps only a registry name: a preview by an organization with no developer id loads as `local.<slug>` and carries none, and neither do first-party apps, whose ids are bare. A client from `getClient()`, and any client outside the shell, adds nothing, so pass it yourself there, under the same rule:
 
 ```typescript
-// Through the app's client: the id rides without being passed
-const { client } = useShellConnection();
-const { token } = await client.use({ pipeline, useExisting: true });
+// Through the app's client: the id rides without being passed. The client is null while the
+// shell is still connecting, so a run waits for it (render the disconnected state meanwhile)
+const { client, isConnected } = useShellConnection();
+if (client && isConnected) {
+	const { token } = await client.use({ pipeline, useExisting: true });
+}
 
 // Through getClient() in the app (a component reads the id): pass it, but only a registry
 // name; a local.<slug> preview has none to pass (the server refuses a bare id)
