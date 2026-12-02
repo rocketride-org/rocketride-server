@@ -73,6 +73,18 @@ test('with onDroppedFiles a dropped folder arrives as its files', async () => {
 	assert.equal(onFilesCalls, 0);
 });
 
+test('with onDroppedFiles a folder still arrives when the browser empties the drop once the handler returns', async () => {
+	let received: IDroppedFile[] = [];
+	const event = folderDrop();
+	dropHandler({ title: 'Drop', onFiles: () => {}, onDroppedFiles: (files) => (received = files) })(event);
+	// A real browser empties DataTransfer.items and .files as soon as the drop handler returns.
+	const data = event.dataTransfer as { items: unknown[]; files: File[] };
+	data.items.length = 0;
+	data.files.length = 0;
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(received.map((f) => f.path), ['docs/a.md']);
+});
+
 test('with onDroppedFiles a drop of an empty folder fires neither callback', async () => {
 	const empty = { name: 'empty', isFile: false, isDirectory: true, createReader: () => ({ readEntries: (success: (entries: IDropEntry[]) => void) => success([]) }) } as IDropEntry;
 	const files = [new File([], 'empty')];
