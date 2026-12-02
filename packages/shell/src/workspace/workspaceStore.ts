@@ -96,6 +96,17 @@ function hasStoreApi(client: RocketRideClient): boolean {
 	return typeof (client as unknown as { fsReadJson?: unknown }).fsReadJson === 'function';
 }
 
+/**
+ * The signed-in user the client speaks for; null when anonymous (or a stub
+ * client with no account API).
+ *
+ * @param client - The client to inspect.
+ * @returns The user id, or null.
+ */
+function accountUserId(client: RocketRideClient): string | null {
+	return typeof client.getAccountInfo === 'function' ? (client.getAccountInfo()?.userId ?? null) : null;
+}
+
 // =============================================================================
 // PARTITIONS
 // =============================================================================
@@ -203,6 +214,10 @@ export class WorkspaceStore {
 	private seeded = false;
 	private preAuthSeeded = false;
 	private diskLoaded = false;
+	/** The user the in-memory state belongs to (undefined before the first load). */
+	private loadedUserId: string | null | undefined = undefined;
+	/** Bumped on a user change: a read started for the previous user is discarded. */
+	private userEpoch = 0;
 
 	/** ONE debounce timer PER PARTITION. A single shared timer would drop a
 	 *  write to partition A when B changed inside the same window — which the
@@ -333,9 +348,38 @@ export class WorkspaceStore {
 			return;
 		}
 
+		const userId = accountUserId(client);
+		if (this.diskLoaded && userId !== this.loadedUserId) this.resetForUserChange();
 		if (this.diskLoaded) return;
 		this.diskLoaded = true;
+		this.loadedUserId = userId;
 		void this.load();
+	}
+
+	/**
+	 * Drops everything held for the previous user so the next load reads the
+	 * new user's files. Pending writes are discarded, not flushed: the
+	 * connection is already the new user's, so a flush would write the old
+	 * user's state into the new user's workspace.
+	 */
+	private resetForUserChange(): void {
+		this.userEpoch++;
+		for (const timer of this.appSaveTimers.values()) clearTimeout(timer);
+		this.appSaveTimers.clear();
+		clearTimeout(this.globalSaveTimer);
+		this.globalSaveTimer = undefined;
+		this.partitionLoads.clear();
+		const dropped = Object.keys(this.partitions);
+		this.partitions = {};
+		this.shellPrefs = {};
+		this.shellSettings = {};
+		this.requestedAppId = null;
+		this.loaded = false;
+		this.diskLoaded = false;
+		// Republish so mirrored topics stop carrying the previous user's bags.
+		this.notifyPrefs(SHELL_PARTITION);
+		for (const partition of dropped) this.notifyPrefs(partition);
+		this.commit();
 	}
 
 	/** Whether writes are safe: a live client that exposes the store API. */
@@ -363,8 +407,10 @@ export class WorkspaceStore {
 			return;
 		}
 
+		const epoch = this.userEpoch;
 		try {
 			const globalFile = await client.fsReadJson<GlobalFile>(partitionPath(this.workspaceDir, SHELL_PARTITION)).catch(() => null);
+			if (epoch !== this.userEpoch) return;
 
 			// Active app: URL deep-link or built-in default.
 			this.activeAppId = this.startupAppId ?? this.defaultAppId;
@@ -384,6 +430,7 @@ export class WorkspaceStore {
 					/* no saved state */
 				}
 			}
+			if (epoch !== this.userEpoch) return;
 
 			// step: merge, never replace — a partition that entered memory
 			// during the awaits above (a realm's attach, an early write) must
@@ -397,6 +444,7 @@ export class WorkspaceStore {
 			this.commit();
 		} catch {
 			// Best-effort: a missing or corrupt workspace must not block the shell.
+			if (epoch !== this.userEpoch) return;
 			this.activeAppId = this.defaultAppId;
 			this.partitions = { ...this.partitions, [this.activePartition]: this.partitions[this.activePartition] ?? makeDefaultAppState() };
 			this.seeded = true;
@@ -500,6 +548,7 @@ export class WorkspaceStore {
 	 * @param newAppId - The app to switch to.
 	 */
 	private async switchTo(newAppId: string): Promise<void> {
+		const epoch = this.userEpoch;
 		// 1. Flush the outgoing partition now — no in-flight debounce is lost.
 		clearTimeout(this.appSaveTimers.get(this.activePartition));
 		this.appSaveTimers.delete(this.activePartition);
@@ -526,6 +575,7 @@ export class WorkspaceStore {
 				/* no saved state for this app */
 			}
 		}
+		if (epoch !== this.userEpoch) return;
 
 		// Superseded by a request for another app: that one commits, this one
 		// never shows. (A request for the outgoing app still commits here; see
@@ -729,7 +779,8 @@ export class WorkspaceStore {
 		let pending = this.partitionLoads.get(partition);
 		if (!pending) {
 			pending = this.loadPartition(partition).finally(() => {
-				this.partitionLoads.delete(partition);
+				// A user change may have replaced this entry with the new user's read
+				if (this.partitionLoads.get(partition) === pending) this.partitionLoads.delete(partition);
 			});
 			this.partitionLoads.set(partition, pending);
 		}
@@ -740,6 +791,7 @@ export class WorkspaceStore {
 	private partitionLoads = new Map<Partition, Promise<void>>();
 
 	private async loadPartition(partition: Partition): Promise<void> {
+		const epoch = this.userEpoch;
 		let slice: AppWorkspaceState | undefined;
 		if (this.canSave()) {
 			try {
@@ -749,6 +801,7 @@ export class WorkspaceStore {
 				/* no saved state for this partition */
 			}
 		}
+		if (epoch !== this.userEpoch) return;
 		// A partition that appeared during the read holds a NEWER write than
 		// the file — keep it.
 		if (this.partitions[partition]) return;

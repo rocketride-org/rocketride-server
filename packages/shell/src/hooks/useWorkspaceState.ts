@@ -34,6 +34,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { RocketRideClient } from 'rocketride';
 import { WorkspaceStore } from '../workspace/workspaceStore';
+import { ConnectionManager } from '../connection/connection';
 import { usePrefsHost } from '../ops/prefsHost';
 import { devBootConfig } from '../util/devGate';
 
@@ -70,9 +71,12 @@ export function useWorkspaceState(
 		[],
 	);
 
-	// The store drives its own load off the connection.
+	// The store drives its own load off the connection. A different user
+	// signing in on the same connection changes neither argument, so an
+	// account update re-offers them and the store compares the user itself.
 	useEffect(() => {
 		store.setConnection(client, isConnected);
+		return ConnectionManager.getInstance().on('shell:accountUpdate', () => store.setConnection(client, isConnected));
 	}, [store, client, isConnected]);
 
 	useEffect(() => () => store.dispose(), [store]);
