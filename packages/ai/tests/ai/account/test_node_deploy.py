@@ -290,8 +290,14 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         (lambda: _package(files={'requirements.txt': 'C:\\wheels\\pkg.whl'}), 'not a package name'),
         (lambda: _package(files={'requirements.txt': 'vendor/pkg.whl'}), 'not a package name'),
         (lambda: _package(files={'requirements.txt': 'demo @ /tmp/demo.whl'}), 'not a package name'),
-        (lambda: _package(files={'helper/requirements.txt': 'requests'}), 'requirements go at the top of the node'),
-        (lambda: _package(files={'helper/overrides.txt': 'requests'}), 'requirements go at the top of the node'),
+        (
+            lambda: _package(files={'acme__echo/helper/requirements.txt': 'requests'}),
+            'requirements go at the top of the node',
+        ),
+        (
+            lambda: _package(files={'acme__echo/helper/overrides.txt': 'requests'}),
+            'requirements go at the top of the node',
+        ),
         (lambda: _package(files={'overrides.txt': '-r /etc/shared/pins.in'}), 'not a package name'),
         (lambda: _package(files={'overrides.txt': 'pkg @ https://evil.example/pkg.whl'}), 'not a package name'),
         (lambda: _package(files={'acme__echo/services.json.': '{"node": "cpp"}'}), r'ends in "\." or a space'),
