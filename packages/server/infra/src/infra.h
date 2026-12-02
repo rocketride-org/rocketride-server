@@ -40,15 +40,15 @@ using namespace engine;
 #include "headers.h"
 
 // Basic core headers
-#include "headers/init.h"
-#include "headers/types.h"
-#include "headers/transform.hpp"
-#include "headers/entry.hpp"
-#include "headers/index.hpp"
-#include "headers/match.hpp"
-#include "headers/sync_entry_stack.hpp"
-#include "headers/token_iterator.hpp"
-#include "headers/metadata.hpp"
+#include "core/init.h"
+#include "core/types.h"
+#include "core/transform.hpp"
+#include "core/entry.hpp"
+#include "core/index.hpp"
+#include "core/match.hpp"
+#include "core/sync_entry_stack.hpp"
+#include "core/token_iterator.hpp"
+#include "core/metadata.hpp"
 
 // Configuration and monitoring
 #include "config/paths.hpp"
@@ -155,8 +155,8 @@ using namespace engine;
 // thus inlcuding iBuffer headers is required prior to WordDb headers.
 // iBuffer and related definitions should be move to common location
 // and included prior to WordDb and store headers.
-#include "store/headers/ibuffer.hpp"
-#include "store/headers/virtual_buffer.hpp"
+#include "store/core/ibuffer.hpp"
+#include "store/core/virtual_buffer.hpp"
 
 // Word DB
 #include "index/db/inverted_index_container.hpp"
