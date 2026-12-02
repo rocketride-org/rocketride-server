@@ -28,8 +28,7 @@
 // A dev-tool frame and the full app (or two frames) each load their own copy
 // of the store and write the WHOLE history bag under one key. The prefs
 // mirrors replace a key wholesale, so each write must carry what the other
-// realm wrote since this one last read the key. The 300 ms write batch runs
-// on mocked timers.
+// realm wrote since this one last read the key.
 // =============================================================================
 
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
@@ -66,16 +65,13 @@ function sharedPrefs(initial: Record<string, unknown> = {}): { values: Record<st
 	};
 }
 
-function run(id: string, at: number): Entry {
-	return { id, sql: `SELECT ${at}`, at, ms: 1, outcome: 'rows', rows: 1, kind: 'read' };
-}
+const run = (id: string, at: number): Entry => ({ id, sql: `SELECT ${at}`, at, ms: 1, outcome: 'rows', rows: 1, kind: 'read' });
 
-/** Runs the store's 300 ms write batch, if one is queued. */
+/** Runs the store's 300 ms write batch (mocked timers), if one is queued. */
 const settle = (): void => mock.timers.tick(300);
 
 function storedIds(prefs: { values: Record<string, unknown> }, key: string): string[] {
-	const bag = prefs.values['sql.history'] as Record<string, Entry[]> | undefined;
-	return (bag?.[key] ?? []).map((entry) => entry.id);
+	return ((prefs.values['sql.history'] as Record<string, Entry[]> | undefined)?.[key] ?? []).map((entry) => entry.id);
 }
 
 describe('history store — two realms, one key', () => {
