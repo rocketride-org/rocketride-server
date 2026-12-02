@@ -338,11 +338,20 @@ In an app on the shell the id is added for you. The client an app gets from `use
 
 ```typescript
 // Through the app's client: the id rides without being passed. The client is null while the
-// shell is still connecting, so a run waits for it (render the disconnected state meanwhile)
+// shell is still connecting, so the effect starts the run once the connection is up (and
+// again after a reconnect), keeping the control id for later calls
 const { client, isConnected } = useShellConnection();
-if (client && isConnected) {
-	const { token } = await client.use({ pipeline, useExisting: true });
-}
+const [token, setToken] = useState<string | null>(null);
+useEffect(() => {
+	if (!client || !isConnected) return;
+	let cancelled = false;
+	void client.use({ pipeline, useExisting: true }).then((started) => {
+		if (!cancelled) setToken(started.token);
+	});
+	return () => {
+		cancelled = true;
+	};
+}, [client, isConnected]);
 
 // Through getClient() in the app (a component reads the id): pass it, but only a registry
 // name; a local.<slug> preview has none to pass (the server refuses a bare id)
