@@ -126,6 +126,12 @@ def test_the_mariadb_listener_is_one_an_engine_may_reach():
 # =============================================================================
 
 
+def test_a_localhost_listener_is_pinned_to_the_loopback_address():
+    """A loopback bind hands engines ``localhost``: hostaddr pins 127.0.0.1, so PGHOSTADDR cannot redirect the login."""
+    params = db_params(_endpoints(), {**_login(), 'host': 'localhost'}, 'sales')
+    assert (params['host'], params['hostaddr']) == ('localhost', '127.0.0.1')
+
+
 def test_postgres_params_name_the_listener_the_login_and_the_database_and_no_password():
     params = db_params(_endpoints(), _login(), 'sales')
 

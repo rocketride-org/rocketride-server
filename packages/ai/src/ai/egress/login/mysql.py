@@ -1381,6 +1381,9 @@ def _node_error(refusal: LoginRefused) -> Tuple[int, str]:
     """
     if isinstance(refusal, _UpstreamRefused):
         return refusal.error
+    # An engine whose logins already fill its places and its queue: too many connections, try again
+    if refusal.code == 'busy':
+        return ER_CON_COUNT
     return ER_ACCESS_DENIED
 
 

@@ -373,7 +373,9 @@ class PostgresTerminator:
             try:
                 ready = await asyncio.wait_for(self._login(session), self._login_timeout)
             except LoginRefused as refusal:
-                self._refuse(session, '28000', refusal.message, refusal.code)
+                # An engine whose logins already fill its places and its queue: try again later
+                sqlstate = BUSY_SQLSTATE if refusal.code == 'busy' else '28000'
+                self._refuse(session, sqlstate, refusal.message, refusal.code)
                 return
             except _Fail as fail:
                 self._refuse(session, fail.sqlstate, fail.message, fail.sqlstate, fail.severity)
@@ -440,6 +442,12 @@ class PostgresTerminator:
         if isinstance(proof, bytes):
             await self._cancel(proof)
             return False
+
+        # A connection the pending pool cut while its proof was in flight goes
+        # no further: no grant is read and no database is logged in to for it
+        transport = session.writer.transport
+        if transport is None or transport.is_closing():
+            raise ConnectionError('the connection was cut while it proved its engine')
 
         # Step 4: the rest of the login in one of its engine's places, waiting
         # for one past the cap; the place is given back at ReadyForQuery,

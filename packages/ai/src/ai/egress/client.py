@@ -438,8 +438,13 @@ def db_params(
     # spawn the token is the password)
     if protocol == 'postgres':
         params = {'host': host, 'port': port, 'user': user, 'dbname': database}
+        # The listener's address itself, so PGHOSTADDR cannot send the login
+        # elsewhere: an IP as given, and `localhost` (the name a loopback bind
+        # hands engines) as the loopback address the proxy listens on
         if _is_ip(host):
             params['hostaddr'] = host
+        elif host == 'localhost':
+            params['hostaddr'] = '127.0.0.1'
         params.update(sslmode='disable', gssencmode='disable', options='', passfile=os.devnull)
         return params
     return {'host': host, 'port': port, 'user': user, 'database': database}

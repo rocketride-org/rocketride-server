@@ -498,3 +498,28 @@ async def test_buffered_counts_what_a_stream_has_read_and_not_handed_out():
     assert buffered(reader) == 7
     await reader.readexactly(4)
     assert buffered(reader) == 3
+
+
+async def test_an_engines_queue_is_capped_so_its_logins_cannot_pile_up_sockets():
+    """Past its places AND its queue, an engine's next login is refused busy at once; another engine is untouched."""
+    from ai.egress.login import lane as module
+
+    lane = _lane()
+    release = asyncio.Event()
+
+    async def login(engine_id):
+        async with lane.engine_login(engine_id):
+            await release.wait()
+
+    held = [asyncio.create_task(login('e1')) for _ in range(module.MAX_ENGINE_LOGINS + module.MAX_ENGINE_WAITERS)]
+    await asyncio.sleep(0.01)
+    with pytest.raises(LoginRefused) as info:
+        async with lane.engine_login('e1'):
+            pass
+    assert info.value.code == 'busy'
+    # Another engine's login is never held by e1's queue
+    async with lane.engine_login('e2'):
+        pass
+    release.set()
+    await asyncio.wait_for(asyncio.gather(*held), 5)
+    assert lane._engine_gates == {}

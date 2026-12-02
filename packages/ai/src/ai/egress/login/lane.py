@@ -110,6 +110,11 @@ PRE_PROOF_TIMEOUT = 5.0
 #: within the login's timeout, so one tenant's logins cannot hold up another's
 MAX_ENGINE_LOGINS = 32
 
+#: Logins one proven engine may have WAITING for one of its places: past it a
+#: new login is refused ``busy`` at once, so one engine cannot pile up sockets
+#: (each held until its login timeout) on the proxy every tenant shares
+MAX_ENGINE_WAITERS = 256
+
 #: The largest root certificate a connection may carry (PEM text)
 MAX_ROOTCERT = 64 * 1024
 
@@ -608,6 +613,9 @@ class LoginLane:
         gate = self._engine_gates.get(engine_id)
         if gate is None:
             gate = self._engine_gates[engine_id] = [asyncio.Semaphore(MAX_ENGINE_LOGINS), 0]
+        # Every place taken and the queue full: refused now rather than one more socket held to the timeout
+        if gate[1] >= MAX_ENGINE_LOGINS + MAX_ENGINE_WAITERS:
+            raise LoginRefused('busy', 'This engine has too many logins waiting; try again')
         gate[1] += 1
         try:
             async with gate[0]:
@@ -830,6 +838,7 @@ def is_ip_literal(host: str) -> bool:
 __all__: List[str] = [
     'CONNECT_TIMEOUT',
     'MAX_ENGINE_LOGINS',
+    'MAX_ENGINE_WAITERS',
     'MAX_PENDING_LOGINS',
     'MAX_ROOTCERT',
     'PRE_PROOF_TIMEOUT',

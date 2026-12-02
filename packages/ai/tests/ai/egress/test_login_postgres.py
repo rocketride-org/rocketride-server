@@ -1766,3 +1766,38 @@ def test_real_wrong_token_is_refused(real):
         node_connect(real, token='not-the-token')
     assert 'The calling engine is not one of this server' in str(caught.value)
     assert 'not-the-token' not in str(caught.value)
+
+
+def test_a_login_cut_from_the_pending_pool_while_proving_goes_no_further():
+    """The pending pool cut it (a flood evicted it) while its token was checked: no grant read, no database logged in to."""
+
+    class EvictingLane(FakeLane):
+        def __init__(self, port):
+            super().__init__(port)
+            self.writers = []
+
+        def pending_login(self, writer):
+            self.writers.append(writer)
+            return super().pending_login(writer)
+
+        async def engine_by_token(self, token, peer):
+            engine = await super().engine_by_token(token, peer)
+            # The flood's eviction lands while the proof is in flight
+            self.writers[-1].transport.abort()
+            return engine
+
+    async def scenario():
+        db = await FakePostgres().start()
+        lane = EvictingLane(db.port)
+        terminator = PostgresTerminator(lane, login_timeout=5)
+        listener = await asyncio.start_server(terminator.handle, '127.0.0.1', 0)
+        port = listener.sockets[0].getsockname()[1]
+        try:
+            _, writer, messages = await node_login(port)
+            assert messages[-1][0] == b'EOF' and lane.logins == [] and db.startups == []
+            writer.close()
+        finally:
+            listener.close()
+            db.close()
+
+    run(scenario())
