@@ -32,7 +32,14 @@
  * Note: Model server tests moved to packages/model_server/scripts/tasks.js
  */
 const path = require('path');
-const { execCommand, runPytest, syncDir, formatSyncStats, DIST_ROOT } = require('../../../scripts/lib');
+const {
+	execCommand,
+	runPytest,
+	pytestPatternArgs,
+	syncDir,
+	formatSyncStats,
+	DIST_ROOT,
+} = require('../../../scripts/lib');
 
 const PACKAGE_DIR = path.join(__dirname, '..');
 const SRC_DIR = path.join(PACKAGE_DIR, 'src', 'ai');
@@ -75,6 +82,13 @@ function makeSyncAiAction() {
 	};
 }
 
+/**
+ * Run the ai package's tests on the engine, with coverage of its sources.
+ *
+ * @param {object} [options]  Builder options: `pytest` (arguments, one per value)
+ *                            and `pytestPattern` (a `-k` expression).
+ * @returns {object} The action, its run step.
+ */
 function makeRunPytestAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
@@ -111,10 +125,14 @@ function makeRunPytestAction(options = {}) {
 				'--cov-report=term-missing',
 				`--cov-report=html:${HTMLCOV_DIR}`,
 			];
+			// --pytest values pass through as given, one argument each
 			if (options.pytest) {
 				extraArgs.push(...options.pytest);
 			}
+			// --pytest-pattern goes last, so it wins over a -k given through --pytest
+			extraArgs.push(...pytestPatternArgs(options));
 
+			// The suite runs from dist/server, the engine's own environment
 			await runPytest({
 				engine: ENGINE,
 				testsDir: TESTS_DIR,

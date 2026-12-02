@@ -37,7 +37,6 @@ unit-testable without the runtime.
 from __future__ import annotations
 
 import json as _json
-import os
 from typing import Any, Dict, List, Optional
 
 from ai.common.utils import get_with_retry, post_with_retry
@@ -64,7 +63,9 @@ class HydraDBClient:
         self.api_key = api_key
         self.database = database
         self.collection = collection or 'default'
-        self.base_url = (base_url or os.environ.get('HYDRA_DB_BASE_URL') or DEFAULT_BASE_URL).rstrip('/')
+        # The endpoint the caller configured (the node's API URL), else HydraDB's public one;
+        # never the engine process's environment, which belongs to no caller
+        self.base_url = (base_url or DEFAULT_BASE_URL).rstrip('/')
         self.timeout = timeout
 
     def _auth_header(self) -> Dict[str, str]:
