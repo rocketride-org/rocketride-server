@@ -150,10 +150,12 @@ describe('tool calls by address', () => {
 // =============================================================================
 
 describe('retry policy', () => {
-	// A pipeline-bound endpoint has no revival (the server starts a dormant
-	// engine itself): the refreshSchema fallback cases below call it and
-	// never see refresh_schema re-sent, and the shared suite proves a session
-	// without a revival never retries.
+	it('never retries on a pipeline-bound endpoint: the server starts a dormant engine itself', async () => {
+		const fake = fakeClient(failFirst({ rows: [], affected_rows: 0 }));
+		const session = createSqlSession(fake.client, ENDPOINT);
+		await assert.rejects(session.execute('SELECT 1', { idempotent: true }), /tool call failed/);
+		assert.equal(fake.calls.length, 1);
+	});
 
 	it('does NOT re-send a statement that was not marked idempotent, even with a revival at hand', async () => {
 		const fake = fakeClient(failFirst({ rows: [], affected_rows: 1 }));

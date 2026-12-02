@@ -113,6 +113,8 @@ Runs reach the store through a bus from `createRunEvents()`: the runner calls
 re-announces it. Mount `LiveRegion` once per app. Errors belong in the
 shell's `Banner`, which announces assertively.
 
+`StatementStrip({ runs, selected, onSelect, formatLabel })` draws one button per statement of a multi-statement run (`index`, `outcome`, optional `startLine`/`endLine`); SQL passes `formatRunLabel`.
+
 ## Tests
 
 The suites sit next to their source and run under `./builder shared:test`,
