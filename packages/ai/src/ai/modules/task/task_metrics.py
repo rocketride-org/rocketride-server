@@ -538,8 +538,12 @@ class TaskMetrics:
         # it (ms), posted to its control when the claim lands
         self._weighed: Dict[int, Dict[str, float]] = {}
         self._reserved: Dict[int, float] = {}
-        # Reserved shares of trees given up, ms: they join the next split
-        self._released_ms: float = 0.0
+        # Per unclaimed tree on a shared engine: its child CPU as the reports
+        # counted it, and, per control, what that control would owe for the
+        # tree's held CPU (its reserved share and its children) if nobody
+        # claims it, by the control's weight in each window it ran in (ms)
+        self._held_child_counted: Dict[int, float] = {}
+        self._fallback: Dict[int, Dict[str, float]] = {}
         # Per control on this engine: what its requests measured, the weights
         # of its share of a shared engine's CPU. A control that released the
         # engine is dropped once everything it used is posted; the time it
@@ -1373,20 +1377,21 @@ class TaskMetrics:
         # children of a tree nobody has claimed yet are a request's too: their
         # CPU is held out until the claim lands, when it is charged directly
         # and leaves what is held, or the tree is given up (the engine's own
-        # work, split with the rest)
+        # work, charged to the callers of the windows it ran in: _give_up)
         trees = self._unclaimed_trees()
         held_children = sum(timers.get('cpu_child', 0.0) for timers in trees.values())
         unlinked = children - direct - (held_children - self._held_children_ms) - self._children_ahead_ms
         self._held_children_ms = held_children
         self._children_ahead_ms = max(0.0, -unlinked)
-        rest = busy + max(0.0, unlinked) + self._released_ms
-        self._released_ms = 0.0
+        rest = busy + max(0.0, unlinked)
         # A tree nobody has claimed yet weighs in the split like a control,
         # by what it measured since it was last weighed: its share is
         # reserved, posted to its control when the claim lands
-        # (_settle_claim), or released into the next split when the tree is
-        # given up (_give_up)
+        # (_settle_claim), or charged to this window's callers when the tree
+        # is given up (_give_up). Its child CPU held this window is counted
+        # the same way
         tree_deltas: Dict[int, Dict[str, float]] = {}
+        tree_children: Dict[int, float] = {}
         for trace_id, timers in trees.items():
             weighed = self._weighed.setdefault(trace_id, {})
             tree_deltas[trace_id] = {
@@ -1394,6 +1399,9 @@ class TaskMetrics:
             }
             for name in ('cpu_thread', 'hold_time'):
                 weighed[name] = max(weighed.get(name, 0.0), timers.get(name, 0.0))
+            counted = self._held_child_counted.get(trace_id, 0.0)
+            tree_children[trace_id] = max(0.0, timers.get('cpu_child', 0.0) - counted)
+            self._held_child_counted[trace_id] = max(counted, timers.get('cpu_child', 0.0))
         weights = {key: max(0.0, delta['cpu_thread']) for key, delta in deltas.items()}
         tree_weights = {trace_id: delta['cpu_thread'] for trace_id, delta in tree_deltas.items()}
         if sum(weights.values()) + sum(tree_weights.values()) <= 0:
@@ -1404,9 +1412,20 @@ class TaskMetrics:
             ms = max(0.0, delta['cpu_child']) + (rest * weights[key] / total_weight if total_weight > 0 else 0.0)
             if ms > 0 and rate > 0:
                 self._post_cpu_share(self._controls[key], ms, rate)
+        # What each tree holds from this window (its reserved share and its children's CPU) is also noted against
+        # this window's callers by their weights, for a give-up: then the tree was the engine's own work, which
+        # these callers split, not those of a later window. With no caller weighed here it is nobody's
+        control_weight = sum(weights.values())
         for trace_id, weight in tree_weights.items():
-            if weight > 0 and total_weight > 0:
-                self._reserved[trace_id] = self._reserved.get(trace_id, 0.0) + rest * weight / total_weight
+            share = rest * weight / total_weight if weight > 0 and total_weight > 0 else 0.0
+            if share > 0:
+                self._reserved[trace_id] = self._reserved.get(trace_id, 0.0) + share
+            held = share + tree_children.get(trace_id, 0.0)
+            if held > 0 and control_weight > 0:
+                owed = self._fallback.setdefault(trace_id, {})
+                for key, control_part in weights.items():
+                    if control_part > 0:
+                        owed[key] = owed.get(key, 0.0) + held * control_part / control_weight
         return True
 
     def _less_attributed(self, totals: List[Tuple[str, str, float]]) -> List[Tuple[str, str, float]]:
@@ -1707,6 +1726,8 @@ class TaskMetrics:
         # already weighed for it is counted as seen, so it is not weighed twice
         for name, ms in (self._weighed.pop(trace_id, None) or {}).items():
             control.seen[name] = control.seen.get(name, 0.0) + ms
+        self._fallback.pop(trace_id, None)
+        self._held_child_counted.pop(trace_id, None)
         reserved = self._reserved.pop(trace_id, 0.0)
         if reserved <= 0:
             return
@@ -1718,13 +1739,36 @@ class TaskMetrics:
 
     def _give_up(self, trace_id: int) -> None:
         """
-        Nobody will claim a tree: it is the engine's own work, and the share reserved for it joins the next split.
+        Nobody will claim a tree: it is the engine's own work, charged to the callers of the windows it ran in.
+
+        What each window held for it (the share reserved for it and its
+        children's CPU) is posted to that window's callers, by their weights
+        in that window (_bill_cpu), never to the callers of a later window,
+        who were not there. A window with no caller in it charges it to
+        nobody, as _bill_cpu charges CPU with nobody to split it. Its
+        children's CPU leaves the held total without coming back as CPU no
+        request was charged.
 
         Args:
             trace_id: The engine's bare traceId.
         """
-        self._released_ms += self._reserved.pop(trace_id, 0.0)
+        # Step 1: what was held for it, and its place in the held child total, go
+        self._reserved.pop(trace_id, None)
         self._weighed.pop(trace_id, None)
+        self._held_children_ms = max(0.0, self._held_children_ms - self._held_child_counted.pop(trace_id, 0.0))
+
+        # Step 2: each window's callers are charged what they owe for it
+        owed = self._fallback.pop(trace_id, None)
+        if not owed:
+            return
+        from ai.account import account
+
+        rate = account.get_billing_rates().get('cpu_compute', 0.0)
+        if rate <= 0:
+            return
+        for key, ms in owed.items():
+            if ms > 0:
+                self._post_cpu_share(self._controls[key], ms, rate)
 
     def _take_bucket(self, trace_id: int, bucket: Dict[str, Any]) -> bool:
         """
@@ -1923,7 +1967,7 @@ class TaskMetrics:
             self._adopt_orphans()
             # No claim can land after the final report: a tree still unclaimed
             # is the engine's own work, and the child CPU held and the share
-            # reserved for it join the rest this report splits
+            # reserved for it go to the callers of the windows it ran in
             for trace_id in {*self._orphans, *self._unclaimed}:
                 self._give_up(trace_id)
             self._orphans.clear()

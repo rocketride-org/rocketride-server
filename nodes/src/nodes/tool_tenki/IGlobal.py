@@ -846,6 +846,16 @@ class CallerSession:
             if self.session is session and self._warm_id != session.id:
                 self._warm_up(session)
                 self._warm_id = session.id
+                # A resume of this session given up on has landed after all (it runs): a new running stretch
+                # that no recovery saw, so the id is saved again here, as _wait_resumed saves it (R97)
+                if self._given_up is not None and self._given_up[0] == session.id:
+                    try:
+                        self._renew(session.id, False)
+                    except Exception as e:
+                        warning(
+                            f'tool_tenki: could not keep the id of resumed session {session.id} for its new '
+                            f'lifetime: {e}'
+                        )
                 self._given_up = None  # it runs, however it got there, so a later pause gets a budget of its own
             return self._resumes
 
@@ -982,8 +992,9 @@ class CallerSession:
 
         # Step 2: a resume starts a new running stretch, which would outlive an id last saved when the request began,
         # so the id is saved again now, only while it still names this session. Every resume passes here: this
-        # request's own, another request's it waited for, and one given up on that landed after all. A failed save
-        # leaves the earlier expiry and the session in use, so it is logged rather than failing the call
+        # request's own, another request's it waited for, and one given up on that a recovery finds landed (one the
+        # next call's warm-up finds running is saved in _warm). A failed save leaves the earlier expiry and the
+        # session in use, so it is logged rather than failing the call
         try:
             self._renew(session.id, False)
         except Exception as e:
