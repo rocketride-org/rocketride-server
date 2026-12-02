@@ -226,7 +226,8 @@ class Chat(ChatBase):
         # Validate image input
         if not image_data or not self._validateImageInput(image_data):
             raise ValueError(
-                'Invalid image input. Please provide a valid image URL, base64 encoded image, or file path.'
+                'Invalid image input: the image must be an http(s) URL or a data: URI; '
+                'a local file path is not accepted.'
             )
         for attempt in range(max_retries + 1):
             try:
