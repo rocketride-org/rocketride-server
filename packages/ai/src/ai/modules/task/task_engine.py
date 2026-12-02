@@ -2325,8 +2325,11 @@ class TaskEngine(DAPBase):
                     pass
         return engine.returncode
 
-    def _apply_process_exit_code(self, exit_code: Optional[int]) -> None:
+    def _apply_process_exit_code(self, exit_code: Optional[int], stop_reason: Optional[str]) -> None:
         """Record the subprocess exit code when the task sent no >EXIT event this run.
+
+        ``stop_reason`` is the stop asked for before the run ended (read once
+        by the teardown, R219), never one recorded while it tears down.
 
         Tracked with a flag: exitCode starts at 0 on a first run, so testing it
         for None recorded a task that exited before the engine could report
@@ -2338,7 +2341,7 @@ class TaskEngine(DAPBase):
         kill or, on Windows, a crash exception code crashed before its handlers
         could say so, unless the server killed it.
         """
-        if not self._exit_event_seen and self._stop_reason is None:
+        if not self._exit_event_seen and stop_reason is None:
             self._status.exitCode = exit_code if exit_code is not None else 1
             self._status.exitMessage = 'Stopped'
             if exit_code is None or self._process_killed:
@@ -2399,17 +2402,29 @@ class TaskEngine(DAPBase):
         was_running = self.state is EngineState.RUNNING
         self.state = EngineState.STOPPING
 
+        # So does the stop asked for before it ended (R219): a stop recorded
+        # once the run's end was observed (a crash it reported, a process
+        # already gone) changes nothing of how it ended, its exit code, final
+        # state, end reason and run-log outcome alike. A process still alive
+        # here has not ended yet (a start that failed, an output closed before
+        # the exit): a stop that ends it during the exit wait below is why it
+        # ended, so the reason is read again after that wait
+        stop_reason = self._stop_reason
+        end_observed = self._crash is not None or self._launch is None or self._launch.returncode is not None
+
         # Update status to stopping
         self._status.status = 'Stopping'
         self._status.state = TASK_STATE.STOPPING.value
         await self._send_status_update()
 
         exit_code = await self._process_exit_code()
+        if stop_reason is None and not end_observed:
+            stop_reason = self._stop_reason
 
         self.debug_message(f'Subprocess for task exited with code {exit_code}')
 
         reported = self._crash
-        self._apply_process_exit_code(exit_code)
+        self._apply_process_exit_code(exit_code, stop_reason)
 
         # The engine reported nothing: the console still shows the crash. It is
         # engine-level output, so it reaches the holders of a private engine
@@ -2522,16 +2537,17 @@ class TaskEngine(DAPBase):
         except Exception as e:
             self.debug_message(f'Error cleaning up update task: {e}')
 
-        # Set final state. Whether the start failed is read once, here: the
-        # run-log outcome below follows this classification, and a start that
-        # is cancelled while the awaits below run (marking itself failed then)
-        # cannot turn a run this step read as completed into an error
+        # Set final state. Whether the start failed is read once, here, as the
+        # stop reason was at entry: the end event's reason and the run-log
+        # outcome below follow this classification, so a start cancelled while
+        # the awaits below run cannot give the run's end another reading than
+        # its final status
         start_failed = self._start_failed
-        if self._stop_reason is not None:
+        if stop_reason is not None:
             self._status.status = 'Stopped'
             self._status.state = TASK_STATE.CANCELLED.value
             self.state = EngineState.STOPPED
-            self.debug_task_message('stopped', reason=self._stop_reason)
+            self.debug_task_message('stopped', reason=stop_reason)
         elif self._status.exitCode == 0 and not self._crash and not start_failed:
             self._status.status = 'Completed'
             self._status.state = TASK_STATE.COMPLETED.value
@@ -2628,7 +2644,7 @@ class TaskEngine(DAPBase):
                     'name': self._status.name,
                     'projectId': self.project_id,
                     'source': self.source,
-                    **({'reason': self._stop_reason} if self._stop_reason else {}),
+                    **({'reason': stop_reason} if stop_reason else {}),
                 },
                 id=self.id,
             )
@@ -2668,10 +2684,10 @@ class TaskEngine(DAPBase):
             # A ttl-window expiry is SUCCESS: the run stayed up exactly as
             # configured, then shut down. Only a real stop (or abnormal exit)
             # reads as cancelled; a crash, or a start that failed, is an error.
-            if (self._crash or start_failed) and self._stop_reason is None:
+            if (self._crash or start_failed) and stop_reason is None:
                 outcome = 'error'
             elif self._status.state == TASK_STATE.CANCELLED.value:
-                outcome = 'ok' if self._stop_reason == 'ttl' else 'cancelled'
+                outcome = 'ok' if stop_reason == 'ttl' else 'cancelled'
             elif self._status.exitCode == 0:
                 outcome = 'ok'
             else:
@@ -2684,7 +2700,7 @@ class TaskEngine(DAPBase):
                     continue
                 ended.add(id(writer))
                 try:
-                    await writer.end_run(outcome, self._status.exitMessage or '', reason=self._stop_reason)
+                    await writer.end_run(outcome, self._status.exitMessage or '', reason=stop_reason)
                 except Exception as e:
                     self.debug_message(f'Run-log close failed for {key}: {e}')
             self._run_logs.clear()

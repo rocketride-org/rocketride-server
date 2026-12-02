@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-02T10:59:03.058Z
-// Source commit: 44abbd3c9694cb1b36bad82231b95a4064b39184
+// Generated:     2026-12-02T11:24:55.414Z
+// Source commit: 5b1c860ab0522879881abedb0938b01f83ca3651
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -2479,6 +2479,11 @@ export interface LogStreamEntry extends LogChaptersResult {
     ownerKind: "user" | "team";
     /** The owner string to pass back as `LogStreamRef.owner`. */
     owner: string;
+    /**
+     * A pinned version's continuum (C.36): the version to pass back as
+     * `LogStreamRef.version`. Absent on the published version's continuum.
+     */
+    version?: number;
 }
 /** Response of `client.log.streams()`; never-logged scopes are absent. */
 export interface LogStreamsResult {
@@ -6477,16 +6482,17 @@ declare class LogApi {
      */
     chapters(stream: LogStreamRef): Promise<LogChaptersResult>;
     /**
-     * Lists the published-version continuum of one source in each scope you may read, each with its chapters.
+     * Lists the continua of one source in each scope you may read, each with its chapters.
      *
      * Covers your own dev stream, your own @me deploy stream, the deploy
      * stream of each team you can monitor, and the organization's for an org
      * admin. A pinned version's run (`:<version>`) logs into a continuum of
-     * its own, which this does not list: open it with `version` on the
-     * stream reference. Never-logged scopes are absent.
+     * its own: each scope lists its published version's continuum first,
+     * then each pinned version's, ascending, carrying `version` (pass it back
+     * on the stream reference to open that one). Never-logged streams are absent.
      *
      * @param identity - Source identity (projectId + source); the scopes come from your permissions.
-     * @returns One entry per readable stream: the `chapters()` body tagged with `teamId`, `teamName`, `runKind` and `ownerKind`.
+     * @returns One entry per readable stream: the `chapters()` body tagged with `teamId`, `teamName`, `runKind`, `ownerKind` and `owner`, and `version` on a pinned version's.
      */
     streams(identity: LogStreamIdentity): Promise<LogStreamsResult>;
     /**
@@ -7274,6 +7280,9 @@ export declare class RocketRideClient extends DAPClient {
      * NOT substituted, so no secrets are included in the response.
      *
      * @param token - The control id returned by {@link getTaskToken} or a `use()` result.
+     * A run of another organization's published pipeline is refused: only the
+     * publisher's organization reads a published pipeline's source.
+     *
      * @returns The unresolved pipeline dict, or undefined if the task is not found.
      */
     getTaskPipeline(token: string): Promise<Record<string, unknown> | undefined>;

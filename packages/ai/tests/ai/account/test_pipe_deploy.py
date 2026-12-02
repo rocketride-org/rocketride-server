@@ -144,6 +144,32 @@ def test_an_undeclared_icon_and_readme_are_omitted_from_the_row():
     assert 'icon' not in row and 'readme' not in row
 
 
+def test_a_picker_entry_carries_the_about_of_its_version():
+    """The Playground's About reads ``readme`` and ``icon`` off the entry: both are the version's immutable URLs (R155)."""
+    row = {
+        'appId': 'acme.docBrain',
+        'version': 3,
+        'snapshot': {
+            'name': 'Doc Brain',
+            'tagline': 'Reads documents',
+            'iconPath': 'icon.svg',
+            'readmePath': 'docs/README.md',
+        },
+    }
+
+    entry = pipe_deploy_mod._picker_entry(row, 'public')
+
+    assert (entry['readme'], entry['icon'], entry['tagline']) == (
+        '/pipelines/acme.docBrain/v3/docs/README.md',
+        '/pipelines/acme.docBrain/v3/icon.svg',
+        'Reads documents',
+    )
+
+    # A version that declares neither shows the tagline: the entry carries no URL for them
+    bare = pipe_deploy_mod._picker_entry({**row, 'snapshot': {'name': 'Doc Brain'}}, 'public')
+    assert 'readme' not in bare and 'icon' not in bare
+
+
 def test_an_unlisted_version_has_no_catalog_row():
     """A dict deploy without a store block: the backends' synthesized name-only manifest lists nothing."""
     assert pipe_catalog_row('acme.docBrain', {'version': 3, 'metadata': {'manifest': {'name': 'Doc Brain'}}}) is None

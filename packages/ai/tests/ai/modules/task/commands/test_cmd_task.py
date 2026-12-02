@@ -750,6 +750,7 @@ async def test_on_rrext_get_tasks_filters_to_caller_and_running_only():
             audience=f'=team/{team_id}' if run_kind == 'deploy' else '',
             source='src',
             pipeline={'name': 'my-pipeline', 'description': 'desc'},
+            deployment=None,
             task=task,
             engine_state='running' if status is running_status else 'stopped',
             status_view=lambda: vars(status),
@@ -809,6 +810,7 @@ async def test_on_rrext_get_tasks_falls_back_to_source_name():
         audience='',
         source='my-source',
         pipeline=None,
+        deployment=None,
         task=task,
         engine_state='running',
         status_view=lambda: vars(status),
@@ -827,6 +829,76 @@ async def test_on_rrext_get_tasks_falls_back_to_source_name():
     response = await TaskCommands.on_rrext_get_tasks(conn, {})
     assert response['body']['tasks'][0]['name'] == 'my-source'
     assert response['body']['tasks'][0]['description'] == 'RocketRide DTC MCP Tool'
+
+
+# ---------------------------------------------------------------------------
+# A published pipeline's source is its publisher's (R176)
+# ---------------------------------------------------------------------------
+
+#: The caller's organization in the tests below
+_ORG = {'id': 'org-1', 'permissions': [], 'teams': [{'id': 'team-1', 'permissions': ['task.monitor']}]}
+
+
+def _published_control(publisher_org):
+    """A running control of the caller's, serving through a publication of ``publisher_org`` (None: the caller's spec)."""
+    from rocketride import TASK_STATE
+
+    from ai.modules.task.task_control import DeploymentRef
+
+    status = SimpleNamespace(state=TASK_STATE.RUNNING.value, status='running')
+    deployment = (
+        None if publisher_org is None else DeploymentRef(org_id=publisher_org, team_id='@public', project_id='docBrain')
+    )
+    return SimpleNamespace(
+        address='acme.docBrain.webhook_1',
+        control_id=CONTROL_ID,
+        userId='user-1',
+        teamId='team-1',
+        run_kind='deploy' if deployment else 'dev',
+        owner_kind='user',
+        owner_id='user-1',
+        owner='=user/user-1',
+        pinned_version=None,
+        audience='@public' if deployment else '',
+        source='webhook_1',
+        pipeline={'name': 'Doc brain', 'components': [{'id': 'webhook_1', 'provider': 'webhook'}]},
+        deployment=deployment,
+        task=MagicMock(),
+        engine_state='running',
+        status_view=lambda: vars(status),
+        dormant=False,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('publisher_org', 'reads'), [(None, True), ('org-1', True), ('org-2', False)], ids=['spec', 'own-org', 'other-org']
+)
+async def test_a_pipeline_is_read_by_its_spec_owner_or_its_publishers_org_only(publisher_org, reads):
+    """rrext_get_pipeline answers the caller's own spec and their own org's publication; another org's is refused."""
+    control = _published_control(publisher_org)
+    conn = _make_conn(account_info=_account_info(user_id='user-1', organization=_ORG))
+    conn.get_control = MagicMock(return_value=control)
+
+    if reads:
+        response = await TaskCommands.on_rrext_get_pipeline(conn, {'arguments': {'token': CONTROL_ID}})
+        assert response['body']['pipeline'] is control.pipeline
+    else:
+        with pytest.raises(PermissionError, match='published by another organization'):
+            await TaskCommands.on_rrext_get_pipeline(conn, {'arguments': {'token': CONTROL_ID}})
+
+
+@pytest.mark.asyncio
+async def test_the_task_list_withholds_the_source_of_another_orgs_published_pipeline():
+    """The row of a run of another org's agent lists the run, with no pipeline; the caller's own rows keep theirs."""
+    server = MagicMock()
+    server._task_control = {'mine': _published_control('org-1'), 'theirs': _published_control('org-2')}
+    conn = _make_conn(account_info=_account_info(user_id='user-1', organization=_ORG), server=server)
+
+    rows = (await TaskCommands.on_rrext_get_tasks(conn, {}))['body']['tasks']
+
+    assert [row['pipeline'] is not None for row in rows] == [True, False]
+    assert rows[1]['name'] == 'Doc brain' and rows[1]['address'] == 'acme.docBrain.webhook_1'
 
 
 # ---------------------------------------------------------------------------
