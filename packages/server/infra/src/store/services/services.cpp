@@ -26,7 +26,7 @@
 // The layout stamp node modules are checked against at load; only here
 // and in each module's node_abi.cpp, so a change of the headers' content hash
 // rebuilds those alone
-#include "store/headers/abi.hpp"
+#include "store/core/abi.hpp"
 
 namespace engine::store {
 //-------------------------------------------------------------------------

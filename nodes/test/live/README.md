@@ -1,6 +1,6 @@
 # Live store runs
 
-The `azure-live` cases in `packages/server/engine/tests/tests/azure.cpp`'s
+The `azure-live` cases in `packages/server/engine/tests/azure.cpp`'s
 companion `azure_live.cpp` drive the azure node against a **real** Azure Blob
 endpoint over TLS, with its credential answered over the engine's own door.
 They are opt-in: with `RR_LIVE_AZURITE` unset every case passes doing nothing,

@@ -37,8 +37,8 @@
 // between this node and its account, and nothing in this file knows of one.
 //-----------------------------------------------------------------------------
 
-#include "../test.h"
-#include "../tls_standin.hpp"
+#include "test.h"
+#include "tls_standin.hpp"
 #include "egress/credential_standin.hpp"
 #include "egress/standin.hpp"
 

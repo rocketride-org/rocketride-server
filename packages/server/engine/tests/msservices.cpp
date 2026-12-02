@@ -29,7 +29,7 @@
 // pre-existing bugs fixed beside them (D1, D4): a site past the first page
 // of sites, and the target update check's item path
 
-#include "../test.h"
+#include "test.h"
 #include "egress/standin.hpp"
 
 namespace msservices_test {

@@ -48,7 +48,7 @@ import { objectOf, type NodeFacts, type NodeFiles } from './nodePackage';
 // CONSTANTS
 // =============================================================================
 
-/** The lanes a node wires, from `Binder::MethodNames` (packages/server/infra/src/store/headers/binder.hpp), without the ones no node names. */
+/** The lanes a node wires, from `Binder::MethodNames` (packages/server/infra/src/store/core/binder.hpp), without the ones no node names. */
 const LANES = ['questions', 'answers', 'documents', 'text', 'table', 'image', 'audio', 'video', 'tags', 'json'];
 
 /** The capabilities the engine knows (packages/server/infra/src/store/services/services.cpp); any other stops the node from loading. */

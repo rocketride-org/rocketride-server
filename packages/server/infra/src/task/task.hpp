@@ -33,8 +33,8 @@ using namespace engine::store;
 //-----------------------------------------------------------------------------
 // Includes all the header files to support the engine::task namespace
 //-----------------------------------------------------------------------------
-#include "./headers/task.hpp"
-#include "./headers/pipetask.hpp"
+#include "./core/task.hpp"
+#include "./core/pipetask.hpp"
 
 #include "./pipe/action.base_copy.hpp"
 #include "./pipe/action.copy.hpp"
