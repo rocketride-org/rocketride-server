@@ -35,6 +35,7 @@ from ai.common.dap import DAPConn
 from ai.common.cprofile_manager import profiler
 from ai.common.schema import Question, Doc, Answer
 from ai.web.metrics import metrics
+from ai.web.metrics.cpu import REQUEST_PIPES
 from rocketlib.process import HELD
 from .caller_context import set_pending_caller
 from rocketlib import (
@@ -744,6 +745,9 @@ class DataConn(DAPConn):
         # Step 1: no pipe was taken (the open failed before getPipe): nothing to bill
         if hold_started is None:
             return
+        # The request's pipe is back (or its putPipe failed): the engine no
+        # longer holds it for a request (R106)
+        REQUEST_PIPES.returned()
         # Step 2: the hold in milliseconds, less the queue wait the model
         # server reported inside this request, as a TIMER (float ms is what
         # bills against a metrics_conversions rate row); bytes as a counter;
@@ -1269,8 +1273,14 @@ class DataConn(DAPConn):
                     # paying unit (plan 8.3), named for the thread beforehand
                     hold_started = time.perf_counter()
                     set_pending_caller(caller)
+                    # Held for a request from before getPipe until the hold
+                    # is booked after putPipe (_record_hold), R106
+                    REQUEST_PIPES.taking()
                     try:
                         pipe_instance = self._require_target().getPipe(trace_level)
+                    except BaseException:
+                        REQUEST_PIPES.returned()
+                        raise
                     finally:
                         set_pending_caller(None)
                     pipe_instance.caller = caller
@@ -1955,8 +1965,13 @@ class DataConn(DAPConn):
         # hold is billed (plan 5.3, 8.1, 8.3)
         hold_started = time.perf_counter()
         set_pending_caller(caller)
+        # Held for a request from before getPipe until the hold is booked (R106)
+        REQUEST_PIPES.taking()
         try:
             pipe = self._target.getPipe((caller or {}).get('traceLevel'))
+        except BaseException:
+            REQUEST_PIPES.returned()
+            raise
         finally:
             set_pending_caller(None)
         pipe.caller = caller

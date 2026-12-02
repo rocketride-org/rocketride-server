@@ -574,6 +574,57 @@ class TestLoops:
         # 200 for the step and 50 on the thread; engine work or a step counted twice would add 200
         assert 200.0 <= fresh.trace_timer(42, 'cpu_thread') < 380.0
 
+    def test_engine_work_left_on_a_pooled_thread_is_not_taken_off_the_next_item(self, monkeypatch):
+        """N1: an exclusion recorded on a pool thread before an item runs is dropped, not subtracted from that item."""
+        import ai.web.metrics as web_metrics
+        from ai.web.metrics.metrics import MetricsManager
+
+        fresh = MetricsManager()
+        monkeypatch.setattr(web_metrics, 'metrics', fresh)
+        monkeypatch.setattr(process, '_meter', web_metrics._MetricsProcessMeter())
+        # The pool's one thread records 500 ms of engine work before it runs anything
+        pool = process.MeteredExecutor(max_workers=1, initializer=lambda: fresh.exclude_thread_cpu(500.0))
+
+        previous = fresh.set_current_trace(43)
+        try:
+            pool.submit(_burn, 0.1).result()
+        finally:
+            fresh.set_current_trace(previous)
+            pool.shutdown()
+        # Subtracted, the leftover would leave the item nothing booked
+        assert 80.0 <= fresh.trace_timer(43, 'cpu_thread') < 200.0
+
+    def test_engine_work_in_a_loop_step_on_a_metered_thread_counts_once(self, monkeypatch):
+        """N1: a step's engine work comes off the step, and the step off the thread's own meter: each ms counted once."""
+        import ai.web.metrics as web_metrics
+        from ai.web.metrics.metrics import MetricsManager
+
+        fresh = MetricsManager()
+        monkeypatch.setattr(web_metrics, 'metrics', fresh)
+        monkeypatch.setattr(process, '_meter', web_metrics._MetricsProcessMeter())
+        api = process.ProcessApi()
+
+        async def step():
+            with process.engine_work():  # a node global built inside the step: not the request's
+                _burn(0.2)
+            _burn(0.1)
+
+        def work():
+            loop = api.new_event_loop()
+            try:
+                loop.run_until_complete(step())  # the step books 100; its 300 are kept off this thread
+            finally:
+                loop.close()
+            _burn(0.05)
+
+        previous = fresh.set_current_trace(44)
+        try:
+            api.thread(work).join()
+        finally:
+            fresh.set_current_trace(previous)
+        # 100 for the step and 50 on the thread; the engine work counted would add 200, the step twice 100
+        assert 120.0 <= fresh.trace_timer(44, 'cpu_thread') < 240.0
+
     def test_engine_work_inside_a_step_is_not_the_requests(self, meter):
         meter.request.set(36)
         loop = process.ProcessApi().new_event_loop()
@@ -1485,6 +1536,34 @@ class TestChildIdentity:
         table.sample()  # nothing of it is left to read or release
         assert meter.total(9, 'cpu_child') == pytest.approx(250.0)
         assert meter.holds == {9: 0}
+
+    def test_a_zombie_whose_pid_is_linked_again_during_a_sample_keeps_the_new_entry(self, meter, monkeypatch):
+        """N9: read as a zombie, then reaped elsewhere and its pid linked to a new child before step 3: the new entry stays."""
+        table = process.ChildTable()
+        monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))
+        first = table.link(5, 9, baseline=100.0)
+        reads = []
+
+        def state(pid):
+            reads.append(pid)
+            if len(reads) == 2:
+                # Step 2's check of the read: the zombie is still the linked
+                # process here; right after, its parent reaps it and the
+                # kernel hands its pid to a child of request 10
+                table.reaped(5, 400.0, first)
+                monkeypatch.setattr(process, '_process_state', lambda pid: (200.0, True))
+                table.link(5, 10)
+            return 100.0, False  # what was read: the first child, exited and not yet reaped
+
+        monkeypatch.setattr(process, '_process_state', state)
+        monkeypatch.setattr(process, 'subtree_cpu_ms', lambda pid, whole=False: 350.0)
+        table.sample()
+
+        # Request 9 is settled once, by its reap; request 10's new child is still linked and held
+        assert meter.total(9, 'cpu_child') == pytest.approx(300.0)
+        assert meter.holds == {9: 0, 10: 1}
+        assert meter.total(10, 'cpu_child') == 0.0
+        assert table._by_pid[5].request == 10
 
     def test_a_zombie_inside_its_reap_is_left_to_the_reap(self, meter, monkeypatch):
         table = process.ChildTable()

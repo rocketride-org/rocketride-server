@@ -38,6 +38,11 @@ own counters, which only advance while a thread is on a CPU:
 - ``busy_cpu_ms``: the engine process's own CPU while at least one pipe was
   open, from the engine's pipe counter (``rocketlib.busyCpuMs``). Absent
   until the engine provides the counter.
+- ``unheld_busy_ms``: the part of ``busy_cpu_ms`` counted while the engine
+  held no pipe for a request (``REQUEST_PIPES``), with the busy counter. A
+  diagnostic, never billed apart (R106): where every pipe is a request's, a
+  busy window that stays open longer than any pipe the engine holds is a
+  pipe nobody put back, and the engine's idle CPU then counts as busy.
 
 On Windows the children counters stay zero, so an exited child's CPU is not
 counted there.
@@ -104,6 +109,83 @@ def busy_cpu_ms() -> Optional[float]:
 
 
 # ============================================================================
+# REQUEST PIPES
+# ============================================================================
+
+
+class RequestPipes:
+    """
+    The pipes the engine holds for requests, and the busy CPU it counted while it held none (R106).
+
+    data_conn counts a request's pipe held from just before its ``getPipe``
+    to just after its ``putPipe`` (``taking``, ``returned``), so whenever the
+    engine's pipe counter has a request's pipe out, this count has it too.
+    While the count is zero, the busy counter (``busy_cpu_ms``) should stand
+    still: any busy CPU it adds then was counted for a pipe no request holds.
+    On an engine whose every pipe is a request's (a request source's), that
+    is a pipe nobody put back, keeping the busy window open. A listener's or
+    a scan's engine takes pipes of its own, so the figure is no fault there
+    (the reports judge it only on the other engines).
+    """
+
+    def __init__(self, busy: Optional[Callable[[], Optional[float]]] = None) -> None:
+        """
+        Args:
+            busy: Reads the busy counter (default ``busy_cpu_ms``; injectable for tests).
+        """
+        self._busy = busy
+        self._lock = threading.Lock()
+        self._held = 0
+        # The busy counter when the last request pipe went back; None while
+        # one is held, before the first went back, or with no counter
+        self._gap_from: Optional[float] = None
+        # The busy CPU counted in the gaps that have closed, ms
+        self._unheld_ms = 0.0
+
+    def _read_busy(self) -> Optional[float]:
+        """The busy counter now, or None when the engine provides none."""
+        return self._busy() if self._busy is not None else busy_cpu_ms()
+
+    def _since_gap(self) -> float:
+        """The busy CPU counted since the last request pipe went back (caller holds the lock)."""
+        if self._gap_from is None:
+            return 0.0
+        busy = self._read_busy()
+        return max(0.0, busy - self._gap_from) if busy is not None else 0.0
+
+    def taking(self) -> None:
+        """A request is about to take a pipe (called before its ``getPipe``)."""
+        with self._lock:
+            if self._held == 0:
+                self._unheld_ms += self._since_gap()
+                self._gap_from = None
+            self._held += 1
+
+    def returned(self) -> None:
+        """A request's pipe went back (called after its ``putPipe``), or its ``getPipe`` failed."""
+        with self._lock:
+            if self._held <= 0:
+                return
+            self._held -= 1
+            if self._held == 0:
+                self._gap_from = self._read_busy()
+
+    def unheld_busy_ms(self) -> float:
+        """
+        The busy CPU counted while no request held a pipe, the gap still open included.
+
+        Returns:
+            Milliseconds, a running total.
+        """
+        with self._lock:
+            return self._unheld_ms + (self._since_gap() if self._held == 0 else 0.0)
+
+
+#: The node engine's one record of its requests' pipes (data_conn keeps it)
+REQUEST_PIPES = RequestPipes()
+
+
+# ============================================================================
 # ENGINE BLOCK
 # ============================================================================
 
@@ -128,14 +210,17 @@ class EngineCpuReader:
         self,
         min_gap: float = CONST_ENGINE_CPU_READ_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        pipes: Optional[RequestPipes] = None,
     ) -> None:
         """
         Args:
             min_gap: Seconds between two reads of the process tree.
             clock: A monotonic clock (injectable for tests).
+            pipes: The requests' pipes (default ``REQUEST_PIPES``; injectable for tests).
         """
         self._min_gap = min_gap
         self._clock = clock
+        self._pipes = pipes if pipes is not None else REQUEST_PIPES
         self._lock = threading.Lock()
         self._last_read: Optional[float] = None
         self._children: float = 0.0
@@ -145,8 +230,8 @@ class EngineCpuReader:
         The engine block for a snapshot.
 
         Returns:
-            ``{'children_cpu_ms': ms}``, with ``'busy_cpu_ms': ms`` when the
-            engine provides its pipe counter.
+            ``{'children_cpu_ms': ms}``, with ``'busy_cpu_ms': ms`` and
+            ``'unheld_busy_ms': ms`` when the engine provides its pipe counter.
         """
         with self._lock:
             now = self._clock()
@@ -166,4 +251,5 @@ class EngineCpuReader:
             busy = busy_cpu_ms()
             if busy is not None:
                 block['busy_cpu_ms'] = busy
+                block['unheld_busy_ms'] = self._pipes.unheld_busy_ms()
             return block

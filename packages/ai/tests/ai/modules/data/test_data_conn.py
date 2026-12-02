@@ -2040,6 +2040,134 @@ def test_record_hold_closes_the_tree_even_when_its_pool_items_fail_to_go_back(fr
     assert tree['timers']['hold_time'] >= 50.0
 
 
+class _OneRequestMeter:
+    """rocketlib's process meter with one request current (or none): what a pool's get charges an item to."""
+
+    def __init__(self, request):
+        self.request = request
+
+    def current_request(self):
+        return self.request
+
+    def add_time_to(self, request, timers):
+        pass
+
+    def hold(self, request):
+        pass
+
+    def release(self, request):
+        pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('exit', ['idle_reap', 'disconnect'])
+async def test_a_pool_item_still_out_goes_back_when_its_pipe_is_reaped_or_its_connection_drops(
+    fresh_metrics, monkeypatch, exit
+):
+    """N4: a request that never gave its pool item back: the reaper or the disconnect ends the request, and the item returns."""
+    from rocketlib import process
+
+    monkeypatch.setattr(data_conn, 'monitorCompleted', lambda size: None)
+    monkeypatch.setattr(data_conn, 'monitorFailed', lambda size: None)
+    reports = []
+    monkeypatch.setattr(data_conn, 'monitorMetrics', reports.append)
+
+    # Request 7 took a pool item and never put it back
+    scope = process.PoolScope(shared=False)
+    scope.define_pool('worker', create=SimpleNamespace, max_items=1)
+    monkeypatch.setattr(process, '_meter', _OneRequestMeter(7))
+    item = scope.get('worker')
+    monkeypatch.setattr(process, '_meter', _OneRequestMeter(None))
+    with pytest.raises(TimeoutError):
+        scope.get('worker', timeout=0.05)  # the pool's one item is out
+
+    # Its pipe: open, idle past the timeout, nothing running on it
+    conn = _make_conn()
+    pipe = MagicMock(pipeId=1, traceId=7)
+    conn._pipe_map = {
+        1: DataConnPipe(pipe_id=1, pipe=pipe, is_open=True, trace_id=7, hold_started=0.0, last_activity_time=0.0)
+    }
+    conn._pipe_sem = asyncio.Semaphore(1)
+    conn._pipe_timeout = 1
+    conn._shutdown_event = asyncio.Event()
+    conn._monitor_task = None
+    if exit == 'idle_reap':
+        monkeypatch.setattr(data_conn, 'CONST_DATA_SHUTDOWN_TIMEOUT', 0.01)
+        monitor = asyncio.ensure_future(conn._monitor_pipes())
+        for _ in range(500):
+            if not conn._pipe_map:
+                break
+            await asyncio.sleep(0.01)
+        conn._shutdown_event.set()
+        await monitor
+    else:
+        await conn.disconnect()
+
+    # The pipe went back, the request ended, and with it the item it held
+    assert conn._pipe_map == {}
+    conn._server._target.putPipe.assert_called_once_with(pipe)
+    assert any(report['traces'].get('7', {}).get('closed') for report in reports)
+    assert scope.get('worker', timeout=1) is item
+
+
+def _busy_counter():
+    """The engine's busy counter, moved by hand, and a record of the requests' pipes read against it."""
+    from ai.web.metrics.cpu import RequestPipes
+
+    busy = {'ms': 0.0}
+    return busy, RequestPipes(busy=lambda: busy['ms'])
+
+
+@pytest.mark.asyncio
+async def test_a_borrowed_pipe_is_held_for_its_request_from_before_get_pipe_to_its_hold(fresh_metrics, monkeypatch):
+    """R106: every ms the engine counts busy for a request's pipe, getPipe and putPipe included, falls while the request holds it."""
+    monkeypatch.setattr(data_conn, 'monitorMetrics', lambda report: None)
+    busy, pipes = _busy_counter()
+    monkeypatch.setattr(data_conn, 'REQUEST_PIPES', pipes)
+    pipes.taking()
+    pipes.returned()  # an earlier request left the engine holding no request pipe
+
+    def invoke(param):
+        param.output = 'done'
+
+    def get_pipe(level):
+        busy['ms'] += 50.0  # the engine counts the pipe out as it hands it over
+        return pipe
+
+    def put_pipe(p):
+        busy['ms'] += 30.0  # and until it has it back
+
+    conn, pipe = _tool_conn([], invoke)
+    conn._record_hold = DataConn._record_hold
+    conn._server._target.getPipe.side_effect = get_pipe
+    conn._server._target.putPipe.side_effect = put_pipe
+
+    await conn._tool(
+        {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+        {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1'}},
+    )
+
+    assert pipes.unheld_busy_ms() == 0.0
+    busy['ms'] += 20.0  # after its hold the request holds nothing: busy CPU now is a pipe nobody holds
+    assert pipes.unheld_busy_ms() == pytest.approx(20.0)
+
+
+@pytest.mark.asyncio
+async def test_a_get_pipe_that_fails_leaves_no_request_pipe_held(fresh_metrics, monkeypatch):
+    busy, pipes = _busy_counter()
+    monkeypatch.setattr(data_conn, 'REQUEST_PIPES', pipes)
+    conn, _ = _tool_conn([], lambda param: None)
+    conn._server._target.getPipe.side_effect = RuntimeError('out of credit')
+
+    with pytest.raises(RuntimeError, match='out of credit'):
+        await conn._tool(
+            {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+            {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1'}},
+        )
+    busy['ms'] += 10.0
+    assert pipes.unheld_busy_ms() == pytest.approx(10.0)  # let go: nothing is held
+
+
 # ---------------------------------------------------------------------------
 # release — the server ends a global key's IGlobals on every node
 # ---------------------------------------------------------------------------
