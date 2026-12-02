@@ -516,7 +516,9 @@ function exportCellText(value: unknown): string {
  * quote, or line break is wrapped in quotes with embedded quotes doubled;
  * anything else passes through untouched. The semicolon is quoted because
  * Excel in locales whose list separator is ';' splits an unquoted field
- * there, and a formula after the ';' would start a cell of its own.
+ * there, and a formula after the ';' would start a cell of its own. That
+ * reader sees the quotes only on the first field of a line: in a later
+ * column the opening quote sits mid-cell, so the field is still split.
  *
  * @param text - The serialized field text.
  * @returns The escaped CSV field.

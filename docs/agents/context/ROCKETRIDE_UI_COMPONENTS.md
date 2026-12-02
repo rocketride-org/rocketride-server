@@ -748,7 +748,8 @@ spreadsheet formulas: a title or cell whose text starts with `=` `+` `-` `@`,
 a tab or a CR gets a leading `'`; number values and text that reads as a
 plain number (`-5`, `-5.00`, `1e5`) are written unchanged. A field containing
 `;` is quoted as well as one containing `,` `"` or a line break, so Excel in a
-`;`-separator locale keeps it in one cell.
+`;`-separator locale keeps it in one cell when it is the first column; in a
+later column such a reader still splits the field at the `;`.
 
 **Persistence** — a stable `tableId` persists layout (columns, sort, page
 size, display settings) per user automatically over the grid config channel
