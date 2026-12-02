@@ -68,11 +68,21 @@ returns the realm's connected client or throws `Not connected to a server.`
 Statement traffic never goes through the controller.
 
 `createActiveKeyStore()` holds which endpoint's document has focus.
-`editorDocKey` and `parseEditorDocKey` handle the `edit:<id>` /
-`edit:*new*` docKey family. `createEndpointUriReader({ verbatim, suffixed })`
-reads the endpoint key from `<scheme>:<key>` or `<scheme>:<key>:<segment>`;
-it strips exactly one trailing segment, so every suffix must be colon-free
-(percent-encode names).
+`activeEndpointKey(state, readKey)` derives that key from a Documents
+store's state: the active group's active editor, read with the app's URI
+reader, or null. `editorDocKey` and `parseEditorDocKey` handle the
+`edit:<id>` / `edit:*new*` docKey family. `createEndpointUriReader({
+verbatim, suffixed })` reads the endpoint key from `<scheme>:<key>` or
+`<scheme>:<key>:<segment>`; it strips exactly one trailing segment, so every
+suffix must be colon-free (percent-encode names).
+
+`routeDocKey(docKey, { parseEditor, parseNode })` routes a dev-tool frame's
+docKey to an `ExplorerDocRoute`: no key is `landing`; an editor key is
+`editor`; a key the node parser reads with a node is `node`; any other key,
+a bare address included, is `connection` (a saved connection's id). SQL
+passes `parseEditorDocKey` and the pipe tools' `parseToolDocKey`
+(`<address>/<nodeId>`), as `routeSqlDocKey` and `activeSqlEndpointKey` in
+`apps/sql-ui/src/docs.ts`.
 
 ## History
 

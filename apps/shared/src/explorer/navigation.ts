@@ -49,3 +49,29 @@ export function createActiveKeyStore(): IActiveKeyStore {
 		useActiveKey: () => useSyncExternalStore(subscribe, () => activeKey),
 	};
 }
+
+/** The slice of a Documents store's state the active key is derived from. */
+export interface ActiveEditorState {
+	/** The focused editor group. */
+	activeGroupId: string;
+	/** Editor groups by id. */
+	groups: Readonly<Record<string, { editorIds: readonly string[]; activeEditorIndex: number }>>;
+	/** Open editors by id. */
+	editors: Readonly<Record<string, { documentUri: string }>>;
+}
+
+/**
+ * The endpoint key of the active group's active editor, for any
+ * endpoint-scoped document, so the sidebar's tree stays bound while a
+ * query, table, design or diagram tab is active.
+ *
+ * @param state - The app's Documents store state.
+ * @param readKey - The app's endpoint-key reader for a document URI.
+ * @returns The key, or null when no editor is active or its document has no endpoint.
+ */
+export function activeEndpointKey(state: ActiveEditorState, readKey: (uri: string) => string | null): string | null {
+	const group = state.groups[state.activeGroupId];
+	const editorId = group?.editorIds[group.activeEditorIndex];
+	const editor = editorId ? state.editors[editorId] : undefined;
+	return editor ? readKey(editor.documentUri) : null;
+}
