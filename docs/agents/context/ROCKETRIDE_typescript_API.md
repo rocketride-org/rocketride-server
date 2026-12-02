@@ -341,12 +341,14 @@ In an app on the shell the id is added for you. The client an app gets from `use
 const { client } = useShellConnection();
 const { token } = await client.use({ pipeline, useExisting: true });
 
-// Through a client that is not the app's (getClient(), a Node script): pass it, but only a
-// registry name; a local.<slug> preview has none to pass (the server refuses a bare id)
+// Through getClient() in the app (a component reads the id): pass it, but only a registry
+// name; a local.<slug> preview has none to pass (the server refuses a bare id)
 const { activeAppId } = useWorkspace();
 const appId = activeAppId.includes('.') && !activeAppId.startsWith('local.') ? activeAppId : undefined;
 const again = await getClient()!.use({ pipeline, useExisting: true, appId });
 ```
+
+A Node script has no workspace to read the id from: it passes the app's registry name (`acme.brandy`) from its own configuration.
 
 - The id is the full registry name (`acme.brandy`), never the bare slug. Anything else is refused with `TASK_INVALID_ARGUMENT` (`field: 'appId'`). The grammar is the only check: the server does not look the app up, so there is no permission or subscription to hold for it.
 - The spec runs in the **app's** developer namespace: `address` reads `<app developerId>.pipelineId.source`, and the result carries `appId`. An organization that has claimed no developer id can therefore run a store app's pipeline; without `appId` such a call is refused for the missing developer id.
