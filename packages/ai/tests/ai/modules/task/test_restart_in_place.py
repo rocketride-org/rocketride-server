@@ -884,6 +884,7 @@ def _task_listener(ts) -> MonitorCommands:
     """A connection of user-a subscribed to every run's task channel only, as a list of running pipelines is."""
     # The real subscription routing: '*' with the task bit, nothing else
     listener = MonitorCommands.__new__(MonitorCommands)
+    listener._task_order = asyncio.Lock()
     listener._server = ts
     listener._monitors = {'*': EVENT_TYPE.TASK}
     listener._account_info = _account('user-a')

@@ -2774,6 +2774,7 @@ class TaskServer(DAPBase):
         opener: Optional[int] = None,
         *,
         delivers: Optional[Callable[[], bool]] = None,
+        engine: Optional['TaskEngine'] = None,
     ) -> None:
         """
         Broadcast a task-scoped event to all connections that are subscribed to the given task.
@@ -2814,6 +2815,8 @@ class TaskServer(DAPBase):
                 binding: delivered first, directly, and skipped in the fan-out.
             delivers (Callable[[], bool], optional): For a lifecycle event,
                 whether the control still takes it, asked under its lock.
+            engine (TaskEngine, optional): For a ``begin``, the engine whose
+                run began (``TaskControl.run_engine``, R222).
         """
         # If the task has already been removed from the registry (e.g.
         # cleanup raced with pending broadcasts), skip silently instead of
@@ -2829,13 +2832,26 @@ class TaskServer(DAPBase):
                 if self._task_control.get(key) is not control or (delivers is not None and not delivers()):
                     return
                 # What the control's listeners hear last decides whether its run
-                # still needs an end (TaskControl.run_ended)
+                # still needs an end (TaskControl.run_ended), and which engine's
+                # run it is (TaskControl.run_engine)
                 body = event.get('body') if isinstance(event, dict) else None
                 action = body.get('action') if isinstance(body, dict) else None
-                if action == 'end':
-                    control.run_ended = True
-                elif action in ('begin', 'restart'):
+                if action == 'begin':
+                    # The run before it was never told ended (its engine's end
+                    # was routed after a request moved the hold, or is still on
+                    # its way): that end goes out first, so no listener hears
+                    # this run begin over one it still reads as running (R222)
+                    previous = control.run_engine
+                    if previous is not None and engine is not None and previous is not engine and not control.run_ended:
+                        ended = self._lifecycle_body(control, 'end', **self._end_reason_of(previous))
+                        await self._fan_out_task_event(event_type, key, {'event': 'apaevt_task', 'body': ended}, None)
+                    if engine is not None:
+                        control.run_engine = engine
                     control.run_ended = False
+                elif action == 'restart':
+                    control.run_ended = False
+                elif action == 'end':
+                    control.run_ended = True
                 await self._fan_out_task_event(event_type, key, event, opener)
             return
         await self._fan_out_task_event(event_type, key, event, opener)
@@ -5135,20 +5151,19 @@ class TaskServer(DAPBase):
             identity['audience'] = control.audience
         return identity
 
-    async def _task_lifecycle(
-        self, control: TaskControl, action: str, *, delivers: Optional[Callable[[], bool]] = None, **fields: Any
-    ) -> None:
+    def _lifecycle_body(self, control: TaskControl, action: str, **fields: Any) -> Dict[str, Any]:
         """
-        Send one of the control's own task-lifecycle events, in the shape its engine sends them.
+        One of the control's own task-lifecycle bodies, in the shape its engine sends them.
 
         Args:
             control: The registered control.
             action: ``'begin'``, ``'end'`` or ``'restart'``.
-            delivers: Whether the control still takes the event, asked under its lifecycle lock.
             **fields: What this action adds (``reason``, ``engineKey``).
+
+        Returns:
+            The body, with the identity every task event body carries.
         """
-        # Step 1: the engine's lifecycle body, with the identity every task event body carries
-        body = {
+        return {
             'action': action,
             'name': control.display_name,
             'projectId': control.project_id or '',
@@ -5157,9 +5172,45 @@ class TaskServer(DAPBase):
             **self._control_identity(control),
         }
 
-        # Step 2: on the task channel, after any lifecycle event of the control still going out
+    @staticmethod
+    def _end_reason_of(engine: 'TaskEngine') -> Dict[str, Any]:
+        """
+        The ``reason`` an end told for ``engine``'s run carries: why that engine stopped, when it says.
+
+        Args:
+            engine: The engine whose run ended.
+
+        Returns:
+            ``{'reason': ...}``, or empty when the engine named none.
+        """
+        reason = getattr(engine, '_stop_reason', None) or getattr(engine, 'dormant_reason', None)
+        return {'reason': reason} if reason else {}
+
+    async def _task_lifecycle(
+        self,
+        control: TaskControl,
+        action: str,
+        *,
+        delivers: Optional[Callable[[], bool]] = None,
+        engine: Optional['TaskEngine'] = None,
+        **fields: Any,
+    ) -> None:
+        """
+        Send one of the control's own task-lifecycle events, in the shape its engine sends them.
+
+        Args:
+            control: The registered control.
+            action: ``'begin'``, ``'end'`` or ``'restart'``.
+            delivers: Whether the control still takes the event, asked under its lifecycle lock.
+            engine: For a ``begin``, the engine whose run began.
+            **fields: What this action adds (``reason``, ``engineKey``).
+        """
         await self.broadcast_task_event(
-            EVENT_TYPE.TASK, key=control.key, event={'event': 'apaevt_task', 'body': body}, delivers=delivers
+            EVENT_TYPE.TASK,
+            key=control.key,
+            event={'event': 'apaevt_task', 'body': self._lifecycle_body(control, action, **fields)},
+            delivers=delivers,
+            engine=engine,
         )
 
     async def _announce_ended(self, control: TaskControl, reason: str) -> None:
@@ -5269,7 +5320,7 @@ class TaskServer(DAPBase):
             engine: The running engine it joined.
         """
         # Step 1: the run's begin on the task channel, as the engine's start says it, naming the engine joined
-        await self._task_lifecycle(control, 'begin', engineKey=engine.engine_key)
+        await self._task_lifecycle(control, 'begin', engine=engine, engineKey=engine.engine_key)
 
     # ==== Spec calls: the two identities ========================================
 

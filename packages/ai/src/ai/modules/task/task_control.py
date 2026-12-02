@@ -971,6 +971,13 @@ class TaskControl:
             own ``end`` (a removal, a restart's move) goes out only while it
             is False, so no listener hears a run end twice, whatever state
             the engine is in.
+        run_engine: The engine whose run the control's listeners last heard
+            begin (its engine's ``begin``, or the server's for a join),
+            recorded under ``lifecycle`` (R222). An engine's ``end`` reaches
+            the control by it, not by the control's current hold: the run
+            that began there ends there, even once a request moved the hold
+            to a successor. A successor's ``begin`` reaching a control whose
+            run there was never told ended tells that ``end`` first.
     """
 
     # Display id: the address
@@ -1136,6 +1143,9 @@ class TaskControl:
 
     # Whether the last lifecycle event delivered to this control was an end
     run_ended: bool = field(default=False, repr=False, compare=False)
+
+    # The engine whose run the control's listeners last heard begin
+    run_engine: Optional['TaskEngine'] = field(default=None, repr=False, compare=False)
 
     @property
     def owner_type(self) -> str:
