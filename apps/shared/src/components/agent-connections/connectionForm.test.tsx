@@ -22,9 +22,9 @@
 
 /**
  * node:test suite for the connection form's rules: the create input (secret
- * fields apart, the chosen branch, the origin), the keyring's name rule, the
- * origin a connection's fields name, a test's outcome and its view, and the
- * words of a failed call. Run via `./builder shared:test`.
+ * fields apart, the chosen branch, no origin), the keyring's name rule, a
+ * test's outcome and its view, and the words of a failed call. Run via
+ * `./builder shared:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -34,7 +34,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { ServiceProperty } from 'rocketride';
 
 import type { LevelRef } from './api';
-import { buildCreateInput, connectionTestOutcome, credentialNamePlaceholder, credentialNameProblem, credentialOriginOf, credentialTypeLabel, errorMessage, seamError, signInRequired } from './connectionForm';
+import { buildCreateInput, connectionTestOutcome, credentialNamePlaceholder, credentialNameProblem, credentialTypeLabel, errorMessage, seamError, signInRequired } from './connectionForm';
 import { ConnectionTestView } from './ConnectionTestView';
 
 // =============================================================================
@@ -79,13 +79,12 @@ const WORKSPACE: LevelRef = { kind: 'org' };
 // =============================================================================
 
 
-test('a create puts secret fields apart, keys every field by its path, and sends the server it names as the origin', () => {
+test('a create puts secret fields apart and keys every field by its path; the server is a field, never an origin', () => {
+	// The server stays the type's field (Qdrant's `url`): where requests go is the type's to say
 	const input = buildCreateInput({ type: 'qdrant', level: TEAM, name: '  prod-vectors ', properties: QDRANT_FIELDS, config: { url: 'https://qdrant.acme.io:6333', apikey: 's3cret' } });
-	assert.deepEqual(input, { type: 'qdrant', level: TEAM, name: 'prod-vectors', fields: { url: 'https://qdrant.acme.io:6333' }, secretFields: { apikey: 's3cret' }, origin: 'https://qdrant.acme.io:6333' });
+	assert.deepEqual(input, { type: 'qdrant', level: TEAM, name: 'prod-vectors', fields: { url: 'https://qdrant.acme.io:6333' }, secretFields: { apikey: 's3cret' } });
 	// An empty field is left out, not stored empty
 	assert.deepEqual(buildCreateInput({ type: 'qdrant', level: ME, name: 'local', properties: QDRANT_FIELDS, config: { url: 'http://localhost:6333' } }).secretFields, {});
-	// No field names a server: no origin at all, so the provider's fixed one applies
-	assert.equal('origin' in buildCreateInput({ type: 'qdrant', level: ME, name: 'local', properties: QDRANT_FIELDS, config: { apikey: 's3cret' } }), false);
 });
 
 test('a branch that holds a sign-in is recognised, which the panel cannot finish', () => {
@@ -110,7 +109,7 @@ test('a create follows the chosen branch, writes defaults, and leaves constants 
 });
 
 // =============================================================================
-// THE NAME RULE AND THE ORIGIN
+// THE NAME RULE
 
 
 test("the name rule is the keyring's: 1 to 64 letters, digits, - or _, judged trimmed", () => {
@@ -135,39 +134,6 @@ test('the name field’s placeholder is an example the name rule accepts', () =>
 	// A type id the rule would refuse still gives an accepted example
 	assert.equal(credentialNamePlaceholder('openai compatible.v2'), 'work-openai-compatible-v2');
 	assert.equal(credentialNameProblem(credentialNamePlaceholder('x'.repeat(80))), null);
-});
-
-test('the origin is the first of url, host, server that holds text, by the last segment of its path', () => {
-	// Each name on its own, trimmed; a nested path counts by its own name
-	assert.equal(credentialOriginOf({ url: ' https://qdrant.acme.io:6333 ' }), 'https://qdrant.acme.io:6333');
-	assert.equal(credentialOriginOf({ 'cloud.host': 'https://xyz.qdrant.io' }), 'https://xyz.qdrant.io');
-	assert.equal(credentialOriginOf({ server: 'https://llm.acme.io/v1' }), 'https://llm.acme.io/v1');
-
-	// url before host before server, whatever order the fields arrived in
-	assert.equal(credentialOriginOf({ server: 'https://c.example', host: 'https://b.example', url: 'https://a.example' }), 'https://a.example');
-	assert.equal(credentialOriginOf({ server: 'https://c.example', host: 'https://b.example' }), 'https://b.example');
-
-	// An empty one is passed over for the next; none, a non-text value, or a name that only ends alike names nothing
-	assert.equal(credentialOriginOf({ url: '  ', host: 'https://b.example' }), 'https://b.example');
-	assert.equal(credentialOriginOf({}), undefined);
-	assert.equal(credentialOriginOf({ port: 6333, url: 6333 }), undefined);
-	assert.equal(credentialOriginOf({ baseurl: 'https://a.example', hostname: 'https://b.example' }), undefined);
-});
-
-test('a host and a port typed apart make one origin the proxy can use', () => {
-	// A bare host gets https:// and its sibling port
-	assert.equal(credentialOriginOf({ host: 'vectors.example', port: 6333 }), 'https://vectors.example:6333');
-	assert.equal(credentialOriginOf({ 'cloud.host': 'xyz.qdrant.io', 'cloud.port': '6334' }), 'https://xyz.qdrant.io:6334');
-	assert.equal(credentialOriginOf({ host: '[::1]', port: 6333 }), 'https://[::1]:6333');
-
-	// A port already in the text, a path, or a port field elsewhere is left alone
-	assert.equal(credentialOriginOf({ host: 'vectors.example:7000', port: 6333 }), 'https://vectors.example:7000');
-	assert.equal(credentialOriginOf({ url: 'https://llm.acme.io/v1', port: 443 }), 'https://llm.acme.io/v1');
-	assert.equal(credentialOriginOf({ 'cloud.host': 'xyz.qdrant.io', port: 6333 }), 'https://xyz.qdrant.io');
-
-	// A port that is not a port number is ignored; a scheme typed by the person is kept
-	assert.equal(credentialOriginOf({ host: 'vectors.example', port: 'abc' }), 'https://vectors.example');
-	assert.equal(credentialOriginOf({ host: 'http://127.0.0.1', port: 6333 }), 'http://127.0.0.1:6333');
 });
 
 // =============================================================================

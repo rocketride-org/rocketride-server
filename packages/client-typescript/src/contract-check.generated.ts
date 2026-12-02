@@ -19,6 +19,8 @@
 
 import type * as LiveClientApi from './client/index.js';
 import type * as ClientApiV2_0 from '../contract/versions/v2.0';
+import type { MissingCredential as Frozen_MissingCredential } from '../contract/versions/v2.0';
+import type { MissingCredential as Current_MissingCredential } from './client/index.js';
 import type { DAPException as Frozen_DAPException } from '../contract/versions/v2.0';
 import type { DAPException as Current_DAPException } from './client/index.js';
 import type { RocketRideException as Frozen_RocketRideException } from '../contract/versions/v2.0';
@@ -469,6 +471,12 @@ type _NeverKeys<T> = Exclude<{ [K in keyof T]: [T[K]] extends [never] ? K : neve
 type _Overlap<C, F> = C extends unknown ? ([C & F] extends [never] ? never : [_NeverKeys<C & F>] extends [never] ? C : never) : never;
 type _Served<C, F> = [Extract<C, F>] extends [never] ? _Overlap<C, F> : Extract<C, F>;
 type _DroppedKeys<F, C> = F extends unknown ? ([_Served<C, F>] extends [never] ? never : Exclude<keyof F, _AllKeys<_Served<C, F>>>) : never;
+const _t_MissingCredential: Frozen_MissingCredential = {} as Current_MissingCredential;
+void _t_MissingCredential;
+const _k_MissingCredential: { [K in _AllKeys<Frozen_MissingCredential>]-?: K } = {} as { [K in _AllKeys<Current_MissingCredential>]-?: K };
+void _k_MissingCredential;
+const _b_MissingCredential: [_DroppedKeys<Frozen_MissingCredential, Current_MissingCredential>] extends [never] ? true : _DroppedKeys<Frozen_MissingCredential, Current_MissingCredential> = true;
+void _b_MissingCredential;
 const _t_DAPException: Frozen_DAPException = {} as Current_DAPException;
 void _t_DAPException;
 const _k_DAPException: { [K in _AllKeys<Frozen_DAPException>]-?: K } = {} as { [K in _AllKeys<Current_DAPException>]-?: K };

@@ -32,11 +32,17 @@ engine (``engine.exe -m pytest``), against the real registry.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 pytest.importorskip('engLib')
 
 from rocketlib import IJson, getCredentialTypes  # noqa: E402
+
+#: The engine's types as the egress tests read them outside the engine (``types_fixture.py``).
+SNAPSHOT = Path(__file__).resolve().parents[1] / 'ai' / 'egress' / 'credential_types.json'
 
 #: The providers of the egress catalog, ported to services.credentials.json.
 PORTED = (
@@ -103,6 +109,19 @@ def _declared(name: str, kind: str) -> dict:
             'auth': [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}],
         },
     )
+
+
+def test_the_egress_tests_snapshot_is_what_the_engine_resolves():
+    """
+    The snapshot the egress tests run on cannot drift from ``services.credentials.json``.
+
+    It is exactly what the engine answers with no custom services: the
+    shared types, and none a node declares for itself yet. Rewritten with
+    ``json.dumps(types, indent='\\t', sort_keys=True) + '\\n'`` (LF) from
+    this test's ``_types()``.
+    """
+    snapshot = json.loads(SNAPSHOT.read_text(encoding='utf-8'))
+    assert snapshot == _types(), f'{SNAPSHOT.name} differs from what the engine resolves: rewrite it'
 
 
 def test_every_ported_provider_is_a_type():

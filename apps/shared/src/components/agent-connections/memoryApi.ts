@@ -37,6 +37,13 @@
 //     a create or update that lists scopes sets both (an empty list allows
 //     none), an update that lists none keeps both, and allow widens both; a
 //     create that lists none has no grants (nothing is taken as missing);
+//   - a create or update is checked as the server's `create` and `update`
+//     check it (`cmd_credentials.py`), arguments before the level: one
+//     secret field of non-empty text (the one key the proxy places), no field
+//     both secret and not, and only the fields the type declares under their
+//     paths, each kind sent holding every required one; the secret fields an
+//     update sends replace those held; neither takes an origin (where a
+//     connection's requests go is its type's), and a new one answers '';
 //   - deleting a connection sends every choice of it back to its default;
 //   - `usedBy` counts the choices, at every level, that name a connection;
 //   - names follow the keyring's rule; secrets are kept apart and never
@@ -47,6 +54,7 @@
 // =============================================================================
 
 import { credentialNameProblem } from './connectionForm';
+import { flattenLeaves, isFlagged } from '../node-config/model';
 import type { AgentConnectionsApi, ConnectionTestTarget, IAgent, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, INodeChoiceChange, IUpdateConnectionInput, LevelRef } from './api';
 import { canWriteLevel, levelHeading, sameLevel } from './model';
 
@@ -149,6 +157,78 @@ function scopesField(fields: Record<string, unknown>): string[] | undefined {
 }
 
 /**
+ * What is wrong with the secret fields a create or update sends, by the
+ * server's rule (`_sealed_secret`): an object of non-empty text, and one
+ * field only, the one key the proxy places.
+ *
+ * @param secrets - The secret fields sent.
+ * @returns The refusal, or null when they are well formed.
+ */
+function secretsProblem(secrets: Record<string, unknown>): string | null {
+	const values = Object.values(secrets);
+	if (values.length === 0 || !values.every((value) => typeof value === 'string' && value.length > 0)) return "secretFields is an object of the credential's secret fields, each non-empty text";
+	if (values.length > 1) return 'secretFields has one field: multi-field secrets are not supported by the proxy yet';
+	return null;
+}
+
+/**
+ * What is wrong with the fields a create or update sends for a type, by the
+ * server's rule (`_check_declared`): each is a field the type declares under
+ * that path, secret or not as it declares, and each kind sent holds every
+ * required field of that kind. A kind not sent is not checked (an update
+ * keeps it).
+ *
+ * @param type - The type, or undefined when the server serves none of that name.
+ * @param kind - The type's name.
+ * @param fields - The non-secret fields sent, or undefined.
+ * @param secrets - The secret fields sent, or undefined.
+ * @returns The refusal, or null when every field is declared and every required one is there.
+ */
+function declaredProblem(type: IConnectionType | undefined, kind: string, fields: Record<string, unknown> | undefined, secrets: Record<string, unknown> | undefined): string | null {
+	if (fields === undefined && secrets === undefined) return null;
+	if (!type?.fields) return `${kind} is no credential type this server serves`;
+
+	// The type's fields by path, secret or not, required or not; a sign-in's grant is sealed, as the form sends it
+	const plain = new Map<string, boolean>();
+	const sealed = new Map<string, boolean>();
+	for (const entry of flattenLeaves(type.fields)) (isFlagged(entry.property, 'secret') || entry.property.type === 'oauth2' ? sealed : plain).set(entry.path, isFlagged(entry.property, 'required'));
+
+	// Each kind sent: only declared names, and every required one with a value
+	for (const [argument, given, declared, what] of [['fields', fields, plain, 'field'], ['secretFields', secrets, sealed, 'secret field']] as const) {
+		if (given === undefined) continue;
+		const unknown = Object.keys(given).filter((name) => !declared.has(name)).sort();
+		if (unknown.length > 0) return `${argument} names ${unknown.join(', ')}: no ${what} of a ${kind} connection, which takes ${[...declared.keys()].join(', ') || 'none'}`;
+		const missing = [...declared].filter(([name, required]) => required && isEmptyValue(given[name])).map(([name]) => name);
+		if (missing.length > 0) return `A ${kind} connection needs ${missing.join(', ')} in ${argument}`;
+	}
+	return null;
+}
+
+/**
+ * Whether a value counts as left out (the server's `None`, `''`, `[]`, `{}`).
+ *
+ * @param value - The value.
+ * @returns True when empty.
+ */
+function isEmptyValue(value: unknown): boolean {
+	if (value === undefined || value === null || value === '') return true;
+	if (Array.isArray(value)) return value.length === 0;
+	return typeof value === 'object' && Object.keys(value).length === 0;
+}
+
+/**
+ * The names both among the fields and among the secret fields: a secret is never also kept in the clear.
+ *
+ * @param fields - The non-secret fields.
+ * @param secrets - The secret fields.
+ * @returns The refusal, or null when none is both.
+ */
+function apartProblem(fields: Record<string, unknown>, secrets: Record<string, unknown>): string | null {
+	const both = Object.keys(fields).filter((name) => name in secrets).sort();
+	return both.length > 0 ? `${both.join(', ')} cannot be both a secret field and a field` : null;
+}
+
+/**
  * A deep copy of plain data (every value here is JSON: no dates, no functions),
  * so nothing a caller holds can change the stand-in's state behind its back.
  *
@@ -202,6 +282,9 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 
 	/** The owner's display name for a level. */
 	const ownerName = (level: LevelRef): string => (level.kind === 'user' ? ctx.user.name : levelHeading(level, ctx).replace(/^(Team|Workspace) /, ''));
+
+	/** The type of a name, as the server serves it; undefined when it serves none of that name. */
+	const typeOf = (kind: string): IConnectionType | undefined => types.find((candidate) => candidate.type === kind);
 
 	/** Whether the caller sees a level's connections: a team's only as its member (home team) or its admin. */
 	const visible = (level: LevelRef): boolean => level.kind !== 'team' || ctx.homeTeam?.id === level.teamId || ctx.teamsAdministered.some((team) => team.id === level.teamId);
@@ -258,35 +341,50 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 		},
 
 		async createConnection(input: ICreateConnectionInput) {
-			// Step 1: the level must be the caller's to write, and the name the keyring's kind
-			if (!canWriteLevel(input.level, ctx)) throw new Error(levelRefusal(input.level));
+			// Step 1: the arguments, as the server checks them before anything else: a name the keyring
+			// accepts, one secret field of non-empty text, no field both secret and not, and only the
+			// fields the type declares, every required one there
 			const problem = credentialNameProblem(input.name);
 			if (problem) throw new Error(`The connection name ${problem}`);
+			const refusal = secretsProblem(input.secretFields) ?? apartProblem(input.fields, input.secretFields) ?? declaredProblem(typeOf(input.type), input.type, input.fields, input.secretFields);
+			if (refusal) throw new Error(refusal);
 
-			// Step 2: a fresh id, never a seeded one
+			// Step 2: the level must be the caller's to write
+			if (!canWriteLevel(input.level, ctx)) throw new Error(levelRefusal(input.level));
+
+			// Step 3: a fresh id, never a seeded one
 			let id = `conn-${nextId++}`;
 			while (rows.has(id)) id = `conn-${nextId++}`;
 
-			// Step 3: the row; secrets apart, only their paths and a hint on the row; the scopes its fields list are what it allows
+			// Step 4: the row; secrets apart, only their paths and a hint on the row; the scopes its fields list are what it allows
 			const secrets = { ...input.secretFields };
 			const hint = hintOf(secrets);
 			const scopes = scopesField(input.fields);
-			const connection: IRow['connection'] = { id, type: input.type, name: input.name.trim(), level: copy(input.level), ownerName: ownerName(input.level), origin: input.origin ?? '', fields: copy(input.fields), secretsSet: Object.keys(secrets), status: 'active', ...(hint !== undefined ? { secretHint: hint } : {}), ...(scopes !== undefined ? { grants: scopes } : {}) };
+			const connection: IRow['connection'] = { id, type: input.type, name: input.name.trim(), level: copy(input.level), ownerName: ownerName(input.level), origin: '', fields: copy(input.fields), secretsSet: Object.keys(secrets), status: 'active', ...(hint !== undefined ? { secretHint: hint } : {}), ...(scopes !== undefined ? { grants: scopes } : {}) };
 			const row: IRow = { connection, secrets };
 			rows.set(id, row);
 			return view(row);
 		},
 
 		async updateConnection(connectionId: string, changes: IUpdateConnectionInput) {
-			// Step 1: only a connection the caller may change, and a name the keyring accepts
-			const row = writable(connectionId);
+			// Step 1: the arguments, as the server checks them first: something to change, a name the
+			// keyring accepts, and new secret fields sealed as a create seals them
+			if (changes.name === undefined && changes.fields === undefined && changes.secretFields === undefined) throw new Error('update changes at least one of name, fields, secretFields');
 			if (changes.name !== undefined) {
 				const problem = credentialNameProblem(changes.name);
 				if (problem) throw new Error(`The connection name ${problem}`);
-				row.connection.name = changes.name.trim();
 			}
+			const sealedProblem = changes.secretFields !== undefined ? secretsProblem(changes.secretFields) : null;
+			if (sealedProblem) throw new Error(sealedProblem);
 
-			// Step 2: fields replace, named secrets replace and the rest are kept, origin replaces
+			// Step 2: only a connection the caller may change; each kind of field sent is the type's, every
+			// required one there, and no field is both secret and not as the connection will be
+			const row = writable(connectionId);
+			const refusal = declaredProblem(typeOf(row.connection.type), row.connection.type, changes.fields, changes.secretFields) ?? apartProblem(changes.fields ?? row.connection.fields, changes.secretFields ?? row.secrets);
+			if (refusal) throw new Error(refusal);
+
+			// Step 3: the name; fields replace; the secret fields sent replace those held (one sealed set)
+			if (changes.name !== undefined) row.connection.name = changes.name.trim();
 			if (changes.fields !== undefined) {
 				// Scopes among the fields replace what it allows; none named keeps it, in the field too (as the server answers it)
 				const fields = copy(changes.fields);
@@ -296,12 +394,11 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 				row.connection.fields = fields;
 			}
 			if (changes.secretFields !== undefined) {
-				row.secrets = { ...row.secrets, ...changes.secretFields };
+				row.secrets = { ...changes.secretFields };
 				row.connection.secretsSet = Object.keys(row.secrets);
 				const hint = hintOf(row.secrets);
 				if (hint !== undefined) row.connection.secretHint = hint;
 			}
-			if (changes.origin !== undefined) row.connection.origin = changes.origin;
 			return view(row);
 		},
 

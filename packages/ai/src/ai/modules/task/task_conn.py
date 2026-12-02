@@ -331,7 +331,8 @@ class TaskConn(
         one, ``code``. A ``TaskError`` adds the fields its code declares for
         the wire (``TaskError.wire_fields``): ``TASK_ENV_CHANGED`` carries
         ``names``, the variables whose values differ, so a client names them
-        without reading the prose.
+        without reading the prose; ``TASK_AUTH_REQUIRED`` carries ``missing``,
+        ``pipelineKey`` and, on a host with a public origin, ``authUrl``.
 
         Args:
             request: The request that failed.

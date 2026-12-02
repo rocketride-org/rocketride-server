@@ -25,9 +25,9 @@
 // =============================================================================
 //
 // What the Add / Edit connection panel holds to: the name the keyring
-// accepts, the origin a connection names, whether a branch holds a sign-in
-// the panel cannot finish, the input a create sends (secret fields apart),
-// what a test came to, and the words of a failed call.
+// accepts, whether a branch holds a sign-in the panel cannot finish, the
+// input a create sends (secret fields apart), what a test came to, and the
+// words of a failed call.
 // =============================================================================
 
 import type { ServiceProperty } from 'rocketride';
@@ -68,9 +68,6 @@ export const CREDENTIAL_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** The connection form's hint under the name: the rule, in words. */
 export const CREDENTIAL_NAME_HINT = `Letters, digits, - and _ only, up to ${CREDENTIAL_NAME_MAX} characters.`;
-
-/** The fields, by the last segment of their path, taken to name a credential's server; the first that holds text wins. */
-const ORIGIN_FIELD_NAMES: readonly string[] = ['url', 'host', 'server'];
 
 /** What a rejection reads as when it carries no words of its own. */
 const NO_WORDS = 'The keyring did not say why';
@@ -155,55 +152,6 @@ export function credentialNamePlaceholder(type: string): string {
 }
 
 /**
- * The upstream origin a credential's own fields name, for the proxy to send
- * its secret to. A type with a fixed origin (OpenAI) needs none; one without
- * (Qdrant, openai_compatible) does, and the person typed it among the fields.
- *
- * STOP-GAP: the field is found by its name (`url`, then `host`, then
- * `server`, matched on the last segment of its path) and its value is sent as
- * typed. The egress catalog should name, per credential type, the field that
- * holds its origin (and how to build it from a host and a port); until it
- * does, this guess lives here and nowhere else.
- *
- * @param fields - The credential's non-secret fields, keyed by path.
- * @returns The trimmed value, or undefined when no such field holds text.
- */
-export function credentialOriginOf(fields: Record<string, unknown>): string | undefined {
-	for (const wanted of ORIGIN_FIELD_NAMES) {
-		for (const [path, value] of Object.entries(fields)) {
-			// The field's own name is the last segment of its path (`cloud.host` is `host`)
-			const dot = path.lastIndexOf('.');
-			if (path.slice(dot + 1) !== wanted) continue;
-			// Only text names a server; an empty one names nothing
-			if (typeof value !== 'string' || value.trim().length === 0) continue;
-			// A host and a port typed apart make one origin: the sibling `port` beside it
-			return originFrom(value.trim(), fields[`${path.slice(0, dot + 1)}port`]);
-		}
-	}
-	return undefined;
-}
-
-/**
- * An origin the proxy can use from what the person typed: a scheme
- * (`https://` when none is given, as a bare host `vectors.example` is) and the
- * port from a separate field when the text names none. A value with a path is
- * a full URL and is kept as typed.
- *
- * @param text - The trimmed host, server or URL.
- * @param port - The sibling `port` field's value, if any.
- * @returns The origin.
- */
-function originFrom(text: string, port: unknown): string {
-	const origin = text.includes('://') ? text : `https://${text}`;
-	const portText = typeof port === 'number' ? String(port) : typeof port === 'string' ? port.trim() : '';
-	if (!/^\d{1,5}$/.test(portText)) return origin;
-	// Only a bare scheme://authority takes the port; `[::1]` keeps its colons, `host:6333` keeps its own port
-	const rest = origin.slice(origin.indexOf('://') + 3).replace(/\/+$/, '');
-	if (rest.includes('/') || /:\d+$/.test(rest)) return origin;
-	return `${origin.slice(0, origin.indexOf('://') + 3)}${rest}:${portText}`;
-}
-
-/**
  * Whether the branch chosen in the form holds a sign-in (an `oauth2`
  * field). The panel cannot finish a sign-in yet: the grant returns to the
  * host's OAuth flow, which writes it to a node and not to the panel, and a
@@ -241,8 +189,9 @@ export function connectionTestOutcome(result: IConnectionTestResult): Connection
  * default changes later; a constant belongs to the definition and is left
  * out, and so is a field left empty. A field flagged `secret`, and an OAuth
  * grant, goes into `secretFields`, which the keyring seals; every other into
- * `fields`. Both are keyed by the field's path. A field that names the
- * credential's server is sent as its `origin` too ({@link credentialOriginOf}).
+ * `fields`. Both are keyed by the field's path. No origin is sent: where the
+ * connection's requests go is its type's (a fixed origin, or the field the
+ * type names, such as Qdrant's `url`).
  *
  * @param values - {@link ICreateFormValues}.
  * @returns The input for `AgentConnectionsApi.createConnection`.
@@ -268,7 +217,5 @@ export function buildCreateInput({ type, level, name, properties, config }: ICre
 		else fields[entry.path] = value;
 	}
 
-	// The server the fields name, when one does; otherwise the provider's fixed origin applies
-	const origin = credentialOriginOf(fields);
-	return { type, level, name: name.trim(), fields, secretFields, ...(origin !== undefined ? { origin } : {}) };
+	return { type, level, name: name.trim(), fields, secretFields };
 }

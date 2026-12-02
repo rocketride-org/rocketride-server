@@ -106,11 +106,7 @@
       "id": "qdrant_1",
       "provider": "qdrant",
       "config": {
-        "profile": "local",
-        "local": {
-          "collection": "${ROCKETRIDE_COLLECTION_NAME}"
-        },
-        "parameters": {}
+        "collection": "documents"
       },
       "input": [
         {
@@ -183,11 +179,7 @@
       "id": "qdrant_2",
       "provider": "qdrant",
       "config": {
-        "profile": "local",
-        "local": {
-          "collection": "${ROCKETRIDE_COLLECTION_NAME}"
-        },
-        "parameters": {}
+        "collection": "documents"
       },
       "input": [
         {

@@ -67,6 +67,12 @@ export function registerRocketHostOps(): () => void {
 				ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'settings', section } as never);
 				return;
 			}
+			// A 'settings' open's first arg may name the section to land on
+			// (VS Code's open hook reads the same arg as its focus).
+			if (p.page === 'settings' && typeof p.args?.[0] === 'string' && p.args[0]) {
+				ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'settings', section: p.args[0] } as never);
+				return;
+			}
 			ConnectionManager.getInstance().emit('shell:openOverlay', { id: p.page } as never);
 		},
 		// NOT here: the prefs ops. The WORKSPACE MANAGER serves those (shell

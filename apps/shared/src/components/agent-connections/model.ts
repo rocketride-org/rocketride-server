@@ -494,6 +494,24 @@ export function agentProblemCount(agent: IAgent, ctx: IAgentConnectionsContext, 
 }
 
 /**
+ * The nodes needing attention, across every agent, by the credential type
+ * they declare: the same nodes {@link agentProblemCount} counts per agent,
+ * counted per service instead, so both add up to one total.
+ *
+ * @param agents - The agents.
+ * @param ctx - The caller.
+ * @param byId - Connections by id.
+ * @returns Type → count, only types with some.
+ */
+export function attentionByType(agents: readonly IAgent[], ctx: IAgentConnectionsContext, byId: ReadonlyMap<string, IConnection>): Map<string, number> {
+	const counts = new Map<string, number>();
+	for (const agent of agents) {
+		for (const node of agent.nodes) if (nodeRowStatus(node, ctx, byId).kind !== 'set') counts.set(node.type, (counts.get(node.type) ?? 0) + 1);
+	}
+	return counts;
+}
+
+/**
  * The agent page's status words for a problem count.
  *
  * @param count - Nodes needing attention.
@@ -774,7 +792,7 @@ export function testVerb(editing: boolean, dirty: boolean): ITestVerb {
 export function buildConnectionCreate(type: string, level: LevelRef, name: string, fields: ServiceProperty[], config: IConfigTree): ICreateConnectionInput {
 	// The connection form's rules: reachable fields, constants and empties left out, secrets sealed apart
 	const input = buildCreateInput({ type, level, name, properties: fields, config });
-	return { type, level, name: input.name, fields: input.fields, secretFields: input.secretFields, ...(input.origin !== undefined ? { origin: input.origin } : {}) };
+	return { type, level, name: input.name, fields: input.fields, secretFields: input.secretFields };
 }
 
 /**
@@ -815,7 +833,6 @@ export function buildConnectionUpdate(connection: IConnection, name: string, fie
 		// Only a secret typed this time is in the config as text: the kept ones are not
 		const replaced = Object.fromEntries(Object.entries(input.secretFields).filter(([path]) => typeof getAtPath(config, path, dottedNames(fields)) === 'string'));
 		if (Object.keys(replaced).length > 0) changes.secretFields = replaced;
-		if (input.origin !== undefined && input.origin !== connection.origin) changes.origin = input.origin;
 	}
 	return Object.keys(changes).length > 0 ? changes : null;
 }

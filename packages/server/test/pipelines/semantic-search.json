@@ -69,10 +69,7 @@
       "provider": "qdrant",
       "ui": {},
       "config": {
-        "profile": "local",
-        "local": {
-          "collection": "denodo_collection"
-        }
+        "collection": "denodo_collection"
       },
       "input": [
         {

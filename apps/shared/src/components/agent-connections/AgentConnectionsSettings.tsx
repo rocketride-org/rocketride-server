@@ -196,7 +196,7 @@ function PageBody({ store, entry }: IPageBodyProps): ReactElement {
 	}
 	if (data && entry.page.kind === 'service') {
 		const typeId = entry.page.type;
-		const type = listedTypes(data.types, data.connections).find((candidate) => candidate.type === typeId);
+		const type = listedTypes(data.types, data.connections, data.agents).find((candidate) => candidate.type === typeId);
 		if (type) return <ServicePage type={type} ctx={data.ctx} connections={data.connections} actions={store.actions} />;
 	}
 
@@ -325,14 +325,15 @@ export function realmAgentConnectionsApi(): AgentConnectionsApi | null {
 /** The part of the realm's connection manager the group listens to. */
 export interface IIdentityEvents {
 	/** Subscribes to an event; returns its unsubscribe. */
-	on(event: 'shell:connected' | 'shell:accountUpdate', handler: () => void): () => void;
+	on(event: 'shell:connected' | 'shell:accountUpdate' | 'shell:logout', handler: () => void): () => void;
 }
 
 /**
- * Subscribes to what changes who the screens answer for: a connect (a new
- * session, perhaps another server's) and an account update (a sign-in, a
- * workspace switch). A connect does not always bring an account update, so
- * a page opened while disconnected would otherwise stay "Not connected".
+ * Subscribes to the events after which the screens may answer for someone
+ * else: a connect (a new session, perhaps another server's) and an account
+ * update (a sign-in, a workspace switch). A connect does not always bring an
+ * account update, so a page opened while disconnected would otherwise stay
+ * "Not connected".
  *
  * @param manager - The realm's connection manager.
  * @param listener - Called on either.
@@ -348,6 +349,41 @@ export function onIdentityEvents(manager: IIdentityEvents, listener: () => void)
 }
 
 /**
+ * Subscribes to the person signing out. The shell emits `shell:logout` once
+ * it has cleared the account and before it disconnects, so the screens drop
+ * the person's data while the page is still open.
+ *
+ * @param manager - The realm's connection manager.
+ * @param listener - Called on a sign-out.
+ * @returns Unsubscribes.
+ */
+export function onSignOutEvent(manager: IIdentityEvents, listener: () => void): () => void {
+	return manager.on('shell:logout', () => listener());
+}
+
+/** The account fields that say whom the screens answer for (the shell's `ConnectResult` has them). */
+export interface IIdentityAccount {
+	/** The signed-in person. */
+	userId?: string;
+	/** Their workspace (the server's org), null without one. */
+	organization?: { id: string } | null;
+}
+
+/**
+ * Whom the screens answer for: the signed-in person in their workspace. The
+ * server's `rrext_credentials` answers for the session's person and org, so
+ * the same key means the same answers, and another key means another
+ * person's or workspace's.
+ *
+ * @param account - The realm's account, if any.
+ * @returns `<user id>/<org id>`, or null when no one is signed in.
+ */
+export function identityKey(account: IIdentityAccount | undefined): string | null {
+	if (!account?.userId) return null;
+	return `${account.userId}/${account.organization?.id ?? ''}`;
+}
+
+/**
  * Registers the "Agent Connections" settings group in this realm, over the
  * realm's connected client. Registering again replaces the earlier
  * registration (one group per realm).
@@ -356,10 +392,13 @@ export function onIdentityEvents(manager: IIdentityEvents, listener: () => void)
  * @returns Unregister function.
  */
 export function registerAgentConnectionsSettings(getApi: () => AgentConnectionsApi | null = realmAgentConnectionsApi): () => void {
-	// The store reloads when the identity changes (a connect, a sign-in, a workspace switch)
+	// The store reloads after a connect or an account update, drops its data only when whom it answers for
+	// changed, and drops it at once on a sign-out
 	const store = createAgentConnectionsStore({
 		getApi,
-		onIdentityChange: (listener) => onIdentityEvents(ConnectionManager.getInstance(), listener),
+		identity: () => identityKey(ConnectionManager.getInstance().getAccountInfo()),
+		onSessionChange: (listener) => onIdentityEvents(ConnectionManager.getInstance(), listener),
+		onSignOut: (listener) => onSignOutEvent(ConnectionManager.getInstance(), listener),
 	});
 	return registerSettingsSections(agentConnectionsSource(store));
 }

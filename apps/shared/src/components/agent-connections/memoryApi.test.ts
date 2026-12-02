@@ -30,8 +30,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import type { ServiceProperty } from 'rocketride';
+
 import { createMemoryAgentConnectionsApi } from './memoryApi';
-import { DEV, DS, seedFor } from './testSeed';
+import { buildConnectionCreate } from './model';
+import { DEV, DS, TYPES, seedFor } from './testSeed';
 
 // =============================================================================
 // HELPERS
@@ -52,6 +55,13 @@ async function choicesOf(api: ReturnType<typeof createMemoryAgentConnectionsApi>
 
 const RAG = 'dev:rag/my-rag.pipe';
 
+/** A Qdrant connection's fields and key, as the server takes them: every required one. */
+const QDRANT_FIELDS = { url: 'https://q:6333' };
+const QDRANT_KEY = { apikey: 'secret-abcd' };
+
+/** The seed's types with Qdrant as the server answers it: its collections a field, what a connection allows. */
+const SCOPED_TYPES = TYPES.map((type) => (type.type === 'qdrant' ? { ...type, fields: [...type.fields!, { name: 'scopes', path: 'scopes', title: 'Collections', type: 'array', item: { name: 'collection', type: 'string', title: 'Collection' }, default: [] } as ServiceProperty] } : type));
+
 // =============================================================================
 // TESTS
 // =============================================================================
@@ -63,7 +73,7 @@ test('a member writes their own level only', async () => {
 	assert.equal((await choicesOf(api, RAG, 'r3'))?.user, 'c3');
 	// A team's or the workspace's: refused, and nothing changes
 	await assert.rejects(api.setNodeChoices(RAG, 'r3', [{ level: { kind: 'team', teamId: DEV.id }, connectionId: null }]), /team admin/);
-	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'org' }, name: 'w', fields: {}, secretFields: {} }), /workspace admin/);
+	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'org' }, name: 'w', fields: QDRANT_FIELDS, secretFields: QDRANT_KEY }), /workspace admin/);
 	assert.equal((await choicesOf(api, RAG, 'r3'))?.teams[DEV.id], 'c4');
 });
 
@@ -105,12 +115,12 @@ test('the list holds the caller’s own, their home and administered teams’, a
 });
 
 test('the scopes field and what a connection allows stay one list', async () => {
-	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const api = createMemoryAgentConnectionsApi({ ...seedFor('admin'), types: SCOPED_TYPES });
 	// A create that lists scopes allows exactly them; an empty list allows none; none listed is unscoped
-	const scoped = await api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'docs-vectors', fields: { url: 'https://q:6333', scopes: ['docs'] }, secretFields: {} });
+	const scoped = await api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'docs-vectors', fields: { url: 'https://q:6333', scopes: ['docs'] }, secretFields: QDRANT_KEY });
 	assert.deepEqual(scoped.grants, ['docs']);
-	assert.deepEqual((await api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'none-vectors', fields: { scopes: [] }, secretFields: {} })).grants, []);
-	assert.equal((await api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'open-vectors', fields: {}, secretFields: {} })).grants, undefined);
+	assert.deepEqual((await api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'none-vectors', fields: { ...QDRANT_FIELDS, scopes: [] }, secretFields: QDRANT_KEY })).grants, []);
+	assert.equal((await api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'open-vectors', fields: QDRANT_FIELDS, secretFields: QDRANT_KEY })).grants, undefined);
 	// An update that lists scopes replaces both; one that lists none keeps both
 	const replaced = await api.updateConnection(scoped.id, { fields: { url: 'https://q:6333', scopes: ['docs', 'tickets'] } });
 	assert.deepEqual([replaced.grants, replaced.fields.scopes], [['docs', 'tickets'], ['docs', 'tickets']]);
@@ -134,24 +144,69 @@ test('deleting a connection sends its choices back to their default; used-by cou
 
 test('a created connection keeps its secrets apart, with only their paths and a hint', async () => {
 	const api = createMemoryAgentConnectionsApi(seedFor('teamAdmin'));
-	const created = await api.createConnection({ type: 'qdrant', level: { kind: 'team', teamId: DEV.id }, name: 'dev-vectors', fields: { url: 'https://q:6333' }, secretFields: { apikey: 'secret-abcd' }, origin: 'https://q:6333' });
+	const created = await api.createConnection({ type: 'qdrant', level: { kind: 'team', teamId: DEV.id }, name: 'dev-vectors', fields: { url: 'https://q:6333' }, secretFields: { apikey: 'secret-abcd' } });
 	assert.equal(created.ownerName, 'Development');
 	assert.deepEqual(created.secretsSet, ['apikey']);
 	assert.equal(created.secretHint, 'abcd');
 	assert.equal(JSON.stringify(created).includes('secret-abcd'), false);
 	assert.deepEqual(api.secretsOf(created.id), { apikey: 'secret-abcd' });
 	// A team the caller does not administer is refused
-	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'team', teamId: DS.id }, name: 'x', fields: {}, secretFields: {} }), /team admin/);
+	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'team', teamId: DS.id }, name: 'x', fields: QDRANT_FIELDS, secretFields: QDRANT_KEY }), /team admin/);
 	// A name the keyring would refuse is refused here too
-	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'bad name', fields: {}, secretFields: {} }), /letters, digits/);
+	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'bad name', fields: QDRANT_FIELDS, secretFields: QDRANT_KEY }), /letters, digits/);
 });
 
-test('an update replaces named secrets and keeps the others', async () => {
+test('a create is refused as the server refuses it: one secret field, only declared fields, every required one', async () => {
 	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
-	const created = await api.createConnection({ type: 'postgres', level: { kind: 'user' }, name: 'db', fields: { host: 'h' }, secretFields: { password: 'pw-1111', token: 'tk-2222' } });
+	const create = (fields: Record<string, unknown>, secretFields: Record<string, string>, type = 'qdrant') => api.createConnection({ type, level: { kind: 'user' }, name: 'vectors', fields, secretFields });
+	// One secret field of non-empty text: none, an empty one and two are refused
+	await assert.rejects(create(QDRANT_FIELDS, {}), /secretFields is an object of the credential's secret fields, each non-empty text/);
+	await assert.rejects(create(QDRANT_FIELDS, { apikey: '' }), /each non-empty text/);
+	await assert.rejects(create({ host: 'h' }, { password: 'pw-1111', token: 'tk-2222' }, 'postgres'), /secretFields has one field/);
+	// A field is secret or not, never both
+	await assert.rejects(create({ ...QDRANT_FIELDS, apikey: 'x' }, QDRANT_KEY), /apikey cannot be both a secret field and a field/);
+	// Only what the type declares, under its paths and kind
+	await assert.rejects(create({ 'qdrant.url': 'https://q:6333' }, QDRANT_KEY), /fields names qdrant\.url: no field of a qdrant connection, which takes url/);
+	await assert.rejects(create(QDRANT_FIELDS, { token: 'secret-abcd' }), /secretFields names token: no secret field of a qdrant connection, which takes apikey/);
+	await assert.rejects(create({ apikey: 'k' }, { url: 'secret-abcd' }), /names apikey: no field/);
+	// Every required one of each kind
+	await assert.rejects(create({}, QDRANT_KEY), /A qdrant connection needs url in fields/);
+	await assert.rejects(create({}, { apikey: 'k' }, 'nosuch'), /nosuch is no credential type this server serves/);
+	// Nothing was added by any of them
+	assert.equal((await api.listConnections()).some((connection) => connection.name === 'vectors'), false);
+	// Well formed, it is added
+	assert.equal((await create(QDRANT_FIELDS, QDRANT_KEY)).name, 'vectors');
+});
+
+test('a sign-in’s grant is a secret field, as the form sends it', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const google = TYPES.find((type) => type.type === 'google')!;
+	// The form's own create for Google's user sign-in: the grant goes among the secret fields
+	const input = buildConnectionCreate('google', { kind: 'user' }, 'mine', google.fields!, { authType: 'user', user: { userAuth: 'grant-token' } });
+	assert.deepEqual(input.secretFields, { 'user.userAuth': 'grant-token' });
+	const created = await api.createConnection(input);
+	assert.deepEqual(created.secretsSet, ['user.userAuth']);
+	assert.deepEqual(api.secretsOf(created.id), { 'user.userAuth': 'grant-token' });
+	// Sent in the clear instead, it is no plain field of the type
+	await assert.rejects(api.createConnection({ ...input, name: 'mine-2', fields: { authType: 'user', 'user.userAuth': 'grant-token' }, secretFields: { 'user.userAuth': 'x' } }), /cannot be both a secret field and a field/);
+	await assert.rejects(api.createConnection({ type: 'google', level: { kind: 'user' }, name: 'mine-3', fields: { authType: 'user', 'user.userAuth': 'grant-token' }, secretFields: { 'service.adminEmail': 'a@b.c' } }), /fields names user\.userAuth: no field of a google connection/);
+});
+
+test('an update replaces the one secret, and is checked as a create is', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const created = await api.createConnection({ type: 'postgres', level: { kind: 'user' }, name: 'db', fields: { host: 'h' }, secretFields: { password: 'pw-1111' } });
 	const updated = await api.updateConnection(created.id, { name: 'db-2', secretFields: { password: 'pw-3333' } });
 	assert.equal(updated.name, 'db-2');
-	assert.deepEqual(api.secretsOf(created.id), { password: 'pw-3333', token: 'tk-2222' });
+	assert.deepEqual(api.secretsOf(created.id), { password: 'pw-3333' });
+	// Nothing to change, a second secret, an undeclared one, a required field left out: refused, nothing changed
+	await assert.rejects(api.updateConnection(created.id, {}), /update changes at least one of/);
+	await assert.rejects(api.updateConnection(created.id, { secretFields: { password: 'a', token: 'b' } }), /secretFields has one field/);
+	await assert.rejects(api.updateConnection(created.id, { secretFields: { token: 'tk-2222' } }), /no secret field of a postgres connection/);
+	await assert.rejects(api.updateConnection('c3', { fields: {} }), /A qdrant connection needs url in fields/);
+	// A field may not become what the kept secret already is
+	await assert.rejects(api.updateConnection(created.id, { fields: { host: 'h', password: 'x' } }), /no field of a postgres connection|cannot be both/);
+	assert.deepEqual(api.secretsOf(created.id), { password: 'pw-3333' });
+	assert.equal((await api.listConnections()).find((connection) => connection.id === 'c3')?.fields.url, 'https://qdrant.acme.io:6333');
 });
 
 test('tests: a saved one passes by default and records its last test; one not added yet has none', async () => {

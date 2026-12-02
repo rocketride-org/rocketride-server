@@ -18,6 +18,13 @@ time_machine
 #   pillow -> from PIL import Image (tests/ai/common/image, .../models/vision)
 pillow
 
+# uvicorn's second HTTP parser. The egress proxy serves with uvicorn's default,
+# httptools where it is installed and h11 where it is not, and the two hand the
+# app different paths for a raw "#": the relay tests run under both, and import
+# it outright so a missing parser fails the run instead of skipping half of it.
+# Pinned to the version the SaaS dist ships.
+httptools==0.9.0
+
 # AI module dependencies — each sub-package declares its own deps and
 # installs them via depends() at import time. Listing them here pre-installs
 # them so test runs do not pay the depends() pip cost on first import.

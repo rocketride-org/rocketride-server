@@ -40,11 +40,13 @@ import time
 from urllib.parse import parse_qs, urlencode
 
 import httpcore
+import httptools  # noqa: F401  (uvicorn's second parser, which PARSERS runs the stack under: missing, the run fails)
 import httpx
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from ai.egress import core as core_module
 from ai.egress import http_relay
 from ai.egress.core import ProxyCore
 from ai.egress.credential_types import CredentialTypes
@@ -273,8 +275,42 @@ def _upstream(state):
     return app
 
 
-@pytest.fixture(scope='module')
-def stack():
+#: uvicorn's HTTP parsers. The proxy serves with uvicorn's default, httptools
+#: where it is installed and h11 where it is not, and the two hand the app
+#: different paths for a raw "#": every test through the stack runs under each.
+PARSERS = ('h11', 'httptools')
+
+
+def _serve(core, name, app, parser):
+    """
+    Serve an app on the core as ``ProxyCore.add_http_app`` does, with uvicorn's HTTP parser pinned.
+
+    Args:
+        core: The proxy core.
+        name: What the listener serves.
+        app: The ASGI app.
+        parser: ``h11`` or ``httptools``.
+
+    Returns:
+        The listener.
+    """
+
+    class Pinned(core_module._ServerLoggingConfig):
+        """The core's uvicorn configuration, its parser pinned."""
+
+        def __init__(self, *args, **kwargs):
+            """Build the configuration with ``http`` set to the parser."""
+            super().__init__(*args, http=parser, **kwargs)
+
+    # The configuration is built inside add_http_app, so the pin lasts only that call
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(core_module, '_ServerLoggingConfig', Pinned)
+        return core.add_http_app(name, app, '127.0.0.1')
+
+
+@pytest.fixture(scope='module', params=PARSERS)
+def stack(request):
+    parser = request.param
     core = ProxyCore(workers=4, name='egress-relay-test')
     core.start()
     state = {'hits': 0, 'finished': False}
@@ -293,13 +329,14 @@ def stack():
 
     client = core.call(make_client(), 5)
     app = create_http_app(identity=CachedIdentity(identity), types=TYPES, client=client)
-    proxy = core.add_http_app('http', app, '127.0.0.1')
+    proxy = _serve(core, 'http', app, parser)
     try:
         yield {
             'core': core,
             'state': state,
             'identity': identity,
             'proxy': f'http://127.0.0.1:{proxy.port}',
+            'parser': parser,
         }
     finally:
         core.call(client.aclose(), 5)
@@ -735,8 +772,6 @@ QD_LABEL = str(Label(CONTROL, 'qd'))
         # under the type's own prefix the escape stays one, and the rules refuse it
         ('/h/qdrant/echo/collections/a/points/query/groups%3F', b'403', b'request_not_allowed'),
         ('/h/qdrant/echo/collections/a/points/query/groups', b'403', b'request_not_allowed'),
-        # a raw "#" (h11 lets it through) would end the path at httpx
-        ('/h/qdrant/echo/collections/a/points/query/groups#x', b'400', b'bad_path'),
     ],
 )
 def test_a_path_not_sent_under_the_types_own_prefix_never_reaches_the_upstream(stack, target, status, code):
@@ -746,6 +781,35 @@ def test_a_path_not_sent_under_the_types_own_prefix_never_reaches_the_upstream(s
     # the refusal names no path
     assert b'groups' not in reply.split(b'\r\n\r\n', 1)[1]
     assert stack['state']['hits'] == before
+
+
+@pytest.mark.parametrize(
+    'path, expected',
+    [
+        # a path the rules allow
+        ('/echo/collections/a/points/query', {'h11': (b'400', b'bad_path'), 'httptools': (b'200', b'')}),
+        # a path they refuse
+        (
+            '/echo/collections/a/points/query/groups',
+            {'h11': (b'400', b'bad_path'), 'httptools': (b'403', b'request_not_allowed')},
+        ),
+    ],
+)
+def test_a_raw_hash_never_ends_a_path_after_the_rules_judged_it(stack, path, expected):
+    # h11 keeps a raw "#" in the raw path: refused before any rule, so even an
+    # allowed path never goes on. httptools ends the path at it before the app
+    # sees the request: the rules judge what is left, and the upstream gets
+    # exactly that, no fragment and no query
+    before = stack['state']['hits']
+    reply = _raw_get(stack, f'/h/qdrant{path}#x', label=QD_LABEL)
+    status, code = expected[stack['parser']]
+    assert reply.startswith(b'HTTP/1.1 ' + status) and code in reply
+    if status == b'200':
+        seen = json.loads(reply.split(b'\r\n\r\n', 1)[1])
+        assert seen['raw_path'] == path and seen['query'] == ''
+        assert stack['state']['hits'] == before + 1
+    else:
+        assert stack['state']['hits'] == before
 
 
 def test_a_query_the_type_allows_goes_on_under_its_own_prefix(stack):

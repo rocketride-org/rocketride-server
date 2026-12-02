@@ -380,11 +380,13 @@ test('an update sends only what changed; a kept secret is never sent', () => {
 	assert.deepEqual(buildConnectionUpdate(connection, ' prod-2 ', QDRANT.fields, config), { name: 'prod-2' });
 	// A replaced key goes as a secret, nothing else
 	assert.deepEqual(buildConnectionUpdate(connection, 'prod-vectors', QDRANT.fields, { ...config, apikey: 'new-key-1234' }), { secretFields: { apikey: 'new-key-1234' } });
+	// A moved server is its field, and only its field: where requests go is the type's to say, never a sent origin
+	assert.deepEqual(buildConnectionUpdate(connection, 'prod-vectors', QDRANT.fields, { ...config, url: 'https://other.example:6333' }), { fields: { url: 'https://other.example:6333' } });
 });
 
 test('a create splits secret and non-secret fields at the panel’s level', () => {
 	const input = buildConnectionCreate('qdrant', { kind: 'team', teamId: DEV.id }, 'new-vectors', QDRANT.fields!, { url: 'https://q.example:6333', apikey: 'k-12345' });
-	assert.deepEqual(input, { type: 'qdrant', level: { kind: 'team', teamId: DEV.id }, name: 'new-vectors', fields: { url: 'https://q.example:6333' }, secretFields: { apikey: 'k-12345' }, origin: 'https://q.example:6333' });
+	assert.deepEqual(input, { type: 'qdrant', level: { kind: 'team', teamId: DEV.id }, name: 'new-vectors', fields: { url: 'https://q.example:6333' }, secretFields: { apikey: 'k-12345' } });
 });
 
 // =============================================================================

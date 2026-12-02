@@ -46,14 +46,19 @@ export const CALLERS: Record<'admin' | 'teamAdmin' | 'member', IAgentConnections
 	member: { user: { id: 'rod', name: 'Rod' }, homeTeam: DEV, teamsAdministered: [], workspace: { id: 'acme', name: 'acme' }, workspaceAdmin: false },
 };
 
-/** The services, with their credential fields. */
+/**
+ * The services, with their credential fields. Qdrant and OpenAI are the
+ * server's own (`nodes/src/nodes/core/services.credentials.json`): one secret
+ * field, the key, required. Google and PostgreSQL stand for a type with a
+ * sign-in branch and one with several plain fields.
+ */
 export const TYPES: IConnectionType[] = [
 	{
 		type: 'qdrant',
 		label: 'Qdrant',
 		fields: [
-			{ name: 'url', path: 'url', title: 'Server', type: 'string', placeholder: 'https://qdrant.example.com:6333', description: 'Your Qdrant server, with its port.' },
-			{ name: 'apikey', path: 'apikey', title: 'API key', type: 'string', secret: true, description: 'Leave empty for a server without a key.' },
+			{ name: 'url', path: 'url', title: 'Server', type: 'string', required: true, placeholder: 'https://qdrant.example.com:6333', description: 'Your Qdrant server, with its port.' },
+			{ name: 'apikey', path: 'apikey', title: 'API key', type: 'string', secret: true, required: true, description: 'The key the provider issued for this connection.' },
 		],
 	},
 	{ type: 'openai', label: 'OpenAI', fields: [{ name: 'apikey', path: 'apikey', title: 'API key', type: 'string', secret: true, required: true, placeholder: 'sk-…' }] },

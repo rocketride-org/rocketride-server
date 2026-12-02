@@ -63,7 +63,7 @@ export interface CredentialSummary {
 	status: CredentialStatus;
 }
 
-/** What adding a credential sends: non-secret fields and secret fields apart. */
+/** What adding a credential sends: non-secret fields and secret fields apart. Its origin is its type's: none is sent. */
 export interface CreateCredentialParams {
 	/** The credential type. */
 	type: string;
@@ -77,8 +77,6 @@ export interface CreateCredentialParams {
 	fields?: Record<string, unknown>;
 	/** The secret fields, keyed by the field's path, each non-empty; the keyring seals them together. */
 	secretFields: Record<string, string>;
-	/** The upstream origin it names (`https://host[:port]`), when the type has no fixed one. */
-	origin?: string;
 }
 
 /** A credential as the person's credential list shows it: the summary, its non-secret fields, and whether they may change it. */
@@ -115,8 +113,6 @@ export interface UpdateCredentialParams {
 	fields?: Record<string, unknown>;
 	/** New secret fields, replacing the old, each non-empty; the keyring seals them together. */
 	secretFields?: Record<string, string>;
-	/** A new upstream origin; '' is the type's fixed one. */
-	origin?: string;
 	/** Enable or disable it (`auth_required` is the keyring's to set). */
 	status?: 'active' | 'disabled';
 }

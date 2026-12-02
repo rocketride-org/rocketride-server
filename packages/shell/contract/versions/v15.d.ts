@@ -23,10 +23,10 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-02T13:25:04.228Z
-// Source commit: a0788a224b3188f49740bcaa8344fa9a5da0ee26
+// Generated:     2026-12-02T13:48:29.034Z
+// Source commit: 15d86a0e652230a95dc588ca4e19662d0a3568a2
 // Generator:     dts-bundle-generator@9.5.1
-// Produced by:   ./builder shell:remint
+// Produced by:   ./builder shell:freeze
 // =============================================================================
 
 // ===== BEGIN FROZEN BUNDLE — do not edit =====
@@ -116,6 +116,22 @@ export declare const commonStyles: {
  * SOFTWARE.
  */
 /**
+ * One node a run cannot start for want of a connection: one entry of a
+ * `TASK_AUTH_REQUIRED` refusal's `missing`.
+ */
+export interface MissingCredential {
+    /** The node's component id in the pipeline. */
+    node: string;
+    /** The credential type the node declares (a provider, such as `qdrant`). */
+    type: string;
+    /** Why it cannot run, in words a person reads (no connection chosen, needs additional access, ...). */
+    reason: string;
+    /** For a connection that does not allow enough: the scope names and targets it is missing. */
+    scopes?: string[];
+    /** For a connection that does not allow enough: that connection's id. */
+    credentialId?: string;
+}
+/**
  * Base exception class for Debug Adapter Protocol (DAP) errors.
  *
  * This exception wraps DAP error responses to provide structured access to
@@ -131,8 +147,10 @@ export declare class DAPException extends Error {
      * `TASK_COMPLETED`, `TASK_STOPPED`, and `TASK_ENV_CHANGED` when a `use()`
      * of a pipeline already running with other `ROCKETRIDE_*` values is
      * refused: restart the task to apply them, or pass `useExisting`; that
-     * refusal lists the variables in `names`); classify on it rather than on
-     * the message text, which is written for people and may be reworded.
+     * refusal lists the variables in `names`; `TASK_AUTH_REQUIRED` when nodes
+     * have no connection to use, listed in `missing`, with `authUrl` and
+     * `pipelineKey`); classify on it rather than on the message text, which
+     * is written for people and may be reworded.
      */
     readonly code?: string;
     /**
@@ -157,8 +175,29 @@ export declare class DAPException extends Error {
      */
     readonly names?: readonly string[];
     /**
+     * The nodes a `TASK_AUTH_REQUIRED` refusal names: every node of the
+     * pipeline that has no connection it may use, one entry each, so a caller
+     * asks for them all at once. Every exception this SDK constructs sets the
+     * field: an empty array for any other failure. Optional in the type for
+     * the same older contracts as `names`; read it as `err.missing ?? []`.
+     */
+    readonly missing?: readonly MissingCredential[];
+    /**
+     * Where a person chooses the connections a `TASK_AUTH_REQUIRED` refusal
+     * names: the cloud's Settings, at the agent's Agent Connections page.
+     * Absent on a server with no public web origin (OSS, desktop): open
+     * Settings › Agent Connections there instead.
+     */
+    readonly authUrl?: string;
+    /**
+     * The agent (pipeline) a `TASK_AUTH_REQUIRED` refusal is about, as its
+     * connections are kept: the `key` of its `AgentConnections` entry.
+     */
+    readonly pipelineKey?: string;
+    /**
      * Wraps a DAP error packet: its `message` becomes the error message, and
-     * its `code`, `hint` and `names` are read into typed fields.
+     * its `code`, `hint`, `names`, `missing`, `authUrl` and `pipelineKey` are
+     * read into typed fields.
      *
      * @param dapResult - The server's error packet (or one the SDK built).
      */
@@ -1662,7 +1701,7 @@ export interface CredentialSummary {
     /** Whether it can be used now. */
     status: CredentialStatus;
 }
-/** What adding a credential sends: non-secret fields and secret fields apart. */
+/** What adding a credential sends: non-secret fields and secret fields apart. Its origin is its type's: none is sent. */
 export interface CreateCredentialParams {
     /** The credential type. */
     type: string;
@@ -1676,8 +1715,6 @@ export interface CreateCredentialParams {
     fields?: Record<string, unknown>;
     /** The secret fields, keyed by the field's path, each non-empty; the keyring seals them together. */
     secretFields: Record<string, string>;
-    /** The upstream origin it names (`https://host[:port]`), when the type has no fixed one. */
-    origin?: string;
 }
 /** A credential as the person's credential list shows it: the summary, its non-secret fields, and whether they may change it. */
 export interface CredentialRecord extends CredentialSummary {
@@ -1711,8 +1748,6 @@ export interface UpdateCredentialParams {
     fields?: Record<string, unknown>;
     /** New secret fields, replacing the old, each non-empty; the keyring seals them together. */
     secretFields?: Record<string, string>;
-    /** A new upstream origin; '' is the type's fixed one. */
-    origin?: string;
     /** Enable or disable it (`auth_required` is the keyring's to set). */
     status?: "active" | "disabled";
 }
@@ -5422,6 +5457,7 @@ declare class CredentialsApi {
     /**
      * Adds a connection for the person, a team they administer or their org. A
      * team connection needs `team.admin` on that team, an org connection an org admin.
+     * Its origin is its type's: the server takes none from the call.
      *
      * @param params - The type, scope (and team), name, non-secret fields and secret fields.
      * @returns The new credential's summary; it never carries a secret.
@@ -5438,7 +5474,7 @@ declare class CredentialsApi {
     list(filter?: CredentialListFilter): Promise<CredentialRecord[]>;
     /**
      * Changes a credential: renames it, seals new secret fields, changes its
-     * destination or fields, or enables or disables it. Their own needs no role,
+     * fields, or enables or disables it. Their own needs no role,
      * a team's `team.admin` on it, the org's an org admin; the server refuses
      * any other with one message.
      *

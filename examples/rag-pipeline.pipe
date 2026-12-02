@@ -39,11 +39,7 @@
 			"id": "qdrant_1",
 			"provider": "qdrant",
 			"config": {
-				"profile": "local",
-				"local": {
-					"collection": "${ROCKETRIDE_COLLECTION_NAME}"
-				},
-				"parameters": {}
+				"collection": "documents"
 			},
 			"input": [{ "lane": "documents", "from": "embedding_transformer_1" }],
 			"ui": { "position": { "x": 900, "y": 200 }, "measured": { "width": 150, "height": 135 }, "nodeType": "default", "formDataValid": true }
@@ -65,11 +61,7 @@
 			"id": "qdrant_2",
 			"provider": "qdrant",
 			"config": {
-				"profile": "local",
-				"local": {
-					"collection": "${ROCKETRIDE_COLLECTION_NAME}"
-				},
-				"parameters": {}
+				"collection": "documents"
 			},
 			"input": [{ "lane": "questions", "from": "embedding_transformer_2" }],
 			"ui": { "position": { "x": 460, "y": 500 }, "measured": { "width": 150, "height": 135 }, "nodeType": "default", "formDataValid": true }

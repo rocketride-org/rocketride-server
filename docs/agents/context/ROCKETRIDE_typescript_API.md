@@ -90,9 +90,10 @@ Pipeline configurations may reference `${ROCKETRIDE_*}` placeholders. When you c
 **Example environment:**
 
 ```env
-ROCKETRIDE_QDRANT_HOST=qdrant.internal
-ROCKETRIDE_COLLECTION_NAME=my-documents
+ROCKETRIDE_OPENAI_KEY=sk-...
 ```
+
+**A field a credential scope reads is never a placeholder.** A node that reaches a service through a connection (Qdrant) is scoped by fields its `services.json` names, such as Qdrant's `collection`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. The service's server and key are the connection's, chosen in Settings > Agent Connections; any other config value (an LLM node's `apikey`) may still be `${ROCKETRIDE_*}`.
 
 **Example pipeline configuration (real providers):**
 
@@ -106,11 +107,8 @@ const pipeline = {
 		{
 			id: 'qdrant_1',
 			provider: 'qdrant',
-			config: {
-				profile: 'local',
-				// host and collection are substituted server-side:
-				local: { host: '${ROCKETRIDE_QDRANT_HOST}', port: 6333, collection: '${ROCKETRIDE_COLLECTION_NAME}' },
-			},
+			// The collection is the node's credential scope: written in, never ${...}
+			config: { collection: 'my_documents' },
 			input: [{ lane: 'documents', from: 'parse_1' }],
 		},
 	],

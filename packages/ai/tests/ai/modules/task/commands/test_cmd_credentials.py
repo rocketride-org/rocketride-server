@@ -51,6 +51,7 @@ from ai.egress.credential_types import CredentialTypes, credential_types
 from ai.egress.credentials_file import FileKeyringBackend
 from ai.egress.http_relay import render_auth
 from ai.egress.keyring import AccountRef, KeyringAdmin, keyring_backend, secret_fields, set_keyring_backend
+from ai.egress.rules import target_refusal
 from ai.egress.task_identity import KeyringAccountStore
 from ai.modules.task.commands import cmd_credentials
 from ai.modules.task.commands.cmd_credentials import (
@@ -906,6 +907,9 @@ async def test_a_choice_is_refused_when_the_session_changes_while_the_keyring_is
             },
             'changes',
         ),
+        # Longer than the tightest keyring keeps (the SaaS store's columns)
+        ({'agentKey': 'a' * 256, 'nodeId': 'qdrant_1'}, 'agentKey'),
+        ({'agentKey': AGENT, 'nodeId': 'n' * 129}, 'nodeId'),
     ],
 )
 async def test_choose_names_an_agent_a_node_and_one_change_per_level(keyring, arguments, field):
@@ -1103,16 +1107,45 @@ async def test_scopes_that_are_no_list_of_names_are_refused(keyring, scopes):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('scope', ['a%62', '100%', 'docs%2Fpayroll', 'a/b', 'a\\b', '.', '..'])
+async def test_a_scope_the_proxy_cannot_match_is_refused_wherever_a_connection_takes_one(keyring, scope):
+    # Allowed, it would validate and start, and every request to it would be refused: "a/b" spans two
+    # segments, and a server decodes "%" before it routes, so "a%62" would reach "ab"
+    url = 'https://q.example.com'
+    for subcommand, args, field in (
+        ('create', _create_args(fields={'url': url, 'scopes': ['docs', scope]}), 'fields.scopes'),
+        ('update', {'credentialId': 'own', 'fields': {'url': url, 'scopes': [scope]}}, 'fields.scopes'),
+        ('allow', {'credentialId': 'own', 'scopes': ['docs', scope]}, 'scopes'),
+    ):
+        with pytest.raises(TaskError) as refused:
+            await _call(_conn(), subcommand, **args)
+        assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
+        # The one refusal every place that takes a target gives: the field, never the value
+        assert str(refused.value) == target_refusal(field)
+    assert keyring.created == [] and keyring.updated == []
+
+
+@pytest.mark.asyncio
 async def test_a_created_credential_is_listed_and_chosen_at_once(keyring):
     conn = _conn()
-    body = await _call(conn, 'create', **_create_args(origin='https://q.example.com'))
+    body = await _call(conn, 'create', **_create_args())
 
     listed = await _call(conn, 'list', scope='user', type='qdrant')
     await _choose(conn, user=body['id'])
 
-    assert body['origin'] == 'https://q.example.com'
     assert body['id'] in _ids(listed)
     assert keyring.chosen() == {('user', USER, 'qdrant_1'): body['id']}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('origin', ['https://elsewhere.example.com', 7])
+async def test_create_takes_no_origin_its_type_does_not_name(keyring, origin):
+    # Where a connection's requests go is its type's (Qdrant's url field): an origin a client still sends is not read
+    body = await _call(_conn(), 'create', **_create_args(origin=origin))
+
+    [created] = keyring.created
+    assert created['origin'] == '' and body['origin'] == ''
+    assert created['fields'] == {'url': 'https://q.example.com'}
 
 
 @pytest.mark.asyncio
@@ -1204,7 +1237,6 @@ async def test_a_person_with_no_home_team_adds_no_team_credential(keyring):
         ({'scope': 'everyone'}, 'scope'),
         ({'name': '  '}, 'name'),
         ({'type': 'Qdrant!'}, 'type'),
-        ({'origin': 7}, 'origin'),
     ],
 )
 async def test_create_refuses_a_malformed_form_without_quoting_a_secret(keyring, over, field):
@@ -1662,7 +1694,6 @@ async def test_update_renames_reseals_moves_and_disables_in_the_callers_org(keyr
         name='  prod-vectors  ',
         fields={'url': 'https://q2.example.com'},
         secretFields={'apikey': ROTATED},
-        origin='https://q2.example.com',
         status='disabled',
     )
 
@@ -1670,11 +1701,9 @@ async def test_update_renames_reseals_moves_and_disables_in_the_callers_org(keyr
     assert updated['row_id'] == 'own'
     # The session's org, never the one the arguments name
     assert updated['org_id'] == ORG
-    assert (updated['name'], updated['origin'], updated['status']) == (
-        'prod-vectors',
-        'https://q2.example.com',
-        'disabled',
-    )
+    assert (updated['name'], updated['status']) == ('prod-vectors', 'disabled')
+    # Where its requests go is its url field, its type's origin: the row's own origin is not changed
+    assert 'origin' not in updated
     assert updated['fields'] == {'url': 'https://q2.example.com'}
     # New secret fields, sealed as create seals them: one JSON object
     assert secret_fields(updated['secret']) == {'apikey': ROTATED}
@@ -1685,7 +1714,7 @@ async def test_update_renames_reseals_moves_and_disables_in_the_callers_org(keyr
         'scopeName': 'Ada Lovelace',
         'type': 'qdrant',
         'name': 'prod-vectors',
-        'origin': 'https://q2.example.com',
+        'origin': 'https://own.example.com',
         'fields': {'url': 'https://q2.example.com', 'scopes': []},
         'scopes': [],
         'status': 'disabled',
@@ -1713,13 +1742,13 @@ async def test_new_fields_replace_what_a_connection_allows_only_when_they_name_s
 
 @pytest.mark.asyncio
 async def test_update_hands_the_keyring_only_what_it_changes(keyring):
-    await _call(_conn(), 'update', credentialId='own', name='renamed', fields=None, origin=None)
-    await _call(_conn(), 'update', credentialId='own', origin='')
+    await _call(_conn(), 'update', credentialId='own', name='renamed', fields=None)
+    # An origin is the type's, never the request's: one a client still sends is not read
+    await _call(_conn(), 'update', credentialId='own', status='disabled', origin='https://elsewhere.example.com')
 
     assert keyring.updated == [
         {'row_id': 'own', 'org_id': ORG, 'name': 'renamed'},
-        # An empty origin is a change: back to the type's fixed one
-        {'row_id': 'own', 'org_id': ORG, 'origin': ''},
+        {'row_id': 'own', 'org_id': ORG, 'status': 'disabled'},
     ]
 
 
@@ -1748,7 +1777,6 @@ async def test_a_disabled_credential_keeps_its_choices_and_takes_no_new_one_unti
         ({'name': '  '}, 'name'),
         ({'name': 7}, 'name'),
         ({'fields': ['url']}, 'fields'),
-        ({'origin': 7}, 'origin'),
         # A person enables or disables; auth_required is the proxy's to set
         ({'status': 'auth_required'}, 'status'),
         ({'status': 'gone'}, 'status'),
@@ -1778,24 +1806,119 @@ async def test_update_refuses_a_malformed_request_alike_for_every_id_before_look
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('over', [{}, {'name': None, 'fields': None, 'secretFields': None, 'origin': None}])
+@pytest.mark.parametrize(
+    'over',
+    [
+        {},
+        {'name': None, 'fields': None, 'secretFields': None, 'status': None},
+        # An origin is not read, so naming one alone changes nothing
+        {'origin': 'https://elsewhere.example.com'},
+    ],
+)
 async def test_an_update_that_changes_nothing_is_refused(keyring, over):
-    with pytest.raises(TaskError, match='name, fields, secretFields, origin, status') as refused:
+    with pytest.raises(TaskError, match='name, fields, secretFields, status$') as refused:
         await _call(_conn(), 'update', credentialId='own', **over)
 
     assert refused.value.code == TaskError.INVALID_ARGUMENT
     assert keyring.updated == []
 
 
+#: One call of each subcommand that writes, and the keyring call it makes.
+_WRITES = [
+    (
+        'choose',
+        {'agentKey': AGENT, 'nodeId': 'qdrant_1', 'changes': [{'level': {'kind': 'user'}, 'connectionId': 'own'}]},
+        'set_choice',
+    ),
+    ('allow', {'credentialId': 'own', 'scopes': ['docs']}, 'update'),
+    ('create', _create_args(), 'create'),
+    ('update', {'credentialId': 'own', 'name': 'renamed'}, 'update'),
+    ('update', {'credentialId': 'own', 'status': 'disabled'}, 'update'),
+]
+
+
+class _Refused(ValueError):
+    """A store's refusal that names its field, as the file keyring's ``CredentialsInvalid`` does."""
+
+    def __init__(self, field: Any, message: str) -> None:
+        super().__init__(message)
+        self.field = field
+
+
 @pytest.mark.asyncio
-async def test_a_name_the_keyring_refuses_is_its_refusal(keyring):
-    def taken(row_id, **_):
-        raise ValueError('This scope already has a qdrant account named org-wide')
+@pytest.mark.parametrize('subcommand, arguments, call', _WRITES)
+@pytest.mark.parametrize('field', [None, ['name'], 'origin'], ids=['none', 'not-text', 'no-such-argument'])
+async def test_a_refusal_naming_no_argument_of_the_request_names_none_and_never_the_stores_text(
+    keyring, subcommand, arguments, call, field
+):
+    def refuse(*_, **__):
+        # As the SaaS store refuses: a ValueError naming no field the request has, its text quoting a value
+        error = ValueError('pipeline_key must be 1-255 characters, not dev:' + 'x' * 300)
+        raise error if field is None else _Refused(field, str(error))
 
-    keyring.update = taken
+    setattr(keyring, call, refuse)
 
-    with pytest.raises(ValueError, match='already has'):
-        await _call(_conn(), 'update', credentialId='own', name='org-wide')
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), subcommand, **arguments)
+
+    # No guess: a refusal that named "name" would send a person to change the wrong argument
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and getattr(refused.value, 'field', None) is None
+    assert str(refused.value) == 'The keyring does not keep a value this request gives it'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand, arguments, call', _WRITES)
+@pytest.mark.parametrize(
+    'named, field, message',
+    [
+        ('name', 'name', 'The keyring does not keep the name given: a name is 1 to 64 letters'),
+        ('scopes', 'scopes', 'The keyring does not keep the scopes given'),
+        ('secret', 'secretFields', 'The keyring does not keep the secretFields given'),
+        ('node_id', 'nodeId', 'The keyring does not keep the nodeId given'),
+    ],
+)
+async def test_a_refusal_naming_its_field_names_the_requests_argument_never_the_stores_text(
+    keyring, subcommand, arguments, call, named, field, message
+):
+    def refuse(*_, **__):
+        raise _Refused(named, f'{named} is not kept: ' + 'x' * 300)
+
+    setattr(keyring, call, refuse)
+
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), subcommand, **arguments)
+
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
+    assert str(refused.value).startswith(message) and 'xxx' not in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_with_the_file_keyring_a_name_or_key_it_does_not_keep_is_the_argument_refused(tmp_path):
+    ring = FileKeyringBackend(str(tmp_path / 'credentials.json'))
+    before = keyring_backend()
+    set_keyring_backend(ring)
+    try:
+        conn = _conn()
+        row_id = (await _call(conn, 'create', **_create_args(name='work')))['id']
+
+        # A name another connection of the type at that level has, and one that is no name
+        for name in ('work', 'not a name!'):
+            with pytest.raises(TaskError) as refused:
+                await _call(conn, 'create', **_create_args(name=name))
+            assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'name')
+            assert name not in str(refused.value)
+
+        # The file keyring keeps keys of 512 and node ids of 256; the command holds it to 255 and 128, as every keyring
+        await _choose(conn, node_id='n' * 128, agent='a' * 255, user=row_id)
+        for node_id, agent, field in (('n' * 129, AGENT, 'nodeId'), ('qdrant_1', 'a' * 256, 'agentKey')):
+            with pytest.raises(TaskError) as refused:
+                await _choose(conn, node_id=node_id, agent=agent, user=row_id)
+            assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
+        chosen = {'org_id': ORG, 'owner_kind': 'user', 'owner_id': USER}
+        assert ring.choice(**chosen, pipeline_key='a' * 255, node_id='n' * 128) == row_id
+        assert ring.choice(**chosen, pipeline_key=AGENT, node_id='n' * 129) is None
+    finally:
+        set_keyring_backend(before)
 
 
 @pytest.mark.asyncio

@@ -130,7 +130,12 @@ def usable_target(target: Any) -> bool:
 
     A target holding ``/`` or ``\\``, a dot segment, or a control character
     would let a rule match across segments or a server read the path another
-    way, so it is never matched: a request to it is refused.
+    way, so it is never matched: a request to it is refused. So is one
+    holding ``%``: a server decodes an escape before it routes, so ``a%62``
+    matched as it is would reach the collection ``ab``. Where a target is
+    taken (a connection's scopes, a node's), one that is not usable is
+    refused with :func:`target_refusal`, and this keeps one stored before
+    that from being matched.
 
     Args:
         target: A granted target.
@@ -140,7 +145,30 @@ def usable_target(target: Any) -> bool:
     """
     if not isinstance(target, str) or not target or target in ('.', '..'):
         return False
-    return not any(c in '/\\' or ord(c) < 0x20 or ord(c) == 0x7F for c in target)
+    return not any(c in '/\\%' or ord(c) < 0x20 or ord(c) == 0x7F for c in target)
+
+
+def target_refusal(field: str) -> str:
+    """
+    The one refusal of a name :func:`usable_target` would never match, wherever a target is taken.
+
+    A connection's scopes (``rrext_credentials``, the keyring) and a node's
+    (``task_credentials.node_scopes``) are refused with it as they are
+    given, so a node that validates and starts is one the proxy can serve,
+    never one whose every request is refused.
+
+    Args:
+        field: The argument or field that holds the name (``scopes``,
+            ``fields.scopes``, a node's config field). The message names it,
+            never the value.
+
+    Returns:
+        The message.
+    """
+    return (
+        f'{field} holds a name the egress proxy cannot match in a path: a name is one path segment, '
+        'not "." or "..", with no "/", "\\", "%" or control character'
+    )
 
 
 def scopes_alternation(targets: Iterable[str]) -> Optional[str]:

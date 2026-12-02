@@ -99,6 +99,35 @@ describe('task error codes', () => {
 		expect(JSON.parse(JSON.stringify(e)).names).toEqual(['ROCKETRIDE_TONE']);
 	});
 
+	it('reads missing as an empty list, and authUrl and pipelineKey as absent, when the packet has none', () => {
+		const e = new DAPException({ message: 'boom' });
+
+		expect(e.missing).toEqual([]);
+		expect(e.authUrl).toBeUndefined();
+		expect(e.pipelineKey).toBeUndefined();
+		expect(new DAPException({ message: 'boom', missing: 'qdrant_1', authUrl: 7, pipelineKey: '' }).missing).toEqual([]);
+	});
+
+	it('keeps only the well-formed missing entries, with only their declared fields', () => {
+		const e = new DAPException({
+			message: 'refused',
+			code: 'TASK_AUTH_REQUIRED',
+			missing: [{ node: 'a', type: 'qdrant', reason: 'r', extra: 1 }, { node: 'b', type: 'qdrant' }, null, 'c', { node: 'd', type: 'qdrant', reason: 'r', scopes: ['x', 2], credentialId: 5 }],
+		});
+
+		expect(e.missing).toEqual([
+			{ node: 'a', type: 'qdrant', reason: 'r' },
+			{ node: 'd', type: 'qdrant', reason: 'r', scopes: ['x'] },
+		]);
+	});
+
+	it('keeps the credential refusal fields own fields, so they cross a bus that copies own fields', () => {
+		const e = new CommandException({ message: 'refused', code: 'TASK_AUTH_REQUIRED', missing: [{ node: 'a', type: 'qdrant', reason: 'r' }], authUrl: 'https://h/?settings=x', pipelineKey: 'dev:p' });
+
+		expect(Object.keys(e)).toEqual(expect.arrayContaining(['missing', 'authUrl', 'pipelineKey']));
+		expect(JSON.parse(JSON.stringify(e))).toMatchObject({ missing: [{ node: 'a', type: 'qdrant', reason: 'r' }], authUrl: 'https://h/?settings=x', pipelineKey: 'dev:p' });
+	});
+
 	it('open() keeps the server message and moves the checklist to hint', async () => {
 		const err = await openAndCatch({ success: false, message: 'Your pipeline is not running', code: 'TASK_NOT_REGISTERED' });
 
@@ -260,6 +289,37 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 		const caught = await client.validate({ pipeline: { components: [] } }).catch((e: unknown) => e);
 
 		expect((caught as CommandException).names).toEqual(['ROCKETRIDE_A']);
+	});
+
+	it('use() refused for credentials carries the nodes, the page and the agent', async () => {
+		const client = new RocketRideClient({ env: {} });
+		const missing = [
+			{ node: 'qdrant_1', type: 'qdrant', reason: 'no connection chosen' },
+			{ node: 'qdrant_2', type: 'qdrant', reason: 'needs additional access', scopes: ['docs'], credentialId: 'row-1' },
+		];
+		const authUrl = 'https://app.example.com/?appid=rocketride.pipeBuilder&settings=agent-connections%3Aagent%3Adev%253AdocBrain';
+		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message: 'The pipeline needs a credential', code: 'TASK_AUTH_REQUIRED', missing, authUrl, pipelineKey: 'dev:docBrain' });
+
+		const caught = await client.use({ pipeline: { project_id: 'docBrain', source: 'webhook_1', components: [] } }).catch((e: unknown) => e);
+
+		expect(caught).toBeInstanceOf(CommandException);
+		const e = caught as CommandException;
+		expect(e.code).toBe('TASK_AUTH_REQUIRED');
+		expect(e.missing).toEqual(missing);
+		expect(e.authUrl).toBe(authUrl);
+		expect(e.pipelineKey).toBe('dev:docBrain');
+	});
+
+	it('validate() keeps the nodes of the credential refusal it rewrites the message of', async () => {
+		const client = new RocketRideClient({ env: {} });
+		(client as unknown as Record<string, unknown>).request = async () => ({ success: false, message: 'refused', code: 'TASK_AUTH_REQUIRED', missing: [{ node: 'q', type: 'qdrant', reason: 'no connection chosen' }], pipelineKey: 'dev:p' });
+
+		const caught = (await client.validate({ pipeline: { components: [] } }).catch((e: unknown) => e)) as CommandException;
+
+		expect(caught.missing).toEqual([{ node: 'q', type: 'qdrant', reason: 'no connection chosen' }]);
+		expect(caught.pipelineKey).toBe('dev:p');
+		// A server with no public origin sends no page
+		expect(caught.authUrl).toBeUndefined();
 	});
 
 	it('restart() keeps the server code', async () => {

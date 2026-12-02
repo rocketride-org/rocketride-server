@@ -23,8 +23,50 @@
  */
 
 /**
+ * One node a run cannot start for want of a connection: one entry of a
+ * `TASK_AUTH_REQUIRED` refusal's `missing`.
+ */
+export interface MissingCredential {
+	/** The node's component id in the pipeline. */
+	node: string;
+	/** The credential type the node declares (a provider, such as `qdrant`). */
+	type: string;
+	/** Why it cannot run, in words a person reads (no connection chosen, needs additional access, ...). */
+	reason: string;
+	/** For a connection that does not allow enough: the scope names and targets it is missing. */
+	scopes?: string[];
+	/** For a connection that does not allow enough: that connection's id. */
+	credentialId?: string;
+}
+
+/**
+ * The `missing` entries of a packet: each object with a string `node`,
+ * `type` and `reason`, copied with only the fields the type declares.
+ *
+ * @param value - The packet's `missing` (anything).
+ * @returns The entries, in the server's order; none for anything that is not a list.
+ */
+function missingIn(value: unknown): MissingCredential[] {
+	// Step 1: only a list lists nodes
+	if (!Array.isArray(value)) return [];
+
+	// Step 2: each well-formed entry, its optional fields kept only when they have their type
+	const entries: MissingCredential[] = [];
+	for (const raw of value) {
+		if (typeof raw !== 'object' || raw === null) continue;
+		const { node, type, reason, scopes, credentialId } = raw as Record<string, unknown>;
+		if (typeof node !== 'string' || typeof type !== 'string' || typeof reason !== 'string') continue;
+		const entry: MissingCredential = { node, type, reason };
+		if (Array.isArray(scopes)) entry.scopes = scopes.filter((scope): scope is string => typeof scope === 'string');
+		if (typeof credentialId === 'string') entry.credentialId = credentialId;
+		entries.push(entry);
+	}
+	return entries;
+}
+
+/**
  * Base exception class for Debug Adapter Protocol (DAP) errors.
- * 
+ *
  * This exception wraps DAP error responses to provide structured access to
  * error information including file locations, line numbers, and other
  * contextual data returned by RocketRide servers.
@@ -39,8 +81,10 @@ export class DAPException extends Error {
 	 * `TASK_COMPLETED`, `TASK_STOPPED`, and `TASK_ENV_CHANGED` when a `use()`
 	 * of a pipeline already running with other `ROCKETRIDE_*` values is
 	 * refused: restart the task to apply them, or pass `useExisting`; that
-	 * refusal lists the variables in `names`); classify on it rather than on
-	 * the message text, which is written for people and may be reworded.
+	 * refusal lists the variables in `names`; `TASK_AUTH_REQUIRED` when nodes
+	 * have no connection to use, listed in `missing`, with `authUrl` and
+	 * `pipelineKey`); classify on it rather than on the message text, which
+	 * is written for people and may be reworded.
 	 */
 	public readonly code?: string;
 
@@ -68,8 +112,32 @@ export class DAPException extends Error {
 	public readonly names?: readonly string[];
 
 	/**
+	 * The nodes a `TASK_AUTH_REQUIRED` refusal names: every node of the
+	 * pipeline that has no connection it may use, one entry each, so a caller
+	 * asks for them all at once. Every exception this SDK constructs sets the
+	 * field: an empty array for any other failure. Optional in the type for
+	 * the same older contracts as `names`; read it as `err.missing ?? []`.
+	 */
+	public readonly missing?: readonly MissingCredential[];
+
+	/**
+	 * Where a person chooses the connections a `TASK_AUTH_REQUIRED` refusal
+	 * names: the cloud's Settings, at the agent's Agent Connections page.
+	 * Absent on a server with no public web origin (OSS, desktop): open
+	 * Settings › Agent Connections there instead.
+	 */
+	public readonly authUrl?: string;
+
+	/**
+	 * The agent (pipeline) a `TASK_AUTH_REQUIRED` refusal is about, as its
+	 * connections are kept: the `key` of its `AgentConnections` entry.
+	 */
+	public readonly pipelineKey?: string;
+
+	/**
 	 * Wraps a DAP error packet: its `message` becomes the error message, and
-	 * its `code`, `hint` and `names` are read into typed fields.
+	 * its `code`, `hint`, `names`, `missing`, `authUrl` and `pipelineKey` are
+	 * read into typed fields.
 	 *
 	 * @param dapResult - The server's error packet (or one the SDK built).
 	 */
@@ -92,6 +160,15 @@ export class DAPException extends Error {
 		// packet's list, or none. Optional in the type for the same floors.
 		const names = this.dapResult.names;
 		this.names = Array.isArray(names) ? names.filter((name): name is string => typeof name === 'string') : [];
+
+		// Step 4: a credential refusal's nodes, always set like the names; its
+		// page and agent only when the packet has them. Own fields all, so they
+		// cross a bus that copies own fields.
+		this.missing = missingIn(this.dapResult.missing);
+		const authUrl = this.dapResult.authUrl;
+		if (typeof authUrl === 'string' && authUrl) this.authUrl = authUrl;
+		const pipelineKey = this.dapResult.pipelineKey;
+		if (typeof pipelineKey === 'string' && pipelineKey) this.pipelineKey = pipelineKey;
 	}
 }
 

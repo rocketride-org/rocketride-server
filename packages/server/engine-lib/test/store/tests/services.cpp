@@ -1074,15 +1074,67 @@ TEST_CASE("store::Services::credentialTypes") {
             {R"js({ "deny": [{ "header": { "x mode": "^admin" } }] })js"_json,
              "which is no header name"},
             {R"js({ "includeUsage": true })js"_json,
-             "with no \"usage\" parser"},
+             "has \"includeUsage\", which the proxy does for the openai usage "
+             "parser only"},
             {R"js({ "usage": "Open AI" })js"_json,
-             "\"usage\" that names no built-in"},
+             "\"usage\" that names no usage parser the proxy runs"},
             {R"js({ "authorize": 1 })js"_json,
              "\"authorize\" that names no built-in"},
             {R"js({ "clientBase": "v1" })js"_json,
              "\"clientBase\" that is not a path"},
             {R"js({ "scopes": "collection" })js"_json,
              "\"scopes\" that are not a list"},
+            // What the egress proxy refuses (credential_types.py, rules.py)
+            {R"js({ "allow": [] })js"_json,
+             "names no rule - leave \"allow\" out to allow every request"},
+            {R"js({ "deny": [{ "header": { "x-mode": "^($scopes)$" } }] })js"_json,
+             "has a header x-mode that names $scopes, which stands only in a "
+             "url"},
+            {R"js({ "allow": [{ "url": "^/c/", "header": { "x-c": "^(?:$scopes)$" } }] })js"_json,
+             "has a header x-c that names $scopes"},
+            {R"js({ "auth": [{ "type": "url", "value": "bot$apikey" }] })js"_json,
+             "has the url value \"bot$apikey\", which is not a path prefix "
+             "starting with \"/\""},
+            {R"js({ "auth": [{ "type": "url", "value": "/bot$apikey?x=1" }] })js"_json,
+             "which is not a path prefix starting with \"/\" and holding no ? "
+             "or #"},
+            {R"js({ "auth": [{ "type": "url", "value": "/a$apikey" }, { "type": "url", "value": "/b$apikey" }] })js"_json,
+             "has more than one url placement"},
+            {R"js({ "auth": [{ "type": "frame", "pointer": "/d/token", "value": "$apikey", "when": { "/op": [2] } },
+                             { "type": "header", "name": "a", "value": "$apikey" }] })js"_json,
+             "takes its credential in a frame and somewhere else"},
+            {R"js({ "auth": [{ "type": "header", "name": "Host", "value": "$apikey" }] })js"_json,
+             "names the header \"Host\", which the proxy writes itself"},
+            {R"js({ "auth": [{ "type": "header", "name": "X-RR-Credential", "value": "$apikey" }] })js"_json,
+             "names the header \"X-RR-Credential\", which the proxy writes "
+             "itself"},
+            {R"js({ "auth": [{ "type": "header", "name": "proxy-authorization", "value": "$apikey" }] })js"_json,
+             "which the proxy writes itself"},
+            {R"js({ "auth": [{ "type": "frame", "pointer": "/d/token", "value": "$apikey", "when": { "/op": [2] } }] })js"_json,
+             "takes its credential in a frame, so its origin is a fixed "
+             "https://host[:port], not a \"$field\""},
+            {R"js({ "clientBase": "/v1 beta" })js"_json,
+             "\"clientBase\" that is not a path starting with / and holding no "
+             "space, ? or #"},
+            {R"js({ "clientBase": "/v1?x=1" })js"_json,
+             "holding no space, ? or #"},
+            {R"js({ "clientBase": "/v1#x" })js"_json,
+             "holding no space, ? or #"},
+            {R"js({ "clientBase": "/v1 " })js"_json,
+             "holding no space, ? or #"},
+            {R"js({ "clientBase": "/v1　" })js"_json,
+             "holding no space, ? or #"},
+            {R"js({ "usage": "cohere" })js"_json,
+             "\"usage\" that names no usage parser the proxy runs (openai, "
+             "anthropic or gemini)"},
+            {R"js({ "usage": "anthropic", "includeUsage": true })js"_json,
+             "which the proxy does for the openai usage parser only"},
+            {R"js({ "usage": "", "includeUsage": true })js"_json,
+             "which the proxy does for the openai usage parser only"},
+            {R"js({ "usage": 1 })js"_json,
+             "\"usage\" that names no usage parser the proxy runs"},
+            {R"js({ "clientBase": 1 })js"_json,
+             "\"clientBase\" that is not a path starting with /"},
         };
         for (const auto &[change, expected] : broken) {
             auto type = ownType();
@@ -1117,26 +1169,62 @@ TEST_CASE("store::Services::credentialTypes") {
                       "has a rule naming $scopes but no \"scopes\" field at "
                       "its top level");
 
-        // What the checks accept
+        // What the checks accept, and the egress proxy serves: a header, a
+        // query parameter and one url placement together, an empty deny
+        // list, a header rule with no $scopes
         auto valid = ownType();
         valid["origin"] = "http://127.0.0.1:8080";
         valid["allow"] = R"js([
             { "url": "^/c/(?:$scopes)(/|$)" },
-            { "url": "^/v1/(models|embeddings)\\.json$" }
+            { "url": "^/v1/(models|embeddings)\\.json$", "header": { "x-mode": "^read$" } }
         ])js"_json;
+        valid["deny"] = R"js([])js"_json;
         valid["auth"] = R"js([
+            { "type": "header", "name": "authorization", "value": "Bearer $apikey" },
             { "type": "query", "name": "key", "value": "$apikey" },
-            { "type": "url", "value": "/bot$apikey" },
-            { "type": "frame", "pointer": "/d/token", "value": "$apikey", "when": { "/op": [2, 6] } },
-            { "type": "sign", "sign": "aws-sigv4", "values": { "secret": "$apikey" } }
+            { "type": "url", "value": "/bot$apikey" }
         ])js"_json;
         valid["usage"] = "openai";
         valid["includeUsage"] = true;
         valid["clientBase"] = "/v1";
-        valid["authorize"] = "google";
-        valid["token"] = "google";
-        valid["refresh"] = "google";
         REQUIRE_NO_ERROR(resolveDefinition(credentialNode(valid)));
+
+        // A frame type: its credential in frames only, from a fixed origin
+        auto framed = ownType();
+        framed["origin"] = "https://gateway.example.com";
+        framed["auth"] = R"js([
+            { "type": "frame", "pointer": "/d/token", "value": "$apikey", "when": { "/op": [2, 6] } }
+        ])js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(framed)));
+
+        // The other usage parsers the proxy runs, which ask no stream
+        for (const auto *kind : {"anthropic", "gemini"}) {
+            auto parsed = ownType();
+            parsed["usage"] = kind;
+            parsed["clientBase"] = "/api/paas/v4";
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(parsed)));
+        }
+
+        // An empty usage or base path is none, as the proxy reads it
+        auto empty = ownType();
+        empty["usage"] = "";
+        empty["clientBase"] = "";
+        auto emptyDef = resolveDefinition(credentialNode(empty));
+        REQUIRE_NO_ERROR(emptyDef);
+        CHECK(emptyDef->serviceSchema["credentials"]["usage"] == "");
+        CHECK(emptyDef->serviceSchema["credentials"]["clientBase"] == "");
+
+        // A signer and the OAuth flows are named built-ins: the engine reads
+        // their shape, and the proxy keeps a type that needs one it does not
+        // run yet out of its table, with that reason (credential_types.py)
+        auto builtins = ownType();
+        builtins["auth"] = R"js([
+            { "type": "sign", "sign": "aws-sigv4", "values": { "secret": "$apikey" } }
+        ])js"_json;
+        builtins["authorize"] = "google";
+        builtins["token"] = "google";
+        builtins["refresh"] = "google";
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(builtins)));
     }
 
     SECTION("a rule std::regex would compile too deep is refused first") {

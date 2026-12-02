@@ -37,11 +37,22 @@
 // if the person is looking at it, the pill's FIRST entry takes over the
 // landing id until they navigate elsewhere, so the settings page never loses
 // its selection (it would otherwise fall back to its first section).
+//
+// WHOSE DATA. The data keeps the identity it was read for (the signed-in
+// person and their workspace). A page opening, a connect and an account
+// update each compare it with the host's identity now: another identity's
+// data is dropped before the reload; the same identity's stays on screen
+// while it reloads, so an open panel, and what is typed in it, survive a
+// reconnect. An identity the host does not know yet (a VS Code reconnect,
+// whose connect arrives before its account) is no one's: a connect then
+// changes nothing and loads nothing, and the account event that follows
+// decides. A sign-out (its own event) is the identity change to nobody: the
+// data goes at once and the group shows no server to ask.
 // =============================================================================
 
 import { credentialTypeLabel, errorMessage } from './connectionForm';
 import type { AgentConnectionsApi, ConnectionTestTarget, IAgent, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, INodeChoiceChange, IUpdateConnectionInput } from './api';
-import { agentProblemCount, connectionIndex } from './model';
+import { agentProblemCount, attentionByType, connectionIndex } from './model';
 
 // =============================================================================
 // TYPES
@@ -63,6 +74,8 @@ export interface IAgentConnectionsData {
 	types: IConnectionType[];
 	/** Every connection the caller sees. */
 	connections: IConnection[];
+	/** Whom it was loaded for: the host's identity key when the load began (never null for a host that names identities), null when the host gives none. */
+	identity: string | null;
 }
 
 /** The store's state (a new object on every change). */
@@ -73,7 +86,7 @@ export interface IStoreState {
 	phase: Phase;
 	/** Why the last load failed. */
 	error: string | null;
-	/** The last loaded data (kept through a reload, dropped when the identity changes). */
+	/** The last loaded data (kept through a reload, dropped when the identity differs from its own). */
 	data: IAgentConnectionsData | null;
 }
 
@@ -88,7 +101,11 @@ export interface INavEntry {
 	title: string;
 	/** The page it shows. */
 	page: PageRef;
-	/** Nodes needing attention (agents only, and only when some do). */
+	/**
+	 * Nodes needing attention, only when some do: an agent's own, or a
+	 * service's (its type's nodes, in every agent). Either pill's entries add
+	 * up to the same total, which the closed group shows.
+	 */
 	count?: number;
 	/** The type's display name (services only, for the nav tile). */
 	typeLabel?: string;
@@ -132,8 +149,26 @@ export interface AgentConnectionsStore {
 export interface IAgentConnectionsStoreOptions {
 	/** The seam to use now, or null with no server to ask (read at every call). */
 	getApi: () => AgentConnectionsApi | null;
-	/** Subscribes to the identity changing (a connect, a sign-in, a workspace switch); the store drops its data and reloads then. */
-	onIdentityChange?: (listener: () => void) => () => void;
+	/**
+	 * Who the seam answers for now: a key naming the signed-in person and
+	 * their workspace, or null while it is not known (no account yet, as
+	 * during a reconnect). Data loaded for another key is dropped, never
+	 * shown; while it is null nothing loads, and a connect drops nothing.
+	 * Without this, data is never dropped.
+	 */
+	identity?: () => string | null;
+	/**
+	 * Subscribes to the events after which the identity may differ (a connect,
+	 * an account update). The store then drops data of another identity and
+	 * reloads; for the same identity it reloads in place, so open panels stay.
+	 */
+	onSessionChange?: (listener: () => void) => () => void;
+	/**
+	 * Subscribes to the person signing out: an identity change to nobody. The
+	 * store drops the data at once and shows no server to ask; a load still in
+	 * flight cannot bring the data back.
+	 */
+	onSignOut?: (listener: () => void) => () => void;
 }
 
 // =============================================================================
@@ -203,16 +238,19 @@ export function pillOfSection(sectionId: string): Pill | null {
 
 /**
  * The credential types to list: the catalog's, plus any type a connection
- * has that the catalog does not declare (its fields then unknown).
+ * has or a node declares that the catalog does not (its fields then
+ * unknown), so every node needing attention has a service to be counted on.
  *
  * @param types - The catalog's types.
  * @param connections - The connections.
+ * @param agents - The agents, for the types their nodes declare.
  * @returns Every type, by label.
  */
-export function listedTypes(types: readonly IConnectionType[], connections: readonly IConnection[]): IConnectionType[] {
+export function listedTypes(types: readonly IConnectionType[], connections: readonly IConnection[], agents: readonly IAgent[] = []): IConnectionType[] {
 	const all = [...types];
-	for (const connection of connections) {
-		if (!all.some((type) => type.type === connection.type)) all.push({ type: connection.type, label: credentialTypeLabel(connection.type), fields: null });
+	const declared = [...connections.map((connection) => connection.type), ...agents.flatMap((agent) => agent.nodes.map((node) => node.type))];
+	for (const type of declared) {
+		if (!all.some((candidate) => candidate.type === type)) all.push({ type, label: credentialTypeLabel(type), fields: null });
 	}
 	return all.sort((a, b) => a.label.localeCompare(b.label));
 }
@@ -229,7 +267,8 @@ export function entriesFor(state: IStoreState, pill: Pill, active: string | null
 	const data = state.data;
 	let list: INavEntry[] = [];
 
-	// Step 1: agents by name with their problem counts, or services by label
+	// Step 1: agents by name with their problem counts, or services by label with their nodes'
+	// (the same nodes, so the closed group's total does not depend on the pill)
 	if (data && pill === 'agents') {
 		const byId = connectionIndex(data.connections);
 		list = [...data.agents]
@@ -239,7 +278,11 @@ export function entriesFor(state: IStoreState, pill: Pill, active: string | null
 				return { id: agentSectionId(agent.key), title: agent.name, page: { kind: 'agent', key: agent.key }, ...(problems > 0 ? { count: problems } : {}) };
 			});
 	} else if (data) {
-		list = listedTypes(data.types, data.connections).map((type): INavEntry => ({ id: serviceSectionId(type.type), title: type.label, page: { kind: 'service', type: type.type }, typeLabel: type.label }));
+		const attention = attentionByType(data.agents, data.ctx, connectionIndex(data.connections));
+		list = listedTypes(data.types, data.connections, data.agents).map((type): INavEntry => {
+			const problems = attention.get(type.type) ?? 0;
+			return { id: serviceSectionId(type.type), title: type.label, page: { kind: 'service', type: type.type }, typeLabel: type.label, ...(problems > 0 ? { count: problems } : {}) };
+		});
 	}
 
 	// Step 2: nothing to list: the landing placeholder, named for why
@@ -281,8 +324,9 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 	let active: string | null = null;
 	const remembered: Record<Pill, string | null> = { agents: null, services: null };
 	const listeners = new Set<() => void>();
-	let stopIdentity: (() => void) | null = null;
+	let stopSession: (() => void) | null = null;
 	let loadSeq = 0;
+	let signOuts = 0;
 	let cached: { state: IStoreState; active: string | null; entries: INavEntry[] } | null = null;
 
 	/** Replaces the state and tells every listener. */
@@ -302,17 +346,53 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 			set({ phase: 'offline', error: null });
 			return;
 		}
-		set({ phase: 'loading', error: null });
 
-		// Step 2: the four reads together; the data stays on screen while they run
+		// Whom it reads for. A host that names identities but does not know this one yet (a reconnect
+		// whose account has not arrived) is waited for: its account event reloads, so no data is ever
+		// stamped with nobody. Null is that host's "not known yet"; a sign-out is onSignOut's.
+		const identity = options.identity ? options.identity() : null;
+		if (options.identity && identity === null) {
+			set({ phase: 'loading', error: null });
+			return;
+		}
+		// A known identity other than the data's (a Retry or an operation's reload after a switch, with or
+		// without a session event) drops that data first, so a failed read never leaves it on screen
+		const foreign = state.data !== null && state.data.identity !== identity;
+		set({ phase: 'loading', error: null, ...(foreign ? { data: null } : {}) });
+
+		// Step 2: the four reads together; the data stays on screen while they run, and keeps whom it was read for
 		try {
 			const [ctx, agents, types, connections] = await Promise.all([api.context(), api.listAgents(), api.connectionTypes(), api.listConnections()]);
 			if (seq !== loadSeq) return;
-			set({ phase: 'ready', error: null, data: { ctx, agents, types, connections } });
+			set({ phase: 'ready', error: null, data: { ctx, agents, types, connections, identity } });
 		} catch (caught) {
 			if (seq !== loadSeq) return;
 			set({ phase: 'error', error: errorMessage(caught) });
 		}
+	};
+
+	/**
+	 * Drops data read for someone else: a sign-in as another person, or a
+	 * workspace switch, whether Settings was open or closed when it happened.
+	 * Data of the same identity stays, so a reconnect reloads in place. On a
+	 * page opening, an identity not known yet keeps no data either: nothing
+	 * is open to lose, and nothing would vouch for whose it is.
+	 */
+	const dropForeignData = (): void => {
+		if (!state.data || !options.identity) return;
+		if (state.data.identity !== options.identity()) set({ data: null });
+	};
+
+	/**
+	 * The person signed out: nobody's data is shown. No reload follows (the
+	 * session still open for a moment answers for the person leaving), the
+	 * sequence moves on so no load in flight lands afterwards, and the count
+	 * tells an operation still running that its reload is no longer wanted.
+	 */
+	const signedOut = (): void => {
+		++loadSeq;
+		++signOuts;
+		set({ phase: 'offline', error: null, data: null });
 	};
 
 	/**
@@ -325,8 +405,10 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 		// No server, no change; a refusal rejects before the reload; a success reloads, then answers
 		const api = options.getApi();
 		if (!api) throw new Error('Not connected to a server');
+		const signOutsBefore = signOuts;
 		const result = await operation(api);
-		await reload();
+		// A sign-out while it ran leaves no one to reload for: the result still answers, the store stays signed out
+		if (signOuts === signOutsBefore) await reload();
 		return result;
 	};
 
@@ -340,22 +422,30 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 		getState: () => state,
 
 		subscribe(listener) {
-			// The first listener loads, and reloads follow identity changes while anyone listens
+			// The first listener (a page opening) loads, and reloads follow the session while anyone listens;
+			// each time, data read for another identity goes first, so no page lists its agents; a sign-out drops it at once
 			listeners.add(listener);
 			if (listeners.size === 1) {
+				dropForeignData();
 				void reload();
-				stopIdentity =
-					options.onIdentityChange?.(() => {
-						// The last identity's data goes first, so no page lists its agents if this load fails or has no server
-						set({ data: null });
-						void reload();
-					}) ?? null;
+				const stopChange = options.onSessionChange?.(() => {
+					// An identity not known yet (a VS Code reconnect: its connect arrives before its account)
+					// is no one's: nothing is dropped or reloaded, and the account event that follows decides
+					if (options.identity && options.identity() === null) return;
+					dropForeignData();
+					void reload();
+				});
+				const stopSignOut = options.onSignOut?.(signedOut);
+				stopSession = () => {
+					stopChange?.();
+					stopSignOut?.();
+				};
 			}
 			return () => {
 				listeners.delete(listener);
 				if (listeners.size === 0) {
-					stopIdentity?.();
-					stopIdentity = null;
+					stopSession?.();
+					stopSession = null;
 				}
 			};
 		},

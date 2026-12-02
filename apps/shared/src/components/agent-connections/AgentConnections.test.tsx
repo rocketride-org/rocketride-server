@@ -34,8 +34,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import type { IConnection } from './api';
-import { AgentConnectionsPage, agentConnectionsSource, onIdentityEvents } from './AgentConnectionsSettings';
-import type { IIdentityEvents } from './AgentConnectionsSettings';
+import { AgentConnectionsPage, agentConnectionsSource, identityKey, onIdentityEvents, onSignOutEvent } from './AgentConnectionsSettings';
+import type { IIdentityAccount, IIdentityEvents } from './AgentConnectionsSettings';
 import { AgentPageView } from './AgentPage';
 import { ConnectionPanel } from './ConnectionPanel';
 import type { IConnectionActions } from './ConnectionPanel';
@@ -361,6 +361,42 @@ test('the group reloads on a connect as well as on an account update, and stops 
 	emit('shell:connected');
 	emit('shell:accountUpdate');
 	assert.equal(calls, 2);
+});
+
+test('a sign-out reaches the group through the shell’s logout event, until it stops listening', () => {
+	// A connection manager that records its listeners
+	const handlers = new Map<string, Set<() => void>>();
+	const manager: IIdentityEvents = {
+		on(event, handler) {
+			if (!handlers.has(event)) handlers.set(event, new Set());
+			handlers.get(event)!.add(handler);
+			return () => handlers.get(event)?.delete(handler);
+		},
+	};
+	const emit = (event: string): void => handlers.get(event)?.forEach((handler) => handler());
+	let signedOut = 0;
+	const off = onSignOutEvent(manager, () => signedOut++);
+
+	// Only the logout event signs out; a connect or an account update does not
+	emit('shell:connected');
+	emit('shell:accountUpdate');
+	emit('shell:logout');
+	assert.equal(signedOut, 1);
+	off();
+	emit('shell:logout');
+	assert.equal(signedOut, 1);
+});
+
+test('the identity key is the signed-in person in their workspace', () => {
+	// The same person and workspace, however the rest of the account changed, is the same key
+	assert.equal(identityKey({ userId: 'u1', organization: { id: 'acme' } }), 'u1/acme');
+	assert.equal(identityKey({ userId: 'u1', organization: { id: 'acme' }, displayName: 'Rod' } as IIdentityAccount), 'u1/acme');
+	// Another workspace, or none, is another key
+	assert.equal(identityKey({ userId: 'u1', organization: { id: 'globex' } }), 'u1/globex');
+	assert.equal(identityKey({ userId: 'u1', organization: null }), 'u1/');
+	// No one signed in
+	assert.equal(identityKey(undefined), null);
+	assert.equal(identityKey({ organization: { id: 'acme' } }), null);
 });
 
 // =============================================================================

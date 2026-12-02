@@ -27,10 +27,12 @@ The credential types the egress tests run on.
 ``credential_types.json`` beside this module is ``{type: resolved type}``
 exactly as the engine hands it over (``rocketlib.getCredentialTypes``, the
 shared ``services.credentials.json``): the 22 providers the proxy served
-before the types existed, ported. It was written by the engine; outside the
-engine, tests that need the engine's types patch ``load_credential_types`` to
-read it (:func:`use_fixture_types`). :func:`kind` builds a type of the same
-shape for one test.
+before the types existed, ported. It was written by the engine, and
+``tests/rocketlib/test_credential_types.py`` checks it against the engine's
+answer, so it cannot drift from the shared file. Outside the engine, tests
+that need the engine's types patch ``load_credential_types`` to read it
+(:func:`use_fixture_types`). :func:`kind` builds a type of the same shape for
+one test.
 """
 
 from __future__ import annotations
@@ -116,4 +118,6 @@ def use_fixture_types(monkeypatch: Any) -> CredentialTypes:
     """
     schemas = fixture_schemas()
     monkeypatch.setattr(credential_types_module, 'load_credential_types', lambda: schemas)
+    # The table is built once per process: this test's starts empty, and the one before it comes back after
+    monkeypatch.setattr(credential_types_module, '_built', None)
     return credential_types_module.credential_types()

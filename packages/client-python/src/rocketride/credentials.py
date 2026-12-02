@@ -193,14 +193,14 @@ class CredentialsApi:
         name: str,
         secret_fields: Mapping[str, str],
         fields: Mapping[str, Any] | None = None,
-        origin: str | None = None,
         team_id: str | None = None,
     ) -> CredentialSummary:
         """
         Add a connection for the person, a team they administer or their org.
 
         A team connection needs ``team.admin`` on that team, an org
-        connection an org admin.
+        connection an org admin. Its origin is its type's: the server takes
+        none from the call.
 
         Args:
             type: The credential type.
@@ -211,8 +211,6 @@ class CredentialsApi:
             fields: The non-secret fields, keyed by the field's path; for
                 a type with scopes, ``scopes`` among them is what the
                 connection allows.
-            origin: The upstream origin it names (``https://host[:port]``),
-                when the type has no fixed one.
             team_id: For ``team``: the team, one the person administers;
                 their home team when omitted.
 
@@ -227,8 +225,6 @@ class CredentialsApi:
             'fields': dict(fields or {}),
             'secretFields': dict(secret_fields),
         }
-        if origin is not None:
-            kwargs['origin'] = origin
         if team_id is not None:
             kwargs['teamId'] = team_id
         return await self._client.call('rrext_credentials', **kwargs)
@@ -267,11 +263,10 @@ class CredentialsApi:
         name: str | None = None,
         fields: Mapping[str, Any] | None = None,
         secret_fields: Mapping[str, str] | None = None,
-        origin: str | None = None,
         status: Literal['active', 'disabled'] | None = None,
     ) -> CredentialRecord:
         """
-        Change a credential: rename it, seal new secret fields, change its destination or fields, or enable or disable it.
+        Change a credential: rename it, seal new secret fields, change its fields, or enable or disable it.
 
         Their own needs no role, a team's ``team.admin`` on it, the org's
         an org admin; the server refuses any other with one message.
@@ -284,7 +279,6 @@ class CredentialsApi:
                 with scopes, ``scopes`` among them replaces what it allows.
             secret_fields: New secret fields, replacing the old, each
                 non-empty; the keyring seals them together.
-            origin: A new upstream origin; ``''`` is the type's fixed one.
             status: ``active`` or ``disabled``.
 
         Returns:
@@ -297,8 +291,6 @@ class CredentialsApi:
             kwargs['fields'] = dict(fields)
         if secret_fields is not None:
             kwargs['secretFields'] = dict(secret_fields)
-        if origin is not None:
-            kwargs['origin'] = origin
         if status is not None:
             kwargs['status'] = status
         return await self._client.call('rrext_credentials', **kwargs)

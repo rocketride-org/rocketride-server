@@ -387,15 +387,17 @@ The `profile` field selects the model. API keys nest under the profile key. Incl
 "config": { "profile": "miniLM", "parameters": {} }
 ```
 
-### Vector DB Nodes: Profile-Based
+### Vector DB Nodes
+
+`qdrant` reaches its server through a connection (Settings > Agent Connections), so its config
+holds the collection only, written in (a credential scope is never `${...}`):
 
 ```json
-"config": {
-  "profile": "local",
-  "local": { "host": "localhost", "port": 6333, "collection": "my_collection" },
-  "parameters": {}
-}
+"config": { "collection": "my_collection" }
 ```
+
+The other vector stores are profile-based; their schemas (`.rocketride/schema/<provider>.json`)
+give each profile's fields.
 
 ### Response Nodes
 
@@ -450,18 +452,16 @@ Any string value in `config` can use `${ROCKETRIDE_<name>}` to inject values fro
 
    ```env
    ROCKETRIDE_OPENAI_KEY=sk-...
-   ROCKETRIDE_QDRANT_HOST=localhost
-   ROCKETRIDE_QDRANT_PORT=6333
    ```
 
 2. **Update `.env.example`** with the same variable names but placeholder values. Unlike `.env` — which holds the real key and must stay gitignored — this file is safe to commit so other developers know what to configure:
    ```env
    ROCKETRIDE_OPENAI_KEY=your-openai-api-key-here
-   ROCKETRIDE_QDRANT_HOST=localhost
-   ROCKETRIDE_QDRANT_PORT=6333
    ```
 
 Only variables prefixed with `ROCKETRIDE_` are substituted. Unknown variables are left unchanged.
+
+**A field a credential scope reads is never a variable.** A node that reaches a service through a connection (Qdrant) is scoped by the config fields its `services.json` `credentials` block names, such as Qdrant's `collection`. Write the value in: start, restart and validate refuse `${...}` there (`TASK_INVALID_ARGUMENT`, "a scope field must be a literal"). Such a node's server and key are not config at all: they are the connection's, chosen in Settings > Agent Connections.
 
 **For MCP callers**: the `list_integrations` tool reports per-integration
 credential readiness (`configured`/`unconfirmed`/`available`) plus which

@@ -92,10 +92,7 @@
       "provider": "qdrant",
       "ui": {},
       "config": {
-        "profile": "local",
-        "local": {
-          "collection": "denodo_collection_ocr"
-        }
+        "collection": "denodo_collection_ocr"
       },
       "input": [
         {

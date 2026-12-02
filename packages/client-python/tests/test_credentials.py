@@ -154,11 +154,10 @@ async def test_create_sends_fields_and_secret_fields_apart_and_returns_the_summa
 
 
 @pytest.mark.asyncio
-async def test_create_sends_an_origin_only_when_one_is_given_and_empty_fields_when_none_are():
+async def test_create_sends_empty_fields_when_none_are_given_and_takes_no_origin():
+    """A connection's origin comes from its type: create neither takes one nor sends one."""
     fake = FakeClient(SUMMARY)
-    await CredentialsApi(fake).create(
-        type='qdrant', scope='team', name='shared', secret_fields={'apikey': 'k'}, origin='https://q.example.com'
-    )
+    await CredentialsApi(fake).create(type='qdrant', scope='team', name='shared', secret_fields={'apikey': 'k'})
     assert fake.calls[0][1] == {
         'subcommand': 'create',
         'type': 'qdrant',
@@ -166,8 +165,12 @@ async def test_create_sends_an_origin_only_when_one_is_given_and_empty_fields_wh
         'name': 'shared',
         'fields': {},
         'secretFields': {'apikey': 'k'},
-        'origin': 'https://q.example.com',
     }
+    with pytest.raises(TypeError):
+        await CredentialsApi(fake).create(
+            type='qdrant', scope='team', name='shared', secret_fields={'apikey': 'k'}, origin='https://q.example.com'
+        )
+    assert len(fake.calls) == 1
 
 
 @pytest.mark.asyncio
@@ -216,11 +219,14 @@ async def test_list_sends_only_the_filters_given_and_answers_an_empty_list_when_
 @pytest.mark.asyncio
 async def test_update_sends_the_credential_and_only_the_changes_given_and_returns_the_record():
     fake = FakeClient({**RECORD, 'status': 'disabled'})
-    updated = await CredentialsApi(fake).update('row-1', status='disabled', origin='')
+    updated = await CredentialsApi(fake).update('row-1', status='disabled')
     assert updated['status'] == 'disabled'
     assert fake.calls == [
-        ('rrext_credentials', {'subcommand': 'update', 'credentialId': 'row-1', 'origin': '', 'status': 'disabled'})
+        ('rrext_credentials', {'subcommand': 'update', 'credentialId': 'row-1', 'status': 'disabled'})
     ]
+    # A connection's origin comes from its type: update takes none
+    with pytest.raises(TypeError):
+        await CredentialsApi(fake).update('row-1', origin='')
 
 
 @pytest.mark.asyncio
