@@ -63,6 +63,7 @@ import { SignedOutScreen } from './SignedOutScreen';
 import { AuthPhase } from '../../types/connection';
 import { isFramedShell, tabSession, updateTabSession } from '../../util/devGate';
 import { explainUnbuiltApp, type UnbuiltAppText } from '../../util/unbuiltApp';
+import { awaitsSubscription } from '../../util/appServing';
 
 /**
  * Whether the tab's auth phase demands the signed-out SURFACE instead of an
@@ -573,15 +574,19 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 	}, [identity, activeAppId, activeManifest, defaultAppId]);
 
 	// --- Subscription gate: auto-trigger checkout for subscription apps ------
+	// Fires for EVERY status the server does not serve a subscription app
+	// under (never subscribed, past due, canceled, first payment not made):
+	// the bundle is withheld for all of them, so each leads to the one
+	// checkout path instead of a load that can only fail.
 	const subGateTriggeredRef = useRef<string | null>(null);
 	const subGateActive = identity
 		&& activeManifest
 		&& activeAppId !== defaultAppId
-		&& activeManifest.appStatus === 'unsubscribed';
+		&& awaitsSubscription(activeManifest);
 
 	useEffect(() => {
-		// When a logged-in user navigates to an app they haven't subscribed to,
-		// open the checkout flow automatically. Skip the default app (always accessible).
+		// When a logged-in user navigates to an app their organization is not
+		// subscribed to, open the checkout flow automatically. Skip the default app (always accessible).
 		if (subGateActive && activeManifest) {
 			if (subGateTriggeredRef.current === activeAppId) return;
 			subGateTriggeredRef.current = activeAppId;
@@ -592,6 +597,23 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 			subGateTriggeredRef.current = null;
 		}
 	}, [subGateActive, activeAppId, activeManifest]);
+
+	// A dismissed checkout must not leave the user on an app that has no
+	// bundle to show. The last active app that WAS served is remembered; when
+	// the checkout of the active, still-withheld app is closed without a
+	// purchase, the shell switches back to it, or home when there was none
+	// (the existing switch path: an id the server no longer has lands on home).
+	const lastServedAppRef = useRef<string | null>(null);
+	useEffect(() => {
+		if (activeManifest && !awaitsSubscription(activeManifest)) lastServedAppRef.current = activeAppId;
+	}, [activeAppId, activeManifest]);
+	useEffect(() => {
+		const cm = ConnectionManager.getInstance();
+		return cm.on('shell:checkoutDismissed', ({ appId }: { appId: string }) => {
+			if (appId !== activeAppId || !awaitsSubscription(activeManifest)) return;
+			cm.emit('shell:switchApp', { appId: lastServedAppRef.current ?? '$HOME' });
+		});
+	}, [activeAppId, activeManifest]);
 
 	// --- Boot watchdog -------------------------------------------------------
 	// The client area must always resolve to SOMETHING — a mounted app, a load

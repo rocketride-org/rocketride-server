@@ -65,7 +65,7 @@ org/user 'local') and SaaS alike — no marketplace dependency.
 
 import hashlib
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional
 from urllib.parse import quote
 
 from rocketlib import debug
@@ -79,6 +79,7 @@ from ai.account.app_rows import (
     holds_required_permissions,
     manifest_of,
     metadata_of,
+    needs_subscription,
     precedence_sorted,
     serving_block_of,
 )
@@ -1725,7 +1726,7 @@ async def resolve_app_pins(
         # subscribe to your own app.
         if audience_type == 'public':
             app_status = 'free'
-        elif mode == 'subscription' and row_org != org_id:
+        elif needs_subscription({**row, 'orgId': row_org}, org_id):
             app_status = 'unsubscribed'
         else:
             app_status = 'deployed'
@@ -1791,8 +1792,70 @@ def _version_serves(kind: str, state: str, build: str) -> bool:
     return state != 'failed'
 
 
+class ServingGrant(NamedTuple):
+    """
+    What the serving gate answers for one caller and one artifact.
+
+    Attributes:
+        dirs: Registry version -> store serving dir of every version a
+            binding or the caller org's own rail entitles the caller to.
+        subscription: The versions among them that are served ONLY to a
+            subscriber: every binding that entitles the version is a
+            subscription app of another org (``app_rows.needs_subscription``).
+            Whether the caller's org holds the subscription is NOT decided
+            here: it is asked at serving time, so it is never part of a
+            long-lived verdict.
+        org_id: The caller's org, whose subscription is the one to ask for
+            ('' for an anonymous caller).
+    """
+
+    dirs: Dict[int, str]
+    subscription: FrozenSet[int] = frozenset()
+    org_id: str = ''
+
+
+async def org_subscribed(org_id: str, artifact_id: str) -> bool:
+    """
+    Whether ``org_id`` holds the subscription a subscription app is served under.
+
+    The store gate's own question (``account.has_subscription`` with the
+    registry name; active or trialing on SaaS, always true on an edition
+    without store billing). A lookup that fails is not a subscription: the
+    bytes are withheld, and the next request asks again.
+
+    Args:
+        org_id: The caller's org ('' for an anonymous caller).
+        artifact_id: The app's registry name.
+
+    Returns:
+        True when the org may be served the app.
+    """
+    from ai.account import account
+
+    try:
+        return bool(await account.has_subscription(org_id, artifact_id))
+    except Exception as exc:
+        debug(f'[app_deploy] subscription lookup for {artifact_id} failed: {exc}')
+        return False
+
+
 async def entitled_version_dirs(info: Optional[Any], artifact_id: str, kind: str = 'app') -> Dict[int, str]:
-    """Registry version -> store serving dir the caller may FETCH (SaaS), for either kind.
+    """Registry version -> store serving dir the caller may FETCH (SaaS), for either kind: the whole gate.
+
+    ``entitled_serving`` with the subscription asked now: a version served
+    only to a subscriber is in the answer only when the caller's org holds
+    the subscription. The bundle route asks the two halves itself
+    (``shell._version_dirs_for``) so it can keep the binding walk for its
+    verdict window and the subscription answer for seconds.
+    """
+    grant = await entitled_serving(info, artifact_id, kind)
+    if not grant.subscription or await org_subscribed(grant.org_id, artifact_id):
+        return grant.dirs
+    return {version: path for version, path in grant.dirs.items() if version not in grant.subscription}
+
+
+async def entitled_serving(info: Optional[Any], artifact_id: str, kind: str = 'app') -> ServingGrant:
+    """The versions a binding or the caller's own rail entitles them to FETCH (SaaS), and which need a subscription.
 
     The versioned serving route's request-time gate (cached by the shell
     with a HARD expiry). The rules mirror ``_caller_entitled_to_version``,
@@ -1815,7 +1878,17 @@ async def entitled_version_dirs(info: Optional[Any], artifact_id: str, kind: str
       catalog's own gate (``_catalog_entries``); without it here the catalog
       hid such an app while this route served its bytes to anyone.
 
-    ``info`` None = anonymous: public rows only (the pre-auth landing).
+    - A binding of a SUBSCRIPTION app published by another org
+      (``app_rows.needs_subscription``, the inventory's own rule for
+      ``unsubscribed``) entitles its version only to a subscriber. Such a
+      version is listed in ``subscription`` unless another binding, or the
+      caller org's own rail, serves it without one. ``paywall`` and ``free``
+      apps are never listed: a paywall app's paid features are the app's own
+      check, made inside it. A pipe is not served under a subscription here
+      (its calls are gated by ``store_gate``).
+
+    ``info`` None = anonymous: public rows only (the pre-auth landing), in
+    nobody's org, so a subscription app's bytes are not served to them.
     """
     from ai.account import account
 
@@ -1838,10 +1911,14 @@ async def entitled_version_dirs(info: Optional[Any], artifact_id: str, kind: str
         audiences.append({'type': 'user', 'id': user_id})
 
     dirs: Dict[int, str] = {}
+    # The versions some binding serves only to a subscriber, and the ones a
+    # binding (or the caller's own rail, below) serves without a subscription
+    gated: set = set()
+    open_versions: set = set()
     try:
         rows = await account.publish_list(org_id, kind, audiences)
     except Exception as exc:
-        debug(f'[app_deploy] entitled_version_dirs publish_list failed: {exc}')
+        debug(f'[app_deploy] entitled_serving publish_list failed: {exc}')
         rows = []
     public_needs_ready = account.review_ladder or kind == 'pipe'
     for row in rows:
@@ -1864,6 +1941,12 @@ async def entitled_version_dirs(info: Optional[Any], artifact_id: str, kind: str
         artifact_path = str(row.get('artifactPath') or '')
         if isinstance(version, int) and artifact_path:
             dirs[version] = serving_dir_of(kind, artifact_path)
+            # The publisher is the row's org (the caller's own for a row
+            # that names none, as the inventory reads it)
+            if kind == 'app' and needs_subscription({**row, 'orgId': row.get('orgId') or org_id}, org_id):
+                gated.add(version)
+            else:
+                open_versions.add(version)
 
     # Developer-org entitlement: the caller org's OWN rail (rail rows exist
     # only inside the owning developer namespace), servable versions only —
@@ -1882,7 +1965,8 @@ async def entitled_version_dirs(info: Optional[Any], artifact_id: str, kind: str
             artifact_path = str(entry.get('artifactPath') or '')
             if version and artifact_path:
                 dirs[version] = serving_dir_of(kind, artifact_path)
-    return dirs
+                open_versions.add(version)
+    return ServingGrant(dirs, frozenset(gated - open_versions), org_id)
 
 
 async def open_version_dirs(artifact_id: str, kind: str = 'app') -> Dict[int, str]:

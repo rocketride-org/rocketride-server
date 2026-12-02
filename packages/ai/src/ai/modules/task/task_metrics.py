@@ -56,6 +56,7 @@ class TraceUsage:
         rung: The rung the control resolved on.
         team: The answering publication's audience slot (``''`` on a dev run).
         version: The answering artifact version (None on a dev run).
+        app_id: The app a spec run was started for (``''`` for none).
     """
 
     control_key: str
@@ -66,6 +67,7 @@ class TraceUsage:
     rung: str = ''
     team: str = ''
     version: Optional[int] = None
+    app_id: str = ''
 
 
 #: How long a closed bucket with no owner yet waits for its claim before it is dropped
@@ -124,6 +126,7 @@ def usage_key(
     publication: Optional[str],
     version: Optional[int],
     resource: str,
+    app_id: Optional[str] = None,
 ) -> str:
     """
     The ledger key of one paying unit's usage through one publication (plan 8.2).
@@ -131,9 +134,14 @@ def usage_key(
     The ledger matches a row by its key alone, so everything that makes two
     usages different rows is in it: who pays (the org), who is attributed (the
     user and the billing team), what answered (the pipe, the rung, the
-    publication's audience slot and version) and the resource. The facts are
-    hashed rather than spelled out, so the key has one length whatever the ids
-    are; the readable facts live in the row's columns and context.
+    publication's audience slot and version), the app a spec run was started
+    for, and the resource. The facts are hashed rather than spelled out, so
+    the key has one length whatever the ids are; the readable facts live in
+    the row's columns and context.
+
+    The app is a fact only when there is one: usage with no app hashes
+    exactly the eight facts it always did, so its key is the key the ledger
+    already holds for it.
 
     Args:
         org_id: The paying org.
@@ -144,11 +152,14 @@ def usage_key(
         publication: The publication's audience slot, or None for a spec run.
         version: The artifact version served, or None for a spec run.
         resource: The metered resource.
+        app_id: The app the spec run was started for, or None.
 
     Returns:
         ``usage:`` and the SHA-256 of the facts: 70 characters.
     """
-    facts = (org_id, user_id, team_id, pipe, rung, publication, version, resource)
+    facts: Tuple[Any, ...] = (org_id, user_id, team_id, pipe, rung, publication, version, resource)
+    if app_id:
+        facts += (app_id,)
     # A separator no id can contain keeps ('a', 'bc') and ('ab', 'c') apart
     text = '\x1f'.join('' if fact is None else str(fact) for fact in facts)
     return 'usage:' + hashlib.sha256(text.encode('utf-8')).hexdigest()
@@ -163,8 +174,10 @@ class UsageSink:
     written with the account's additive ``apply_usage``. The row is the usage
     of ONE paying unit through ONE publication for as long as both exist; its
     key is ``usage_key``: a hash of the org, the user, the billing team, the
-    pipe, the rung, the publication that answered (audience slot and version)
-    and the resource. There is no day in it: a control that expires and is
+    pipe, the rung, the publication that answered (audience slot and version),
+    the app a spec run was started for (when there is one) and the resource.
+    Each row carries that app as ``app_id`` (None for none), the fact the
+    account side pays an app's publisher from. There is no day in it: a control that expires and is
     started again adds to the same row, and the ledger's ``modified_at`` says
     when the row was last charged. The org pays; the user and the team
     attribute, and either may be absent: a run with no caller (a schedule, a
@@ -204,13 +217,23 @@ class UsageSink:
         user_id = getattr(billing, 'user_id', '') or None
         team_id = getattr(billing, 'team_id', '') or None
         pipe = '.'.join(usage.address.split('.')[:2]) if usage.address else ''
+        app_id = usage.app_id or None
         for resource, amount in tokens.items():
             if amount <= 0:
                 continue
             # The paying unit is part of the key, so two orgs or two billing
             # teams never coalesce here and never share a row in the ledger
+            # The app too: the same spec run for two apps is two rows
             key = usage_key(
-                billing.org_id, user_id, team_id, pipe, usage.rung, usage.team or None, usage.version, resource
+                billing.org_id,
+                user_id,
+                team_id,
+                pipe,
+                usage.rung,
+                usage.team or None,
+                usage.version,
+                resource,
+                app_id,
             )
             pending = self._pending.get(key)
             if pending is None:
@@ -227,6 +250,9 @@ class UsageSink:
                         'resource': resource,
                         'idempotency_key': key,
                         'description': resource,
+                        # The app the spec run was started for (None for
+                        # none): the account side pays its publisher from it
+                        'app_id': app_id,
                         # What the key hashes, readable: the publication
                         # breakdown groups the org's rows on these
                         'context': {
@@ -235,6 +261,7 @@ class UsageSink:
                             'rung': usage.rung,
                             'team': usage.team or None,
                             'version': usage.version,
+                            'app_id': app_id,
                         },
                     },
                 }
@@ -341,6 +368,7 @@ class TaskMetrics:
         user_id: Optional[str] = None,
         team_id: Optional[str] = None,
         org_id: Optional[str] = None,
+        app_id: Optional[str] = None,
         pipeline_name: Optional[str] = None,
         source_name: Optional[str] = None,
         sample_interval: Optional[float] = None,
@@ -366,6 +394,8 @@ class TaskMetrics:
             user_id: User who owns the task (for per-user billing)
             team_id: Team the task belongs to (for per-team billing)
             org_id: Organisation the task belongs to (for per-org billing)
+            app_id: The app a private engine's spec run was started for, or
+                None: carried on the owner's debit rows
             sample_interval: Seconds between metric samples (default: from constants.CONST_METRICS_SAMPLE_INTERVAL)
             on_update_callback: Optional callback to invoke when metrics are updated
             debit_remainder: Whether the engine REMAINDER (what the engine
@@ -395,6 +425,7 @@ class TaskMetrics:
         self.user_id = user_id or ''
         self.team_id = team_id or ''
         self.org_id = org_id or ''
+        self.app_id = app_id or ''
         self.pipeline_name = pipeline_name or ''
         self.source_name = source_name or ''
         self.sample_interval = sample_interval if sample_interval is not None else CONST_METRICS_SAMPLE_INTERVAL
@@ -1261,6 +1292,9 @@ class TaskMetrics:
                 'client_id': self.client_id,
                 'duration_seconds': round(self._duration_seconds, 1),
                 'tokens_total': round(self._status.tokens.total, 2),
+                # The app the engine's spec run was started for (None for
+                # none), as the usage rows carry it
+                'app_id': self.app_id or None,
             }
             for resource, description, amount in token_totals:
                 # A line attribution brought to zero still REPLACES the row an
@@ -1280,6 +1314,7 @@ class TaskMetrics:
                     idempotency_key=idem_key,
                     context=context,
                     description=description,
+                    app_id=self.app_id or None,
                 )
                 # Bookkept only once the write is through: a zero replacement
                 # that failed stays eligible for the next report

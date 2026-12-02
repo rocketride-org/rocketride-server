@@ -18,6 +18,7 @@ import type { AppManifestEntry } from 'shell';
 import { iconOf, type ICatalogPalette } from './palette';
 import { entryLabel, isAgentEntry } from './agentEntry';
 import { agentApi, type AgentApi, type ApiRow } from './agentApi';
+import { costStatOf } from './costPer1k';
 import EndpointInfoModal from '../../tools/pipelines/components/pipeline-actions/EndpointInfoModal';
 import { mintEndpointKey } from '../../tools/pipelines/components/pipeline-actions/endpointKey';
 import { openToolLabel } from '../../tools/pipelines/components/pipeline-actions/openTool';
@@ -274,11 +275,15 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 	const pricingLabel = (mode ?? 'free') === 'free' ? 'Free' : mode === 'paywall' ? 'Free · Premium Features' : 'Subscription';
 
 	// Stats bar items
-	const stats: { label: string; value: string }[] = [
+	const stats: { label: string; value: string; caption?: string; title?: string }[] = [
 		// An agent (a published pipeline) reads "Agent" whatever its categories say.
 		{ label: 'CATEGORY',  value: entryLabel(app) ?? '—' },
 		{ label: 'DEVELOPER', value: app.publisher || 'Unknown' },
 	];
+	// Cost per 1,000 requests: only when the catalog sent the average (enough
+	// usage from enough customers); the stat is left out otherwise.
+	const costStat = costStatOf(app.costPer1k);
+	if (costStat) stats.push(costStat);
 
 	// Panel container style
 	const panelStyle: CSSProperties = {
@@ -412,13 +417,18 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 					borderBottom: `1px solid ${t.border}`,
 				}}>
 					{stats.map((stat) => (
-						<div key={stat.label} style={{ textAlign: 'center' }}>
+						<div key={stat.label} style={{ textAlign: 'center' }} title={stat.title}>
 							<div style={{ fontSize: 10, fontWeight: 700, color: t.textMuted, letterSpacing: 0.5, textTransform: 'uppercase' }}>
 								{stat.label}
 							</div>
 							<div style={{ fontSize: 14, fontWeight: 600, color: t.textPri, marginTop: 4 }}>
 								{stat.value}
 							</div>
+							{stat.caption && (
+								<div style={{ fontSize: 11, color: t.textMuted, marginTop: 2 }}>
+									{stat.caption}
+								</div>
+							)}
 						</div>
 					))}
 				</div>

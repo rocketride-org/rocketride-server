@@ -38,10 +38,10 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { useShellConnection } from 'shell';
+import { useShellConnection, useOptionalWorkspace } from 'shell';
 import { SidebarMenu, BxPlus, BxCheck, BxEditAlt, BxTrash } from 'shell';
 import type { DevToolProps, ViewMenu } from 'shell';
-import { useSavedConnections, useSavedConnectionsStatus, loadSavedConnections, deleteSavedConnection, endpointKeyForConnection, releaseDirectEndpoint } from './connect';
+import { useSavedConnections, useSavedConnectionsStatus, loadSavedConnections, deleteSavedConnection, endpointKeyForConnection, releaseDirectEndpoint, setDirectAppId } from './connect';
 import type { SavedSqlConnection } from './connect';
 import { localSidebarBridge, createSidebarToolBridge } from './sqlBridge';
 import type { SqlSidebarBridge } from './sqlBridge';
@@ -361,6 +361,22 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 // =============================================================================
 
 /**
+ * The host's active app id, or undefined on a host that has no workspace.
+ *
+ * As a dev tool the SQL surface runs inside a HOST app, and the temp
+ * pipelines it starts are attributed to that app (the one the user opened).
+ * The VS Code sidebar mounts this component outside a `WorkspaceProvider`,
+ * where `useWorkspace()` throws, so the read goes through the shell's
+ * `useOptionalWorkspace()`: null there, and a host without a workspace has
+ * no active app, which sends no `appId`.
+ *
+ * @returns The active app id, or undefined.
+ */
+function useHostAppId(): string | undefined {
+	return useOptionalWorkspace()?.activeAppId || undefined;
+}
+
+/**
  * The sidebar as a host-mounted devToolSidebar — the tool's CONTROLLER: it
  * owns the saved-connection list (loads it with persistence, commits every
  * mutation, publishes it as retained channel state) and follows the host's
@@ -371,6 +387,15 @@ export const SqlDevToolSidebar: React.FC<DevToolProps> = ({ channel, documents, 
 	// Controller bridge: commits incoming saves, publishes the list as
 	// retained channel state, and carries the sidebar's actions.
 	const bridge = useMemo(() => createSidebarToolBridge({ channel, ...(documents ? { documents } : {}) }), [channel, documents]);
+
+	// This realm starts the tool's temp pipelines (the frames resolve their
+	// endpoints through it), so the host app's id is set here: a direct
+	// connection opened from the tool is attributed to the host app.
+	const hostAppId = useHostAppId();
+	useEffect(() => {
+		setDirectAppId(hostAppId);
+		return () => setDirectAppId(undefined);
+	}, [hostAppId]);
 
 	// This is the OWNER realm: load the list from the server store with the
 	// persistence writer installed. Every mutation — inline delete here,

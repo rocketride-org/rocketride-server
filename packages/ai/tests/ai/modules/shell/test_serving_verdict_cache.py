@@ -88,7 +88,21 @@ def _setup(monkeypatch, account):
             return {1: f'{artifact_id}/v1/dist'}
         return {}
 
+    async def entitled_serving(info, artifact_id, kind='app'):
+        # The route's own resolver: the same map, with the versions served
+        # only to a subscriber (none unless a test names some)
+        dirs = await entitled_version_dirs(info, artifact_id, kind)
+        gated = frozenset(v for v in getattr(account, 'subscription_versions', ()) if v in dirs)
+        return app_deploy_mod.ServingGrant(dirs, gated, 'org-2')
+
+    async def org_subscribed(org_id, artifact_id):
+        account.subscription_questions = getattr(account, 'subscription_questions', 0) + 1
+        return bool(getattr(account, 'subscribed', False))
+
     monkeypatch.setattr(app_deploy_mod, 'entitled_version_dirs', entitled_version_dirs)
+    monkeypatch.setattr(app_deploy_mod, 'entitled_serving', entitled_serving)
+    monkeypatch.setattr(app_deploy_mod, 'org_subscribed', org_subscribed)
+    monkeypatch.setattr(shell_mod, '_subscription_allowed', {})
     return clock
 
 
@@ -183,3 +197,88 @@ def test_an_outage_leaves_nothing_in_the_cache(monkeypatch):
 
     assert _dirs() == {}
     assert shell_mod._version_dir_cache == {}
+
+
+# =============================================================================
+# THE SUBSCRIPTION OF A SUBSCRIPTION APP — asked at serving, never part of the verdict
+# =============================================================================
+
+
+def test_a_subscription_app_is_not_served_without_the_subscription(monkeypatch):
+    """The binding entitles the version; without the subscription its bytes are withheld, as for any unentitled caller."""
+    account = _Account()
+    account.subscription_versions = (1,)
+    _setup(monkeypatch, account)
+
+    assert _dirs() == {}
+    assert asyncio.run(shell_mod._app_entry_info('tok', 'app.x')) is None
+
+
+def test_a_refusal_is_never_remembered_so_a_new_subscription_serves_at_once(monkeypatch):
+    """The verdict is cached; the subscription is asked again on every refused request, with no clock moved."""
+    account = _Account()
+    account.subscription_versions = (1,)
+    _setup(monkeypatch, account)
+
+    assert _dirs() == {} and _dirs() == {}
+    assert account.subscription_questions == 2 and account.authentications == 1
+    account.subscribed = True
+    assert _dirs() == SERVED
+    assert account.authentications == 1, 'the binding walk was not repeated: only the subscription was asked'
+
+
+def test_a_confirmed_subscription_answers_for_seconds_only(monkeypatch):
+    """An allow is remembered for the short window; a cancellation stops the serving once it lapses, inside the verdict's life."""
+    account = _Account()
+    account.subscription_versions = (1,)
+    account.subscribed = True
+    clock = _setup(monkeypatch, account)
+
+    assert _dirs() == SERVED and _dirs() == SERVED
+    assert account.subscription_questions == 1
+    account.subscribed = False
+    clock.now += shell_mod._SUBSCRIPTION_ALLOW_SECONDS - 0.1
+    assert _dirs() == SERVED, 'inside the window the confirmation stands'
+    clock.now += 0.2
+    assert _dirs() == {}
+    assert clock.now - 1_000_000.0 < shell_mod._APP_AUTH_TTL and account.authentications == 1
+
+
+def test_an_app_served_without_a_subscription_asks_nothing(monkeypatch):
+    """A free or paywall app, and the publisher's own org, name no gated version: no subscription question at all."""
+    account = _Account()
+    _setup(monkeypatch, account)
+
+    assert _dirs() == SERVED
+    assert getattr(account, 'subscription_questions', 0) == 0
+
+
+def test_oss_serving_asks_no_subscription(monkeypatch):
+    """OSS serving is open: every servable version, no binding walk, no subscription."""
+    account = _Account()
+    account.subscription_versions = (1,)
+    _setup(monkeypatch, account)
+    monkeypatch.setattr(shell_mod, '_is_saas', lambda: False)
+
+    async def open_version_dirs(artifact_id, kind='app'):
+        return {1: f'{artifact_id}/v1/dist'}
+
+    monkeypatch.setattr(app_deploy_mod, 'open_version_dirs', open_version_dirs)
+    assert _dirs() == SERVED
+    assert getattr(account, 'subscription_questions', 0) == 0 and account.authentications == 0
+
+
+def test_the_refusal_is_the_one_404_and_is_never_stored(monkeypatch):
+    """No new shape: a caller without the subscription gets the route's own 404, marked no-store so a browser asks again."""
+    account = _Account()
+    account.subscription_versions = (1,)
+    _setup(monkeypatch, account)
+    request = SimpleNamespace(cookies={shell_mod._APP_COOKIE: 'tok'})
+
+    try:
+        asyncio.run(shell_mod._serve_versioned(request, 'app', 'app.x', 1, ['remoteEntry.js']))
+    except shell_mod.HTTPException as refused:
+        assert refused.status_code == 404 and refused.detail == 'Not found'
+        assert refused.headers == {'Cache-Control': 'no-store'}
+    else:
+        raise AssertionError('a subscription app was served without the subscription')

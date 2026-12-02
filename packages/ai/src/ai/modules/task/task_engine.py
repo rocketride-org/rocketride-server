@@ -1088,6 +1088,7 @@ class TaskEngine(DAPBase):
         trigger: str = 'manual',
         env_source: Optional[Callable[[], Awaitable[Dict[str, str]]]] = None,
         self_driven: bool = False,
+        app_id: str = '',
         **kwargs,
     ) -> None:
         """
@@ -1135,6 +1136,10 @@ class TaskEngine(DAPBase):
             self_driven: The entry source drives itself (its declared
                 ``sourceKind`` is ``listener`` or ``scan``): the engine runs
                 work no caller sent (``EngineShape.self_driven``)
+            app_id: The app the starting control's spec run was started for
+                ('' for none, and on a shared engine). A private engine is
+                keyed by it (``TaskServer._engine_shape``), so every control
+                it serves runs for that app and its owner's debit rows carry it
             **kwargs: Additional DAP configuration (forwarded to DAPBase)
         """
         # A shared engine is nobody's (plan 7.2 "Shared-engine identity"): it
@@ -1146,7 +1151,7 @@ class TaskEngine(DAPBase):
         # first starter can reach another holder through the engine.
         if shared:
             id = f'{CONST_SHARED_ENGINE_LABEL}-{engine_key[:CONST_SHARED_ENGINE_LABEL_HASH]}'
-            project_id = address = client_id = team_id = org_id = ''
+            project_id = address = client_id = team_id = org_id = app_id = ''
             pipeline = shape_spec(pipeline or {})
             launch_args = {}
             trace_level = 'none'
@@ -1165,6 +1170,7 @@ class TaskEngine(DAPBase):
         self.client_id = client_id
         self.team_id = team_id
         self.org_id = org_id
+        self.app_id = app_id
         self.shared = shared
 
         # Whether its entry source drives itself: work no caller sent runs
@@ -2681,6 +2687,7 @@ class TaskEngine(DAPBase):
             rung=owner.rung,
             team=owner.team,
             version=owner.version,
+            app_id=owner.app_id,
         )
 
     def _on_metrics_updated(self) -> None:
@@ -3979,7 +3986,9 @@ class TaskEngine(DAPBase):
 
         A private engine's remainder (what it used beyond what its callers
         were attributed) is its owner's: the starting control's user, team
-        and org. A SHARED engine has no owner: it reports no identity and
+        and org, for the app that control's spec run was started for (the
+        engine key holds the app, so every control here runs for it). A
+        SHARED engine has no owner: it reports no identity and
         writes no remainder debit; its callers' cost rides the per-request
         usage rows alone (plan 8.3; the remainder is plan 15 item 21, open).
 
@@ -3992,6 +4001,7 @@ class TaskEngine(DAPBase):
             'user_id': self.client_id,
             'team_id': self.team_id,
             'org_id': self.org_id,
+            'app_id': self.app_id,
             'pipeline_name': self._task_name or '',
             'source_name': self._status.name or self.source or '',
             'debit_remainder': not self.shared,

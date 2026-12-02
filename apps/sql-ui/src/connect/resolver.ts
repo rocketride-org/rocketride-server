@@ -52,6 +52,30 @@ const TOOLS_SOURCE_ID = 'tools_1';
 const DIRECT_PROJECT_PREFIX = 'sqlconn-';
 
 // =============================================================================
+// THE APP THE TEMP PIPELINES RUN FOR
+// =============================================================================
+
+/**
+ * The shell's active app id in this realm, passed as `appId` when a temp
+ * pipeline starts: the run is attributed to that app and lives in its
+ * namespace, so a user whose organization has no developer id can open a
+ * direct connection. Undefined until the realm's root says which app is
+ * active; a temp pipeline then starts with no `appId`, as it always did.
+ */
+let activeAppId: string | undefined;
+
+/**
+ * Names the app this realm's temp pipelines run for: the app the user has
+ * open in the shell. Called by the mount that knows it (`useWorkspace()`);
+ * a realm that cannot know it never calls this.
+ *
+ * @param appId - The shell's active app id, or undefined to send none.
+ */
+export function setDirectAppId(appId: string | undefined): void {
+	activeAppId = appId || undefined;
+}
+
+// =============================================================================
 // KEYS
 // =============================================================================
 
@@ -218,6 +242,7 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 			useExisting: true,
 			ttl: DIRECT_TTL_SECONDS,
 			name: `SQL: ${conn.name}`,
+			...(activeAppId ? { appId: activeAppId } : {}),
 		});
 		// The token slot carries the control id (C.22); the direct endpoint's
 		// "address" is that id, since tool() sends it in the same slot.

@@ -150,7 +150,17 @@ export const CheckoutFlow: React.FC<CheckoutFlowProps> = ({ stripeKey, orgId }) 
 				if (statusClearTimer.current) clearTimeout(statusClearTimer.current);
 				statusClearTimer.current = setTimeout(() => cm.emit('shell:statusMessage', { message: null }), 5000);
 			}}
-			onClose={() => { setCheckoutApp(null); setPresetPlan(null); setPresetPromo(null); }}
+			onClose={() => {
+				const dismissedId = checkoutApp.id;
+				setCheckoutApp(null);
+				setPresetPlan(null);
+				setPresetPromo(null);
+				// Say which app's checkout was dismissed without a purchase.
+				// This flow renders outside the workspace and cannot know the
+				// active app: the layout, which can, leaves an app that has
+				// no bundle to show (ShellLayout's subscription gate).
+				cm.emit('shell:checkoutDismissed', { appId: dismissedId });
+			}}
 		/>
 	);
 };

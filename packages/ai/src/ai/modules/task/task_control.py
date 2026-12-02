@@ -427,6 +427,11 @@ RESOLVE_ATTACH = 'attach'
 #: window is its ttl.
 DEPLOY_RAIL_TRIGGERS = frozenset({'schedule', 'manual'})
 
+#: What sets the app of a ``spec`` run apart in its index key
+#: (``spec.<ownerId>.<address>@<appId>``): a character no address segment
+#: and no app id carries, so the last one in a key always starts the app.
+APP_SEPARATOR = '@'
+
 
 def control_key(
     rung: str,
@@ -434,6 +439,7 @@ def control_key(
     address: str,
     caller_id: str = '',
     version: Optional[int] = None,
+    app_id: str = '',
 ) -> str:
     """
     Build the owner-filtered index key a name resolves through (plan 7.5).
@@ -443,7 +449,11 @@ def control_key(
     every caller has a control of their own under the one owner (``-`` for a
     run with no caller); a PINNED version (one other than the rung's
     published version, plan 3.2) appends ``:<version>``, so a pinned run
-    never shares an identity with the rung's published-version run. The
+    never shares an identity with the rung's published-version run. A
+    ``spec`` run started for an app (``appId`` on the call) appends
+    ``@<appId>``: the same spec run for two apps, or for an app and for
+    nobody, is two controls, so their usage never lands in one row, and a
+    bare name never attaches to a run an app started. The
     registry's primary key is the control id; this is the index a NAME
     resolves through (several controls of one owner may share it on
     ``spec``: one ``project_id``, several configs). Internal only: clients
@@ -457,17 +467,24 @@ def control_key(
             on the other rungs, where the owner is the caller.
         version: The pinned registry version, or None for the rung's
             published version (and on ``spec``, which has none).
+        app_id: The app a ``spec`` run was started for ('' for none, and on
+            every other rung, where the publication is what earns).
 
     Returns:
         The index key.
 
     Raises:
-        ValueError: ``rung`` is not one of :data:`RUNGS`, or ``spec`` names a version.
+        ValueError: ``rung`` is not one of :data:`RUNGS`, ``spec`` names a
+            version, or a rung other than ``spec`` names an app.
     """
     if rung not in RUNGS:
         raise ValueError(f'invalid rung: {rung!r}')
     if rung == 'spec' and version is not None:
         raise ValueError('a spec run has no version')
+    if app_id:
+        if rung != 'spec':
+            raise ValueError('only a spec run is started for an app')
+        return f'{rung}.{owner_id}.{address}{APP_SEPARATOR}{app_id}'
     key = (
         f'{rung}.{owner_id}.{caller_id or NO_CALLER}.{address}'
         if rung in CALLER_RUNGS
@@ -908,6 +925,13 @@ class TaskControl:
             the storage anchor.
         listing: The store listing of that version (``free`` on @spec and
             for a publication with no store block).
+        app_id: The app a ``@spec`` run was started for (the call's
+            ``appId``: attribution only, its grammar checked); '' for a run
+            started for no app, and on every published rung, where the
+            publication is what earns. It rides the trace owner and the
+            usage rows (``app_id``), is part of the index key and of the
+            usage key, and the run's ``developer_id`` is the app's
+            namespace. A control never changes its app.
         subscription_allowed_at: Monotonic time the caller's subscription to
             a paid listing was last confirmed (0.0 = never).
         task: The ONE engine this control holds. It may be an engine that
@@ -1065,6 +1089,10 @@ class TaskControl:
     # The store listing of that version (plan 8.4); free for a dev run
     listing: Listing = field(default_factory=Listing)
 
+    # The app a @spec run was started for: who the usage is attributed to
+    # beside the payer
+    app_id: str = ''
+
     # The ONE engine this control holds
     task: Optional['TaskEngine'] = None
 
@@ -1115,7 +1143,7 @@ class TaskControl:
     @property
     def index_key(self) -> str:
         """The owner-filtered index key a name resolves through (plan 7.5; see ``control_key``)."""
-        return control_key(self.rung, self.owner_id, self.address, self.caller_id, self.pinned_version)
+        return control_key(self.rung, self.owner_id, self.address, self.caller_id, self.pinned_version, self.app_id)
 
     @property
     def display_name(self) -> str:
@@ -1360,6 +1388,7 @@ class TaskControl:
             version=self.version,
             pinned=self.pinned,
             listing=self.listing,
+            app_id=self.app_id,
             ttl=self.ttl,
             trace_level=self.trace_level,
         )

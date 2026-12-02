@@ -523,6 +523,7 @@ class DataCommands(DAPConn):
             rung=control.rung or '',
             team=team,
             version=version,
+            app_id=control.app_id,
         )
 
     def _retire(self, control: 'TaskControl', record: OpenPipe, succeeded: bool) -> None:

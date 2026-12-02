@@ -620,7 +620,11 @@ def _picker_entry(row: Dict[str, Any], rung: str, team_name: str = '') -> Dict[s
     ``description``) with ``kind: 'pipe'``, the address in ``pipe`` and the
     rung that answers the caller for it; ``teamId``/``teamName`` on a
     ``@team`` entry. The display facts come from the row's snapshot; a row
-    without a name shows its registry name.
+    without a name shows its registry name. What the About of a pipe shows
+    rides along when the snapshot declares it: ``tagline``, and ``icon`` and
+    ``readme`` as the version's immutable URLs (``app_deploy.artifact_file_url``,
+    the builder every catalog row uses), each omitted when undeclared, as a
+    catalog row omits them.
 
     Args:
         row: The publish row (``publish_list`` shape).
@@ -630,7 +634,7 @@ def _picker_entry(row: Dict[str, Any], rung: str, team_name: str = '') -> Dict[s
     Returns:
         The entry.
     """
-    from ai.account.app_deploy import namespace_of
+    from ai.account.app_deploy import artifact_file_url, namespace_of
 
     pipe_name = _name_of(row)
     snapshot = row.get('snapshot') if isinstance(row.get('snapshot'), dict) else {}
@@ -644,11 +648,52 @@ def _picker_entry(row: Dict[str, Any], rung: str, team_name: str = '') -> Dict[s
         'rung': rung,
         'version': row.get('version'),
     }
+    if snapshot.get('tagline'):
+        entry['tagline'] = str(snapshot['tagline'])
+    # The snapshot names the files by path (the publish row's spelling, or the manifest's own)
+    if isinstance(row.get('version'), int):
+        for key, path_key in (('icon', 'iconPath'), ('readme', 'readmePath')):
+            url = artifact_file_url('pipe', pipe_name, row['version'], snapshot.get(path_key) or snapshot.get(key))
+            if url:
+                entry[key] = url
     if rung == 'team':
         team_id = str((row.get('audience') or {}).get('id') or '')
         entry['teamId'] = team_id
         entry['teamName'] = team_name or team_id
     return entry
+
+
+async def stamp_costs(account: Any, entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Put ``costPer1k`` on the catalog entries that have one, in ONE call for the whole list.
+
+    ``costPer1k`` is ``{tokens, cents, period}``: what 1,000 requests
+    through the name used in the last full month, and that at the floor price
+    of a token. The edition answers it (``AccountBase.catalog_costs``): OSS
+    has no billing and answers nothing; SaaS leaves out every name below its
+    thresholds, so most entries carry none. A decoration only: a failing
+    lookup is logged and the entries go out without it.
+
+    Args:
+        account: The account singleton.
+        entries: Catalog or picker entries (``id`` is the registry name); stamped in place.
+
+    Returns:
+        ``entries``.
+    """
+    names = [str(entry.get('id')) for entry in entries if entry.get('id')]
+    if not names:
+        return entries
+    try:
+        costs = await account.catalog_costs(names)
+    except Exception as exc:
+        debug(f'[pipe_deploy] catalog: no costs: {exc}')
+        return entries
+    for entry in entries:
+        cost = costs.get(entry.get('id')) if isinstance(costs, dict) else None
+        if cost:
+            entry['costPer1k'] = cost
+    return entries
 
 
 def _in_scope(endpoints: Optional[List[str]], pipe_name: str) -> bool:
@@ -738,7 +783,7 @@ async def own_pipe_publications(account: Any, account_info: 'AccountInfo') -> Li
             seen.add(pipe_name)
             group.append(_picker_entry(row, rung, team_names.get(team_id, '')))
         out.extend(sorted(group, key=lambda e: (e['name'].lower(), e['id'])))
-    return out
+    return await stamp_costs(account, out)
 
 
 async def search_public_pipes(account: Any, account_info: 'AccountInfo', search: str) -> List[Dict[str, Any]]:
@@ -789,7 +834,7 @@ async def search_public_pipes(account: Any, account_info: 'AccountInfo', search:
             continue
         seen.add(pipe_name)
         out.append(_picker_entry(row, 'public'))
-    return sorted(out, key=lambda e: (e['name'].lower(), e['id']))
+    return await stamp_costs(account, sorted(out, key=lambda e: (e['name'].lower(), e['id'])))
 
 
 # ==== The Catalog and the desktop (plan 9.1, Step 6b.4) ========================
@@ -964,7 +1009,8 @@ async def catalog_pipe_entries(account: Any, account_info: 'AccountInfo') -> Lis
         listed = pipe_catalog_entry(pipe_name, entry, rung)
         if listed is not None:
             out.append(listed)
-    return out
+    # One call for every agent of the Catalog (the edition keeps the answers for ten minutes)
+    return await stamp_costs(account, out)
 
 
 async def desktop_pipe_tiles(

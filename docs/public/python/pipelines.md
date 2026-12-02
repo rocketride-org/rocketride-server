@@ -37,7 +37,8 @@ owns the control it names (a control id you do not own is `permission_denied`).
 Beyond `filepath`/`pipeline`, `use()` accepts `source`, `threads`, `use_existing`,
 `args`, `ttl`, `pipelineTraceLevel` (trace verbosity for the
 [run log](/clients/python/logs)), `name` (a display name for the task), `env`
-(per-run variable overrides), and `token`, which overrides the pipeline-id segment
+(per-run variable overrides), `app_id` (the app the pipeline is run for, below),
+and `token`, which overrides the pipeline-id segment
 of the address (the pipeline's `project_id`). Pass the pipeline config **as-is** —
 the client sends it to the server, which resolves `${ROCKETRIDE_*}` variables from
 its merged environment. The config's `project_id` is **required**: a spec without
@@ -49,6 +50,23 @@ its run already finished cleanly before it was seen running, as a scan of a
 small folder does. A request source (webhook, chat, dropper, tools) whose run
 finished before it could take data raises with code `TASK_COMPLETED`, and a run
 that failed raises its own failure.
+
+**Running a pipeline for an app.** Code that runs an app's own pipeline passes
+the app's id as `app_id`: the full registry name, `developerId.slug`. It is
+attribution only: the server checks that the id is well formed
+(`TASK_INVALID_ARGUMENT` otherwise) and stamps the run's usage with it, and you
+pay for the run exactly as without it. The run lives in the **app's** namespace,
+so its `address` begins with the app's developer id and an organization with no
+developer id of its own can run a store app's pipeline. A control started for an
+app is that app's alone: `use_existing` attaches only inside the same app, and
+`get_task_token()` does not find it, so keep the control id or call `use()` again
+with the same `app_id`. `submit()` takes `app_id` for a spec the same way; a name
+call ignores it and lists `appId` in `ignored`.
+
+```python
+started = await client.use(pipeline=pipeline, use_existing=True, app_id='acme.brandy')
+# started['address'] == 'acme.<project_id>.<source>'
+```
 
 **One control per spec.** The server keys your control by `project_id` and the
 resolved configuration. A second `use()` of the same spec while the first is live

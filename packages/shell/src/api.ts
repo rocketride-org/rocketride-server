@@ -61,7 +61,7 @@ import { commonStyles } from './themes/styles';
 import { useShellConnection } from './connection/ConnectionContext';
 import { useShellApiKey } from './ops/hostOps';
 import { useAuthUser, useLogout } from './hooks/useAuthUser';
-import { useWorkspace } from './components/workspace/WorkspaceContext';
+import { useWorkspace, useOptionalWorkspace } from './components/workspace/WorkspaceContext';
 import { useClient } from './hooks/useClient';
 import { useShellEvent } from './hooks/useShellEvent';
 import { useSubscriptions } from './hooks/useSubscriptions';
@@ -435,6 +435,10 @@ export type { LaunchableEntry } from './modules/desktop/launch';
 // the desktop's tiles and the catalog picker both read (the stored value
 // stays the key; only the label changes).
 import { formatCategory } from './modules/desktop/formatCategory';
+// Whether the server withholds a subscription app's bundle from this account
+// (never subscribed, past due, canceled, first payment not made): the one
+// test the shell's load, its checkout gate and the catalog's action share.
+import { awaitsSubscription } from './util/appServing';
 
 export {
 	Button, StatusBadge, StatusDot, EmptyState, Banner, InputField,
@@ -767,6 +771,12 @@ export const shellApi = {
 	get switchAppRequestOf() { return switchAppRequestOf; },
 	// The label a person reads for a stored catalog category
 	get formatCategory() { return formatCategory; },
+	// The workspace context where there may be none: null outside a
+	// WorkspaceProvider (a host that mounts a tool with no workspace), where
+	// useWorkspace() throws. A hook, so it is never called inside try/catch.
+	get useOptionalWorkspace() { return useOptionalWorkspace; },
+	// Whether a subscription app's bundle is withheld until the account subscribes
+	get awaitsSubscription() { return awaitsSubscription; },
 } as const;
 
 // =============================================================================
@@ -817,6 +827,10 @@ export {
 	isAgent, switchAppRequestOf,
 	// The label a person reads for a stored catalog category
 	formatCategory,
+	// The workspace context where there may be none (null outside a WorkspaceProvider)
+	useOptionalWorkspace,
+	// Whether a subscription app's bundle is withheld until the account subscribes
+	awaitsSubscription,
 };
 
 /**
