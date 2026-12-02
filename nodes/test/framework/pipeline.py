@@ -118,9 +118,6 @@ def _parse_credential_env_var(env_var: str, provider: str) -> Optional[str]:
 # A node whose service declares a credential is not here: its key is its
 # connection's (``test.connection``), and its config holds none
 _LLM_MOCK_CREDENTIALS = {
-    'llm_xai': {'apikey': 'xai-mock-placeholder-for-tests'},
-    'llm_perplexity': {'apikey': 'sk-mock-placeholder-for-tests'},
-    'llm_deepseek': {'apikey': 'sk-mock-placeholder-for-tests'},
     'llm_bedrock': {'accessKey': 'mock-access-key', 'secretKey': 'mock-secret-key', 'region': 'us-east-1'},
     'llm_openai_api': {'apikey': 'sk-mock-placeholder-for-tests', 'model': 'mock-model'},
     'llm_gmi_cloud': {'apikey': 'sk-mock-placeholder-for-tests'},
