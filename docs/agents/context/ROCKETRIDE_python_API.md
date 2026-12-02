@@ -324,7 +324,7 @@ Start a RocketRide pipeline for processing data.
 
 #### Running a pipeline for an app (`app_id`)
 
-Code that runs an app's own pipeline passes the app's id, so the run is attributed to the app. It is attribution only: you pay for the run exactly as without it (your organization, you, your home team).
+Code that runs an app's own pipeline passes the app's id, so the run is attributed to the app. It is attribution only: you pay for the run exactly as without it (your organization, you, your home team). The Python client never adds the id itself, so pass it on every spec call made for an app. (A browser app on the shell gets it added by the TypeScript client the shell hands it.)
 
 ```python
 started = await client.use(pipeline=pipeline, use_existing=True, app_id='acme.brandy')

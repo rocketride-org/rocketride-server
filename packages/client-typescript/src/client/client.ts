@@ -1668,6 +1668,12 @@ export class RocketRideClient extends DAPClient {
 	 * it. A control started for an app is that app's alone: the same spec
 	 * without `appId`, or with another one, is another control.
 	 *
+	 * In an app on the shell the id is added for you: the client an app gets
+	 * from `useShellConnection()` or `useClient()` stamps the app's registry
+	 * name on a spec `use()` or `submit()` that sets no `appId` (a call's own
+	 * `appId` wins). A client from `getClient()`, and any client outside the
+	 * shell, adds nothing, so pass it yourself there.
+	 *
 	 * @param options - Pipeline execution options
 	 * @param options.token - Overrides the pipeline-id segment of the task address (the `project_id` of the spec): the run is addressed `developerId.<token>.source`. One segment of letters, digits, `_` and `-`. Not a credential, and NOT the value the result's `token` carries: the developer id and the owner come from the account
 	 * @param options.filepath - Path to a `.pipe` or JSON file containing pipeline configuration (Node.js only)
@@ -1678,7 +1684,7 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.args - Command line arguments to pass to pipeline
 	 * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
 	 * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set, captures every lane write and invoke call in the response under '_trace'.
-	 * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, `useWorkspace().activeAppId`). Omit it outside an app
+	 * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId`). Omit it outside an app
 	 *
 	 * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app
 	 * @throws Error if neither pipeline nor filepath is provided
@@ -1836,6 +1842,8 @@ export class RocketRideClient extends DAPClient {
 	 * run for, exactly as on `use()`: attribution only, the server runs the
 	 * spec in the app's namespace and stamps the usage with it; a named
 	 * pipeline's usage is attributed to its own publication, whoever calls it.
+	 * In an app on the shell, the app's client adds the app's `appId` to a
+	 * spec call that sets none, as on `use()`.
 	 * Data up to `SUBMIT_INLINE_MAX` bytes
 	 * travels inline in the one request; larger data, and every call with
 	 * `onSSE`, streams through a pipe on the control the server answered with.

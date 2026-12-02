@@ -328,16 +328,22 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
 - `pipelineTraceLevel?: 'none' | 'metadata' | 'summary' | 'full'` — when set, captures every lane write and invoke call in the response under `_trace`
 - `name?: string` — display name for the task (shown in dashboards); derived from the filename when `filepath` is used
 - `env?: Record<string, string>` — per-call substitution values merged over the client's filtered `ROCKETRIDE_*` environment (per-call values are not filtered)
-- `appId?: string` — the app this pipeline is run for: its registry name `developerId.slug` (see "Running a pipeline for an app" below). Omit it outside an app
+- `appId?: string` — the app this pipeline is run for: its registry name `developerId.slug` (see "Running a pipeline for an app" below; in an app on the shell, the app's client adds it). Omit it outside an app
 
 #### Running a pipeline for an app (`appId`)
 
-An app that runs its own pipeline passes its own id, so the run is attributed to the app. It is attribution only: you pay for the run exactly as without it (your organization, you, your home team).
+An app that runs its own pipeline runs it with its own id, so the run is attributed to the app. It is attribution only: you pay for the run exactly as without it (your organization, you, your home team).
+
+In an app on the shell the id is added for you. The client an app gets from `useShellConnection()` or `useClient()` stamps the app's registry name on a spec `use()` or `submit()` that sets no `appId` (a call's own `appId` wins; a name call is left alone). A client from `getClient()`, and any client outside the shell, adds nothing, so pass it yourself there:
 
 ```typescript
-// In an app on the shell, the id is the workspace's active app
+// Through the app's client: the id rides without being passed
+const { client } = useShellConnection();
+const { token } = await client.use({ pipeline, useExisting: true });
+
+// Through a client that is not the app's (getClient(), a Node script): pass it
 const { activeAppId } = useWorkspace();
-const { token } = await client.use({ pipeline, useExisting: true, appId: activeAppId });
+const again = await getClient()!.use({ pipeline, useExisting: true, appId: activeAppId });
 ```
 
 - The id is the full registry name (`acme.brandy`), never the bare slug. Anything else is refused with `TASK_INVALID_ARGUMENT` (`field: 'appId'`). The grammar is the only check: the server does not look the app up, so there is no permission or subscription to hold for it.

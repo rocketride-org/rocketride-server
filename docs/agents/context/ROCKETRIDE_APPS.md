@@ -1080,27 +1080,38 @@ build to import it directly:
 // The rsbuild config treats .pipe as JSON, and src/global.d.ts declares the
 // module type — both scaffolded for you.
 import summarizer from './summarizer.pipe';
-import { useShellConnection, useWorkspace } from 'shell';
+import { useShellConnection } from 'shell';
 
+// Your app's client: the run carries your app's id (appId) without you passing it
 const { client } = useShellConnection();
-const { activeAppId } = useWorkspace();
-const { token } = await client.use({ pipeline: summarizer, appId: activeAppId });
+const { token } = await client.use({ pipeline: summarizer });
 ```
 
-### Pass your app id: `appId`
+### Your app id: `appId`
 
-Every `use()` and every spec `submit()` your app makes passes the app's own id
-as `appId`. The shell adds nothing for you: the client is shared by every app
-on the page, so only your call knows which app it is made for.
+Every `use()` and every spec `submit()` your app makes carries the app's own id
+as `appId`, and the shell adds it for you. The client your components get from
+`useShellConnection()` or `useClient()` is your app's: on a spec call that sets
+no `appId` it adds your app's registry name. That holds in your sidebar and
+status bar too (the nodes you hand `AppLayout`). A call's own `appId` always
+wins.
 
-- **Where the id comes from.** `useWorkspace().activeAppId` is your app's
-  registry name, `<developerId>.<slug>` (`acme.brandy`), while your app is the
-  one on screen, which is when its components run. It is the deployed name, so
-  the same source deployed by two organizations passes two different ids, and
-  a dev preview passes the id of the organization developing it. Never
-  hard-code the slug from `AppDescriptor.ts`: a bare slug is refused
-  (`TASK_INVALID_ARGUMENT`, `field: 'appId'`). Outside React, read the id once
-  in your root component and hand it to the module that starts the pipeline.
+- **When you pass it yourself.** A client from `getClient()` or
+  `ConnectionManager.getInstance().getClient()` is the shared client itself and
+  adds nothing: it sees no React tree, so it cannot tell which app is calling.
+  Code that starts pipelines outside React either takes the client your root
+  component got from `useShellConnection()`, or passes
+  `appId: useWorkspace().activeAppId`, read once in your root component and
+  handed down.
+- **What the id is.** Your app's registry name, `<developerId>.<slug>`
+  (`acme.brandy`): the name the shell loaded it under. It is the deployed name,
+  so the same source deployed by two organizations runs under two ids, and a
+  dev preview runs under the id of the organization developing it. A preview by
+  an organization that has not claimed a developer id loads as `local.<slug>`,
+  which is never stamped: its runs need a developer id of the organization's
+  own, like any call made outside an app. Never hard-code the slug from
+  `AppDescriptor.ts`: a bare slug is refused (`TASK_INVALID_ARGUMENT`,
+  `field: 'appId'`).
 - **What it does.** It attributes the run's usage to your app: on RocketRide
   Cloud that is what pays your organization its usage share. It is
   attribution only. The server checks that the id is well formed and nothing
@@ -1111,16 +1122,17 @@ on the page, so only your call knows which app it is made for.
   whose organization has never claimed a developer id can run your app's
   pipeline. Without `appId` that same call is refused for the missing
   developer id, which is the usual reason a store app works for its author and
-  fails for its first customer.
+  fails for its first customer: check that every run goes through your app's
+  client or passes the id.
 - **Named pipelines need none.** `submit({ name })`, `send()` and `pipe()` on an
   address run a published pipeline, and its usage is attributed to that
-  publication, whoever calls it. An `appId` there is ignored (`submit` lists it
-  in `ignored`).
+  publication, whoever calls it. Your app's client leaves a name call alone, and
+  an `appId` passed there is ignored (`submit` lists it in `ignored`).
 - **One control per app.** A control started for your app is your app's alone:
-  `useExisting` attaches to it only when the call passes the same `appId`, and
-  `getTaskToken()` does not find it. Recover the control id after a reload by
-  calling `use({ pipeline, useExisting: true, appId })` again, which returns
-  the live control.
+  `useExisting` attaches to it only with the same `appId`, and `getTaskToken()`
+  does not find it. Recover the control id after a reload by calling
+  `use({ pipeline, useExisting: true })` again through your app's client, which
+  returns the live control.
 
 The browser has no filesystem — always pass `pipeline:` (the imported
 object), never `filepath:` (Node-only). Read

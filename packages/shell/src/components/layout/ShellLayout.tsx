@@ -46,6 +46,7 @@ import { AppErrorBoundary } from './AppErrorBoundary';
 import { OverlayManager, useOverlay } from './OverlayManager';
 import { HostChromeProvider, useHostChromeState } from './HostChromeContext';
 import { AppFrame } from './AppFrame';
+import { AppClientScope } from '../../connection/appClient';
 import RocketRideWordmark from '../../assets/icons/RocketRideWordmark';
 import Sidebar, { useHasSidebarContent } from './Sidebar';
 import SidebarWorkbench from './SidebarWorkbench';
@@ -843,13 +844,19 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 							// The reporter is bound to the DESCRIPTOR via appReporter
 							// (a first-party telemetryId alias, else its id), so a late
 							// event from a backgrounded app stamps its true emitter.
+							// The app scope is keyed by the id the app was LOADED under
+							// (its registry name for a deployed app): the descriptor
+							// carries only the slug. Inside it the shell client stamps
+							// that id on the app's spec runs (appClient.tsx).
 							<AppErrorBoundary key={activeAppId} appName={appName}>
 								<TelemetryProvider reporter={appReporter(activeAppId, activeApp, registeredAppIds)}>
-									<AppFrame
-										app={activeApp}
-										isConnected={isConnected}
-										identity={identity}
-									/>
+									<AppClientScope appId={activeAppId}>
+										<AppFrame
+											app={activeApp}
+											isConnected={isConnected}
+											identity={identity}
+										/>
+									</AppClientScope>
 								</TelemetryProvider>
 							</AppErrorBoundary>
 					) : devPending ? (
