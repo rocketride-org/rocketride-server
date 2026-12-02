@@ -39,6 +39,12 @@
  */
 const ARTIFACT_PATH_PREFIXES = ['/apps/', '/pipelines/'];
 
+/**
+ * The origin a URL's path is parsed onto: fixed and never fetched, so "stays
+ * on it" means "names no host of its own".
+ */
+const ARTIFACT_STAND_IN_ORIGIN = 'http://artifact.invalid';
+
 /** The page origin, when there is one (tests and SSR have none). */
 export function pageOrigin(): string | undefined {
 	const origin = typeof window !== 'undefined' ? window.location?.origin : undefined;
@@ -49,31 +55,41 @@ export function pageOrigin(): string | undefined {
  * Tells whether a URL is an artifact path on THIS origin: path-only under
  * one of the artifact prefixes, or absolute on the page origin under one.
  *
- * The path is judged as the browser will fetch it: dot segments resolved (also
- * written `%2e`, or with a backslash for the slash), so `/apps/../x` is `/x`
- * and is not admitted. A raw prefix test admitted it.
+ * The URL is judged as the browser will fetch it, by parsing it, never by its
+ * raw text: its ORIGIN must be the page's (a path-only URL resolves onto the
+ * page), and its path, dot segments resolved, must sit under an artifact
+ * prefix. So `/apps/../x` (the path `/x`) and `/<tab>/tracker.example/apps/x`
+ * (the parser drops the tab and reads a host) are refused: a raw prefix test
+ * admitted both.
  *
  * @param url - The (already resolved) URL.
  * @returns True when the artifact rule admits it.
  */
 export function isArtifactUrl(url: string): boolean {
-	// Step 1: the path, from a path-only URL or an absolute one on the page origin
-	let path: string;
-	if (url.startsWith('/') && !url.startsWith('//') && !url.startsWith('/\\')) {
-		path = url;
-	} else {
-		const origin = pageOrigin();
-		if (!origin || !url.startsWith(`${origin}/`)) return false;
-		path = url.slice(origin.length);
-	}
-	// Step 2: the path as fetched, then the prefix
-	let fetched: string;
+	// Step 1: an absolute URL on the page's own origin is judged by what follows it. Compared as
+	// text, so a page whose origin the parser calls opaque (a VS Code webview's own scheme) works
+	const page = pageOrigin();
+	const rest = page && url.startsWith(`${page}/`) ? url.slice(page.length) : url;
+	// Step 2: the rest is relative only. One that parses as a URL on its own names its own
+	// scheme and host (the stand-in's too, written out in any case) and is refused
 	try {
-		fetched = new URL(path, 'http://artifact.invalid').pathname;
+		new URL(rest);
+		return false;
+	} catch {
+		// relative: judged below
+	}
+	// Step 3: parse the rest as the browser does, onto a fixed stand-in origin: anything that
+	// names another host (however its slashes, tabs or backslashes are written), or another
+	// scheme, leaves that origin and is refused
+	let parsed: URL;
+	try {
+		parsed = new URL(rest, `${ARTIFACT_STAND_IN_ORIGIN}/`);
 	} catch {
 		return false;
 	}
-	return ARTIFACT_PATH_PREFIXES.some((prefix) => fetched.startsWith(prefix));
+	if (parsed.origin !== ARTIFACT_STAND_IN_ORIGIN) return false;
+	// Step 4: the path as fetched, dot segments resolved, then the prefix
+	return ARTIFACT_PATH_PREFIXES.some((prefix) => parsed.pathname.startsWith(prefix));
 }
 
 /**

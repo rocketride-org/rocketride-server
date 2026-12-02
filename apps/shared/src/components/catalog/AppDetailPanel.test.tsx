@@ -72,3 +72,11 @@ test('an image path that climbs out of /apps/ is refused', () => {
 	assert.doesNotMatch(html, /<img\b/);
 	assert.match(html, />escape<\/span>/);
 });
+
+test("a raw <img> whose path hides another host behind a tab is refused, not fetched from that host", () => {
+	// The parser drops the tab and reads //tracker.example as the host; the browser would fetch from it
+	const html = panelReadme('<img src="/\t/tracker.example/apps/p.png" alt="tab">');
+	assert.doesNotMatch(html, /<img\b/);
+	assert.doesNotMatch(html, /tracker\.example/);
+	assert.match(html, />tab<\/span>/);
+});

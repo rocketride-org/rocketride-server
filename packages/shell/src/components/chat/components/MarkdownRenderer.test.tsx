@@ -271,6 +271,16 @@ test('readmeImageAllowed: our artifact store or an inline data:image, nothing el
 		'/apps/%2e%2e/x.png',
 		'/apps/..\\x.png',
 		'/\\tracker.example/apps/x.png',
+		// A tab or newline the parser drops, leaving another host's authority
+		'/\t/tracker.example/apps/x.png',
+		'/\n/tracker.example/apps/x.png',
+		'https://tracker.example/apps/x.png',
+		'http://artifact.invalid.tracker.example/apps/x.png',
+		'data:/apps/x.png',
+		'javascript:/apps/x.png',
+		// The stand-in origin written out in full: relative only
+		'http://artifact.invalid/apps/x.png',
+		'HTTP://ARTIFACT.INVALID/apps/x.png',
 		'data:text/html,x',
 		'',
 		undefined,
