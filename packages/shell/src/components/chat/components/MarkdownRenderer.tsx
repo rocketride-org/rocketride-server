@@ -11,6 +11,10 @@ import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import { ChartRenderer } from './ChartRenderer';
+import { isArtifactUrl, pageOrigin, readmeImageAllowed } from '../../../util/artifactUrl';
+
+// The README image rule lives with the artifact-path check; re-exported here for its callers
+export { readmeImageAllowed };
 
 const S = {
 	wrapper: {
@@ -126,36 +130,6 @@ interface HastNodeLike {
 /** A URL that names a scheme (`https:`, `data:`, `javascript:`, ...). */
 const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
-/**
- * The same-origin paths the renderer admits beyond http(s) and data:image —
- * the server's versioned artifact routes, where a store README's icon and
- * images live (`/apps/<id>/v<N>/...`, `/pipelines/<id>/v<N>/...`). The
- * entitlement cookie the shell primes rides those fetches.
- */
-const ARTIFACT_PATH_PREFIXES = ['/apps/', '/pipelines/'];
-
-/** The page origin, when there is one (tests and SSR have none). */
-function pageOrigin(): string | undefined {
-	const origin = typeof window !== 'undefined' ? window.location?.origin : undefined;
-	return origin && origin !== 'null' ? origin : undefined;
-}
-
-/**
- * Tells whether a URL is an artifact path on THIS origin: path-only under
- * one of the artifact prefixes, or absolute on the page origin under one.
- *
- * @param url - The (already resolved) URL.
- * @returns True when the artifact rule admits it.
- */
-function isArtifactUrl(url: string): boolean {
-	// Step 1: a path-only URL under an artifact prefix
-	if (ARTIFACT_PATH_PREFIXES.some((prefix) => url.startsWith(prefix))) return true;
-	// Step 2: an absolute URL on the page origin under an artifact prefix
-	const origin = pageOrigin();
-	if (!origin || !url.startsWith(origin)) return false;
-	const path = url.slice(origin.length);
-	return ARTIFACT_PATH_PREFIXES.some((prefix) => path.startsWith(prefix));
-}
 
 /**
  * Resolves a relative URL against the renderer's base URL with `new URL(rel,
@@ -271,6 +245,7 @@ const BlockedImage = ({ alt }: any) => (
 	</span>
 );
 
+
 export interface MarkdownRendererProps {
 	content: string;
 	/**
@@ -292,9 +267,16 @@ export interface MarkdownRendererProps {
 	 * a code block keeps its typeface but not its size.
 	 */
 	inheritText?: boolean;
+	/**
+	 * A document a third party published (a store listing's README): its HTML
+	 * renders sanitized, but an image loads only from our artifact store or as
+	 * an inline data:image (any other shows its alt text), and html blocks show
+	 * as code. Charts still draw. `untrusted`, when also set, wins.
+	 */
+	readme?: boolean;
 }
 
-export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, baseUrl, untrusted = false, inheritText = false }) => (
+export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, baseUrl, untrusted = false, inheritText = false, readme = false }) => (
 	<div style={inheritText ? S.wrapperInherit : S.wrapper}>
 		<ReactMarkdown
 			remarkPlugins={[remarkGfm]}
@@ -314,7 +296,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, bas
 					const lang = match?.[1];
 					const code = String(children).replace(/\n$/, '');
 
-					if (!inline && lang === 'html' && !untrusted) {
+					if (!inline && lang === 'html' && !untrusted && !readme) {
 						const isDoc = code.trim().startsWith('<!DOCTYPE') || code.trim().startsWith('<html');
 						return <iframe srcDoc={isDoc ? code : HTML_WRAPPER(code)} sandbox="allow-scripts" title="Rendered HTML" style={S.iframe} />;
 					}
@@ -359,6 +341,14 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, bas
 				ul:({ children }: any) => <ul style={{ margin: '6px 0', paddingLeft: 20 }}>{children}</ul>,
 				ol: ({ children }: any) => <ol style={{ margin: '6px 0', paddingLeft: 20 }}>{children}</ol>,
 				p: ({ children }: any) => <p style={inheritText ? S.paragraphInherit : S.paragraph}>{children}</p>,
+				// A published document: images from our artifact store or inline only. A <source>
+				// is dropped (a srcset's candidates are not vetted one by one), so a <picture>
+				// falls back to its checked <img>.
+				...(readme && {
+					img: ({ node: _node, src, alt, ...rest }: React.ImgHTMLAttributes<HTMLImageElement> & { node?: unknown }) =>
+						readmeImageAllowed(typeof src === 'string' ? src : undefined) ? <img {...rest} src={src} alt={alt} style={S.image} /> : <BlockedImage alt={alt} />,
+					source: () => null,
+				}),
 				// Last, so no img renderer above can take its place in untrusted mode.
 				...(untrusted && { img: BlockedImage }),
 			}}

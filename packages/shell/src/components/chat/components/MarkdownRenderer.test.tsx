@@ -15,7 +15,7 @@ import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { stripFunctionStrings } from './ChartRenderer';
-import { MarkdownRenderer } from './MarkdownRenderer';
+import { MarkdownRenderer, readmeImageAllowed } from './MarkdownRenderer';
 
 const README_URL = '/pipelines/acme.docBrain/v3/README.md';
 
@@ -251,4 +251,69 @@ test('default: raw HTML, images, and chartjs blocks still render', () => {
 	assert.match(html, /<b>bold<\/b>/);
 	assert.match(html, /<img\b[^>]*src="http:\/\/example\.test\/cat\.png"/);
 	assert.match(html, /<canvas\b/i);
+});
+
+// =============================================================================
+// README MODE (R259): a third party's published document
+// =============================================================================
+
+test('readmeImageAllowed: our artifact store or an inline data:image, nothing else', () => {
+	for (const src of ['/apps/acme.brandy/v1/shot.png', '/pipelines/acme.docs/v3/a.png', '/apps/a/v1/../v2/b.png', 'data:image/png;base64,QUJD']) {
+		assert.equal(readmeImageAllowed(src), true, src);
+	}
+	for (const src of [
+		'https://tracker.example/pixel.png',
+		'//tracker.example/apps/x.png',
+		'/settings/x.png',
+		// A dot segment that climbs out of the artifact routes, however it is spelled
+		'/apps/../x.png',
+		'/pipelines/../../x.png',
+		'/apps/%2e%2e/x.png',
+		'/apps/..\\x.png',
+		'/\\tracker.example/apps/x.png',
+		'data:text/html,x',
+		'',
+		undefined,
+	]) {
+		assert.equal(readmeImageAllowed(src), false, String(src));
+	}
+});
+
+test('readme: a remote image shows as its alt text; artifact and inline images render', () => {
+	const html = renderToStaticMarkup(
+		<MarkdownRenderer readme content={'![remote](https://tracker.example/p.png)\n\n![shot](./shot.png)\n\n![inline](data:image/png;base64,QUJD)'} baseUrl={README_URL} />,
+	);
+	assert.doesNotMatch(html, /tracker\.example/);
+	assert.match(html, /<span\b[^>]*title="Image not loaded"[^>]*>remote<\/span>/);
+	assert.match(html, /<img\b[^>]*src="\/pipelines\/acme\.docBrain\/v3\/shot\.png"/);
+	assert.match(html, /<img\b[^>]*src="data:image\/png;base64,QUJD"/);
+});
+
+test('readme: a <picture> with a remote srcset falls back to its checked <img>', () => {
+	const html = renderToStaticMarkup(
+		<MarkdownRenderer readme content={'<picture><source srcset="https://tracker.example/a.webp"><img src="/apps/a/v1/a.png" alt="pic"></picture>'} />,
+	);
+	assert.doesNotMatch(html, /<source\b|srcset|tracker\.example/i);
+	assert.match(html, /<img\b[^>]*src="\/apps\/a\/v1\/a\.png"/);
+});
+
+test('readme: an image path that climbs out of /apps/ is refused, as is a link that does', () => {
+	const html = renderToStaticMarkup(<MarkdownRenderer readme content={'![escape](/apps/../x.png)\n\n[esc](/apps/../settings)'} />);
+	assert.doesNotMatch(html, /<img\b/);
+	assert.match(html, />escape<\/span>/);
+	assert.doesNotMatch(html, /href="\/apps\/\.\./);
+	assert.match(html, />esc</);
+});
+
+test('readme: its HTML renders sanitized, an html block shows as code, and a chart still draws', () => {
+	const html = renderToStaticMarkup(<MarkdownRenderer readme content={`<b>bold</b>\n\n\`\`\`html\n<p>x</p>\n\`\`\`\n\n${CHART}`} />);
+	assert.match(html, /<b>bold<\/b>/);
+	assert.doesNotMatch(html, /<iframe\b/i);
+	assert.match(html, /<canvas\b/i);
+});
+
+test('readme with untrusted: untrusted wins, so even an artifact image is held back', () => {
+	const html = renderToStaticMarkup(<MarkdownRenderer readme untrusted content={'![shot](/apps/a/v1/a.png)\n\n<b>bold</b>'} />);
+	assert.doesNotMatch(html, /<img\b|<b>/);
+	assert.match(html, />shot<\/span>/);
 });

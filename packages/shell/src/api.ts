@@ -413,6 +413,7 @@ import { ChatView } from './components/chat/ChatView';
 import { MessageList } from './components/chat/components/MessageList';
 import { ChatInputField } from './components/chat/components/ChatInputField';
 import { MarkdownRenderer } from './components/chat/components/MarkdownRenderer';
+import { readmeImageAllowed } from './util/artifactUrl';
 import { useChatMessages } from './components/chat/hooks/useChatMessages';
 import { ConnectionCard, ConnectionCardAdd } from './components/connection-card/ConnectionCard';
 import { ConnectionManagerView } from './components/connection-manager/ConnectionManagerView';
@@ -855,6 +856,7 @@ export const shellApi = {
 	get validationProblemFromResponse() { return validationProblemFromResponse; },
 	get PUBLIC_NAME_PATTERN() { return PUBLIC_NAME_PATTERN; },
 	get publicNameProblem() { return publicNameProblem; },
+	get readmeImageAllowed() { return readmeImageAllowed; },
 } as const;
 
 // =============================================================================
@@ -909,6 +911,8 @@ export {
 	useOptionalWorkspace,
 	// Whether a subscription app's bundle is withheld until the account subscribes
 	awaitsSubscription,
+	// Whether a published document's image may load (our artifact store or an inline data:image)
+	readmeImageAllowed,
 };
 
 /**
