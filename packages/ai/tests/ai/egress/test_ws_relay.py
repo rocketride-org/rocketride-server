@@ -49,7 +49,7 @@ from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
 from ai.egress.label import Label
 from ai.egress.ws_relay import install_websocket_relay, sendable_close_code
 
-from .types_fixture import bearer, kind, types_of
+from .types_fixture import bearer, kind, login, types_of
 
 HEX = '0123456789abcdef0123456789abcdef'
 OTHER = 'fedcba9876543210fedcba9876543210'
@@ -172,6 +172,8 @@ def stack():
 
     types = types_of(
         realtime=bearer(),
+        # a database login (E6): reached through its protocol's listener, never a WebSocket path
+        postgres=login('postgres'),
         # the same API, its connect URL held to one path
         locked=bearer(allow=[{'url': '^/v1/realtime$', 'method': 'GET'}]),
         # the same API, its connect URL refused: what a decoded path would slip past
@@ -572,6 +574,16 @@ def test_a_frame_grant_whose_targets_a_deny_rule_names_closes_the_socket_unsent(
                 ws.receive_text()
     assert (closed.value.code, closed.value.reason) == (1008, 'request_not_allowed')
     assert frames == []
+
+
+def test_a_database_login_type_is_refused_at_the_handshake(stack):
+    # Closed before it is accepted (reason login_type), which httpx-ws sees as
+    # a refused upgrade; the HTTP relay's test pins the code and its place first
+    with httpx.Client() as client:
+        with pytest.raises(WebSocketUpgradeError) as refused:
+            with connect_ws(f'{stack["proxy"]}/ws/postgres/anything', client, headers=_hooks()) as ws:
+                ws.receive_text()
+    assert refused.value.response.status_code == 403
 
 
 # a path outside the deny rule, and one inside its prefix naming a target the grant does not hold

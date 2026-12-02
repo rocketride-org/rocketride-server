@@ -3668,6 +3668,8 @@ class TaskServer(DAPBase):
                 ports=settings.get('ports') or None,
                 meter=self._egress_meter,
                 allow_private=allow_private,
+                # On the hosted server a database on a public host is reached over verify-full TLS only (E6, R75)
+                hosted=_is_saas_engine(),
             )
             service.start()
         except Exception as e:

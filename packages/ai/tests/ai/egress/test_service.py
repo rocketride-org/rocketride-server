@@ -34,7 +34,9 @@ from __future__ import annotations
 
 import json
 import socket
+import struct
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -48,7 +50,7 @@ from ai.egress.identity import Grant
 from ai.egress.label import Label
 from ai.egress.service import EgressService
 
-from .types_fixture import bearer, types_of
+from .types_fixture import bearer, login, types_of
 
 CONTROL = '0123456789abcdef0123456789abcdef'
 CONTROL_ID = f'=control/{CONTROL}'
@@ -350,8 +352,14 @@ def test_a_configured_port_is_used_as_is():
 
 
 def test_a_port_for_a_listener_the_service_does_not_open_is_refused():
-    with pytest.raises(ValueError, match='postgres'):
-        EgressService(holds=lambda engine, control: False, ports={'postgres': 7481})
+    # redis is a login-lane protocol the proxy has no terminator for yet
+    with pytest.raises(ValueError, match='redis'):
+        EgressService(holds=lambda engine, control: False, ports={'redis': 7481})
+
+
+def test_a_login_lane_listener_takes_a_configured_port():
+    service = EgressService(holds=lambda engine, control: False, ports={'postgres': 0, 'mysql': 0, 'mariadb': 0})
+    assert service._configured['postgres'] == 0
 
 
 def test_the_task_file_block_round_trips(stack):
@@ -432,5 +440,65 @@ def test_a_value_for_a_declared_type_the_proxy_cannot_serve_says_why():
     try:
         with pytest.raises(ValueError, match='aws-sigv4'):
             service.credential_value(CONTROL_ID, 'store_1', 's3')
+    finally:
+        service.stop()
+
+
+# ==== The login lane (E6) =============================================================
+
+#: Two login types beside an HTTP one: their protocols' listeners open, mariadb's does not
+LOGIN_TYPES = types_of(openai=bearer(), postgres=login('postgres'), mysql=login('mysql'))
+
+
+def test_a_served_login_type_opens_its_protocols_listener_and_its_credential_names_it():
+    service = EgressService(holds=lambda engine, control: True, types=LOGIN_TYPES, allow_private=True, workers=1)
+    service.start()
+    try:
+        ports = service.ports
+        assert {'http', 'connect', 'postgres', 'mysql'} <= set(ports) and 'mariadb' not in ports
+        label = Label.for_control(CONTROL_ID, 'db_node', ('write',))
+        assert service.credential_value(CONTROL_ID, 'db_node', 'postgres', ('write',)) == {
+            'node': 'db_node',
+            'control': CONTROL_ID,
+            'url': '',
+            'host': '127.0.0.1',
+            'port': ports['postgres'],
+            'user': f'postgres/{label}',
+            'verify': None,
+            'scopes': ['write'],
+            'protocol': 'postgres',
+            'type': 'postgres',
+        }
+        # The listener is the Postgres terminator: an SSLRequest is answered N (loopback is plain)
+        with socket.create_connection(('127.0.0.1', ports['postgres']), timeout=5) as sock:
+            sock.sendall(struct.pack('!II', 8, 80877103))
+            assert sock.recv(1) == b'N'
+        # And mysql's greets first, as a MySQL server
+        with socket.create_connection(('127.0.0.1', ports['mysql']), timeout=5) as sock:
+            assert b'8.0.40-rocketride-login' in sock.recv(256)
+    finally:
+        service.stop()
+
+
+def test_revoking_an_engine_and_forgetting_a_control_cut_their_open_database_sessions():
+    class Writer:
+        # A writer the lane tracks in its sets (hashed by identity), recording an abort
+        def __init__(self):
+            self.transport = SimpleNamespace(aborted=False, is_closing=lambda: False)
+            self.transport.abort = lambda: setattr(self.transport, 'aborted', True)
+
+    writer = Writer
+
+    service = EgressService(holds=lambda engine, control: True, types=LOGIN_TYPES, allow_private=True, workers=1)
+    service.start()
+    try:
+        mine, theirs = (writer(), writer()), (writer(),)
+        service._lane.track('e1', CONTROL_ID, *mine)
+        service._lane.track('e2', '=control/other', *theirs)
+
+        service.revoke_engine('e1')
+        assert all(w.transport.aborted for w in mine) and not theirs[0].transport.aborted
+        service.forget_control('=control/other')
+        assert theirs[0].transport.aborted and service._lane.open_sessions() == 0
     finally:
         service.stop()

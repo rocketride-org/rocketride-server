@@ -108,6 +108,7 @@ from ai.egress.keyring import AccountRef, keyring_backend
 from ai.egress.label import CONTROL_ID_PREFIX, Label, LabelError
 from ai.egress.origins import origin_problem
 from ai.egress.rules import RuleError, compile_pattern, target_refusal, usable_target
+from ai.egress.login.lane import LOGIN_TIER_REFUSAL, LOGIN_TIERS
 
 from .pipeline import PLACEHOLDER
 from .types import TaskError
@@ -232,11 +233,16 @@ class CredentialDecl:
         rule: What the type's scopes field takes, which every target the
             node's config names must fit; None when the type has no scopes
             field or the declaration was built without its type.
+        login: True for a login type (a database: postgres, mysql, mariadb),
+            whose scopes list holds the tiers read and write beside
+            the databases it allows, so no database may be named as a tier.
     """
 
     type: str
     scopes: Tuple[Scope, ...] = ()
     rule: Optional[ScopeRule] = field(default=None, compare=False)
+    # A login type (E6): its tier names and its databases share one scopes list
+    login: bool = field(default=False, compare=False)
 
 
 def _short_name(value: Any, what: str) -> str:
@@ -453,7 +459,8 @@ def credential_decl(
         if schema is not None:
             _check_field(field, schema, needs_enum=[value for value, _ in pairs])
         scopes.append(ScopeMap(field, tuple(pairs)))
-    return CredentialDecl(kind, tuple(scopes), rule)
+    login = bool(getattr(table.get(kind), 'protocol', None))
+    return CredentialDecl(kind, tuple(scopes), rule, login)
 
 
 def service_credential(provider: str) -> Optional[CredentialDecl]:
@@ -702,6 +709,10 @@ def node_scopes(
                 # keyring's one message, never later as access no connection gets
                 if not all(usable_target(name) for name in found):
                     raise refuse(target_refusal(scope.field))
+                # A login type's tiers and databases share one scopes list (E6
+                # D1): a database named as a tier would grant that tier too
+                if decl.login and any(name in LOGIN_TIERS for name in found):
+                    raise refuse(f'{scope.field}: {LOGIN_TIER_REFUSAL}')
                 if decl.rule is not None and not all(decl.rule.takes(name) for name in found):
                     raise refuse(f'{scope.field} holds a value a {decl.type} connection cannot allow')
                 into = targets

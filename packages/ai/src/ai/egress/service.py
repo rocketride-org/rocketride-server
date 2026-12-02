@@ -64,11 +64,13 @@ from .core import DEFAULT_WORKERS, ProxyCore, ProxyCoreError
 from .http_relay import Meter, create_http_app, create_upstream_client
 from .identity import CachedIdentity
 from .label import Label
+from .login.lane import SERVED_PROTOCOLS, LoginLane
 from .task_identity import AccountStore, Holds, TaskIdentity
 from .ws_relay import install_websocket_relay
 
 #: The listeners this service opens; a configured port is used as is, else the system picks one.
-LISTENERS = ('http', 'connect')
+#: A login-lane listener (postgres, mysql, mariadb) opens only when a served type speaks its protocol.
+LISTENERS = ('http', 'connect', *SERVED_PROTOCOLS)
 
 #: Seconds a grant or an engine's recognition is kept (plan §2: a decrypted key
 #: sits in memory for at most 60 s).
@@ -111,6 +113,26 @@ def _engine_host(host: str) -> str:
     return host
 
 
+def _terminator(protocol: str, lane: LoginLane) -> Any:
+    """
+    The terminator a login-lane listener runs: its ``handle(reader, writer)`` serves each connection.
+
+    Args:
+        protocol: One of :data:`SERVED_PROTOCOLS`.
+        lane: The lane its logins are checked by.
+
+    Returns:
+        The terminator.
+    """
+    if protocol == 'postgres':
+        from .login.postgres import PostgresTerminator
+
+        return PostgresTerminator(lane)
+    from .login.mysql import MySqlTerminator
+
+    return MySqlTerminator(lane, flavor=protocol)
+
+
 class EgressService:
     """The egress proxy as the server runs it: listeners, identity and engine tokens."""
 
@@ -125,6 +147,7 @@ class EgressService:
         workers: int = DEFAULT_WORKERS,
         meter: Optional[Meter] = None,
         allow_private: bool = False,
+        hosted: bool = False,
     ) -> None:
         """
         Args:
@@ -148,6 +171,9 @@ class EgressService:
                 workspace's doors allow it. Off, every upstream is a public
                 address reached over TLS. Link-local and metadata addresses
                 are refused either way.
+            hosted: True on the hosted server: the login lane reaches a public
+                database over ``verify-full`` TLS only, whatever the connection's
+                ``sslmode`` says (R75).
 
         Raises:
             ValueError: ``ports`` names a listener this service does not open,
@@ -161,6 +187,7 @@ class EgressService:
 
         self._types = types if types is not None else credential_types()
         self._allow_private = allow_private
+        self._hosted = hosted
         self._host = host
         # Checked here, so a bad setting is a proxy that does not start (the
         # server logs it), not one whose every engine request gets a 401
@@ -181,6 +208,7 @@ class EgressService:
         self._clients: Tuple[httpx.AsyncClient, ...] = ()
         self._ports: Dict[str, int] = {}
         self._sweeper: Optional[asyncio.Task] = None
+        self._lane: Optional[LoginLane] = None
 
     # ==== Lifecycle ===================================================================
 
@@ -231,10 +259,31 @@ class EgressService:
                 # policy until E8 wires each org's own
                 handler = connect_handler(identity=self._identity, policy=DefaultPolicy())
                 connect = core.add_tcp_listener('connect', handler, self._host, self._configured['connect'])
+
+                # Step 5: the login lane (E6): one listener per protocol a served
+                # login type speaks, each with its terminator
+                lane = self._lane = LoginLane(
+                    self._identity, self._types, allow_private=self._allow_private, hosted=self._hosted
+                )
+                logins = {}
+                for protocol in self._login_protocols():
+                    terminator = _terminator(protocol, lane)
+                    logins[protocol] = core.add_tcp_listener(
+                        protocol, terminator.handle, self._host, self._configured[protocol]
+                    )
             except BaseException:
                 self._shutdown()
                 raise
-            self._ports = {'http': http.port, 'connect': connect.port}
+            self._ports = {
+                'http': http.port,
+                'connect': connect.port,
+                **{protocol: listener.port for protocol, listener in logins.items()},
+            }
+
+    def _login_protocols(self) -> Tuple[str, ...]:
+        """The login-lane protocols a served credential type speaks, in :data:`SERVED_PROTOCOLS` order."""
+        spoken = {getattr(ctype, 'protocol', None) for ctype in self._types}
+        return tuple(protocol for protocol in SERVED_PROTOCOLS if protocol in spoken)
 
     def stop(self) -> None:
         """Close the upstream clients and stop the proxy. Safe to call twice, or before start."""
@@ -245,7 +294,7 @@ class EgressService:
         """Close the clients, then stop the core; the caller holds the lifecycle lock."""
         # Step 1: nothing running
         core, clients, sweeper = self._core, self._clients, self._sweeper
-        self._core, self._clients, self._ports, self._sweeper = None, (), {}, None
+        self._core, self._clients, self._ports, self._sweeper, self._lane = None, (), {}, None, None
         if core is None:
             return
 
@@ -312,9 +361,11 @@ class EgressService:
         Args:
             engine_id: The engine's id.
         """
-        # The table first, then the cache, for the reason in register_engine
+        # The table first, then the cache, for the reason in register_engine;
+        # then the engine's open database sessions, cut on the proxy's loop
         self._tasks.revoke(engine_id)
         self._on_proxy_loop(self._identity.forget_engine, engine_id)
+        self._on_proxy_loop(self._close_sessions, 'engine', engine_id)
 
     def forget_control(self, control_id: str) -> None:
         """
@@ -323,10 +374,30 @@ class EgressService:
         The server calls it when the control releases its engine or its
         accounts change.
 
+        Its open database sessions on the login lane are cut too (E6): a
+        released hold or a changed account must not keep a login it no longer has.
+
         Args:
             control_id: The control's id (``=control/<hex>``).
         """
         self._on_proxy_loop(self._identity.forget_control, control_id)
+        self._on_proxy_loop(self._close_sessions, 'control', control_id)
+
+    def _close_sessions(self, kind: str, key: str) -> None:
+        """
+        Cut the login lane's open sessions of one engine or control, on the proxy's loop.
+
+        Args:
+            kind: ``engine`` or ``control``.
+            key: The engine's or the control's id.
+        """
+        lane = self._lane
+        if lane is None:
+            return
+        if kind == 'engine':
+            lane.close_engine(key)
+        else:
+            lane.close_control(key)
 
     def task_file_block(self, token: str, runtime: str = 'spawn') -> Dict[str, Any]:
         """
@@ -372,9 +443,11 @@ class EgressService:
             ``{node, control, url, host, port, user, verify, scopes}``:
             ``url`` is the proxy's ``/h/<type>`` path with the type's
             client base; ``host`` and ``port`` the HTTP listener; ``user`` is
-            empty until the login lane (E6) names a database login; ``verify``
-            is None, since the hop under spawn is plain loopback (under k8s it
-            will be the CA bundle's path).
+            empty; ``verify`` is None, since the hop under spawn is plain
+            loopback (under k8s it will be the CA bundle's path). For a login
+            type (E6) instead ``{node, control, url: '', host, port, user,
+            verify: None, scopes, protocol, type}``: ``host`` and ``port`` the
+            protocol's listener, ``user`` the login ``<type>/<label>``.
 
         Raises:
             LabelError: The control id, the node id or a scope name cannot be
@@ -393,8 +466,29 @@ class EgressService:
             refusal = self._types.refusal(provider)
             raise ValueError(refusal or f'The egress proxy knows no {provider!r} credential type')
 
-        # Step 2: where an engine of this runtime reaches the HTTP listener
+        # Step 2: a login type (E6): the driver logs in at its protocol's
+        # listener as <type>/<label>; the proxy logs in upstream for it
         host, ports = self._reach(runtime)
+        protocol = getattr(entry, 'protocol', None)
+        if protocol:
+            port = ports.get(protocol)
+            if port is None:
+                raise ValueError(f'The egress proxy has no {protocol} listener for {provider!r} connections')
+            label = Label.for_control(control_id, node_id, scopes)
+            return {
+                'node': node_id,
+                'control': control_id,
+                'url': '',
+                'host': host,
+                'port': port,
+                'user': f'{provider}/{label}',
+                'verify': None,
+                'scopes': list(scopes),
+                'protocol': protocol,
+                'type': provider,
+            }
+
+        # Step 3: where an engine of this runtime reaches the HTTP listener
         port = ports['http']
         authority = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
         return {

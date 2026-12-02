@@ -233,6 +233,10 @@ def install_websocket_relay(
         if provider is None:
             await websocket.close(code=POLICY_VIOLATION, reason='unknown provider')
             return
+        # A database login (E6) has no WebSocket upstream: its driver logs in at its protocol's listener
+        if getattr(provider, 'protocol', None):
+            await websocket.close(code=POLICY_VIOLATION, reason='login_type')
+            return
 
         # Step 2: the path, taken raw as the HTTP lane takes it, and never the
         # decoded one: that would turn a %2F into a segment break, and a %3F

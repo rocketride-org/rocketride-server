@@ -113,6 +113,129 @@ async def test_a_revoked_token_is_refused_and_other_engines_keep_theirs():
     assert await identity.engine_for('token-of-e2', '127.0.0.1') == EngineRef('e2')
 
 
+# ==== Engines by a digest check (the login lane's MySQL proof) ========================
+
+
+def _is(token):
+    """A check that passes the digest of ``token`` only, in constant time."""
+    import hashlib
+    import hmac
+
+    want = hashlib.sha256(token.encode()).digest()
+    return lambda digest: hmac.compare_digest(digest, want)
+
+
+async def test_the_one_engine_whose_digest_passes_the_check_is_the_caller():
+    identity = _identity()
+    identity.register('e2', 'token-of-e2')
+    assert await identity.engine_matching('127.0.0.1', _is(TOKEN)) == EngineRef('e1')
+    assert await identity.engine_matching('::1', _is('token-of-e2')) == EngineRef('e2')
+
+
+@pytest.mark.parametrize(
+    'peer, check',
+    [
+        ('127.0.0.1', _is('not-a-token-of-this-server')),  # no engine passes
+        ('127.0.0.1', lambda digest: True),  # every engine passes: a broken check proves nothing
+        ('10.0.0.5', _is(TOKEN)),  # not from this machine
+        (None, _is(TOKEN)),
+    ],
+)
+async def test_no_match_two_matches_or_a_remote_peer_is_refused(peer, check):
+    identity = _identity()
+    identity.register('e2', 'token-of-e2')
+    with pytest.raises(IdentityError) as info:
+        await identity.engine_matching(peer, check)
+    assert _refusal(info.value) == (401, 'unknown_engine')
+
+
+async def test_a_revoked_engines_digest_is_no_longer_checked():
+    identity = _identity()
+    identity.revoke('e1')
+    with pytest.raises(IdentityError):
+        await identity.engine_matching('127.0.0.1', _is(TOKEN))
+
+
+async def test_the_check_runs_outside_the_identitys_lock():
+    """A check that registers an engine would deadlock if the scan held the lock."""
+    identity = _identity()
+
+    def check(digest):
+        identity.register('e3', 'token-of-e3')
+        return _is(TOKEN)(digest)
+
+    assert await identity.engine_matching('127.0.0.1', check) == EngineRef('e1')
+
+
+# ==== A login connection's origin =====================================================
+
+
+def _login_type(host='$host', port='$port', protocol='postgres'):
+    """A stand-in login type: its name, protocol and origin object, as the parser builds them."""
+    from types import SimpleNamespace
+
+    from ai.egress.credential_types import Template
+
+    return SimpleNamespace(
+        name=protocol,
+        protocol=protocol,
+        origin='',
+        origin_field='',
+        login_origin=SimpleNamespace(host=Template.parse(host, 'host'), port=Template.parse(port, 'port')),
+    )
+
+
+@pytest.mark.parametrize(
+    'fields, protocol, origin',
+    [
+        ({'host': 'db.example.com', 'port': '5432'}, 'postgres', 'postgres://db.example.com:5432'),
+        ({'host': '10.0.0.7', 'port': 3306}, 'mysql', 'mysql://10.0.0.7:3306'),
+        ({'host': '::1', 'port': '5432'}, 'postgres', 'postgres://[::1]:5432'),
+        ({'host': '[fd00::7]', 'port': '3307'}, 'mariadb', 'mariadb://[fd00::7]:3307'),
+        ({'host': ' db.internal ', 'port': ' 6000 '}, 'postgres', 'postgres://db.internal:6000'),
+        ({'host': 'db.internal', 'port': '5432.0'}, 'postgres', 'postgres://db.internal:5432'),
+    ],
+)
+def test_a_login_connections_origin_is_its_protocol_host_and_port(fields, protocol, origin):
+    from ai.egress.task_identity import _origin
+
+    assert _origin(_login_type(protocol=protocol), {k: str(v) for k, v in fields.items()}) == origin
+
+
+@pytest.mark.parametrize(
+    'fields, code',
+    [
+        ({'port': '5432'}, 'no_origin'),
+        ({'host': 'db.example.com'}, 'no_origin'),
+        ({'host': '', 'port': '5432'}, 'no_origin'),
+        ({'host': 'https://db.example.com', 'port': '5432'}, 'bad_origin'),
+        ({'host': 'db.example.com/x', 'port': '5432'}, 'bad_origin'),
+        ({'host': 'user@db.example.com', 'port': '5432'}, 'bad_origin'),
+        ({'host': 'db example', 'port': '5432'}, 'bad_origin'),
+        ({'host': 'db.example.com', 'port': '0'}, 'bad_origin'),
+        ({'host': 'db.example.com', 'port': '65536'}, 'bad_origin'),
+        ({'host': 'db.example.com', 'port': 'five'}, 'bad_origin'),
+        ({'host': 'db.example.com', 'port': '5432.5'}, 'bad_origin'),
+        ({'host': 'db.example.com', 'port': 'nan'}, 'bad_origin'),
+        ({'host': 'fd00::zz', 'port': '5432'}, 'bad_origin'),
+    ],
+)
+def test_a_login_connection_without_a_usable_host_and_port_is_refused(fields, code):
+    from ai.egress.task_identity import _origin
+
+    with pytest.raises(IdentityError) as info:
+        _origin(_login_type(), fields)
+    assert (info.value.status, info.value.code) == (403, code)
+    # The refusal names the fields, never what they hold
+    assert 'example' not in str(info.value)
+
+
+def test_a_literal_host_and_port_need_no_fields():
+    from ai.egress.task_identity import _origin
+
+    assert _origin(_login_type(host='db.fixed.net', port='5433'), {}) == 'postgres://db.fixed.net:5433'
+
+
 def test_only_the_tokens_digest_is_kept():
     identity = _identity()
     assert TOKEN not in repr(vars(identity))

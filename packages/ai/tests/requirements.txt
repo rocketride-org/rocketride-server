@@ -32,6 +32,12 @@ httptools==0.9.0
 # the proxy signs without them.
 botocore
 azure-storage-blob
+# The database drivers the login lane's node side builds engines for (E6):
+# SQLAlchemy imports a dialect's driver when an engine is created, and the
+# terminators' tests drive real PyMySQL logins. Pinned as the nodes pin them
+# (db_postgres, db_mysql), whose own requirements install them at run time.
+psycopg2-binary==2.9.12
+pymysql>=1.2.0
 
 # AI module dependencies — each sub-package declares its own deps and
 # installs them via depends() at import time. Listing them here pre-installs

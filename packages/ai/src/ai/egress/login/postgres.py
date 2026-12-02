@@ -1,0 +1,1179 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2024 RocketRide Inc.
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+The Postgres terminator: the login lane's server toward a node, and its client toward the database.
+
+A node's driver (psycopg2 over libpq) connects to the ``postgres`` listener
+on loopback and logs in as ``<type>/<label>``, with its engine's per-launch
+token as the password. The terminator plays the server to the node and the
+client to the database, and once both logins are done it relays bytes.
+
+Toward the node (the proxy as the server):
+
+1. The startup packet. An ``SSLRequest`` or ``GSSENCRequest`` is answered
+   ``N`` (the hop is loopback) and the startup is read again. A
+   ``CancelRequest`` is looked up in this terminator's cancel map (its own
+   sessions only), forwarded to that session's database under the session's
+   TLS policy, and the connection closes. Only protocol 3.0 is spoken: another
+   version is refused ``08P01``, a ``replication`` parameter or a protocol
+   extension (``_pq_.``) ``0A000``.
+2. ``AuthenticationCleartextPassword``; the ``PasswordMessage`` is the
+   engine's token, which :meth:`LoginLane.engine_by_token` checks.
+3. :meth:`LoginLane.authorize` turns the login user and the database into
+   the upstream to log in to. A :class:`LoginRefused` from either step
+   reaches the node as SQLSTATE ``28000`` with the refusal's message.
+
+Toward the database (the proxy as the client):
+
+4. :meth:`LoginLane.open`, then TLS as the upstream's policy says: an
+   ``SSLRequest``; ``S`` upgrades the stream, ``N`` is refused when the policy
+   needs TLS. Bytes the server sent after ``S`` and before the handshake are
+   refused (they would be read as if TLS had protected them).
+5. The ``StartupMessage``: the node's parameters, the connection's user in
+   place of the login user, the database the node named, never
+   ``replication``.
+6. Authentication as a client: trust, cleartext, MD5 and SASL
+   ``SCRAM-SHA-256`` (gs2 header ``n,,``, no channel binding; the server's
+   signature is verified, and an ``AuthenticationOk`` before it is refused).
+   A database's ErrorResponse reaches the node with the database's own
+   SQLSTATE and severity (``28P01`` when it sent no usable SQLSTATE) and the
+   fixed :data:`LOGIN_FAILED` as its message; every other field is dropped,
+   and its text, which names the real user, goes only to the server log (D6).
+7. On ``AuthenticationOk`` the node gets its own ``AuthenticationOk``, then
+   the database's messages one by one up to ``ReadyForQuery``, its
+   ``BackendKeyData`` recorded in the cancel map (an ErrorResponse there is a
+   failed login as in step 6). From there both directions are relayed as raw
+   bytes until either side closes, so COPY, LISTEN/NOTIFY, pipelining and the
+   extended protocol pass untouched.
+
+The session's two sockets are tracked with the lane from the moment the
+database answers, so a revoked engine or an ended hold cuts it, mid-login or
+mid-relay; its close untracks them and drops its cancel entry.
+
+Neither the token nor the connection's password is ever logged or put in an
+error: what the node is told is the lane's safe message or fixed text, and
+every message and log line is scrubbed of both as a last guard.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import dataclasses
+import hashlib
+import hmac
+import ipaddress
+import logging
+import re
+import secrets
+import stringprep
+import struct
+import unicodedata
+from dataclasses import dataclass, field
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
+
+from .lane import LoginLane, LoginRefused, Upstream, is_loopback
+
+_log = logging.getLogger(__name__)
+
+# =============================================================================
+# CONSTANTS
+# =============================================================================
+
+#: The protocol this terminator serves, as the lane names it
+PROTOCOL = 'postgres'
+
+#: The version code of protocol 3.0, the only one the lane speaks
+PROTOCOL_3_0 = 3 << 16
+
+#: The codes a startup packet carries in place of a protocol version
+SSL_REQUEST = 80877103
+GSSENC_REQUEST = 80877104
+CANCEL_REQUEST = 80877102
+
+#: The longest startup packet accepted (Postgres's own limit)
+MAX_STARTUP = 10000
+
+#: The longest password message accepted from a node, in bytes
+MAX_PASSWORD = 4096
+
+#: The longest message the database may send before ReadyForQuery, in bytes
+MAX_LOGIN_MESSAGE = 1 << 20
+
+#: Seconds from the node's connection to ReadyForQuery (Postgres's authentication_timeout)
+LOGIN_TIMEOUT = 60.0
+
+#: What the node is told when the database refuses the login (D6); the database's own text names the real user
+LOGIN_FAILED = "the database refused the connection's login"
+
+#: The SQLSTATE the node gets when the database's refusal carries no usable one
+LOGIN_FAILED_SQLSTATE = '28P01'
+
+#: An ErrorResponse's severities (its non-localized ``V`` field), the only ones passed on from a database
+_SEVERITIES = ('ERROR', 'FATAL', 'PANIC')
+
+#: A SQLSTATE: five digits or capital letters
+_SQLSTATE = re.compile(r'[0-9A-Z]{5}')
+
+#: Authentication request codes (the ``R`` message)
+AUTH_OK = 0
+AUTH_CLEARTEXT = 3
+AUTH_MD5 = 5
+AUTH_SASL = 10
+AUTH_SASL_CONTINUE = 11
+AUTH_SASL_FINAL = 12
+
+#: The one SASL mechanism the lane speaks
+SCRAM_SHA_256 = 'SCRAM-SHA-256'
+
+#: Encryption requests a node may make before its startup (one GSS, one SSL)
+_MAX_NEGOTIATIONS = 2
+
+#: The most PBKDF2 rounds a database may ask for (the work runs on the worker pool)
+_MAX_SCRAM_ITERATIONS = 10_000_000
+
+#: Bytes read per step while relaying
+_CHUNK = 64 * 1024
+
+#: The parameters never sent on: the proxy writes its own user and database, and replication is refused
+_NOT_FORWARDED = ('user', 'database', 'replication')
+
+#: Base64 of the gs2 header ``n,,``: no channel binding
+_GS2_NO_BINDING = base64.b64encode(b'n,,').decode('ascii')
+
+# =============================================================================
+# FAILURES
+# =============================================================================
+
+
+class _Fail(Exception):
+    """
+    A login the terminator ends with an ErrorResponse to the node.
+
+    Attributes:
+        sqlstate: The SQLSTATE the node is given.
+        message: What the node is told; never a password or a token.
+        severity: The ErrorResponse's severity (one of :data:`_SEVERITIES`).
+    """
+
+    def __init__(self, sqlstate: str, message: str, severity: str = 'FATAL') -> None:
+        """
+        Build a failure.
+
+        Args:
+            sqlstate: The SQLSTATE the node is given.
+            message: What the node is told.
+            severity: The ErrorResponse's severity.
+        """
+        super().__init__(f'{sqlstate}: {message}')
+        self.sqlstate = sqlstate
+        self.message = message
+        self.severity = severity
+
+
+# =============================================================================
+# THE TERMINATOR
+# =============================================================================
+
+
+@dataclass
+class _Session:
+    """
+    One node connection, as far as its login has got: what its close has to undo.
+
+    Attributes:
+        reader: The node's stream, read side.
+        writer: The node's stream, write side.
+        peer: The address the node connects from.
+        upstream: The upstream the lane named, once authorized.
+        upstream_reader: The database's stream, read side, once open.
+        upstream_writer: The database's stream, write side, once open.
+        untrack: The lane's untrack for the session's sockets, once tracked.
+        cancel_key: The ``(pid, secret)`` this session holds in the cancel map.
+        cancel_target: The upstream that key forwards a cancel to.
+        secrets: The token and the upstream password, scrubbed from every message and log line.
+    """
+
+    reader: asyncio.StreamReader
+    writer: asyncio.StreamWriter
+    peer: Optional[str] = None
+    upstream: Optional[Upstream] = None
+    upstream_reader: Optional[asyncio.StreamReader] = None
+    upstream_writer: Optional[asyncio.StreamWriter] = None
+    untrack: Optional[Callable[[], None]] = None
+    cancel_key: Optional[Tuple[int, bytes]] = None
+    cancel_target: Optional[Upstream] = None
+    secrets: List[str] = field(default_factory=list, repr=False)
+
+
+class PostgresTerminator:
+    """
+    The ``postgres`` listener's connection handler: logs a node in through the lane, then relays.
+
+    One terminator serves one listener; its cancel map holds the sessions it
+    logged in, so a ``CancelRequest`` reaches only a session of this proxy.
+
+    Args:
+        lane: The login lane: the engine, the grant, the upstream connection and the session table.
+        login_timeout: Seconds from the node's connection to ReadyForQuery.
+    """
+
+    def __init__(self, lane: LoginLane, *, login_timeout: float = LOGIN_TIMEOUT) -> None:
+        """Build the terminator; it holds no session until a node connects."""
+        self._lane = lane
+        self._login_timeout = login_timeout
+        self._cancels: Dict[Tuple[int, bytes], Upstream] = {}
+
+    def open_cancels(self) -> int:
+        """The number of sessions a CancelRequest can reach, for tests and the status."""
+        return len(self._cancels)
+
+    # -------------------------------------------------------------------------
+    # One connection
+    # -------------------------------------------------------------------------
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        """
+        Serve one node connection: its login, then the relay until either side closes.
+
+        The shape ``asyncio.start_server`` (and ``ProxyCore.add_tcp_listener``)
+        calls. It raises nothing: a refused login is an ErrorResponse to the
+        node, a vanished peer a closed connection.
+
+        Args:
+            reader: The node's stream, read side.
+            writer: The node's stream, write side.
+        """
+        peer = writer.get_extra_info('peername')
+        session = _Session(reader, writer, peer=peer[0] if peer else None)
+        try:
+            # Step 1: the login, bounded in time as a whole
+            try:
+                ready = await asyncio.wait_for(self._login(session), self._login_timeout)
+            except LoginRefused as refusal:
+                self._refuse(session, '28000', refusal.message, refusal.code)
+                return
+            except _Fail as fail:
+                self._refuse(session, fail.sqlstate, fail.message, fail.sqlstate, fail.severity)
+                return
+            except asyncio.TimeoutError:
+                _log.info('A postgres login from %s ran out of time', session.peer)
+                return
+            except (asyncio.IncompleteReadError, ConnectionError, OSError):
+                # The node went away during its login
+                return
+
+            # Step 2: a logged-in session relays; a cancel request is done
+            if ready:
+                await self._relay(session)
+        except Exception as error:
+            # The last guard: a dropped session is logged without a secret, never raised
+            _log.error(
+                'The postgres login lane dropped a session from %s: %s',
+                session.peer,
+                _scrub(f'{type(error).__name__}: {error}', session.secrets),
+            )
+        finally:
+            self._close(session)
+
+    async def _login(self, session: _Session) -> bool:
+        """
+        Log a node in: its startup, its token, the grant, and the database's own login.
+
+        Args:
+            session: The connection.
+
+        Returns:
+            True when the session is ready to relay; False for a cancel request, already forwarded.
+
+        Raises:
+            LoginRefused: The lane refused the engine or the login, or the database could not be reached as the policy says.
+            _Fail: A protocol error, or the database refused the login.
+        """
+        reader, writer = session.reader, session.writer
+
+        # Step 1: the startup packet, past any encryption request; a cancel
+        # request is forwarded and the connection ends
+        body = await _read_startup(reader, writer)
+        code = _int32(body, 0)
+        if code == CANCEL_REQUEST:
+            # A cancel proves no engine: only one from this machine is forwarded
+            if is_loopback(session.peer):
+                await self._cancel(body)
+            return False
+        if code != PROTOCOL_3_0:
+            raise _Fail(
+                '08P01', f'unsupported frontend protocol {code >> 16}.{code & 0xFFFF}: the login lane speaks 3.0'
+            )
+        params = _parameters(body[4:])
+        if 'replication' in params:
+            raise _Fail('0A000', 'replication connections are not supported on the login lane')
+        if any(name.startswith('_pq_.') for name in params):
+            raise _Fail('0A000', 'protocol extensions are not supported on the login lane')
+        user = params.get('user', '')
+        database = params.get('database') or user
+
+        # Step 2: the password is the engine's token
+        writer.write(_message(b'R', struct.pack('!i', AUTH_CLEARTEXT)))
+        await writer.drain()
+        kind, body = await _read_message(reader, MAX_PASSWORD, 'the password message is too long')
+        if kind != b'p':
+            raise _Fail('08P01', 'expected a password message')
+        token = _password(body)
+        session.secrets.append(token)
+        engine = await self._lane.engine_by_token(token, session.peer)
+
+        # Step 3: the grant names the upstream and the user to log in as
+        _grant, upstream = await self._lane.authorize(PROTOCOL, user, database, engine)
+        session.secrets.append(upstream.password)
+        session.upstream = upstream
+
+        # Step 4: the database, tracked at once so a revocation cuts the login
+        # too, then TLS as the policy says
+        up_reader, up_writer = await self._lane.open(upstream)
+        session.upstream_reader, session.upstream_writer = up_reader, up_writer
+        session.untrack = self._lane.track(upstream.engine_id, upstream.control_id, writer, up_writer)
+        await _negotiate_tls(up_reader, up_writer, upstream)
+
+        # Step 5: the startup, as the connection's user
+        up_writer.write(_startup_message(upstream, params))
+        await up_writer.drain()
+
+        # Step 6: the database's login, as its client
+        await _authenticate(up_reader, up_writer, upstream, session.secrets)
+
+        # Step 7: the node is in; the database's messages up to ReadyForQuery
+        writer.write(_message(b'R', struct.pack('!i', AUTH_OK)))
+        await self._until_ready(session)
+        return True
+
+    async def _until_ready(self, session: _Session) -> None:
+        """
+        Pass the database's messages to the node one by one up to ReadyForQuery, keeping its cancel key.
+
+        Args:
+            session: The connection, logged in on both sides.
+
+        Raises:
+            _Fail: The database refused the session (an ErrorResponse: its
+                SQLSTATE and severity, the fixed message) or broke the protocol.
+        """
+        assert session.upstream is not None and session.upstream_reader is not None
+        while True:
+            kind, body = await _upstream_message(session.upstream_reader)
+            if kind == b'E':
+                raise _upstream_refusal(session.upstream, body, session.secrets)
+            if kind == b'K':
+                self._remember_cancel(session, body)
+            session.writer.write(_message(kind, body))
+            await session.writer.drain()
+            if kind == b'Z':
+                return
+
+    async def _relay(self, session: _Session) -> None:
+        """
+        Relay raw bytes both ways until either side closes.
+
+        Args:
+            session: The connection, past ReadyForQuery.
+        """
+        assert session.upstream_reader is not None and session.upstream_writer is not None
+        pumps = [
+            asyncio.ensure_future(_pump(session.reader, session.upstream_writer)),
+            asyncio.ensure_future(_pump(session.upstream_reader, session.writer)),
+        ]
+        try:
+            await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for pump in pumps:
+                pump.cancel()
+            await asyncio.gather(*pumps, return_exceptions=True)
+
+    def _refuse(self, session: _Session, sqlstate: str, message: str, code: str, severity: str = 'FATAL') -> None:
+        """
+        Tell the node its login is refused; the connection closes after.
+
+        Args:
+            session: The connection.
+            sqlstate: The SQLSTATE.
+            message: What the node is told (scrubbed again here).
+            code: The refusal's code, for the log.
+            severity: The ErrorResponse's severity.
+        """
+        text = _scrub(message, session.secrets)
+        _log.info('The postgres login lane refused a login from %s (%s): %s', session.peer, code, text)
+        try:
+            session.writer.write(_error_response(sqlstate, text, severity))
+        except (ConnectionError, OSError, RuntimeError):
+            pass
+
+    def _close(self, session: _Session) -> None:
+        """
+        End a connection: its cancel entry dropped, its sockets untracked and closed.
+
+        Args:
+            session: The connection.
+        """
+        self._forget_cancel(session)
+        if session.untrack is not None:
+            session.untrack()
+            session.untrack = None
+        for stream in (session.upstream_writer, session.writer):
+            if stream is not None:
+                stream.close()
+
+    # -------------------------------------------------------------------------
+    # Cancels
+    # -------------------------------------------------------------------------
+
+    def _remember_cancel(self, session: _Session, body: bytes) -> None:
+        """
+        Record a session's BackendKeyData, so a CancelRequest naming it reaches its database.
+
+        The entry names the address the session is connected to, so the cancel
+        reaches the same server even when the host has several addresses.
+
+        Args:
+            session: The connection.
+            body: The BackendKeyData's body: the process id and the secret key.
+
+        Raises:
+            _Fail: The message is too short to be one.
+        """
+        assert session.upstream is not None
+        if len(body) < 8:
+            raise _Fail('08P01', 'the database sent an invalid BackendKeyData')
+        self._forget_cancel(session)
+        key = (_int32(body, 0), bytes(body[4:]))
+        target = _pinned(session.upstream, session.upstream_writer)
+        self._cancels[key] = target
+        session.cancel_key, session.cancel_target = key, target
+
+    def _forget_cancel(self, session: _Session) -> None:
+        """
+        Drop a session's cancel entry, unless another session has since taken the key.
+
+        Args:
+            session: The connection.
+        """
+        key = session.cancel_key
+        if key is not None and self._cancels.get(key) is session.cancel_target:
+            del self._cancels[key]
+        session.cancel_key, session.cancel_target = None, None
+
+    async def _cancel(self, body: bytes) -> None:
+        """
+        Forward a CancelRequest to the database of the session it names; say nothing back, as Postgres does.
+
+        Args:
+            body: The startup packet after its length: the code, the process id and the secret key.
+        """
+        # Step 1: only a session of this proxy can be cancelled
+        if len(body) < 12:
+            return
+        target = self._cancels.get((_int32(body, 4), bytes(body[8:])))
+        if target is None:
+            _log.debug('A postgres cancel request named no session of this proxy')
+            return
+
+        # Step 2: a connection of its own to the session's database, under the
+        # session's TLS policy, carrying the same key
+        up_writer: Optional[asyncio.StreamWriter] = None
+        try:
+            up_reader, up_writer = await self._lane.open(target)
+            await _negotiate_tls(up_reader, up_writer, target)
+            up_writer.write(struct.pack('!I', len(body) + 4) + body)
+            await up_writer.drain()
+        except (LoginRefused, _Fail, asyncio.IncompleteReadError, OSError) as error:
+            _log.info(
+                'A postgres cancel request could not reach %s:%s (%s)', target.host, target.port, type(error).__name__
+            )
+        finally:
+            if up_writer is not None:
+                up_writer.close()
+
+
+# =============================================================================
+# THE DATABASE SIDE
+# =============================================================================
+
+
+async def _negotiate_tls(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, upstream: Upstream) -> None:
+    """
+    Protect the hop to the database as the upstream's TLS policy says.
+
+    Args:
+        reader: The database's stream, read side.
+        writer: The database's stream, write side; upgraded in place on ``S``.
+        upstream: The upstream, whose policy holds.
+
+    Raises:
+        LoginRefused: ``tls_required`` when the database offers no TLS and the
+            policy needs it; ``tls_failed`` when the handshake or the
+            certificate check fails.
+        _Fail: The database answered the SSLRequest with neither ``S`` nor ``N``.
+    """
+    # Step 1: nothing to ask for under 'disable'
+    tls = upstream.tls
+    if not tls.wants:
+        return
+
+    # Step 2: ask, and take no for an answer only when the policy allows it
+    writer.write(struct.pack('!II', 8, SSL_REQUEST))
+    await writer.drain()
+    answer = await _upstream_read(reader, 1)
+    if answer == b'N':
+        if tls.needs:
+            raise LoginRefused('tls_required', 'The database does not offer TLS, which the connection requires')
+        return
+    if answer != b'S':
+        raise _Fail('08P01', 'the database answered the TLS request with neither S nor N')
+
+    # Step 3: nothing may arrive between 'S' and the handshake: such bytes
+    # would be read as if TLS had protected them
+    if _buffered(reader) or tls.context is None:
+        raise LoginRefused('tls_failed', 'The TLS to the database could not be set up')
+
+    # Step 4: the handshake, the certificate checked as the policy says
+    try:
+        await writer.start_tls(tls.context, server_hostname=tls.server_hostname)
+    except (OSError, ValueError) as error:
+        _log.warning('TLS to the database at %s:%s failed: %s', upstream.host, upstream.port, error)
+        raise LoginRefused('tls_failed', 'The TLS to the database failed or its certificate was not accepted') from None
+
+
+async def _authenticate(
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter, upstream: Upstream, scrubbed: List[str]
+) -> None:
+    """
+    Log in to the database as its client, with the connection's user and password.
+
+    Args:
+        reader: The database's stream, read side.
+        writer: The database's stream, write side.
+        upstream: The upstream: its user and password.
+        scrubbed: The secrets to keep out of the log.
+
+    Raises:
+        _Fail: The database's own SQLSTATE (``28P01`` when it sent none
+            usable) and the fixed message when it refused the login, its text
+            logged only; ``28000`` for a method the lane does not speak or a
+            database that failed SCRAM's proof; ``08P01``/``08006`` when it
+            broke the protocol or closed.
+    """
+    scram: Optional[_Scram] = None
+    while True:
+        # Step 1: the database's next authentication request
+        kind, body = await _upstream_message(reader)
+        if kind == b'E':
+            raise _upstream_refusal(upstream, body, scrubbed)
+        if kind == b'N':
+            continue
+        if kind != b'R' or len(body) < 4:
+            raise _Fail('08P01', 'the database sent an unexpected message during login')
+        code, data = _int32(body, 0), body[4:]
+
+        # Step 2: answer it
+        if code == AUTH_OK:
+            if scram is not None and not scram.verified:
+                raise _Fail('28000', 'the database ended SCRAM before proving it holds the password')
+            return
+        if code == AUTH_CLEARTEXT:
+            writer.write(_message(b'p', upstream.password.encode('utf-8') + b'\x00'))
+        elif code == AUTH_MD5 and len(data) == 4:
+            writer.write(_message(b'p', _md5_response(upstream.user, upstream.password, data)))
+        elif code == AUTH_SASL and scram is None:
+            if SCRAM_SHA_256.encode('ascii') not in data.split(b'\x00'):
+                raise _Fail('28000', 'the database offers no SASL mechanism the login lane speaks')
+            scram = _Scram(upstream.password)
+            writer.write(_message(b'p', scram.initial_response()))
+        elif code == AUTH_SASL_CONTINUE and scram is not None:
+            writer.write(_message(b'p', await scram.final_response(data)))
+        elif code == AUTH_SASL_FINAL and scram is not None:
+            scram.verify(data, upstream)
+            continue
+        else:
+            _log.warning(
+                'The database at %s:%s asked for authentication method %s, which the login lane does not speak',
+                upstream.host,
+                upstream.port,
+                code,
+            )
+            raise _Fail('28000', 'the database asks for an authentication method the login lane does not speak')
+        await writer.drain()
+
+
+def _startup_message(upstream: Upstream, params: Dict[str, str]) -> bytes:
+    """
+    The StartupMessage to the database: the node's parameters as the connection's user.
+
+    Args:
+        upstream: The upstream: its user and database.
+        params: The node's startup parameters.
+
+    Returns:
+        The packet.
+    """
+    sent = {'user': upstream.user, 'database': upstream.database}
+    sent.update((name, value) for name, value in params.items() if name not in _NOT_FORWARDED)
+    body = struct.pack('!I', PROTOCOL_3_0)
+    body += b''.join(_wire(name) + b'\x00' + _wire(value) + b'\x00' for name, value in sent.items()) + b'\x00'
+    return struct.pack('!I', len(body) + 4) + body
+
+
+def _md5_response(user: str, password: str, salt: bytes) -> bytes:
+    """
+    The PasswordMessage body for ``AuthenticationMD5Password``.
+
+    Args:
+        user: The database user.
+        password: Its password.
+        salt: The four bytes the database sent.
+
+    Returns:
+        ``md5`` + hex(md5(hex(md5(password + user)) + salt)), NUL-terminated.
+    """
+    inner = hashlib.md5(password.encode('utf-8') + user.encode('utf-8'), usedforsecurity=False).hexdigest()
+    outer = hashlib.md5(inner.encode('ascii') + salt, usedforsecurity=False).hexdigest()
+    return b'md5' + outer.encode('ascii') + b'\x00'
+
+
+def _upstream_refusal(upstream: Upstream, body: bytes, scrubbed: Iterable[str]) -> _Fail:
+    """
+    What the node is told of a database's ErrorResponse during login (D6), its text logged only.
+
+    The node gets the database's SQLSTATE and severity and the fixed
+    :data:`LOGIN_FAILED`. Every other field (the message, detail, hint,
+    where, schema/table/column, file/line/routine) is dropped, because it may
+    name the real user or the database's objects; the message and detail go to
+    the server log.
+
+    Args:
+        upstream: The upstream that refused.
+        body: The ErrorResponse's body.
+        scrubbed: The secrets to keep out of the log line.
+
+    Returns:
+        The failure to raise: the SQLSTATE when it is five digits or capital
+        letters, else ``28P01``; the non-localized severity when it is one of
+        :data:`_SEVERITIES`, else the localized one if it is, else ``FATAL``.
+    """
+    # Step 1: the whole refusal, to the server log only
+    fields = _error_fields(body)
+    _log.warning(
+        'The database at %s:%s refused a login lane login (%s): %s',
+        upstream.host,
+        upstream.port,
+        fields.get('C', '?'),
+        _scrub(' '.join(fields[code] for code in 'MD' if fields.get(code)), scrubbed),
+    )
+
+    # Step 2: what the node may see: the code and the severity, checked
+    code = fields.get('C', '')
+    sqlstate = code if _SQLSTATE.fullmatch(code) else LOGIN_FAILED_SQLSTATE
+    severity = next((value for value in (fields.get('V'), fields.get('S')) if value in _SEVERITIES), 'FATAL')
+    return _Fail(sqlstate, LOGIN_FAILED, severity)
+
+
+# =============================================================================
+# SCRAM-SHA-256 (RFC 5802, RFC 7677), THE CLIENT SIDE
+# =============================================================================
+
+
+class _Scram:
+    """
+    One SCRAM-SHA-256 exchange as the client, with no channel binding (gs2 header ``n,,``).
+
+    Attributes:
+        verified: True once the database has proven it holds the password (its server signature checked).
+    """
+
+    def __init__(self, password: str) -> None:
+        """
+        Start an exchange.
+
+        Args:
+            password: The connection's password, SASLprep'd as libpq does.
+        """
+        self._password = _saslprep(password).encode('utf-8')
+        self._nonce = base64.b64encode(secrets.token_bytes(18)).decode('ascii')
+        self._first_bare = f'n=,r={self._nonce}'
+        self._server_signature: Optional[bytes] = None
+        self.verified = False
+
+    def __repr__(self) -> str:
+        """Nothing of the exchange: its keys derive from the password."""
+        return '<_Scram>'
+
+    def initial_response(self) -> bytes:
+        """
+        The SASLInitialResponse body: the mechanism, then the client-first-message.
+
+        Postgres takes the user from the startup packet, so the message's own
+        user name is empty, as libpq sends it.
+
+        Returns:
+            The body.
+        """
+        first = f'n,,{self._first_bare}'.encode('ascii')
+        return SCRAM_SHA_256.encode('ascii') + b'\x00' + struct.pack('!i', len(first)) + first
+
+    async def final_response(self, server_first: bytes) -> bytes:
+        """
+        The client-final-message, with the proof, for the database's server-first-message.
+
+        Args:
+            server_first: The AuthenticationSASLContinue data.
+
+        Returns:
+            The SASLResponse body.
+
+        Raises:
+            _Fail: The challenge is malformed, its nonce is not ours extended,
+                or it asks for more rounds than :data:`_MAX_SCRAM_ITERATIONS`.
+        """
+        # Step 1: the challenge: our nonce extended, a salt, a round count
+        if self._server_signature is not None:
+            raise _Fail('08P01', 'the database sent a second SCRAM challenge')
+        try:
+            text = server_first.decode('utf-8')
+            attributes = _scram_attributes(text)
+            nonce = attributes['r']
+            salt = base64.b64decode(attributes['s'], validate=True)
+            iterations = int(attributes['i'])
+        except (UnicodeDecodeError, KeyError, ValueError, binascii.Error):
+            raise _Fail('08P01', 'the database sent a malformed SCRAM challenge') from None
+        if (
+            'm' in attributes
+            or not nonce.startswith(self._nonce)
+            or len(nonce) <= len(self._nonce)
+            or not salt
+            or not 1 <= iterations <= _MAX_SCRAM_ITERATIONS
+        ):
+            raise _Fail('08P01', 'the database sent an invalid SCRAM challenge')
+
+        # Step 2: the salted password, on the worker pool (it is deliberately slow)
+        loop = asyncio.get_running_loop()
+        salted = await loop.run_in_executor(None, hashlib.pbkdf2_hmac, 'sha256', self._password, salt, iterations)
+
+        # Step 3: the proof, and the signature the database must send back
+        client_key = _hmac(salted, b'Client Key')
+        without_proof = f'c={_GS2_NO_BINDING},r={nonce}'
+        auth_message = f'{self._first_bare},{text},{without_proof}'.encode('utf-8')
+        signature = _hmac(hashlib.sha256(client_key).digest(), auth_message)
+        proof = bytes(a ^ b for a, b in zip(client_key, signature))
+        self._server_signature = _hmac(_hmac(salted, b'Server Key'), auth_message)
+        return f'{without_proof},p={base64.b64encode(proof).decode("ascii")}'.encode('ascii')
+
+    def verify(self, server_final: bytes, upstream: Upstream) -> None:
+        """
+        Check the database's server-final-message: it must prove it holds the password too.
+
+        Args:
+            server_final: The AuthenticationSASLFinal data.
+            upstream: The upstream, for the log.
+
+        Raises:
+            _Fail: ``28P01`` for a SCRAM error (``e=``); ``28000`` for a wrong
+                signature; ``08P01`` when it is out of order or malformed.
+        """
+        if self._server_signature is None or self.verified:
+            raise _Fail('08P01', 'the database ended SCRAM out of order')
+        try:
+            attributes = _scram_attributes(server_final.decode('utf-8'))
+        except (UnicodeDecodeError, ValueError):
+            raise _Fail('08P01', 'the database sent a malformed SCRAM result') from None
+        if 'e' in attributes:
+            _log.warning(
+                'The database at %s:%s ended SCRAM with an error: %s', upstream.host, upstream.port, attributes['e']
+            )
+            raise _Fail(LOGIN_FAILED_SQLSTATE, LOGIN_FAILED)
+        try:
+            signature = base64.b64decode(attributes['v'], validate=True)
+        except (KeyError, ValueError, binascii.Error):
+            raise _Fail('08P01', 'the database sent a malformed SCRAM result') from None
+        if not hmac.compare_digest(signature, self._server_signature):
+            _log.warning('The database at %s:%s sent a wrong SCRAM server signature', upstream.host, upstream.port)
+            raise _Fail('28000', "the database could not prove it holds the connection's password")
+        self.verified = True
+
+
+def _scram_attributes(text: str) -> Dict[str, str]:
+    """
+    A SCRAM message's attributes (``a=value``, comma-separated).
+
+    Args:
+        text: The message.
+
+    Returns:
+        The attributes by their one-letter name.
+
+    Raises:
+        ValueError: A part is not ``a=value``.
+    """
+    attributes: Dict[str, str] = {}
+    for part in text.split(','):
+        name, equals, value = part.partition('=')
+        if not equals or len(name) != 1:
+            raise ValueError('not a SCRAM attribute')
+        attributes[name] = value
+    return attributes
+
+
+def _hmac(key: bytes, message: bytes) -> bytes:
+    """HMAC-SHA-256 of a message."""
+    return hmac.new(key, message, hashlib.sha256).digest()
+
+
+def _saslprep(text: str) -> str:
+    """
+    SASLprep (RFC 4013) a password as libpq and the Postgres server do, falling back to the text as given.
+
+    An ASCII password is used as it is; one that SASLprep prohibits (or
+    leaves empty) is used as given, which is what the server did when the
+    password was set.
+
+    Args:
+        text: The password.
+
+    Returns:
+        The prepared password.
+    """
+    # Step 1: ASCII needs nothing
+    if text.isascii():
+        return text
+
+    # Step 2: map (non-ASCII spaces to a space, the "mapped to nothing" set away), then NFKC
+    mapped = ''.join(
+        ' ' if stringprep.in_table_c12(char) else char for char in text if not stringprep.in_table_b1(char)
+    )
+    prepared = unicodedata.normalize('NFKC', mapped)
+    if not prepared:
+        return text
+
+    # Step 3: the prohibited and unassigned characters
+    prohibited = (
+        stringprep.in_table_a1,
+        stringprep.in_table_c12,
+        stringprep.in_table_c21_c22,
+        stringprep.in_table_c3,
+        stringprep.in_table_c4,
+        stringprep.in_table_c5,
+        stringprep.in_table_c6,
+        stringprep.in_table_c7,
+        stringprep.in_table_c8,
+        stringprep.in_table_c9,
+    )
+    if any(check(char) for char in prepared for check in prohibited):
+        return text
+
+    # Step 4: bidirectional text: right-to-left throughout, or none of it
+    if any(stringprep.in_table_d1(char) for char in prepared):
+        if any(stringprep.in_table_d2(char) for char in prepared):
+            return text
+        if not (stringprep.in_table_d1(prepared[0]) and stringprep.in_table_d1(prepared[-1])):
+            return text
+    return prepared
+
+
+# =============================================================================
+# WIRE FORMAT
+# =============================================================================
+
+
+def _int32(data: bytes, offset: int) -> int:
+    """An unsigned big-endian 32-bit integer at an offset."""
+    return struct.unpack_from('!I', data, offset)[0]
+
+
+def _message(kind: bytes, body: bytes) -> bytes:
+    """A protocol message: its type byte, its length (itself included), its body."""
+    return kind + struct.pack('!I', len(body) + 4) + body
+
+
+def _wire(text: str) -> bytes:
+    """A startup parameter's text as it arrived, byte for byte."""
+    return text.encode('utf-8', 'surrogateescape')
+
+
+def _error_response(sqlstate: str, message: str, severity: str = 'FATAL') -> bytes:
+    """
+    An ErrorResponse with four fields: the severity (localized and not), the SQLSTATE and the message.
+
+    Args:
+        sqlstate: The SQLSTATE.
+        message: The message.
+        severity: The severity, ``FATAL`` unless a database's refusal said otherwise.
+
+    Returns:
+        The message's bytes.
+    """
+    fields = ((b'S', severity), (b'V', severity), (b'C', sqlstate), (b'M', message.replace('\x00', '')))
+    return _message(b'E', b''.join(code + text.encode('utf-8') + b'\x00' for code, text in fields) + b'\x00')
+
+
+def _error_fields(body: bytes) -> Dict[str, str]:
+    """
+    An ErrorResponse's fields by their one-letter code.
+
+    Args:
+        body: The message's body.
+
+    Returns:
+        The fields that parse; a malformed tail is dropped.
+    """
+    fields: Dict[str, str] = {}
+    for part in body.split(b'\x00'):
+        if part:
+            fields[chr(part[0])] = part[1:].decode('utf-8', 'replace')
+    return fields
+
+
+async def _read_startup(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> bytes:
+    """
+    The node's startup packet, past any SSLRequest or GSSENCRequest (each answered ``N``).
+
+    Args:
+        reader: The node's stream, read side.
+        writer: The node's stream, write side.
+
+    Returns:
+        The packet after its length: the version or request code, then the rest.
+
+    Raises:
+        _Fail: A length out of range, or more encryption requests than :data:`_MAX_NEGOTIATIONS`.
+        asyncio.IncompleteReadError: The node went away.
+    """
+    for negotiations in range(_MAX_NEGOTIATIONS + 1):
+        length = _int32(await reader.readexactly(4), 0)
+        if not 8 <= length <= MAX_STARTUP:
+            raise _Fail('08P01', 'invalid length of startup packet')
+        body = await reader.readexactly(length - 4)
+        if _int32(body, 0) not in (SSL_REQUEST, GSSENC_REQUEST) or length != 8:
+            return body
+        if negotiations == _MAX_NEGOTIATIONS:
+            break
+        writer.write(b'N')
+        await writer.drain()
+    raise _Fail('08P01', 'too many encryption requests before the startup packet')
+
+
+def _parameters(data: bytes) -> Dict[str, str]:
+    """
+    A StartupMessage's parameters.
+
+    Args:
+        data: The packet after its version: ``name\\0value\\0`` pairs, then a NUL.
+
+    Returns:
+        The parameters, in order; text that is not UTF-8 kept byte for byte.
+
+    Raises:
+        _Fail: The layout is not pairs ending in a NUL, or a name is empty.
+    """
+    parts = data[:-1].split(b'\x00') if data.endswith(b'\x00') else [b'?']
+    if parts[-1] != b'' or len(parts) % 2 != 1:
+        raise _Fail('08P01', 'invalid startup packet layout')
+    params: Dict[str, str] = {}
+    for index in range(0, len(parts) - 1, 2):
+        if not parts[index]:
+            raise _Fail('08P01', 'invalid startup packet layout: a parameter without a name')
+        params[parts[index].decode('utf-8', 'surrogateescape')] = parts[index + 1].decode('utf-8', 'surrogateescape')
+    return params
+
+
+def _password(body: bytes) -> str:
+    """
+    The token a PasswordMessage carries.
+
+    Args:
+        body: The message's body: the password, NUL-terminated.
+
+    Returns:
+        The token.
+
+    Raises:
+        LoginRefused: ``bad_password`` when it is not NUL-terminated UTF-8 text (the bytes are never shown).
+    """
+    if not body.endswith(b'\x00'):
+        raise LoginRefused('bad_password', 'The password message is not a NUL-terminated string')
+    try:
+        return body[:-1].decode('utf-8')
+    except UnicodeDecodeError:
+        raise LoginRefused('bad_password', 'The password is not UTF-8 text') from None
+
+
+async def _read_message(reader: asyncio.StreamReader, limit: int, too_long: str) -> Tuple[bytes, bytes]:
+    """
+    One protocol message: its type byte and its body.
+
+    Args:
+        reader: The stream.
+        limit: The longest body accepted.
+        too_long: The failure's message for a length out of range.
+
+    Returns:
+        ``(type, body)``.
+
+    Raises:
+        _Fail: The length is out of range.
+        asyncio.IncompleteReadError: The stream ended.
+    """
+    head = await reader.readexactly(5)
+    length = _int32(head, 1)
+    if length < 4 or length - 4 > limit:
+        raise _Fail('08P01', too_long)
+    return head[:1], await reader.readexactly(length - 4)
+
+
+async def _upstream_message(reader: asyncio.StreamReader) -> Tuple[bytes, bytes]:
+    """
+    One of the database's messages during login; its going away is the node's error, not a silent close.
+
+    Args:
+        reader: The database's stream, read side.
+
+    Returns:
+        ``(type, body)``.
+
+    Raises:
+        _Fail: ``08006`` when the database closed; ``08P01`` for a message too long.
+    """
+    try:
+        return await _read_message(reader, MAX_LOGIN_MESSAGE, 'the database sent a message too long during login')
+    except (asyncio.IncompleteReadError, ConnectionError):
+        raise _Fail('08006', 'the database closed the connection during login') from None
+
+
+async def _upstream_read(reader: asyncio.StreamReader, count: int) -> bytes:
+    """
+    Bytes the database must send during login.
+
+    Args:
+        reader: The database's stream, read side.
+        count: How many.
+
+    Returns:
+        The bytes.
+
+    Raises:
+        _Fail: ``08006`` when the database closed.
+    """
+    try:
+        return await reader.readexactly(count)
+    except (asyncio.IncompleteReadError, ConnectionError):
+        raise _Fail('08006', 'the database closed the connection during login') from None
+
+
+# =============================================================================
+# HELPERS
+# =============================================================================
+
+
+def _buffered(reader: asyncio.StreamReader) -> int:
+    """
+    How many bytes a stream holds unread (asyncio keeps them in ``_buffer``; no public call says).
+
+    Args:
+        reader: The stream.
+
+    Returns:
+        The count, 0 when the stream does not say.
+    """
+    return len(getattr(reader, '_buffer', b''))
+
+
+def _pinned(upstream: Upstream, writer: Optional[asyncio.StreamWriter]) -> Upstream:
+    """
+    The upstream narrowed to the address a session is connected to, for its cancels.
+
+    Args:
+        upstream: The session's upstream.
+        writer: The database's stream.
+
+    Returns:
+        The upstream with that one address, or as it is when the address is not known.
+    """
+    peer = writer.get_extra_info('peername') if writer is not None else None
+    try:
+        address = ipaddress.ip_address(peer[0])
+    except (TypeError, IndexError, ValueError):
+        return upstream
+    return dataclasses.replace(upstream, addresses=(address,))
+
+
+async def _pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """
+    Copy one direction of a session as raw bytes until it ends or fails.
+
+    Args:
+        reader: Where bytes come from.
+        writer: Where they go.
+    """
+    try:
+        while True:
+            chunk = await reader.read(_CHUNK)
+            if not chunk:
+                return
+            writer.write(chunk)
+            await writer.drain()
+    except (ConnectionError, OSError):
+        return
+
+
+def _scrub(text: str, scrubbed: Iterable[str]) -> str:
+    """
+    A message with every secret in it blanked: the last guard before a log line or an error.
+
+    Args:
+        text: The message.
+        scrubbed: The secrets (the token, the upstream password).
+
+    Returns:
+        The message.
+    """
+    for secret in scrubbed:
+        if secret:
+            text = text.replace(secret, '[redacted]')
+    return text
+
+
+__all__: List[str] = [
+    'AUTH_CLEARTEXT',
+    'AUTH_MD5',
+    'AUTH_OK',
+    'AUTH_SASL',
+    'AUTH_SASL_CONTINUE',
+    'AUTH_SASL_FINAL',
+    'CANCEL_REQUEST',
+    'GSSENC_REQUEST',
+    'LOGIN_FAILED',
+    'LOGIN_FAILED_SQLSTATE',
+    'LOGIN_TIMEOUT',
+    'PROTOCOL',
+    'PROTOCOL_3_0',
+    'SSL_REQUEST',
+    'PostgresTerminator',
+]

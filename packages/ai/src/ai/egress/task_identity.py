@@ -52,12 +52,14 @@ import asyncio
 import hashlib
 import ipaddress
 import logging
+import re
 import threading
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Protocol, Sequence, Tuple
 
 from .credential_types import (
     CredentialType,
     CredentialTypes,
+    FieldMissing,
     allowed_scopes,
     check_connection_origin,
     credential_types,
@@ -261,6 +263,8 @@ def _origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
             ``bad_origin`` when it is not an http(s) URL; each names the field,
             never what it holds.
     """
+    if getattr(ctype, 'protocol', None):
+        return _login_origin(ctype, fields)
     if ctype.origin:
         return ctype.origin
     held = fields.get(ctype.origin_field)
@@ -378,6 +382,65 @@ class KeyringAccountStore:
             )
         fields = _plain_fields(effective_fields(row, ctype))
         return Grant(control_id, account, provider, _origin(ctype, fields), secrets, granted, fields, granted_targets)
+
+
+#: What a login origin's host may not hold: a scheme, a path, a query, a user part, a backslash, or a space
+_BAD_HOST = re.compile(r'[/?#@\\\s\x00-\x1f\x7f]|^$')
+
+
+def _login_origin(ctype: CredentialType, fields: Mapping[str, str]) -> str:
+    """
+    Where a login connection logs in: ``<protocol>://<host>:<port>`` from its host and port.
+
+    The login lane's branch of :func:`_origin`: a login type's origin is an
+    object of two values, each a field of the connection or a literal.
+
+    Args:
+        ctype: The connection's login type.
+        fields: The connection's plain fields.
+
+    Returns:
+        The origin, an IPv6 host in brackets.
+
+    Raises:
+        IdentityError: 403 ``no_origin`` when the host or port is empty or
+            missing, ``bad_origin`` when the host is no host name or address
+            or the port is not 1 to 65535; each names the field, never what it holds.
+    """
+    # Step 1: the two values, each rendered from the connection's fields
+    where = ctype.login_origin
+    try:
+        host = where.host.render(fields.get).strip() if where is not None else ''
+        port_text = where.port.render(fields.get).strip() if where is not None else ''
+    except FieldMissing:
+        host = port_text = ''
+    if not host or not port_text:
+        raise IdentityError(
+            403, 'no_origin', f'The {ctype.name} connection has no host and port, so there is nowhere to log in'
+        )
+
+    # Step 2: a bare host (an IPv6 literal may come bracketed) and a port in range
+    bare = host[1:-1] if host.startswith('[') and host.endswith(']') else host
+    # A number field may come back as 5432.0 (a JSON number read as a float): whole ones only
+    try:
+        port = int(port_text)
+    except ValueError:
+        try:
+            number = float(port_text)
+        except ValueError:
+            number = 0.0
+        port = int(number) if number.is_integer() else 0
+    if _BAD_HOST.search(bare) or not 1 <= port <= 65535:
+        raise IdentityError(403, 'bad_origin', f"The {ctype.name} connection's host and port are not an address")
+    if ':' in bare:
+        try:
+            ipaddress.IPv6Address(bare)
+        except ValueError:
+            raise IdentityError(
+                403, 'bad_origin', f"The {ctype.name} connection's host and port are not an address"
+            ) from None
+        bare = f'[{bare}]'
+    return f'{ctype.protocol}://{bare}:{port}'
 
 
 def _digest(token: str) -> bytes:
@@ -500,6 +563,42 @@ class TaskIdentity(Identity):
         if engine_id is None:
             raise IdentityError(401, 'unknown_engine', 'The request does not come from an engine of this server')
         return EngineRef(engine_id)
+
+    async def engine_matching(self, peer: Optional[str], check: Callable[[bytes], bool]) -> EngineRef:
+        """
+        Recognise the calling engine by a check of its stored digest, from this machine only.
+
+        The login lane's MySQL proof: a ``caching_sha2_password`` scramble is
+        made from SHA-256 of the password, which is exactly the digest kept
+        here, so each engine's digest can be tested without the token. The
+        digests are copied under the lock and tested outside it, so a login
+        never stalls an engine's registration.
+
+        Args:
+            peer: The connection's address.
+            check: Takes an engine's digest; True when the login was made from
+                it. It must compare in constant time.
+
+        Returns:
+            The one engine whose digest passes.
+
+        Raises:
+            IdentityError: 401 when the connection is not from this machine, or
+                no engine's digest passes, or more than one does.
+        """
+        # Step 1: under spawn every engine runs on this machine
+        if not _is_loopback(peer):
+            raise IdentityError(401, 'unknown_engine', 'The request does not come from this machine')
+
+        # Step 2: a snapshot of the live digests, tested outside the lock
+        with self._lock:
+            live = list(self._digest_of.items())
+        matched = [engine_id for engine_id, digest in live if check(digest)]
+
+        # Step 3: exactly one: two digests passing one check would be a broken check
+        if len(matched) != 1:
+            raise IdentityError(401, 'unknown_engine', 'The login does not come from an engine of this server')
+        return EngineRef(matched[0])
 
     async def admits(self, engine: EngineRef, label: Label) -> None:
         """
