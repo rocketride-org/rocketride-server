@@ -43,7 +43,13 @@ test('ordinary text, nulls, arrays and objects keep their existing export text',
 	assert.equal(exportCell('a,b'), '"a,b"');
 	assert.equal(exportCell(null), '');
 	assert.equal(exportCell({ a: 1 }), '"{""a"":1}"');
-	assert.equal(exportCell(['=1', 'b']), "'=1; b");
+	assert.equal(exportCell(['=1', 'b']), `"'=1; b"`);
+});
+
+test('a field containing ";" is quoted, so a ";"-separator spreadsheet keeps it in one cell', () => {
+	assert.equal(exportCell('x;=1+1'), '"x;=1+1"');
+	assert.equal(exportCell("x;=cmd|' /C calc'!A0"), `"x;=cmd|' /C calc'!A0"`);
+	assert.equal(exportCell(['a', '=b']), '"a; =b"');
 });
 
 test('header titles are guarded like cells', () => {
@@ -72,6 +78,15 @@ test('with no declared minimum, the grid default applies, then the platform floo
 	assert.deepEqual(floorSavedWidths(saved, [{ title: 'A', field: 'a' }]), [{ field: 'a', width: SAVED_WIDTH_FLOOR }]);
 	// A column the grid did not declare (an auto column) gets the floor too.
 	assert.deepEqual(floorSavedWidths(saved, []), [{ field: 'a', width: SAVED_WIDTH_FLOOR }]);
+});
+
+test('with no declared minimum, only a width crushed to Tabulator\'s 40 px minimum is raised', () => {
+	// 41-59 px is a width the user can drag a header to (Tabulator's own
+	// minimum is 40), so it comes back as saved.
+	assert.deepEqual(floorSavedWidths([{ field: 'a', width: 50 }], [{ title: 'A', field: 'a' }]), [{ field: 'a', width: 50 }]);
+	assert.deepEqual(floorSavedWidths([{ field: 'a', width: 45 }], [{ title: 'A', field: 'a', width: 200 }]), [{ field: 'a', width: 45 }]);
+	assert.deepEqual(floorSavedWidths([{ field: 'a', width: 41 }], []), [{ field: 'a', width: 41 }]);
+	assert.deepEqual(floorSavedWidths([{ field: 'a', width: 40 }], [{ title: 'A', field: 'a', width: 200 }]), [{ field: 'a', width: SAVED_WIDTH_FLOOR }]);
 });
 
 test('the platform floor never widens a column past its own declared width', () => {

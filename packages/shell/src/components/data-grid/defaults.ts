@@ -512,15 +512,17 @@ function exportCellText(value: unknown): string {
 }
 
 /**
- * RFC-4180 escape one CSV field: a value containing a comma, quote, or line
- * break is wrapped in quotes with embedded quotes doubled; anything else
- * passes through untouched.
+ * RFC-4180 escape one CSV field: a value containing a comma, semicolon,
+ * quote, or line break is wrapped in quotes with embedded quotes doubled;
+ * anything else passes through untouched. The semicolon is quoted because
+ * Excel in locales whose list separator is ';' splits an unquoted field
+ * there, and a formula after the ';' would start a cell of its own.
  *
  * @param text - The serialized field text.
  * @returns The escaped CSV field.
  */
 function csvEscape(text: string): string {
-	return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+	return /[",;\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
 /**
@@ -916,19 +918,28 @@ interface IPersistedColumn {
 }
 
 /**
- * Narrowest width a saved layout may restore a column at when neither the
- * column nor the grid declares a minWidth. Tabulator's own default minimum
- * is 40px, which is exactly the width the fitColumns layout crushes a
- * width-less revealed column to — and Tabulator persists that crushed width
- * like a chosen one, so without a floor it would come back on every reload.
+ * Tabulator's own default column minimum (`columnDefaults.minWidth` in
+ * tabulator-tables 6.5.2). It is the narrowest width a header drag can reach
+ * on a column with no minWidth, and exactly the width the fitColumns layout
+ * crushes a width-less revealed column to.
+ */
+const TABULATOR_MIN_WIDTH = 40;
+
+/**
+ * Width a saved layout restores a crushed column at when neither the column
+ * nor the grid declares a minWidth. Tabulator persists the crushed
+ * {@link TABULATOR_MIN_WIDTH} width like a chosen one, so without this it
+ * would come back on every reload.
  */
 export const SAVED_WIDTH_FLOOR = 60;
 
 /**
  * Raise every saved width below its column's minimum to that minimum, so a
  * layout never restores a crushed column. The minimum is the column's
- * declared `minWidth`, else the grid's default `minWidth`, else
- * {@link SAVED_WIDTH_FLOOR} capped at the column's declared `width` (a
+ * declared `minWidth`, else the grid's default `minWidth`. With neither, only
+ * a width at Tabulator's own 40px minimum counts as crushed (a header drag
+ * can still choose 41px and up, and that comes back as saved); it is raised
+ * to {@link SAVED_WIDTH_FLOOR}, capped at the column's declared `width` (a
  * declared-narrow column such as an icon column is never widened past its
  * own design). Group entries are walked; the input is never mutated.
  *
@@ -947,18 +958,19 @@ export function floorSavedWidths(saved: unknown, columns: ColumnDefinition[], de
 		}
 	};
 	collect(columns);
-	const minimumOf = (field: string | undefined): number => {
+	const floorWidth = (field: string | undefined, width: number): number => {
 		const def = field ? declared.get(field) : undefined;
-		if (typeof def?.minWidth === 'number') return def.minWidth;
-		if (typeof defaultMinWidth === 'number') return defaultMinWidth;
-		return typeof def?.width === 'number' ? Math.min(SAVED_WIDTH_FLOOR, def.width) : SAVED_WIDTH_FLOOR;
+		if (typeof def?.minWidth === 'number') return Math.max(width, def.minWidth);
+		if (typeof defaultMinWidth === 'number') return Math.max(width, defaultMinWidth);
+		if (width > TABULATOR_MIN_WIDTH) return width;
+		return Math.max(width, typeof def?.width === 'number' ? Math.min(SAVED_WIDTH_FLOOR, def.width) : SAVED_WIDTH_FLOOR);
 	};
 	const floor = (entries: IPersistedColumn[]): IPersistedColumn[] =>
 		entries.map((entry) => {
 			if (!entry || typeof entry !== 'object') return entry;
 			const next = { ...entry };
 			if (Array.isArray(entry.columns)) next.columns = floor(entry.columns);
-			if (typeof entry.width === 'number') next.width = Math.max(entry.width, minimumOf(entry.field));
+			if (typeof entry.width === 'number') next.width = floorWidth(entry.field, entry.width);
 			return next;
 		});
 	return floor(saved as IPersistedColumn[]);
