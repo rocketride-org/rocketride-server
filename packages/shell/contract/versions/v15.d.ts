@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-02T08:56:29.521Z
-// Source commit: e6a81afe87e0a449597c35623a41fb5b39c6886a
+// Generated:     2026-12-02T10:59:03.058Z
+// Source commit: 44abbd3c9694cb1b36bad82231b95a4064b39184
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -3639,6 +3639,13 @@ interface TaskRunningEntry {
     projectId: string;
     /** Source component entry point. */
     source: string;
+    /**
+     * The control the row is about (its registry key, the `token` its calls
+     * send): the `controlId` its later `begin`, `end` and `restart` carry, so
+     * a list seeded from the snapshot keeps up with them. Absent from a server
+     * that predates it.
+     */
+    controlId?: string;
 }
 interface TaskEventRunning {
     action: "running";
@@ -3652,6 +3659,12 @@ interface TaskEventBegin {
     projectId: string;
     /** Source component identifier. */
     source: string;
+    /**
+     * The control whose run began: one copy is sent per receiving control,
+     * stamped with it. Key a list of running controls by it, since one
+     * `projectId` + `source` can have several live controls at once.
+     */
+    controlId?: string;
 }
 interface TaskEventEnd {
     action: "end";
@@ -3670,6 +3683,8 @@ interface TaskEventEnd {
      * last hold go). Absent when the run ended on its own.
      */
     reason?: string;
+    /** The control whose run ended: drop the running entry it names, whatever the reason. */
+    controlId?: string;
 }
 interface TaskEventRestart {
     action: "restart";
@@ -3679,6 +3694,8 @@ interface TaskEventRestart {
     projectId: string;
     /** Source component identifier. */
     source: string;
+    /** The control that was restarted. */
+    controlId?: string;
 }
 /** Discriminated union of all apaevt_task event body shapes. */
 export type TaskEvent = TaskEventRunning | TaskEventBegin | TaskEventEnd | TaskEventRestart;

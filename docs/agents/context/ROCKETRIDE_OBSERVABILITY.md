@@ -262,16 +262,16 @@ Authoritative type definitions ship inside the installed SDK packages:
 
 ```ts
 // Initial snapshot, sent once on subscription
-{ action: "running", tasks: [{ id: string, projectId: string, source: string }] }
+{ action: "running", tasks: [{ id: string, projectId: string, source: string, controlId?: string }] }
 
-// Task started (no beginSeq on the begin the server sends for a control that joined a running engine)
-{ action: "begin", name: string, projectId: string, source: string, beginSeq?: number }
+// Task started (no beginSeq on a begin the server sends for a control that joined a running engine, nor for a control that keeps no run log)
+{ action: "begin", name: string, projectId: string, source: string, controlId?: string, beginSeq?: number }
 
 // Task ended (completed or terminated); reason when the run ended for one
-{ action: "end", name: string, projectId: string, source: string, reason?: string }
+{ action: "end", name: string, projectId: string, source: string, controlId?: string, reason?: string }
 
-// Task restarted
-{ action: "restart", name: string, projectId: string, source: string }
+// A restart put a new spec on a control that runs on, on the same engine
+{ action: "restart", name: string, projectId: string, source: string, controlId?: string }
 ```
 
 Every `begin`, `end` and `restart` a subscriber receives carries `controlId`:
@@ -283,33 +283,51 @@ list of running controls by `controlId`. A restart keeps the control, so
 `controlId` does not name one run either: identify a run by the `beginSeq`
 its `begin` carries (the key of its chapter in the control's run log), when
 it carries one: the `begin` the server sends for a control that joined a
-running engine (below) carries none. An
-`end` carries no `beginSeq`; it closes the open run of its `controlId`, since
-a control runs nothing between its `end` and its next `begin`. The `running` snapshot, sent once
-when `TASK` is subscribed, lists each row by `id` (the control's address)
-with `projectId` and `source`, and carries no `controlId`; to bring a list
-seeded from it up to date, remove the `TASK` subscription and add it again,
-which sends a new snapshot.
+running engine (below) carries none, and neither does any `begin` of a
+control that keeps no run log. An `end` carries no `beginSeq`; it closes the
+open run of its `controlId`, since a control runs nothing between its `end`
+and its next `begin`. A control's `begin`, `end` and `restart` go out one at
+a time: each reaches every subscriber before the next is sent. The `running`
+snapshot, sent once when `TASK` is subscribed, lists each row by `id` (the
+control's address) with `projectId`, `source` and `controlId`, so a list
+seeded from it keeps up with later events. A server that predates the row's
+`controlId` sends none; to bring a list seeded from it up to date, remove the
+`TASK` subscription and add it again, which sends a new snapshot.
 
 `reason` on an `end` is the stop's reason (`"user"`, `"ttl"`, ...), and
 `"restart"` in two cases: a restart released an engine's last hold, or a
-restart moved a control off its engine. The second is sent by the server
-for the control, not by an engine: it carries the control's identity
-(`controlId`, `runKind`, `eventTime`, and `teamId`/`userId`/`audience`
-where the control has them) and no `engineKey` or `logSeq`, so it is not
-part of a recorded stream. The control runs nothing until its next request,
-which sends `begin`; its status says the same until then
-(`awaitingRequestAfterRestart`, §5.2). A request that starts the engine gets
-the engine's own `begin`, sent to every holder. A request that joins an
-engine already running for another holder gets one from the server instead:
-a control whose engine stopped on its idle timer or crashed once running, or
-that a restart moved, and whose request moves its hold onto that running
-engine receives a `begin` of its own, once, from that request alone
-(concurrent requests of the same control send no second one). It carries the
+restart moved a control off its engine. The server, not an engine, sends a
+control's `end` in two cases, because its engine's own `end` would not reach
+it: a restart moved the control off its engine, or the control was removed
+while its run was going (a terminate, its idle expiry, the connection that
+launched it closing, its deployment unpublished), with the removal's reason,
+while its engine goes on serving other holders or stops only once the
+control is gone. That `end` carries the control's identity (`controlId`,
+`runKind`, `eventTime`, and `teamId`/`userId`/`audience` where the control
+has them) and no `engineKey` or `logSeq`, so it is not part of a recorded
+stream. A moved control runs nothing until its next request, which sends
+`begin`; its status says the same until then (`awaitingRequestAfterRestart`,
+§5.2). A request that starts the engine gets the engine's own `begin`, sent
+to every holder. A control that joins an engine already running for another
+holder gets one from the server instead, once: a new control whose start
+attaches to that engine, and a control whose engine stopped on its idle
+timer or crashed once running, or that a restart moved, and whose request
+moves its hold onto that running engine (only that request sends it;
+concurrent requests of the same control send no second one). It carries the
 control's identity and the `engineKey` of the engine it joined, and no
-`beginSeq` or `logSeq`, so it is not part of a recorded stream. A list of running controls drops the
-entry whose `controlId` an `end` names, whatever its reason; another control
-of the same `projectId` + `source` keeps running until its own `end`.
+`beginSeq` or `logSeq`, so it is not part of a recorded stream. A list of
+running controls drops the entry whose `controlId` an `end` names, whatever
+its reason; another control of the same `projectId` + `source` keeps running
+until its own `end`.
+
+A restart that keeps the control on the engine it runs on (its new spec runs
+there: only its global settings changed, or nothing the engine runs did)
+sends `restart` instead of an `end`: the run goes on, now with the new spec,
+so a list of running controls keeps the entry. It is the server's too: it
+carries the control's identity and the `engineKey` of the engine it runs on,
+and no `logSeq`. A restart of a control whose run had already ended (its
+engine stopped, or an earlier restart moved it) sends nothing; its next
+request sends `begin`.
 
 ### 5.2 `apaevt_status_update`: periodic full status (subscribe to `SUMMARY`)
 
@@ -730,9 +748,11 @@ your backfill and crash-recovery source.
      `controlId`: several controls of one `projectId` + `source` can run at
      once. Record `end`'s `reason`:
      `"restart"` from a moved control ends its run without a crash or a stop
-     by anyone, and its next request opens a new run with `begin`. The
-     `running` snapshot lists the active controls by address and carries no
-     `controlId`: it tells you what runs now, not which row an `end` closes.
+     by anyone, and its next request opens a new run with `begin`. A
+     `restart` keeps the open row of its `controlId` open: the run goes on
+     with a new spec. The `running` snapshot lists the active controls by
+     address with their `controlId` (none from a server that predates it):
+     it tells you what runs now and which open rows those are.
    - `apaevt_flow` → append to `pipeline_run_traces` keyed by
      `(project_id, source, id /*pipe*/, op, seq)`. Store `trace.data`,
      `trace.result`, `trace.error` as JSONB.
@@ -743,15 +763,17 @@ your backfill and crash-recovery source.
    `execute` responses return.
 6. Reconnect on disconnect; the SDK handles auto-resubscribe of monitors,
    and the next `running` snapshot lists what runs now by address (each
-   entry's `id`) with no `controlId`. Read an open row's address with
+   entry's `id`) with its `controlId`. An open row whose `controlId` the
+   snapshot no longer lists ended while you slept. From a server whose rows
+   carry no `controlId`, read an open row's address with
    `rrext_get_task_status`, sending its `controlId` as `token`: the reply
-   carries both `controlId` and `address` (§6). An open row whose address
-   the snapshot no longer lists ended while you slept; close one whose
-   lookup is refused too, since its control is gone or no longer one you
-   may watch. An open row whose address is listed may still have ended,
+   carries both `controlId` and `address` (§6); an open row whose address
+   the snapshot no longer lists ended while you slept, and so did one whose
+   lookup is refused, since its control is gone or no longer one you
+   may watch. An open row whose control is listed may still have ended,
    and begun again, meanwhile, and the recorded run streams (§8) do not
-   hold the server's `end` for a moved control or its `begin` for a control
-   that joined an engine (§5.1): mark it uncertain.
+   hold the server's own `end`, `begin` and `restart` of a control (§5.1):
+   mark it uncertain.
 7. If you need full per-component data flow, ensure pipelines are launched
    with `pipelineTraceLevel: "summary"` (or `"full"` for debugging). Without
    it `apaevt_flow` does not fire.
@@ -763,8 +785,8 @@ your backfill and crash-recovery source.
 - There is no built-in dead-letter queue, if your ingester is offline, you
   miss live events for that window. The next `apaevt_task` `running` snapshot
   is your live crash-recovery handle; the recorded run streams (§8) can
-  backfill the missed window, except the server-sent `end` and `begin` of
-  §5.1 (§9 step 6).
+  backfill the missed window, except the server-sent `end`, `begin` and
+  `restart` of §5.1 (§9 step 6).
 - There is no `event_id` / global ordering key. Use the DAP envelope `seq`
   (per-connection monotonic) plus your own ingest timestamp.
 - `apaevt_flow` `trace` is a free-form dict; schema varies by node and trace
