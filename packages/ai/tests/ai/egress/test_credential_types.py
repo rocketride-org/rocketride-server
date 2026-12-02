@@ -80,8 +80,12 @@ PORTED = {
 }
 
 
-def test_the_engines_types_are_the_22_providers_the_proxy_served_before_and_all_parse():
-    assert {t.name for t in fixture_types()} == PORTED
+#: The types added since: object stores signed at the proxy, and Microsoft Graph through a token trade.
+ADDED = {'s3', 'azure_blob', 'microsoft'}
+
+
+def test_the_engines_types_are_the_22_providers_the_proxy_served_before_and_those_added_since_and_all_parse():
+    assert {t.name for t in fixture_types()} == PORTED | ADDED
 
 
 def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
@@ -109,7 +113,7 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
     # a connection names the origin: a Qdrant cluster, a DashScope region, any OpenAI-compatible server
     for name in ('dashscope', 'openai_compatible', 'qdrant'):
         assert (types.get(name).origin, types.get(name).origin_field) == ('', 'url')
-    # bytes only, as before
+    # bytes only, as before, and the types added since
     assert {t.name for t in types if not t.usage} == {
         'cohere',
         'rime',
@@ -118,7 +122,20 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
         'discord_gateway',
         'qdrant',
         'pipedrive',
+        *ADDED,
     }
+
+
+def test_the_object_stores_are_signed_at_the_proxy_and_microsoft_trades_its_secret_for_a_token():
+    types = fixture_types()
+    for name, signer in (('s3', 'aws-sigv4'), ('azure_blob', 'azure-shared-key')):
+        kind = types.get(name)
+        assert kind.signing.signer.name == signer and kind.origin_field == 'endpoint' and kind.scoped
+        assert kind.token_flow is None
+    microsoft = types.get('microsoft')
+    assert microsoft.token_flow.name == 'microsoft-client-credentials' and microsoft.signing is None
+    assert microsoft.origin == 'https://graph.microsoft.com' and microsoft.client_base == '/v1.0'
+    assert microsoft.auth[0].value.names == ('accessToken',)
 
 
 def test_only_openai_has_stream_usage_asked_for():
@@ -224,9 +241,46 @@ def test_a_constant_value_is_written_as_it_is():
     assert ctype.auth[1].value.render({}.get) == '2023-06-01'
 
 
-def test_a_type_that_needs_a_signer_is_refused_saying_which_since_none_is_built():
-    error = _refused(kind([{'type': 'sign', 'sign': 'aws-sigv4', 'values': {'key': '$apikey'}}]))
-    assert 'aws-sigv4' in str(error) and 'does not have yet' in str(error)
+#: An S3 connection's fields, as a type that signs with aws-sigv4 reads them.
+S3_FIELDS = ('url', 'accessKeyId', 'secretAccessKey', 'region', 'sessionToken')
+
+#: Its sign placement's values: every one the signer needs, and the one it may take.
+S3_VALUES = {
+    'accessKeyId': '$accessKeyId',
+    'secretAccessKey': '$secretAccessKey',
+    'region': '$region',
+    'service': 's3',
+    'sessionToken': '$sessionToken',
+}
+
+
+def test_a_type_that_signs_holds_its_signer_and_the_values_it_signs_with():
+    ctype = parse_type('s3', kind([{'type': 'sign', 'sign': 'aws-sigv4', 'values': S3_VALUES}], names=S3_FIELDS))
+    (placement,) = ctype.auth
+    assert ctype.signing is placement and placement.signer.name == 'aws-sigv4' and placement.value is None
+    assert {name: template.text for name, template in placement.values} == S3_VALUES
+    # A type whose credential is placed has no signer
+    assert parse_type('acme', bearer()).signing is None
+
+
+@pytest.mark.parametrize(
+    'values, match',
+    [
+        ({'accessKeyId': '$accessKeyId'}, 'gives the aws-sigv4 signer no region, secretAccessKey, service'),
+        ({**S3_VALUES, 'key': '$apikey'}, 'gives the aws-sigv4 signer key, which it does not take'),
+        ({**S3_VALUES, 'region': '$zone'}, 'value region reads zone, which is no field of the type'),
+        ({**S3_VALUES, 'service': ''}, 'is text'),
+        (['$accessKeyId'], 'values are an object of templates'),
+    ],
+    ids=['missing', 'extra', 'unknown-field', 'empty', 'not-an-object'],
+)
+def test_a_sign_placement_gives_its_signer_every_value_it_needs_and_none_else(values, match):
+    _refused(kind([{'type': 'sign', 'sign': 'aws-sigv4', 'values': values}], names=S3_FIELDS), match=match)
+
+
+def test_a_type_that_signs_takes_its_credential_nowhere_else():
+    sign = {'type': 'sign', 'sign': 'aws-sigv4', 'values': S3_VALUES}
+    _refused(kind([sign, *BEARER], names=(*S3_FIELDS, 'apikey')), match='signed takes its credential nowhere else')
 
 
 def test_an_unknown_signer_is_refused():
@@ -505,7 +559,7 @@ def test_a_type_that_cannot_be_served_is_left_out_with_its_reason():
     schemas['s3'] = kind([{'type': 'sign', 'sign': 'aws-sigv4'}], 'https://s3.example')
     table = CredentialTypes.from_mapping(schemas)
     assert 's3' not in table and table.get('s3') is None
-    assert 'aws-sigv4' in table.refusal('s3')
+    assert 'gives the aws-sigv4 signer no' in table.refusal('s3')
     assert table.refusal('openai') is None and table.refusal('nobody') is None
     assert 'openai' in table
     with pytest.raises(CredentialTypeError, match='aws-sigv4'):

@@ -42,12 +42,13 @@ from ai.egress.rules import (
     parse_body_targets,
     parse_rules,
     path_ambiguity,
+    query_pairs,
     scopes_alternation,
     target_refusal,
     usable_target,
 )
 
-GET, POST, PUT, DELETE = 'GET', 'POST', 'PUT', 'DELETE'
+GET, POST, PUT, DELETE, HEAD = 'GET', 'POST', 'PUT', 'DELETE', 'HEAD'
 
 #: The shared credential types, the file the engine parses: the qdrant rules tested here are its own.
 SHARED_TYPES = Path(__file__).resolve().parents[5] / 'nodes' / 'src' / 'nodes' / 'core' / 'services.credentials.json'
@@ -70,8 +71,8 @@ def _rules(allow=None, deny=(), scoped=False):
     )
 
 
-def _permits(rules, method, path, targets=(), headers=None):
-    return rules.matcher(targets).permits(method, path, headers or _headers())
+def _permits(rules, method, path, targets=(), headers=None, query=''):
+    return rules.matcher(targets).permits(method, path, headers or _headers(), query_pairs(query))
 
 
 def _shared_rules(name):
@@ -220,6 +221,122 @@ def test_header_rules_match_every_value_to_allow_and_any_value_to_deny():
     assert not _permits(rules, POST, '/x', headers=_headers(content_type=['application/json', 'text/html']))
     # a deny value hidden behind another one still denies
     assert not _permits(rules, POST, '/x', headers=_headers(content_type='application/json', x_mode=['user', 'admin']))
+
+
+def test_query_rules_match_every_value_to_allow_and_any_value_to_deny():
+    rules = _rules(allow=[{'url': '^/c', 'query': {'restype': '^container$'}}], deny=[{'query': {'comp': '^acl$'}}])
+    assert _permits(rules, GET, '/c', query='restype=container&comp=list')
+    # absent, a value that does not match, or sent twice with one that does not: not allowed
+    assert not _permits(rules, GET, '/c')
+    assert not _permits(rules, GET, '/c', query='restype=Container')
+    assert not _permits(rules, GET, '/c', query='restype=container&restype=blob')
+    # names are read in lower case and values decoded, so neither a spelling nor an escape slips past
+    assert _permits(rules, GET, '/c', query='RESTYPE=contain%65r')
+    # a deny value hidden behind another one still denies
+    assert not _permits(rules, GET, '/c', query='restype=container&comp=list&comp=acl')
+
+
+def test_query_names_must_all_match_to_allow_and_one_is_enough_to_deny():
+    rules = _rules(
+        allow=[{'url': '^/b/?$', 'queryNames': '^(list-type|prefix)$'}],
+        deny=[{'url': '^/b/.', 'queryNames': '^acl$'}],
+        scoped=False,
+    )
+    # a bucket with no query, or only the parameters the rule names
+    assert _permits(rules, GET, '/b') and _permits(rules, GET, '/b/', query='list-type=2&prefix=a')
+    # any parameter it does not name, in any case, a name with no value included
+    assert not _permits(rules, GET, '/b', query='list-type=2&policy')
+    assert not _permits(rules, GET, '/b', query='Policy')
+    # an object: allowed by no rule here but the deny's absence; ?acl denies it among others
+    assert not _permits(rules, GET, '/b/key', query='versionId=1&acl')
+
+
+@pytest.mark.parametrize(
+    'rule, match',
+    [
+        ({'url': '^/', 'query': []}, 'query is an object'),
+        ({'url': '^/', 'query': {}}, 'query is an object'),
+        ({'url': '^/', 'query': {'a b': '^x'}}, 'not a parameter name'),
+        ({'url': '^/', 'query': {'a': 'x'}}, 'anchored'),
+        ({'url': '^/', 'query': {'a': '^($scopes)'}}, 'stands only in a url'),
+        ({'url': '^/', 'queryNames': 'acl'}, 'anchored'),
+        ({'url': '^/', 'queryNames': '^($scopes)$'}, 'stands only in a url'),
+        ({'url': '^/', 'queryNames': ['^a$']}, 'regular expression'),
+        ({'url': '^/', 'queries': {'a': '^x'}}, 'url, method, header, query and queryNames'),
+    ],
+)
+def test_a_query_condition_that_is_not_well_formed_is_refused(rule, match):
+    with pytest.raises(RuleError, match=match):
+        parse_rules([rule], 'allow', allow=True)
+
+
+S3 = _shared_rules('s3')
+AZURE_BLOB = _shared_rules('azure_blob')
+
+
+@pytest.mark.parametrize(
+    'method, path, query, permitted',
+    [
+        # objects in a listed bucket, by any method, with the queries an object takes
+        (GET, '/photos/a.jpg', '', True),
+        (PUT, '/photos/a.jpg', 'partNumber=1&uploadId=x', True),
+        (POST, '/photos/a.jpg', 'uploads', True),
+        (DELETE, '/photos/a.jpg', 'versionId=3', True),
+        # the bucket: listed, located, checked, its objects deleted in a batch
+        (GET, '/photos', 'list-type=2&prefix=a%2F&continuation-token=x', True),
+        (GET, '/photos/', 'location', True),
+        (HEAD, '/photos', '', True),
+        (POST, '/photos', 'delete', True),
+        # anything else on the bucket: its policy, ACL, lifecycle, a cased name, a subresource beside a listing
+        (GET, '/photos', 'policy', False),
+        (GET, '/photos', 'acl', False),
+        (PUT, '/photos', 'lifecycle', False),
+        (GET, '/photos', 'Policy', False),
+        (GET, '/photos', 'list-type=2&policy', False),
+        (POST, '/photos', 'delete&policy', False),
+        (POST, '/photos', '', False),
+        # created or deleted
+        (PUT, '/photos', '', False),
+        (DELETE, '/photos', '', False),
+        # an object's ACL, retention, legal hold: read, they change nothing; written, refused
+        (GET, '/photos/a.jpg', 'acl', True),
+        (PUT, '/photos/a.jpg', 'acl', False),
+        (PUT, '/photos/a.jpg', 'retention', False),
+        # another bucket, and the account's bucket listing
+        (GET, '/payroll/a.jpg', '', False),
+        (GET, '/', '', False),
+    ],
+)
+def test_s3_reaches_its_buckets_objects_and_listings_and_nothing_else_on_a_bucket(method, path, query, permitted):
+    assert _permits(S3, method, path, targets=('photos',), query=query) is permitted
+
+
+@pytest.mark.parametrize(
+    'method, path, query, permitted',
+    [
+        # blobs in a listed container, by any method
+        (GET, '/photos/a.jpg', '', True),
+        (PUT, '/photos/a.jpg', 'comp=block&blockid=AAAA', True),
+        (DELETE, '/photos/a.jpg', '', True),
+        # the container itself, read, only as a container (restype=container)
+        (GET, '/photos', 'restype=container&comp=list&prefix=a', True),
+        (HEAD, '/photos', 'restype=container', True),
+        (GET, '/photos/', 'restype=container&comp=metadata', True),
+        # /photos with no restype is the blob "photos" in the account's $root container
+        (GET, '/photos', '', False),
+        (GET, '/photos', 'comp=list', False),
+        (GET, '/photos', 'restype=Container', False),
+        # a container created, deleted or its access set
+        (PUT, '/photos', 'restype=container', False),
+        (DELETE, '/photos', 'restype=container', False),
+        (PUT, '/photos', 'restype=container&comp=acl', False),
+        # another container, and the account
+        (GET, '/payroll/a.jpg', '', False),
+        (GET, '/', 'comp=list', False),
+    ],
+)
+def test_azure_blob_reaches_its_containers_blobs_and_the_container_only_as_one(method, path, query, permitted):
+    assert _permits(AZURE_BLOB, method, path, targets=('photos',), query=query) is permitted
 
 
 def test_every_alternative_is_matched_from_the_paths_start():

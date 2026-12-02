@@ -297,6 +297,7 @@ def install_websocket_relay(
         subprotocols = [p.strip() for p in websocket.headers.get('sec-websocket-protocol', '').split(',') if p.strip()]
         offered = [('sec-websocket-protocol', ', '.join(subprotocols))] if subprotocols else []
         sent = header_values_in(headers + offered)
+        query = (websocket.scope.get('query_string') or b'').decode('latin-1')
 
         def check_connect(targets: Sequence[str]) -> None:
             """
@@ -308,7 +309,7 @@ def install_websocket_relay(
             Raises:
                 Refused: 403 ``request_not_allowed``.
             """
-            check_request(provider, targets, 'GET', node_path, sent)
+            check_request(provider, targets, 'GET', node_path, sent, query)
 
         try:
             check_connect(grant.targets if grant else ())
@@ -320,7 +321,6 @@ def install_websocket_relay(
         # websocket.url (Starlette builds that URL from the decoded path, so a
         # %3F in the path would shift into it), the type's query slots
         # replaced, and a url placement's prefix
-        query = (websocket.scope.get('query_string') or b'').decode('latin-1')
         slots = {p.name for p in provider.placements('query')}
         pairs = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k not in slots]
         path_prefix = ''

@@ -69,7 +69,7 @@ import logging
 import re
 import socket
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qsl, quote, quote_plus, urlencode, urlsplit
@@ -83,9 +83,11 @@ from starlette.types import Receive, Scope, Send
 
 from .credential_types import CredentialType, CredentialTypes, FieldMissing
 from .destination import DestinationRefused, Resolver, is_private, resolve_destination
+from .flows import FlowError
 from .identity import Grant, Identity, IdentityError
 from .label import LabelError, parse_label
-from .rules import PATH_SAFE, BodyShapeError, BodyTarget, RuleError, path_ambiguity, usable_target
+from .rules import PATH_SAFE, BodyShapeError, BodyTarget, RuleError, path_ambiguity, query_pairs, usable_target
+from .signers import SigningError
 from .usage import MAX_JSON, Usage, add_stream_usage, make_tap
 
 _log = logging.getLogger(__name__)
@@ -337,11 +339,14 @@ class Rendered:
         headers: ``(name, value)`` per header placement.
         query: ``(name, value)`` per query placement.
         path_prefix: The url placement's path prefix (``/bot<key>``), or ``''``.
+        signed: For a type that signs, ``(name, value)`` per value its signer
+            signs with that the connection holds (:mod:`ai.egress.signers`).
     """
 
     headers: Tuple[Tuple[str, str], ...] = ()
     query: Tuple[Tuple[str, str], ...] = ()
     path_prefix: str = ''
+    signed: Tuple[Tuple[str, str], ...] = ()
 
 
 def label_and_path(
@@ -383,6 +388,9 @@ def label_and_path(
             found = placement.value.label_in(query(placement.name))
         elif placement.kind == 'url':
             found = slot
+        elif placement.kind == 'sign' and placement.signer is not None:
+            # An SDK that signs carries the label where it puts its access key id
+            found = placement.signer.label_in(header)
         else:
             continue
         if found:
@@ -396,6 +404,7 @@ def check_request(
     method: str,
     path: str,
     header_values: Callable[[str], Sequence[str]],
+    query: str = '',
 ) -> None:
     """
     Refuse a request the type's rules do not let through.
@@ -409,6 +418,8 @@ def check_request(
             (:func:`header_values_in` over the list that is sent): a rule
             judges the credential written into a placement header, never the
             value the engine put there.
+        query: The query sent upstream, without its ``?``: a rule's ``query`` and
+            ``queryNames`` judge its parameters (``rules.query_pairs``).
 
     Raises:
         Refused: 403 ``request_not_allowed`` for an ambiguous path, or one the
@@ -431,7 +442,7 @@ def check_request(
 
     # Step 3: deny wins; an allow list must match; scopes with no allow list allow nothing
     try:
-        permitted = rules.matcher(targets).permits(method, path, header_values)
+        permitted = rules.matcher(targets).permits(method, path, header_values, query_pairs(query))
     except RuleError:
         permitted = False
     if not permitted:
@@ -576,9 +587,19 @@ def render_auth(ctype: CredentialType, grant: Grant) -> Rendered:
     headers: List[Tuple[str, str]] = []
     query: List[Tuple[str, str]] = []
     prefix = ''
+    signed: List[Tuple[str, str]] = []
     try:
         for placement in ctype.auth:
-            if placement.kind == 'header':
+            if placement.kind == 'sign' and placement.signer is not None:
+                # What the signer signs with: every value it needs, and each
+                # one it may take that the connection holds
+                for name, template in placement.values:
+                    try:
+                        signed.append((name, template.render(grant.value)))
+                    except FieldMissing:
+                        if name in placement.signer.required:
+                            raise
+            elif placement.kind == 'header':
                 value = placement.value.render(grant.value)
                 if _HEADER_UNSAFE.search(value):
                     raise Refused(
@@ -593,7 +614,7 @@ def render_auth(ctype: CredentialType, grant: Grant) -> Rendered:
         raise Refused(
             403, 'credential_incomplete', f'The {ctype.name} connection has no {missing.name} field'
         ) from None
-    return Rendered(tuple(headers), tuple(query), prefix)
+    return Rendered(tuple(headers), tuple(query), prefix, tuple(signed))
 
 
 @dataclass(frozen=True)
@@ -685,6 +706,10 @@ def _upstream_headers(request: Request, ctype: CredentialType, rendered: Rendere
     # Step 1: everything the engine sent that is neither hop-by-hop, nor a
     # credential, nor one of the type's own slots, nor ``host`` (httpx sets it)
     drop = HOP_BY_HOP | CREDENTIAL_SHAPED | {'host'} | {p.name for p in ctype.placements('header')}
+    signing = ctype.signing
+    if signing is not None and signing.signer is not None:
+        # The engine's signature, and what it signed with: the signer writes them anew
+        drop = drop | signing.signer.drops
     headers = [(k, v) for k, v in request.headers.items() if k.lower() not in drop]
 
     # Step 2: the connection's credential in the type's header slots
@@ -959,14 +984,29 @@ def create_http_app(
         except LabelError:
             return _error(401, 'bad_credential', 'The request carries a malformed credential label')
 
-        # Step 3: the calling engine, then what its label may reach
+        # Step 3: the calling engine, then what its label may reach. An SDK
+        # that signs carries the engine's token where it puts a session token
+        signing = provider.signing
+        token = request.headers.get(ENGINE_HEADER)
+        if not token and signing is not None and signing.signer is not None:
+            token = signing.signer.engine_token_in(request.headers.get)
         try:
-            engine = await identity.engine_for(request.headers.get(ENGINE_HEADER), peer_of(request))
+            engine = await identity.engine_for(token, peer_of(request))
             grant = await identity.grant(engine, label, provider.name)
         except IdentityError as error:
             return _error(error.status, error.code, str(error))
         if grant.provider != provider.name:
             return _error(403, 'wrong_provider', f'Account {label.account!r} is not a {provider.name} account')
+
+        # A type that trades its secret for a token: the token kept or minted
+        # for this request becomes one more secret field, which its placements
+        # write and the response filter keeps out of what the engine gets back
+        if provider.token_flow is not None:
+            try:
+                minted = await provider.token_flow.fields(grant, client)
+            except FlowError as error:
+                return _error(error.status, error.code, str(error))
+            grant = replace(grant, secrets={**grant.secrets, **minted})
 
         # Step 4: the connection's fields in the type's placements and the
         # headers that go upstream with them, then what the type's rules
@@ -985,7 +1025,7 @@ def create_http_app(
                 f'{grant.origin.rstrip("/")}{rendered.path_prefix}{node_path}' + (f'?{query}' if query else '')
             )
             judged = [('host', url.netloc.decode('ascii')), *headers]
-            check_request(provider, grant.targets, request.method, node_path, header_values_in(judged))
+            check_request(provider, grant.targets, request.method, node_path, header_values_in(judged), query)
         except Refused as refused:
             return _error(refused.status, refused.code, str(refused))
 
@@ -1100,6 +1140,14 @@ def create_http_app(
 
             content = counted_whole()
 
+        # A type that signs: signed last, with its headers, URL and length
+        # final, so the signature covers exactly what is sent
+        if signing is not None and signing.signer is not None:
+            try:
+                headers = signing.signer.sign(request.method, url, headers, dict(rendered.signed))
+            except SigningError as error:
+                return _error(400, 'unsigned_request', f'The {provider.name} request cannot be signed: {error}')
+
         # The headers go to httpx as bytes, each the bytes the engine sent:
         # the server read them as latin-1, and httpx writes a str value in
         # ASCII, failing on any byte above 0x7f. The connection's credential
@@ -1120,8 +1168,11 @@ def create_http_app(
 
         # Step 8: the response, relayed raw as it arrives. The tap reads each
         # chunk before it is sent on; the upstream connection is released
-        # and the meter told however the engine's side ends
+        # and the meter told however the engine's side ends. A token its
+        # provider refuses is forgotten, so the next request mints a new one
         traffic.status = response.status_code
+        if response.status_code == 401 and provider.token_flow is not None:
+            provider.token_flow.forget(grant)
         tap = None
         released = False
 

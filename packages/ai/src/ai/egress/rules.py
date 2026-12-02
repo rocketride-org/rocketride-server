@@ -25,7 +25,7 @@
 A credential type's allow and deny rules: which requests the proxy sends on with its key.
 
 A type may list ``allow`` and ``deny`` rules (plan Appendix M.3.3), each an
-object of up to three conditions, all of which must hold:
+object of up to five conditions, all of which must hold:
 
 - ``url``: a regular expression over the request's raw path, anchored at the
   path's start (it begins with ``^``, and is matched from the start whatever
@@ -35,6 +35,17 @@ object of up to three conditions, all of which must hold:
 - ``method``: one method or a list of them.
 - ``header``: ``{name: regex}``, each anchored (``^``) and matched against
   every value the request carries for that header.
+- ``query``: ``{name: regex}``: a query parameter that must be there, each of
+  its values (decoded) matched as a header's are. Azure's container is a
+  container only with ``restype=container``: ``{"restype": "^container$"}``.
+- ``queryNames``: a regex every query parameter's name must match for an
+  allow rule (a request with no query matches), and one name is enough for
+  a deny rule. S3's bucket allows only a listing's parameters, so its
+  policy, ACL and the rest (each a query on the bucket) are not reached.
+
+A header's and a query parameter's name are read in lower case; an allow
+rule needs every value of one to match and a deny rule one, so a request
+cannot slip past by sending one twice.
 
 Deny wins. With an allow list a request must match one of its rules; a type
 that has scopes and no allow list allows nothing; a type with neither lets
@@ -50,7 +61,9 @@ substituted, and kept.
 The path is matched exactly as the relay forwards it, raw. A path a server
 could read as something the rule did not see (an escaped ``/`` inside a
 segment, a dot segment that normalises away) is refused before any rule is
-tried: :func:`path_ambiguity`.
+tried: :func:`path_ambiguity`. It fails closed, so a store's object whose
+name holds an escaped ``/``, ``%`` or backslash, an empty segment or a dot segment
+(an S3 key, an Azure blob name) cannot be reached through the proxy (R261).
 
 A type with scopes may also list ``bodyTargets``: where a request's JSON body
 names a target (Qdrant's ``lookup_from``). Each entry holds a ``url`` (as a
@@ -79,7 +92,7 @@ import re2
 SCOPES = '$scopes'
 
 #: The keys a rule may hold.
-RULE_KEYS = frozenset({'url', 'method', 'header'})
+RULE_KEYS = frozenset({'url', 'method', 'header', 'query', 'queryNames'})
 
 #: The keys a ``bodyTargets`` entry may hold.
 BODY_TARGET_KEYS = frozenset({'url', 'method', 'paths'})
@@ -101,6 +114,9 @@ _METHOD = re.compile(r'[A-Z]{1,20}')
 
 #: A header name, as the engine allows one: letters, digits, "-", "_" or ".".
 _HEADER_NAME = re.compile(r'[A-Za-z0-9._-]{1,128}')
+
+#: A query parameter's name, as the engine allows one in a rule: letters, digits, "-", "_", "." or "~".
+_PARAM_NAME = re.compile(r'[A-Za-z0-9._~-]{1,128}')
 
 #: A ``%`` that starts no escape.
 _BAD_PERCENT = re.compile(r'%(?![0-9A-Fa-f]{2})')
@@ -273,13 +289,27 @@ class CompiledRule:
         url: The path expression, or None when the rule has no ``url``.
         methods: The methods it names, uppercase; empty for any.
         headers: ``(lowercase name, expression)`` pairs.
+        query: ``(lowercase name, expression)`` pairs: query parameters that
+            must be present with a matching value.
+        query_names: The expression every query parameter's name must match,
+            or None when the rule has no ``queryNames``.
     """
 
     url: Any
     methods: FrozenSet[str]
     headers: Tuple[Tuple[str, Any], ...]
+    query: Tuple[Tuple[str, Any], ...] = ()
+    query_names: Any = None
 
-    def matches(self, method: str, path: str, header_values: Callable[[str], Sequence[str]], *, every: bool) -> bool:
+    def matches(
+        self,
+        method: str,
+        path: str,
+        header_values: Callable[[str], Sequence[str]],
+        *,
+        every: bool,
+        query: Sequence[Tuple[str, str]] = (),
+    ) -> bool:
         """
         Whether a request meets every condition of the rule.
 
@@ -287,9 +317,15 @@ class CompiledRule:
             method: The request's method.
             path: Its raw path.
             header_values: Every value the request carries for a header name.
-            every: For a header condition, whether every value must match
-                (an allow rule) or one is enough (a deny rule): either way a
-                request cannot slip past by sending a header twice.
+            every: For a header or query condition, whether every value must
+                match (an allow rule) or one is enough (a deny rule): either
+                way a request cannot slip past by sending a header or a query
+                parameter twice. For ``queryNames``, whether every
+                parameter's name must match (an allow rule: a request with a
+                parameter it does not name is not allowed by it) or one is
+                enough (a deny rule).
+            query: The request's query parameters as sent upstream, decoded,
+                each name lower case (:func:`query_pairs`).
 
         Returns:
             True when every condition holds.
@@ -308,6 +344,17 @@ class CompiledRule:
             hits = [pattern.match(value) is not None for value in values]
             if not (all(hits) if every else any(hits)):
                 return False
+        for name, pattern in self.query:
+            values = [value for param, value in query if param == name]
+            if not values:
+                return False
+            hits = [pattern.match(value) is not None for value in values]
+            if not (all(hits) if every else any(hits)):
+                return False
+        if self.query_names is not None:
+            hits = [self.query_names.match(param) is not None for param, _ in query]
+            if not (all(hits) if every else any(hits)):
+                return False
         return True
 
 
@@ -320,11 +367,17 @@ class Rule:
         url: The path expression, ``$scopes`` not yet substituted; None for any path.
         methods: The methods it names, uppercase; empty for any.
         headers: ``(lowercase name, expression)`` pairs.
+        query: ``(lowercase name, expression)`` pairs: query parameters that
+            must be present, each value matching.
+        query_names: The expression every query parameter's name must match
+            (``queryNames``); None for no such condition.
     """
 
     url: Optional[str] = None
     methods: FrozenSet[str] = frozenset()
     headers: Tuple[Tuple[str, str], ...] = ()
+    query: Tuple[Tuple[str, str], ...] = ()
+    query_names: Optional[str] = None
 
     def compile(self, alternation: Optional[str]) -> Optional[CompiledRule]:
         """
@@ -350,6 +403,8 @@ class Rule:
             compile_pattern(url) if url is not None else None,
             self.methods,
             tuple((name, compile_pattern(pattern)) for name, pattern in self.headers),
+            tuple((name, compile_pattern(pattern)) for name, pattern in self.query),
+            compile_pattern(self.query_names) if self.query_names is not None else None,
         )
 
 
@@ -384,7 +439,7 @@ def parse_rule(raw: Any, where: str) -> Rule:
     Read one rule as its type declares it.
 
     Args:
-        raw: ``{url?, method?, header?}``.
+        raw: ``{url?, method?, header?, query?, queryNames?}``.
         where: What a refusal names (``"allow rule 2"``).
 
     Returns:
@@ -400,7 +455,9 @@ def parse_rule(raw: Any, where: str) -> Rule:
         raise RuleError(f'{where} is an object')
     unknown = sorted(str(key) for key in raw if key not in RULE_KEYS)
     if unknown:
-        raise RuleError(f'{where} holds {", ".join(unknown)}; a rule holds only url, method and header')
+        raise RuleError(
+            f'{where} holds {", ".join(unknown)}; a rule holds only url, method, header, query and queryNames'
+        )
     if not raw:
         raise RuleError(f'{where} names no condition')
 
@@ -424,7 +481,50 @@ def parse_rule(raw: Any, where: str) -> Rule:
             if isinstance(pattern, str) and SCOPES in pattern:
                 raise RuleError(f'{where}\'s header "{name}" names {SCOPES}, which stands only in a url')
             pairs.append((name.lower(), _anchored(pattern, f'{where}\'s header "{name}"')))
-    return Rule(url, methods, tuple(pairs))
+
+    # Step 5: the query conditions: parameters that must be there, and what
+    # every parameter's name may be; names are compared in lower case
+    params = raw.get('query')
+    query: List[Tuple[str, str]] = []
+    if params is not None:
+        if not isinstance(params, Mapping) or not params:
+            raise RuleError(f"{where}'s query is an object of parameter names and expressions")
+        for name, pattern in params.items():
+            if not isinstance(name, str) or not _PARAM_NAME.fullmatch(name):
+                raise RuleError(f"{where}'s query names {name!r}, which is not a parameter name")
+            if isinstance(pattern, str) and SCOPES in pattern:
+                raise RuleError(f'{where}\'s query "{name}" names {SCOPES}, which stands only in a url')
+            query.append((name.lower(), _anchored(pattern, f'{where}\'s query "{name}"')))
+    names = raw.get('queryNames')
+    if names is not None:
+        if isinstance(names, str) and SCOPES in names:
+            raise RuleError(f"{where}'s queryNames names {SCOPES}, which stands only in a url")
+        names = _anchored(names, f"{where}'s queryNames")
+    return Rule(url, methods, tuple(pairs), tuple(query), names)
+
+
+def query_pairs(query: str) -> List[Tuple[str, str]]:
+    """
+    A query's parameters as a rule reads them: each name decoded and lower case, each value decoded.
+
+    A segment with no ``=`` (``?uploads``) has an empty value; an empty
+    segment (``a=1&&b=2``) is no parameter. ``%`` escapes are decoded, ``+``
+    is left as it is (a server may read it as a space or as itself, and a
+    rule reads a name, never trusts a value's spelling).
+
+    Args:
+        query: The query as sent, without its ``?``.
+
+    Returns:
+        ``(name, value)`` pairs, in order.
+    """
+    pairs: List[Tuple[str, str]] = []
+    for segment in query.split('&'):
+        if not segment:
+            continue
+        name, _, value = segment.partition('=')
+        pairs.append((unquote(name).lower(), unquote(value)))
+    return pairs
 
 
 def _methods(raw: Any, where: str) -> FrozenSet[str]:
@@ -490,7 +590,13 @@ class Matcher:
     deny: Tuple[CompiledRule, ...]
     scoped: bool
 
-    def permits(self, method: str, path: str, header_values: Callable[[str], Sequence[str]]) -> bool:
+    def permits(
+        self,
+        method: str,
+        path: str,
+        header_values: Callable[[str], Sequence[str]],
+        query: Sequence[Tuple[str, str]] = (),
+    ) -> bool:
         """
         Whether a request may go on.
 
@@ -498,15 +604,16 @@ class Matcher:
             method: The request's method (``GET`` for a WebSocket's connect).
             path: Its raw path, checked by :func:`path_ambiguity` first.
             header_values: Every value the request carries for a header name.
+            query: Its query parameters as sent upstream (:func:`query_pairs`).
 
         Returns:
             False when a deny rule matches; else, with an allow list, whether
             one of its rules matches; else whether the type has no scopes.
         """
-        if any(rule.matches(method, path, header_values, every=False) for rule in self.deny):
+        if any(rule.matches(method, path, header_values, every=False, query=query) for rule in self.deny):
             return False
         if self.allow is not None:
-            return any(rule.matches(method, path, header_values, every=True) for rule in self.allow)
+            return any(rule.matches(method, path, header_values, every=True, query=query) for rule in self.allow)
         return not self.scoped
 
 

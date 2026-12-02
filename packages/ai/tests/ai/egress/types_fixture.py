@@ -27,7 +27,8 @@ The credential types the egress tests run on.
 ``credential_types.json`` beside this module is ``{type: resolved type}``
 exactly as the engine hands it over (``rocketlib.getCredentialTypes``, the
 shared ``services.credentials.json``): the 22 providers the proxy served
-before the types existed, ported. It was written by the engine, and
+before the types existed, ported, and the types added since (``s3``,
+``azure_blob``, ``microsoft``). It was written by the engine, and
 ``tests/rocketlib/test_credential_types.py`` checks it against the engine's
 answer, so it cannot drift from the shared file. Outside the engine, tests
 that need the engine's types patch ``load_credential_types`` to read it
