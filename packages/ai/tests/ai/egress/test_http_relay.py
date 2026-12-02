@@ -37,6 +37,7 @@ import json
 import socket
 import threading
 import time
+import zlib
 from urllib.parse import parse_qs, urlencode
 
 import httpcore
@@ -54,8 +55,9 @@ from ai.egress.destination import DestinationRefused
 from ai.egress.http_relay import _PublicBackend, create_http_app, create_upstream_client
 from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
 from ai.egress.label import Label
+from ai.egress.usage import MAX_JSON
 
-from .types_fixture import BEARER, bearer, kind, types_of
+from .types_fixture import BEARER, bearer, fixture_schemas, kind, types_of
 
 CONTROL = '0123456789abcdef0123456789abcdef'
 OTHER = 'fedcba9876543210fedcba9876543210'
@@ -120,16 +122,11 @@ TYPES = CredentialTypes(
             allow=[{'url': '^/echo/', 'header': {'x-api-key': '^live-'}}],
             deny=[{'header': {'x-api-key': '^live-revoked'}}],
         ),
-        # Qdrant's own rules, under the stand-in's /echo: the grouped query and any escape after a collection refused
-        qdrant=kind(
-            [{'type': 'header', 'name': 'api-key', 'value': '$apikey'}],
-            scoped=True,
-            allow=[{'url': '^/echo/collections/($scopes)(/|$)'}],
-            deny=[
-                {'url': '^/echo/collections/[^/]+/points/(search/groups|query/batch|query/groups)(/|$)'},
-                {'url': '^/echo/collections/[^/]+/[^%]*%'},
-            ],
-        ),
+        # The real Qdrant type, as the engine hands it over: its allow and deny rules over the
+        # path (the grouped query, any escape after a collection) and its bodyTargets (a query's
+        # lookups, a new collection's init_from). Its connection's origin carries the stand-in's
+        # /echo as a base path, so the rules judge /collections/... as Qdrant would see it
+        qdrant=fixture_schemas()['qdrant'],
         # rules on the Host the upstream is sent: the stand-in's own, and one it never is
         hosted=bearer(allow=[{'url': '^/echo/', 'header': {'host': '^127\\.0\\.0\\.1:[0-9]+$'}}]),
         elsewhere=bearer(allow=[{'url': '^/echo/', 'header': {'host': '^api\\.example$'}}]),
@@ -172,7 +169,7 @@ class _Identity:
             'testkey': Grant(control, 'testkey', 'ruled', origin, {'apikey': TEST_KEY}),
             'revoked': Grant(control, 'revoked', 'ruled', origin, {'apikey': REVOKED_KEY}),
             'tiny': Grant(control, 'tiny', 'pipe', origin, {'apikey': TINY_KEY}),
-            'qd': Grant(control, 'qd', 'qdrant', origin, {'apikey': STORE_KEY}, (), {}, ('a',)),
+            'qd': Grant(control, 'qd', 'qdrant', f'{origin}/echo', {'apikey': STORE_KEY}, (), {}, ('a', 'b')),
             'gz': Grant(control, 'gz', 'openai', origin, {'apikey': GZIP_KEY}),
             'hosted': Grant(control, 'hosted', 'hosted', origin, {'apikey': OPENAI_KEY}),
             'elsewhere': Grant(control, 'elsewhere', 'elsewhere', origin, {'apikey': OPENAI_KEY}),
@@ -186,7 +183,7 @@ def _upstream(state):
     """A stand-in provider that reports what reached it."""
     app = FastAPI()
 
-    @app.api_route('/echo/{rest:path}', methods=['GET', 'POST', 'DELETE'])
+    @app.api_route('/echo/{rest:path}', methods=['GET', 'POST', 'PUT', 'DELETE'])
     async def echo(request: Request, rest: str):
         state['hits'] += 1
         body = await request.body()
@@ -744,12 +741,21 @@ def test_a_raw_dot_segment_is_refused_before_any_rule(stack):
     assert stack['state']['hits'] == before
 
 
-def _raw_get(stack, target, label=LABEL):
-    """One GET with its request line written by hand, so no client rewrites the target: the reply's bytes."""
+def _raw_request(stack, target, label=LABEL, method='GET', extra=''):
+    """
+    One request with its head written by hand, so no client rewrites the target or sends a body: the reply's bytes.
+
+    Args:
+        stack: The test stack.
+        target: The request target, as written.
+        label: The label the hook's header carries.
+        method: The request's method.
+        extra: More header lines, each ending in CRLF.
+    """
     host, port = stack['proxy'].rsplit('/', 1)[1].split(':')
     request = (
-        f'GET {target} HTTP/1.1\r\nHost: {host}\r\n'
-        f'x-rr-credential: {label}\r\nx-rr-engine: {ENGINE_TOKEN}\r\nConnection: close\r\n\r\n'
+        f'{method} {target} HTTP/1.1\r\nHost: {host}\r\n'
+        f'x-rr-credential: {label}\r\nx-rr-engine: {ENGINE_TOKEN}\r\n{extra}Connection: close\r\n\r\n'
     )
     with socket.create_connection((host, int(port)), timeout=10) as sock:
         sock.sendall(request.encode())
@@ -767,16 +773,16 @@ QD_LABEL = str(Label(CONTROL, 'qd'))
     [
         # an escaped type name is routed by its decoded name; the path is never
         # decoded for it, so the %3F never becomes the query's start
-        ('/h/%71drant/echo/collections/a/points/query/groups%3F', b'400', b'bad_path'),
-        ('/h/qdran%74/echo/collections/a/points/query/groups', b'400', b'bad_path'),
+        ('/h/%71drant/collections/a/points/query/groups%3F', b'400', b'bad_path'),
+        ('/h/qdran%74/collections/a/points/query/groups', b'400', b'bad_path'),
         # under the type's own prefix the escape stays one, and the rules refuse it
-        ('/h/qdrant/echo/collections/a/points/query/groups%3F', b'403', b'request_not_allowed'),
-        ('/h/qdrant/echo/collections/a/points/query/groups', b'403', b'request_not_allowed'),
+        ('/h/qdrant/collections/a/points/query/groups%3F', b'403', b'request_not_allowed'),
+        ('/h/qdrant/collections/a/points/query/groups', b'403', b'request_not_allowed'),
     ],
 )
 def test_a_path_not_sent_under_the_types_own_prefix_never_reaches_the_upstream(stack, target, status, code):
     before = stack['state']['hits']
-    reply = _raw_get(stack, target, label=QD_LABEL)
+    reply = _raw_request(stack, target, label=QD_LABEL)
     assert reply.startswith(b'HTTP/1.1 ' + status) and code in reply
     # the refusal names no path
     assert b'groups' not in reply.split(b'\r\n\r\n', 1)[1]
@@ -787,10 +793,10 @@ def test_a_path_not_sent_under_the_types_own_prefix_never_reaches_the_upstream(s
     'path, expected',
     [
         # a path the rules allow
-        ('/echo/collections/a/points/query', {'h11': (b'400', b'bad_path'), 'httptools': (b'200', b'')}),
+        ('/collections/a/points/query', {'h11': (b'400', b'bad_path'), 'httptools': (b'200', b'')}),
         # a path they refuse
         (
-            '/echo/collections/a/points/query/groups',
+            '/collections/a/points/query/groups',
             {'h11': (b'400', b'bad_path'), 'httptools': (b'403', b'request_not_allowed')},
         ),
     ],
@@ -799,21 +805,21 @@ def test_a_raw_hash_never_ends_a_path_after_the_rules_judged_it(stack, path, exp
     # h11 keeps a raw "#" in the raw path: refused before any rule, so even an
     # allowed path never goes on. httptools ends the path at it before the app
     # sees the request: the rules judge what is left, and the upstream gets
-    # exactly that, no fragment and no query
+    # exactly that (under the connection's /echo base), no fragment and no query
     before = stack['state']['hits']
-    reply = _raw_get(stack, f'/h/qdrant{path}#x', label=QD_LABEL)
+    reply = _raw_request(stack, f'/h/qdrant{path}#x', label=QD_LABEL)
     status, code = expected[stack['parser']]
     assert reply.startswith(b'HTTP/1.1 ' + status) and code in reply
     if status == b'200':
         seen = json.loads(reply.split(b'\r\n\r\n', 1)[1])
-        assert seen['raw_path'] == path and seen['query'] == ''
+        assert seen['raw_path'] == f'/echo{path}' and seen['query'] == ''
         assert stack['state']['hits'] == before + 1
     else:
         assert stack['state']['hits'] == before
 
 
 def test_a_query_the_type_allows_goes_on_under_its_own_prefix(stack):
-    reply = _raw_get(stack, '/h/qdrant/echo/collections/a/points/query', label=QD_LABEL)
+    reply = _raw_request(stack, '/h/qdrant/collections/a/points/query', label=QD_LABEL)
     assert reply.startswith(b'HTTP/1.1 200') and b'"/echo/collections/a/points/query"' in reply
 
 
@@ -822,12 +828,17 @@ def test_an_escaped_question_mark_or_hash_stays_an_escape_upstream(stack):
     assert seen['raw_path'] == '/echo/a%3Fb%23c' and seen['query'] == ''
 
 
-def _asgi_get(scope_paths):
+def _asgi_get(scope_paths, method='GET', label=LABEL, token='x', headers=(), chunks=(b'',)):
     """
-    One GET straight into a fresh relay, with the scope's paths as given: a server could hand it any.
+    One request straight into a fresh relay, with the scope's paths as given: a server could hand it any.
 
     Args:
         scope_paths: The scope's ``path`` and ``raw_path`` entries (either may be left out).
+        method: The request's method.
+        label: The label the hook's header carries.
+        token: The engine's token (``x`` is none the identity knows).
+        headers: More ``(name, value)`` header pairs, as bytes.
+        chunks: The body, as the server hands it over: one message per chunk.
 
     Returns:
         ``(status, JSON body)``.
@@ -836,19 +847,26 @@ def _asgi_get(scope_paths):
         'type': 'http',
         'asgi': {'version': '3.0'},
         'http_version': '1.1',
-        'method': 'GET',
+        'method': method,
         'scheme': 'http',
         'query_string': b'',
         'root_path': '',
-        'headers': [(b'host', b'proxy.test'), (b'x-rr-credential', LABEL.encode()), (b'x-rr-engine', b'x')],
+        'headers': [
+            (b'host', b'proxy.test'),
+            (b'x-rr-credential', label.encode()),
+            (b'x-rr-engine', token.encode()),
+            *headers,
+        ],
         'client': ('127.0.0.1', 5000),
         'server': ('127.0.0.1', 80),
         **scope_paths,
     }
     sent = []
+    remaining = list(chunks)
 
     async def receive():
-        return {'type': 'http.request', 'body': b'', 'more_body': False}
+        chunk = remaining.pop(0) if remaining else b''
+        return {'type': 'http.request', 'body': chunk, 'more_body': bool(remaining)}
 
     async def send(message):
         sent.append(message)
@@ -875,6 +893,273 @@ def _asgi_get(scope_paths):
 def test_a_path_with_a_query_or_fragment_mark_in_it_is_refused(scope_paths):
     status, body = _asgi_get(scope_paths)
     assert status == 400 and body['error'] == 'bad_path'
+
+
+# ==== Where a body names targets (bodyTargets) ==============================================
+
+#: A query on a collection the qd grant holds; its grant holds "a" and "b".
+QUERY = '/h/qdrant/collections/a/points/query'
+
+
+def _send(stack, method, target, content, headers=None):
+    """One request to the real Qdrant type through the relay; ``content`` as bytes, or chunks sent with no length."""
+    return httpx.request(
+        method,
+        f'{stack["proxy"]}{target}',
+        headers={**_hooks(label=QD_LABEL), **(headers or {})},
+        content=content,
+        timeout=30,
+    )
+
+
+def _chunked(data, size):
+    """A body sent chunked, with no length: ``size`` bytes at a time."""
+    return (data[start : start + size] for start in range(0, len(data), size))
+
+
+@pytest.mark.parametrize('sent', ['sized', 'chunked'])
+def test_a_query_whose_lookups_name_granted_collections_goes_on_exactly_as_sent(stack, sent):
+    # odd spacing, member order and text: the bytes checked are the bytes sent, with their length
+    text = (
+        '{ "query" : [0.5, 1],\n  "lookup_from": {"collection": "b", "vector": "é"},\n'
+        '  "prefetch": [{"prefetch": {"lookup_from": {"collection": "a"}}}] }'
+    )
+    body = text.encode('utf-8')
+    before = stack['state']['hits']
+    response = _send(stack, 'POST', QUERY, body if sent == 'sized' else _chunked(body, 7))
+    assert response.status_code == 200
+    seen = response.json()
+    assert seen['raw_path'] == '/echo/collections/a/points/query'
+    assert seen['body'] == text
+    assert seen['headers']['content-length'] == str(len(body)) and 'transfer-encoding' not in seen['headers']
+    assert stack['state']['hits'] == before + 1
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        # a lookup in a collection the grant does not hold
+        {'query': [1], 'lookup_from': {'collection': 'payroll'}},
+        # a prefetch that is one object (one level)
+        {'prefetch': {'lookup_from': {'collection': 'payroll'}}},
+        # a prefetch inside a prefetch, beside lookups that are allowed
+        {
+            'lookup_from': {'collection': 'b'},
+            'prefetch': [
+                {'lookup_from': {'collection': 'a'}},
+                {'prefetch': [{'lookup_from': {'collection': 'payroll'}}]},
+            ],
+        },
+        # a name that is not text
+        {'lookup_from': {'collection': ['a']}},
+        {'lookup_from': {'collection': None}},
+        {'lookup_from': {'collection': 7}},
+        # a name no path segment can be, even spelt like a granted one
+        {'lookup_from': {'collection': 'a/../payroll'}},
+    ],
+)
+def test_a_query_naming_a_collection_the_grant_does_not_hold_never_reaches_the_upstream(stack, body):
+    before = stack['state']['hits']
+    response = _send(stack, 'POST', QUERY, json.dumps(body).encode())
+    assert response.status_code == 403
+    assert response.headers['x-rr-proxy'] == 'refused' and response.json()['error'] == 'request_not_allowed'
+    # the refusal names no value
+    assert 'payroll' not in response.text and '"a"' not in response.text
+    assert stack['state']['hits'] == before
+
+
+@pytest.mark.parametrize(
+    'method, target, body',
+    [
+        # Qdrant reads an object written as an array of its fields: a lookup, a copy, a prefetch
+        ('POST', QUERY, {'lookup_from': ['payroll']}),
+        ('POST', QUERY, {'lookup_from': ['payroll', 'vector']}),
+        ('PUT', '/h/qdrant/collections/a', {'vectors': {'size': 4, 'distance': 'Cosine'}, 'init_from': ['payroll']}),
+        ('POST', QUERY, {'prefetch': [[None, [0.1, 0.2], None, None, None, None, 10, ['payroll']]]}),
+        ('POST', QUERY, {'prefetch': [{'lookup_from': ['payroll']}]}),
+        ('POST', QUERY, {'prefetch': {'prefetch': [['payroll']]}}),
+        ('POST', QUERY, {'prefetch': [{'limit': 3}, None]}),
+        # the whole body as an array
+        ('POST', QUERY, [{'lookup_from': {'collection': 'payroll'}}]),
+        ('PUT', '/h/qdrant/collections/a', [{'size': 4}, None, ['payroll']]),
+    ],
+    ids=[
+        'lookup-array',
+        'lookup-array-two-fields',
+        'init-from-array',
+        'prefetch-array',
+        'prefetch-lookup-array',
+        'nested-prefetch-array',
+        'prefetch-null-element',
+        'query-array',
+        'create-array',
+    ],
+)
+def test_a_body_in_any_shape_but_objects_where_a_target_may_be_named_never_reaches_the_upstream(
+    stack, method, target, body
+):
+    before = stack['state']['hits']
+    response = _send(stack, method, target, json.dumps(body).encode())
+    assert response.status_code == 403
+    assert response.headers['x-rr-proxy'] == 'refused' and response.json()['error'] == 'request_not_allowed'
+    assert 'payroll' not in response.text
+    assert stack['state']['hits'] == before
+
+
+def test_a_query_with_vectors_filters_and_ids_beside_granted_lookups_goes_on(stack):
+    """What a query holds besides its lookups (vectors, multivectors, lists of ids or values) is never read as one."""
+    body = {
+        'query': {'recommend': {'positive': ['3f6c1a52-8c4e-4d2e-9a51-1b2c3d4e5f60', 17], 'negative': [[0.5, 0.25]]}},
+        'filter': {'must': [{'key': 'tag', 'match': {'any': ['payroll', 'b']}}]},
+        'with_payload': ['title', 'body'],
+        'prefetch': [
+            {'query': [0.1, 0.2, 0.3], 'using': 'dense', 'lookup_from': {'collection': 'a', 'vector': 'v'}},
+            {'query': [[0.1, 0.2], [0.3, 0.4]], 'using': 'colbert', 'limit': 20},
+            {'query': {'indices': [1, 7], 'values': [0.5, 0.25]}, 'using': 'sparse', 'prefetch': {'query': [0.9]}},
+        ],
+        'lookup_from': {'collection': 'b'},
+    }
+    before = stack['state']['hits']
+    response = _send(stack, 'POST', QUERY, json.dumps(body).encode())
+    assert response.status_code == 200
+    assert stack['state']['hits'] == before + 1
+
+
+@pytest.mark.parametrize(
+    'encoding, encode',
+    [
+        ('gzip', gzip.compress),
+        ('deflate', zlib.compress),
+        ('br', lambda data: data),
+        ('gzip, identity', gzip.compress),
+        ('GZIP', gzip.compress),
+    ],
+    ids=['gzip', 'deflate', 'br', 'gzip-then-identity', 'upper-case'],
+)
+def test_an_encoded_body_where_a_target_may_be_named_never_reaches_the_upstream(stack, encoding, encode):
+    """The body checked must be the body the server reads: identity only, whatever it would decode to."""
+    body = encode(json.dumps({'lookup_from': {'collection': 'b'}}).encode())
+    before = stack['state']['hits']
+    response = _send(stack, 'POST', QUERY, body, headers={'Content-Encoding': encoding})
+    assert response.status_code == 403
+    assert response.json()['error'] == 'request_not_allowed' and 'unencoded' in response.json()['message']
+    assert stack['state']['hits'] == before
+
+
+def test_a_body_declared_identity_is_checked_and_goes_on(stack):
+    before = stack['state']['hits']
+    body = json.dumps({'lookup_from': {'collection': 'b'}}).encode()
+    response = _send(stack, 'POST', QUERY, body, headers={'Content-Encoding': 'identity'})
+    assert response.status_code == 200
+    assert stack['state']['hits'] == before + 1
+
+
+@pytest.mark.parametrize(
+    'method, target, member',
+    [
+        ('POST', '/h/qdrant/collections/a/points/query/', 'lookup_from'),
+        ('PUT', '/h/qdrant/collections/a/', 'init_from'),
+    ],
+)
+@pytest.mark.parametrize('collection, status', [('b', 200), ('payroll', 403)])
+def test_a_trailing_slash_is_checked_as_the_path_without_it(stack, method, target, member, collection, status):
+    # the allow rule takes a trailing "/", so the body check does too
+    before = stack['state']['hits']
+    response = _send(stack, method, target, json.dumps({member: {'collection': collection}}).encode())
+    assert response.status_code == status
+    if status == 403:
+        assert response.json()['error'] == 'request_not_allowed' and 'payroll' not in response.text
+    assert stack['state']['hits'] == before + (status == 200)
+
+
+@pytest.mark.parametrize('source, status', [('b', 200), ('payroll', 403)])
+def test_a_collection_created_from_another_names_one_the_grant_holds(stack, source, status):
+    before = stack['state']['hits']
+    body = json.dumps({'vectors': {'size': 4, 'distance': 'Cosine'}, 'init_from': {'collection': source}}).encode()
+    response = _send(stack, 'PUT', '/h/qdrant/collections/a', body)
+    assert response.status_code == status
+    assert stack['state']['hits'] == before + (status == 200)
+    if status == 200:
+        assert response.json()['body'] == body.decode() and response.json()['method'] == 'PUT'
+
+
+@pytest.mark.parametrize(
+    'text',
+    [
+        b'not json',
+        # a member named twice: Python keeps the last, a server may keep the first
+        b'{"lookup_from": {"collection": "b", "collection": "payroll"}}',
+        b'{"lookup_from": {"collection": "b"}, "limit": NaN}',
+        b'{"lookup_from": {"collection": "b"}, "score_threshold": Infinity}',
+        # not UTF-8, which is what a server reads JSON as
+        '{"lookup_from": {"collection": "b"}}'.encode('utf-16'),
+        b'\xef\xbb\xbf{"lookup_from": {"collection": "b"}}',
+        b'{"lookup_from": {"collection": "\xff"}}',
+        # nested past the parser's limit
+        b'[' * 100_000 + b']' * 100_000,
+    ],
+    ids=['text', 'member-twice', 'nan', 'infinity', 'utf-16', 'bom', 'bad-utf-8', 'deep'],
+)
+def test_a_body_that_is_not_json_as_a_server_reads_it_never_reaches_the_upstream(stack, text):
+    before = stack['state']['hits']
+    response = _send(stack, 'POST', QUERY, text)
+    assert response.status_code == 403 and response.json()['error'] == 'request_not_allowed'
+    assert stack['state']['hits'] == before
+
+
+def test_an_empty_body_names_no_collection_and_goes_on(stack):
+    response = _send(stack, 'POST', QUERY, b'')
+    assert response.status_code == 200
+    seen = response.json()
+    assert seen['body'] == '' and seen['headers']['content-length'] == '0'
+
+
+def test_a_body_declared_over_the_limit_is_refused_before_it_is_read(stack):
+    # the head alone, written by hand: the 8 MiB never has to be sent
+    before = stack['state']['hits']
+    extra = f'Content-Type: application/json\r\nContent-Length: {MAX_JSON + 1}\r\n'
+    reply = _raw_request(stack, QUERY, label=QD_LABEL, method='POST', extra=extra)
+    assert reply.startswith(b'HTTP/1.1 413') and b'request_too_large' in reply
+    assert stack['state']['hits'] == before
+
+
+def test_a_chunked_body_found_over_the_limit_is_refused_and_never_sent_in_part():
+    # straight into the app, the body as the server hands it over: 8 MiB in
+    # 64 KiB chunks, then one byte more, with no length declared
+    chunks = [b'x' * 65536] * (MAX_JSON // 65536) + [b'y']
+    status, body = _asgi_get(
+        {'path': QUERY, 'raw_path': QUERY.encode()},
+        method='POST',
+        label=QD_LABEL,
+        token=ENGINE_TOKEN,
+        headers=[(b'transfer-encoding', b'chunked')],
+        chunks=chunks,
+    )
+    assert status == 413 and body['error'] == 'request_too_large'
+    # one byte under it is read whole and checked: not JSON, so refused as such
+    status, body = _asgi_get(
+        {'path': QUERY, 'raw_path': QUERY.encode()},
+        method='POST',
+        label=QD_LABEL,
+        token=ENGINE_TOKEN,
+        headers=[(b'transfer-encoding', b'chunked')],
+        chunks=chunks[:-1],
+    )
+    assert status == 403 and body['error'] == 'request_not_allowed'
+
+
+def test_a_request_no_entry_matches_streams_as_before(stack):
+    # a search is no query: its body is neither read whole nor checked, and
+    # streams through chunked as it came, whatever it holds
+    text = b'not json, and never read whole'
+    response = _send(stack, 'POST', '/h/qdrant/collections/a/points/search', _chunked(text, 5))
+    assert response.status_code == 200
+    seen = response.json()
+    assert seen['body'] == text.decode()
+    assert seen['headers'].get('transfer-encoding') == 'chunked' and 'content-length' not in seen['headers']
+    # nor a query by another method
+    response = _send(stack, 'PUT', '/h/qdrant/collections/a/points/query', b'not json either')
+    assert response.status_code == 200 and response.json()['body'] == 'not json either'
 
 
 def test_an_allow_rule_on_the_keys_header_judges_the_key_sent_not_the_engines_value(stack):

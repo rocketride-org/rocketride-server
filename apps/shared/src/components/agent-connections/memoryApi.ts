@@ -44,6 +44,10 @@
 //     paths, each kind sent holding every required one; the secret fields an
 //     update sends replace those held; neither takes an origin (where a
 //     connection's requests go is its type's), and a new one answers '';
+//   - a seeded connection may carry a `problem` (one saved before its type,
+//     whose address the type no longer takes): listed with it, and kept as
+//     seeded until it is deleted, since only the server decides when one
+//     is cleared;
 //   - deleting a connection sends every choice of it back to its default;
 //   - `usedBy` counts the choices, at every level, that name a connection;
 //   - names follow the keyring's rule; secrets are kept apart and never

@@ -27,7 +27,9 @@ from ai.egress.rules import target_refusal
 from ai.modules.task import task_credentials
 from ai.modules.task.commands import cmd_misc
 from ai.modules.task.commands.cmd_misc import MiscCommands
+from ai.modules.task.task_control import TaskControl
 from ai.modules.task.task_convert import ConvertResult
+from ai.modules.task.task_credentials import pipeline_key
 
 
 # ---------------------------------------------------------------------------
@@ -2190,6 +2192,11 @@ async def test_on_rrext_validate_records_the_pipelines_requirements_under_its_de
 
     # For the caller: a dev pipeline is theirs alone to see
     assert recorded == [('org-1', 'dev:docBrain', [{'node_id': 'qdrant_1'}], 'user-1')]
+
+    # The key its run reads, whether the run names an app or not: one key function for both ends
+    for app_id in ('', 'acme.helpdesk'):
+        run = TaskControl(developer_id='acme', project_id='docBrain', run_kind='dev', app_id=app_id)
+        assert pipeline_key(run) == recorded[0][1]
 
     # No project id, one that is no segment, the single-component form, nobody signed in, or no person: nothing is recorded
     recorded.clear()

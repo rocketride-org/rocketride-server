@@ -36,12 +36,12 @@ engine. This module is the one door between the server and that store:
   already registered. With none registered, no node can have a credential:
   every one fails closed.
 - :class:`KeyringAdmin`: what a store implements beside :class:`KeyringBackend`
-  so people can manage their credentials in it: add, change, delete and list
-  (``rrext_credentials`` ``create``, ``update``, ``delete`` and ``list``; the
-  Add connection form is ``create``). Optional, and checked per
-  subcommand: a registered backend serves choosing (``agents``, ``choose``,
-  ``test``) with none of the four, and each management subcommand whose
-  calls it lacks is refused.
+  so people can manage their credentials in it: add, change, allow more on,
+  delete and list (``rrext_credentials`` ``create``, ``update``, ``allow``,
+  ``delete`` and ``list``; the Add connection form is ``create``). Optional,
+  and checked per subcommand: a registered backend serves choosing
+  (``agents``, ``choose``, ``test``) with none of the five, and each
+  management subcommand whose calls it lacks is refused.
 - :func:`set_keyring_backend` and :func:`keyring_backend`: registration. The
   backend may be registered after the server starts, so every caller reads it
   at the moment it needs it.
@@ -371,17 +371,19 @@ class KeyringAdmin(Protocol):
     """
     A keyring people can manage credentials in: implemented beside :class:`KeyringBackend` by the same store.
 
-    Four calls: :meth:`create`, :meth:`update`, :meth:`delete` and
-    :meth:`list`. The server checks, per subcommand, for the calls that
-    subcommand makes (``create``; ``list``; ``list`` and ``update``; ``list``
-    and ``delete``), so a store with ``create`` alone still adds credentials.
-    The server calls them with keyword arguments only (``row_id`` aside), off
-    its event loop. :meth:`list` is asked for everything the caller can see
-    in their org (their own, their home team's and the org's), with no role
-    check; the command, not the store, decides each row's ``canEdit``.
-    :meth:`create`, :meth:`update` and :meth:`delete` are called once the
-    command has checked that the caller may change at that scope (and, for
-    a row, that they see it), under the roles of
+    Five calls: :meth:`create`, :meth:`update`, :meth:`add_scopes`,
+    :meth:`delete` and :meth:`list`. The server checks, per subcommand, for
+    the calls that subcommand makes (``create``; ``list``; ``list`` and
+    ``update``; ``list`` and ``add_scopes``; ``list`` and ``delete``), so a
+    store with ``create`` alone still adds credentials. The server calls them
+    with keyword arguments only (``row_id`` aside, but for
+    :meth:`add_scopes`), off its event loop. :meth:`list` is asked for
+    everything the caller can see in their org (their own, their home team's
+    and the org's), with no role check; the command, not the store, decides
+    each row's ``canEdit``. :meth:`create`, :meth:`update`,
+    :meth:`add_scopes` and :meth:`delete` are called once the command has
+    checked that the caller may change at that scope (and, for a row, that
+    they see it), under the roles of
     ``account.credential_scope_refusal``. The store checks no role: it checks
     the arguments' form and refuses a name already taken. Every call takes
     ``org_id``, the caller's org, and never reaches a row of another org. No
@@ -464,6 +466,33 @@ class KeyringAdmin(Protocol):
         Raises:
             KeyError: No row of that org has this id.
             ValueError: An argument is not well formed, or the new name is taken.
+        """
+        ...
+
+    def add_scopes(self, org_id: str, row_id: str, scopes: Sequence[str], max_scopes: int = 256) -> StoredRow:
+        """
+        Add scopes to what a row allows, in ONE write no other write can interleave with.
+
+        Inside that write the row's scopes as they are stored then are merged
+        with the given ones: the stored first, then the new, each once, in
+        that order. So a scope another call removed meanwhile stays removed,
+        and two calls at once both land. ``rrext_credentials`` ``allow`` is
+        this call; ``update`` with ``scopes`` replaces them instead.
+
+        Args:
+            org_id: The caller's org: a row of another org is not found.
+            row_id: The row's id.
+            scopes: The names and targets to add, each in :meth:`update`'s form.
+            max_scopes: The most the row may allow once they are added.
+
+        Returns:
+            The row as it is now, as :meth:`update` returns it.
+
+        Raises:
+            KeyError: No row of that org has this id (the file keyring's ``AccountNotFound``).
+            ValueError: With ``field`` ``scopes``: a scope is not well
+                formed, or the merge would hold more than ``max_scopes``.
+                Nothing is written.
         """
         ...
 

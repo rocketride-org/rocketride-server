@@ -65,7 +65,8 @@ says what to do, for the caller of the connection:
   - ``list`` ``{type?, scope?, status?}``: every connection the caller can
     see (their own, their home team's, those of the teams they administer,
     the workspace's), whatever its status, with whether they may change it
-    (``canEdit``) and how many choices name it (``usedBy``);
+    (``canEdit``), how many choices name it (``usedBy``) and, for one the
+    proxy will not serve as it was saved, why (``problem``);
   - ``update`` ``{credentialId, name?, fields?, secretFields?, status?}``:
     rename it, seal new secret fields, change its fields, or set it
     ``active`` or ``disabled``;
@@ -132,10 +133,11 @@ from ai.account.models import home_team, team_order
 from ai.common.dap import DAPConn, TransportBase
 from ai.egress.credential_types import credential_types, load_credential_types
 from ai.egress.keyring import AccountRef, KeyringAdmin, KeyringBackend, StoredRow, keyring_backend, secret_fields
+from ai.egress.origins import effective_fields, origin_problem
 from ai.egress.rules import target_refusal, usable_target
 
 from ..address import validate_segment
-from ..task_credentials import SHORT_NAME, is_dev_key
+from ..task_credentials import MAX_PIPELINE_KEY, SHORT_NAME, is_dev_key
 from ..types import TaskError
 
 if TYPE_CHECKING:
@@ -178,8 +180,9 @@ _MAX_ID = 256
 
 #: The longest agent key (``task_credentials.pipeline_key``) and node id a
 #: choice is kept under: the tightest a keyring keeps (the SaaS store's
-#: columns hold 255 and 128; the file keyring's, 512 and 256)
-_MAX_AGENT_KEY = 255
+#: columns hold 255 and 128; the file keyring's, 512 and 256). The key's
+#: limit is the run's own, so a key the run refuses is one no one can choose for
+_MAX_AGENT_KEY = MAX_PIPELINE_KEY
 _MAX_NODE_ID = 128
 
 #: The request's argument for each field a keyring names in a refusal (the
@@ -818,11 +821,21 @@ def _listed(row: StoredRow, reach: _Reach, used_by: Optional[int] = None) -> Dic
 
     Returns:
         ``{id, scope, scopeId, scopeName, type, name, origin, fields, scopes,
-        status, createdAt, updatedAt, canEdit}`` and ``usedBy`` when counted;
+        status, createdAt, updatedAt, canEdit}``, ``usedBy`` when counted,
+        and ``problem`` for a row the proxy will not serve as it was saved;
         the fields and scopes are copies. For a type with scopes, the fields
         also hold them as ``scopes``, as the form sent them.
+
+        A row saved with an origin of its own before the types existed
+        (R198) is read as the proxy reads it (``ai.egress.origins``): its
+        fields hold that origin in the type's origin field when that is
+        empty, so the form shows the address the connection uses; where its
+        type's origin is fixed and another, ``problem`` says why it is not
+        served. Such a row is listed, and may be changed or deleted, as any.
     """
-    fields = copy.deepcopy(dict(row.fields or {}))
+    ctype = credential_types().get(row.provider)
+    fields = copy.deepcopy(dict(effective_fields(row, ctype) if ctype is not None else row.fields or {}))
+    problem = origin_problem(row, ctype) if ctype is not None else None
     scopes = list(row.scopes or ())
     if _scoped(row.provider):
         fields[SCOPES_FIELD] = list(scopes)
@@ -843,6 +856,8 @@ def _listed(row: StoredRow, reach: _Reach, used_by: Optional[int] = None) -> Dic
     }
     if used_by is not None:
         listed['usedBy'] = used_by
+    if problem is not None:
+        listed['problem'] = problem
     return listed
 
 
@@ -1319,24 +1334,31 @@ class CredentialsCommands(DAPConn):
         scopes = _scope_list(args.get('scopes'), least=1)
 
         # Step 1: only a connection the caller may change, whatever else it is
-        backend = _admin('change', 'list', 'update')
+        backend = _admin('change', 'list', 'add_scopes')
         reach = await self._credentials_reach(caller)
         row = await self._credentials_changeable(backend, reach, row_id)
         if not _scoped(row.provider):
             raise _refuse('credentialId', f'A {row.provider} connection holds no scopes to add to')
 
-        # Step 2: its scopes and the new ones, within the limit ``update``
-        # holds a list to, so what ``list`` answers can be sent back whole;
-        # over it, nothing is added. Changed only while the session is still the caller's
+        # Step 2: within the limit ``update`` holds a list to, so what
+        # ``list`` answers can be sent back whole. Refused here, saying how
+        # many, from the row as read; the keyring holds the limit again
+        # inside its write, where a change made meanwhile counts too
         merged = list(dict.fromkeys([*(row.scopes or ()), *scopes]))
         if len(merged) > _MAX_SCOPES:
             raise _refuse(
                 'scopes', f'A connection allows at most {_MAX_SCOPES} scopes, and this would make it {len(merged)}'
             )
+
+        # Step 3: added in one keyring write, merged there with the scopes it
+        # holds then, so a scope removed meanwhile stays removed and two
+        # allows at once both land. Only while the session is still the caller's
         if not self._credentials_acts_for(caller):
             raise PermissionError(NOT_YOURS_TO_CHANGE)
         try:
-            updated = await asyncio.to_thread(backend.update, row.id, org_id=caller.org_id, scopes=merged)
+            updated = await asyncio.to_thread(
+                backend.add_scopes, org_id=caller.org_id, row_id=row.id, scopes=scopes, max_scopes=_MAX_SCOPES
+            )
         except KeyError:
             raise PermissionError(NOT_YOURS_TO_CHANGE) from None
         except ValueError as error:

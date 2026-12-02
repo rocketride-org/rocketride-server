@@ -53,7 +53,7 @@ import hashlib
 import ipaddress
 import logging
 import threading
-from typing import Callable, Dict, Iterable, Mapping, Optional, Protocol, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Protocol, Sequence, Tuple
 
 from .credential_types import (
     CredentialType,
@@ -65,6 +65,7 @@ from .credential_types import (
 from .identity import EngineRef, Grant, Identity, IdentityError
 from .keyring import AccountRef, KeyringBackend, keyring_backend, secret_fields
 from .label import Label
+from .origins import effective_fields, origin_problem
 
 _log = logging.getLogger(__name__)
 
@@ -222,21 +223,23 @@ def granted_scopes(
     return asking, tuple(target for target in targets if target in allows)
 
 
-def _plain_fields(row: AccountRef) -> Dict[str, str]:
+def _plain_fields(fields: Mapping[str, Any]) -> Dict[str, str]:
     """
     A connection's plain fields as a placement's value or a type's ``$field`` origin names them: text and numbers.
 
     The row's own ``origin`` column is not one: a type's origin is fixed or
-    one of its fields, so a connection's origin is the field its type names.
+    one of its fields, so a connection's origin is the field its type names
+    (a row saved before the types holds its origin there as
+    :func:`~ai.egress.origins.effective_fields` reads it).
 
     Args:
-        row: The row as it is now.
+        fields: The row's fields as its type reads them.
 
     Returns:
         The fields by short name; one that is no text or number (a list, an object, a flag) is left out.
     """
     plain: Dict[str, str] = {}
-    for name, value in row.fields.items():
+    for name, value in fields.items():
         if isinstance(value, str) or (isinstance(value, (int, float)) and not isinstance(value, bool)):
             plain[str(name)] = str(value)
     return plain
@@ -321,7 +324,9 @@ class KeyringAccountStore:
                 connection allows (:func:`granted_scopes`); 403
                 ``unsupported_credential`` for a secret not in the keyring's
                 form; 403 ``no_origin`` or ``bad_origin`` for a connection
-                whose own origin cannot be used.
+                whose own origin cannot be used; 403 ``saved_origin`` for a
+                row saved with an origin of its own that its type's fixed
+                origin is not (:func:`~ai.egress.origins.origin_problem`).
         """
         # Step 1: the control's entry for that node, read where the server keeps it
         entry = self._credential_of(control_id, account)
@@ -357,14 +362,21 @@ class KeyringAccountStore:
         # Step 4: what the connection allows now, intersected with what the node asked for
         granted, granted_targets = granted_scopes(ctype, row.scopes, names, targets, scopes)
 
-        # Step 5: its fields, secret and plain, as placements name them. No
+        # Step 5: a row saved with its own origin before the types existed
+        # (R198): refused where its type's origin is fixed and another, read
+        # into its type's origin field where that is empty (ai.egress.origins)
+        problem = origin_problem(row, ctype)
+        if problem is not None:
+            raise IdentityError(403, 'saved_origin', problem)
+
+        # Step 6: its fields, secret and plain, as placements name them. No
         # refusal quotes the text or any member of it
         secrets = secret_fields(sealed)
         if secrets is None:
             raise IdentityError(
                 403, 'unsupported_credential', f'The {provider} credential is not stored as the proxy reads it'
             )
-        fields = _plain_fields(row)
+        fields = _plain_fields(effective_fields(row, ctype))
         return Grant(control_id, account, provider, _origin(ctype, fields), secrets, granted, fields, granted_targets)
 
 

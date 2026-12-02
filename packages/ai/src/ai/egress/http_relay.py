@@ -38,10 +38,14 @@ swapped for the connection's real credential. What it guarantees:
   matched against the raw path the relay forwards and the headers it sends,
   the connection's credential among them (:mod:`ai.egress.rules`),
   ``$scopes`` standing for the node's granted targets; a path a server could
-  read another way is refused before any rule is tried.
-- **Nothing is buffered.** The request body streams upstream as it arrives and
-  the response streams back as it arrives, each SSE event on its own; bodies
-  are relayed as raw bytes, never decoded or re-encoded.
+  read another way is refused before any rule is tried. Where the type says
+  a request's JSON body names targets (``bodyTargets``), every target it
+  names must be one of the grant's (:func:`check_body`).
+- **Nothing is buffered but what must be read.** The request body streams
+  upstream as it arrives and the response streams back as it arrives, each
+  SSE event on its own; bodies are relayed as raw bytes, never decoded or
+  re-encoded. A body whose targets are checked is read whole first (up to
+  :data:`~ai.egress.usage.MAX_JSON`) and sent exactly as read.
 - **A refusal never reaches the upstream.** An unknown type, a missing or
   malformed label, an engine the proxy does not recognise, a label its engine
   may not use, or a request the type's rules refuse is answered here with a
@@ -60,6 +64,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import json
 import logging
 import re
 import socket
@@ -80,7 +85,7 @@ from .credential_types import CredentialType, CredentialTypes, FieldMissing
 from .destination import DestinationRefused, Resolver, is_private, resolve_destination
 from .identity import Grant, Identity, IdentityError
 from .label import LabelError, parse_label
-from .rules import PATH_SAFE, RuleError, path_ambiguity
+from .rules import PATH_SAFE, BodyShapeError, BodyTarget, RuleError, path_ambiguity, usable_target
 from .usage import MAX_JSON, Usage, add_stream_usage, make_tap
 
 _log = logging.getLogger(__name__)
@@ -433,6 +438,120 @@ def check_request(
         raise Refused(403, 'request_not_allowed', f'The {ctype.name} credential does not allow this request')
 
 
+def _unique_members(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    """
+    One object of a JSON body, refused when it names a member twice.
+
+    Python's parser keeps the last of two same-named members and a server
+    may keep the first, so the target judged here and the one the server
+    reads could differ.
+
+    Raises:
+        ValueError: A member named twice.
+    """
+    members = dict(pairs)
+    if len(members) != len(pairs):
+        raise ValueError('a member named twice')
+    return members
+
+
+def _no_constant(name: str) -> Any:
+    """
+    Refuse ``NaN``, ``Infinity`` and ``-Infinity``, which Python's parser takes and JSON does not.
+
+    Raises:
+        ValueError: Always.
+    """
+    raise ValueError(f'{name} is not JSON')
+
+
+async def read_whole_body(request: Request, ctype: CredentialType) -> bytes:
+    """
+    A request's whole body, read for a check of the targets it names: :data:`MAX_JSON` bytes at most.
+
+    Args:
+        request: The engine's request.
+        ctype: The credential type, which a refusal names.
+
+    Returns:
+        The body's bytes, exactly as the engine sent them.
+
+    Raises:
+        Refused: 413 ``request_too_large`` for a body declared or found to be
+            over the limit; it is never sent on in part.
+    """
+    too_large = Refused(
+        413,
+        'request_too_large',
+        f'The {ctype.name} request body is over the {MAX_JSON // (1024 * 1024)} MiB the proxy reads to check it',
+    )
+    length = request.headers.get('content-length', '')
+    if length.isdigit() and int(length) > MAX_JSON:
+        raise too_large
+    chunks: List[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > MAX_JSON:
+            raise too_large
+        chunks.append(chunk)
+    return b''.join(chunks)
+
+
+def check_body(ctype: CredentialType, entries: Sequence[BodyTarget], targets: Sequence[str], body: bytes) -> None:
+    """
+    Refuse a JSON body that names a target the grant does not hold.
+
+    An empty body names nothing. Any other must be JSON as a server reads it:
+    UTF-8, no member named twice in one object, no ``NaN`` or ``Infinity``.
+    Every value found at an entry's paths must then be text that is one of
+    the grant's usable targets; a path that finds nothing is fine, and a
+    body holding anything but an object (or ``null``) where a path reads
+    one is refused (``rules.BodyPath.values``).
+
+    Args:
+        ctype: The credential type.
+        entries: Its ``bodyTargets`` entries that match the request.
+        targets: The grant's targets.
+        body: The whole body, as read.
+
+    Raises:
+        Refused: 403 ``request_not_allowed`` for a body that is not JSON, one
+            in another shape where a path reads, or one naming anything else.
+            The message names the type, never a value or a target.
+    """
+    # Step 1: the body as JSON, read as strictly as a server reads it
+    if not body:
+        return
+    try:
+        document = json.loads(body.decode('utf-8'), object_pairs_hook=_unique_members, parse_constant=_no_constant)
+    except (ValueError, RecursionError):
+        # ValueError covers a body that is not UTF-8; RecursionError, nesting past the parser's limit
+        raise Refused(
+            403, 'request_not_allowed', f'The {ctype.name} credential sends this request with a JSON body only'
+        ) from None
+
+    # Step 2: every value at every path, one of the grant's targets; a body
+    # holding anything else on the way there (an object written as an array
+    # of its fields, which a server reads too) is refused, never read past
+    granted = frozenset(target for target in targets if usable_target(target))
+    try:
+        for entry in entries:
+            for value in entry.values(document):
+                if not isinstance(value, str) or value not in granted:
+                    raise Refused(
+                        403,
+                        'request_not_allowed',
+                        f'The {ctype.name} credential does not allow a body naming that target',
+                    )
+    except BodyShapeError:
+        raise Refused(
+            403,
+            'request_not_allowed',
+            f'The {ctype.name} credential does not allow a body holding anything but an object where a target may be named',
+        ) from None
+
+
 def _path_value(value: Optional[str]) -> Optional[str]:
     """A field's value as a path carries it: escaped, so it stays inside one segment."""
     return None if value is None else quote(value, safe=PATH_SAFE)
@@ -551,8 +670,9 @@ def _upstream_headers(request: Request, ctype: CredentialType, rendered: Rendere
     The type's header rules judge this list (:func:`header_values_in`), with
     the upstream's ``host`` before it (httpx writes that one from the URL),
     so every header the relay sets is set here. The one exception is the
-    ``content-length`` of a body rewritten to ask for usage, set once that
-    body is read, which happens only for a request the rules let through.
+    ``content-length`` of a body the relay holds whole (one read for the
+    targets it names, or one rewritten to ask for usage), set once that body
+    is read, which happens only for a request the rules let through.
 
     Args:
         request: The engine's request.
@@ -869,12 +989,41 @@ def create_http_app(
         except Refused as refused:
             return _error(refused.status, refused.code, str(refused))
 
-        # Step 5: the upstream request; a body streams only when the engine sends one
+        # Step 5: a body the type says may name targets (its bodyTargets
+        # entries that match the request, as the rules match it) is read
+        # whole and checked: every target it names is one the grant holds.
+        # Refused here, as the rules refuse, before anything is sent
         has_body = (
             request.method not in _BODYLESS
             or 'content-length' in request.headers
             or 'transfer-encoding' in request.headers
         )
+        body: Optional[bytes] = None
+        entries = [entry for entry in provider.body_targets if entry.matches(request.method, node_path)]
+        if entries and has_body:
+            try:
+                # A body read in another encoding is not the one checked: identity only
+                encodings = [
+                    coding.strip().lower()
+                    for header in request.headers.getlist('content-encoding')
+                    for coding in header.split(',')
+                ]
+                if any(coding not in ('', 'identity') for coding in encodings):
+                    raise Refused(
+                        403,
+                        'request_not_allowed',
+                        f'The {provider.name} credential sends this request with an unencoded body only',
+                    )
+                body = await read_whole_body(request, provider)
+                # Parsed and walked on the worker pool: up to MAX_JSON of JSON
+                # would otherwise hold the loop every other request waits on
+                await asyncio.get_running_loop().run_in_executor(
+                    None, check_body, provider, entries, grant.targets, body
+                )
+            except Refused as refused:
+                return _error(refused.status, refused.code, str(refused))
+
+        # Step 6: the upstream request; a body streams only when the engine sends one.
         # What the meter books and the audit line names: the control and node
         # from the grant, the target without its query (a query slot holds the
         # key) and without a url placement's prefix (it holds the key too)
@@ -907,13 +1056,16 @@ def create_http_app(
             tell()
             return answer
 
-        # A small streaming JSON request to an OpenAI-compatible endpoint that
-        # takes the option is asked to report its usage; any other body
-        # streams through untouched
-        content = None
+        # A body read whole for its targets goes exactly as read (never
+        # rewritten, so the bytes checked are the bytes sent). A small
+        # streaming JSON request to an OpenAI-compatible endpoint that takes
+        # the option is asked to report its usage; any other body streams
+        # through untouched
+        content: Any = None
         length = request.headers.get('content-length', '')
-        prepared_length = 0
-        if (
+        if body is not None:
+            content = body
+        elif (
             provider.include_usage
             and request.method == 'POST'
             and _takes_include_usage(node_path)
@@ -923,11 +1075,6 @@ def create_http_app(
         ):
             original = await request.body()
             content = add_stream_usage(original) or original
-            headers = [(k, v) for k, v in headers if k.lower() != 'content-length']
-            headers.append(('content-length', str(len(content))))
-            # Counted once the provider has it (below): a request refused or
-            # unreachable before sending sent none of this body
-            prepared_length = len(content)
         elif has_body:
 
             async def counted() -> AsyncIterator[bytes]:
@@ -937,6 +1084,22 @@ def create_http_app(
 
             content = counted()
 
+        # A body held whole goes with its own length, which a chunked one never
+        # had (httpx sends no Transfer-Encoding beside a Content-Length), and
+        # is counted when the transport takes it: a request refused or
+        # unreachable before sending sent none of it, and an upstream that
+        # reads it and then fails has it all the same
+        if isinstance(content, bytes):
+            headers = [(k, v) for k, v in headers if k.lower() != 'content-length']
+            headers.append(('content-length', str(len(content))))
+            whole = content
+
+            async def counted_whole() -> AsyncIterator[bytes]:
+                traffic.bytes_out += len(whole)
+                yield whole
+
+            content = counted_whole()
+
         # The headers go to httpx as bytes, each the bytes the engine sent:
         # the server read them as latin-1, and httpx writes a str value in
         # ASCII, failing on any byte above 0x7f. The connection's credential
@@ -944,12 +1107,10 @@ def create_http_app(
         wire = [(name.encode('latin-1'), value.encode('latin-1')) for name, value in headers]
         upstream = client.build_request(request.method, url, headers=wire, content=content)
 
-        # Step 6: send; a failure to reach the upstream is the proxy's to report,
+        # Step 7: send; a failure to reach the upstream is the proxy's to report,
         # and still metered and audited: part of the body may have gone out
         try:
             response = await client.send(upstream, stream=True)
-            # A prepared body is all on the wire once the provider answers
-            traffic.bytes_out += prepared_length
         except DestinationRefused as error:
             return unreached(_error(403, 'destination_refused', str(error)))
         except httpx.TimeoutException:
@@ -957,7 +1118,7 @@ def create_http_app(
         except httpx.TransportError:
             return unreached(_error(502, 'upstream_unreachable', f'{provider.name} could not be reached'))
 
-        # Step 7: the response, relayed raw as it arrives. The tap reads each
+        # Step 8: the response, relayed raw as it arrives. The tap reads each
         # chunk before it is sent on; the upstream connection is released
         # and the meter told however the engine's side ends
         traffic.status = response.status_code

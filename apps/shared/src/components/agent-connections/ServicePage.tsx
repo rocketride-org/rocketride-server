@@ -26,12 +26,14 @@
  * connections"; one "Team <name> connections" card per team they
  * administer; "Workspace connections" for a workspace admin), each with
  * compact rows (name · server, account or masked key · used by N · status ·
- * Edit) and "+ Add Connection". A member sees their own card and a note that
- * team and workspace connections are managed by their admins.
+ * Edit) and "+ Add Connection". A connection that cannot be used (its
+ * `problem`) says why under its row; Edit opens it, with Delete. A member
+ * sees their own card and a note that team and workspace connections are
+ * managed by their admins.
  */
 
-import { CSSProperties, ReactElement, useState } from 'react';
-import { Button, Card, ContentHeader, StatusDot, commonStyles } from 'shell';
+import { CSSProperties, Fragment, ReactElement, useState } from 'react';
+import { Banner, Button, Card, ContentHeader, StatusDot, commonStyles } from 'shell';
 
 import type { IAgentConnectionsContext, IConnection, IConnectionType, LevelRef } from './api';
 import { ConnectionPanel } from './ConnectionPanel';
@@ -85,6 +87,12 @@ const styles = {
 		padding: '8px 0',
 		fontSize: 12,
 		color: 'var(--rr-text-disabled)',
+	} as CSSProperties,
+
+	// Why a connection cannot be used, under its row.
+	problem: {
+		padding: '8px 0',
+		borderBottom: '1px solid var(--rr-border)',
 	} as CSSProperties,
 
 	addRow: {
@@ -176,16 +184,23 @@ export function ServicePageView({ type, ctx, connections, onAdd, onEdit, onBack 
 								<div style={styles.body}>
 									{own.map((connection) => {
 										const dot = connectionDot(connection);
-										// The row, its Edit button and its keys open the connection, once
+										// The row, its Edit button and its keys open the connection, once; one that cannot be used says why under it
 										return (
-											<OpenableRow key={connection.id} onOpen={() => onEdit(connection)}>
-												<span style={styles.name}>{connection.name}</span>
-												<span style={styles.summary}>{connectionSummary(connection, type)}</span>
-												<span style={styles.usedBy}>{usedByWords(connection.usedBy)}</span>
-												<span style={styles.dot} title={dot.title}>
-													<StatusDot variant={dot.variant} />
-												</span>
-											</OpenableRow>
+											<Fragment key={connection.id}>
+												<OpenableRow onOpen={() => onEdit(connection)}>
+													<span style={styles.name}>{connection.name}</span>
+													<span style={styles.summary}>{connectionSummary(connection, type)}</span>
+													<span style={styles.usedBy}>{usedByWords(connection.usedBy)}</span>
+													<span style={styles.dot} title={dot.title}>
+														<StatusDot variant={dot.variant} />
+													</span>
+												</OpenableRow>
+												{connection.problem && (
+													<div style={styles.problem}>
+														<Banner variant="warning">{connection.problem}</Banner>
+													</div>
+												)}
+											</Fragment>
 										);
 									})}
 									{own.length === 0 && <div style={styles.empty}>{`No ${type.label} connections at this level.`}</div>}

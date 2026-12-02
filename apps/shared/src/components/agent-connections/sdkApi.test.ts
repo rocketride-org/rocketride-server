@@ -166,6 +166,26 @@ test('a keyring record is a connection: its own team’s, what it allows, its us
 	assert.equal(connection.lastTest, undefined);
 });
 
+test('a connection the server says cannot be used carries its problem, and nodes choosing it need attention', async () => {
+	const problem = 'Saved before its type: its address is no longer one the type takes. Delete it and add it again.';
+	// The list answers a problem for it (R198): carried as the server words it
+	const { client } = fakeClient({ list: async () => [{ ...RECORD, scopes: ['docs'], problem }] });
+	const api = sdkAgentConnectionsApi(client);
+	const [connection] = await api.listConnections();
+	assert.equal(connection.problem, problem);
+	// Active and allowing what the node needs, still the run refuses it: so does the page
+	const [ctx, agents] = await Promise.all([api.context(), api.listAgents()]);
+	assert.equal(nodeRowStatus(agents[0].nodes[0], ctx, connectionIndex([connection])).kind, 'unusable');
+	assert.equal(agentProblemCount(agents[0], ctx, connectionIndex([connection])), 1);
+
+	// None, an empty one, or anything but text (a malformed answer, hence the cast): no problem
+	for (const value of [undefined, '', '  ', 42]) {
+		const { client: other } = fakeClient({ list: async () => [{ ...RECORD, problem: value } as unknown as CredentialRecord] });
+		const [plain] = await sdkAgentConnectionsApi(other).listConnections();
+		assert.equal('problem' in plain, false);
+	}
+});
+
 test('a connection that lists nothing allows nothing, as the run holds it', async () => {
 	const { client } = fakeClient({ list: async () => [{ ...RECORD, scopes: [], fields: { url: 'https://q:6333', scopes: [] } }] });
 	const [connection] = await sdkAgentConnectionsApi(client).listConnections();

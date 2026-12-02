@@ -139,6 +139,20 @@ def test_qdrant_has_scopes_and_an_allow_list_naming_them():
     assert not fixture_types().get('openai').rules.enforced
 
 
+def test_qdrant_checks_the_collections_a_query_or_a_new_collection_names_in_its_body():
+    query, init = fixture_types().get('qdrant').body_targets
+    assert query.matches('POST', '/collections/docs/points/query')
+    # with a trailing "/" too, which the allow rule takes
+    assert query.matches('POST', '/collections/docs/points/query/') and init.matches('PUT', '/collections/docs/')
+    assert [p.text for p in query.paths] == ['/lookup_from/collection', '/prefetch*/lookup_from/collection']
+    assert init.matches('PUT', '/collections/docs') and [p.text for p in init.paths] == ['/init_from/collection']
+    assert not query.matches('POST', '/collections/docs/points/search') and not init.matches(
+        'POST', '/collections/docs'
+    )
+    # no other type names a target in a body
+    assert [t.name for t in fixture_types() if t.body_targets] == ['qdrant']
+
+
 # ==== A type the proxy refuses ==========================================================
 
 
@@ -357,6 +371,52 @@ def test_a_rule_the_proxy_cannot_apply_is_refused(rules, match):
 
 def test_scopes_in_a_rule_of_a_type_without_scopes_is_refused():
     _refused(bearer(allow=[{'url': '^/c/($scopes)'}]), match='no acme.scopes')
+
+
+#: Qdrant's body targets, as a type declares them: a query's lookups, and a collection's init_from.
+BODY_TARGETS = [
+    {
+        'url': '^/collections/[^/]+/points/query/?$',
+        'method': 'POST',
+        'paths': ['/lookup_from/collection', '/prefetch*/lookup_from/collection'],
+    },
+    {'url': '^/collections/[^/]+/?$', 'method': 'PUT', 'paths': ['/init_from/collection']},
+]
+
+
+def test_a_type_with_scopes_reads_where_its_bodies_name_targets():
+    ctype = parse_type('qdrant', bearer(scoped=True, bodyTargets=BODY_TARGETS))
+    query, init = ctype.body_targets
+    assert query.methods == {'POST'} and [p.text for p in query.paths] == BODY_TARGETS[0]['paths']
+    assert query.matches('POST', '/collections/docs/points/query')
+    assert init.matches('PUT', '/collections/docs') and not init.matches('PUT', '/collections/docs/points')
+    # a type that names none has none
+    assert parse_type('qdrant', bearer(scoped=True)).body_targets == ()
+
+
+@pytest.mark.parametrize(
+    'body_targets, match',
+    [
+        ([], 'list of entries'),
+        ({}, 'list of entries'),
+        (['^/q'], 'entry 1 is an object'),
+        ([{'url': '^/q', 'paths': ['/a'], 'kind': 'x'}], 'holds kind'),
+        ([{'url': '/q', 'paths': ['/a']}], 'anchored'),
+        ([{'url': '^/c/($scopes)', 'paths': ['/a']}], 'only in a rule'),
+        ([{'url': '^/q', 'method': 'GE T', 'paths': ['/a']}], 'method'),
+        ([{'url': '^/q', 'paths': []}], 'paths list'),
+        ([{'url': '^/q', 'paths': ['lookup_from']}], 'JSON pointer'),
+        ([{'url': '^/q', 'paths': ['/a/**']}], 'uses "\\*\\*"'),
+        ([{'url': '^/q', 'paths': ['/a~2']}], '"~0" or "~1"'),
+    ],
+)
+def test_body_targets_the_proxy_cannot_apply_are_refused(body_targets, match):
+    _refused(bearer(scoped=True, bodyTargets=body_targets), match=match)
+
+
+def test_body_targets_of_a_type_without_scopes_are_refused():
+    # with no scopes there is no target a body could name
+    _refused(bearer(bodyTargets=BODY_TARGETS), match='bodyTargets .* no acme.scopes')
 
 
 # ==== Values ==============================================================================

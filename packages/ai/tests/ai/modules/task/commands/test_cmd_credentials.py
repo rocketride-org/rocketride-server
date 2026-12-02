@@ -297,6 +297,7 @@ class _AdminKeyring(_Keyring):
         super().__init__()
         self.created: List[Dict[str, Any]] = []
         self.updated: List[Dict[str, Any]] = []
+        self.added: List[Dict[str, Any]] = []
         self.deleted: List[Tuple[str, str]] = []
         self.secrets: Dict[str, str] = {}
 
@@ -351,6 +352,19 @@ class _AdminKeyring(_Keyring):
         if secret is not None:
             self.secrets[row_id] = secret
         row = dataclasses.replace(row, updated_at=ADDED + timedelta(hours=1), **changes)
+        self.rows[row_id] = row
+        return row
+
+    def add_scopes(self, org_id, row_id, scopes, max_scopes=256):
+        # As the protocol has it: merged with the scopes held now, stored first, the limit held in the write
+        self.added.append({'row_id': row_id, 'org_id': org_id, 'scopes': list(scopes), 'max_scopes': max_scopes})
+        row = self.rows.get(row_id)
+        if row is None or row.org_id != org_id:
+            raise KeyError(row_id)
+        merged = tuple(dict.fromkeys([*row.scopes, *scopes]))
+        if len(merged) > max_scopes:
+            raise ValueError(f'a row allows at most {max_scopes} scopes')
+        row = dataclasses.replace(row, scopes=merged, updated_at=ADDED + timedelta(hours=1))
         self.rows[row_id] = row
         return row
 
@@ -944,7 +958,11 @@ async def test_allow_adds_scopes_to_what_a_connection_allows_and_removes_none(ke
         _conn(), 'allow', credentialId='own', scopes=['My Collection', 'docs', 'invoices'], orgId='org-2'
     )
 
-    assert keyring.updated == [{'row_id': 'own', 'org_id': ORG, 'scopes': ['docs', 'My Collection', 'invoices']}]
+    # One keyring write that adds them to what it holds then, in the caller's org, never update's replace
+    assert keyring.added == [
+        {'row_id': 'own', 'org_id': ORG, 'scopes': ['My Collection', 'docs', 'invoices'], 'max_scopes': 256}
+    ]
+    assert keyring.updated == []
     assert body['scopes'] == ['docs', 'My Collection', 'invoices'] and body['id'] == 'own' and body['canEdit'] is True
     # The form reads them back where it sent them
     assert body['fields']['scopes'] == body['scopes']
@@ -972,13 +990,13 @@ async def test_who_may_allow_more_on_a_connection(keyring, row_id, role, allowed
 
     if allowed:
         await _call(conn, 'allow', credentialId=row_id, scopes=['docs'])
-        assert [call['row_id'] for call in keyring.updated] == [row_id]
+        assert [call['row_id'] for call in keyring.added] == [row_id]
         return
 
     with pytest.raises(PermissionError) as refused:
         await _call(conn, 'allow', credentialId=row_id, scopes=['docs'])
     assert str(refused.value) == NOT_YOURS_TO_CHANGE
-    assert keyring.updated == []
+    assert keyring.added == []
 
 
 @pytest.mark.asyncio
@@ -987,7 +1005,7 @@ async def test_a_connection_whose_type_holds_no_scopes_has_none_to_add_to(keyrin
         await _call(_conn(), 'allow', credentialId='own-google', scopes=['docs'])
 
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'credentialId')
-    assert keyring.updated == []
+    assert keyring.updated == [] and keyring.added == []
 
 
 @pytest.mark.asyncio
@@ -998,7 +1016,7 @@ async def test_allow_refuses_malformed_scopes_alike_for_every_id(keyring, scopes
         await _call(_conn(), 'allow', credentialId=row_id, scopes=scopes)
 
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'scopes')
-    assert keyring.calls == [] and keyring.updated == []
+    assert keyring.calls == [] and keyring.updated == [] and keyring.added == []
 
 
 @pytest.mark.asyncio
@@ -1014,7 +1032,7 @@ async def test_allow_is_refused_when_the_session_changes_while_the_keyring_is_re
 
     with pytest.raises(PermissionError, match=NOT_YOURS_TO_CHANGE):
         await _call(conn, 'allow', credentialId='home-team', scopes=['docs'])
-    assert keyring.updated == []
+    assert keyring.updated == [] and keyring.added == []
 
 
 @pytest.mark.asyncio
@@ -1027,7 +1045,7 @@ async def test_allow_keeps_a_connection_within_the_scopes_update_takes(keyring):
     with pytest.raises(TaskError) as refused:
         await _call(_conn(), 'allow', credentialId='own', scopes=[f'more-{n}' for n in range(7)])
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'scopes')
-    assert keyring.updated == [] and keyring.rows['own'].scopes == held
+    assert keyring.updated == [] and keyring.added == [] and keyring.rows['own'].scopes == held
 
     # Up to it, and names it already allows count once
     body = await _call(_conn(), 'allow', credentialId='own', scopes=['collection-0', *[f'more-{n}' for n in range(6)]])
@@ -1122,7 +1140,7 @@ async def test_a_scope_the_proxy_cannot_match_is_refused_wherever_a_connection_t
         assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
         # The one refusal every place that takes a target gives: the field, never the value
         assert str(refused.value) == target_refusal(field)
-    assert keyring.created == [] and keyring.updated == []
+    assert keyring.created == [] and keyring.updated == [] and keyring.added == []
 
 
 @pytest.mark.asyncio
@@ -1399,22 +1417,25 @@ async def test_a_keyring_no_one_can_manage_refuses_management_and_serves_choosin
     'missing, refused',
     [
         # create alone: a store registered before it implemented the rest still adds credentials
-        (('list', 'update', 'delete'), {'list', 'update', 'delete'}),
+        (('list', 'update', 'add_scopes', 'delete'), {'list', 'update', 'allow', 'delete'}),
         (('create',), {'create'}),
-        # update and delete find the row through list first
-        (('list',), {'list', 'update', 'delete'}),
+        # update, allow and delete find the row through list first
+        (('list',), {'list', 'update', 'allow', 'delete'}),
         (('update',), {'update'}),
+        # allow adds in one keyring write, never through update
+        (('add_scopes',), {'allow'}),
         (('delete',), {'delete'}),
     ],
 )
 async def test_each_management_subcommand_needs_only_the_keyring_calls_it_makes(keyring, missing, refused):
     for call in missing:
         setattr(keyring, call, None)
-    verbs = {'create': 'add', 'list': 'list', 'update': 'change', 'delete': 'delete'}
+    verbs = {'create': 'add', 'list': 'list', 'update': 'change', 'allow': 'change', 'delete': 'delete'}
     requests = {
         'create': _create_args(),
         'list': {},
         'update': {'credentialId': 'own', 'status': 'disabled'},
+        'allow': {'credentialId': 'own', 'scopes': ['docs']},
         'delete': {'credentialId': 'own-google'},
     }
 
@@ -1427,6 +1448,7 @@ async def test_each_management_subcommand_needs_only_the_keyring_calls_it_makes(
 
     assert len(keyring.created) == (0 if 'create' in refused else 1)
     assert len(keyring.updated) == (0 if 'update' in refused else 1)
+    assert len(keyring.added) == (0 if 'allow' in refused else 1)
     assert len(keyring.deleted) == (0 if 'delete' in refused else 1)
 
 
@@ -1624,6 +1646,45 @@ async def test_list_leaves_out_what_the_keyring_answers_beyond_its_filters(keyri
     body = await _call(_conn(_info(**ORG_ADMIN)), 'list')
 
     assert _ids(body) == ['own-google', 'own', 'own-disabled', 'home-team', 'other-team', 'org-wide']
+
+
+@pytest.mark.asyncio
+async def test_a_row_saved_with_another_address_than_its_types_is_listed_with_why_and_stays_the_owners(keyring):
+    # R198: a row saved before the types with its own address, where its type's origin is now fixed
+    saved = {'provider': 'openai', 'fields': {}}
+    keyring.rows['legacy'] = dataclasses.replace(
+        keyring.rows['own'], id='legacy', name='legacy', origin='https://elsewhere.example', **saved
+    )
+    keyring.rows['served'] = dataclasses.replace(
+        keyring.rows['own'], id='served', name='served', origin='https://api.openai.com', **saved
+    )
+    conn = _conn()
+
+    listed = {row['id']: row for row in (await _call(conn, 'list'))['credentials']}
+
+    problem = 'This connection was saved with its own address, which OpenAI connections no longer take: create it again'
+    assert listed['legacy']['problem'] == problem and 'elsewhere' not in problem
+    # Listed, and the person's to change or delete as any
+    assert listed['legacy']['canEdit'] is True and listed['legacy']['status'] == 'active'
+    # Saved with the type's own address, or none: no problem
+    assert 'problem' not in listed['served'] and 'problem' not in listed['own']
+    assert (await _call(conn, 'update', credentialId='legacy', status='disabled'))['problem'] == problem
+    await _call(conn, 'delete', credentialId='legacy')
+    assert keyring.deleted == [('legacy', ORG)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('held', [None, ''], ids=['missing', 'empty'])
+async def test_a_row_saved_with_its_own_origin_before_the_types_lists_it_in_the_field_its_type_reads(keyring, held):
+    # R198: qdrant's origin is its url field; a row saved with an origin column and no url shows it there
+    fields = {} if held is None else {'url': held}
+    keyring.rows['own'] = dataclasses.replace(keyring.rows['own'], origin='https://legacy.example:6333', fields=fields)
+
+    [row] = [row for row in (await _call(_conn(), 'list', type='qdrant'))['credentials'] if row['id'] == 'own']
+
+    assert row['fields']['url'] == 'https://legacy.example:6333' and 'problem' not in row
+    # Read so, never written: the row is as it was saved
+    assert keyring.rows['own'].fields == fields
 
 
 @pytest.mark.asyncio
@@ -1830,7 +1891,7 @@ _WRITES = [
         {'agentKey': AGENT, 'nodeId': 'qdrant_1', 'changes': [{'level': {'kind': 'user'}, 'connectionId': 'own'}]},
         'set_choice',
     ),
-    ('allow', {'credentialId': 'own', 'scopes': ['docs']}, 'update'),
+    ('allow', {'credentialId': 'own', 'scopes': ['docs']}, 'add_scopes'),
     ('create', _create_args(), 'create'),
     ('update', {'credentialId': 'own', 'name': 'renamed'}, 'update'),
     ('update', {'credentialId': 'own', 'status': 'disabled'}, 'update'),
@@ -2198,7 +2259,8 @@ async def test_no_answer_holds_a_secret_and_no_subcommand_reads_one(keyring):
     # the fields kept); every answer is free of the secrets sent
     _no_secret(*answers)
     assert not [call for call in keyring.calls if call[0] == 'secret']
-    assert len(keyring.created) == 3 and len(keyring.updated) == 6
+    # Each allow is one add_scopes, each rotation one update
+    assert len(keyring.created) == 3 and len(keyring.updated) == 3 and len(keyring.added) == 3
 
 
 # =============================================================================
@@ -2371,3 +2433,81 @@ async def test_a_connection_saved_through_the_command_is_one_the_proxy_can_use(f
     await _call(conn, 'update', credentialId=created['id'], secretFields={'apikey': ROTATED})
     rotated = await store.lookup(control, 'qdrant_1', 'qdrant')
     assert render_auth(credential_types().get('qdrant'), rotated).headers == (('api-key', ROTATED),)
+
+
+@pytest.mark.asyncio
+async def test_a_row_the_file_keyring_saved_with_its_own_origin_is_served_from_it_and_listed_with_it(file_keyring):
+    # R198: saved before the types, with an origin column and no url field; read so at lookup and in list, never migrated
+    row_id = file_keyring.create(
+        ORG, 'user', USER, 'qdrant', 'legacy', json.dumps({'apikey': APIKEY}), origin='https://legacy.example:6333'
+    ).id
+    ref = file_keyring.get(row_id)
+    store = KeyringAccountStore(lambda control_id, node_id: (ref, (), ()) if node_id == 'qdrant_1' else None)
+
+    grant = await store.lookup('=control/' + 'a' * 32, 'qdrant_1', 'qdrant')
+
+    assert grant.origin == 'https://legacy.example:6333'
+    [listed] = (await _call(_conn(), 'list'))['credentials']
+    assert listed['fields']['url'] == 'https://legacy.example:6333' and 'problem' not in listed
+    assert dict(file_keyring.get(row_id).fields) == {}
+
+
+def _after_the_read(monkeypatch: Any, ring: FileKeyringBackend, row_id: str, write: Any) -> None:
+    """Make another writer's change land right after the command reads the connection, before it writes."""
+    original = ring.list
+    done = []
+
+    def read_then_write(**arguments):
+        rows = original(**arguments)
+        if not done and any(row.id == row_id for row in rows):
+            done.append(True)
+            write()
+        return rows
+
+    monkeypatch.setattr(ring, 'list', read_then_write)
+
+
+def _scoped_row(ring: FileKeyringBackend, scopes: List[str]) -> str:
+    """A qdrant connection of the caller's own in the file keyring, allowing those scopes; its id."""
+    secret = json.dumps({'apikey': APIKEY})
+    return ring.create(
+        ORG, 'user', USER, 'qdrant', 'work', secret, fields={'url': 'https://q.example.com'}, scopes=scopes
+    ).id
+
+
+@pytest.mark.asyncio
+async def test_two_allows_at_once_on_the_file_keyring_both_land(file_keyring, monkeypatch):
+    # R180: another allow lands between this one's read and its write; a read-merge-update would lose it
+    row_id = _scoped_row(file_keyring, ['docs'])
+    _after_the_read(monkeypatch, file_keyring, row_id, lambda: file_keyring.add_scopes(ORG, row_id, ['invoices']))
+
+    body = await _call(_conn(), 'allow', credentialId=row_id, scopes=['reports'])
+
+    assert sorted(body['scopes']) == ['docs', 'invoices', 'reports']
+    assert file_keyring.get(row_id).scopes == ('docs', 'invoices', 'reports')
+
+
+@pytest.mark.asyncio
+async def test_an_allow_after_a_removal_made_meanwhile_keeps_the_removal(file_keyring, monkeypatch):
+    # R180: a scope removed between this allow's read and its write stays removed
+    row_id = _scoped_row(file_keyring, ['docs', 'payroll'])
+    _after_the_read(monkeypatch, file_keyring, row_id, lambda: file_keyring.update(row_id, org_id=ORG, scopes=['docs']))
+
+    body = await _call(_conn(), 'allow', credentialId=row_id, scopes=['reports'])
+
+    assert sorted(body['scopes']) == ['docs', 'reports']
+    assert file_keyring.get(row_id).scopes == ('docs', 'reports')
+
+
+@pytest.mark.asyncio
+async def test_the_limit_is_held_inside_the_keyrings_write_whatever_was_added_meanwhile(file_keyring, monkeypatch):
+    # R180: as read, one more fits; with the two added meanwhile it does not, and nothing is written
+    monkeypatch.setattr(cmd_credentials, '_MAX_SCOPES', 3)
+    row_id = _scoped_row(file_keyring, ['docs'])
+    _after_the_read(monkeypatch, file_keyring, row_id, lambda: file_keyring.add_scopes(ORG, row_id, ['a', 'b']))
+
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'allow', credentialId=row_id, scopes=['reports'])
+
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'scopes')
+    assert file_keyring.get(row_id).scopes == ('a', 'b', 'docs')

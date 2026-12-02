@@ -57,7 +57,7 @@ from ..address import SEGMENT_PATTERN, in_endpoint_scope
 from ..task_credentials import (
     CredentialCheck,
     check_credentials,
-    dev_pipeline_key,
+    pipeline_key_for,
     pipeline_requirements,
     record_requirements,
 )
@@ -691,7 +691,7 @@ class MiscCommands(DAPConn):
         project_id = submitted.get('project_id')
         key = ''
         if full and isinstance(project_id, str) and SEGMENT_PATTERN.fullmatch(project_id):
-            key = dev_pipeline_key(project_id)
+            key = pipeline_key_for(project_id)
 
         def current() -> bool:
             """Whether the connection's session is still the person, org and home team the validation began for."""
@@ -712,7 +712,7 @@ class MiscCommands(DAPConn):
 
         Only for a signed-in caller with an org, and a pipeline that names
         its ``project_id``: the key is the one its dev run reads its choices
-        under (``task_credentials.dev_pipeline_key``). They are recorded for
+        under (``task_credentials.pipeline_key_for``). They are recorded for
         the caller, who alone is shown them (``rrext_credentials``
         ``agents``): a dev pipeline is one person's unpublished work. The
         caller is the identity the validation began for; a connection that
@@ -742,7 +742,7 @@ class MiscCommands(DAPConn):
             if _session_identity(getattr(self, '_account_info', None)) != identity:
                 self.debug_message('The requirements of a validated pipeline were not recorded: the session changed')
                 return
-            await record_requirements(org_id, dev_pipeline_key(project_id), pipeline_requirements(pipeline), user_id)
+            await record_requirements(org_id, pipeline_key_for(project_id), pipeline_requirements(pipeline), user_id)
         except Exception as e:
             self.debug_message(f'The requirements of a validated pipeline were not recorded: {type(e).__name__}')
 
