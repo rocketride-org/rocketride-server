@@ -21,6 +21,7 @@ import ast
 import importlib.util
 import os
 import sys
+import threading
 import types
 
 import pytest
@@ -49,6 +50,9 @@ _DEAD_FIELDS = ['silence_threshold', 'min_seconds', 'max_seconds', 'vad_level']
 
 class _FakeWhisper:
     """Stands in for ai.common.models.Whisper, recording the decode kwargs."""
+
+    # The real facade's inference lock (the shared copy's lock locally, ai.common.models.shared)
+    lock = threading.Lock()
 
     def __init__(self, model_name, output_fields=None, language=None, compute_type=None, **kwargs):
         self.model_name = model_name
