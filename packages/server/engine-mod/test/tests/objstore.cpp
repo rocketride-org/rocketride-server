@@ -388,7 +388,7 @@ TEST_CASE("objstore: lists a bucket through the proxy, path style") {
     REQUIRE_NO_ERROR(endpoint);
 
     std::vector<std::pair<Text, bool>> found;
-    Path path{"photos/2024"};
+    engine::store::Path path{"photos/2024"};
     REQUIRE_NO_ERROR((*endpoint)->scanObjects(path, [&](Entry &entry) -> Error {
         found.emplace_back(entry.name(), entry.isContainer());
         return {};
@@ -428,7 +428,7 @@ TEST_CASE("objstore: the root lists the node's buckets, and no ListBuckets "
 
     // The root: the buckets the node lists, from its config
     std::vector<Text> buckets;
-    Path root;
+    engine::store::Path root;
     REQUIRE_NO_ERROR((*endpoint)->scanObjects(root, [&](Entry &entry) -> Error {
         REQUIRE(entry.isContainer());
         buckets.push_back(entry.name());
@@ -437,7 +437,7 @@ TEST_CASE("objstore: the root lists the node's buckets, and no ListBuckets "
     REQUIRE(buckets == std::vector<Text>{"photos", "docs"});
 
     // A bucket the node does not list is refused, never asked for
-    Path other{"private/x"};
+    engine::store::Path other{"private/x"};
     REQUIRE((*endpoint)->scanObjects(other, [](Entry &) -> Error {
         return {};
     }));
@@ -490,7 +490,7 @@ TEST_CASE("objstore: a proxy refusal is named as the proxy's") {
     auto endpoint = sourceEndpoint(job);
     REQUIRE_NO_ERROR(endpoint);
 
-    Path path{"docs"};
+    engine::store::Path path{"docs"};
     auto ccode = (*endpoint)->scanObjects(path, [](Entry &) -> Error {
         return {};
     });
@@ -527,7 +527,8 @@ TEST_CASE("objstore: gets an object through the proxy, its key with no "
 
     // The objstore service kept a key's leading "/" before (/photos//a.txt)
     Url url;
-    REQUIRE_NO_ERROR(Url::toUrl("objstore", Path{"photos/2024/a.txt"}, url));
+    REQUIRE_NO_ERROR(Url::toUrl(
+        "objstore"_itv, engine::store::Path{"photos/2024/a.txt"}, url));
     Entry entry{url};
     entry.size(ObjectBody.size());
 
@@ -684,7 +685,7 @@ TEST_CASE("objstore: the proxy's TLS is verified") {
     auto endpoint = sourceEndpoint(job);
     REQUIRE_NO_ERROR(endpoint);
 
-    Path path{"photos"};
+    engine::store::Path path{"photos"};
     REQUIRE((*endpoint)->scanObjects(path, [](Entry &) -> Error {
         return {};
     }));
