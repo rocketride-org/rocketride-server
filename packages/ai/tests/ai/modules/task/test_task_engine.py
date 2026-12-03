@@ -97,6 +97,7 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t.engine_id = 1
     # Refused output lines' reports, as __init__ starts them (the teardown cancels any due)
     t._refusal_reports = {}
+    t._is_terminating = False
     t.shared = False
     # A request source's engine: it runs no work of its own, so it keeps no started values
     t.self_driven = False
