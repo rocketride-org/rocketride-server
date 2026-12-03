@@ -44,7 +44,7 @@ APUTIL_DEFINE_ENUM(
     TagInvalidSig, TagInvalidSize, TagInvalidType, PackInvalidSig, PackInvalid,
     Lz4Inflate, Lz4Deflate, LicenseLimit, InvalidFilename, Crash);
 
-ROCKETRIDE_CORE_API ErrorCode make_error_code(Ec code) noexcept;
+ROCKETRIDE_CORE_API std::error_code make_error_code(Ec code) noexcept;
 
 }  // namespace rocketride
 

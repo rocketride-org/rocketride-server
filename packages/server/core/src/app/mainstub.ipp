@@ -31,7 +31,7 @@ namespace rocketride::app {
 // via the global application api.
 // @returns
 // The integer number to return back to main
-extern ErrorCode Main();
+extern std::error_code Main();
 
 }  // namespace rocketride::app
 

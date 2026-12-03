@@ -16,7 +16,7 @@ using ArgChr = char;
 namespace {
 
 // The engine itself, called by bootstrap with exceptions translated to errors
-rocketride::ErrorCode engineMain() noexcept {
+std::error_code engineMain() noexcept {
     using namespace rocketride;
     Error ccode;
 

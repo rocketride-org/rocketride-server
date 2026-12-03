@@ -26,7 +26,7 @@
 namespace rocketride::file {
 // Deletes a file
 inline Error remove(const Path &path) noexcept {
-    ErrorCode ec;
+    std::error_code ec;
     if (path.isUnc()) {
         return smb::client().remove(path);
     } else {
