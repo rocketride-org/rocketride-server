@@ -257,6 +257,328 @@ def reversed_range(pattern: str) -> Optional[str]:
     return None
 
 
+#: The longest expression a rule may hold, in UTF-8 bytes (the engine's MaxPattern).
+MAX_PATTERN = 1024
+
+#: How deep an expression's groups may nest (the engine's MaxDepth).
+MAX_DEPTH = 64
+
+#: The largest repeat count (RE2's).
+MAX_REPEAT = 1000
+
+#: The characters an escape may make literal: printable ASCII that is no
+#: letter, digit, ``_`` or space.
+_PUNCTUATION = frozenset('!"#$%&\'()*+,-./:;<=>?@[\\]^`{|}~')
+
+#: The class escapes, which stand for a set and have no one value.
+_SET_ESCAPES = frozenset('dDwW')
+
+
+def _name_start(c: str) -> bool:
+    """Whether c can start a ``$name`` reference, as the engine's isNameStart reads it."""
+    return c.isascii() and (c.isalpha() or c == '_')
+
+
+def _name_char(c: str) -> bool:
+    """Whether c can continue a ``$name`` reference, as the engine's isNameChar reads it."""
+    return _name_start(c) or c in '0123456789'
+
+
+def _digits(pattern: str, at: int) -> int:
+    """Where a run of ASCII digits starting at ``at`` ends."""
+    while at < len(pattern) and pattern[at] in '0123456789':
+        at += 1
+    return at
+
+
+def _escape(pattern: str, at: int, in_class: bool) -> Tuple[int, str, Optional[str]]:
+    """
+    Read one escape of the grammar both regex engines read alike.
+
+    Args:
+        pattern: The pattern.
+        at: Where its ``\\`` is.
+        in_class: Whether it is inside a character class.
+
+    Returns:
+        ``(where it ends, kind, refusal)``: kind ``value`` (one character),
+        ``set`` (``\\d``, ``\\D``, ``\\w``, ``\\W``) or ``assert`` (``\\b``,
+        ``\\B``, outside a class); the refusal, or None.
+    """
+    quoted = f'"{pattern}"'
+    if at + 1 >= len(pattern):
+        return at + 1, '', f'{quoted} ends with a lone \\'
+    escaped = pattern[at + 1]
+    if not ' ' <= escaped <= '~':
+        return at + 2, '', f'{quoted} holds a control or non-ASCII character'
+    if not in_class and (escaped in '123456789' or escaped == 'k'):
+        return at + 2, '', f'{quoted} uses a backreference'
+    if escaped in _CONTROL_ESCAPES:
+        return at + 2, 'value', None
+    if escaped == 'x':
+        digits = pattern[at + 2 : at + 4]
+        if len(digits) != 2 or not all(digit in _HEX_DIGITS for digit in digits) or int(digits, 16) > 0x7F:
+            return at + 2, '', f'{quoted} has a \\x escape that is not two hex digits of an ASCII character'
+        return at + 4, 'value', None
+    if escaped in _SET_ESCAPES:
+        return at + 2, 'set', None
+    if escaped in 'bB' and not in_class:
+        return at + 2, 'assert', None
+    if escaped == '$' and at + 2 < len(pattern) and _name_start(pattern[at + 2]):
+        return at + 2, '', f'{quoted} escapes a $ before a name: write [$] for the character'
+    if escaped in _PUNCTUATION:
+        return at + 2, 'value', None
+    return at + 2, '', f'{quoted} uses the escape \\{escaped}, which not every regex engine reads alike'
+
+
+def _reference(pattern: str, at: int, group_body: int, in_class: bool) -> Tuple[int, Optional[str]]:
+    """
+    Read a ``$name`` reference: ``$scopes``, as a whole group.
+
+    Args:
+        pattern: The pattern.
+        at: Where its ``$`` is (a name starts after it).
+        group_body: Where the innermost group's body starts (-1: none).
+        in_class: Whether it is inside a character class.
+
+    Returns:
+        ``(where the name ends, refusal)``; the refusal or None.
+    """
+    end = at + 1
+    while end < len(pattern) and _name_char(pattern[end]):
+        end += 1
+    name = pattern[at + 1 : end]
+    if name != 'scopes':
+        return end, f'"{pattern}" names ${name}: a rule may name only $scopes'
+    if in_class or group_body != at or end >= len(pattern) or pattern[end] != ')':
+        return end, f'"{pattern}" must hold $scopes as a whole group: ($scopes)'
+    return end, None
+
+
+def _grammar_member(pattern: str, at: int, first: bool) -> Tuple[int, str, Optional[str]]:
+    """
+    Read one member of a class of the grammar.
+
+    Args:
+        pattern: The pattern.
+        at: Where the member starts.
+        first: Whether it is the class's first member (after an optional ``^``).
+
+    Returns:
+        ``(where it ends, kind, refusal)``: kind ``value`` or ``set``; the refusal, or None.
+    """
+    quoted = f'"{pattern}"'
+    c = pattern[at]
+    if not ' ' <= c <= '~':
+        return at + 1, '', f'{quoted} holds a control or non-ASCII character'
+    if c == '\\':
+        return _escape(pattern, at, True)
+    if c == '[':
+        return (
+            at + 1,
+            '',
+            f'{quoted} has a [ inside a class (write \\[ for the character; '
+            'a POSIX class such as [:alpha:] is not read alike)',
+        )
+    if c == '$' and at + 1 < len(pattern) and _name_start(pattern[at + 1]):
+        end, refusal = _reference(pattern, at, -1, True)
+        return end, '', refusal
+    if c == '-' and not first and pattern[at + 1 : at + 2] != ']':
+        return (
+            at + 1,
+            '',
+            f'{quoted} has a - in a class that is neither a range nor its first or last member '
+            '(write \\- for the character)',
+        )
+    return at + 1, 'value', None
+
+
+def _grammar_class(pattern: str, at: int) -> Tuple[int, Optional[str]]:
+    """
+    Read one character class of the grammar, from its ``[``.
+
+    Args:
+        pattern: The pattern.
+        at: Where its ``[`` is.
+
+    Returns:
+        ``(where it ends, refusal)``; the refusal or None.
+    """
+    quoted = f'"{pattern}"'
+    at += 1
+    if at < len(pattern) and pattern[at] == '^':
+        at += 1
+    if at < len(pattern) and pattern[at] == ']':
+        return at, f'{quoted} has a class that is empty or starts with ] (write \\] for the character)'
+    first = True
+    while at < len(pattern) and pattern[at] != ']':
+        # One member, then a range when a "-" that is not the class's last follows it
+        at, low, refusal = _grammar_member(pattern, at, first)
+        if refusal:
+            return at, refusal
+        first = False
+        if at + 1 < len(pattern) and pattern[at] == '-' and pattern[at + 1] != ']':
+            at, high, refusal = _grammar_member(pattern, at + 1, False)
+            if refusal:
+                return at, refusal
+            if low != 'value' or high != 'value':
+                return at, f'{quoted} has a range with a class escape such as \\d at one end'
+    if at >= len(pattern):
+        return at, f'{quoted} leaves a group or a class open'
+    return at + 1, None
+
+
+def _repeat_count(pattern: str, at: int) -> Tuple[int, Optional[str]]:
+    """
+    Read a repeat count from its ``{``: ``{n}``, ``{n,}`` or ``{n,m}``.
+
+    Args:
+        pattern: The pattern.
+        at: Where its ``{`` is.
+
+    Returns:
+        ``(where it ends, refusal)``; the refusal or None.
+    """
+    quoted = f'"{pattern}"'
+    end = _digits(pattern, at + 1)
+    least = pattern[at + 1 : end]
+    most: Optional[str] = least
+    if end < len(pattern) and pattern[end] == ',':
+        start = end + 1
+        end = _digits(pattern, start)
+        most = pattern[start:end] or None
+    if not least or end >= len(pattern) or pattern[end] != '}':
+        return end, f'{quoted} has a lone {{: write \\{{ for the character'
+    if int(least) > MAX_REPEAT or (most is not None and (int(most) > MAX_REPEAT or int(most) < int(least))):
+        return end, f'{quoted} has a repeat count above {MAX_REPEAT}, or with its least above its most'
+    return end + 1, None
+
+
+def pattern_grammar(pattern: str) -> Optional[str]:
+    """
+    Check an expression against the grammar both regex engines read alike, or say why it is outside it.
+
+    The engine checks a rule with std::regex (ECMAScript; MSVC's and
+    libc++'s differ) and the proxy matches it with RE2, so a rule keeps to
+    what every one of them reads the same way (R330):
+
+    - Printable ASCII only: std::regex reads bytes and RE2 code points, so
+      a control or non-ASCII character has no form here (``\\xHH`` stops at
+      ``7F``).
+    - Escapes: ``\\n \\r \\t \\f \\v``, ``\\x`` and two hex digits up to
+      ``7F``, ``\\d \\D \\w \\W``, ``\\b \\B`` outside a class, and ``\\``
+      before punctuation (``\\.``, ``\\/``, ``\\-``). No other: ``\\s`` (its
+      set differs), ``\\p``, ``\\Q``, ``\\A``, ``\\z``, ``\\a``, ``\\u``,
+      ``\\c``, an octal or a backreference. A ``$`` before a name is written
+      ``[$]``, so ``$scopes`` is always the reference.
+    - Groups ``(...)`` and ``(?:...)``, at most :data:`MAX_DEPTH` deep; no
+      other ``(?`` form. ``|`` only inside a group, so the expression stays
+      anchored. ``$scopes`` only as a whole group: ``($scopes)``.
+    - Repeats ``*``, ``+``, ``?`` and ``{n}``, ``{n,}``, ``{n,m}`` (at most
+      :data:`MAX_REPEAT`, the least no more than the most), each after
+      something that repeats (not ``^``, ``$``, ``\\b``, ``(``, ``|`` or
+      another repeat), with one ``?`` after it to make it lazy. A ``{``,
+      ``}`` or ``]`` that is no part of one is escaped.
+    - Classes: an optional ``^``, then members up to the first unescaped
+      ``]``; never empty and never starting with ``]``. A member is a
+      character, a value escape or a set escape (``\\d``); ``[`` is escaped
+      (no POSIX classes); ``-`` is first, last, or a range between two
+      characters.
+
+    Left as they are, since no request reaches a rule with them: ``.``
+    against ``\\r`` and ``$`` before a trailing ``\\n`` (a ruled query
+    holding a control character is refused first, a path is matched raw, a
+    header cannot carry one); and RE2's limit on a compiled program's size,
+    which only the proxy refuses. The same check as the engine's
+    patternGrammar (services.cpp), with the same refusals; a change to one
+    is a change to both.
+
+    Args:
+        pattern: The pattern, its ``^`` first.
+
+    Returns:
+        The refusal, or None.
+    """
+    quoted = f'"{pattern}"'
+    depth = 0
+    group_body = -1
+    repeatable = False
+    at = 0
+    while at < len(pattern):
+        c = pattern[at]
+        if not ' ' <= c <= '~':
+            return f'{quoted} holds a control or non-ASCII character'
+
+        # An escape: one character, a set, or a word boundary
+        if c == '\\':
+            at, kind, refusal = _escape(pattern, at, False)
+            if refusal:
+                return refusal
+            repeatable = kind != 'assert'
+            continue
+
+        # A reference ("$" and a name), or the end anchor
+        if c == '$':
+            if at + 1 < len(pattern) and _name_start(pattern[at + 1]):
+                at, refusal = _reference(pattern, at, group_body, False)
+                if refusal:
+                    return refusal
+            else:
+                at += 1
+            repeatable = False
+            continue
+
+        # A repeat, and the one "?" that makes it lazy
+        if c in '*+?{':
+            end = at + 1
+            if c == '{':
+                end, refusal = _repeat_count(pattern, at)
+                if refusal:
+                    return refusal
+            if not repeatable:
+                return f'{quoted} has a repeat with nothing before it to repeat'
+            at = end + 1 if end < len(pattern) and pattern[end] == '?' else end
+            repeatable = False
+            continue
+
+        if c == '[':
+            at, refusal = _grammar_class(pattern, at)
+            if refusal:
+                return refusal
+            repeatable = True
+            continue
+        if c == '(':
+            if at + 1 < len(pattern) and pattern[at + 1] == '?':
+                if at + 2 >= len(pattern) or pattern[at + 2] != ':':
+                    return f'{quoted} uses a (? form other than (?:, which a linear-time engine refuses'
+                at += 2
+            depth += 1
+            if depth > MAX_DEPTH:
+                return f'{quoted} nests groups deeper than {MAX_DEPTH} levels'
+            at += 1
+            group_body = at
+            repeatable = False
+            continue
+        if c == ')':
+            if not depth:
+                return f'{quoted} closes a group it never opened'
+            depth -= 1
+            repeatable = True
+        elif c == '|':
+            if not depth:
+                return f'{quoted} has an alternative outside a group, which is not anchored'
+            repeatable = False
+        elif c in '}]':
+            return f'{quoted} has a lone {c}: write \\{c} for the character'
+        else:
+            # "^" is an anchor; "." and every other character repeat
+            repeatable = c != '^'
+        at += 1
+    if depth:
+        return f'{quoted} leaves a group or a class open'
+    return None
+
+
 def usable_target(target: Any) -> bool:
     """
     Whether a target can stand in ``$scopes``: one non-empty path segment's worth of text.
@@ -510,14 +832,19 @@ def _anchored(pattern: Any, where: str) -> str:
         The expression.
 
     Raises:
-        RuleError: It is not text, does not start with ``^``, has a reversed
-            range in a class (:func:`reversed_range`), or RE2 refuses it.
+        RuleError: It is not text, is longer than :data:`MAX_PATTERN` bytes,
+            does not start with ``^``, has a reversed range in a class
+            (:func:`reversed_range`), is outside the grammar both regex
+            engines read alike (:func:`pattern_grammar`), or RE2 refuses it.
     """
     if not isinstance(pattern, str) or not pattern:
         raise RuleError(f'{where} is a regular expression')
+    size = len(pattern.encode('utf-8', 'surrogatepass'))
+    if size > MAX_PATTERN:
+        raise RuleError(f'{where} is of {size} characters: a pattern is at most {MAX_PATTERN}')
     if not pattern.startswith('^'):
         raise RuleError(f'{where} is anchored: it starts with "^"')
-    refusal = reversed_range(pattern)
+    refusal = reversed_range(pattern) or pattern_grammar(pattern)
     if refusal:
         raise RuleError(f'{where} {refusal}')
     try:
