@@ -469,7 +469,7 @@ os.write(1, b'a' * 65536 + b'>EXIT*0*bye\\n')
 
 def test_c_runtime_output_still_buffered_at_the_end_goes_out_before_the_exit_frame(tmp_path):
     """
-    A C printf still in the C runtime's buffer when the engine exits reaches the server before the exit frame (R352).
+    A C puts still in the C runtime's buffer when the engine exits reaches the server before the exit frame (R352).
 
     With stdout on the sink's pipe the C runtime buffers it fully; the drain
     before the exit frame looked only at the pipes, so the line stayed in the
@@ -480,7 +480,7 @@ def test_c_runtime_output_still_buffered_at_the_end_goes_out_before_the_exit_fra
         """
 import ctypes, sys
 libc = ctypes.cdll.ucrtbase if sys.platform == 'win32' else ctypes.CDLL(None)
-libc.printf(b'C RUNTIME LINE\\n')
+libc.puts(b'C RUNTIME LINE')
 """,
         check=True,
     )
