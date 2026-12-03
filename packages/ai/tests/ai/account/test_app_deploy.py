@@ -506,6 +506,62 @@ async def test_add_unpacks_zip_and_returns_rail_entry(registry, content_store):
     assert registry.set_calls == []
 
 
+#: Two pipes of an app source zip, one in the file's wrapper form, one flat
+_SUMMARIZE_PIPE = json.dumps({'pipeline': {'project_id': 'summarize', 'source': 'chat_1', 'components': []}})
+_SHARED_PIPE = json.dumps({'project_id': 'shared', 'source': 'webhook_1', 'components': []})
+
+
+def test_pipes_of_zip_lists_every_runnable_pipe_at_its_zip_path():
+    """Every *.pipe entry with a project id, wrapped or flat, include extras outside the app root too; nothing else."""
+    import hashlib
+
+    from ai.account.app_deploy import pipes_of_zip
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        archive.writestr('app/pipelines/summarize.pipe', _SUMMARIZE_PIPE)
+        archive.writestr('shared/flat.pipe', _SHARED_PIPE)
+        archive.writestr('app/pipelines/broken.pipe', '{not json')
+        archive.writestr('app/pipelines/nameless.pipe', json.dumps({'pipeline': {'components': []}}))
+        archive.writestr('app/src/App.tsx', 'x')
+    pipes = pipes_of_zip(zipfile.ZipFile(io.BytesIO(buffer.getvalue())))
+
+    assert pipes == [
+        {
+            'path': 'app/pipelines/summarize.pipe',
+            'projectId': 'summarize',
+            'sha256': hashlib.sha256(_SUMMARIZE_PIPE.encode()).hexdigest(),
+        },
+        {
+            'path': 'shared/flat.pipe',
+            'projectId': 'shared',
+            'sha256': hashlib.sha256(_SHARED_PIPE.encode()).hexdigest(),
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_add_records_the_versions_pipes_and_a_client_sent_list_never_stands(registry, content_store):
+    """metadata.pipes is the server's, listed from the zip, written after the caller's metadata (R252)."""
+    from ai.account.app_deploy import recorded_pipes
+
+    conn = _FakeConn()
+    forged = [{'path': 'pipelines/evil.pipe', 'projectId': 'evil', 'sha256': '0' * 64}]
+    data = _app_zip(files={'pipelines/summarize.pipe': _SUMMARIZE_PIPE})
+    result = await handle_app_add(conn, _add_request(data=data, metadata={'projectId': 'wc-1', 'pipes': forged}))
+
+    assert result['success'] is True
+    metadata = registry.publish_calls[0]['metadata']
+    assert [pipe['path'] for pipe in metadata['pipes']] == ['pipelines/summarize.pipe']
+    assert metadata['projectId'] == 'wc-1'
+    # The pipe is unpacked at the path the record names, under source/
+    home = 'orgs/org1/files/.deployments/acme.brandy/v000001-shanew00'
+    assert _written(content_store)[f'{home}/source/pipelines/summarize.pipe'] == _SUMMARIZE_PIPE.encode()
+    # A version with no pipes records an empty list; one deployed before the list reads as None
+    assert recorded_pipes({'metadata': {'pipes': []}}) == []
+    assert recorded_pipes({'metadata': {'manifest': {}}}) is None
+
+
 @pytest.mark.asyncio
 async def test_add_ticks_uploaded_on_the_card(registry, content_store):
     """A successful receipt broadcasts the org-scoped 'uploaded' card tick —
@@ -1776,6 +1832,142 @@ async def test_entitled_ungated_public_app_still_serves_anonymous(registry):
     _gate_public(registry, [])
 
     assert await entitled_version_dirs(None, 'acme.brandy') == {1: _V1_DIST}
+
+
+# =============================================================================
+# SUBSCRIPTION GATE — a subscription app's bytes go to subscribers only
+# =============================================================================
+
+
+def _store_app(registry, mode):
+    """A ready public binding of org1's app whose listing mode is ``mode``."""
+    _gate_public(registry, [])
+    registry.publishes[('acme.brandy', registry._key(AUD_PUBLIC))]['snapshot']['mode'] = mode
+
+
+@pytest.fixture
+def subscriptions(monkeypatch):
+    """The account's subscription answers: {(org, app)} held, and every question asked."""
+    held: set = set()
+    asked: list = []
+
+    async def has_subscription(org_id, registry_name):
+        asked.append((org_id, registry_name))
+        return (org_id, registry_name) in held
+
+    monkeypatch.setattr(account_singleton, 'has_subscription', has_subscription, raising=False)
+    return SimpleNamespace(held=held, asked=asked)
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_app_is_served_only_to_a_subscriber(registry, subscriptions):
+    """Another org's subscription app: no subscription, no bytes; an active or trialing one (the account's answer) serves."""
+    _store_app(registry, 'subscription')
+
+    assert await entitled_version_dirs(_outsider([]), 'acme.brandy') == {}
+    assert subscriptions.asked == [('org2', 'acme.brandy')]
+
+    subscriptions.held.add(('org2', 'acme.brandy'))
+    assert await entitled_version_dirs(_outsider([]), 'acme.brandy') == {1: _V1_DIST}
+
+
+@pytest.mark.asyncio
+async def test_an_anonymous_caller_is_never_served_a_subscription_app(registry, subscriptions):
+    """Anonymous is in nobody's org and holds no subscription."""
+    _store_app(registry, 'subscription')
+
+    assert await entitled_version_dirs(None, 'acme.brandy') == {}
+
+
+@pytest.mark.asyncio
+async def test_the_publishers_own_org_is_served_its_subscription_app_unasked(registry, subscriptions):
+    """Nobody subscribes to their own app: the publisher org's members are served and no question is asked."""
+    _store_app(registry, 'subscription')
+
+    assert await entitled_version_dirs(_info(), 'acme.brandy') == {1: _V1_DIST}
+    assert subscriptions.asked == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['free', 'paywall'])
+async def test_free_and_paywall_apps_are_served_without_a_subscription(registry, subscriptions, mode):
+    """Only ``subscription`` is the server's to enforce: a paywall app opens for everyone and checks its features itself."""
+    _store_app(registry, mode)
+
+    assert await entitled_version_dirs(_outsider([]), 'acme.brandy') == {1: _V1_DIST}
+    assert await entitled_version_dirs(None, 'acme.brandy') == {1: _V1_DIST}
+    assert subscriptions.asked == []
+
+
+@pytest.mark.asyncio
+async def test_the_grant_names_the_versions_a_subscriber_alone_is_served(registry, subscriptions):
+    """The binding walk says which versions need the subscription and whose; it asks nothing itself."""
+    from ai.account.app_deploy import entitled_serving
+
+    _store_app(registry, 'subscription')
+
+    grant = await entitled_serving(_outsider([]), 'acme.brandy')
+    assert (grant.dirs, grant.subscription, grant.org_id) == ({1: _V1_DIST}, frozenset({1}), 'org2')
+    own = await entitled_serving(_info(), 'acme.brandy')
+    assert (own.dirs, own.subscription) == ({1: _V1_DIST}, frozenset())
+    assert subscriptions.asked == []
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_versions_icon_and_readme_are_named_for_everyone(registry, subscriptions):
+    """The store shows a subscription app's icon and readme to the people deciding whether to subscribe: the grant names both files."""
+    from ai.account.app_deploy import entitled_serving
+
+    _store_app(registry, 'subscription')
+    snapshot = registry.publishes[('acme.brandy', registry._key(AUD_PUBLIC))]['snapshot']
+    snapshot['iconPath'] = './icon.svg'
+    snapshot['readmePath'] = '/apps/acme.brandy/docs/READ ME.md'
+
+    grant = await entitled_serving(_outsider([]), 'acme.brandy')
+    assert grant.previews == {1: frozenset({'icon.svg', 'docs/READ ME.md'})}
+    anonymous = await entitled_serving(None, 'acme.brandy')
+    assert anonymous.previews == {1: frozenset({'icon.svg', 'docs/READ ME.md'})}
+    own = await entitled_serving(_info(), 'acme.brandy')
+    assert own.previews is None, 'nothing is withheld from the publisher, so nothing needs a preview'
+
+    snapshot['iconPath'] = '../escape.svg'
+    snapshot['readmePath'] = ''
+    assert (await entitled_serving(_outsider([]), 'acme.brandy')).previews is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_subscription_lookup_serves_nothing(registry, monkeypatch):
+    """A lookup that fails is not a subscription: the bytes are withheld, never served on a guess."""
+    _store_app(registry, 'subscription')
+
+    async def has_subscription(org_id, registry_name):
+        raise RuntimeError('database unavailable')
+
+    monkeypatch.setattr(account_singleton, 'has_subscription', has_subscription, raising=False)
+    assert await entitled_version_dirs(_outsider([]), 'acme.brandy') == {}
+
+
+@pytest.mark.asyncio
+async def test_an_edition_without_store_billing_serves_a_subscription_app(registry):
+    """The base account's ``has_subscription`` is True (OSS has no store billing): the gate changes nothing there."""
+    from ai.account.base import AccountBase
+
+    _store_app(registry, 'subscription')
+
+    assert await AccountBase.has_subscription(account_singleton, 'org2', 'acme.brandy') is True
+    assert await entitled_version_dirs(_outsider([]), 'acme.brandy') == {1: _V1_DIST}
+
+
+def test_one_rule_says_which_row_needs_a_subscription():
+    """The inventory's ``unsubscribed`` and the serving gate read the same rule."""
+    from ai.account.app_rows import needs_subscription
+
+    row = {'orgId': 'org1', 'snapshot': {'mode': 'subscription'}}
+    assert needs_subscription(row, 'org2') is True and needs_subscription(row, '') is True
+    assert needs_subscription(row, 'org1') is False
+    for mode in ('free', 'paywall', None):
+        assert needs_subscription({'orgId': 'org1', 'snapshot': {'mode': mode}}, 'org2') is False
+    assert needs_subscription({'orgId': 'org1'}, 'org2') is False
 
 
 # =============================================================================

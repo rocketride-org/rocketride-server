@@ -117,6 +117,11 @@ execute tool and QuestionType.EXECUTE; those calls skip LLM translation and the
 safe read-only gate. They still use the AGE translator and its resource
 controls. Enable it only for trusted callers that require writes or raw Cypher.
 
+Max execute rows caps what one execute call returns: 25,000 rows by default,
+and at most 25,000. A result with more rows fails, and a write is rolled back
+first, so nothing of it is saved and a retry cannot store it twice. Lower it to
+keep a trusted caller's raw queries small.
+
 ### Database
 
 Database picks which RocketRide cloud database the node uses. It defaults to

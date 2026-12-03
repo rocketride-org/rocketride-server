@@ -129,6 +129,9 @@ the pause retention is longer) is no longer reached by the node and is left to L
 >   **Execution Timeout**.
 > - A session paused and resumed from outside the node can leave it unreachable for the rest of
 >   the request.
+> - Two requests of one caller that edit the same file take turns on a lock, and every file call
+>   ends inside the lock's lease. A write Luxor accepts inside the lease but applies after it can
+>   still land over the next request's edit: Luxor has no conditional write to refuse it.
 > - Secret injection needs an image with Luxor's managed HTTPS trust.
 > - IP addresses and ranges are refused in **Allowed outbound domains** and in the private
 >   repositories' URL prefix: the egress filter matches hostnames only.

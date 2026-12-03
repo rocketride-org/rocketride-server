@@ -7,8 +7,9 @@ and the account-layer behaviour built on it.
 - ``AccountBase.desktop_app_ids`` / ``decorate_desktop`` — the first read
   seeds the inventory; later reads keep what the user chose.
 - ``handle_app`` desktop writes — change the list, push the account.
-- ``handle_public`` — the public catalog carries the same decoration and is
-  answered by name (``catalog_order``), sorted before the page is cut.
+- ``handle_public`` — the public catalog carries the same decoration, is
+  filtered (``catalog_filter``) and answered by name (``catalog_order``),
+  both before the page is cut.
 - The OSS login assembly and the OSS account push decorate with the real
   membership (no forced ``onDesktop: True`` anywhere).
 - Concurrency: the per-user lock keeps two adds from losing one another.
@@ -280,6 +281,53 @@ async def test_handle_public_decorates_for_the_signed_in_caller():
         'rocketride.playground': ('free', True),
         'rocketride.sql': ('free', False),
     }
+
+
+#: Three catalog entries the filter tests read: categories, and text in the name, description or tagline.
+_FILTERED = [
+    {'id': 'acme.ledger', 'name': 'Ledger', 'description': 'Books and invoices', 'categories': ['Finance']},
+    {'id': 'acme.chat', 'name': 'Chat', 'tagline': 'Talk to your invoices', 'categories': ['assistants']},
+    {'id': 'acme.sql', 'name': 'SQL', 'categories': ['data']},
+]
+
+
+def test_catalog_filter_keeps_a_category_and_a_search_inside_one_field():
+    """R139: a category the entry lists, and a substring of its id, name, description or tagline."""
+    before = [dict(e) for e in _FILTERED]
+
+    def ids(**arguments):
+        return [e['id'] for e in AccountBase.catalog_filter(_FILTERED, arguments)]
+
+    assert ids(search='INVOICE') == ['acme.ledger', 'acme.chat']
+    assert ids(category='finance') == ['acme.ledger']
+    assert ids(search='invoice', category='assistants') == ['acme.chat']
+    assert ids(search='  ', category='') == ['acme.ledger', 'acme.chat', 'acme.sql']
+    assert ids() == ['acme.ledger', 'acme.chat', 'acme.sql']
+    # Text that runs across two fields (name 'Ledger', description 'Books ...') is in neither
+    assert ids(search='ledger books') == []
+    # The input list and its entries are left as they were
+    assert _FILTERED == before
+
+
+def test_catalog_filter_matches_by_unicode_case_folding():
+    """'STRASSE' finds the name 'Straße' and 'STRASSENBAU' the category 'Straßenbau', which lower() alone misses."""
+    entries = [{'id': 'acme.maps', 'name': 'Straße', 'categories': ['Straßenbau']}]
+    assert [e['id'] for e in AccountBase.catalog_filter(entries, {'search': 'STRASSE'})] == ['acme.maps']
+    assert [e['id'] for e in AccountBase.catalog_filter(entries, {'category': 'STRASSENBAU'})] == ['acme.maps']
+
+
+@pytest.mark.asyncio
+async def test_handle_public_filters_before_the_page_and_counts_what_it_kept():
+    """The OSS catalog applies catalog_filter to the whole list: the page and its total are of what it kept."""
+    acct = _Account(inventory=[dict(e) for e in _FILTERED])
+
+    async def ids(**arguments):
+        result = await acct.handle_public(_conn(), {'command': 'rrext_public_catalog', 'arguments': arguments})
+        return [a['id'] for a in result['body']['apps']], result['body']['total']
+
+    assert await ids(search='INVOICE') == (['acme.chat', 'acme.ledger'], 2)
+    assert await ids(search='invoice', limit=1) == (['acme.chat'], 2)
+    assert await ids(category='STRASSENBAU') == ([], 0)
 
 
 @pytest.mark.asyncio

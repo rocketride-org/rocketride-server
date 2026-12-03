@@ -74,13 +74,29 @@ directory and never imports it. One check per rule of the contract:
                    with a reason, is exempt.
   close-unguarded  a release call in a node's ``close`` (or a method it calls
                    through ``self.<m>()``) that no ``try``/``except`` guards:
-                   a ``close`` that raises stops the close pass of every node
-                   after it, so each release is guarded and its failure
+                   a ``close`` that raises skips its own releases after the
+                   raise and fails the object's close (the nodes after it
+                   still close), so each release is guarded and its failure
                    logged. A guard's handler catches the release's failure
                    (not only exceptions no release raises, such as
                    ``ValueError``) and raises nothing; a handler naming a
-                   qualified exception spelled like one of those
-                   (``client_errors.ValueError``) leaves its try unguarded.
+                   name spelled like one of those that may be a library's own
+                   (``client_errors.ValueError``, or one the module or method
+                   imports from anywhere but ``builtins``) leaves its try
+                   unguarded when it raises, and passes the failure on to the
+                   next handler when it does not.
+  model-load       an import of a model library or tensor runtime (``torch``,
+                   ``transformers``, ``mediapipe``, ``kokoro`` and the rest of
+                   ``MODEL_LIBRARIES``, by ``import``, ``from ... import``,
+                   ``importlib.import_module`` or ``__import__``), or a
+                   ``from_pretrained`` call on anything not imported from
+                   ``ai.common.models``: a model loads only through
+                   ``ai.common.models``, which keeps one copy per process and
+                   runs it on the model server when one is configured (R27).
+  other-node-import  an import of another node's code (``nodes.<other>``, or a
+                   relative import that climbs out of the node's package).
+                   Code two nodes share lives in ``nodes.core`` or
+                   ``ai.common``.
   unsupported-construct  a ``match`` statement or a ``try`` with ``except*``
                    anywhere in node code, and a function, lambda or class
                    defined in a node's ``close`` or a method it calls through
@@ -101,7 +117,7 @@ import sys
 import tokenize
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, FrozenSet, Iterable, Iterator, List, Optional, Set
+from typing import AbstractSet, Dict, FrozenSet, Iterable, Iterator, List, Optional, Set
 
 # =============================================================================
 # Vocabulary
@@ -237,6 +253,38 @@ RELEASE_FUNCTIONS = {'os': {'remove', 'removedirs', 'rmdir', 'unlink'}, 'shutil'
 
 #: The same functions called by a bare imported name.
 RELEASE_NAMES = {'rmtree'}
+
+#: Model libraries and tensor runtimes no node imports (model-load): a model loads only through
+#: ai.common.models (R27), and a tensor runtime is what an engine with a model server never loads.
+#: spaCy is absent on purpose: preprocessor_langchain's small pipeline runs on thinc/numpy, no tensor runtime.
+MODEL_LIBRARIES = frozenset(
+    {
+        'accelerate',
+        'ctranslate2',
+        'cupy',
+        'diffusers',
+        'doctr',
+        'easyocr',
+        'faster_whisper',
+        'gliner',
+        'jax',
+        'keras',
+        'kokoro',
+        'mediapipe',
+        'onnxruntime',
+        'rfdetr',
+        'sentence_transformers',
+        'surya',
+        'tensorflow',
+        'timm',
+        'torch',
+        'torchaudio',
+        'torchvision',
+        'transformers',
+        'ultralytics',
+        'whisper',
+    }
+)
 
 #: Built-in exceptions a release does not raise. An ``except`` naming only these
 #: (``except ValueError``) lets a release's own failure (an ``OSError``, a driver's
@@ -521,6 +569,38 @@ def comprehension_targets(scope: ast.AST) -> Set[int]:
     return {id(name) for sub in ast.walk(scope) if isinstance(sub, ast.comprehension) for name in ast.walk(sub.target)}
 
 
+def comprehension_bound(scope: ast.AST) -> Dict[int, Set[str]]:
+    """
+    For each node inside a comprehension under ``scope``, the names that comprehension's ``for`` clauses bind there.
+
+    A comprehension's targets bind only inside it, so a read of one of those
+    names there is the comprehension's own value, never the module's of that
+    spelling. Its first iterable runs in the enclosing scope, so the nodes of
+    that iterable are left out. A node inside nested comprehensions has the
+    names of each.
+    """
+    bound: Dict[int, Set[str]] = {}
+    for comp in own_nodes(scope):
+        # Step 1: a comprehension and the names all its for clauses bind
+        if not isinstance(comp, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            continue
+        # (only the names a target binds: ``for KEY[0] in ...`` reads KEY, it binds nothing)
+        names = set().union(*(_bound_names(gen.target) for gen in comp.generators))
+
+        # Step 2: every node it runs in its own scope: the element (or key and value), every target (a target
+        # like ``KEY[KEY.get('n')]`` evaluates there), the conditions and every iterable after the first
+        inside: List[ast.AST] = [getattr(comp, field) for field in ('elt', 'key', 'value') if hasattr(comp, field)]
+        for index, gen in enumerate(comp.generators):
+            inside.append(gen.target)
+            inside.extend(gen.ifs)
+            if index:
+                inside.append(gen.iter)
+        for root in inside:
+            for node in ast.walk(root):
+                bound.setdefault(id(node), set()).update(names)
+    return bound
+
+
 def local_names(func: ast.AST) -> Set[str]:
     """Return the names ``func`` binds in its own scope: parameters, assignments, imports, defs."""
     # Step 1: its parameters
@@ -531,8 +611,8 @@ def local_names(func: ast.AST) -> Set[str]:
             names.add(a.arg)
 
     # Step 2: every name its own body binds; a comprehension's target binds only inside the comprehension,
-    # so it does not hide the module's name of that spelling from the function (a read of it inside the
-    # comprehension is then taken as the module's, which can add a finding, never hide one)
+    # so it does not hide the module's name of that spelling from the rest of the function (a read inside
+    # the comprehension is its own: comprehension_bound)
     inner = comprehension_targets(func)
     declared: Set[str] = set()
     for sub in own_nodes(func):
@@ -1103,7 +1183,7 @@ def handler_types(handler: ast.ExceptHandler) -> Optional[List[str]]:
     return names
 
 
-def guards_releases(handlers: List[ast.ExceptHandler]) -> bool:
+def guards_releases(handlers: List[ast.ExceptHandler], imported: AbstractSet[str] = frozenset()) -> bool:
     """
     Whether a ``try`` with ``handlers`` contains a release's failure raised in its body.
 
@@ -1111,33 +1191,142 @@ def guards_releases(handlers: List[ast.ExceptHandler]) -> bool:
     a driver's or an SDK's own error), so a handler may receive one unless
     every type it names is a built-in exception no release raises
     (``NOT_RELEASE_FAILURES``). Python hands an exception to the first
-    handler that matches it, so the first handler that may receive the
-    failure decides: it contains it when it raises nothing, and one with a
-    ``raise`` in it, a re-raise included, lets the failure out of ``close``
-    again whatever a later handler would have done. A qualified name spelled
-    like one of those built-ins (``client_errors.ValueError``) may be the
-    built-in or a library's own error; the lint cannot tell which, so a try
-    whose handlers reach one guards nothing.
+    handler that matches it, so the first handler that surely may receive the
+    failure (one catching everything, or naming another type) decides: it
+    contains it when it raises nothing, and one with a ``raise`` in it, a
+    re-raise included, lets the failure out of ``close`` again whatever a
+    later handler would have done.
+
+    A name spelled like one of those built-ins that may be a library's own
+    error (qualified, ``client_errors.ValueError``, or bound by an import in
+    the file, ``from client_errors import ValueError``) cannot be told apart
+    from the built-in: a handler naming only such names and listed built-ins
+    may receive the failure or not. Re-raising, it may let the failure out,
+    so the try guards nothing; raising nothing, it contains the failure if it
+    receives it and passes it on if not, so the next handler decides.
+
+    Args:
+        handlers: The try's handlers, in order.
+        imported: The names the file binds by import (a bare name among them
+            that spells a listed built-in may be a library's own error).
     """
     for handler in handlers:
-        # Step 1: a qualified name spelled like a listed built-in cannot be told apart from it: no guard
         names = handler_types(handler)
-        last_names = [name.rsplit('.', 1)[1] for name in names or () if '.' in name]
-        if any(name in NOT_RELEASE_FAILURES for name in last_names):
+        raises = any(isinstance(sub, ast.Raise) for statement in handler.body for sub in _own_walk(statement))
+
+        # Step 1: a handler catching everything receives the failure and decides
+        if names is None:
+            return not raises
+
+        # Step 2: each type named: a listed built-in, a name that may be one or a library's own, or another
+        ambiguous = [
+            name
+            for name in names
+            if ('.' in name and name.rsplit('.', 1)[1] in NOT_RELEASE_FAILURES)
+            or (name in imported and name in NOT_RELEASE_FAILURES)
+        ]
+        builtin = [name for name in names if name in NOT_RELEASE_FAILURES and name not in imported]
+
+        # Step 3: another type may be the release's failure: this handler decides, containing it unless it raises
+        if len(ambiguous) + len(builtin) < len(names):
+            return not raises
+
+        # Step 4: one that may be a library's own error, re-raising, may let the failure out: no guard
+        if ambiguous and raises:
             return False
 
-        # Step 2: a handler naming only exceptions no release raises never receives one; the next is tried
-        if names is not None and all(name in NOT_RELEASE_FAILURES for name in names):
-            continue
+        # Step 5: otherwise the failure is contained here or passes on: the next handler decides
 
-        # Step 3: the first handler that may receive the failure decides: it contains it unless it raises
-        return not any(isinstance(sub, ast.Raise) for statement in handler.body for sub in _own_walk(statement))
-
-    # Step 4: no handler may receive a release's failure, so it leaves the try
+    # Step 6: no handler surely receives a release's failure, so it may leave the try
     return False
 
 
-def unguarded_releases(method: ast.AST, methods: Dict[str, ast.AST]) -> Iterator[tuple]:
+def imported_names(scope: ast.AST) -> Set[str]:
+    """
+    The names the imports of ``scope``'s own body bind (not a nested function's or class's).
+
+    A name imported from ``builtins`` is the built-in itself, so it is left out:
+    only an import from elsewhere may stand for a library's own exception.
+    """
+    return {
+        (alias.asname or alias.name).split('.')[0]
+        for sub in own_nodes(scope)
+        if isinstance(sub, (ast.Import, ast.ImportFrom))
+        and not (isinstance(sub, ast.ImportFrom) and sub.module == 'builtins' and not sub.level)
+        for alias in sub.names
+    }
+
+
+def _imports_by_name(func: ast.AST, aliases: AbstractSet[str] = frozenset()) -> bool:
+    """
+    Whether a call's function imports a module named by a string.
+
+    ``importlib.import_module`` (through any name the module is bound to),
+    ``__import__``, ``import_module``, and each of ``aliases``: the names a
+    ``from importlib import import_module as <name>`` binds.
+    """
+    if isinstance(func, ast.Name):
+        return func.id in ('__import__', 'import_module') or func.id in aliases
+    return isinstance(func, ast.Attribute) and func.attr == 'import_module'
+
+
+def _dotted(expr: ast.AST) -> str:
+    """``a.b.c`` for a chain of attributes on a name; '' for any other expression."""
+    parts: List[str] = []
+    while isinstance(expr, ast.Attribute):
+        parts.append(expr.attr)
+        expr = expr.value
+    if not isinstance(expr, ast.Name):
+        return ''
+    parts.append(expr.id)
+    return '.'.join(reversed(parts))
+
+
+def _is_models_module(name: str) -> bool:
+    """Whether ``name`` is ``ai.common.models`` or a module inside it."""
+    return name == 'ai.common.models' or name.startswith('ai.common.models.')
+
+
+def facade_bindings(scope: ast.AST) -> Dict[str, str]:
+    """
+    What each name the imports of ``scope``'s own body bind stands for, for the model-load rule.
+
+    ``facade``: a name imported from ai.common.models (``from ai.common.models import CLIPModel``).
+    ``facade-module``: ai.common.models itself, or a module inside it, under a name
+    (``import ai.common.models as models``, ``from ai.common import models``).
+    ``ai-package``: the ``ai`` an ``import ai.common.models`` binds; only a chain that
+    goes on through ``ai.common.models.`` reaches a facade through it.
+    ``other``: anything else.
+    """
+    found: Dict[str, str] = {}
+    for sub in own_nodes(scope):
+        if isinstance(sub, ast.ImportFrom):
+            module = '' if sub.level else (sub.module or '')
+            for alias in sub.names:
+                if _is_models_module(module):
+                    kind = 'facade'
+                elif _is_models_module(f'{module}.{alias.name}'):
+                    kind = 'facade-module'
+                else:
+                    kind = 'other'
+                found[alias.asname or alias.name] = kind
+        elif isinstance(sub, ast.Import):
+            for alias in sub.names:
+                if alias.asname:
+                    found[alias.asname] = 'facade-module' if _is_models_module(alias.name) else 'other'
+                    continue
+                # `import a.b.c` binds `a`; for `ai` the chain at the call decides
+                root = alias.name.split('.')[0]
+                if _is_models_module(alias.name):
+                    found[root] = 'ai-package'
+                else:
+                    found.setdefault(root, 'other')
+    return found
+
+
+def unguarded_releases(
+    method: ast.AST, methods: Dict[str, ast.AST], imported: AbstractSet[str] = frozenset()
+) -> Iterator[tuple]:
     """
     Yield ``(node, release, method name)`` for each release call ``method`` runs outside a guard.
 
@@ -1153,6 +1342,13 @@ def unguarded_releases(method: ast.AST, methods: Dict[str, ast.AST]) -> Iterator
     is not a release that fails.
     """
     seen: Set[str] = {method.name}
+    local_imports: Dict[str, Set[str]] = {}
+
+    def visible(owner: str) -> Set[str]:
+        """The names the imports of method ``owner`` bind, read once."""
+        if owner not in local_imports:
+            local_imports[owner] = imported_names(methods[owner]) if owner in methods else set()
+        return local_imports[owner]
 
     def scan(expr: ast.AST, owner: str) -> Iterator[tuple]:
         """Yield the releases ``expr`` runs, following the self-calls it makes."""
@@ -1182,7 +1378,8 @@ def unguarded_releases(method: ast.AST, methods: Dict[str, ast.AST]) -> Iterator
             # its body; the rest of the try, and the body of a try whose handlers let the failure
             # through, are not guarded
             if isinstance(stmt, ast.Try):
-                if not guards_releases(stmt.handlers):
+                # The names a handler sees bound by imports: the module's, and its own method's
+                if not guards_releases(stmt.handlers, imported | visible(owner)):
                     yield from block(stmt.body, owner)
                 for handler in stmt.handlers:
                     # A handler's type is evaluated as an exception reaches it, outside this try's guard
@@ -1356,6 +1553,8 @@ class FileLint:
         self.closing_hook()
         self.flush_release()
         self.close_unguarded()
+        self.model_load()
+        self.other_node_import()
         self.unsupported_construct()
         return sorted(self.findings, key=lambda f: (f.line, f.rule))
 
@@ -1380,6 +1579,7 @@ class FileLint:
         # A name the function (or an enclosing one) binds itself is not the module's.
         reported: Set[str] = set()
         for func, bound in function_scopes(self.tree):
+            inner = comprehension_bound(func)
             for sub in own_nodes(func):
                 written = [
                     t.value.id
@@ -1393,8 +1593,10 @@ class FileLint:
                     and isinstance(sub.func.value, ast.Name)
                 ):
                     written.append(sub.func.value.id)
+                # A comprehension's own target of that spelling is not the module's container
+                local = inner.get(id(sub), ())
                 for name in written:
-                    if name in containers and name not in bound and name not in reported:
+                    if name in containers and name not in bound and name not in local and name not in reported:
                         reported.add(name)
                         self.add(
                             'module-cache',
@@ -1775,6 +1977,7 @@ class FileLint:
         scopes = [(self.tree, frozenset())] + list(function_scopes(self.tree))
         for scope, bound in scopes:
             visible = {name: text for name, text in constants.items() if name not in bound}
+            inner = comprehension_bound(scope)
 
             # Step 3: every call of a key method on the state door, scoped or not, and the key it names
             for call in own_nodes(scope):
@@ -1783,7 +1986,10 @@ class FileLint:
                 if call.func.attr not in STATE_KEY_METHODS or not is_state_door(call.func.value):
                     continue
                 key = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == 'key'), None)
-                text, whole = static_text(key, visible)
+                # A comprehension's own target of a constant's spelling is its own value, known only at run time
+                local = inner.get(id(call))
+                names = {name: text for name, text in visible.items() if name not in local} if local else visible
+                text, whole = static_text(key, names)
 
                 # Step 4: a known start that opens with a provider and a dot passes; so does a key
                 # whose known start a provider's prefix can still follow (an unknown key's start is
@@ -1871,14 +2077,123 @@ class FileLint:
             if 'close' not in methods:
                 continue
 
-            # Step 2: each release close runs outside a guard, in its body or in a method it reaches
-            for sub, what, owner in unguarded_releases(methods['close'], methods):
+            # Step 2: each release close runs outside a guard, in its body or in a method it reaches; a bare
+            # name the module imports (or the handler's own method does) may be a library's own exception
+            # (guards_releases); an import in an unrelated function binds nothing the handler sees
+            imported = imported_names(self.tree)
+            for sub, what, owner in unguarded_releases(methods['close'], methods, imported):
                 where = 'close' if owner == 'close' else f'{owner}, which close calls'
                 self.add(
                     'close-unguarded',
                     sub,
-                    f'{what} in {where} is outside try/except: a close that raises stops the close pass '
-                    'of every node after it; guard each release and log its failure',
+                    f'{what} in {where} is outside try/except: a close that raises skips its own releases '
+                    "after the raise and fails the object's close; guard each release and log its failure",
+                )
+
+    # -------------------------------------------------------------------------
+    # model-load
+    # -------------------------------------------------------------------------
+
+    def model_load(self) -> None:
+        """An import of a model library or tensor runtime, or a ``from_pretrained`` not on an ai.common.models facade."""
+        # Step 1: every name the file binds to importlib.import_module, in any scope: a call through one
+        # imports by name as surely as import_module itself
+        importers: Set[str] = {
+            alias.asname or alias.name
+            for sub in ast.walk(self.tree)
+            if isinstance(sub, ast.ImportFrom) and not sub.level and sub.module == 'importlib'
+            for alias in sub.names
+            if alias.name == 'import_module'
+        }
+
+        # Step 2: what a name stands for at a call: the import of the innermost function around it (or of the
+        # module) that binds it; an import in another function binds nothing there
+        parents = {child: parent for parent in ast.walk(self.tree) for child in ast.iter_child_nodes(parent)}
+        bound: Dict[ast.AST, Dict[str, str]] = {}
+
+        def visible(node: ast.AST, name: str) -> str:
+            scope = parents.get(node)
+            while scope is not None:
+                if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+                    if scope not in bound:
+                        bound[scope] = facade_bindings(scope)
+                    if name in bound[scope]:
+                        return bound[scope][name]
+                scope = parents.get(scope)
+            return 'none'
+
+        for sub in ast.walk(self.tree):
+            # Step 3: a model library imported by statement, or by name through importlib / __import__
+            roots: List[str] = []
+            if isinstance(sub, ast.Import):
+                roots = [alias.name.split('.')[0] for alias in sub.names]
+            elif isinstance(sub, ast.ImportFrom) and not sub.level and sub.module:
+                roots = [sub.module.split('.')[0]]
+            elif isinstance(sub, ast.Call) and _imports_by_name(sub.func, importers) and sub.args:
+                first = sub.args[0]
+                if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                    roots = [first.value.split('.')[0]]
+            for root in roots:
+                if root in MODEL_LIBRARIES:
+                    self.add(
+                        'model-load',
+                        sub,
+                        f'{root} is imported in node code: a model loads only through ai.common.models, which keeps '
+                        'one copy per process and runs it on the model server when one is configured',
+                    )
+
+            # Step 4: from_pretrained on anything but an ai.common.models facade, as the binding visible at
+            # the call names it: a facade imported by name, or one reached through the module
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == 'from_pretrained':
+                chain = _dotted(sub.func.value)
+                kind = visible(sub, chain.split('.')[0]) if chain else 'none'
+                facade = kind in ('facade', 'facade-module') or (
+                    kind == 'ai-package' and chain.startswith('ai.common.models.')
+                )
+                if not facade:
+                    self.add(
+                        'model-load',
+                        sub,
+                        'from_pretrained in node code loads a model directly: load it through an ai.common.models '
+                        'facade',
+                    )
+
+    # -------------------------------------------------------------------------
+    # other-node-import
+    # -------------------------------------------------------------------------
+
+    def other_node_import(self) -> None:
+        """An import of another node's code: ``nodes.<other>``, or a relative import out of the node's package."""
+        # Step 1: the node's own package, and how deep this file sits in it
+        parts = self.rel.split('/')
+        own, depth = parts[0], len(parts) - 1
+
+        for sub in ast.walk(self.tree):
+            # Step 2: an absolute import of a node other than this one (nodes.core is the nodes' shared library)
+            names: List[str] = []
+            if isinstance(sub, ast.Import):
+                names = [alias.name for alias in sub.names]
+            elif isinstance(sub, ast.ImportFrom) and not sub.level and sub.module == 'nodes':
+                # `from nodes import <node>` names the node in what it imports
+                names = [f'nodes.{alias.name}' for alias in sub.names]
+            elif isinstance(sub, ast.ImportFrom) and not sub.level and sub.module:
+                names = [sub.module]
+            for name in names:
+                segments = name.split('.')
+                if segments[0] == 'nodes' and len(segments) > 1 and segments[1] not in (own, 'core'):
+                    self.add(
+                        'other-node-import',
+                        sub,
+                        f"{name} is another node's code: code two nodes share lives in nodes.core or ai.common",
+                    )
+
+            # Step 3: a relative import that climbs out of the node's package
+            if isinstance(sub, ast.ImportFrom) and sub.level > depth:
+                self.add(
+                    'other-node-import',
+                    sub,
+                    "a relative import out of the node's package reaches another node's code: code two nodes "
+                    'share lives in nodes.core or ai.common',
                 )
 
     # -------------------------------------------------------------------------

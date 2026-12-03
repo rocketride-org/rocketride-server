@@ -45,6 +45,7 @@
 import os
 import re
 import json
+import posixpath
 import time
 import shutil
 import asyncio
@@ -1483,6 +1484,30 @@ class RunLogReader:
             # Only a missing control means never logged; a failed read propagates.
             raise FileNotFoundError(f'No run log for stream {self._stream}') from exc
         return json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
+
+    async def pinned_versions(self) -> List[int]:
+        """
+        The pinned versions (C.36) whose stream of this source and run kind was logged in this scope, ascending.
+
+        A pinned run's continuum sits beside the published version's, its
+        control file named with the version's segment (``control_store_path``);
+        this lists that directory by name, without reading any file.
+
+        Returns:
+            The versions; empty when none was logged (or nothing was).
+        """
+        # Step 1: the directory and the base name every control file of this source and run kind starts with
+        published = control_store_path(self._project_id, self._source, self._run_kind)
+        directory = self._scope_prefix + posixpath.dirname(published)
+        pinned = re.compile(re.escape(posixpath.basename(published)[: -len('.json')]) + r'\.v(\d{6})\.json')
+
+        # Step 2: the names that are a pinned version's control file
+        try:
+            listing = await self._store.list_dir(directory, with_info=False)
+        except StorageNotFoundError:
+            return []
+        matches = (pinned.fullmatch(entry['name']) for entry in listing['entries'] if entry['type'] == 'file')
+        return sorted(int(match.group(1)) for match in matches if match)
 
     async def chapters(self) -> Dict[str, Any]:
         """

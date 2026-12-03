@@ -51,6 +51,9 @@ import { mintEndpointKey } from 'shared/tools/pipelines/components/pipeline-acti
 import { NOTHING_TO_RESTART, restartOfferOf, restartSource } from 'shared/tools/pipelines/envChanged';
 import type { IRestartOffer } from 'shared/tools/pipelines/envChanged';
 import { RestartOfferMessage } from 'shared/tools/pipelines/components/RestartOfferMessage';
+import { authOfferOf, openSettingsAt } from 'shared/tools/pipelines/authRequired';
+import type { IAuthOffer } from 'shared/tools/pipelines/authRequired';
+import { AuthRequiredMessage } from 'shared/tools/pipelines/components/AuthRequiredMessage';
 import { openToolDocKey, openToolTitle } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import { assertExternalUrl } from 'shared/ops/hostOps';
 import { isShortId, pipeStemOf } from 'shared/tools/pipelines/sidebar/bundles';
@@ -214,6 +217,9 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	// environment values: the restart offer, with the source and the
 	// pipeline the restart would put on it
 	const [envOffer, setEnvOffer] = useState<{ offer: IRestartOffer; projectId: string; source: string; pipeline: PipelineConfig } | null>(null);
+	// A Play the server refused because nodes have no connection they may
+	// use: the offer to choose them in Settings › Agent Connections
+	const [authOffer, setAuthOffer] = useState<IAuthOffer | null>(null);
 
 	/** Answers the run waiting on a prompt, once: true when it started, false when it did not. */
 	const settleRun = useCallback((started: boolean) => {
@@ -355,8 +361,9 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			};
 
 			/** A refused Play: the restart offer when the live control runs with
-			 *  other environment values, else the error dialog. The run did not
-			 *  start either way (a restart starts nothing). */
+			 *  other environment values, the connections offer when nodes have no
+			 *  connection to use, else the error dialog. The run did not start
+			 *  any way (a restart starts nothing). */
 			const refusedRun = (err: unknown): boolean => {
 				// Step 1: the environment refusal, told apart by its code, offers the restart that applies it
 				const offer = restartOfferOf(err, projectDisplayName(filename));
@@ -364,7 +371,14 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 					setEnvOffer({ offer, projectId: pid, source, pipeline: target });
 					return false;
 				}
-				// Step 2: any other refusal is the error dialog
+				// Step 2: nodes with no connection to use, told apart by its code,
+				// offer Settings where the connections are chosen
+				const auth = authOfferOf(err, projectDisplayName(filename));
+				if (auth) {
+					setAuthOffer(auth);
+					return false;
+				}
+				// Step 3: any other refusal is the error dialog
 				return refused(err);
 			};
 
@@ -796,6 +810,22 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 					cancelLabel={envOffer.offer.cancelLabel}
 					onConfirm={handleRestartToApply}
 					onCancel={() => setEnvOffer(null)}
+				/>
+			)}
+			{/* A Play refused because nodes have no connection they may use:
+			    the nodes and why, and the one action that opens Settings at
+			    the agent's Agent Connections page. */}
+			{authOffer && (
+				<ConfirmDialog
+					title={authOffer.title}
+					message={<AuthRequiredMessage offer={authOffer} />}
+					confirmLabel={authOffer.confirmLabel}
+					cancelLabel={authOffer.cancelLabel}
+					onConfirm={() => {
+						setAuthOffer(null);
+						openSettingsAt(ConnectionManager.getInstance(), authOffer.section);
+					}}
+					onCancel={() => setAuthOffer(null)}
 				/>
 			)}
 			{pipelineError && <ConfirmDialog title="Pipeline Error" message={pipelineError} confirmLabel="OK" onConfirm={() => setPipelineError(null)} onCancel={() => setPipelineError(null)} />}

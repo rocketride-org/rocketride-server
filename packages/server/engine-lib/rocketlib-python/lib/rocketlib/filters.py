@@ -165,16 +165,22 @@ class IServiceEndpoint(Protocol):
     def setToken(self, serviceConfig: IServiceEndpoint_ServiceConfig, key: str, value: str) -> None:  #
         ...
 
-    def getPipe(self, traceLevel: Optional[str] = None, traceId: int = 0) -> 'IServiceFilterInstance':  #
+    def getPipe(
+        self, traceLevel: Optional[str] = None, parent: Optional['IServiceFilterInstance'] = None
+    ) -> 'IServiceFilterInstance':  #
         """
         Take a pipe as a new binding.
 
         Args:
             traceLevel: 'none' / 'metadata' / 'summary' / 'full'; None binds at the
                 endpoint default (the task file's pipelineTraceLevel).
-            traceId: 0 mints a new id and starts a request tree; a live id joins
-                that tree: the pipe reports the same traceId and inherits its trace
-                level. An unknown or released id is refused.
+            parent: None mints a new id and starts a request tree; an instance joins
+                the tree its slot is serving now: the pipe reports the same traceId
+                and inherits its trace level. A tree is never named by its id, and a
+                tree no pipe holds any more is refused. The instance is the slot's,
+                not the binding's: one kept after its binding ended names the tree
+                its slot serves now (the same as its sendSSE), so join only from
+                inside the call.
         """
         ...
 
@@ -244,9 +250,12 @@ class IEndpointBase:
         Processes, threads and event loops for engine-level work: a listener's connection, a source's scan.
 
         Engine-level work belongs to no binding, so what it starts is
-        charged to no request; on its own engine (a listener's, a scan's) the
-        owner pays it with the rest of the engine. Work inside a binding uses
-        the instance's own ``self.process``.
+        charged to no request. On its own engine (a listener's, a scan's) the
+        owner pays for it as for the rest of the engine: the engine's own CPU
+        only while a pipe is out (a binding, a scan's item), so a listener's
+        connection loop between bindings is not charged, and all of the CPU
+        of the child processes it starts. Work inside a binding uses the
+        instance's own ``self.process``.
         """
         from .process import process_api_of
 
@@ -937,6 +946,39 @@ class IServiceFilterInstance(Protocol):
         """
         pass
 
+    def sendSSE(self, type: str, **data) -> None:
+        """
+        Send a real-time SSE event for the binding this pipe is serving.
+
+        The engine stamps the event with the binding's slot and request tree; a
+        node names only the event's type and fields.
+        """
+        pass
+
+    def emitTrace(self, op: str, component: str, trace: Optional[Dict[str, Any]] = None) -> None:
+        """
+        Emit one trace line for the binding this pipe is serving.
+
+        Stamped with the binding's slot and request tree and gated on its trace
+        level, like the engine's own trace lines.
+
+        Args:
+            op: BEGIN, ENTER, LEAVE or END.
+            component: The component the line names: 1 to 256 letters, digits or
+                ``_ . : - / @ ( )``; anything else raises ``ValueError``.
+            trace: The trace payload.
+        """
+        pass
+
+    def captureBinding(self) -> Any:
+        """
+        Capture the binding this pipe is serving now, for a worker that outlives the call.
+
+        Returns:
+            The engine's ``IBindingStamp``: read-only ``pipeId`` and ``traceId``, and ``sendSSE``.
+        """
+        pass
+
 
 class IServiceFilterPipe(IServiceFilterInstance, Protocol):
     pass
@@ -1371,12 +1413,29 @@ class BindingLogger:
     Taken with ``IInstanceBase.logger()`` inside a call, it keeps emitting under
     that binding from a worker thread or asyncio task after the pipe has moved on
     to the next holder. ``debug`` / ``warning`` / ``error`` go to the engine log
-    like the module-level functions; ``sendSSE`` tags the captured ids.
+    like the module-level functions; ``sendSSE`` names the captured binding.
+    The binding is the engine's stamp (``captureBinding``): a node cannot make
+    one or change it, so its events name only a binding it was given.
     """
 
-    def __init__(self, pipe_id: int, trace_id: int):
-        self.pipeId = pipe_id  #: The pipe slot at capture.
-        self.traceId = trace_id  #: The request tree at capture.
+    def __init__(self, stamp: Any):
+        """
+        Hold a binding the engine captured.
+
+        Args:
+            stamp: The engine's ``IBindingStamp`` from ``instance.captureBinding()``.
+        """
+        self._stamp = stamp
+
+    @property
+    def pipeId(self) -> int:
+        """The pipe slot at capture."""
+        return self._stamp.pipeId
+
+    @property
+    def traceId(self) -> int:
+        """The request tree at capture."""
+        return self._stamp.traceId
 
     def debug(self, *args) -> None:
         """Output a debug message to the engine log (not binding-tagged; the module-level ``debug``)."""
@@ -1397,10 +1456,8 @@ class BindingLogger:
         error(*args)
 
     def sendSSE(self, type: str, **data) -> None:
-        """Send a real-time SSE event tagged with the captured binding."""
-        from .engine import monitorSSE
-
-        monitorSSE(self.pipeId, type, data or None, self.traceId)
+        """Send a real-time SSE event for the captured binding; the engine stamps its ids."""
+        self._stamp.sendSSE(type, **data)
 
 
 def _overrides(cls: type, name: str) -> bool:
@@ -1641,7 +1698,7 @@ class IInstanceBase:
         Returns:
             IServiceFilterPipe: The bound pipe; return it with ``putPipe``.
         """
-        pipe = self.IEndpoint.endpoint.getPipe(traceLevel, self.traceId)
+        pipe = self.IEndpoint.endpoint.getPipe(traceLevel, parent=self.instance)
         pipe.caller = self.instance.caller
         return pipe
 
@@ -1656,7 +1713,7 @@ class IInstanceBase:
         The ids read off ``self.instance`` follow the binding that is CURRENT on
         the pipe; a thread the node spawns outlives that and would read the next
         holder's. Take the logger inside the call and use it from the worker
-        instead: ``sendSSE`` carries the captured ids. ``debug`` / ``warning`` /
+        instead: ``sendSSE`` names the captured binding. ``debug`` / ``warning`` /
         ``error`` write to the engine log, which carries no binding, exactly like
         the module-level functions; they are on the logger so a worker holds one
         object for all its output.
@@ -1664,7 +1721,7 @@ class IInstanceBase:
         Returns:
             BindingLogger: sendSSE tagged with this binding, plus the engine log calls.
         """
-        return BindingLogger(self.instance.pipeId, self.traceId)
+        return BindingLogger(self.instance.captureBinding())
 
     # ------------------------------------------------------------------
     # Media lane normalization
@@ -2436,16 +2493,10 @@ def _patch_classes():
         self.control(param.lane, control, nodeId=component_id)
         return control.result
 
-    def sendSSE(self, type: str, **data) -> None:
-        from .engine import monitorSSE
-
-        monitorSSE(self.pipeId, type, data or None, self.traceId)
-
     # Add to the actual C++ class
     from engLib import IFilterInstance as Impl_IFilterInstance
 
     Impl_IFilterInstance.invoke = invoke
-    Impl_IFilterInstance.sendSSE = sendSSE
 
 
 # Apply patches

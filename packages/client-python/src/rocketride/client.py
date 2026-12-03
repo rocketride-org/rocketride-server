@@ -436,7 +436,7 @@ class RocketRideClient(
 
     @cached_property
     def credentials(self) -> CredentialsApi:
-        """The signed-in person's keyring: picking (usable, state, pick, test) and managing (create, list, update, delete)."""
+        """The signed-in person's keyring: the screens (context, types, agents), choosing (choose, allow, test) and managing (create, list, update, delete)."""
         return CredentialsApi(self)
 
     @cached_property
@@ -493,6 +493,9 @@ class RocketRideClient(
 
         Args:
             token: Task token returned by :meth:`get_task_token`.
+
+        A run of another organization's published pipeline is refused: only
+        the publisher's organization reads a published pipeline's source.
 
         Returns:
             The unresolved pipeline dict, or None if the task is not found.

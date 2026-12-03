@@ -222,7 +222,7 @@ def _load_node(real_discord: bool = True):
 
     rocketlib.IEndpointBase = _IEndpointBase
     # ``warning`` too: ai.common.utils (parse_bool) imports it from rocketlib.
-    for _name in ('monitorOther', 'monitorStatus', 'monitorCompleted', 'monitorFailed', 'debug', 'warning'):
+    for _name in ('monitorUser', 'monitorStatus', 'monitorCompleted', 'monitorFailed', 'debug', 'warning'):
         setattr(rocketlib, _name, mock.Mock(name=_name))
 
     def _get_object(obj):

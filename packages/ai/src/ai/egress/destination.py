@@ -36,6 +36,16 @@ by both.
 A name with any refused answer is refused as a whole: a public name never
 resolves to a private address, and mixed answers are what a rebinding attack
 looks like.
+
+Where private addresses are allowed (``allow_private``: a workspace whose
+doors let its connections reach its own network), loopback and the private
+ranges pass (10/8, 172.16/12, 192.168/16, fc00::/7). Link-local addresses,
+the cloud metadata addresses, multicast, unspecified, reserved and the
+cluster's own ranges are refused all the same.
+
+An IPv6 zone ID (``fe80::1%eth0``, ``fd00:ec2::254%1``) plays no part in the
+decision: every check compares the address without it, so the scoped and
+unscoped forms of an address are refused or let through alike.
 """
 
 from __future__ import annotations
@@ -52,9 +62,38 @@ Resolver = Callable[..., Sequence[Tuple]]
 
 _NAT64 = ipaddress.ip_network('64:ff9b::/96')
 
+#: The ranges that count as private where private addresses are allowed:
+#: RFC 1918 and IPv6 unique local addresses. Loopback passes too.
+_PRIVATE = tuple(ipaddress.ip_network(net) for net in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'))
+
+#: Cloud metadata services at an address no range above catches, refused
+#: always: AWS's IPv6 one is a unique local address, and Oracle's sits in
+#: 192.0.0.0/24, which Python before 3.12.4 counts as global.
+_METADATA = frozenset({ipaddress.ip_address('fd00:ec2::254'), ipaddress.ip_address('192.0.0.192')})
+
 
 class DestinationRefused(Exception):
     """A destination the proxy will not connect to, with a sentence for the user."""
+
+
+def _unscoped(address: IPAddress) -> IPAddress:
+    """
+    The address without an IPv6 zone ID, the form every policy check compares.
+
+    Python counts the zone in equality and hashing, so ``fd00:ec2::254%1`` is
+    not in a set that holds ``fd00:ec2::254``; with private addresses allowed,
+    the scoped form would miss the metadata check and pass as unique local.
+
+    Args:
+        address: The address, scoped or not.
+
+    Returns:
+        The same address with no zone ID (an IPv4 address, or an IPv6 one
+        without a zone, as it is).
+    """
+    if isinstance(address, ipaddress.IPv6Address) and address.scope_id is not None:
+        return ipaddress.IPv6Address(int(address))
+    return address
 
 
 def _embedded_ipv4(address: ipaddress.IPv6Address) -> List[ipaddress.IPv4Address]:
@@ -82,35 +121,64 @@ def _embedded_ipv4(address: ipaddress.IPv6Address) -> List[ipaddress.IPv4Address
     return carried
 
 
-def _refusal(address: IPAddress, extra: Sequence[IPNetwork]) -> Optional[str]:
+def is_private(address: IPAddress) -> bool:
+    """
+    Whether an address is one a private-network setting lets through: loopback or a private range.
+
+    Args:
+        address: The address (a zone ID is ignored).
+
+    Returns:
+        True for loopback, 10/8, 172.16/12, 192.168/16 and fc00::/7.
+    """
+    address = _unscoped(address)
+    return address.is_loopback or any(address.version == net.version and address in net for net in _PRIVATE)
+
+
+def _refusal(address: IPAddress, extra: Sequence[IPNetwork], allow_private: bool = False) -> Optional[str]:
     """
     Why one address is refused, or None when it may be reached.
 
     Args:
-        address: The address.
+        address: The address (a zone ID is ignored).
         extra: The cluster's own ranges, refused as well.
+        allow_private: Let loopback and the private ranges through.
 
     Returns:
         A short reason, or None.
     """
-    # Step 1: the caller's own ranges (the cluster's pod and service ranges)
-    for network in extra:
-        if address.version == network.version and address in network:
-            return 'a cluster address'
+    # Step 1: the caller's own ranges (the cluster's pod and service ranges),
+    # and the metadata services, private setting or not. Every check below
+    # compares the address without its zone ID, so a scoped literal cannot
+    # miss the metadata set
+    # An IPv6 address carrying an IPv4 address (::ffff:127.0.0.1, a NAT64
+    # form) is judged by the carried address here too: step 2 lets loopback
+    # through under the private setting before step 5 would look inside
+    address = _unscoped(address)
+    carried = _embedded_ipv4(address) if isinstance(address, ipaddress.IPv6Address) else []
+    for candidate in (address, *carried):
+        for network in extra:
+            if candidate.version == network.version and candidate in network:
+                return 'a cluster address'
+        if candidate in _METADATA:
+            return 'a metadata address'
 
     # Step 2: the named classes, for a reason the user can read
     if address.is_unspecified:
         return 'an unspecified address'
-    if address.is_loopback:
+    if address.is_loopback and not allow_private:
         return 'a loopback address'
     if address.is_link_local:
         return 'a link-local address'
     if address.is_multicast:
         return 'a multicast address'
 
-    # Step 3: everything else that is not globally routable: private ranges,
-    # carrier-grade NAT, documentation and benchmarking ranges, reserved space
+    # Step 3: everything else that is not globally routable: private ranges
+    # (unless allowed), carrier-grade NAT, documentation and benchmarking
+    # ranges, reserved space
     if not address.is_global:
+        if allow_private and is_private(address):
+            return None
         return 'not a public address'
 
     if isinstance(address, ipaddress.IPv6Address):
@@ -126,7 +194,7 @@ def _refusal(address: IPAddress, extra: Sequence[IPNetwork]) -> Optional[str]:
 
         # Step 5: an IPv6 address that carries an IPv4 address answers for both
         for carried in carried_v4:
-            reason = _refusal(carried, extra)
+            reason = _refusal(carried, extra, allow_private)
             if reason is not None:
                 return reason
     return None
@@ -178,6 +246,7 @@ def resolve_destination(
     *,
     extra_refused: Iterable[Union[str, IPNetwork]] = (),
     resolver: Resolver = socket.getaddrinfo,
+    allow_private: bool = False,
 ) -> List[IPAddress]:
     """
     Resolve a destination and check every address it resolves to.
@@ -187,6 +256,8 @@ def resolve_destination(
         port: The port, passed to the resolver.
         extra_refused: The cluster's own ranges, refused as well.
         resolver: ``socket.getaddrinfo`` or a stand-in.
+        allow_private: Let loopback and the private ranges through (never
+            link-local or a metadata address).
 
     Returns:
         The addresses to connect to, in the resolver's order, without repeats.
@@ -204,7 +275,7 @@ def resolve_destination(
     except ValueError:
         literal = None
     if literal is not None:
-        reason = _refusal(literal, networks)
+        reason = _refusal(literal, networks, allow_private)
         if reason is not None:
             raise DestinationRefused(f'Open egress does not reach {literal} ({reason})')
         return [literal]
@@ -220,7 +291,7 @@ def resolve_destination(
     for answer in answers:
         sockaddr = answer[4]
         parsed = ipaddress.ip_address(str(sockaddr[0]).split('%', 1)[0])
-        reason = _refusal(parsed, networks)
+        reason = _refusal(parsed, networks, allow_private)
         if reason is not None:
             raise DestinationRefused(f'Open egress does not reach {name} ({parsed} is {reason})')
         if parsed not in addresses:

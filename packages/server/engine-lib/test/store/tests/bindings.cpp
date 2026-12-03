@@ -481,7 +481,7 @@ from rocketlib import IGlobalBase, IInstanceBase
 
 log = []              # what the engine called, in order: flush:, closing:, close:, and cancel: with its answer
 failed_at_close = []  # whether the object had failed when each close hook ran, in order
-state = {'cancel_in': None, 'prevent': False}  # the hook that cancels, and whether it then stops the flush there
+state = {'cancel_in': None, 'prevent': False, 'raise_in': []}  # the hook that cancels, whether it then stops the flush there, and the close hooks that raise
 
 
 def _cancel_here(node, where):
@@ -495,10 +495,12 @@ def _cancel_here(node, where):
 
 
 def _closed(node, name):
-    # A close hook: recorded with whether the object had failed by then
+    # A close hook: recorded with whether the object had failed by then; one the test named then raises
     log.append('close:' + name)
     failed_at_close.append(bool(node.instance.currentObject.objectFailed))
     _cancel_here(node, 'close:' + name)
+    if 'close:' + name in state['raise_in']:
+        raise RuntimeError('close failed: ' + name)
 
 
 class IGlobal(IGlobalBase):
@@ -621,6 +623,16 @@ void cancelIn(const char *where, bool prevent = false) {
     auto state = py::module_::import("fptest").attr("state");
     state["cancel_in"] = where;
     state["prevent"] = prevent;
+}
+
+// Names the close hooks that raise once they have recorded their close
+void raiseIn(const std::vector<std::string> &hooks) {
+    // Written under the GIL into the dict every hook reads
+    engine::python::LockPython lock;
+    auto state = py::module_::import("fptest").attr("state");
+    py::list names;
+    for (const auto &hook : hooks) names.append(hook);
+    state["raise_in"] = names;
 }
 
 using Log = std::vector<std::string>;
@@ -763,6 +775,36 @@ TEST_CASE("store::flushPass") {
         REQUIRE(failedAtClose() == Flags{false, false, false, false});
         REQUIRE_FALSE(entry.objectFailed());
         REQUIRE_FALSE((*pipe)->isCancelled());
+    }
+
+    SECTION("a close that raises lets every node after it close, and the close answers its error") {
+        // The first node's close raises (R223): the nodes after it still
+        // close, each releasing what it holds
+        raiseIn({"close:fp_flush"});
+
+        auto ccode = (*pipe)->close();
+        REQUIRE(ccode);
+        REQUIRE(ccode.message().contains("close failed: fp_flush"));
+
+        // Every flush, then every close, the raising one first
+        REQUIRE(strings("log") ==
+                Log{"flush:fp_flush", "closing:fp_closing", "flush:fp_both",
+                    "close:fp_flush", "close:fp_closing", "close:fp_both",
+                    "close:fp_neither"});
+    }
+
+    SECTION("two closes that raise: every node still closes, and the first error is the answer") {
+        raiseIn({"close:fp_closing", "close:fp_neither"});
+
+        auto ccode = (*pipe)->close();
+        REQUIRE(ccode);
+        REQUIRE(ccode.message().contains("close failed: fp_closing"));
+        REQUIRE_FALSE(ccode.message().contains("close failed: fp_neither"));
+
+        REQUIRE(strings("log") ==
+                Log{"flush:fp_flush", "closing:fp_closing", "flush:fp_both",
+                    "close:fp_flush", "close:fp_closing", "close:fp_both",
+                    "close:fp_neither"});
     }
 
     // The binding ends; the endpoint goes

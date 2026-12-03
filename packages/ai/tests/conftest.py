@@ -37,3 +37,32 @@ def _reset_store_singleton():
     Store.reset()
     yield
     Store.reset()
+
+
+@pytest.fixture(autouse=True)
+def _reset_keyring_backend():
+    """Clear the process's keyring registry around every test (R250).
+
+    ``ai.egress.keyring`` holds one registered backend for the whole process,
+    and ``TaskServer.start_egress`` keeps a registered one rather than its
+    own (an extension's keyring wins). So a test that left a backend
+    registered handed it to every later test in the same process: under
+    xdist, ``test_egress_wiring``'s check that the server registers its own
+    file keyring then saw the leaked one (a real ``FileKeyringBackend`` on
+    ``dirname(sys.executable)``) whenever the worker had not run a test that
+    clears it in between. Cleared, not saved and restored: restoring would
+    hand a leaked backend back. A test registers what it needs itself.
+    """
+    try:
+        from ai.egress.keyring import set_keyring_backend
+    except ImportError as exc:
+        # As for the Store: outside the engine environment nothing could have
+        # registered a keyring; any other import failure is a real breakage
+        if (exc.name or '').split('.')[0] != 'rocketlib':
+            raise
+        yield
+        return
+
+    set_keyring_backend(None)
+    yield
+    set_keyring_backend(None)

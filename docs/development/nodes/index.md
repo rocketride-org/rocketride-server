@@ -277,8 +277,9 @@ standalone catalog nodes.
    the node holds (files, connections, temp folders, processes) and always runs,
    including for a cancelled request, which skips the remaining flushes. A `close`
    that commits checks `self.instance.currentObject.objectFailed` first. A `close`
-   that raises stops the close pass of every node after it, so guard each release
-   and log its failure. `closing` is the older name of `flush`; the engine still
+   that raises skips its own releases after the raise and fails the object's
+   close (the nodes after it still close, and the first error is the answer), so
+   guard each release and log its failure. `closing` is the older name of `flush`; the engine still
    calls it, but the node lint refuses it (`closing-hook`), refuses releases in
    `flush` (`flush-release`; exempt a line with `# flush-release-ok: <why>`), and
    refuses unguarded releases in `close` (`close-unguarded`).
@@ -414,6 +415,16 @@ standalone catalog nodes.
      stream, never the caller, on an engine shared across users. Its
      `debug` / `warning` / `error` are the engine log, exactly like the
      module-level functions.
+   - *The engine stamps every event.* The node names an event's type (1 to
+     64 letters, digits, `_`, `.`, `:` or `-`) and its fields; the slot and
+     the request tree come from the engine, never from the node. There is no
+     call that takes a trace id: `rocketlib.monitorSSE` is gone, and
+     `monitorOther` writes only `CHN`, refusing every other tag with
+     `ValueError`, because those lines are the engine's to write. A source
+     publishes its status-panel notes with `monitorUser(notes)` and clears
+     them with `monitorUser()`. A sub-pipe joins a tree only through an
+     instance of it: `self.getPipe()` in a node, or
+     `endpoint.getPipe(level, parent=instance)`.
 
    Debug a node in your own run, where the engine is private and its engine
    output reaches you.
@@ -466,6 +477,18 @@ standalone catalog nodes.
 
    The node lint refuses the native calls in node code (ruff `TID251`,
    `nodes/ruff.toml`), naming the `self.process` call to use.
+
+   A model loads only through `ai.common.models`. Its facade (`Detector`,
+   `Whisper`, `Kokoro`, `FaceDetector`, `ImageEmbedding`, …) runs it on the
+   model server when one is configured; otherwise the engine keeps one copy per
+   model, device and options, shared by every control that names it
+   (`ai.common.models.shared`), with one inference lock per copy
+   (`facade.lock`, a no-op under a model server). A node that calls its facade
+   from several threads takes that lock around the call, unless the facade
+   takes it itself. The node lint refuses a model library or tensor runtime
+   imported in node code and a `from_pretrained` on anything but a facade
+   (`model-load`), and an import of another node's code (`other-node-import`):
+   code two nodes share lives in `nodes.core` or `ai.common`.
 
    The node test framework's two-replica harness (`nodes/test/framework/replicas.py`)
    runs a node's calls alternately on two independent replicas sharing only the

@@ -1336,6 +1336,100 @@ def test_a_qualified_exception_spelled_like_a_builtin_guards_nothing(tmp_path):
     assert _flagged(node) == [('close-unguarded', 'self.handle.close()'), ('close-unguarded', 'self.proc.kill()')]
 
 
+def test_a_handler_that_names_a_failure_type_guards_whatever_else_it_names(tmp_path):
+    """R97: a handler naming OSError decides, and one that may be a library's ValueError and raises nothing passes on."""
+    # Guarded both: OSError makes the first handler a guard however client_errors.ValueError resolves; in the
+    # second try the qualified handler contains the failure or passes it to the handler catching Exception
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except (OSError, client_errors.ValueError):
+                            pass
+                        try:
+                            self.proc.kill()
+                        except client_errors.ValueError:
+                            pass
+                        except Exception:
+                            pass
+            """
+        },
+    )
+    assert _flagged(node) == []
+
+
+def test_an_imported_name_spelled_like_a_builtin_may_be_a_librarys_own_exception(tmp_path):
+    """R97: ``from client_errors import ValueError`` re-raised lets a release's failure out, as the qualified name does."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from client_errors import ValueError
+
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except ValueError:
+                            raise
+                        except Exception:
+                            pass
+            """
+        },
+    )
+    assert _flagged(node) == [('close-unguarded', 'self.handle.close()')]
+
+
+def test_a_name_imported_from_builtins_is_still_the_builtin(tmp_path):
+    """CodeRabbit on #3606: ``from builtins import ValueError`` names the built-in, so the handler after it guards."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from builtins import ValueError
+
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except ValueError:
+                            raise
+                        except Exception:
+                            pass
+            """
+        },
+    )
+    assert _flagged(node) == []
+
+
+def test_an_import_in_another_function_does_not_bind_a_handlers_name(tmp_path):
+    """CodeRabbit on #3606: ``from client_errors import ValueError`` in a helper leaves close's ValueError the built-in."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                def helper():
+                    from client_errors import ValueError
+                    return ValueError
+
+                class IInstance:
+                    def close(self):
+                        try:
+                            self.handle.close()
+                        except ValueError:
+                            raise
+                        except Exception:
+                            pass
+            """
+        },
+    )
+    assert _flagged(node) == []
+
+
 def test_a_match_statement_is_refused_and_not_followed(tmp_path):
     """A match anywhere in node code is one finding of its own, and the rules that follow statements do not look inside it."""
     # The param read through cfg in beginGlobal's case and the release in close's case are not followed
@@ -1535,6 +1629,95 @@ def test_a_comprehension_target_does_not_rebind_the_module_constant(tmp_path):
     assert '"legacy"' in findings[0].message
 
 
+def test_a_comprehension_target_read_inside_it_is_its_own_value(tmp_path):
+    """R97: inside the comprehension KEY is its loop variable, known only at run time, never the module's 'legacy'."""
+    node = write_node(
+        tmp_path,
+        {
+            'IInstance.py': """
+                from rocketlib import IInstanceBase
+
+                KEY = 'legacy'
+
+                class IInstance(IInstanceBase):
+                    def run(self):
+                        return [self.state.get(KEY) for KEY in ('fixture.a', 'fixture.b')]
+            """
+        },
+    )
+    assert _flagged(node) == []
+
+
+def test_a_subscript_comprehension_target_still_writes_the_module_container(tmp_path):
+    """CodeRabbit on #3606: ``for _CLIENTS[0] in ...`` reads the module's _CLIENTS and writes into it."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from rocketlib import IGlobalBase
+
+                _CLIENTS = [0]
+
+                class IGlobal(IGlobalBase):
+                    def beginGlobal(self):
+                        self.sizes = [_CLIENTS.append(1) for _CLIENTS[0] in (2, 3)]
+
+                    def endGlobal(self):
+                        self.sizes = None
+            """
+        },
+    )
+    assert rules(node) == ['module-cache']
+
+
+def test_a_comprehension_target_expression_runs_in_the_comprehension(tmp_path):
+    """CodeRabbit on #3606: a later target's ``_CLIENTS.setdefault`` is the comprehension's own dict, not the module's."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from rocketlib import IGlobalBase
+
+                _CLIENTS = []
+
+                class IGlobal(IGlobalBase):
+                    def beginGlobal(self):
+                        self.seen = [
+                            _CLIENTS
+                            for _CLIENTS in ({},)
+                            for _CLIENTS[_CLIENTS.setdefault('seen', 0)] in (2,)
+                        ]
+
+                    def endGlobal(self):
+                        self.seen = None
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_comprehension_target_spelled_like_a_module_container_is_not_the_container(tmp_path):
+    """R97: a write to a comprehension's own loop variable is no write to the module's container of that name."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from rocketlib import IGlobalBase
+
+                _CLIENTS = []
+
+                class IGlobal(IGlobalBase):
+                    def beginGlobal(self):
+                        self.sizes = [_CLIENTS.append(1) for _CLIENTS in ([], [])]
+
+                    def endGlobal(self):
+                        self.sizes = None
+            """
+        },
+    )
+    assert rules(node) == []
+
+
 def test_a_module_constant_rebound_at_run_time_is_not_checked_at_its_old_literal(tmp_path):
     """A module name bound to a literal, then to anything else, is a run-time key; the last literal binding wins."""
     # Three names rebound to run-time values (a call, an unpacking, an augmented assignment) pass;
@@ -1679,10 +1862,9 @@ def test_a_conforming_node_is_clean(tmp_path):
 
                 from rocketlib import IGlobalBase, debug
 
-                from ai.common.utils import LoaderCache
+                from ai.common.models import Detector
 
                 _MODES = {'fast': 1, 'slow': 2}
-                _MODELS = LoaderCache()
                 _LOCK = threading.Lock()
 
                 class IGlobal(IGlobalBase):
@@ -1692,7 +1874,7 @@ def test_a_conforming_node_is_clean(tmp_path):
                         self.provider = self.config.node.provider
                         self.mode = _MODES[self.config.mode]
                         self.client = Client(self.config.host)
-                        self.model = _MODELS.acquire(self.config.model, lambda: object())
+                        self.model = Detector(backend=self.config.model)
                         debug('ready')
 
                     def endGlobal(self):
@@ -1713,6 +1895,166 @@ def test_a_conforming_node_is_clean(tmp_path):
         },
     )
     assert LINT.lint_node(node) == []
+
+
+# =============================================================================
+# model-load and other-node-import (R27)
+# =============================================================================
+
+
+def test_a_model_library_imported_in_node_code_is_refused(tmp_path):
+    """Every way of importing one: a statement, a from-import, importlib and __import__, at module scope or in a function."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                import importlib
+                import torch
+                from transformers import AutoModel
+
+                def build():
+                    import mediapipe.tasks
+                    kokoro = importlib.import_module('kokoro')
+                    return __import__('easyocr'), kokoro
+            """
+        },
+    )
+    assert rules(node) == ['model-load'] * 5
+
+
+def test_from_pretrained_is_refused_except_on_an_ai_common_models_facade(tmp_path):
+    """A facade's from_pretrained (CLIPModel) is the model library's door; anything else's loads the model here."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from ai.common.models import CLIPModel
+                from some_library import Model
+
+                def build(name, loader):
+                    clip = CLIPModel.from_pretrained(name, output_spec=[])
+                    other = Model.from_pretrained(name)
+                    nested = loader.models.Encoder.from_pretrained(name)
+                    return clip, other, nested
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.line) for f in findings] == [('model-load', 7), ('model-load', 8)]
+
+
+def test_a_tensor_free_library_and_a_facade_are_not_model_loads(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                import numpy
+                from ai.common.models import Detector, Kokoro
+
+                def build():
+                    return Detector(backend='rtdetr'), Kokoro('a'), numpy.zeros(1)
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_another_nodes_code_is_refused_and_nodes_core_and_the_own_package_are_not(tmp_path):
+    """embedding_video once imported embedding_image's class; shared code lives in nodes.core or ai.common."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                import nodes.other_node.helpers
+                from nodes.embedding_image.embedding import Embedding
+                from nodes.core.gcp_auth import get_gcp_credentials
+                from nodes.fixture_node.mode import is_local
+                from .mode import LOCAL
+                from ..embedding_image import embedding
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.line) for f in findings] == [
+        ('other-node-import', 2),
+        ('other-node-import', 3),
+        ('other-node-import', 7),
+    ]
+
+
+def test_an_alias_of_import_module_imports_by_name_too(tmp_path):
+    """CodeRabbit on #3628: `from importlib import import_module as load_module` loads a model as import_module does."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from importlib import import_module as load_module
+
+                def build():
+                    return load_module('kokoro')
+            """
+        },
+    )
+    assert rules(node) == ['model-load']
+
+
+def test_a_facade_exempts_only_the_calls_that_see_its_binding(tmp_path):
+    """CodeRabbit on #3628: a facade imported in one function does not exempt the module's own binding of that name."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from some_library import Model
+
+                def first():
+                    from ai.common.models import CLIPModel as Model
+                    return Model.from_pretrained('a')
+
+                def second():
+                    return Model.from_pretrained('b')
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.line) for f in findings] == [('model-load', 9)]
+
+
+def test_a_facade_reached_through_the_models_module_is_not_a_model_load(tmp_path):
+    """CodeRabbit on #3628: `models.CLIPModel.from_pretrained` through `import ai.common.models as models` is a facade's."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                import ai.common.models as models
+                import ai.common.models
+                from ai.common import models as common_models
+
+                def build(name):
+                    a = models.CLIPModel.from_pretrained(name)
+                    b = ai.common.models.CLIPModel.from_pretrained(name)
+                    c = common_models.ViTModel.from_pretrained(name)
+                    d = ai.other.Model.from_pretrained(name)
+                    return a, b, c, d
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.line) for f in findings] == [('model-load', 10)]
+
+
+def test_a_node_imported_by_name_from_nodes_is_another_nodes_code(tmp_path):
+    """CodeRabbit on #3628: `from nodes import embedding_image` names the node in what it imports."""
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                from nodes import embedding_image
+                from nodes import core, fixture_node
+            """
+        },
+    )
+    findings = LINT.lint_node(node)
+    assert [(f.rule, f.line) for f in findings] == [('other-node-import', 2)]
 
 
 # =============================================================================

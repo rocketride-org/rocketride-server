@@ -600,8 +600,10 @@ class IServiceEndpoint(Protocol):
     def setToken(
         self, serviceConfig: 'IServiceEndpoint.IServiceEndpoint_ServiceConfig', key: str, value: str
     ) -> None: ...
-    def getPipe(self, traceLevel: Optional[str] = None, traceId: int = 0) -> 'IServiceFilterPipe':
-        """Take a pipe as a new binding: traceLevel none/metadata/summary/full (None = endpoint default); traceId 0 starts a new tree, a live traceId joins it (same id, inherited level)."""
+    def getPipe(
+        self, traceLevel: Optional[str] = None, parent: Optional['IServiceFilterPipe'] = None
+    ) -> 'IServiceFilterPipe':
+        """Take a pipe as a new binding: traceLevel none/metadata/summary/full (None = endpoint default); no parent starts a new tree, a parent instance joins the tree its slot serves now (same id, inherited level). A tree is never named by its id; one no pipe holds is refused; an instance kept past its binding names its slot's current tree."""
         ...
     def putPipe(self, pipe: 'IServiceFilterPipe') -> None: ...
 
@@ -696,8 +698,25 @@ class IServiceFilterPipe(Protocol):
         """Cancel the request: True when it is cancelled, False once the close pass has begun (too late)."""
         ...
 
+    def sendSSE(self, type: str, **data: Any) -> None:
+        """Send a real-time SSE event for the binding this pipe serves; the engine stamps its slot and request tree."""
+        ...
+    def emitTrace(self, op: str, component: str, trace: Optional[Dict[str, Any]] = None) -> None:
+        """Emit one trace line (BEGIN/ENTER/LEAVE/END) for the binding this pipe serves, stamped and gated on its trace level by the engine."""
+        ...
+    def captureBinding(self) -> 'IBindingStamp':
+        """Capture the binding this pipe serves now, for a worker that outlives the call."""
+        ...
+
     # Monkey-patched by _patch_classes() in filters.py
     def invoke(self, param: Any, component_id: str = '') -> Any: ...
+
+class IBindingStamp:
+    """A binding the engine captured (captureBinding()): read-only, never constructed from Python."""
+
+    pipeId: int
+    traceId: int
+
     def sendSSE(self, type: str, **data: Any) -> None: ...
 
 class IEndpointBase:
@@ -817,6 +836,12 @@ class NodeServer:
     def db_url(self, account: Mapping[str, Any], database: str, scopes: Iterable[str] = (), **kwargs: Any) -> str:
         """A SQLAlchemy URL to the proxy's database listener: the label as the user, no password."""
         ...
+    def db_engine(self, database: str, **kwargs: Any) -> Any:
+        """A SQLAlchemy engine for the node's own database connection, through the proxy's login lane; no password in its URL."""
+        ...
+    def db_connect(self, connect: Callable[..., Any], database: str, **kwargs: Any) -> Any:
+        """A raw driver connection (``connect`` is e.g. ``psycopg2.connect``) for the node's own database connection, through the login lane."""
+        ...
     def http(self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = (), **kwargs: Any) -> Any:
         """An httpx.Client aimed at the proxy for the account; with none, open egress to the platform hosts."""
         ...
@@ -905,7 +930,7 @@ class BindingLogger:
     pipeId: int
     traceId: int
 
-    def __init__(self, pipe_id: int, trace_id: int) -> None: ...
+    def __init__(self, stamp: IBindingStamp) -> None: ...
     def debug(self, *args: Any) -> None: ...
     def warning(self, *args: Any) -> None: ...
     def error(self, *args: Any) -> None: ...
@@ -1061,11 +1086,11 @@ def busyCpuMs() -> float:
     ...
 
 def monitorOther(*args: Any) -> None:
-    """Emit any other monitor information."""
+    """Emit a monitor line with a tag node code may write (CHN); every other tag is refused with ValueError."""
     ...
 
-def monitorSSE(pipe_id: int, type: str, data: Optional[Dict[str, Any]] = None, trace_id: int = 0) -> None:
-    """Send a real-time SSE event to the UI, tagged with the binding that produced it."""
+def monitorUser(notes: Optional[List[Dict[str, Any]]] = None) -> None:
+    """Publish a source's notes for the status panel, or clear them with None."""
     ...
 
 def isLevelEnabled(level: Lvl) -> bool:
@@ -1118,6 +1143,10 @@ def getServiceDefinition(logicalType: str) -> Dict[str, Any]:
 
 def getServiceDefinitions(custom: List[Dict[str, Any]] = ..., internal: bool = ...) -> Dict[str, Any]:
     """Return all registered service definitions, plus the custom ones passed in; internal ones only when asked for."""
+    ...
+
+def getCredentialTypes(custom: List[Dict[str, Any]] = ...) -> Dict[str, Dict[str, Any]]:
+    """Every credential type, resolved, by name: shared, declared by registered nodes, and by the custom ones passed in."""
     ...
 
 def getVersion() -> Dict[str, Any]:

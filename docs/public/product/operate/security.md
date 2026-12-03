@@ -37,12 +37,13 @@ inherit the engine's full environment, only an allowlist:
 
 - process basics: `PATH`, `HOME`, locale, TLS and proxy settings
 - interpreter and ML runtime settings (`PYTHON*`, `HF_*`, `CUDA_*`, and similar)
-- every `ROCKETRIDE_` variable except five the engine removes:
-  `ROCKETRIDE_DB_BROKER_URL`, `ROCKETRIDE_DB_BROKER_TOKEN`,
+- every `ROCKETRIDE_` variable except three the engine removes:
   `ROCKETRIDE_DB_DSNS`, `ROCKETRIDE_DB_DSN`, and `ROCKETRIDE_DB_RESOLVE_ERROR`.
   A task that uses a RocketRide database node then gets `ROCKETRIDE_DB_DSNS`,
   holding the DSN of each database the run was approved for.
-  Any other `ROCKETRIDE_DB_*` name passes through like the rest.
+  Any other `ROCKETRIDE_DB_*` name passes through like the rest, except the
+  data-core broker's retired `ROCKETRIDE_DB_BROKER_URL` and
+  `ROCKETRIDE_DB_BROKER_TOKEN` spellings (below).
   `ROCKETRIDE_` is the pipelines' and the clients' namespace; the engine's own
   settings are `RR_` names, which a task does not get unless listed below.
 - what nodes and the task itself use directly: `RR_CORS_ORIGINS`,
@@ -57,19 +58,23 @@ in the engine.
 
 An engine started with a retired `ROCKETRIDE_` spelling of one of its own
 settings refuses to start and names the replacement (`ROCKETRIDE_MOCK` is now
-`RR_MOCK`). A standalone engine's API key is `RR_APIKEY`; `ROCKETRIDE_APIKEY`
+`RR_MOCK`; the data-core provisioner's `ROCKETRIDE_DB_BROKER_URL` and
+`ROCKETRIDE_DB_BROKER_TOKEN` are now `RR_DB_BROKER_URL` and
+`RR_DB_BROKER_TOKEN`). A standalone engine's API key is `RR_APIKEY`; `ROCKETRIDE_APIKEY`
 is what a client sends, and an engine that has it but not `RR_APIKEY` refuses
 to start.
 
 | Variable            | Effect                                                                                                                                                                                                                                                                                           |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `RR_SUBPROCESS_ENV` | Extra variables to pass to tasks: names separated by commas or spaces, a trailing `*` for a prefix (`SLACK_BOT_TOKEN,GH_*`). A bare `*` passes the whole environment except the five `ROCKETRIDE_DB_` variables the engine removes (listed above); use a bare `*` only on a single-user install. |
+| `RR_SUBPROCESS_ENV` | Extra variables to pass to tasks: names separated by commas or spaces, a trailing `*` for a prefix (`SLACK_BOT_TOKEN,GH_*`). A bare `*` passes the whole environment except the three `ROCKETRIDE_DB_` variables the engine removes (listed above) and the names below; use a bare `*` only on a single-user install. |
 | `RR_PROC_PRIVATE`   | `1` makes the engine and each task restrict their sensitive `/proc/<pid>` entries (environment, memory, open files) to root. Linux only. Hosted engines turn this on automatically.                                                                                                              |
 
-Four of the engine's own secrets never reach a task, whatever
+Five of the engine's own settings never reach a task, whatever
 `RR_SUBPROCESS_ENV` names, a prefix such as `RR_*` and a bare `*` included:
-`RR_APIKEY`, `RR_MCP_ENGINE_AUTH`, `RR_DATACORE_GRANT_KEY` and
-`RR_DB_BROKER_TOKEN`.
+`RR_APIKEY`, `RR_MCP_ENGINE_AUTH`, `RR_DATACORE_GRANT_KEY`,
+`RR_DB_BROKER_TOKEN` and `RR_DB_BROKER_URL` (a URL may carry credentials).
+The broker's retired `ROCKETRIDE_DB_BROKER_URL` and
+`ROCKETRIDE_DB_BROKER_TOKEN` spellings never reach a task either.
 
 Set both in the engine's own environment or its `.env` file. Pipelines cannot
 change `RR_` variables.

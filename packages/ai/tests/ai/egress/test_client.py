@@ -39,9 +39,9 @@ import requests
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
-from ai.egress.catalog import Catalog, Placement, Provider
 from ai.egress.client import (
     PLACEHOLDER_KEY,
+    Credential,
     EgressAuth,
     EgressConfigError,
     EgressRequestsAuth,
@@ -56,6 +56,8 @@ from ai.egress.client import (
 from ai.egress.core import ProxyCore
 from ai.egress.http_relay import create_http_app, create_upstream_client
 from ai.egress.identity import EngineRef, Grant, IdentityError
+
+from .types_fixture import bearer, types_of
 
 HEX = '0123456789abcdef0123456789abcdef'
 CONTROL_ID = f'=control/{HEX}'
@@ -163,10 +165,189 @@ def test_every_client_shares_one_tls_context():
     assert a.verify is b.verify is shared_ssl_context()
 
 
+def _context_settings(context):
+    """Every setting a context exposes as a readable, non-callable attribute, by name."""
+    import inspect
+    import ssl
+
+    # Python-level properties (verify_mode) and C-level getsets (check_hostname) alike
+    names = [
+        name
+        for name in dir(ssl.SSLContext)
+        if not name.startswith('_') and inspect.isdatadescriptor(inspect.getattr_static(ssl.SSLContext, name))
+    ]
+    settings = {}
+    for name in names:
+        try:
+            settings[name] = getattr(context, name)
+        except (AttributeError, ValueError, NotImplementedError):
+            continue
+    return settings
+
+
+def test_the_shared_context_verifies_as_the_default_context_does():
+    # pinning ALPN changes nothing else: every setting the factory gives a
+    # client context, on whichever Python runs this (3.13+ adds verify flags)
+    import ssl
+
+    shared, default = shared_ssl_context(), ssl.create_default_context()
+    settings = _context_settings(default)
+    assert {'verify_mode', 'check_hostname', 'verify_flags', 'options', 'minimum_version'} <= set(settings)
+    assert _context_settings(shared) == settings
+    assert shared.check_hostname is True and shared.verify_mode == ssl.CERT_REQUIRED
+    # ... and the same CA certificates, loaded as the factory loads them
+    assert shared.cert_store_stats() == default.cert_store_stats()
+    assert shared.get_ca_certs() == default.get_ca_certs()
+
+
+def test_a_factorys_stricter_verify_flags_are_kept(monkeypatch):
+    # a Python whose factory verifies more strictly (3.13: partial chains
+    # and strict X.509) gives the shared context the same flags
+    import ssl
+
+    from ai.egress import client as egress_client
+
+    real = ssl.create_default_context
+
+    def stricter(*args, **kwargs):
+        context = real(*args, **kwargs)
+        context.verify_flags |= ssl.VERIFY_X509_STRICT | getattr(ssl, 'VERIFY_X509_PARTIAL_CHAIN', 0)
+        return context
+
+    monkeypatch.setattr(ssl, 'create_default_context', stricter)
+    context = egress_client._new_shared_context()
+    assert context.verify_flags == stricter().verify_flags
+    assert context.verify_flags & ssl.VERIFY_X509_STRICT
+
+
+@pytest.mark.parametrize('flags', [{'http2': True}, {'http1': False, 'http2': True}, {'http1': False}])
+def test_a_client_on_the_shared_context_refuses_http2_rather_than_falling_back_silently(flags):
+    from ai.egress import client as egress_client
+
+    endpoints = ProxyEndpoints.from_task_file(_section())
+    cred = Credential('http://127.0.0.1:1/h/x', 'label', shared_ssl_context(), TOKEN)
+    for build, args in (
+        (egress_client.open_egress_client, (endpoints,)),
+        (egress_client.async_open_egress_client, (endpoints,)),
+        (egress_client.http_client, (cred,)),
+        (egress_client.async_http_client, (cred,)),
+    ):
+        with pytest.raises(EgressConfigError, match='pinned to HTTP/1.1'):
+            build(*args, **flags)
+    # HTTP/1.1, said or not, is built as before
+    egress_client.open_egress_client(endpoints, http1=True, http2=False).close()
+
+
+def _tls_server_offering_h2(tmp_path):
+    """A TLS server on loopback that offers h2 and http/1.1 and reports what each handshake selected."""
+    import datetime
+    import ipaddress
+    import socket
+    import ssl
+    import threading
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, '127.0.0.1')])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(hours=1))
+        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]), critical=False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    cert_file, key_file = tmp_path / 'cert.pem', tmp_path / 'key.pem'
+    cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_file.write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    # TLS 1.2, where the server's handshake ends before the client's: under
+    # 1.3 a client that closes at once can reset the socket while the server
+    # still writes its session tickets, failing a handshake that chose fine
+    server_context.maximum_version = ssl.TLSVersion.TLSv1_2
+    server_context.load_cert_chain(cert_file, key_file)
+    server_context.set_alpn_protocols(['h2', 'http/1.1'])
+    listener = socket.create_server(('127.0.0.1', 0))
+    selected = []
+
+    def serve():
+        while True:
+            try:
+                raw, _ = listener.accept()
+            except OSError:
+                return
+            # the selection is recorded once the handshake is done; how the
+            # client then closes (a reset, no close_notify) is not judged
+            raw.settimeout(10)
+            try:
+                tls = server_context.wrap_socket(raw, server_side=True)
+            except (OSError, ssl.SSLError):
+                selected.append('failed')
+                raw.close()
+                continue
+            selected.append(tls.selected_alpn_protocol())
+            try:
+                tls.close()
+            except (OSError, ssl.SSLError):
+                pass
+
+    threading.Thread(target=serve, daemon=True).start()
+    return listener, str(cert_file), selected
+
+
+def test_an_http2_clients_alpn_list_never_reaches_the_shared_contexts_handshakes(tmp_path):
+    # R98 item 34: httpcore sets the ALPN list on the context at every TLS
+    # connect; an HTTP/2 client's list on the shared context must not be what
+    # another client's handshake offers, so every handshake selects http/1.1
+    import socket
+    import time
+
+    listener, ca, selected = _tls_server_offering_h2(tmp_path)
+    try:
+        context = shared_ssl_context(ca)
+        # what httpcore does for an HTTP/2 client, then a handshake on the context
+        context.set_alpn_protocols(['http/1.1', 'h2'])
+        port = listener.getsockname()[1]
+        with socket.create_connection(('127.0.0.1', port), timeout=10) as raw:
+            with context.wrap_socket(raw, server_hostname='127.0.0.1') as tls:
+                assert tls.selected_alpn_protocol() == 'http/1.1'
+        # and through httpcore itself: an HTTP/2 httpx client on the shared context
+        with httpx.Client(verify=context, http2=True, trust_env=False, timeout=10) as client:
+            with pytest.raises(httpx.HTTPError):
+                # the stand-in answers no request; the handshake is what is judged
+                client.get(f'https://127.0.0.1:{port}/')
+        # the server records each handshake after the client's own: wait for both
+        deadline = time.monotonic() + 10
+        while len(selected) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        listener.close()
+    assert selected[:2] == ['http/1.1', 'http/1.1']
+
+
 def test_a_database_url_never_carries_a_password():
     url = db_url(ProxyEndpoints.from_task_file(_section()), _account(), 'sales db', ['read'])
     assert url == f'postgresql+psycopg2://{HEX}~work~read@127.0.0.1:7481/sales%20db'
     assert ':' not in url.split('://', 1)[1].split('@', 1)[0]
+    assert TOKEN not in url
+
+
+def test_a_login_types_url_logs_in_as_its_type_and_label():
+    """E6: a login type's value names its protocol and the login user <type>/<label>, whose "/" is escaped."""
+    login = _account(user=f'postgres/{HEX}~db~write', protocol='postgres', type='postgres', port=7483)
+    url = db_url(ProxyEndpoints.from_task_file(_section()), login, 'sales', ['write'])
+    assert url == f'postgresql+psycopg2://postgres%2F{HEX}~db~write@127.0.0.1:7483/sales'
     assert TOKEN not in url
 
 
@@ -304,7 +485,13 @@ def test_a_client_built_as_a_base_class_would_reaches_the_provider_with_the_real
                 return EngineRef('e1')
 
             async def grant(self, engine, label, provider):
-                return Grant(label.control_id, label.account, provider, f'http://127.0.0.1:{upstream.port}', 'sk-REAL')
+                return Grant(
+                    label.control_id,
+                    label.account,
+                    provider,
+                    f'http://127.0.0.1:{upstream.port}',
+                    {'apikey': 'sk-REAL'},
+                )
 
         async def make_client():
             return create_upstream_client(http2=False)
@@ -312,7 +499,7 @@ def test_a_client_built_as_a_base_class_would_reaches_the_provider_with_the_real
         upstream_client = core.call(make_client(), 5)
         relay = create_http_app(
             identity=Identity(),
-            catalog=Catalog([Provider('openai', Placement('header', 'authorization', 'Bearer '))]),
+            types=types_of(openai=bearer()),
             client=upstream_client,
         )
         proxy = core.add_http_app('http', relay, '127.0.0.1')

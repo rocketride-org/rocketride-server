@@ -22,6 +22,7 @@ import React, { useState, useRef, useEffect, type CSSProperties } from 'react';
 import { X } from 'lucide-react';
 import { AGENT_LABEL, isAgent } from './launch';
 import { formatCategory } from './formatCategory';
+import { tileActions } from './tileActions';
 import type { DesktopApp, DesktopAdapter, DesktopVersionRow, DesktopVersionOverride } from './types';
 
 // =============================================================================
@@ -81,8 +82,8 @@ function measureVersionList(chip: HTMLElement | null, boundarySelector?: string)
 
 /** Props for one desktop app card. */
 export interface DesktopAppCardProps {
-	/** App facts to render. */
-	app: DesktopApp;
+	/** App facts to render; `public` is the manifest entry's audience flag (false on a tile listed by pin). */
+	app: DesktopApp & { public?: boolean };
 	/** Called when the user activates the card. */
 	onLaunch: (appId: string) => void;
 	/** Server adapter (the view always supplies one). */
@@ -196,8 +197,15 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 	// Subscription state
 	const blocked = status === 'past_due';
 	const isPastDue = status === 'past_due';
-	const isSubscribed = status === 'subscribed' || status === 'trialing';
-	const canRemove = allowRemove && (typeof adapter.removeApp === 'function' || typeof adapter.unsubscribeApp === 'function');
+	// What the ✕ offers: Remove only where the desktop row governs the tile (not a tile listed by pin, an
+	// @me/@team deploy or a local dev registration), Cancel on a held subscription; the ✕ shows while one remains
+	const actions = tileActions(
+		app,
+		status,
+		{ remove: typeof adapter.removeApp === 'function', unsubscribe: typeof adapter.unsubscribeApp === 'function' },
+		allowRemove,
+	);
+	const canRemove = actions.any;
 
 	// An agent (a published pipeline) reads as one, whatever its categories
 	// say: the external naming rule (plan 9.1).
@@ -583,7 +591,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 					onClick={(e) => e.stopPropagation()}
 				>
 					{/* Remove from desktop — hidden for past_due (must cancel instead) */}
-					{!isPastDue && typeof adapter.removeApp === 'function' && (
+					{actions.remove && (
 						<button
 							style={{
 								display: 'block', width: '100%', textAlign: 'left',
@@ -600,7 +608,7 @@ export const DesktopAppCard: React.FC<DesktopAppCardProps> = ({
 					)}
 
 					{/* Cancel subscription — for subscribed, trialing, or past_due */}
-					{(isSubscribed || isPastDue) && typeof adapter.unsubscribeApp === 'function' && (
+					{actions.unsubscribe && (
 						<button
 							style={{
 								display: 'block', width: '100%', textAlign: 'left',

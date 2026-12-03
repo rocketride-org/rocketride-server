@@ -122,7 +122,6 @@
       "id": "qdrant_1",
       "provider": "qdrant",
       "ui": {},
-      "profile": "local",
       "config": {
         "collection": "collection_by_remote_pipeline"
       },

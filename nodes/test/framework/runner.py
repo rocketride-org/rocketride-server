@@ -22,12 +22,38 @@
 # =============================================================================
 
 import json
+import os
+import re
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .discovery import NodeTestConfig, TestCase
+from .discovery import NodeTestConfig, TestCase, get_node_test_config
 from .pipeline import PipelineBuilder
 from .expectations import ExpectationValidator, ExpectationError
+
+#: A field value naming an environment variable: ``${NAME}``, the whole value.
+_ENV_VALUE = re.compile(r'^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$')
+
+
+def _from_env(fields: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Read a connection's fields, a ``${NAME}`` value from the environment.
+
+    A live test's key is the tester's own, so ``test.connection`` names its
+    variable; the test group's ``requires`` skips the group when it is unset.
+
+    Args:
+        fields: The fields as ``test.connection`` writes them.
+
+    Returns:
+        The fields, each ``${NAME}`` replaced by the variable's value ('' when unset).
+    """
+    resolved = {}
+    for name, value in fields.items():
+        match = _ENV_VALUE.match(value) if isinstance(value, str) else None
+        resolved[name] = os.environ.get(match.group(1), '') if match else value
+    return resolved
 
 
 class NodeTestRunner:
@@ -60,6 +86,8 @@ class NodeTestRunner:
         self.pipeline = None
         self.token = None
         self._is_started = False
+        # The keyring connections this run added, deleted again at teardown
+        self._connections: List[str] = []
 
     def _default_testdata_dir(self) -> Path:
         """Get default testdata directory (project root/testdata)."""
@@ -90,6 +118,7 @@ class NodeTestRunner:
         print(f'[SETUP] Pipeline:\n{json.dumps(self.pipeline, indent=2)}')
         print(f'{"=" * 60}\n')
 
+        await self._connect_nodes(pipeline_for_use)
         result = await self.client.use(pipeline=pipeline_for_use)
         self.token = result.get('token')
         self._is_started = True
@@ -98,8 +127,44 @@ class NodeTestRunner:
 
         return self.pipeline
 
+    async def _connect_nodes(self, pipeline: Dict[str, Any]) -> None:
+        """
+        Give each node whose service declares a credential a connection, chosen for the test's person.
+
+        A node's config names no connection: each level chooses one per
+        node, and a run with none is refused. So the test adds a connection
+        of the node's type to the keyring (its fields and secret fields are
+        the node's ``test.connection``, a ``${NAME}`` value read from the
+        environment) and chooses it at the person's own level, under the key
+        the pipeline's dev run reads its choices under.
+
+        Args:
+            pipeline: The pipeline about to start (``project_id``, ``components``).
+        """
+        for component in pipeline.get('components', []):
+            provider = component.get('provider')
+            node = self.config if provider == self.config.provider else get_node_test_config(provider)
+            block = node.credentials if node else None
+            if not block:
+                continue
+            connection = node.connection or {}
+            created = await self.client.credentials.create(
+                type=block['type'],
+                scope='user',
+                name=f'test-{uuid.uuid4().hex[:12]}',
+                fields=_from_env(connection.get('fields') or {}),
+                secret_fields=_from_env(connection.get('secretFields') or {}),
+            )
+            self._connections.append(created['id'])
+            await self.client.credentials.choose(
+                f'dev:{pipeline["project_id"]}',
+                component['id'],
+                [{'level': {'kind': 'user'}, 'connectionId': created['id']}],
+            )
+            print(f'[SETUP] Connection {created["name"]} ({block["type"]}) chosen for {component["id"]}')
+
     async def teardown(self):
-        """Tear down the test pipeline."""
+        """Tear down the test pipeline, and the connections it added."""
         if self._is_started and self.token:
             try:
                 await self.client.terminate(self.token)
@@ -107,6 +172,12 @@ class NodeTestRunner:
                 pass  # Ignore errors during teardown
             self._is_started = False
             self.token = None
+        connections, self._connections = self._connections, []
+        for connection_id in connections:
+            try:
+                await self.client.credentials.delete(connection_id)
+            except Exception:
+                pass  # Ignore errors during teardown
 
     def _load_input_data(self, input_data: Any, input_lane: str) -> bytes:
         """

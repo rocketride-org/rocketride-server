@@ -30,6 +30,7 @@ from .engine import configureLogger
 from .engine import debug
 from .engine import error
 from .engine import expand
+from .engine import getCredentialTypes
 from .engine import getServiceDefinition
 from .engine import getServiceDefinitions
 from .engine import getServiceSchema
@@ -44,7 +45,7 @@ from .engine import monitorFailed
 from .engine import monitorMetrics
 from .engine import busyCpuMs
 from .engine import monitorOther
-from .engine import monitorSSE
+from .engine import monitorUser
 from .engine import monitorStatus
 from .engine import monitorDependencyDownload
 from .engine import outputEndpointParameters
@@ -134,6 +135,7 @@ __all__ = [
     'freeze_caller',
     'GatewayError',
     'getObject',
+    'getCredentialTypes',
     'getServiceDefinition',
     'getServiceDefinitions',
     'getServiceSchema',
@@ -167,7 +169,7 @@ __all__ = [
     'monitorMetrics',
     'busyCpuMs',
     'monitorOther',
-    'monitorSSE',
+    'monitorUser',
     'monitorStatus',
     'monitorDependencyDownload',
     'NO_CALLER',

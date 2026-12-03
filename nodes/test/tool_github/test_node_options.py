@@ -86,13 +86,15 @@ def test_absent_allowlist_means_every_tool():
 
 
 def test_unknown_allowlist_name_fails_at_start_naming_it():
-    """The schema's item enum refuses a name it does not list, naming the entry."""
+    """The schema's item enum refuses a name it does not list, naming the entry, never the value."""
     with pytest.raises(ConfigError) as error:
         _begin({'tools': ['graphql', 'repo_trees', 'delete_everything']})
     message = str(error.value)
     assert '"tools[1]" must be one of' in message
-    assert "'repo_trees'" in message
-    assert "'delete_everything'" in message
+    assert '"tools[2]" must be one of' in message
+    # rocketlib names the options, never the rejected value (a secret in the wrong field must not print)
+    assert 'repo_trees' not in message
+    assert 'delete_everything' not in message
 
 
 def test_validate_tool_names_names_the_unknown_tools_and_the_valid_names():

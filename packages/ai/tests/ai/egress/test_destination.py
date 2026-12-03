@@ -186,3 +186,95 @@ def test_a_literal_address_is_checked_without_resolving():
 def test_a_scoped_link_local_answer_is_refused():
     with pytest.raises(DestinationRefused):
         resolve_destination('printer.local', 80, resolver=_answers('fe80::1%eth0'))
+
+
+@pytest.mark.parametrize('address', ['127.0.0.1', '::1', '10.0.0.1', '172.16.5.4', '192.168.1.1', 'fd12:3456::1'])
+def test_where_private_addresses_are_allowed_loopback_and_the_private_ranges_pass(address):
+    found = resolve_destination('lan.example', 80, resolver=_answers(address), allow_private=True)
+    assert found == [ipaddress.ip_address(address)]
+
+
+@pytest.mark.parametrize(
+    'address',
+    [
+        '169.254.169.254',  # the cloud metadata address: link-local
+        'fd00:ec2::254',  # AWS's IPv6 metadata address, a unique local one
+        'fe80::1',
+        '100.100.100.200',  # carrier-grade NAT, where Alibaba's metadata sits
+        '0.0.0.0',
+        '224.0.0.1',
+        '192.0.0.192',  # IETF protocol assignments, where Oracle's metadata sits
+        '::ffff:10.0.0.1',  # a private address carried in IPv6 is not let through as one
+    ],
+)
+def test_where_private_addresses_are_allowed_metadata_and_link_local_still_are_not(address):
+    with pytest.raises(DestinationRefused):
+        resolve_destination('inward.example', 80, resolver=_answers(address), allow_private=True)
+
+
+def _never(*_a, **_k):
+    """A resolver a literal address must not reach."""
+    raise AssertionError('a literal address must not be resolved')
+
+
+@pytest.mark.parametrize(
+    'host',
+    [
+        'fd00:ec2::254',  # AWS's IPv6 metadata address, unscoped
+        'fd00:ec2::254%1',  # the same address with a zone ID
+        '[fd00:ec2::254%eth0]',
+        'fe80::1%eth0',  # link-local, scoped
+    ],
+)
+def test_a_metadata_or_link_local_literal_is_refused_with_or_without_a_zone_id(host):
+    with pytest.raises(DestinationRefused):
+        resolve_destination(host, 80, resolver=_never, allow_private=True)
+    with pytest.raises(DestinationRefused):
+        resolve_destination(host, 80, resolver=_never)
+    with pytest.raises(DestinationRefused):
+        check_address(host.strip('[]'))
+
+
+def test_a_scoped_metadata_literal_is_refused_as_a_metadata_address():
+    # the zone ID must not turn it into an ordinary unique local address
+    with pytest.raises(DestinationRefused, match='metadata'):
+        resolve_destination('fd00:ec2::254%1', 80, resolver=_never, allow_private=True)
+
+
+@pytest.mark.parametrize('host', ['fd12:3456::1', 'fd12:3456::1%1', '[fd12:3456::1%eth0]'])
+def test_where_private_addresses_are_allowed_a_unique_local_literal_passes_with_or_without_a_zone_id(host):
+    found = resolve_destination(host, 80, resolver=_never, allow_private=True)
+    assert [ipaddress.IPv6Address(int(address)) for address in found] == [ipaddress.ip_address('fd12:3456::1')]
+    with pytest.raises(DestinationRefused):
+        resolve_destination(host, 80, resolver=_never)
+
+
+def test_where_private_addresses_are_allowed_the_cluster_ranges_are_still_refused():
+    with pytest.raises(DestinationRefused, match='cluster'):
+        resolve_destination(
+            'pod.example', 80, resolver=_answers('10.1.2.3'), extra_refused=['10.0.0.0/8'], allow_private=True
+        )
+
+
+@pytest.mark.parametrize(
+    ('literal', 'refused'),
+    [
+        # the IPv4-mapped and NAT64 forms of a refused loopback range: before,
+        # the private setting let them through as loopback before the carried
+        # address was compared with the range (the review of R98 commit B)
+        ('::ffff:127.0.0.1', '127.0.0.0/8'),
+        ('64:ff9b::7f00:1', '127.0.0.0/8'),
+        ('::ffff:10.9.0.5', '10.9.0.0/16'),
+        ('64:ff9b::a09:5', '10.9.0.0/16'),
+    ],
+)
+def test_an_ipv6_form_carrying_a_refused_ipv4_address_is_refused_as_a_cluster_address(literal, refused):
+    with pytest.raises(DestinationRefused, match='cluster'):
+        resolve_destination(literal, 80, resolver=_never, extra_refused=[refused], allow_private=True)
+
+
+def test_the_mapped_loopback_the_private_setting_lets_through_is_still_refused_when_its_range_is():
+    # what the private setting alone does with it: loopback, let through
+    assert resolve_destination('::ffff:127.0.0.1', 80, resolver=_never, allow_private=True)
+    with pytest.raises(DestinationRefused, match='cluster'):
+        resolve_destination('::ffff:127.0.0.1', 80, resolver=_never, extra_refused=['127.0.0.0/8'], allow_private=True)

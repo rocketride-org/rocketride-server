@@ -162,8 +162,21 @@ def _forwarder(kind):
     return forward
 
 
-def _make_rocketlib() -> types.ModuleType:
+def rocketlib_package() -> types.ModuleType:
+    """An empty ``rocketlib`` stand-in shaped like the real package.
+
+    It searches the real package's directory, so a submodule nobody imported yet
+    (``rocketlib.process``, which IGlobalBase's begin/end hook imports) loads the
+    real one instead of failing with "'rocketlib' is not a package".
+    """
     rl = types.ModuleType('rocketlib')
+    rl.__path__ = [str(Path(importlib.import_module('rocketlib.engine').__file__).parent)]
+    rl.__package__ = 'rocketlib'
+    return rl
+
+
+def _make_rocketlib() -> types.ModuleType:
+    rl = rocketlib_package()
 
     class IInstanceBase:
         def preventDefault(self):

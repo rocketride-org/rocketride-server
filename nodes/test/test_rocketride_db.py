@@ -47,6 +47,7 @@ import types
 from pathlib import Path
 
 import pytest
+from types import SimpleNamespace
 
 _REPO = Path(__file__).resolve().parents[2]
 _AI_SRC = _REPO / 'packages' / 'ai' / 'src'
@@ -670,7 +671,9 @@ def _trash_store(monkeypatch, node):
 
     monkeypatch.setattr(driver.psycopg2, 'connect', lambda *a, **kw: _FakeClient())
     monkeypatch.setattr(driver, 'register_vector', lambda client: None)
-    return driver.Store('postgres', _resolved('postgres', {'collection': 'pg_vec'}), {})
+    # The node reaches its database through its connection's login (E6): the server opens it with the driver's connect
+    server = SimpleNamespace(db_connect=lambda connect, database, **kwargs: connect())
+    return driver.Store('postgres', _resolved('postgres', {'collection': 'pg_vec'}), {}, server)
 
 
 @pytest.mark.parametrize('node', ['rocketride_vector', 'store_postgres'])
@@ -779,6 +782,18 @@ class TestRocketrideGraphConnection:
         checker.join(5)
         assert len(raised) == 1 and 'max_execute_rows' in str(raised[0])
         assert client.ends == ['rollback', 'commit']
+
+    def test_a_lowered_execute_row_cap_is_the_cap_execute_reads(self):
+        """The node declares max_execute_rows: a stored cap resolves, and the execute path reads that cap."""
+        import nodes.rocketride_graph.IGlobal as iglobal
+        from ai.common.graph import DEFAULT_MAX_EXECUTE_ROWS
+
+        # A stored cap below the default resolves through the node's schema, not refused as an unknown key
+        lowered = _resolved('rocketride_graph', {'max_execute_rows': 3})
+        # The execute path takes its cap from the call's settings through this function
+        assert iglobal.max_execute_rows(lowered) == 3
+        # Left unset, the cap is the default every graph node shares
+        assert iglobal.max_execute_rows(_resolved('rocketride_graph', {})) == DEFAULT_MAX_EXECUTE_ROWS
 
 
 class _TxnCursor:

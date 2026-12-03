@@ -37,7 +37,7 @@
 # =============================================================================
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ai.account import Store
 from ai.account.audience import compose_owner, deploy_scope_of, parse_audience, parse_owner
@@ -322,10 +322,10 @@ class LogCommands(DAPConn):
     # ── streams ──────────────────────────────────────────────────────────────
 
     async def _log_streams(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
-        """The published-version continuum of one source in each scope the caller may read, with its
-        chapters: own dev, own @me deploy, each team deploy the caller can monitor, then the org's for an
-        org admin. A pinned version's continuum (C.36) is not listed: a reader opens it with ``version``.
-        Never-logged scopes are left out.
+        """The continua of one source in each scope the caller may read, with their chapters: own dev,
+        own @me deploy, each team deploy the caller can monitor, then the org's for an org admin. In each
+        scope the published version's continuum comes first, then each pinned version's (C.36), ascending,
+        carrying its ``version`` (the value a reader opens it with). Never-logged streams are left out.
         """
         self.verify_permission('task.monitor')
         self._verify_log_endpoint_scope(args)
@@ -346,17 +346,28 @@ class LogCommands(DAPConn):
         # One control-file read per scope, a few at a time: an org admin can monitor every team.
         limit = asyncio.Semaphore(8)
 
-        async def chapters_of(scope: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        async def chapters_of(scope: Dict[str, Any], version: Optional[int] = None) -> Optional[Dict[str, Any]]:
             async with limit:
                 try:
-                    return await self._reader_for(
-                        {**identity, 'owner': scope['owner'], 'runKind': scope['runKind']}
-                    ).chapters()
+                    reader = self._reader_for(
+                        {**identity, 'owner': scope['owner'], 'runKind': scope['runKind'], 'version': version}
+                    )
+                    body = await reader.chapters()
                 except FileNotFoundError:
                     return None
+            return body if version is None else {**body, 'version': version}
 
-        bodies = await asyncio.gather(*(chapters_of(scope) for scope in scopes))
-        streams = [{**scope, **body} for scope, body in zip(scopes, bodies) if body is not None]
+        async def streams_of(scope: Dict[str, Any]) -> List[Dict[str, Any]]:
+            # The published version's continuum, then each pinned version's the scope logged
+            async with limit:
+                versions = await self._reader_for(
+                    {**identity, 'owner': scope['owner'], 'runKind': scope['runKind']}
+                ).pinned_versions()
+            bodies = await asyncio.gather(chapters_of(scope), *(chapters_of(scope, version) for version in versions))
+            return [{**scope, **body} for body in bodies if body is not None]
+
+        per_scope = await asyncio.gather(*(streams_of(scope) for scope in scopes))
+        streams = [stream for scope_streams in per_scope for stream in scope_streams]
         return self.build_response(request, body={'streams': streams})
 
     # ── chapters ─────────────────────────────────────────────────────────────

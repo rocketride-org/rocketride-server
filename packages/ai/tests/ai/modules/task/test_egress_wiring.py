@@ -303,6 +303,32 @@ async def test_a_revoke_that_fails_does_not_stop_the_teardown():
     t._teardown.assert_awaited_once()
 
 
+def test_forgetting_a_keyring_row_with_no_proxy_running_does_nothing():
+    """OSS without a proxy: a deleted or changed connection has nothing to tell."""
+    _server().egress_forget_row('row-1')
+
+
+def test_forgetting_a_keyring_row_reaches_the_proxy_and_a_failure_is_logged_naming_the_row_and_swallowed(
+    monkeypatch,
+):
+    """The proxy is told the row's id; one that cannot be told is a warning, never a failure of the caller."""
+    told = []
+    service = SimpleNamespace(forget_row=told.append)
+    _server(service).egress_forget_row('row-1')
+    assert told == ['row-1']
+
+    said = []
+    monkeypatch.setattr('ai.modules.task.task_server.warning', said.append)
+
+    def failing(row_id):
+        raise TimeoutError('the proxy loop is busy: sk-SECRET-in-text')  # gitleaks:allow (a fixture)
+
+    _server(SimpleNamespace(forget_row=failing)).egress_forget_row('row-2')
+    # its type alone: an error's text could quote what the row held
+    assert len(said) == 1 and 'row-2' in said[0] and 'TimeoutError' in said[0]
+    assert 'sk-SECRET' not in said[0] and 'busy' not in said[0]
+
+
 # ---------------------------------------------------------------------------
 # holds, and the release of a hold
 # ---------------------------------------------------------------------------
@@ -383,6 +409,95 @@ async def test_the_proxy_starts_with_the_server_and_stops_on_shutdown(monkeypatc
     assert ts._egress is None and ts._egress_engines == {}
 
 
+@pytest.mark.parametrize(
+    ('config', 'hosted', 'allowed'),
+    [
+        # Unset, it follows where the server runs: its operator's own network, or the provider's
+        ({}, False, True),
+        ({}, True, False),
+        ({'egress': {'enabled': True}}, False, True),
+        # The operator's setting wins either way
+        ({'egress': {'allow_private': False}}, False, False),
+        ({'egress': {'allow_private': True}}, True, True),
+    ],
+)
+async def test_private_addresses_are_reachable_off_the_hosted_server_and_by_the_operators_setting(
+    monkeypatch, config, hosted, allowed
+):
+    """A local model server or a Qdrant on the LAN is reachable on OSS, never on the hosted server unless set so."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    monkeypatch.setattr('ai.modules.task.task_server._is_saas_engine', lambda: hosted)
+    ts = _server(config=config)
+
+    ts.start_egress()
+
+    assert built.call_args.kwargs['allow_private'] is allowed
+    await ts.shutdown()
+
+
+@pytest.mark.parametrize('value', ['yes', 1, 0, 'false', []])
+async def test_an_allow_private_setting_that_is_no_boolean_starts_no_proxy(monkeypatch, value):
+    """A typo must not open the provider's network, nor close an operator's without saying: the proxy does not start."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server(config={'egress': {'allow_private': value}})
+
+    ts.start_egress()
+
+    built.assert_not_called()
+    assert ts._egress is None
+
+
+@pytest.mark.parametrize(
+    ('config', 'ranges'),
+    [
+        ({}, []),
+        ({'egress': {'refused_ranges': ['10.0.0.0/8', 'fd00::/8']}}, ['10.0.0.0/8', 'fd00::/8']),
+        ({'egress': {'refused_ranges': None}}, []),
+    ],
+)
+async def test_the_operators_refused_ranges_reach_the_service(monkeypatch, config, ranges):
+    """R98 item 32: the cluster's pod and service ranges, from the operator's config, refused on every lane."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server(config=config)
+
+    ts.start_egress()
+
+    assert built.call_args.kwargs['extra_refused'] == ranges
+    await ts.shutdown()
+
+
+@pytest.mark.parametrize('value', ['10.0.0.0/8', {'a': 1}, 8, '', {}, 0, False])
+async def test_refused_ranges_that_are_no_list_start_no_proxy(monkeypatch, value):
+    """A typo must not leave the cluster reachable without saying: the proxy does not start."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server(config={'egress': {'refused_ranges': value}})
+
+    ts.start_egress()
+
+    built.assert_not_called()
+    assert ts._egress is None
+
+
+async def test_the_hosted_server_without_refused_ranges_says_so(monkeypatch):
+    """The proxy still starts, but the warning names the setting the hosted server must give."""
+    built = MagicMock()
+    said = []
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    monkeypatch.setattr('ai.modules.task.task_server._is_saas_engine', lambda: True)
+    monkeypatch.setattr('ai.modules.task.task_server.warning', said.append)
+    ts = _server(config={})
+
+    ts.start_egress()
+
+    built.assert_called_once()
+    assert any('egress.refused_ranges' in line for line in said)
+    await ts.shutdown()
+
+
 async def test_a_proxy_that_cannot_start_leaves_the_server_running_without_it(monkeypatch):
     """The listeners could not bind: the error is logged, the server goes on, and its launches get no block."""
     built = MagicMock()
@@ -404,7 +519,7 @@ async def test_a_proxy_that_cannot_start_leaves_the_server_running_without_it(mo
 # The meter: usage booked on the calling engine's metrics, on the server's loop
 # ---------------------------------------------------------------------------
 
-GRANT = Grant(CONTROL_ID, 'work', 'openai', 'https://api.openai.com', 'sk-REAL-wiring')
+GRANT = Grant(CONTROL_ID, 'work', 'openai', 'https://api.openai.com', {'apikey': 'sk-REAL-wiring'})
 
 
 def _metered_launch(ts: TaskServer) -> TaskEngine:
@@ -526,7 +641,7 @@ async def test_each_request_writes_one_audit_line_with_no_key(monkeypatch):
 
     audit = [line for line in lines if line.startswith('[egress] time=')]
     assert len(audit) == 2
-    assert all(GRANT.secret not in line for line in lines)
+    assert all(GRANT.secrets['apikey'] not in line for line in lines)
     fields = audit[0].split(' ')
     for field in (f'control={CONTROL_ID}', 'node=work', 'provider=openai', 'status=200', 'duration_ms=250'):
         assert field in fields

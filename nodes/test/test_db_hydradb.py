@@ -93,6 +93,10 @@ class _StubInstanceBase:
 
 def _install_stubs():
     rocketlib = types.ModuleType('rocketlib')
+    # Package-shaped: a submodule nobody imported yet (``rocketlib.process``, which
+    # IGlobalBase's begin/end hook imports) loads the real one.
+    rocketlib.__path__ = list(_real_rocketlib.__path__)
+    rocketlib.__package__ = 'rocketlib'
     rocketlib.IInstanceBase = _StubInstanceBase
     # The real base: self.config resolves through the engine's schema.
     rocketlib.IGlobalBase = _real_rocketlib.IGlobalBase
@@ -297,6 +301,69 @@ def test_iglobal_endglobal_clears_key(node):
     assert g.client is not None and g.client.api_key == 'topsecret'
     g.endGlobal()
     assert g.client is None
+
+
+def test_iglobal_takes_the_api_url_from_its_config(node, monkeypatch):
+    """The endpoint is the control's configured API URL, never the engine process's environment."""
+    monkeypatch.setenv('HYDRA_DB_BASE_URL', 'https://from-the-engine-env.example')
+    g = node.iglobal_mod.IGlobal()
+    g.glb = SimpleNamespace(
+        logicalType='db_hydradb',
+        connConfig={'api_key': 'k', 'database': 'acme', 'base_url': 'https://eu.hydradb.example/'},
+    )
+    g.beginGlobal()
+    assert g.client.base_url == 'https://eu.hydradb.example'
+
+
+def test_iglobal_refuses_a_blank_api_url(node):
+    """An API URL of spaces is refused at start; it never falls back to the default endpoint."""
+    g = node.iglobal_mod.IGlobal()
+    g.glb = SimpleNamespace(
+        logicalType='db_hydradb', connConfig={'api_key': 'k', 'database': 'acme', 'base_url': '   '}
+    )
+    with pytest.raises(ValueError, match='base_url is blank'):
+        g.beginGlobal()
+
+
+def test_iglobal_defaults_to_the_public_api_without_a_legacy_endpoint(node, monkeypatch):
+    """With no API URL configured and no legacy variable, the client talks to HydraDB's public endpoint."""
+    monkeypatch.delenv('HYDRA_DB_BASE_URL', raising=False)
+    g = node.iglobal_mod.IGlobal()
+    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={'api_key': 'k', 'database': 'acme'})
+    g.beginGlobal()
+    assert g.client.base_url == 'https://api.hydradb.com'
+
+
+def test_iglobal_refuses_to_leave_a_legacy_private_endpoint_for_the_public_api(node, monkeypatch):
+    """An engine still setting HYDRA_DB_BASE_URL elsewhere, with the node at the default, refuses to start.
+
+    Before the API URL was a field, that variable routed every control to a private deployment;
+    silently sending the key and memories to the public API instead would be worse than stopping.
+    """
+    monkeypatch.setenv('HYDRA_DB_BASE_URL', 'https://hydradb.example.internal/')
+    g = node.iglobal_mod.IGlobal()
+    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={'api_key': 'k', 'database': 'acme'})
+    with pytest.raises(ValueError, match='HYDRA_DB_BASE_URL is set on this engine'):
+        g.beginGlobal()
+
+    # Setting the node's API URL is the way forward; the variable is then only ignored.
+    # A fresh global: a global resolves its config once
+    g = node.iglobal_mod.IGlobal()
+    g.glb = SimpleNamespace(
+        logicalType='db_hydradb',
+        connConfig={'api_key': 'k', 'database': 'acme', 'base_url': 'https://hydradb.example.internal'},
+    )
+    g.beginGlobal()
+    assert g.client.base_url == 'https://hydradb.example.internal'
+
+
+def test_iglobal_allows_a_legacy_variable_naming_the_public_api(node, monkeypatch):
+    """A leftover variable that names the public endpoint itself changes nothing."""
+    monkeypatch.setenv('HYDRA_DB_BASE_URL', 'https://api.hydradb.com/')
+    g = node.iglobal_mod.IGlobal()
+    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={'api_key': 'k', 'database': 'acme'})
+    g.beginGlobal()
+    assert g.client.base_url == 'https://api.hydradb.com'
 
 
 # ---------------------------------------------------------------------------

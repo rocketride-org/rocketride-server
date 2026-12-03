@@ -55,7 +55,7 @@ import { RocketRideClientProxy } from './RocketRideClientProxy';
 import { AUTH_REJECTED_MESSAGE, ConnectionFailure } from './errors';
 import { shouldReloadForTokenStorageUpdate } from './tokenStorageUpdate';
 import { createOpBus } from '../ops/busOps';
-import { CLIENT_EVENT_OP } from '../ops/clientOps';
+import { CLIENT_EVENT_OP, CLIENT_LOGOUT_OP } from '../ops/clientOps';
 import type { IOpBus, IBusRequestOptions, BusOpHandler } from '../ops/busOps';
 import { createRetainedRegistry, localRetainedPort } from '../ops/retained';
 import type { IRetainedPort, RetainedSubscriber } from '../ops/retained';
@@ -2299,7 +2299,16 @@ export class ConnectionManager implements IConnectionManager {
 			else if (!mirror.connected && wasConnected) this.emit('shell:disconnected', { reason: 'root disconnected', hasError: false } as never);
 		});
 		this.subscribe('shell:account', (snapshot) => {
-			if (!snapshot) return;
+			// No account at the root (signed out, or disconnected): the mirror
+			// holds none either, so getAccountInfo() never answers for a person
+			// the root no longer has. The edge itself (shell:logout) rides
+			// CLIENT_LOGOUT_OP: a null here is also every dropped connection.
+			if (!snapshot) {
+				if (this.client || this.accountInfo === undefined) return;
+				this.accountInfo = undefined;
+				this.seedMirrorClient();
+				return;
+			}
 			this.accountInfo = snapshot as ConnectResult;
 			this.seedMirrorClient();
 			this.emit('shell:accountUpdate', this.accountInfo);
@@ -2345,6 +2354,14 @@ export class ConnectionManager implements IConnectionManager {
 			this.ops().handle(CLIENT_EVENT_OP, (params) => {
 				const { message } = (params ?? {}) as { message?: DAPMessage };
 				if (message) void this.mirrorClient?.receiveEvent(message);
+			});
+			// The root's person signed out: drop the mirrored account and tell
+			// this realm's listeners, as the root's own logout() does (account
+			// cleared first, so a shell:logout listener reads none).
+			this.ops().handle(CLIENT_LOGOUT_OP, () => {
+				this.accountInfo = undefined;
+				this.seedMirrorClient();
+				this.emit('shell:logout', {});
 			});
 		}
 		this.mirrorClient.applyIdentity({

@@ -77,6 +77,45 @@ PIPE = {'project_id': 'proj-1', 'name': 'Invoice Ingest', 'source': 'webhook_1',
 # ============================================================================
 
 
+class TestVersionEntries:
+    @pytest.mark.asyncio
+    async def test_many_versions_of_many_projects_in_one_call(self, backend):
+        """R16: each asked version's entry; one the registry does not hold, or a project with no meta, is absent."""
+        await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR, 'first')
+        await backend.publish('org-1', 'acme.proj-1', {**PIPE, 'name': 'v2'}, ACTOR, 'second')
+        await backend.publish('org-2', 'zeta.other', {**PIPE, 'project_id': 'other'}, ACTOR, 'theirs')
+
+        found = await backend.version_entries(
+            [
+                ('org-1', 'acme.proj-1', 1),
+                ('org-1', 'acme.proj-1', 2),
+                ('org-1', 'acme.proj-1', 9),
+                ('org-2', 'zeta.other', 1),
+                ('org-2', 'zeta.never', 1),
+            ]
+        )
+
+        assert sorted(found) == [('org-1', 'acme.proj-1', 1), ('org-1', 'acme.proj-1', 2), ('org-2', 'zeta.other', 1)]
+        assert found[('org-1', 'acme.proj-1', 2)]['comment'] == 'second'
+
+    @pytest.mark.asyncio
+    async def test_each_projects_meta_is_read_once(self, backend, monkeypatch):
+        """Three versions of one project cost one meta read."""
+        await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR, 'first')
+        reads = []
+        read_meta = backend._read_meta
+
+        async def counted(org_id, project_id):
+            reads.append((org_id, project_id))
+            return await read_meta(org_id, project_id)
+
+        monkeypatch.setattr(backend, '_read_meta', counted)
+        await backend.version_entries(
+            [('org-1', 'acme.proj-1', 1), ('org-1', 'acme.proj-1', 2), ('org-1', 'acme.proj-1', 3)]
+        )
+        assert reads == [('org-1', 'acme.proj-1')]
+
+
 class TestPublish:
     @pytest.mark.asyncio
     async def test_versions_are_monotonic_and_immutable(self, backend, store):

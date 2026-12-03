@@ -43,7 +43,11 @@ from ai.common.dap import DAPConn, TransportBase
 from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
+from ..types import require_session
 from .engine_access import engine_for, wait_running
+
+#: The refusal of a frame whose session was replaced before it went out (R314).
+_SESSION_CHANGED = 'The session changed while the request was prepared: send it again'
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
@@ -191,8 +195,17 @@ class DataCommands(DAPConn):
                 raise PermissionError(f'The {subcommand!r} data subcommand is sent by the server only')
 
             # Step 1: the caller's control for the address; its attribution pays
-            # for every binding opened through it (plan 8.3)
+            # for every binding opened through it (plan 8.3). The session epoch
+            # and the account are read first, before any await (R314)
+            epoch = getattr(self, '_session_epoch', 0)
+            info = self._account_info
             control = await self._control_for(request, subcommand, pipe_id)
+
+            # The control was resolved for that session (an address awaits the
+            # resolver): one a second `auth` replaced meanwhile is refused
+            # here, before the store gate, the team re-check or a dormant
+            # engine's start can run under the next session (R314)
+            require_session(self, epoch, _SESSION_CHANGED)
 
             # Step 2: the binding this frame belongs to: a new one, or the one
             # the named pipe was opened on. A new one is its control's on the
@@ -200,10 +213,14 @@ class DataCommands(DAPConn):
             # and self.files reach the owner from the open on (plan 5.7); it
             # is admitted with no await after the last of its own, so a
             # restart that moved the control meanwhile refuses it instead of
-            # racing the drain of the engine it resolved
+            # racing the drain of the engine it resolved. The gate, the engine
+            # and the credit are the snapshot session's, and a session
+            # replaced during their awaits is refused with no await before the
+            # binding is admitted and the frame's _caller minted
             if pipe_id is None:
-                frame = await self._new_binding(control, arguments)
-                self._server.admit_binding(control, frame.engine, frame.correlation_id, self._account_info)
+                frame = await self._new_binding(control, arguments, info, epoch)
+                require_session(self, epoch, _SESSION_CHANGED)
+                self._server.admit_binding(control, frame.engine, frame.correlation_id, info)
             else:
                 frame = self._attached_binding(control, pipe_id, arguments.get('traceId'))
 
@@ -299,13 +316,21 @@ class DataCommands(DAPConn):
                 return resolution.control
         return self.get_control(request, 'task.data')
 
-    async def _new_binding(self, control: 'TaskControl', arguments: Dict[str, Any]) -> '_Frame':
+    async def _new_binding(
+        self, control: 'TaskControl', arguments: Dict[str, Any], account: Any, epoch: int
+    ) -> '_Frame':
         """
         Start a binding: an open, or a standalone tool call.
 
         Args:
             control: The caller's control.
             arguments: The frame's arguments; ``params`` is consumed here.
+            account: The handler's session snapshot: the store gate checks
+                its key scope (R314), never a session that replaced it.
+            epoch: The snapshot's ``_session_epoch``: the team re-check and a
+                dormant engine's start (its databases authorized with the
+                session's credential) run only while it is still the
+                connection's (``engine_for``).
 
         Returns:
             The frame: the engine under the control's hold, a fresh request id,
@@ -321,12 +346,13 @@ class DataCommands(DAPConn):
         # is started for a caller who may not use the listing: a binding that
         # names a control id reaches no resolver, so the control's own cached
         # verdict answers here
-        await store_gate.require_access(control, self._account_info)
+        await store_gate.require_access(control, account)
 
         # Step 2: the engine under the control's hold, started again when it
         # stopped on its inactivity timer (plan 7.2) after the caller's team
-        # access is re-checked
-        engine = await engine_for(self, control, 'task.data')
+        # access is re-checked; refused first if the gate's await saw the
+        # session replaced
+        engine = await engine_for(self, control, 'task.data', epoch=epoch, refusal=_SESSION_CHANGED)
 
         # Step 3: per-call params enter by the open: admitted by public name
         # against the control's parameters map, then by value against the
@@ -523,6 +549,7 @@ class DataCommands(DAPConn):
             rung=control.rung or '',
             team=team,
             version=version,
+            app_id=control.app_id,
         )
 
     def _retire(self, control: 'TaskControl', record: OpenPipe, succeeded: bool) -> None:
