@@ -124,7 +124,20 @@ public:
         const Azure::Core::Context &context) const override {
         request.SetHeader(egress::CredentialHeader, m_label);
         request.SetHeader(egress::EngineHeader, m_token);
-        return next.Send(request, context);
+        auto response = next.Send(request, context);
+
+        // A failure the SDK cannot read as a storage error must not become
+        // another exception: the proxy's refusal is JSON of its own
+        // ({error, message}, which the SDK reads as {error: {code}}), and a
+        // HEAD's failure has no body to parse at all. Read as plain text,
+        // the SDK raises a StorageException with the status and headers
+        // intact, which providerNotFound and requestError classify by the
+        // status and x-rr-proxy alone
+        if (response && static_cast<int>(response->GetStatusCode()) >= 300 &&
+            (response->GetHeaders().count(ProxyRefusalHeader) != 0 ||
+             response->GetBody().empty()))
+            response->SetHeader("Content-Type", "text/plain");
+        return response;
     }
 
     std::unique_ptr<Azure::Core::Http::Policies::HttpPolicy> Clone()
@@ -257,6 +270,8 @@ bool IFilterEndpoint::blobGone(
     bool there = false;
     bool decided = false;
     try {
+        // GET /<container>?restype=container: the azure_blob type allows a
+        // listed container's GET and HEAD with restype=container
         container.GetProperties();
         there = decided = true;
     } catch (const Azure::Core::RequestFailedException &probe) {

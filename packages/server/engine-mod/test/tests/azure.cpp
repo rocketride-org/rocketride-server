@@ -694,7 +694,8 @@ TEST_CASE(
                       "Checking the Azure blob");
         auto requests = rig.proxy.requests();
         REQUIRE(requests.size() == 2);
-        REQUIRE(requests[1].method == "HEAD");
+        // The SDK asks a container's properties with GET ?restype=container
+        REQUIRE(requests[1].method == "GET");
         REQUIRE(requests[1].path == "/h/azure_blob/alpha");
         REQUIRE(requests[1].params()["restype"] == "container");
         requireEgress(requests);
