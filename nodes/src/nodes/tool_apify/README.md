@@ -81,14 +81,13 @@ wait and log, a dataset's items) is answered with a redirect.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_apify.apikey` | `string` | **API Token**<br/>Apify API token | `""` |
-| `tool_apify.max_cost_usd` | `number` | **Max Cost (USD)**<br/>Spend limit per run for pay-per-event Actors. | `1` |
-| `tool_apify.max_items` | `integer` | **Max Items**<br/>Upper cap on items returned per call (agent requests are clamped to this). | `100` |
-| `tool_apify.run_timeout_secs` | `integer` | **Run Timeout (seconds)**<br/>Max seconds an Actor run may take before it is stopped. | `120` |
+| `max_items` | `integer` | **Max Items**<br/>Upper cap on items returned per call (agent requests are clamped to this). | `100` |
+| `run_timeout_secs` | `integer` | **Run Timeout (seconds)**<br/>Max seconds an Actor run may take before it is stopped. | `120` |
+| `max_cost_usd` | `number` | **Max Cost (USD)**<br/>Spend limit per run for pay-per-event Actors. | `1` |
 
 ## Dependencies
 
-- `apify-client` `>=3,<4`
+- `apify-client` `>=3.5.1,<4`
 
 ## Source
 

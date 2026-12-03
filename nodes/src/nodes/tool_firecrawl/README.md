@@ -86,13 +86,11 @@ immediately with Firecrawl's message.
 
 ## Schema
 
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `tool_firecrawl.apikey` | `string` | **API Key**<br/>Firecrawl API key | `""` |
+_No configuration fields._
 
 ## Dependencies
 
-- `firecrawl-py`
+- `httpx`
 
 ## Source
 

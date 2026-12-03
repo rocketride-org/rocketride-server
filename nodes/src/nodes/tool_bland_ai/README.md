@@ -83,16 +83,14 @@ former `requests` calls followed it.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `bland_ai.apikey` | `string` | **API Key**<br/>Bland AI API key (org_xxx). Get one at https://www.bland.ai | `""` |
-| `bland_ai.language` | `string` | **Language** | `"en"` |
-| `bland_ai.maxDuration` | `integer` | **Max Call Duration (minutes)**<br/>Maximum call length in minutes (positive integer) | `5` |
-| `bland_ai.record` | `boolean` | **Record Calls** | `true` |
-| `bland_ai.serverName` | `string` | **Server name**<br/>Namespace prefix for the tools: <serverName>.make_call, <serverName>.get_call, <serverName>.analyze_call | `"bland"` |
-| `bland_ai.voice` | `string` | **Default Voice**<br/>Default AI voice for calls | `"June"` |
+| `voice` | `string` | **Default Voice**<br/>Default AI voice for calls | `"June"` |
+| `maxDuration` | `integer` | **Max Call Duration (minutes)**<br/>Maximum call length in minutes (positive integer) | `5` |
+| `language` | `string` | **Language** | `"en"` |
+| `record` | `boolean` | **Record Calls** | `true` |
 
 ## Dependencies
 
-- `requests`
+- `httpx`
 
 ## Source
 

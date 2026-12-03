@@ -94,13 +94,11 @@ answer fails the request, where the SDK's default client followed it.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `twelvelabs.apikey` | `string` | **API Key**<br/>TwelveLabs API key. |  |
-| `twelvelabs.instructions` | `array` | **Instructions**<br/>Instructions to guide TwelveLabs when analyzing the video. |  |
-| `twelvelabs.profile` | `string` |  | `"default"` |
+| `instructions` | `array<string>` | **Instructions**<br/>Instructions to guide TwelveLabs when analyzing the video. | `[]` |
 
 ## Dependencies
 
-- `twelvelabs`
+- `twelvelabs` `==1.3.1`
 
 ## Source
 
