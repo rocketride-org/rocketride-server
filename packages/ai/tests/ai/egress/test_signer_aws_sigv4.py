@@ -552,7 +552,9 @@ def _s3_types():
     )
 
 
-async def _relay(method, path, *, headers, content=None, origin=AWS, session=None, targets=('my-bucket',)):
+async def _relay(
+    method, path, *, headers, content=None, origin=AWS, session=None, targets=('my-bucket',), whole_list=False
+):
     """
     One request from the engine through the relay, to a stand-in S3 that checks its signature.
 
@@ -603,7 +605,16 @@ async def _relay(method, path, *, headers, content=None, origin=AWS, session=Non
         async def grant(self, engine, label, name):
             secrets = {'secretAccessKey': SECRET, **({'sessionToken': session} if session else {})}
             fields = {'endpoint': origin, 'region': region, 'accessKeyId': ACCESS}
-            return Grant(label.control_id, label.account, name, origin, secrets, fields=fields, targets=targets)
+            return Grant(
+                label.control_id,
+                label.account,
+                name,
+                origin,
+                secrets,
+                fields=fields,
+                targets=targets,
+                whole_list=whole_list,
+            )
 
     client = httpx.AsyncClient(transport=StandInS3())
     app = raw_paths(create_http_app(identity=Identity(), types=_s3_types(), client=client))
@@ -819,6 +830,24 @@ def test_a_restore_is_refused_and_never_reaches_the_provider(signer):
         _relay('POST', '/h/s3/my-bucket/k?restore', headers=_engine_headers(), content=b'<x/>')
     )
     assert response.status_code == 403 and response.json()['error'] == 'request_not_allowed'
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    'whole_list, sentence',
+    [
+        # a per-call node's grant is the connection's whole list: the connection is the one to add it
+        (True, 'The s3 connection does not list "other"'),
+        # a configured node's grant is its own targets: its connection may well list "other"
+        (False, 'This node is not set to reach "other"'),
+    ],
+)
+def test_a_bucket_outside_the_grant_is_worded_by_the_list_it_is_missing_from(signer, whole_list, sentence):
+    response, seen = asyncio.run(
+        _relay('GET', '/h/s3/other/k', headers=_engine_headers(), targets=('my-bucket',), whole_list=whole_list)
+    )
+    assert response.status_code == 403 and response.json()['error'] == 'request_not_allowed'
+    assert sentence in response.json()['message'] and 'my-bucket' not in response.json()['message']
     assert seen == []
 
 

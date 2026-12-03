@@ -532,6 +532,7 @@ async def grant_for_row(
         granted_targets,
         row_id=row_id,
         read=read,
+        whole_list=targets is None,
     )
 
 

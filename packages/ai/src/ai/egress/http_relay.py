@@ -459,6 +459,7 @@ def check_request(
     path: str,
     header_values: Callable[[str], Sequence[str]],
     query: str = '',
+    whole_list: bool = False,
 ) -> None:
     """
     Refuse a request the type's rules do not let through.
@@ -474,6 +475,9 @@ def check_request(
             value the engine put there.
         query: The query sent upstream, without its ``?``: a rule's ``query`` and
             ``queryNames`` judge its parameters (``rules.query_pairs``).
+        whole_list: ``targets`` are every one the connection lists (a
+            per-call node's grant, ``Grant.whole_list``): a refused target is
+            then the connection's to add; else it is not one of the node's own.
 
     Raises:
         Refused: 400 ``bad_query`` for a query parameter whose decoded name
@@ -535,11 +539,16 @@ def check_request(
     # On an object path, a bucket the grant does not hold is named, so a tool's
     # caller (often a model) can act on it: the name it sent, never the list
     if not permitted and verdict is not None and verdict.fits and targets is not None and verdict.scope not in targets:
-        raise Refused(
-            403,
-            'request_not_allowed',
-            f'The {ctype.name} connection does not list "{verdict.scope}": name one it lists, or ask its owner to add it',
-        )
+        # Worded by the list it is missing from: the connection's (a per-call node is
+        # granted every target it lists) or the node's own (its configuration names them)
+        if whole_list:
+            sentence = f'The {ctype.name} connection does not list "{verdict.scope}": name one it lists, or ask its owner to add it'
+        else:
+            sentence = (
+                f'This node is not set to reach "{verdict.scope}": its configuration names the {ctype.name} '
+                'targets it may reach, each one its connection lists'
+            )
+        raise Refused(403, 'request_not_allowed', sentence)
     if not permitted:
         raise Refused(403, 'request_not_allowed', f'The {ctype.name} credential does not allow this request')
 
@@ -1447,6 +1456,7 @@ def create_http_app(
                 node_path,
                 header_values_in(judged),
                 query,
+                granted.whole_list,
             )
             return rendered, headers, url, target
 

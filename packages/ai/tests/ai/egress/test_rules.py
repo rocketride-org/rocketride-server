@@ -1017,14 +1017,24 @@ def test_a_key_that_starts_with_a_slash_or_a_dot_now_passes_allow_0(name, path):
 
 
 def test_a_bucket_the_grant_does_not_hold_is_named_never_the_list():
-    # a tool's caller (often a model) chose the bucket: the refusal says which, so it can choose another
+    # a tool's caller (often a model) chose the bucket: the refusal says which, so it can choose another; a
+    # per-call node's grant is the connection's whole list, so the connection does not list it
     with pytest.raises(Refused) as refused:
-        check_request(_shipped('s3'), ('photos', 'secret-list'), GET, '/other/k', _headers())
+        check_request(_shipped('s3'), ('photos', 'secret-list'), GET, '/other/k', _headers(), whole_list=True)
     message = str(refused.value)
-    assert 'does not list "other"' in message and 'photos' not in message and 'secret-list' not in message
+    assert 'connection does not list "other"' in message and 'photos' not in message and 'secret-list' not in message
     with pytest.raises(Refused) as refused:
-        check_request(_shipped('azure_blob'), ('photos',), GET, '/%24web/index.html', _headers())
+        check_request(_shipped('azure_blob'), ('photos',), GET, '/%24web/index.html', _headers(), whole_list=True)
     assert 'does not list "$web"' in str(refused.value)
+
+
+def test_a_bucket_outside_a_configured_nodes_own_targets_is_named_as_the_nodes():
+    # a node whose configuration names its buckets: its connection may well list "other", so the refusal
+    # says the node is not set to reach it, never that the connection does not list it
+    with pytest.raises(Refused) as refused:
+        check_request(_shipped('s3'), ('photos',), GET, '/other/k', _headers())
+    message = str(refused.value)
+    assert 'This node is not set to reach "other"' in message and 'does not list' not in message
 
 
 @pytest.mark.parametrize(

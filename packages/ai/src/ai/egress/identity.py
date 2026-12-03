@@ -129,6 +129,9 @@ class Grant:
         row_id: The keyring row the grant was read from, or empty when it
             came from none: what a deleted or changed row's withdrawal
             (:meth:`CachedIdentity.forget_row`) finds its grants by.
+        whole_list: Its targets are every one its connection lists (a
+            per-call node), not the node's own configured ones: what a
+            refusal of a target names as the list it is missing from.
         read: The :func:`ticket` taken as the grant's read began: by
             :meth:`CachedIdentity.grant` before it asks, else as the grant
             is made. A token flow keeps nothing for a grant whose row was
@@ -146,6 +149,7 @@ class Grant:
     targets: Tuple[str, ...] = ()
     row_id: str = field(default='', hash=False)
     read: int = field(default_factory=ticket, hash=False, compare=False, repr=False)
+    whole_list: bool = field(default=False, hash=False)
 
     def __post_init__(self) -> None:
         """Freeze the fields and secrets, so a grant the cache shares cannot change under a request."""
