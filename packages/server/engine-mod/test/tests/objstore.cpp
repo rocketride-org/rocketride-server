@@ -523,7 +523,7 @@ TEST_CASE("objstore: a key the proxy cannot send safely is named with why") {
             R"({"error": "object_name_refused", "message": "The object name climbs above its bucket with '..'; such a name cannot be sent safely: the s3 credential is not used for it"})"};
     }};
     REQUIRE(proxy);
-    installProxy(proxy.port());
+    auto installed = installProxy(proxy.port());
 
     auto job = jobFor(objstoreService("source", proxy.url("/h/s3")));
     auto endpoint = sourceEndpoint(job);
