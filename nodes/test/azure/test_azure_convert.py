@@ -1,0 +1,167 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+# =============================================================================
+
+"""
+A saved Azure Blob pipe converts onto an azure_blob connection, naming the account it used and the containers it reads.
+
+The node now reaches the storage account through the egress proxy, on an
+``azure_blob`` connection that holds the account's endpoint, name and key. A
+pipe's account key and endpoint suffix are dropped; its account name stays as
+the account label its paths start with (D3); the containers it reads become
+the node's ``containers`` scope, read from the first segment of each include
+path (D2). The conversion names the account, the suffix and the containers
+(``legacy.warn``, ``legacy.scopeFromPaths``). A path outside a listed scope,
+or one whose container is a pattern, is refused.
+
+These run the real converter over this tree's definition of the node, which
+the engine resolves under a test-only protocol (the engine's own ``azure`` may
+be another tree's until the node is synced).
+"""
+
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+from rocketlib import IJson, getServiceDefinitions
+
+from ai.modules.task.task_convert import convert_pipeline
+from ai.modules.task.task_credentials import credential_decl, node_scopes
+
+#: The repository root (this file is nodes/test/azure/).
+REPO = Path(__file__).resolve().parents[3]
+
+#: The protocol this tree's definition is resolved under, beside the engine's own azure.
+_TEST_TYPE = 'azure_convert_test'
+
+#: The warnings the node's legacy block gives.
+ACCOUNT = (
+    'this pipe used the storage account {}: choose an Azure Blob Storage connection for that account in '
+    'Settings > Agent Connections (the name stays as the account label its paths start with)'
+)
+SUFFIX = 'this pipe used the endpoint suffix {0}: choose an Azure Blob Storage connection whose endpoint is https://<account>.{0}'
+CONTAINERS = (
+    'this pipe reads the containers {}, the first segment of its include paths: '
+    'its Azure Blob Storage connection must allow each'
+)
+
+
+def _definition():
+    """This tree's services.json, as the engine reads it (the node lint's JSONC reader)."""
+    spec = importlib.util.spec_from_file_location('_lint_node_code_for_azure', REPO / 'scripts' / 'lint-node-code.py')
+    lint = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lint)
+    path = REPO / 'nodes' / 'src' / 'nodes' / 'azure' / 'services.json'
+    return json.loads(lint.strip_jsonc(path.read_text(encoding='utf-8')))
+
+
+@pytest.fixture(scope='module')
+def node():
+    """``(resolved schema, definition)`` of this tree's azure node, resolved by the engine."""
+    definition = _definition()
+    custom = {**definition, 'protocol': f'{_TEST_TYPE}://'}
+    custom.pop('icon', None)  # a custom service's icon must be inline
+    try:
+        listed = IJson.toDict(getServiceDefinitions([custom], True))
+    except Exception as error:  # registered by an earlier module in this process
+        if 'already registered' not in str(error):
+            raise
+        listed = IJson.toDict(getServiceDefinitions([], True))
+    entry = listed['services'][_TEST_TYPE]
+    schema = {key: entry[key] for key in ('properties', 'params', 'capabilities') if key in entry}
+    return schema, definition
+
+
+def _convert(node, config):
+    """Convert one azure component: ``(result, its config as it stands)``."""
+    schema, definition = node
+    pipe = {
+        'name': 'Test',
+        'project_id': 'test',
+        'components': [{'id': 'azure_1', 'provider': 'azure', 'name': 'Azure', 'config': config}],
+    }
+    result = convert_pipeline(pipe, lambda provider: (schema, definition) if provider == 'azure' else (None, None))
+    return result, result.pipeline['components'][0]['config']
+
+
+def _messages(entries):
+    return [entry['message'] for entry in entries]
+
+
+#: An Azure pipe as it was saved before the connection: the account's name, key and suffix.
+SAVED = {
+    'parameters': {'accountName': 'contosodata', 'accountKey': 'a2V5', 'endpointSuffix': 'blob.core.windows.net'},
+    'include': ['reports/2026/*', 'archive/q1', 'reports/2025'],
+}
+
+
+def test_the_node_declares_the_azure_blob_connection_scoped_by_its_containers(node):
+    schema, definition = node
+    decl = credential_decl(definition, schema)
+    assert decl.type == 'azure_blob'
+    scopes = node_scopes(decl, {'containers': ['archive', 'reports']}, 'azure_1')
+    assert scopes.targets == ('archive', 'reports') and scopes.names == ()
+
+
+def test_a_saved_pipe_keeps_its_account_as_the_label_and_derives_its_containers(node):
+    result, kept = _convert(node, SAVED)
+
+    assert not result.errors, result.errors
+    assert kept == {
+        'parameters': {'account': 'contosodata'},
+        'containers': ['archive', 'reports'],
+        'include': ['reports/2026/*', 'archive/q1', 'reports/2025'],
+    }
+    messages = _messages(result.warnings)
+    assert ACCOUNT.format('contosodata') in messages
+    assert SUFFIX.format('blob.core.windows.net') in messages
+    assert CONTAINERS.format('archive, reports') in messages
+    # The key is never named
+    assert not any('a2V5' in message for message in messages)
+
+
+def test_a_sovereign_suffix_is_named_so_its_connection_is_made_for_it(node):
+    config = {**SAVED, 'parameters': {**SAVED['parameters'], 'endpointSuffix': 'blob.core.chinacloudapi.cn'}}
+    result, kept = _convert(node, config)
+    assert not result.errors
+    assert 'endpointSuffix' not in json.dumps(kept)
+    assert SUFFIX.format('blob.core.chinacloudapi.cn') in _messages(result.warnings)
+
+
+def test_a_converted_pipe_converts_to_itself(node):
+    once, kept = _convert(node, SAVED)
+    twice, again = _convert(node, kept)
+    assert not twice.errors and not twice.touched and not twice.warnings
+    assert again == kept
+
+
+def test_a_listed_container_scope_is_kept_and_a_path_outside_it_refused(node):
+    current = {'parameters': {'account': 'acct'}, 'containers': ['reports'], 'include': ['reports/x']}
+    result, kept = _convert(node, current)
+    assert not result.errors and not result.touched and kept == current
+
+    outside = {**current, 'include': ['reports/x', 'archive/y']}
+    result, kept = _convert(node, outside)
+    assert _messages(result.errors) == [
+        'the include path archive/y starts with archive, which containers does not list: '
+        'add it to containers or remove the path'
+    ]
+    assert kept == outside and not result.touched
+
+
+def test_a_container_pattern_is_refused(node):
+    # The old node scanned every container of the account for "*"; a connection allows names only
+    config = {**SAVED, 'include': ['*/docs']}
+    result, kept = _convert(node, config)
+    assert len(result.errors) == 1 and 'names no single one of its containers' in result.errors[0]['message']
+    assert kept == config
+
+
+def test_a_pipe_with_no_paths_converts_with_no_containers(node):
+    # The start then refuses it (an empty scope field), naming the field
+    result, kept = _convert(node, {'parameters': {'accountName': 'acct', 'accountKey': 'k'}})
+    assert not result.errors
+    assert kept == {'parameters': {'account': 'acct'}}
+    assert not any('reads the containers' in message for message in _messages(result.warnings))

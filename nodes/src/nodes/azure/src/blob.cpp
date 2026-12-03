@@ -28,6 +28,9 @@
 //-----------------------------------------------------------------------------
 #include "azure.hpp"
 
+#include <fstream>
+#include <sstream>
+
 namespace engine::store::filter::azure {
 
 //-------------------------------------------------------------------------
@@ -63,36 +66,148 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
     // at all
     if (m_blobConfig.deleted) return {};
 
-    // https for ssl connection
-    auto account = _fmt("https://{}.{}", m_blobConfig.accountName,
-                        m_blobConfig.endpointSuffix);
+    // The connection, through the egress proxy: its URL, the label and the
+    // engine's token. With none there is no client: never around the proxy
+    auto credential = egress::nodeCredential(config);
+    if (!credential) return credential.ccode();
 
-    std::shared_ptr<Azure::Storage::StorageSharedKeyCredential>
-        sharedKeyCredential(new Azure::Storage::StorageSharedKeyCredential(
-            m_blobConfig.accountName, m_blobConfig.accountKey));
+    auto options = clientOptions(*credential);
+    if (!options) return options.ccode();
 
-    m_client.m_blobServiceClient.reset(
-        new Azure::Storage::Blobs::BlobServiceClient(account,
-                                                     sharedKeyCredential));
+    if (ccode = callAndCatch(_location, "Creating the Blob client", [&]() {
+            m_client.m_blobServiceClient =
+                std::make_shared<Azure::Storage::Blobs::BlobServiceClient>(
+                    credential->url, *options);
+        }))
+        return ccode;
 
-    // update the include and exclude paths
+    // Prefix the include and exclude paths with the account label, as
+    // processPath reads them: /<account>/<container>/...
     {
-        const auto applyAccountName = localfcn(TextView sectionName) {
-            LOGT("Modifying {} to include account name {}", sectionName,
-                 m_blobConfig.accountName);
+        const auto applyAccount = localfcn(TextView sectionName) {
+            LOGT("Prefixing {} with the account label {}", sectionName,
+                 m_blobConfig.account);
 
             auto &paths = config.serviceConfig[sectionName];
             for (auto &path : paths) {
-                path["path"] = _tj(m_blobConfig.accountName + "/" +
-                                   path["path"].asString());
+                // A path string (the server's form) becomes {path} in
+                // place, so every later reader sees an object
+                path = ap::file::Selections::selectionItem(path);
+                path["path"] =
+                    _tj(m_blobConfig.account + "/" + path["path"].asString());
             }
         };
 
-        applyAccountName("include"_tv);
-        applyAccountName("exclude"_tv);
+        applyAccount("include"_tv);
+        applyAccount("exclude"_tv);
     }
 
     return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Adds the label and the engine's token to every request, which go
+///		to the proxy's /h/azure_blob prefix only (the client's one base
+///		URL): the proxy writes x-ms-date and the Shared Key signature. The
+///		token is never logged: the SDK's log policy names only the
+///		headers it allows, and these are not among them
+//-------------------------------------------------------------------------
+class EgressHeaders final : public Azure::Core::Http::Policies::HttpPolicy {
+public:
+    EgressHeaders(Text label, Text token) noexcept
+        : m_label(_mv(label)), m_token(_mv(token)) {}
+
+    std::unique_ptr<Azure::Core::Http::RawResponse> Send(
+        Azure::Core::Http::Request &request,
+        Azure::Core::Http::Policies::NextHttpPolicy next,
+        const Azure::Core::Context &context) const override {
+        request.SetHeader(egress::CredentialHeader, m_label);
+        request.SetHeader(egress::EngineHeader, m_token);
+        return next.Send(request, context);
+    }
+
+    std::unique_ptr<Azure::Core::Http::Policies::HttpPolicy> Clone()
+        const override {
+        return std::make_unique<EgressHeaders>(*this);
+    }
+
+private:
+    Text m_label;
+    Text m_token;
+};
+
+//-------------------------------------------------------------------------
+/// @details
+///		The base64 body of the first certificate in a PEM file: the form
+///		TransportOptions.ExpectedTlsRootCertificate takes
+///	@param[in]	path
+///		The CA bundle's path
+//-------------------------------------------------------------------------
+static ErrorOr<Text> firstPemCertificate(TextView path) noexcept {
+    const std::string Begin = "-----BEGIN CERTIFICATE-----";
+    const std::string End = "-----END CERTIFICATE-----";
+
+    std::ifstream file{std::string{path.data(), path.size()},
+                       std::ios::binary};
+    if (!file)
+        return APERR(Ec::InvalidParam,
+                     "The egress proxy's CA bundle cannot be read");
+    std::stringstream content;
+    content << file.rdbuf();
+    auto pem = content.str();
+
+    auto begin = pem.find(Begin);
+    auto end = begin == std::string::npos ? begin : pem.find(End, begin);
+    if (end == std::string::npos)
+        return APERR(Ec::InvalidParam,
+                     "The egress proxy's CA bundle holds no certificate");
+
+    Text body;
+    for (auto at = begin + Begin.size(); at < end; ++at)
+        if (!std::isspace((unsigned char)pem[at])) body += pem[at];
+    return body;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The Blob client's options for the proxy: the egress headers on
+///		every request, every proxy off (so libcurl ignores the engine's
+///		HTTPS_PROXY, which points at the CONNECT listener), TLS
+///		verification on (the SDK's default, never turned off) with the
+///		proxy's CA under k8s, and a retry policy that never retries the
+///		proxy's 400 or 403 refusal
+///	@param[in]	credential
+///		The node's credential
+//-------------------------------------------------------------------------
+ErrorOr<Azure::Storage::Blobs::BlobClientOptions>
+IFilterEndpoint::clientOptions(
+    const egress::NodeCredential &credential) noexcept {
+    using Azure::Core::Http::HttpStatusCode;
+
+    Azure::Storage::Blobs::BlobClientOptions options;
+    options.PerOperationPolicies.emplace_back(
+        std::make_unique<EgressHeaders>(credential.label, credential.token));
+
+    // MUST (E5): an empty proxy disables every proxy, the environment's
+    // included, on libcurl and WinHTTP alike
+    options.Transport.HttpProxy = std::string{};
+
+    // The hop is TLS under k8s: trust the proxy's CA
+    if (credential.ca) {
+        auto certificate = firstPemCertificate(credential.ca);
+        if (!certificate) return certificate.ccode();
+        options.Transport.ExpectedTlsRootCertificate = _mv(*certificate);
+    }
+
+    // The SDK's own retries, named here so a refusal is never among them:
+    // a 400 or 403 from the proxy is final, so it fails at once
+    options.Retry.MaxRetries = 3;
+    options.Retry.StatusCodes = {
+        HttpStatusCode::RequestTimeout,      HttpStatusCode::TooManyRequests,
+        HttpStatusCode::InternalServerError, HttpStatusCode::BadGateway,
+        HttpStatusCode::ServiceUnavailable,  HttpStatusCode::GatewayTimeout};
+    return options;
 }
 
 //-----------------------------------------------------------------
@@ -100,11 +215,12 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
 ///		Make static, finalized configs
 //-----------------------------------------------------------------
 Error IFilterEndpoint::getConfigSubKey(Text &key) noexcept {
+    // The account label alone: the endpoint suffix went to the connection,
+    // so a converted pipe keys a new endpoint and its keystore (one re-scan)
     if (config.serviceMode == SERVICE_MODE::SOURCE) {
-        key = _ts(m_blobConfig.accountName, "/", m_blobConfig.endpointSuffix);
+        key = m_blobConfig.account;
     } else {
-        key = _ts(m_blobConfig.accountName, "/", m_blobConfig.endpointSuffix,
-                  "/", config.storePath);
+        key = _ts(m_blobConfig.account, "/", config.storePath);
     }
     return {};
 }
@@ -160,8 +276,31 @@ ErrorOr<Path> IFilterEndpoint::processPath(
         return APERR(Ec::InvalidParam,
                      "Expecting Azure container name in the path");
     }
+    // An object path names this node's account label first
+    if (type == PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER &&
+        Text(path[0]) != m_blobConfig.account) {
+        MONERR(error, Ec::InvalidParam,
+               "The path does not start with this node's account label");
+        return APERR(Ec::InvalidParam,
+                     "The path does not start with this node's account label");
+    }
+
     // container is in first/second position, everything else is a path
     auto containerName = path[_cast<uint32_t>(type) - 1];
+
+    // Only a container the node lists: a request for any other would ask
+    // the proxy for access its connection was never asked to allow, so it
+    // never leaves
+    if (!m_blobConfig.lists(Text(containerName))) {
+        MONERR(error, Ec::InvalidParam,
+               "The container is not one this node lists:", containerName);
+        return APERR(
+            Ec::InvalidParam,
+            "The container is not one this node lists:", containerName);
+    }
+
+    if (!m_client.m_blobServiceClient)
+        return APERR(Ec::InvalidParam, "The Blob client is not created");
 
     Error ccode = callAndCatch(_location, "Processing path", [&]() -> Error {
         LOGT("Checking existence of Azure object '{}'", containerName);

@@ -9,6 +9,10 @@ them into the pipeline on the `tags` lane, and can export, download or delete
 blobs as a target. It is marked internal, so it is not offered on the canvas and
 is reached through task or pipeline configuration only.
 
+The node holds no account key and no endpoint. It reaches the storage account
+through a **connection** (see Authentication below), and every request goes
+out through the server's egress proxy, which signs it with the connection's key.
+
 ## Lanes
 
 | Input | Output | Description |
@@ -17,15 +21,72 @@ is reached through task or pipeline configuration only.
 
 ## Configuration
 
-The account is addressed by name and shared key, and paths take the form
-`container/folder/*`. The first path component is always the container, and a
-wildcard there scans every container in the account.
+Paths take the form `container/folder/*`. The first path component is always
+the container, and it must be one of the node's containers.
 
-### Endpoint suffix
+### Account label
 
-Defaults to `blob.core.windows.net`, which the account name is prefixed to.
-Change it for a sovereign or government cloud whose accounts live under a
-different host.
+The name the node's object paths start with (`/<account>/<container>/...`). It
+is a label only: the storage account itself is the connection's. A converted
+pipe keeps its old account name here.
+
+### Containers
+
+The containers the node reads. Each include path starts with one of them, and
+the node's connection must allow each. A pattern (`*`) is not a container: list
+each container by name. The account's root, which used to list every container
+in the account, scans the listed containers instead.
+
+## Authentication
+
+The node uses a connection of the **Azure Blob Storage** type (`azure_blob`),
+which holds the account's Blob endpoint (`https://<account>.blob.core.windows.net`,
+or a sovereign cloud's), its name, one of its access keys, and the containers
+the connection may reach.
+
+Connections are added under **Settings › Agent Connections**. A connection
+belongs to one level: a person, a team or the workspace. Each level chooses, per
+node of an agent, one of its own connections; a run uses the person's own
+choice, else their home team's, else the workspace's. A run with no choice for
+this node, or whose connection does not allow the node's containers, does not
+start: the refusal names the node and what is missing.
+
+The key is the connection's, kept encrypted in the server's keyring. The node
+never sees it: its Blob client sends each request to the egress proxy with a
+label naming the run and the node, and the proxy writes the date and the Shared
+Key signature on the way out. The proxy forwards only blob requests in the
+containers the connection allows, and reads of those containers themselves
+(their blob listing, properties and access policy). Anything else is refused
+before it leaves the server: the account's container list, creating or deleting
+a container, a copy from another blob, and immutability or legal-hold changes.
+
+The node ignores `HTTPS_PROXY` and `HTTP_PROXY` in the engine's environment
+(they point at the proxy's open-egress listener) and keeps TLS verification on.
+The Blob client retries a timeout, a throttle (429) or a server error (500,
+502, 503, 504) up to three times; a proxy refusal (400 or 403) fails at once.
+
+### Converting a saved pipe
+
+A pipe saved with the account's name, key and endpoint suffix is converted when
+it is opened, validated, started or published:
+
+- the key and the suffix are dropped;
+- the account name becomes the account label;
+- the containers are filled from the first segment of each include path.
+
+The conversion names the account, the suffix and the containers it found, so
+the connection is chosen for them. A pipe whose include path starts with a
+pattern, or with a container its listed containers leave out, is refused.
+
+The node's endpoint is now keyed by the account label alone, so a converted
+pipe re-scans its containers once.
+
+### Save-time validation
+
+When the configuration is saved, the node checks the account label and each
+container's name (3 to 63 lowercase letters, digits and single hyphens). Nothing
+is probed: the account is reached only through the connection, which a save
+does not open. Access is checked when the pipeline runs.
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- ROCKETRIDE:GENERATED:PARAMS END -->

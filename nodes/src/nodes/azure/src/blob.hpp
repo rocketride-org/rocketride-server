@@ -30,6 +30,7 @@
 
 // The azure SDK, which used to come in through the engLib PCH
 #include <azure/storage/blobs.hpp>
+#include <azure/core/http/policies/policy.hpp>
 
 namespace engine::store::filter::azure {
 //-------------------------------------------------------------------------
@@ -55,14 +56,29 @@ APUTIL_DEFINE_ENUM(PATH_PROCESSING_TYPE, 0, 3, NONE = _begin, CONTAINER_ONLY,
 // Define our configuration info
 //-------------------------------------------------------------------------
 struct BlobConfig {
-    _const auto DefaultEndpointSuffix = "blob.core.windows.net"_tv;
+    /// The label this node's object paths start with, as in
+    /// /<account>/<container>/path. Not a credential and never sent: the
+    /// storage account, its endpoint and key are the azure_blob
+    /// connection's, which the proxy signs with
+    Text account;
 
-    Text accountName;
-    Text accountKey;
-    Text endpointSuffix = DefaultEndpointSuffix;
+    /// The containers this node reaches: its credential scope, which the
+    /// connection must allow. Every path names one of them first
     std::vector<Text> containers;
+
     bool deleted = false;
-    bool hasWildcardContainer = false;
+
+    //---------------------------------------------------------------------
+    /// @details
+    ///		Whether a container is one this node lists
+    ///	@param[in]	container
+    ///		The container's name
+    //---------------------------------------------------------------------
+    bool lists(TextView container) const noexcept {
+        for (const auto &listed : containers)
+            if (TextView{listed} == container) return true;
+        return false;
+    }
 
     //---------------------------------------------------------------------
     /// @details
@@ -75,55 +91,86 @@ struct BlobConfig {
     //---------------------------------------------------------------------
     static Error __fromJson(IServiceConfig &serviceConfig,
                             BlobConfig &blobConfig) noexcept {
-        if (auto ccode = serviceConfig.parameters.lookupAssign(
-                             "accountName", blobConfig.accountName) ||
-                         serviceConfig.parameters.lookupAssign(
-                             "accountKey", blobConfig.accountKey) ||
-                         serviceConfig.parameters.lookupAssign(
-                             "endpointSuffix", blobConfig.endpointSuffix))
-            return ccode;
-
-        if (!blobConfig.accountName)
-            return APERR(Ec::InvalidParam, "Missing required account name");
-        if (!blobConfig.accountKey)
-            return APERR(Ec::InvalidParam, "Missing required account key");
-
-        if (serviceConfig.serviceMode == SERVICE_MODE::SOURCE) {
-            for (const auto &include : serviceConfig.serviceConfig["include"]) {
-                Text path;
-                // Get the include path
-                if (auto ccode = include.lookupAssign("path", path))
-                    return ccode;
-                if (!path.empty()) {
-                    Path includePath{path};
-                    Text firstSegment = includePath[0];
-                    // A wildcard container segment has no concrete container to
-                    // validate; Selections::resolve() strips it and
-                    // scanObjects() scans all containers for the account.
-                    if (ap::globber::containsWildcard(firstSegment)) {
-                        blobConfig.hasWildcardContainer = true;
-                        continue;
-                    }
-                    Path container{includePath[0]};
-                    blobConfig.containers.push_back(container.gen());
-                }
-            }
-        } else if (serviceConfig.serviceMode == SERVICE_MODE::TARGET) {
-            if (!serviceConfig.storePath.empty()) {
-                // path[0] is a container's name
-                Path container{serviceConfig.storePath.front()};
-                blobConfig.containers.push_back(container.gen());
-            }
-        }
+        blobConfig = {};
 
         auto res =
             serviceConfig.serviceConfig.lookupCheck<bool>("deleted", false);
         if (res.hasCcode()) return res.ccode();
         blobConfig.deleted = res.value();
 
-        if (!blobConfig.deleted && !blobConfig.hasWildcardContainer &&
-            blobConfig.containers.empty())
-            return APERR(Ec::InvalidParam, "Missing required container name");
+        // Step 1: the account label, which the paths start with
+        if (auto ccode = serviceConfig.parameters.lookupAssign(
+                "account", blobConfig.account))
+            return ccode;
+        if (!blobConfig.account)
+            return APERR(Ec::InvalidParam,
+                         "Missing the account label this node's paths start "
+                         "with");
+        if (blobConfig.account.find_first_of("/\\") != Text::npos)
+            return APERR(Ec::InvalidParam,
+                         "The account label is one path segment: no / or \\");
+
+        // Step 2: the containers, each one name (a wildcard is no container
+        // a connection could allow)
+        const json::Value &service = serviceConfig.serviceConfig;
+        const auto &listed = service["containers"];
+        if (!listed.isNull() && !listed.isArray())
+            return APERR(Ec::InvalidParam, "containers is not a list");
+        for (const auto &item : listed) {
+            if (!item.isString() || item.asString().empty())
+                return APERR(Ec::InvalidParam,
+                             "containers holds a value that is not a name");
+            Text container = item.asString();
+            if (container.find_first_of("/\\") != Text::npos ||
+                ap::globber::containsWildcard(container))
+                return APERR(Ec::InvalidParam,
+                             "A container is one name, not a path or a "
+                             "pattern:",
+                             container);
+            if (!blobConfig.lists(container))
+                blobConfig.containers.push_back(_mv(container));
+        }
+
+        // A deleted resource is never reached: nothing more to check
+        if (blobConfig.deleted) return {};
+
+        if (blobConfig.containers.empty())
+            return APERR(Ec::InvalidParam,
+                         "Missing the containers this node reaches (its "
+                         "connection must allow each)");
+
+        // Step 3: every path starts with a container the node lists, so no
+        // request leaves for one its connection was never asked to allow
+        const auto checkPath = localfcn(TextView path)->Error {
+            if (path.empty()) return {};
+            Path within{path};
+            Text container = within[0];
+            if (ap::globber::containsWildcard(container))
+                return APERR(
+                    Ec::InvalidParam,
+                    "A path names its container, not a pattern:", path);
+            if (!blobConfig.lists(container))
+                return APERR(Ec::InvalidParam, "The path", path,
+                             "starts with the container", container,
+                             "which containers does not list");
+            return {};
+        };
+        if (serviceConfig.serviceMode == SERVICE_MODE::SOURCE) {
+            for (const auto &item : service["include"]) {
+                // A path string (the server's form) or {path} (older pipes)
+                const auto include = ap::file::Selections::selectionItem(item);
+                Text path;
+                if (auto ccode = include.lookupAssign("path", path))
+                    return ccode;
+                if (auto ccode = checkPath(path)) return ccode;
+            }
+        } else if (serviceConfig.serviceMode == SERVICE_MODE::TARGET) {
+            // storePath[0] is the container written to
+            if (!serviceConfig.storePath.empty()) {
+                Path container{serviceConfig.storePath.front()};
+                if (auto ccode = checkPath(container.gen())) return ccode;
+            }
+        }
 
         // Done
         return {};
@@ -217,6 +264,12 @@ public:
 
 private:
     inline void setupSslOptions() noexcept(false);
+
+    //-----------------------------------------------------------------
+    /// The Blob client's options for the egress proxy
+    //-----------------------------------------------------------------
+    static ErrorOr<Azure::Storage::Blobs::BlobClientOptions> clientOptions(
+        const egress::NodeCredential &credential) noexcept;
 
     //-----------------------------------------------------------------
     /// Update client and return path info

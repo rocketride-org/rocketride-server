@@ -68,7 +68,8 @@
 	"description": [
 		"A source component that reads data from Azure blobs. It enables ",
 		"ingestion of files and documents stored in Azure for further processing within ",
-		"the pipeline. Configurable with Azure credentials and blob settings, the ",
+		"the pipeline. It reaches the storage account through an Azure Blob Storage ",
+		"connection and the egress proxy, holding no key itself; the ",
 		"component supports secure and scalable access to cloud-hosted data across ",
 		"various formats."
 	],
@@ -105,28 +106,24 @@
 	],
 	//
 	// Optional:
-	//		Local property definitions. The account credentials live in the
-	//		"parameters" group, which is where the C++ node reads them; the
-	//		account key is a secret the account variable supplies.
+	//		Local property definitions. The storage account, its endpoint and
+	//		its key are the azure_blob connection's (Settings > Agent
+	//		Connections), never the node's: the node keeps the account label
+	//		its paths start with (in the "parameters" group, where the C++
+	//		node reads it) and the containers it reaches, its credential scope.
 	//
 	"propertyDefinitions": {
-		"azure.accountName": {
+		"azure.account": {
 			"type": "string",
-			"title": "Account name",
-			"description": "The Azure storage account name."
+			"title": "Account label",
+			"description": "The name this node's object paths start with (/<account>/<container>/...). A label only: the storage account itself, its endpoint and its key are the Azure Blob Storage connection's.",
+			"required": true
 		},
-		"azure.accountKey": {
-			"type": "string",
-			"title": "Account key",
-			"description": "The Azure storage account key.",
-			"secret": true,
-			"env": "ROCKETRIDE_AZURE_ACCOUNTKEY"
-		},
-		"azure.endpointSuffix": {
-			"type": "string",
-			"title": "Endpoint suffix",
-			"description": "Host suffix the account name is prefixed to.",
-			"default": "blob.core.windows.net"
+		"azure.containers": {
+			"type": "array",
+			"title": "Containers",
+			"description": "The containers this node reads. Each include path starts with one of them, and the node's Azure Blob Storage connection must allow each.",
+			"item": { "name": "container", "type": "string", "title": "Container" }
 		}
 	},
 	//
@@ -140,11 +137,10 @@
 		{
 			"name": "parameters",
 			"properties": [
-				"azure.accountName",
-				"azure.accountKey",
-				"azure.endpointSuffix"
+				"azure.account"
 			]
 		},
+		"azure.containers",
 		{
 			"name": "include",
 			"type": "array",
@@ -158,11 +154,50 @@
 			"item": "Pipe.exclude.path"
 		}
 	],
+	//
+	// Optional:
+	//		The connection this node reaches Azure Blob Storage with: a keyring
+	//		connection of the shared "azure_blob" type
+	//		(core/services.credentials.json), which holds the account's
+	//		endpoint, name and key and the containers it may reach. Every
+	//		request goes to the egress proxy, which signs it with the key
+	//		(Shared Key); the node holds no key. The containers are the node's
+	//		scope, so they are configuration, and the connection must list
+	//		each.
+	//
+	"credentials": {
+		"type": "azure_blob",
+		"scopes": [{ "field": "containers" }]
+	},
 	"legacy": {
 		"profiles": {},
+		// The account name is the label the paths start with now; the key and
+		// the endpoint suffix are the connection's
+		"renamed": {
+			"accountName": "parameters.account"
+		},
 		"dropped": [
+			"accountKey",
+			"endpointSuffix",
 			"exclude.path",
 			"include.path"
-		]
+		],
+		// Where the pipe's requests went is named, so its connection is chosen for that account
+		"warn": [
+			{
+				"key": "parameters.accountName",
+				"message": "this pipe used the storage account {value}: choose an Azure Blob Storage connection for that account in Settings > Agent Connections (the name stays as the account label its paths start with)"
+			},
+			{
+				"key": "parameters.endpointSuffix",
+				"message": "this pipe used the endpoint suffix {value}: choose an Azure Blob Storage connection whose endpoint is https://<account>.{value}"
+			}
+		],
+		// The containers a saved pipe reads are the first segments of its include paths
+		"scopeFromPaths": {
+			"field": "containers",
+			"from": "include",
+			"message": "this pipe reads the containers {value}, the first segment of its include paths: its Azure Blob Storage connection must allow each"
+		}
 	}
 }
