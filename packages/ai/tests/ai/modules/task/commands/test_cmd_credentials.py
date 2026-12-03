@@ -1614,6 +1614,64 @@ async def test_create_is_refused_when_the_session_changes_during_the_role_check(
     assert keyring.created == []
 
 
+@pytest.mark.asyncio
+async def test_create_writes_nothing_when_the_session_changes_while_the_flow_checks_the_key(keyring, monkeypatch):
+    # The flow's key check runs on a worker thread after the role check: a
+    # session that changes while it runs adds nothing (CodeRabbit on #3675)
+    conn = _conn()
+    checked = []
+
+    async def check_then_sign_in_again(kind, secrets):
+        checked.append(kind)
+        conn._account_info = _info(user='user-2')
+
+    monkeypatch.setattr(cmd_credentials, '_check_flow_secret', check_then_sign_in_again)
+    with pytest.raises(PermissionError) as refused:
+        await _call(conn, 'create', **_create_args())
+    assert str(refused.value) == SESSION_CHANGED
+    assert checked == ['qdrant'] and keyring.created == []
+
+
+@pytest.mark.asyncio
+async def test_create_writes_once_the_flow_has_checked_the_key_for_an_unchanged_session(keyring, monkeypatch):
+    checked = []
+
+    async def check(kind, secrets):
+        checked.append(kind)
+
+    monkeypatch.setattr(cmd_credentials, '_check_flow_secret', check)
+    await _call(_conn(), 'create', **_create_args())
+    assert checked == ['qdrant'] and len(keyring.created) == 1
+
+
+@pytest.mark.asyncio
+async def test_update_parses_no_key_when_the_session_changes_while_the_row_is_looked_up(keyring, monkeypatch):
+    # The row lookup authorizes against the session taken before it: one that
+    # changes meanwhile has no key parsed and changes nothing (CodeRabbit on #3675)
+    conn = _conn()
+    checked = []
+    changeable = conn._credentials_changeable
+
+    async def look_up_then_sign_in_again(*args, **kwargs):
+        row = await changeable(*args, **kwargs)
+        conn._account_info = _info(user='user-2')
+        return row
+
+    async def check(kind, secrets):
+        checked.append(kind)
+
+    monkeypatch.setattr(conn, '_credentials_changeable', look_up_then_sign_in_again)
+    monkeypatch.setattr(cmd_credentials, '_check_flow_secret', check)
+    with pytest.raises(PermissionError) as refused:
+        await _call(conn, 'update', credentialId='own', secretFields={'apikey': 'rotated-key-value'})
+    assert str(refused.value) == NOT_YOURS_TO_CHANGE
+    assert checked == [] and keyring.updated == []
+
+    # an unchanged session: the key is checked, then the row changed
+    await _call(_conn(), 'update', credentialId='own', secretFields={'apikey': 'rotated-key-value'})
+    assert checked == ['qdrant'] and len(keyring.updated) == 1
+
+
 # =============================================================================
 # TEST
 # =============================================================================

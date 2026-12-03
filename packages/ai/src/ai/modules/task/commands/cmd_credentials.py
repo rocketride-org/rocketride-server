@@ -674,6 +674,33 @@ def _check_declared(
             raise _refuse('fields', problem)
 
 
+async def _check_flow_secret(kind: str, secrets: Optional[Mapping[str, Any]]) -> None:
+    """
+    Refuse secret fields the type's token flow could never mint with (a service account's key file).
+
+    A type whose token flow reads its secret's structure refuses one it could
+    never mint with here, not at every request. Asked once the caller is
+    known to be allowed the change (a key is never parsed for a caller who
+    may not save it), and on a worker thread: reading a key takes some CPU,
+    and the server's loop is not the place for it.
+
+    Args:
+        kind: The credential type.
+        secrets: The secret fields given, by path, or None when not given.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` naming ``secretFields`` and the
+            rule, never a value.
+    """
+    served = credential_types().get(kind)
+    flow = served.token_flow if served is not None else None
+    if secrets is None or flow is None:
+        return
+    problem = await asyncio.to_thread(flow.check, secrets)
+    if problem:
+        raise _refuse('secretFields', f"A {kind} connection's {problem}")
+
+
 def _split_scopes(kind: str, fields: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[List[str]]]:
     """
     A request's fields apart from the scopes among them, for a type with scopes.
@@ -1492,6 +1519,14 @@ class CredentialsCommands(DAPConn):
         if not self._credentials_acts_for(caller):
             raise PermissionError(SESSION_CHANGED)
 
+        # A secret the type's token flow reads (a key file), checked once the
+        # caller may add it: never parsed for a caller who may not
+        await _check_flow_secret(kind, secrets)
+        # The key check awaited on a worker thread: the write goes ahead only
+        # while the session is still the caller's
+        if not self._credentials_acts_for(caller):
+            raise PermissionError(SESSION_CHANGED)
+
         # Step 4: add it, to a keyring that can add credentials
         backend = _admin('add', 'create')
         try:
@@ -1630,11 +1665,15 @@ class CredentialsCommands(DAPConn):
         backend = _admin('change', 'list', 'update')
         reach = await self._credentials_reach(caller)
         row = await self._credentials_changeable(backend, reach, row_id)
+        # The row lookup awaited: no key is parsed for a session that is no longer the caller's
+        if not self._credentials_acts_for(caller):
+            raise PermissionError(NOT_YOURS_TO_CHANGE)
 
         # Only fields its type declares, under their paths: new fields or
         # secret fields replace those held, so each holds the required ones;
         # one not given is kept. A scoped type's scopes are the row's, not a field
         _check_declared(row.provider, changes.get('fields'), secrets, field='credentialId')
+        await _check_flow_secret(row.provider, secrets)
         if 'fields' in changes:
             changes['fields'], scopes = _split_scopes(row.provider, changes['fields'])
             if scopes is not None:
