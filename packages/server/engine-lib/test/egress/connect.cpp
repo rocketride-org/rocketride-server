@@ -1,0 +1,330 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+// =============================================================================
+
+//-----------------------------------------------------------------------------
+// The egress CONNECT client (E5, Status's decision D5): a pre-authenticated
+// URL reached through the proxy's open-egress listener. The stand-in plays
+// the listener and, once it answers the CONNECT, the destination behind it,
+// so a test sees both what the proxy got and what the destination got.
+//-----------------------------------------------------------------------------
+
+#include "test.h"
+#include "egress/standin.hpp"
+
+namespace {
+
+/// The engine's token, which only the CONNECT may carry
+_const TextView TunnelToken = "SENTINEL-TUNNEL-TOKEN-71c2"_tv;
+
+/// The secret a pre-authenticated URL carries in its query
+_const TextView TunnelSecret = "SENTINEL-TEMPAUTH-3e9d"_tv;
+
+/// The label the node's credential names
+_const TextView TunnelLabel = "0123456789abcdef0123456789abcdef~sharepoint_1~"_tv;
+
+/// Installs a proxy whose CONNECT listener is the stand-in
+void tunnelInstall(int connectPort) {
+    egress::uninstall();
+    auto section = json::parse(
+        _ts(R"({"egress": {"runtime": "spawn", "host": "127.0.0.1",
+                           "ports": {"http": 7480, "connect": )",
+            connectPort, R"(}, "token": ")", TunnelToken, R"("}})"));
+    REQUIRE_NO_ERROR(section);
+    REQUIRE_NO_ERROR(egress::install(*section));
+}
+
+/// The node's credential, as nodeCredential gives it
+egress::NodeCredential tunnelCredential() {
+    egress::NodeCredential credential;
+    credential.url = "http://127.0.0.1:7480/h/microsoft";
+    credential.label = TunnelLabel;
+    credential.token = TunnelToken;
+    credential.scheme = "http";
+    return credential;
+}
+
+/// A pre-authenticated URL on the stand-in, its secret in the query
+Text tunnelUrl(const test::StandInProxy &proxy, TextView path) {
+    return proxy.url(_ts(path, "?tempauth=", TunnelSecret));
+}
+
+/// The proxy's headers and every credential: none may reach the destination
+void requireNoCredentials(const test::StandInRequest &request) {
+    for (auto name : {"authorization", "proxy-authorization",
+                      egress::CredentialHeader, egress::EngineHeader})
+        REQUIRE(!request.has(name));
+    for (const auto &[name, value] : request.headers)
+        REQUIRE(value.find(TunnelToken) == Text::npos);
+}
+
+}  // namespace
+
+TEST_CASE("egress::connectGet") {
+    test::StandInProxy proxy{[](const test::StandInRequest &request) {
+        if (request.method == "CONNECT") return test::StandInReply{};
+        return test::StandInReply{206, {{"Content-Range", "bytes 0-4/11"}},
+                                  "hello"};
+    }};
+    REQUIRE(proxy);
+    tunnelInstall(proxy.port());
+
+    SECTION("the label and the token ride the CONNECT, and only the CONNECT") {
+        Text received;
+        auto response = egress::connectGet(
+            tunnelCredential(), tunnelUrl(proxy, "/download/file.bin"),
+            [&](InputData data) -> Error {
+                received.append(TextView{_reCast<const char *>(data.data()),
+                                         data.size()});
+                return {};
+            },
+            {{"Range", "bytes=0-4"}});
+        REQUIRE_NO_ERROR(response);
+        REQUIRE(response->status == 206);
+        REQUIRE(response->headers["content-range"] == "bytes 0-4/11");
+        REQUIRE(received == "hello");
+        REQUIRE(response->body.empty());
+
+        auto requests = proxy.requests();
+        REQUIRE(requests.size() == 2);
+
+        // The CONNECT: to the destination's host:port, with the proxy's headers
+        const auto &tunnel = requests[0];
+        REQUIRE(tunnel.method == "CONNECT");
+        REQUIRE(!tunnel.tunnelled);
+        REQUIRE(tunnel.target == _ts("127.0.0.1:", proxy.port()));
+        REQUIRE(tunnel.header("proxy-authorization") ==
+                _ts("Bearer ", TunnelLabel));
+        REQUIRE(tunnel.header(egress::EngineHeader) == TunnelToken);
+        REQUIRE(!tunnel.has(egress::CredentialHeader));
+        REQUIRE(!tunnel.has("authorization"));
+        // The CONNECT never carries the URL's path or query
+        REQUIRE(tunnel.target.find(TunnelSecret) == Text::npos);
+
+        // The request inside the tunnel: its own headers, no credential
+        const auto &get = requests[1];
+        REQUIRE(get.tunnelled);
+        REQUIRE(get.method == "GET");
+        REQUIRE(get.path == "/download/file.bin");
+        REQUIRE(get.params()["tempauth"] == TunnelSecret);
+        REQUIRE(get.header("range") == "bytes=0-4");
+        requireNoCredentials(get);
+    }
+
+    SECTION("the engine's HTTPS_PROXY, HTTP_PROXY and NO_PROXY are ignored") {
+        // The engine's environment points at the listener for other
+        // clients; this one always takes its own tunnel
+        auto setEnv = [](const char *name, const char *value) {
+#if ROCKETRIDE_PLAT_WIN
+            _putenv_s(name, value);
+#else
+            if (*value)
+                setenv(name, value, 1);
+            else
+                unsetenv(name);
+#endif
+        };
+        setEnv("NO_PROXY", "*");
+        setEnv("HTTP_PROXY", "http://127.0.0.1:9");
+        setEnv("HTTPS_PROXY", "http://127.0.0.1:9");
+        auto response = egress::connectGet(
+            tunnelCredential(), tunnelUrl(proxy, "/download/file.bin"),
+            [](InputData) -> Error { return {}; });
+        setEnv("NO_PROXY", "");
+        setEnv("HTTP_PROXY", "");
+        setEnv("HTTPS_PROXY", "");
+        REQUIRE_NO_ERROR(response);
+        auto requests = proxy.requests();
+        REQUIRE(requests.size() == 2);
+        REQUIRE(requests[0].method == "CONNECT");
+    }
+
+    SECTION("a reply that is not 2xx is kept, and the sink never sees it") {
+        proxy.reply([](const test::StandInRequest &request) {
+            if (request.method == "CONNECT") return test::StandInReply{};
+            return test::StandInReply{
+                404, {{"Content-Type", "application/json"}}, R"({"error": "gone"})"};
+        });
+        bool sunk = false;
+        auto response = egress::connectGet(
+            tunnelCredential(), tunnelUrl(proxy, "/download/missing.bin"),
+            [&](InputData) -> Error {
+                sunk = true;
+                return {};
+            });
+        REQUIRE_NO_ERROR(response);
+        REQUIRE(response->status == 404);
+        REQUIRE(response->body == R"({"error": "gone"})");
+        REQUIRE(!sunk);
+    }
+
+    SECTION("a redirect is not followed") {
+        proxy.reply([&](const test::StandInRequest &request) {
+            if (request.method == "CONNECT") return test::StandInReply{};
+            return test::StandInReply{
+                302, {{"Location", proxy.url("/elsewhere")}}, ""};
+        });
+        auto response = egress::connectGet(
+            tunnelCredential(), tunnelUrl(proxy, "/download/file.bin"),
+            [](InputData) -> Error { return {}; });
+        REQUIRE_NO_ERROR(response);
+        REQUIRE(response->status == 302);
+        REQUIRE(proxy.requests().size() == 2);
+    }
+
+    SECTION("the sink's error stops the transfer and is returned") {
+        auto response = egress::connectGet(
+            tunnelCredential(), tunnelUrl(proxy, "/download/file.bin"),
+            [](InputData) -> Error {
+                return APERR(Ec::Cancelled, "stopped by the sink");
+            });
+        REQUIRE(!response);
+        REQUIRE(response.ccode() == Ec::Cancelled);
+    }
+
+    egress::uninstall();
+}
+
+TEST_CASE("egress::connectPut") {
+    test::StandInProxy proxy{[](const test::StandInRequest &request) {
+        if (request.method == "CONNECT") return test::StandInReply{};
+        return test::StandInReply{
+            202, {{"Content-Type", "application/json"}},
+            R"({"nextExpectedRanges": ["4-"]})"};
+    }};
+    REQUIRE(proxy);
+    tunnelInstall(proxy.port());
+
+    SECTION("the body goes through the tunnel; the reply comes back") {
+        Text part = "part";
+        auto response = egress::connectPut(
+            tunnelCredential(), tunnelUrl(proxy, "/upload/session"),
+            InputData{part},
+            {{"Content-Range", "bytes 0-3/8"}, {"Content-Type", "text/plain"}});
+        REQUIRE_NO_ERROR(response);
+        REQUIRE(response->status == 202);
+        REQUIRE(response->body == R"({"nextExpectedRanges": ["4-"]})");
+
+        auto requests = proxy.requests();
+        REQUIRE(requests.size() == 2);
+        REQUIRE(requests[0].method == "CONNECT");
+        REQUIRE(requests[0].header("proxy-authorization") ==
+                _ts("Bearer ", TunnelLabel));
+        REQUIRE(requests[0].header(egress::EngineHeader) == TunnelToken);
+
+        const auto &put = requests[1];
+        REQUIRE(put.tunnelled);
+        REQUIRE(put.method == "PUT");
+        REQUIRE(put.path == "/upload/session");
+        REQUIRE(put.body == "part");
+        REQUIRE(put.header("content-length") == "4");
+        REQUIRE(put.header("content-range") == "bytes 0-3/8");
+        REQUIRE(!put.has("expect"));
+        requireNoCredentials(put);
+    }
+
+    egress::uninstall();
+}
+
+TEST_CASE("egress: the CONNECT client fails closed") {
+    test::StandInProxy proxy;
+    REQUIRE(proxy);
+    auto discard = [](InputData) -> Error { return {}; };
+
+    SECTION("a refused tunnel names the host, never the token or the URL's secret") {
+        tunnelInstall(proxy.port());
+        for (int status : {403, 407}) {
+            proxy.clear();
+            proxy.reply([status](const test::StandInRequest &) {
+                return test::StandInReply{
+                    status, {{"Content-Type", "application/json"}},
+                    R"({"error": "egress_refused"})"};
+            });
+            auto response = egress::connectGet(
+                tunnelCredential(), tunnelUrl(proxy, "/download/file.bin"),
+                discard);
+            REQUIRE(!response);
+            REQUIRE(response.ccode() == Ec::AccessDenied);
+            auto message = _ts(response.ccode());
+            REQUIRE(message.find("127.0.0.1") != Text::npos);
+            REQUIRE(message.find(_ts(status)) != Text::npos);
+            REQUIRE(message.find(TunnelToken) == Text::npos);
+            REQUIRE(message.find(TunnelSecret) == Text::npos);
+            // Only the CONNECT arrived: nothing reached a destination
+            auto requests = proxy.requests();
+            REQUIRE(requests.size() == 1);
+            REQUIRE(requests[0].method == "CONNECT");
+        }
+    }
+
+    SECTION("a credential or the proxy's headers are never set by the caller") {
+        tunnelInstall(proxy.port());
+        for (auto name : {"Authorization", "proxy-authorization", "Host",
+                          egress::CredentialHeader, egress::EngineHeader}) {
+            auto response = egress::connectGet(
+                tunnelCredential(), tunnelUrl(proxy, "/download/file.bin"),
+                discard, {{name, "x"}});
+            REQUIRE(!response);
+        }
+        // A line break cannot smuggle one in either
+        REQUIRE(!egress::connectGet(
+            tunnelCredential(), tunnelUrl(proxy, "/download/file.bin"), discard,
+            {{"Range", "bytes=0-4\r\nAuthorization: Bearer x"}}));
+        REQUIRE(proxy.requests().empty());
+    }
+
+    SECTION("no proxy, no CONNECT listener, no label: nothing is sent") {
+        egress::uninstall();
+        REQUIRE(!egress::connectGet(tunnelCredential(),
+                                    tunnelUrl(proxy, "/download/file.bin"),
+                                    discard));
+
+        auto section = json::parse(
+            _ts(R"({"egress": {"runtime": "spawn", "host": "127.0.0.1",
+                               "ports": {"http": 7480}, "token": ")",
+                TunnelToken, R"("}})"));
+        REQUIRE_NO_ERROR(section);
+        REQUIRE_NO_ERROR(egress::install(*section));
+        auto noListener = egress::connectGet(
+            tunnelCredential(), tunnelUrl(proxy, "/download/file.bin"), discard);
+        REQUIRE(!noListener);
+        REQUIRE(_ts(noListener.ccode()).find("CONNECT listener") != Text::npos);
+
+        tunnelInstall(proxy.port());
+        auto unlabelled = tunnelCredential();
+        unlabelled.label.clear();
+        REQUIRE(!egress::connectGet(unlabelled,
+                                    tunnelUrl(proxy, "/download/file.bin"),
+                                    discard));
+        REQUIRE(proxy.requests().empty());
+    }
+
+    SECTION("only http and https URLs") {
+        tunnelInstall(proxy.port());
+        REQUIRE(!egress::connectGet(tunnelCredential(), "ftp://127.0.0.1/file",
+                                    discard));
+        REQUIRE(!egress::connectGet(tunnelCredential(), "not a url", discard));
+        REQUIRE(proxy.requests().empty());
+    }
+
+    egress::uninstall();
+}

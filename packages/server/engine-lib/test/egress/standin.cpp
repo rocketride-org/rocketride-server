@@ -1,0 +1,243 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+// =============================================================================
+
+//-----------------------------------------------------------------------------
+// The stand-in proxy's own smoke test: it serves the requests the S3 and
+// Azure Blob nodes send the relay (E5 T2, T3), any method, an XML or empty
+// reply, a chosen status, a chunked body, and records what came. The client
+// here is libcurl, sending what the SDKs send on the wire.
+//-----------------------------------------------------------------------------
+
+#include "test.h"
+#include "egress/standin.hpp"
+
+#include <curl/curl.h>
+
+namespace {
+
+/// What a request sent with standInSend got back
+struct StandInResult {
+    long status = 0;
+    Text body;
+};
+
+/// Collects a reply's body
+size_t standInCollect(char *data, size_t size, size_t count, void *user) {
+    static_cast<Text *>(user)->append(TextView{data, size * count});
+    return size * count;
+}
+
+/// Hands out a request body in pieces of at most 3 bytes, so an upload of
+/// unknown length goes chunked over several chunks
+struct StandInChunks {
+    TextView left;
+};
+size_t standInChunk(char *buffer, size_t size, size_t count, void *user) {
+    auto &chunks = *static_cast<StandInChunks *>(user);
+    auto length = std::min({size * count, chunks.left.size(), size_t{3}});
+    std::memcpy(buffer, chunks.left.data(), length);
+    chunks.left.remove_prefix(length);
+    return length;
+}
+
+/// Sends one request with libcurl, straight to the stand-in (no proxy)
+StandInResult standInSend(TextView method, const Text &url,
+                          std::vector<Text> headers = {}, TextView body = {},
+                          bool chunked = false) {
+    StandInResult result;
+    CURL *easy = curl_easy_init();
+    REQUIRE(easy);
+
+    curl_slist *list = nullptr;
+    if (chunked) headers.push_back("Transfer-Encoding: chunked");
+    headers.push_back("Expect:");
+    for (const auto &header : headers)
+        list = curl_slist_append(list, header.c_str());
+
+    const Text methodText{method};
+    StandInChunks chunks{body};
+    curl_easy_setopt(easy, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(easy, CURLOPT_PROXY, "");
+    curl_easy_setopt(easy, CURLOPT_HTTPHEADER, list);
+    curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, standInCollect);
+    curl_easy_setopt(easy, CURLOPT_WRITEDATA, &result.body);
+    if (method == "HEAD") {
+        curl_easy_setopt(easy, CURLOPT_NOBODY, 1L);
+    } else if (method == "PUT") {
+        curl_easy_setopt(easy, CURLOPT_UPLOAD, 1L);
+        curl_easy_setopt(easy, CURLOPT_READFUNCTION, standInChunk);
+        curl_easy_setopt(easy, CURLOPT_READDATA, &chunks);
+        if (!chunked)
+            curl_easy_setopt(easy, CURLOPT_INFILESIZE_LARGE,
+                             (curl_off_t)body.size());
+    } else if (method != "GET") {
+        curl_easy_setopt(easy, CURLOPT_CUSTOMREQUEST, methodText.c_str());
+        if (!body.empty()) {
+            curl_easy_setopt(easy, CURLOPT_POSTFIELDS, body.data());
+            curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE, (long)body.size());
+        }
+    }
+
+    auto code = curl_easy_perform(easy);
+    curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &result.status);
+    curl_slist_free_all(list);
+    curl_easy_cleanup(easy);
+    REQUIRE(code == CURLE_OK);
+    return result;
+}
+
+/// An S3 ListObjectsV2 reply
+_const TextView ListBucketResult =
+    R"(<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>reports</Name><Prefix>2026/</Prefix><KeyCount>1</KeyCount><Contents><Key>2026/q4.csv</Key><Size>5</Size></Contents></ListBucketResult>)"_tv;
+
+/// An Azure List Blobs reply
+_const TextView EnumerationResults =
+    R"(<?xml version="1.0" encoding="utf-8"?>
+<EnumerationResults ContainerName="docs"><Blobs><Blob><Name>a.txt</Name></Blob></Blobs></EnumerationResults>)"_tv;
+
+}  // namespace
+
+TEST_CASE("egress: the stand-in proxy serves S3-style requests") {
+    test::StandInProxy proxy{[](const test::StandInRequest &request) {
+        // The bucket root lists; ListBuckets (GET /) is refused, as the
+        // proxy's s3 rules refuse it
+        if (request.path == "/h/s3/")
+            return test::StandInReply{
+                403, {{"Content-Type", "application/json"}},
+                R"({"error": "request_not_allowed"})"};
+        if (request.method == "GET" && request.path == "/h/s3/reports")
+            return test::StandInReply{
+                200, {{"Content-Type", "application/xml"}}, Text{ListBucketResult}};
+        if (request.method == "HEAD")
+            return test::StandInReply{
+                200, {{"Content-Length", "5"}, {"ETag", "\"abc\""}}, ""};
+        if (request.method == "DELETE") return test::StandInReply{204, {}, ""};
+        return test::StandInReply{200, {{"ETag", "\"abc\""}}, ""};
+    }};
+    REQUIRE(proxy);
+
+    // ListObjectsV2, the label and token where the proxy reads them
+    auto list = standInSend(
+        "GET", proxy.url("/h/s3/reports?list-type=2&prefix=2026%2F&delimiter=%2F"),
+        {"Authorization: AWS4-HMAC-SHA256 Credential=label/20261202/us-east-1/s3/aws4_request",
+         "x-amz-security-token: engine-token",
+         "x-amz-content-sha256: UNSIGNED-PAYLOAD"});
+    REQUIRE(list.status == 200);
+    REQUIRE(list.body == ListBucketResult);
+
+    // PutObject with a length, HeadObject, DeleteObject, ListBuckets
+    REQUIRE(standInSend("PUT", proxy.url("/h/s3/reports/2026/q4.csv"),
+                        {"Content-Type: text/csv"}, "a,b\n1")
+                .status == 200);
+    REQUIRE(standInSend("HEAD", proxy.url("/h/s3/reports/2026/q4.csv")).status ==
+            200);
+    REQUIRE(standInSend("DELETE", proxy.url("/h/s3/reports/2026/q4.csv")).status ==
+            204);
+    auto buckets = standInSend("GET", proxy.url("/h/s3/"));
+    REQUIRE(buckets.status == 403);
+    REQUIRE(buckets.body == R"({"error": "request_not_allowed"})");
+
+    // What it recorded
+    auto requests = proxy.requests();
+    REQUIRE(requests.size() == 5);
+
+    REQUIRE(requests[0].method == "GET");
+    REQUIRE(requests[0].path == "/h/s3/reports");
+    auto params = requests[0].params();
+    REQUIRE(params["list-type"] == "2");
+    REQUIRE(params["prefix"] == "2026%2F");
+    REQUIRE(params["delimiter"] == "%2F");
+    REQUIRE(requests[0].header("x-amz-security-token") == "engine-token");
+    REQUIRE(requests[0].header("x-amz-content-sha256") == "UNSIGNED-PAYLOAD");
+    REQUIRE(requests[0].header("authorization").find("Credential=label/") !=
+            Text::npos);
+
+    REQUIRE(requests[1].method == "PUT");
+    REQUIRE(requests[1].path == "/h/s3/reports/2026/q4.csv");
+    REQUIRE(requests[1].body == "a,b\n1");
+    REQUIRE(requests[1].header("content-length") == "5");
+
+    REQUIRE(requests[2].method == "HEAD");
+    REQUIRE(requests[3].method == "DELETE");
+    REQUIRE(requests[4].path == "/h/s3/");
+    for (const auto &request : requests) REQUIRE(!request.tunnelled);
+}
+
+TEST_CASE("egress: the stand-in proxy serves Azure-style requests") {
+    test::StandInProxy proxy{[](const test::StandInRequest &request) {
+        auto params = request.params();
+        if (request.method == "GET" && params["comp"] == "list")
+            return test::StandInReply{
+                200, {{"Content-Type", "application/xml"}, {"x-ms-version", "2026-06-06"}},
+                Text{EnumerationResults}};
+        if (request.method == "PUT") return test::StandInReply{201, {}, ""};
+        return test::StandInReply{200, {}, ""};
+    }};
+    REQUIRE(proxy);
+
+    const std::vector<Text> headers{"x-rr-credential: label",
+                                    "x-rr-engine: engine-token",
+                                    "x-ms-version: 2026-06-06"};
+
+    // ListBlobsByHierarchy, StageBlock (chunked, as a stream of unknown
+    // length goes), CommitBlockList
+    auto list = standInSend(
+        "GET",
+        proxy.url("/h/azure_blob/docs?restype=container&comp=list&prefix=a&delimiter=%2F"),
+        headers);
+    REQUIRE(list.status == 200);
+    REQUIRE(list.body == EnumerationResults);
+    REQUIRE(standInSend("PUT",
+                        proxy.url("/h/azure_blob/docs/a.txt?comp=block&blockid=YmxvY2sx"),
+                        headers, "hello, blob", true)
+                .status == 201);
+    REQUIRE(standInSend("PUT", proxy.url("/h/azure_blob/docs/a.txt?comp=blocklist"),
+                        headers,
+                        R"(<?xml version="1.0" encoding="utf-8"?><BlockList><Latest>YmxvY2sx</Latest></BlockList>)")
+                .status == 201);
+
+    auto requests = proxy.requests();
+    REQUIRE(requests.size() == 3);
+    for (const auto &request : requests) {
+        REQUIRE(request.header("x-rr-credential") == "label");
+        REQUIRE(request.header("x-rr-engine") == "engine-token");
+        REQUIRE(request.header("x-ms-version") == "2026-06-06");
+    }
+    REQUIRE(requests[0].path == "/h/azure_blob/docs");
+    REQUIRE(requests[0].params()["restype"] == "container");
+    REQUIRE(requests[1].params()["blockid"] == "YmxvY2sx");
+    REQUIRE(requests[1].header("transfer-encoding") == "chunked");
+    REQUIRE(requests[1].body == "hello, blob");
+    REQUIRE(requests[2].body.find("<Latest>YmxvY2sx</Latest>") != Text::npos);
+
+    // clear() forgets them; reply() changes the answer from now on
+    proxy.clear();
+    proxy.reply([](const test::StandInRequest &) {
+        return test::StandInReply{503, {{"Retry-After", "1"}}, "busy"};
+    });
+    auto busy = standInSend("GET", proxy.url("/h/azure_blob/docs/a.txt"), headers);
+    REQUIRE(busy.status == 503);
+    REQUIRE(busy.body == "busy");
+    REQUIRE(proxy.requests().size() == 1);
+}

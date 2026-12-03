@@ -251,6 +251,104 @@ TEST_CASE("egress::credential matches ai.egress.client.credential") {
     }
 }
 
+TEST_CASE("egress: the proxy's header names") {
+    // The same as ai.egress.http_relay's, and lower case, as the proxy reads them
+    REQUIRE(TextView{egress::CredentialHeader} == "x-rr-credential");
+    REQUIRE(TextView{egress::EngineHeader} == "x-rr-engine");
+    REQUIRE(TextView{egress::CredentialKey} == "credential");
+}
+
+TEST_CASE("egress::nodeCredential") {
+    egress::uninstall();
+
+    // A node's service config holding the resolved value the server wrote
+    auto configWith = [](TextView credential) {
+        store::IServiceConfig config;
+        config.serviceConfig = parse(
+            _ts(R"({"name": "objstore_1", "parameters": {}, "credential": )",
+                credential, "}"));
+        return config;
+    };
+    const auto value =
+        _ts(R"({"control": ")", Control,
+            R"(", "node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3", "scopes": ["write", "read"]})");
+
+    SECTION("the URL, the label, the token and the hop's TLS settings") {
+        json::Value task;
+        task["egress"] = spawnSection();
+        REQUIRE_NO_ERROR(egress::install(task));
+
+        auto credential = egress::nodeCredential(configWith(value));
+        REQUIRE_NO_ERROR(credential);
+        REQUIRE(credential->url == "http://127.0.0.1:7480/h/s3");
+        REQUIRE(credential->label == _ts(Hex, "~objstore_1~read.write"));
+        REQUIRE(credential->token == Sentinel);
+        REQUIRE(credential->ca.empty());
+        REQUIRE(credential->scheme == "http");
+
+        // Scopes asked for win over the node's own, as for credential()
+        auto asked = egress::nodeCredential(configWith(value), {"read"});
+        REQUIRE_NO_ERROR(asked);
+        REQUIRE(asked->label == _ts(Hex, "~objstore_1~read"));
+    }
+
+    SECTION("k8s: the CA bundle, and https on the hop") {
+        REQUIRE_NO_ERROR(egress::install(parse(
+            _ts(R"({"egress": {"runtime": "k8s", "host": "proxy.rr", "ports": {"http": 7480},
+                               "ca": "/etc/rocketride/ca.pem", "token": ")",
+                Sentinel, R"("}})"))));
+        auto credential = egress::nodeCredential(configWith(value));
+        REQUIRE_NO_ERROR(credential);
+        REQUIRE(credential->ca == "/etc/rocketride/ca.pem");
+        REQUIRE(credential->scheme == "https");
+    }
+
+    SECTION("fails closed, never naming the token") {
+        json::Value task;
+        task["egress"] = spawnSection();
+        REQUIRE_NO_ERROR(egress::install(task));
+
+        // No credential in the config: null, absent, or no config at all
+        auto refusedAsMissing = [](const store::IServiceConfig &config) {
+            auto credential = egress::nodeCredential(config);
+            REQUIRE(!credential);
+            auto message = _ts(credential.ccode());
+            REQUIRE(message.find("no egress credential") != Text::npos);
+            REQUIRE(message.find(Sentinel) == Text::npos);
+        };
+        refusedAsMissing(configWith("null"));
+        store::IServiceConfig bare;
+        bare.serviceConfig = parse(R"({"name": "objstore_1"})");
+        refusedAsMissing(bare);
+        store::IServiceConfig empty;
+        refusedAsMissing(empty);
+
+        // A value Python refuses is refused (credential()'s own message)
+        REQUIRE(!egress::nodeCredential(configWith(
+            R"({"node": "objstore_1", "url": "http://127.0.0.1:7480/h/s3"})")));
+        REQUIRE(!egress::nodeCredential(configWith(
+            _ts(R"({"control": ")", Control, R"(", "node": "objstore_1"})"))));
+    }
+
+    SECTION("fails closed with no proxy: none named, or one with no token") {
+        // No egress section at all
+        REQUIRE_NO_ERROR(egress::install(parse(R"({"type": "pipeline"})")));
+        auto none = egress::nodeCredential(configWith(value));
+        REQUIRE(!none);
+        REQUIRE(_ts(none.ccode()).find("no egress proxy") != Text::npos);
+
+        // A section with an empty token installs no proxy: the same refusal
+        egress::uninstall();
+        REQUIRE(bool(egress::install(parse(
+            R"({"egress": {"runtime": "spawn", "host": "127.0.0.1", "ports": {}, "token": ""}})"))));
+        auto tokenless = egress::nodeCredential(configWith(value));
+        REQUIRE(!tokenless);
+        REQUIRE(_ts(tokenless.ccode()).find("no egress proxy") != Text::npos);
+    }
+
+    egress::uninstall();
+}
+
 TEST_CASE("egress: no log line carries the token") {
     SECTION("redacted() blanks every secret under egress, and only there") {
         auto task = parse(_ts(R"({"egress": {"runtime": "spawn", "host": "h", "token": ")",
