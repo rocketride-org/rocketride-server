@@ -1499,6 +1499,64 @@ async def test_two_callers_with_a_credential_share_the_engine_and_never_the_key(
 
 
 @pytest.mark.asyncio
+async def test_step_9_exit_two_people_run_on_their_own_and_a_schedule_never_reads_a_persons(
+    catalog, engines, stores, ladder
+):
+    """
+    Step 9's exit (R76): two users on one shared instance each run on their own credentials, and a schedule cannot read a person's.
+
+    The plan's case: a scheduled run of an agent with a node that reads one
+    person's mail. A schedule has no person, so the ladder skips the person
+    rung: a choice only a person made is not chosen for it (refused at
+    start, nothing running), and a team's choice is the one it gets.
+    """
+    from ai.modules.task.task_control import DeploymentRef
+
+    bobs = AccountRef('row-4', 'user', 'qdrant', 'bobs', '', {'url': 'https://b.example.com'}, ALLOWED)
+    ladder.rows[bobs.row_id] = bobs
+    ladder.choose('user', 'user-a', 'store_1', ROW.row_id, key='acme.docBrain')
+    ladder.choose('user', 'user-b', 'store_1', bobs.row_id, key='acme.docBrain')
+    ts = _proxied()
+
+    # Step 1: one published agent, one engine, each person's own connection on their own control
+    a = await _publish(ts, _stored(), user='user-a')
+    b = await _publish(ts, _stored(), user='user-b')
+    assert a.task is b.task
+    assert (a.credentials['store_1'].account, b.credentials['store_1'].account) == (ROW, bobs)
+    assert a.credentials['store_1'].value['control'] != b.credentials['store_1'].value['control']
+
+    # Step 2: the team's schedule, with no person: neither person's choice is its own
+    async def scheduled():
+        return await ts.start_task(
+            {'command': 'execute', 'arguments': {'pipeline': _stored()}},
+            MagicMock(),
+            client_id='',
+            user_id='',
+            team_id='team-1',
+            org_id='org-1',
+            run_kind='deploy',
+            owner_kind='team',
+            rung='team',
+            developer_id='acme',
+            deployment=DeploymentRef(org_id='org-1', team_id='team-1', project_id='docBrain'),
+        )
+
+    running = len(ts._task_control)
+    with pytest.raises(TaskError) as refused:
+        await scheduled()
+    assert refused.value.code == TaskError.AUTH_REQUIRED
+    assert [entry['node'] for entry in refused.value.wire_fields()['missing']] == ['store_1']
+    assert len(ts._task_control) == running
+
+    # Step 3: what the team chose for it is what it reads, never a person's
+    ladder.choose('team', 'team-1', 'store_1', OTHER_ROW.row_id, key='acme.docBrain')
+    control = ts._task_control[(await scheduled())['token']]
+    assert control.credentials['store_1'].account == OTHER_ROW
+    asked = {(call['owner_kind'], call['owner_id']) for call in ladder.named('choice') if call['owner_kind'] == 'user'}
+    assert asked == {('user', 'user-a'), ('user', 'user-b')}
+
+
+@pytest.mark.asyncio
 async def test_two_callers_without_a_credential_still_share_one_key(catalog, engines, stores, keyring):
     ts = _proxied()
     a = await _publish(ts, _pipeline(), user='user-a')
