@@ -124,14 +124,14 @@ class BlandDriver(ToolsBase):
         self,
         *,
         server_name: str,
-        api_key: str,
+        client: Any,
         default_voice: str = 'June',
         max_duration: int = 5,
         record: bool = True,
         language: str = 'en',
     ) -> None:
         self._server_name = (server_name or '').strip() or 'bland'
-        self._api_key = api_key
+        self._client = client
         self._default_voice = default_voice
         self._max_duration = max_duration
         self._record = record
@@ -222,7 +222,7 @@ class BlandDriver(ToolsBase):
             if 'max_duration' in input_obj:
                 max_duration = int(str(input_obj.get('max_duration')).strip())
             return bland_client.make_call(
-                self._api_key,
+                self._client,
                 phone_number=phone_number,
                 task=task,
                 voice=input_obj.get('voice', self._default_voice),
@@ -241,13 +241,13 @@ class BlandDriver(ToolsBase):
             else:
                 wait = bool(raw_wait)
             if wait:
-                return bland_client.get_call_when_complete(self._api_key, call_id)
-            return bland_client.get_call(self._api_key, call_id)
+                return bland_client.get_call_when_complete(self._client, call_id)
+            return bland_client.get_call(self._client, call_id)
 
         if bare_name == 'analyze_call':
             call_id = str(input_obj.get('call_id') or '').strip()
             return bland_client.analyze_call(
-                self._api_key,
+                self._client,
                 call_id,
                 goal=input_obj.get('goal', 'Analyze the phone call'),
                 questions=input_obj.get('questions'),

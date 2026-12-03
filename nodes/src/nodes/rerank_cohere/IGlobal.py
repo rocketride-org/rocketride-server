@@ -30,6 +30,15 @@ from rocketlib import IGlobalBase
 
 
 class IGlobal(IGlobalBase):
+    """
+    The control's Cohere rerank client.
+
+    The node holds no key: its service declares a ``cohere`` credential, so
+    the server resolves the connection its caller's levels chose, and the
+    client reaches Cohere through the egress proxy, which writes the
+    connection's key into each request.
+    """
+
     _reranker = None
 
     def _ensure_dependencies(self):
@@ -43,11 +52,14 @@ class IGlobal(IGlobalBase):
         depends(requirements)
 
     def beginGlobal(self):
-        """Create the rerank client from the resolved config (the API key).
+        """
+        Build the control's rerank client on the node's connection at the egress proxy.
 
-        The schema requires the key, so the client gets a usable config. The
-        model (pinned by a named entry, or the custom one's name), the result
-        count and the score threshold are each call's settings.
+        The model (pinned by a named entry, or the custom one's name), the
+        result count and the score threshold are each call's settings.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
         """
         self._ensure_dependencies()
 
@@ -55,7 +67,14 @@ class IGlobal(IGlobalBase):
         from .rerank_client import RerankClient
 
         bag = self.IEndpoint.endpoint.bag
-        self._reranker = RerankClient(self.config.node.provider, self.config, bag)
+
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
+        self._reranker = RerankClient(self.config.node.provider, bag, credential)
 
     def endGlobal(self):
-        self._reranker = None
+        """Close the rerank client's HTTP client and let it go."""
+        reranker, self._reranker = self._reranker, None
+        if reranker is not None:
+            reranker.close()

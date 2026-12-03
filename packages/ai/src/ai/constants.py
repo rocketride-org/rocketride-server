@@ -224,6 +224,25 @@ CONST_CHAT_MAX_DELAY = 60.0  # maximum delay in seconds between retries
 # Transport/DAP Configuration
 # =============================================================================
 CONST_TRANSPORT_PROCESS_WAIT_TIMEOUT = 5.0  # seconds to wait for process termination
+# How long an >EXIT* line waits for the process to really exit. Node code runs
+# inside the engine process and can print the line, so it proves nothing by
+# itself. The engine writes a genuine one as its last line, then deinitializes
+# (Python's finalization, every library its nodes loaded) and exits: about a
+# second for an engine that loaded nothing, more for a real run, so the bound
+# is the teardown's own wait for a process whose output closed. A process
+# still running after it did not send the line, which is ignored. The wait
+# runs on a task of its own, so the stream goes on being read meanwhile, and
+# one exit line is judged at a time. A genuine line that loses the race is no
+# loss: the exit closes the process's output, and the run ends on that, with
+# its real exit code.
+CONST_EXIT_FRAME_WAIT_SECONDS = 5.0
+
+# How often an engine reports the lines it refused from its output, per kind
+# of line. Node code can print refused lines as fast as it likes; each one
+# reported would hand it the server log and the ops stream. The first is
+# reported at once, then at most one summary per window carrying the count
+# since the last report.
+CONST_FRAME_REFUSAL_REPORT_SECONDS = 60.0
 
 # =============================================================================
 # Model Server Configuration

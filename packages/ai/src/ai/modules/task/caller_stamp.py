@@ -271,6 +271,7 @@ def prepare(
     *,
     correlation_id: str,
     params: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    caller: Any = None,
 ) -> Dict[str, Any]:
     """
     Strip-then-inject: the arguments an engine may see for one request through ``control``.
@@ -281,6 +282,11 @@ def prepare(
         arguments: The request's ``arguments``.
         correlation_id: The server-minted request id.
         params: The admitted per-call params, per node.
+        caller: The account the ``_caller`` is minted from: a handler's
+            session snapshot, so every frame of one request carries the
+            same session even when a second ``auth`` replaces the
+            connection's between frames (R314). None mints from
+            ``conn._account_info``.
 
     Returns:
         A copy of ``arguments`` with the server's ``_caller`` set and every
@@ -303,7 +309,7 @@ def prepare(
     prepared = strip_reserved(arguments)
     prepared.pop(TRACE_LEVEL_ARGUMENT, None)
     prepared['_caller'] = mint(
-        conn._account_info,
+        conn._account_info if caller is None else caller,
         control,
         correlation_id=correlation_id,
         params=params,

@@ -167,6 +167,27 @@ class _FakeAccountApi:
         return ['ROCKETRIDE_FOO', 'ROCKETRIDE_BAR']
 
 
+class _FakeCredentialsApi:
+    """Stand-in for RocketRideClient.credentials (the rrext_credentials sub-API)."""
+
+    def __init__(self) -> None:
+        self.types_calls = 0
+        self.list_calls = []
+        self.context_calls = 0
+
+    async def types(self) -> list:
+        self.types_calls += 1
+        return [{'type': 'openai', 'label': 'OpenAI', 'description': '', 'fields': []}]
+
+    async def list(self, *, type=None, scope=None, status=None) -> list:
+        self.list_calls.append({'type': type, 'scope': scope, 'status': status})
+        return [{'id': 'c1', 'name': 'Mine', 'scope': 'user', 'type': 'openai', 'status': 'active'}]
+
+    async def context(self) -> dict:
+        self.context_calls += 1
+        return {'user': {'id': 'u1', 'name': 'User'}, 'homeTeam': {'id': 't1', 'name': 'Home'}}
+
+
 class _FakeUnderlyingClient:
     """Stand-in for RocketRideClient that records lifecycle calls without any I/O."""
 
@@ -193,6 +214,7 @@ class _FakeUnderlyingClient:
         self.deploy = _FakeDeployApi()
         self.log = _FakeLogApi()
         self.account = _FakeAccountApi()
+        self.credentials = _FakeCredentialsApi()
 
     async def connect(self) -> None:
         self.connect_calls += 1
@@ -373,6 +395,35 @@ async def test_get_environment_keys_calls_sdk():
 
     assert fake.account.get_environment_keys_calls == 1
     assert result == ['ROCKETRIDE_FOO', 'ROCKETRIDE_BAR']
+
+
+async def test_credential_types_calls_sdk():
+    client, fake = _make_client_with_fake()
+
+    result = await client.credential_types()
+
+    assert fake.credentials.types_calls == 1
+    assert [entry['type'] for entry in result] == ['openai']
+
+
+async def test_credential_list_calls_sdk_once_with_no_filter():
+    # One unfiltered credentials.list serves every type a call needs; the
+    # catalog groups by type and decides what is usable and whose
+    client, fake = _make_client_with_fake()
+
+    result = await client.credential_list()
+
+    assert fake.credentials.list_calls == [{'type': None, 'scope': None, 'status': None}]
+    assert [record['id'] for record in result] == ['c1']
+
+
+async def test_credential_context_calls_sdk():
+    client, fake = _make_client_with_fake()
+
+    result = await client.credential_context()
+
+    assert fake.credentials.context_calls == 1
+    assert result['homeTeam'] == {'id': 't1', 'name': 'Home'}
 
 
 async def test_get_service_calls_sdk_with_name():

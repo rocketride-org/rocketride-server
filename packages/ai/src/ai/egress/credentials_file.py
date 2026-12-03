@@ -146,7 +146,7 @@ import types
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple, TypeVar
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, TypeVar
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -554,8 +554,9 @@ def _check_secret(value: Any) -> str:
         CredentialsInvalid: It is not text, is empty or is too long, cannot be
             written as UTF-8, is not one JSON object whose members are
             non-empty text UTF-8 can carry once decoded
-            (:func:`~ai.egress.keyring.secret_fields`), or has more than one
-            member. The message says which, never what the value was.
+            (:func:`~ai.egress.keyring.secret_fields`; ``{}``, a keyless
+            connection's, is one), or has more than one member. The
+            message says which, never what the value was.
     """
     if not isinstance(value, str) or not 0 < len(value) <= _MAX_SECRET:
         raise CredentialsInvalid('secret', f'A secret is text of 1 to {_MAX_SECRET} characters')
@@ -1623,6 +1624,54 @@ class FileKeyringBackend:
             if secret is not None or renamed:
                 key = self._master_key(doc, create=False)
                 _seal(key, row, secret if secret is not None else self._open(key, old))
+            accounts = [row if account['id'] == row_id else account for account in doc.accounts]
+            return _Doc(doc.key_id, accounts, doc.choices, doc.requirements), _stored(row)
+
+        return self._mutate(change)
+
+    def add_scopes(self, org_id: str, row_id: str, scopes: Sequence[str], max_scopes: int = 256) -> StoredAccount:
+        """
+        Add scopes to what an account allows, in one write no other writer can interleave with.
+
+        The account's scopes are read from the file inside the write's lock
+        and merged with the given ones there: the stored, then the new, each
+        once, kept in the file's one canonical order. So a scope another call
+        removed meanwhile stays removed, and two calls at once both land.
+
+        Args:
+            org_id: The caller's org: an account of another org is not found.
+            row_id: The account's id.
+            scopes: The names and targets to add, each as ``update`` takes them.
+            max_scopes: The most the account may allow once they are added.
+
+        Returns:
+            The account as it is now, without its secret.
+
+        Raises:
+            CredentialsInvalid: With ``field`` ``scopes``: a scope is not
+                well formed, or the merge would hold more than
+                ``max_scopes``. Nothing is written.
+            AccountNotFound: No account of that org has this id.
+            CredentialsFileError: The keyring file cannot be read, written or locked.
+        """
+        # Checked before the lock: the merge inside it reads nothing but the file
+        given = _check_given_scopes(scopes)
+        if type(max_scopes) is not int or max_scopes < 0:
+            raise CredentialsInvalid('scopes', 'The most scopes an account allows is a whole number')
+
+        def change(doc: _Doc) -> Tuple[_Doc, StoredAccount]:
+            old = doc.by_id.get(row_id)
+            if old is None or old['org_id'] != org_id:
+                raise AccountNotFound(f'No account has the id {row_id!r}')
+            merged = list(dict.fromkeys([*old['scopes'], *given]))
+            if len(merged) > max_scopes:
+                raise CredentialsInvalid(
+                    'scopes', f'An account allows at most {max_scopes} scopes, and this would make it {len(merged)}'
+                )
+            row = copy.deepcopy(old)
+            # The file's canonical order, as every write keeps it
+            row['scopes'] = sorted(merged)
+            row['updated_at'] = _now()
             accounts = [row if account['id'] == row_id else account for account in doc.accounts]
             return _Doc(doc.key_id, accounts, doc.choices, doc.requirements), _stored(row)
 

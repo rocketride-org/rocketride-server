@@ -7,6 +7,11 @@ components already usable. Bare calls give a compact per-integration
 status row; a `name` argument gives full field detail plus setup
 instructions (`credentials.setup_block`) so the agent can relay concrete
 next steps to the caller instead of a bare "not configured".
+
+A node that runs on a keyring connection (a `credentials` block) is listed
+with its credential type and a readiness read from the caller's connections
+of it: 'connected', 'available', 'unconfirmed' or 'unavailable here'. Its
+setup names connections by id, name and level only.
 """
 
 from typing import Any, Dict
@@ -30,8 +35,12 @@ async def _list_integrations(client, tasks, args: Dict[str, Any]) -> dict:
         if spec is None:
             return _bad(f'Unknown integration: {name}', 'call list_integrations for valid names')
 
-        env_keys = await credentials_mod.fetch_env_keys(client)
-        state = credentials_mod.evaluate(spec, env_keys)
+        # A connection node is judged by the caller's connections of its
+        # type, any other node by their variable names: read only what it needs
+        env_keys = await credentials_mod.fetch_env_keys(client) if credentials_mod.needs_env_keys([spec]) else None
+        kinds = credentials_mod.connection_kinds([spec])
+        connections = await credentials_mod.fetch_connections(client, kinds) if kinds else None
+        state = credentials_mod.evaluate(spec, env_keys, connections)
         result = {
             'ok': True,
             'name': spec.name,
@@ -53,20 +62,25 @@ async def _list_integrations(client, tasks, args: Dict[str, Any]) -> dict:
 
     # The catalog is built from this engine's own definitions, so every entry
     # already has a matching node here.
-    env_keys = await credentials_mod.fetch_env_keys(client) if catalog else None
+    specs = list(catalog.values())
+    env_keys = await credentials_mod.fetch_env_keys(client) if credentials_mod.needs_env_keys(specs) else None
+    kinds = credentials_mod.connection_kinds(specs)
+    connections = await credentials_mod.fetch_connections(client, kinds) if kinds else None
 
     integrations = []
     for n in sorted(catalog):
         spec = catalog[n]
-        state = credentials_mod.evaluate(spec, env_keys)
-        integrations.append(
-            {
-                'name': spec.name,
-                'title': spec.title,
-                'status': state['status'],
-                'missing_count': len(state['missing']),
-            }
-        )
+        state = credentials_mod.evaluate(spec, env_keys, connections)
+        row = {
+            'name': spec.name,
+            'title': spec.title,
+            'status': state['status'],
+            'missing_count': len(state['missing']),
+        }
+        if spec.connection is not None:
+            # The credential type the node runs on, so a row says what to add
+            row['connection'] = spec.connection
+        integrations.append(row)
 
     return {
         'ok': True,
@@ -82,7 +96,10 @@ def register(registry: ToolRegistry) -> None:
         'List credentialed integrations and their setup status. '
         'Entries include setup instructions you can relay to the user; unconfirmed entries '
         "list the caller's variable names so you can propose a binding and confirm with the "
-        'user before using it. Pass a name for full field detail.',
+        'user before using it. An entry with a `connection` runs on an Agent Connections '
+        'connection of that type: its status says whether the user has one (connected, available, '
+        'unconfirmed, or unavailable here), and its setup says where to add one and that it must be '
+        'chosen for the node. Pass a name for full field detail.',
         {
             'type': 'object',
             'properties': {
@@ -90,6 +107,7 @@ def register(registry: ToolRegistry) -> None:
             },
         },
         hints=ToolHints.reads(
-            'Reports credential setup status by variable name; values never transit MCP; nothing is stored.'
+            'Reports credential setup status by variable name and by connection id, name and level; '
+            'values never transit MCP; nothing is stored.'
         ),
     )(_list_integrations)

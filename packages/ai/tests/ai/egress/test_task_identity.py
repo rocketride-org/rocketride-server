@@ -32,7 +32,7 @@ from ai.egress.identity import EngineRef, Grant, IdentityError
 from ai.egress.label import Label
 from ai.egress.task_identity import TaskIdentity, granted_scopes
 
-from .types_fixture import bearer
+from .types_fixture import bearer, login, types_of
 
 CONTROL = '0123456789abcdef0123456789abcdef'
 CONTROL_ID = f'=control/{CONTROL}'
@@ -111,6 +111,158 @@ async def test_a_revoked_token_is_refused_and_other_engines_keep_theirs():
     with pytest.raises(IdentityError):
         await identity.engine_for(TOKEN, '127.0.0.1')
     assert await identity.engine_for('token-of-e2', '127.0.0.1') == EngineRef('e2')
+
+
+# ==== Engines by a digest check (the login lane's MySQL proof) ========================
+
+
+def _is(token):
+    """A check that passes the digest of ``token`` only, in constant time."""
+    import hashlib
+    import hmac
+
+    want = hashlib.sha256(token.encode()).digest()
+    return lambda digest: hmac.compare_digest(digest, want)
+
+
+async def test_the_one_engine_whose_digest_passes_the_check_is_the_caller():
+    identity = _identity()
+    identity.register('e2', 'token-of-e2')
+    assert await identity.engine_matching('127.0.0.1', _is(TOKEN)) == EngineRef('e1')
+    assert await identity.engine_matching('::1', _is('token-of-e2')) == EngineRef('e2')
+
+
+@pytest.mark.parametrize(
+    'peer, check',
+    [
+        ('127.0.0.1', _is('not-a-token-of-this-server')),  # no engine passes
+        ('127.0.0.1', lambda digest: True),  # every engine passes: a broken check proves nothing
+        ('10.0.0.5', _is(TOKEN)),  # not from this machine
+        (None, _is(TOKEN)),
+    ],
+)
+async def test_no_match_two_matches_or_a_remote_peer_is_refused(peer, check):
+    identity = _identity()
+    identity.register('e2', 'token-of-e2')
+    with pytest.raises(IdentityError) as info:
+        await identity.engine_matching(peer, check)
+    assert _refusal(info.value) == (401, 'unknown_engine')
+
+
+async def test_a_revoked_engines_digest_is_no_longer_checked():
+    identity = _identity()
+    identity.revoke('e1')
+    with pytest.raises(IdentityError):
+        await identity.engine_matching('127.0.0.1', _is(TOKEN))
+
+
+def test_the_check_runs_outside_the_identitys_lock():
+    """
+    A check that registers an engine would deadlock if the scan held the lock.
+
+    The scan runs on a worker thread with its own event loop, joined with a
+    deadline, so a deadlock fails the test instead of hanging the suite.
+    """
+    import asyncio
+    import threading
+
+    identity = _identity()
+    found = []
+
+    def check(digest):
+        identity.register('e3', 'token-of-e3')
+        return _is(TOKEN)(digest)
+
+    def scan():
+        found.append(asyncio.run(identity.engine_matching('127.0.0.1', check)))
+
+    worker = threading.Thread(target=scan, name='identity-scan', daemon=True)
+    worker.start()
+    worker.join(10)
+    assert not worker.is_alive(), 'engine_matching ran the check while it held the lock'
+    assert found == [EngineRef('e1')]
+
+
+# ==== A login connection's origin =====================================================
+
+
+def _login_type(host='$host', port='$port', protocol='postgres'):
+    """A stand-in login type: its name, protocol and origin object, as the parser builds them."""
+    from types import SimpleNamespace
+
+    from ai.egress.credential_types import Template
+
+    return SimpleNamespace(
+        name=protocol,
+        protocol=protocol,
+        origin='',
+        origin_field='',
+        login_origin=SimpleNamespace(host=Template.parse(host, 'host'), port=Template.parse(port, 'port')),
+    )
+
+
+@pytest.mark.parametrize(
+    'fields, protocol, origin',
+    [
+        ({'host': 'db.example.com', 'port': '5432'}, 'postgres', 'postgres://db.example.com:5432'),
+        ({'host': '10.0.0.7', 'port': 3306}, 'mysql', 'mysql://10.0.0.7:3306'),
+        ({'host': '::1', 'port': '5432'}, 'postgres', 'postgres://[::1]:5432'),
+        ({'host': '[fd00::7]', 'port': '3307'}, 'mariadb', 'mariadb://[fd00::7]:3307'),
+        ({'host': ' db.internal ', 'port': ' 6000 '}, 'postgres', 'postgres://db.internal:6000'),
+        ({'host': 'db.internal', 'port': '5432.0'}, 'postgres', 'postgres://db.internal:5432'),
+    ],
+)
+def test_a_login_connections_origin_is_its_protocol_host_and_port(fields, protocol, origin):
+    from ai.egress.task_identity import _origin
+
+    assert _origin(_login_type(protocol=protocol), {k: str(v) for k, v in fields.items()}) == origin
+
+
+@pytest.mark.parametrize(
+    'fields, code',
+    [
+        ({'port': '5432'}, 'no_origin'),
+        ({'host': 'db.example.com'}, 'no_origin'),
+        ({'host': '', 'port': '5432'}, 'no_origin'),
+        ({'host': 'https://db.example.com', 'port': '5432'}, 'bad_origin'),
+        ({'host': 'db.example.com/x', 'port': '5432'}, 'bad_origin'),
+        ({'host': 'user@db.example.com', 'port': '5432'}, 'bad_origin'),
+        ({'host': 'db example', 'port': '5432'}, 'bad_origin'),
+        ({'host': 'db.example.com', 'port': '0'}, 'bad_origin'),
+        ({'host': 'db.example.com', 'port': '65536'}, 'bad_origin'),
+        ({'host': 'db.example.com', 'port': 'five'}, 'bad_origin'),
+        ({'host': 'db.example.com', 'port': '5432.5'}, 'bad_origin'),
+        ({'host': 'db.example.com', 'port': 'nan'}, 'bad_origin'),
+        ({'host': 'fd00::zz', 'port': '5432'}, 'bad_origin'),
+        # A bracket outside an IPv6 literal's own pair would make the origin unparseable
+        ({'host': 'db.example[', 'port': '5432'}, 'bad_origin'),
+        ({'host': 'db]example', 'port': '5432'}, 'bad_origin'),
+        ({'host': '[db.example', 'port': '5432'}, 'bad_origin'),
+        # Brackets hold an IPv6 literal only: a name or IPv4 address in them is not dialled bare
+        ({'host': '[db.example.com]', 'port': '5432'}, 'bad_origin'),
+        ({'host': '[10.0.0.7]', 'port': '5432'}, 'bad_origin'),
+        ({'host': '[]', 'port': '5432'}, 'bad_origin'),
+        # A host is printable ASCII: the URL parser refuses a fullwidth colon, and a
+        # non-breaking space is no host character
+        ({'host': 'db：example', 'port': '5432'}, 'bad_origin'),
+        ({'host': 'db.exämple.com', 'port': '5432'}, 'bad_origin'),
+        ({'host': 'db example', 'port': '5432'}, 'bad_origin'),
+    ],
+)
+def test_a_login_connection_without_a_usable_host_and_port_is_refused(fields, code):
+    from ai.egress.task_identity import _origin
+
+    with pytest.raises(IdentityError) as info:
+        _origin(_login_type(), fields)
+    assert (info.value.status, info.value.code) == (403, code)
+    # The refusal names the fields, never what they hold
+    assert 'example' not in str(info.value)
+
+
+def test_a_literal_host_and_port_need_no_fields():
+    from ai.egress.task_identity import _origin
+
+    assert _origin(_login_type(host='db.fixed.net', port='5433'), {}) == 'postgres://db.fixed.net:5433'
 
 
 def test_only_the_tokens_digest_is_kept():
@@ -203,6 +355,25 @@ def test_a_name_the_connection_does_not_allow_is_refused_and_no_target_is_ever_n
         granted_scopes(STORE, ['docs'], ('read',), ('docs', 'secret-collection'))
     assert (info.value.status, info.value.code) == (403, 'scope_not_granted')
     assert 'read' in str(info.value) and 'secret-collection' not in str(info.value)
+
+
+def test_a_login_asked_for_a_tier_or_a_database_its_connection_does_not_allow_gets_neither():
+    """A login's label asks for a tier (``db_url`` puts the scopes asked for in it); the connection still decides.
+
+    A read-only connection of one database: read on it is granted, write is
+    refused before any tier is chosen, and another database is no target, so
+    the lane refuses it (``database_not_allowed``, test_login_lane).
+    """
+    postgres = types_of(postgres={**login('postgres'), 'type': 'postgres'}).get('postgres')
+    allowed = ['read', 'sales']
+
+    assert granted_scopes(postgres, allowed, ('read', 'write'), ('sales',), ('read',)) == (('read',), ('sales',))
+
+    with pytest.raises(IdentityError) as info:
+        granted_scopes(postgres, allowed, ('read', 'write'), ('sales',), ('write',))
+    assert (info.value.status, info.value.code) == (403, 'scope_not_granted')
+
+    assert granted_scopes(postgres, allowed, ('read', 'write'), ('other',), ('read',)) == (('read',), ())
 
 
 def test_a_connection_of_a_type_without_scopes_allows_nothing():

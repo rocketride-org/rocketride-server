@@ -263,7 +263,7 @@ export const ToolDetailsView: React.FC<ToolDetailsViewProps> = ({ tool, installe
 			body = <p style={styles.noReadme}>Loading README…</p>;
 			break;
 		case 'ready':
-			body = <MarkdownRenderer content={readme.markdown} baseUrl={readmeBaseOf(tool.readme ?? '')} />;
+			body = <MarkdownRenderer content={readme.markdown} baseUrl={readmeBaseOf(tool.readme ?? '')} readme />;
 			break;
 		case 'error':
 			body = <p style={styles.readmeError}>{readme.message}</p>;

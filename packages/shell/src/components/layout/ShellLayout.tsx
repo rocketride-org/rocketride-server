@@ -40,12 +40,13 @@ import { ShellIdentityContext } from '../../hooks/useAuthUser';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { PrefsProvider } from '../contexts/PrefsContext';
 import { ConnectionManager } from '../../connection/connection';
-import { isDevPreviewPending, isDevPreviewPage, previewLockedAppId, devPreviewHoldRemainingMs, isDevRemote, DEV_REMOTE_TIMEOUT_MS } from '../../util/appLoader';
+import { isDevPreviewPending, isDevPreviewPage, previewLockedAppId, devPreviewHoldRemainingMs, isDevRemote, DEV_REMOTE_TIMEOUT_MS, loadedRegistryVersion } from '../../util/appLoader';
 import { ShellApiConfigProvider } from '../../connection/ShellApiConfigContext';
 import { AppErrorBoundary } from './AppErrorBoundary';
 import { OverlayManager, useOverlay } from './OverlayManager';
 import { HostChromeProvider, useHostChromeState } from './HostChromeContext';
 import { AppFrame } from './AppFrame';
+import { AppClientScope } from '../../connection/appClient';
 import RocketRideWordmark from '../../assets/icons/RocketRideWordmark';
 import Sidebar, { useHasSidebarContent } from './Sidebar';
 import SidebarWorkbench from './SidebarWorkbench';
@@ -843,13 +844,25 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
 							// The reporter is bound to the DESCRIPTOR via appReporter
 							// (a first-party telemetryId alias, else its id), so a late
 							// event from a backgrounded app stamps its true emitter.
+							// The app scope is keyed by the id the app was LOADED under
+							// (its registry name for a deployed app): the descriptor
+							// carries only the slug. Inside it the shell client stamps
+							// that id on the app's spec runs, and the id and the
+							// registry version its LOADED descriptor came from on a
+							// run of the app's own pipe by reference (appClient.tsx):
+							// not the manifest entry's, which an override of an
+							// unloaded app or a refused repoint can move ahead of
+							// the code running. None (a local or dev build) stamps
+							// none, and the client refuses such a call.
 							<AppErrorBoundary key={activeAppId} appName={appName}>
 								<TelemetryProvider reporter={appReporter(activeAppId, activeApp, registeredAppIds)}>
-									<AppFrame
-										app={activeApp}
-										isConnected={isConnected}
-										identity={identity}
-									/>
+									<AppClientScope appId={activeAppId} version={loadedRegistryVersion(activeAppId)}>
+										<AppFrame
+											app={activeApp}
+											isConnected={isConnected}
+											identity={identity}
+										/>
+									</AppClientScope>
 								</TelemetryProvider>
 							</AppErrorBoundary>
 					) : devPending ? (

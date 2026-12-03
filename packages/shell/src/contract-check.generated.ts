@@ -940,6 +940,8 @@ import type { PipeStoreBlock as Frozen_PipeStoreBlock } from '../contract/versio
 import type { PipeStoreBlock as Current_PipeStoreBlock } from './api';
 import type { PipelineTraceLevel as Frozen_PipelineTraceLevel } from '../contract/versions/v15';
 import type { PipelineTraceLevel as Current_PipelineTraceLevel } from './api';
+import type { AppPipeRef as Frozen_AppPipeRef } from '../contract/versions/v15';
+import type { AppPipeRef as Current_AppPipeRef } from './api';
 import type { SUBMIT_RESULT as Frozen_SUBMIT_RESULT } from '../contract/versions/v15';
 import type { SUBMIT_RESULT as Current_SUBMIT_RESULT } from './api';
 import type { PipeInterfaceNode as Frozen_PipeInterfaceNode } from '../contract/versions/v15';
@@ -980,6 +982,18 @@ import type { ChatInputFieldProps as Frozen_ChatInputFieldProps } from '../contr
 import type { ChatInputFieldProps as Current_ChatInputFieldProps } from './api';
 import type { LaunchableEntry as Frozen_LaunchableEntry } from '../contract/versions/v15';
 import type { LaunchableEntry as Current_LaunchableEntry } from './api';
+import type { IConfigTree as Frozen_IConfigTree } from '../contract/versions/v15';
+import type { IConfigTree as Current_IConfigTree } from './api';
+import type { INodeSchema as Frozen_INodeSchema } from '../contract/versions/v15';
+import type { INodeSchema as Current_INodeSchema } from './api';
+import type { IConfigProblem as Frozen_IConfigProblem } from '../contract/versions/v15';
+import type { IConfigProblem as Current_IConfigProblem } from './api';
+import type { INodeConfigFormHandle as Frozen_INodeConfigFormHandle } from '../contract/versions/v15';
+import type { INodeConfigFormHandle as Current_INodeConfigFormHandle } from './api';
+import type { INodeConfigExposure as Frozen_INodeConfigExposure } from '../contract/versions/v15';
+import type { INodeConfigExposure as Current_INodeConfigExposure } from './api';
+import type { IOAuthEnv as Frozen_IOAuthEnv } from '../contract/versions/v15';
+import type { IOAuthEnv as Current_IOAuthEnv } from './api';
 
 // VALUE floors — the live surface must still satisfy every frozen version.
 const _floor_v0: ShellApiV0 = {} as ShellApiShape;
@@ -1928,6 +1942,8 @@ const _t_PipeStoreBlock: Frozen_PipeStoreBlock = {} as Current_PipeStoreBlock;
 void _t_PipeStoreBlock;
 const _t_PipelineTraceLevel: Frozen_PipelineTraceLevel = {} as Current_PipelineTraceLevel;
 void _t_PipelineTraceLevel;
+const _t_AppPipeRef: Frozen_AppPipeRef = {} as Current_AppPipeRef;
+void _t_AppPipeRef;
 const _t_SUBMIT_RESULT: Frozen_SUBMIT_RESULT = {} as Current_SUBMIT_RESULT;
 void _t_SUBMIT_RESULT;
 const _t_PipeInterfaceNode: Frozen_PipeInterfaceNode = {} as Current_PipeInterfaceNode;
@@ -1968,3 +1984,15 @@ const _t_ChatInputFieldProps: Frozen_ChatInputFieldProps = {} as Current_ChatInp
 void _t_ChatInputFieldProps;
 const _t_LaunchableEntry: Frozen_LaunchableEntry = {} as Current_LaunchableEntry;
 void _t_LaunchableEntry;
+const _t_IConfigTree: Frozen_IConfigTree = {} as Current_IConfigTree;
+void _t_IConfigTree;
+const _t_INodeSchema: Frozen_INodeSchema = {} as Current_INodeSchema;
+void _t_INodeSchema;
+const _t_IConfigProblem: Frozen_IConfigProblem = {} as Current_IConfigProblem;
+void _t_IConfigProblem;
+const _t_INodeConfigFormHandle: Frozen_INodeConfigFormHandle = {} as Current_INodeConfigFormHandle;
+void _t_INodeConfigFormHandle;
+const _t_INodeConfigExposure: Frozen_INodeConfigExposure = {} as Current_INodeConfigExposure;
+void _t_INodeConfigExposure;
+const _t_IOAuthEnv: Frozen_IOAuthEnv = {} as Current_IOAuthEnv;
+void _t_IOAuthEnv;

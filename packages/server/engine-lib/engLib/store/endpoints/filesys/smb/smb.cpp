@@ -92,6 +92,10 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
             auto &section = config.serviceConfig[sectionName];
 
             for (auto &sectionEntry : section) {
+                // A path string (the server's form) becomes {path} in place,
+                // so the rewrite below and every later reader see an object
+                sectionEntry =
+                    ap::file::Selections::selectionItem(sectionEntry);
                 Text path;
 
                 // Get the parameters
@@ -143,7 +147,9 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
         // do not limit check to OPEN_MODE::SOURCE because it could be equal to
         // OPEN_MODE::SCAN for example also
         auto &includeSection = config.serviceConfig["include"];
-        for (auto &sectionEntry : includeSection) {
+        for (const auto &item : includeSection) {
+            // A path string is read as {path}
+            const auto sectionEntry = ap::file::Selections::selectionItem(item);
             Text path;
 
             // Get the parameters
@@ -229,7 +235,9 @@ Error IFilterEndpoint::validatePaths(json::Value &service, TextView sectionName,
             return APERRL(ServiceSmb, Ec::InvalidParam, "Section", sectionName,
                           "is empty");
 
-        for (auto &sectionEntry : section) {
+        for (const auto &item : section) {
+            // A path string is read as {path}
+            const auto sectionEntry = ap::file::Selections::selectionItem(item);
             Text path;
 
             // Get the parameters

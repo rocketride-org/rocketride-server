@@ -68,6 +68,7 @@ PORTED = (
     'discord_gateway',
     'qdrant',
     'pipedrive',
+    'milvus',
 )
 
 
@@ -131,7 +132,8 @@ def test_every_ported_provider_is_a_type():
         kind = types[name]
         assert kind['type'] == name
         assert kind['label'] and isinstance(kind['description'], str)
-        assert kind['origin'] and kind['auth']
+        # An origin, or the regions a connection picks among (R269)
+        assert (kind.get('origin') or kind.get('regions')) and kind['auth']
         # Every field is expanded: a name and the path its value is kept under
         assert all(field['name'] and field['path'] for field in kind['properties'])
 
@@ -145,6 +147,17 @@ def test_a_type_comes_back_resolved():
     assert (openai['clientBase'], openai['usage'], openai['includeUsage']) == ('/v1', 'openai', True)
     (apikey,) = openai['properties']
     assert (apikey['name'], apikey['path'], apikey['type'], apikey['secret']) == ('apikey', 'apikey', 'string', True)
+    assert apikey['required'] is True
+
+    # An OpenAI-compatible server may take no key: its own apikey, not required, in a placement left out without one
+    compatible = types['openai_compatible']
+    assert compatible['auth'] == [
+        {'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey', 'optional': True}
+    ]
+    url, key = compatible['properties']
+    assert (url['path'], url['required']) == ('url', True)
+    assert (key['name'], key['path'], key['secret'], key['title']) == ('apikey', 'apikey', True, 'API key')
+    assert 'required' not in key
 
     qdrant = types['qdrant']
     assert qdrant['origin'] == '$url'
@@ -163,8 +176,35 @@ def test_a_type_comes_back_resolved():
     assert types['discord_gateway']['auth'] == [
         {'type': 'frame', 'pointer': '/d/token', 'value': '$token', 'when': {'/op': [2, 6]}}
     ]
-    assert types['pipedrive']['auth'] == [{'type': 'query', 'name': 'api_token', 'value': '$apikey'}]
+    # Pipedrive's token goes in a header, never the URL; its host is the company's own (R269)
+    assert types['pipedrive']['auth'] == [{'type': 'header', 'name': 'x-api-token', 'value': '$apikey'}]
+    assert (types['pipedrive']['origin'], types['pipedrive']['hostLabels']) == ('https://$company.pipedrive.com', 1)
     assert types['anthropic']['auth'] == [{'type': 'header', 'name': 'x-api-key', 'value': '$apikey'}]
+
+
+def test_the_login_types_come_back_resolved():
+    """The database login types (plan §18 R75): a protocol, a host and port, a user and a read-only one."""
+    types = _types()
+    for name in ('postgres', 'mysql', 'mariadb'):
+        kind = types[name]
+        assert (kind['type'], kind['protocol']) == (name, name)
+        assert kind['origin'] == {'host': '$host', 'port': '$port'}
+        assert kind['auth'] == [{'type': 'login', 'user': '$user', 'password': '$password'}]
+        assert kind['tiers'] == {'read': {'user': '$readUser', 'password': '$readPassword'}}
+        assert [field['path'] for field in kind['properties']] == [
+            'host',
+            'port',
+            'user',
+            'password',
+            'readUser',
+            'readPassword',
+            'sslmode',
+            'sslrootcert',
+            'scopes',
+        ]
+        # None of the HTTP lane's members
+        assert not {'allow', 'deny', 'bodyTargets', 'usage', 'includeUsage', 'clientBase'} & set(kind)
+    assert [types[name]['label'] for name in ('postgres', 'mysql', 'mariadb')] == ['PostgreSQL', 'MySQL', 'MariaDB']
 
 
 def test_a_type_a_custom_service_declares_is_seen_by_its_call_only():
@@ -173,6 +213,93 @@ def test_a_type_a_custom_service_declares_is_seen_by_its_call_only():
     assert [field['path'] for field in seen['types_own']['properties']] == ['url', 'apikey']
     assert 'openai' in seen
     assert 'types_own' not in _types()
+
+
+def test_an_optional_placement_reading_a_required_field_is_refused_by_the_engine():
+    declared = _declared('types_optional', 'types_optional')
+    declared['propertyDefinitions']['types_optional.apikey']['required'] = True
+    declared['credentials']['auth'][0]['optional'] = True
+    with pytest.raises(Exception, match='reads \\$apikey, a field the type requires'):
+        getCredentialTypes([declared])
+
+    # Not required, it loads
+    loose = _declared('types_loose', 'types_loose')
+    loose['credentials']['auth'][0]['optional'] = True
+    assert _types([loose])['types_loose']['auth'][0]['optional'] is True
+
+
+def test_a_type_with_regions_carries_the_region_field_the_engine_adds():
+    """R269: the regions in place of an origin, and the connection's region field after the type's own."""
+    regions = [
+        {'id': 'eu', 'label': 'Europe', 'origin': 'https://eu.example.com/v1'},
+        {'id': 'us', 'label': 'United States', 'origin': 'https://us.example.com/v1'},
+    ]
+    regional = _custom(
+        'types_regional',
+        {
+            'type': 'types_regional',
+            'label': 'Regional',
+            'properties': ['types_regional.apikey'],
+            'regions': regions,
+            'auth': [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}],
+        },
+    )
+    kind = _types([regional])['types_regional']
+    assert 'origin' not in kind and kind['regions'] == regions
+    assert [field['path'] for field in kind['properties']] == ['apikey', 'region']
+    assert kind['properties'][1] == {
+        'name': 'region',
+        'path': 'region',
+        'type': 'string',
+        'title': 'Region',
+        'enum': [['eu', 'Europe'], ['us', 'United States']],
+        'default': 'eu',
+    }
+
+
+def test_a_grpc_type_reaches_the_proxy_with_its_transport_services_and_encoding():
+    declared = _declared('types_grpc', 'types_grpc')
+    declared['credentials']['transport'] = 'grpc'
+    declared['credentials']['grpcServices'] = ['milvus.proto.milvus.MilvusService']
+    declared['credentials']['auth'] = [
+        {'type': 'header', 'name': 'authorization', 'value': '$apikey', 'encoding': 'base64'}
+    ]
+    resolved = _types([declared])['types_grpc']
+    assert resolved['transport'] == 'grpc'
+    assert resolved['grpcServices'] == ['milvus.proto.milvus.MilvusService']
+    assert resolved['auth'][0]['encoding'] == 'base64'
+
+    # and the proxy serves it as the engine resolved it
+    from ai.egress.credential_types import parse_type
+
+    ctype = parse_type('types_grpc', resolved)
+    assert (ctype.transport, ctype.grpc_services, ctype.auth[0].encoding) == (
+        'grpc',
+        ('milvus.proto.milvus.MilvusService',),
+        'base64',
+    )
+
+
+@pytest.mark.parametrize(
+    'change, match',
+    [
+        ({'transport': 'grpc'}, 'lists no "grpcServices"'),
+        ({'grpcServices': ['pkg.S']}, 'only a type whose transport is grpc has'),
+        (
+            {
+                'transport': 'grpc',
+                'grpcServices': ['pkg.S'],
+                'auth': [{'type': 'query', 'name': 'k', 'value': '$apikey'}],
+            },
+            'takes its credential in headers only',
+        ),
+    ],
+)
+def test_a_grpc_type_the_relay_cannot_serve_is_refused_by_the_engine(change, match):
+    declared = _declared('types_badgrpc', 'types_badgrpc')
+    declared['credentials'].update(change)
+    with pytest.raises(Exception, match=match):
+        getCredentialTypes([declared])
 
 
 def test_a_custom_service_that_redeclares_a_shared_type_is_refused():

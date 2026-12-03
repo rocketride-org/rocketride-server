@@ -124,6 +124,19 @@ def test_a_secret_round_trips(ring):
     assert ref.scopes == ('read', 'write')
 
 
+def test_a_connection_holding_no_secret_round_trips_and_takes_one_later(ring):
+    # A keyless local server's: {} is the sealed form of no secret field (keyring.secret_fields)
+    stored = ring.create(
+        ORG, 'user', USER, 'openai_compatible', 'local', '{}', fields={'url': 'http://127.0.0.1:11434'}
+    )
+    assert ring.secret(stored.id) == '{}'
+
+    ring.update(stored.id, org_id=ORG, secret=SECRET)
+    assert ring.secret(stored.id) == SECRET
+    ring.update(stored.id, org_id=ORG, secret='{}')
+    assert ring.secret(stored.id) == '{}'
+
+
 def test_another_backend_on_the_same_file_opens_the_secret(ring, path):
     stored = ring.create(ORG, 'org', ORG, 'anthropic', 'shared', SECRET)
     assert FileKeyringBackend(path).secret(stored.id) == SECRET
@@ -712,6 +725,72 @@ def test_a_scope_the_proxy_cannot_match_stored_before_it_was_refused_still_opens
     content['accounts'][0]['scopes'] = sorted([scope, 'docs'])
     _save(path, content)
     assert ring.get(stored.id).scopes == tuple(sorted([scope, 'docs']))
+
+
+# ==== add_scopes: one write, merged with what the file holds then (R180) ===============
+
+
+def test_add_scopes_merges_with_what_the_account_holds_and_returns_it(ring, path):
+    stored = ring.create(ORG, 'user', USER, 'qdrant', 'work', SECRET, scopes=['docs', 'invoices'])
+
+    added = ring.add_scopes(ORG, stored.id, ['reports', 'docs'])
+
+    # Each once, in the file's canonical order; the rest of the account as it was
+    assert added.scopes == ('docs', 'invoices', 'reports') and ring.get(stored.id).scopes == added.scopes
+    assert added.name == 'work' and ring.secret(stored.id) == SECRET
+    assert _load(path)['accounts'][0]['scopes'] == ['docs', 'invoices', 'reports']
+
+
+def test_add_scopes_holds_the_limit_inside_the_write_and_then_writes_nothing(ring, path):
+    stored = ring.create(ORG, 'user', USER, 'qdrant', 'work', SECRET, scopes=['a', 'b'])
+    before = _load(path)
+
+    with pytest.raises(CredentialsInvalid) as refused:
+        ring.add_scopes(ORG, stored.id, ['c', 'd'], max_scopes=3)
+
+    assert refused.value.field == 'scopes' and 'at most 3' in str(refused.value)
+    assert _load(path) == before
+    # Up to the limit, and names already held count once
+    assert ring.add_scopes(ORG, stored.id, ['a', 'c'], max_scopes=3).scopes == ('a', 'b', 'c')
+
+
+def test_add_scopes_finds_no_account_of_another_org_and_refuses_what_update_would(ring):
+    stored = ring.create(ORG, 'user', USER, 'qdrant', 'work', SECRET, scopes=['docs'])
+
+    with pytest.raises(AccountNotFound):
+        ring.add_scopes('org-2', stored.id, ['reports'])
+    with pytest.raises(AccountNotFound):
+        ring.add_scopes(ORG, '0' * 32, ['reports'])
+    for scopes in ('reports', ['a/b'], ['a%62'], ['']):
+        with pytest.raises(CredentialsInvalid) as refused:
+            ring.add_scopes(ORG, stored.id, scopes)
+        assert refused.value.field == 'scopes'
+    assert ring.get(stored.id).scopes == ('docs',)
+
+
+def test_add_scopes_from_two_writers_at_once_loses_none(path):
+    # Two backends on one file, as two server processes are: every addition lands
+    first, second = FileKeyringBackend(path), FileKeyringBackend(path)
+    stored = first.create(ORG, 'user', USER, 'qdrant', 'work', SECRET, scopes=['docs'])
+    start = threading.Barrier(2)
+    failures = []
+
+    def add(ring, prefix):
+        try:
+            start.wait(timeout=10)
+            for n in range(15):
+                ring.add_scopes(ORG, stored.id, [f'{prefix}-{n}'])
+        except Exception as error:  # noqa: BLE001 - a failure in a thread is reported by the test
+            failures.append(error)
+
+    threads = [threading.Thread(target=add, args=(ring, prefix)) for ring, prefix in ((first, 'a'), (second, 'b'))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+
+    assert failures == []
+    assert set(first.get(stored.id).scopes) == {'docs', *(f'{p}-{n}' for p in 'ab' for n in range(15))}
 
 
 # =============================================================================

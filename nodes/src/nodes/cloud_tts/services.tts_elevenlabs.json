@@ -48,7 +48,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": ["Converts incoming text into speech using the ElevenLabs text-to-speech API.", "Calls the vendor API directly from the engine host over HTTPS and emits MP3 bytes on the audio lane.", "The model and voice lists are maintained manually; the API key is read from the node config, a ${ROCKETRIDE_TTS_ELEVENLABS_APIKEY} reference resolved per call."],
+	"description": ["Converts incoming text into speech using the ElevenLabs text-to-speech API.", "Calls the vendor API over HTTPS through the egress proxy and emits MP3 bytes on the audio lane.", "The model and voice lists are maintained manually; the API key is the node's ElevenLabs connection's (Agent Connections), which the proxy writes into each request."],
 	//
 	// Optional:
 	//	  The icon to display in the UI for this node
@@ -69,16 +69,10 @@
 	//
 	// Optional:
 	//		Local property definitions. The model is the selector (one value per
-	//		model, maintained manually); the API key and the voice are shared by
-	//		every model and stored flat.
+	//		model, maintained manually); the voice is shared by every model and
+	//		stored flat.
 	//
 	"propertyDefinitions": {
-		"tts_elevenlabs.apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "ElevenLabs API key",
-			"env": "ROCKETRIDE_TTS_ELEVENLABS_APIKEY",
-			"required": true
-		},
 		"tts_elevenlabs.voice": {
 			"type": "string",
 			"title": "Voice",
@@ -117,13 +111,25 @@
 				"eleven_v3": { "title": "Eleven v3       - Most expressive" }
 			}
 		},
-		"tts_elevenlabs.apikey",
 		"tts_elevenlabs.voice"
 	],
 	//
 	// Optional:
+	//		The connection this node reaches ElevenLabs with: a keyring
+	//		connection of the shared "elevenlabs" type
+	//		(core/services.credentials.json), which holds the API key. The
+	//		node's config names none and holds no key: each level (a person, a
+	//		team, the workspace) chooses a connection for the node, and the
+	//		egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "elevenlabs" },
+	//
+	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
-	//		values of the "model" selector.
+	//		values of the "model" selector. "connection" is the connection the
+	//		test adds to the keyring and chooses for the node: its secret
+	//		fields, as rrext_credentials create takes them (${NAME} reads the
+	//		environment).
 	//
 	"test": [
 		{
@@ -131,6 +137,7 @@
 			// (ROCKETRIDE_TTS_ELEVENLABS_KEY) and is skipped in CI otherwise.
 			"requires": ["ROCKETRIDE_TTS_ELEVENLABS_KEY"],
 			"avoidMocks": true,
+			"connection": { "secretFields": { "apikey": "${ROCKETRIDE_TTS_ELEVENLABS_KEY}" } },
 			"profiles": ["eleven_multilingual_v2"],
 			"outputs": ["audio"],
 			"cases": [
@@ -153,28 +160,24 @@
 			"eleven_multilingual_v2": {
 				"title": "Multilingual v2 - High quality, 29 languages",
 				"model": "eleven_multilingual_v2",
-				"voice": "EXAVITQu4vr4xnSDxMaL",
-				"apikey": ""
+				"voice": "EXAVITQu4vr4xnSDxMaL"
 			},
 			"eleven_turbo_v2_5": {
 				"title": "Turbo v2.5      - Low latency, 32 languages",
 				"model": "eleven_turbo_v2_5",
-				"voice": "EXAVITQu4vr4xnSDxMaL",
-				"apikey": ""
+				"voice": "EXAVITQu4vr4xnSDxMaL"
 			},
 			"eleven_flash_v2_5": {
 				"title": "Flash v2.5      - Lowest latency",
 				"model": "eleven_flash_v2_5",
-				"voice": "EXAVITQu4vr4xnSDxMaL",
-				"apikey": ""
+				"voice": "EXAVITQu4vr4xnSDxMaL"
 			},
 			"eleven_v3": {
 				"title": "Eleven v3       - Most expressive",
 				"model": "eleven_v3",
-				"voice": "EXAVITQu4vr4xnSDxMaL",
-				"apikey": ""
+				"voice": "EXAVITQu4vr4xnSDxMaL"
 			}
 		},
-		"dropped": []
+		"dropped": ["apikey"]
 	}
 }

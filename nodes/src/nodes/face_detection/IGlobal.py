@@ -29,7 +29,10 @@ The confidence threshold and the landmark flag are per-call parameters. The
 threshold is bound into a MediaPipe detector when it is built, so the control
 keeps a small bounded cache of detectors keyed by threshold, built on first
 use and closed when evicted or when the control ends. Every use of a detector
-(build, detect, evict) happens under the device lock.
+(build, detect, evict) happens under the device lock. The detector is the
+``FaceDetector`` facade (ai.common.models): the model server's when one is
+configured, else the process's one copy per threshold, shared with every other
+control (ai.common.models.shared).
 """
 
 import threading
@@ -37,7 +40,7 @@ from collections import OrderedDict
 
 from rocketlib import IGlobalBase
 
-from .face_detection import FaceDetector
+from ai.common.models import FaceDetector
 
 # ==== Constants ==================================================================
 

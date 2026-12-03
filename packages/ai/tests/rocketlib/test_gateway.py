@@ -54,6 +54,14 @@ class _Gateway:
         self.calls.append(('db_url', account, (database, *scopes), kwargs))
         return 'url'
 
+    def db_engine(self, account, database, **kwargs):
+        self.calls.append(('db_engine', account, (database,), kwargs))
+        return 'engine'
+
+    def db_connect(self, account, connect, database, **kwargs):
+        self.calls.append(('db_connect', account, (connect, database), kwargs))
+        return 'connection'
+
     def http(self, account=None, scopes=(), **kwargs):
         self.calls.append(('http', account, tuple(scopes), kwargs))
         return 'client'
@@ -182,6 +190,53 @@ def test_a_node_without_a_credential_keeps_the_shared_server(gateway, conn_confi
     with pytest.raises(GatewayError, match='no credential'):
         node.server.credential()
     assert gateway.calls == []
+
+
+#: A database login's resolved value (E6a): the protocol's listener, and the login ``<type>/<label>``.
+LOGIN = {
+    'node': 'db_1',
+    'control': '=control/' + '0' * 32,
+    'url': '',
+    'host': '127.0.0.1',
+    'port': 7481,
+    'user': 'postgres/' + '0' * 32 + '~db_1~write',
+    'verify': None,
+    'scopes': ['write'],
+    'protocol': 'postgres',
+    'type': 'postgres',
+}
+
+
+def test_a_database_node_gets_its_engine_and_raw_connection_on_its_own_login(gateway):
+    # The node names only its database: the login is the credential its server is bound to
+    node, instance = _credentialed({CREDENTIAL_KEY: LOGIN})
+
+    assert node.server.db_engine('sales', poolclass='NullPool') == 'engine'
+    assert instance.server.db_connect(print, 'sales', connect_timeout=3) == 'connection'
+    assert gateway.calls == [
+        ('db_engine', LOGIN, ('sales',), {'poolclass': 'NullPool'}),
+        ('db_connect', LOGIN, (print, 'sales'), {'connect_timeout': 3}),
+    ]
+
+
+@pytest.mark.parametrize(
+    'call', [lambda server: server.db_engine('sales'), lambda server: server.db_connect(print, 'sales')]
+)
+def test_a_node_without_a_credential_has_no_database_login(gateway, call):
+    node, _ = _credentialed({})
+    with pytest.raises(GatewayError, match='no credential'):
+        call(node.server)
+    assert gateway.calls == []
+
+
+@pytest.mark.parametrize(
+    'call', [lambda server: server.db_engine('sales'), lambda server: server.db_connect(print, 'sales')]
+)
+def test_without_a_gateway_a_database_login_says_this_engine_has_no_egress_proxy(call):
+    setNodeGateway(None)
+    node, _ = _credentialed({CREDENTIAL_KEY: LOGIN})
+    with pytest.raises(GatewayError, match='no egress proxy'):
+        call(node.server)
 
 
 def test_rocketlib_never_imports_ai():

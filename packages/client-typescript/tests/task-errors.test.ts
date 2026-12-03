@@ -31,7 +31,7 @@
  */
 
 import { DataPipe, RocketRideClient } from '../src/client/client';
-import { CommandException, DAPException, PipeException } from '../src/client/exceptions';
+import { CONNECTIONS_LANDING_SECTION, CommandException, DAPException, PipeException, agentConnectionsSection } from '../src/client/exceptions';
 import { Question } from '../src/client/schema/Question';
 
 /** A client stub: enough surface for DataPipe.open(), no transport. */
@@ -126,6 +126,14 @@ describe('task error codes', () => {
 
 		expect(Object.keys(e)).toEqual(expect.arrayContaining(['missing', 'authUrl', 'pipelineKey']));
 		expect(JSON.parse(JSON.stringify(e))).toMatchObject({ missing: [{ node: 'a', type: 'qdrant', reason: 'r' }], authUrl: 'https://h/?settings=x', pipelineKey: 'dev:p' });
+	});
+
+	it("names the Settings sections an authUrl opens exactly as the server writes them (packages/ai's CONNECTIONS_LANDING_SECTION and connections_url)", () => {
+		// The landing, and an agent's section with its key escaped as encodeURIComponent escapes it
+		expect(CONNECTIONS_LANDING_SECTION).toBe('agent-connections:agents');
+		expect(agentConnectionsSection('dev:docBrain')).toBe('agent-connections:agent:dev%3AdocBrain');
+		expect(agentConnectionsSection('acme.docBrain')).toBe('agent-connections:agent:acme.docBrain');
+		expect(agentConnectionsSection("app:acme.docs/p_1-x.y!~*'() z")).toBe("agent-connections:agent:app%3Aacme.docs%2Fp_1-x.y!~*'()%20z");
 	});
 
 	it('open() keeps the server message and moves the checklist to hint', async () => {
