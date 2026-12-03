@@ -45,14 +45,14 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { Banner, Button, ConnectionManager, ContentHeader, InputField, Modal, NodeConfigForm, PIPELINE_SCHEMA_VERSION, ToggleGroup, hasConfigurableSchema, validationProblemFromResponse } from 'shell';
+import { Banner, Button, ConnectionManager, ContentHeader, InputField, Modal, NodeConfigForm, PIPELINE_SCHEMA_VERSION, PropertyField, ToggleGroup, hasConfigurableSchema, validationProblemFromResponse } from 'shell';
 import type { IFormData, INodeConfigFormHandle, IService } from 'shell';
 import type { CredentialRecord } from 'rocketride';
 import { PipePicker } from 'shared/components/pipe-picker';
 import type { IPipeChoice } from 'shared/components/pipe-picker';
 import {
 	DATABASE_CLASS_TYPE,
-	connectionCreateParams, connectionNameFor, credentialTypeOfService, endpointFromChoice, holdsPassword, loginDraftOf, loginFromDraft,
+	createRecordConnection, credentialTypeOfService, endpointFromChoice, holdsPassword, loginDraftOf, loginFromDraft,
 	newConnectionId, readConfigField, upsertSavedConnection, withoutLogin,
 } from '../connect';
 import { useSqlEnv } from '../sqlEnv';
@@ -492,7 +492,7 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 			// does not allow it yet
 			let connectionId: string;
 			if (choice === NEW_CONNECTION) {
-				const created = await keyring.create(connectionCreateParams(credentialType, connectionNameFor(recordName, recordId), loginFromDraft(login, credentialType, database)));
+				const created = await createRecordConnection(keyring, credentialType, recordName, recordId, loginFromDraft(login, credentialType, database));
 				connectionId = created.id;
 			} else {
 				const picked = ownConnections?.find((row) => row.id === choice);
@@ -663,26 +663,21 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 							)}
 							{ownConnections !== null && choice === NEW_CONNECTION && (
 								<div style={styles.loginFields}>
-									<label style={styles.field}>
-										<span style={styles.fieldLabel}>Host</span>
-										<InputField value={login.host} placeholder="db.example.com" onChange={(e) => setLogin({ ...login, host: e.target.value })} disabled={saving} />
-									</label>
-									<label style={styles.field}>
-										<span style={styles.fieldLabel}>Port</span>
-										<InputField type="number" value={login.port} placeholder="The server's usual port" onChange={(e) => setLogin({ ...login, port: e.target.value })} disabled={saving} />
-									</label>
-									<label style={styles.field}>
-										<span style={styles.fieldLabel}>User</span>
-										<InputField value={login.user} autoComplete="off" onChange={(e) => setLogin({ ...login, user: e.target.value })} disabled={saving} />
-									</label>
-									<label style={styles.field}>
-										<span style={styles.fieldLabel}>Password</span>
-										<InputField type="password" value={login.password} autoComplete="new-password" onChange={(e) => setLogin({ ...login, password: e.target.value })} disabled={saving} />
-									</label>
-									<div style={styles.field}>
-										<span style={styles.fieldLabel}>TLS</span>
+									<PropertyField id="sql-conn-host" title="Host" required>
+										<InputField id="sql-conn-host" value={login.host} placeholder="db.example.com" onChange={(e) => setLogin({ ...login, host: e.target.value })} disabled={saving} />
+									</PropertyField>
+									<PropertyField id="sql-conn-port" title="Port" description="Leave empty for the server's usual port.">
+										<InputField id="sql-conn-port" type="number" value={login.port} onChange={(e) => setLogin({ ...login, port: e.target.value })} disabled={saving} />
+									</PropertyField>
+									<PropertyField id="sql-conn-user" title="User" required>
+										<InputField id="sql-conn-user" value={login.user} autoComplete="off" onChange={(e) => setLogin({ ...login, user: e.target.value })} disabled={saving} />
+									</PropertyField>
+									<PropertyField id="sql-conn-password" title="Password" required>
+										<InputField id="sql-conn-password" type="password" value={login.password} autoComplete="new-password" onChange={(e) => setLogin({ ...login, password: e.target.value })} disabled={saving} />
+									</PropertyField>
+									<PropertyField id="sql-conn-tls" title="TLS">
 										<ToggleGroup wrap options={TLS_OPTIONS} value={login.sslmode || DEFAULT_TLS} onChange={(mode) => setLogin({ ...login, sslmode: mode })} disabled={saving} />
-									</div>
+									</PropertyField>
 								</div>
 							)}
 						</div>

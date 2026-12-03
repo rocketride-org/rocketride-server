@@ -35,7 +35,7 @@ import assert from 'node:assert/strict';
 import type { CreateCredentialParams, CredentialRecord, CredentialSummary, RocketRideClient } from 'rocketride';
 import type { DirectConnection, PipelineBoundConnection, SavedSqlConnection } from '../src/connect';
 import {
-	MOVE_BANNER_TEXT, anyHoldsPassword, connectionNameFor, connectionNeed, holdsPassword, loginDraftOf, loginFromDraft, moveAllToConnections, withoutLogin,
+	MOVE_BANNER_TEXT, anyHoldsPassword, connectionNameFor, connectionNeed, holdsPassword, loginDraftOf, loginFromDraft, moveAllToConnections, moveRecordToConnection, withoutLogin,
 } from '../src/connect/keyring';
 import type { SqlKeyring } from '../src/connect/keyring';
 import { getSavedConnections, loadSavedConnections, resetSavedConnections, upsertSavedConnection } from '../src/connect/savedConnections';
@@ -218,10 +218,65 @@ describe('moving saved passwords into connections', () => {
 		);
 	});
 
+	it('moves a record again after a create whose rewrite was lost: the next free name, never the orphan', async () => {
+		// A keyring whose names are unique per scope, refusing a taken one in the server's own words
+		const names = new Set<string>();
+		const created: CreateCredentialParams[] = [];
+		const keyring: SqlKeyring = {
+			list: async () => [] as CredentialRecord[],
+			create: async (params) => {
+				if (names.has(params.name)) throw new Error(`This scope already has a ${params.type} account named '${params.name}'`);
+				names.add(params.name);
+				created.push(params);
+				return { id: `conn-${created.length}`, scope: 'user', scopeId: 'u1', scopeName: 'Pat', type: params.type, name: params.name, origin: '', status: 'active' } as CredentialSummary;
+			},
+			allow: async () => { throw new Error('not used'); },
+			credentialType: async () => 'postgres',
+		};
+
+		// Step 1: the first move creates its connection, and its rewrite never lands (nothing is committed)
+		const lost = await moveRecordToConnection(keyring, RECORD_A);
+		assert.equal(lost.connectionId, 'conn-1');
+
+		// Step 2: the record still holds its password, so it moves again, under the next free name
+		const moved: SavedSqlConnection[] = [];
+		const failures = await moveAllToConnections(keyring, [RECORD_A], (conn) => moved.push(conn));
+		assert.deepEqual(failures, []);
+		assert.equal(created.length, 2);
+		assert.equal(created[1].name, connectionNameFor(RECORD_A.name, RECORD_A.id, 2));
+		assert.notEqual(created[1].name, created[0].name);
+		// The record names the new connection, not the orphan, and holds no password
+		assert.equal(moved.length, 1);
+		const rewritten = moved[0] as DirectConnection;
+		assert.equal(rewritten.connectionId, 'conn-2');
+		assert.equal(holdsPassword(rewritten), false);
+	});
+
+	it('retries only a taken name, and only so many times', async () => {
+		// A refusal for any other reason is not retried
+		let tries = 0;
+		const refusing: SqlKeyring = {
+			list: async () => [] as CredentialRecord[],
+			create: async () => { tries++; throw new Error('the keyring is unavailable'); },
+			allow: async () => { throw new Error('not used'); },
+			credentialType: async () => 'postgres',
+		};
+		await assert.rejects(moveRecordToConnection(refusing, RECORD_A), /unavailable/);
+		assert.equal(tries, 1);
+
+		// Every name taken: it gives up after the bound, naming the refusal
+		tries = 0;
+		const full: SqlKeyring = { ...refusing, create: async (params) => { tries++; throw new Error(`This scope already has a postgres account named '${params.name}'`); } };
+		await assert.rejects(moveRecordToConnection(full, RECORD_A), /already has a postgres account named/);
+		assert.equal(tries, 9);
+	});
+
 	it('names a connection in the characters the keyring accepts, within 64', () => {
 		assert.equal(connectionNameFor('My DB (prod)', '3f2a9c1e-5b7d'), 'My-DB-prod-3f2a9c1e');
 		const long = connectionNameFor('x'.repeat(200), 'abcdef0123');
 		assert.ok(long.length <= 64 && /^[A-Za-z0-9_-]+$/.test(long));
+		const retry = connectionNameFor('x'.repeat(200), 'abcdef0123', 9);
+		assert.ok(retry.length <= 64 && retry.endsWith('-abcdef01-9'));
 	});
 
 	it('starts the editor\'s new connection from an old record, but never from an environment reference', () => {

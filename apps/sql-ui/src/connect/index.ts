@@ -49,7 +49,7 @@ export {
 } from './savedConnections';
 export type { SavedSqlConnection, PipelineBoundConnection, DirectConnection, SavedConnectionsStatus } from './savedConnections';
 export {
-	MOVE_BANNER_TEXT, MOVE_ONE_LABEL, anyHoldsPassword, holdsPassword, connectionNeed, connectionNameFor, connectionCreateParams,
+	MOVE_BANNER_TEXT, MOVE_ONE_LABEL, anyHoldsPassword, holdsPassword, connectionNeed, connectionNameFor, connectionCreateParams, createRecordConnection,
 	credentialTypeOfService, keyringFromClient, loginDraftOf, loginFromDraft, moveAllToConnections, moveRecordToConnection, readConfigField,
 	recordLoginOf, refreshListedConnections, useListedConnectionIds, withoutLogin,
 } from './keyring';

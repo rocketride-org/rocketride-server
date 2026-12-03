@@ -71,6 +71,16 @@ const CONNECTION_NAME_MAX = 64;
 /** What a masked password reads as in a failure message. */
 const MASK = '***';
 
+/**
+ * The names a create tries before it gives up: the record's own, then
+ * `-2` up to this. A connection made for a record whose rewrite never
+ * landed keeps the record's name, so the next move takes the next one.
+ */
+const MAX_NAME_ATTEMPTS = 9;
+
+/** The keyring's refusal of a name its scope already holds, in either server's words. */
+const NAME_TAKEN = /already has an? .*account named/i;
+
 /** The sidebar banner's words while any direct record still holds a password. */
 export const MOVE_BANNER_TEXT = 'Saved passwords here are stored in your workspace settings. Move them into connections, which keep them encrypted.';
 
@@ -320,15 +330,46 @@ export function connectionNeed(conn: SavedSqlConnection, listed: ReadonlySet<str
  *
  * @param recordName - The record's name.
  * @param recordId - The record's id.
+ * @param attempt - Which try this is: 1 for the record's own name, 2 and up
+ *                  for the name with `-<attempt>` after it.
  * @returns A name of at most 64 characters.
  */
-export function connectionNameFor(recordName: string, recordId: string): string {
-	// Step 1: the id's start, letters and digits only
-	const suffix = recordId.replace(/[^A-Za-z0-9]/g, '').slice(0, 8) || 'conn';
+export function connectionNameFor(recordName: string, recordId: string, attempt = 1): string {
+	// Step 1: the id's start, letters and digits only, and the attempt after it from the second try on
+	const id = recordId.replace(/[^A-Za-z0-9]/g, '').slice(0, 8) || 'conn';
+	const suffix = attempt > 1 ? `${id}-${attempt}` : id;
 
 	// Step 2: the name, every run of refused characters one dash
 	const slug = recordName.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'sql';
 	return `${slug.slice(0, CONNECTION_NAME_MAX - suffix.length - 1)}-${suffix}`;
+}
+
+/**
+ * Creates a record's connection under the record's name, or, when the
+ * person already has a connection of that name, under the next free one
+ * (`-2`, `-3` …). That happens when an earlier create succeeded and its
+ * record's rewrite never landed (the store write failed, the tab closed, two
+ * realms raced). The existing connection is never reused: its password
+ * cannot be compared with the record's.
+ *
+ * @param keyring - The keyring calls.
+ * @param type - The credential type.
+ * @param recordName - The record's name.
+ * @param recordId - The record's id.
+ * @param login - What the connection is made from.
+ * @returns The new connection's summary.
+ * @throws What the keyring refused other than a taken name, or a taken name
+ *         on every try.
+ */
+export async function createRecordConnection(keyring: SqlKeyring, type: string, recordName: string, recordId: string, login: RecordLogin): Promise<CredentialSummary> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return await keyring.create(connectionCreateParams(type, connectionNameFor(recordName, recordId, attempt), login));
+		} catch (err) {
+			// Only a taken name moves on to the next one, and only so many times
+			if (!NAME_TAKEN.test(messageOf(err)) || attempt >= MAX_NAME_ATTEMPTS) throw err;
+		}
+	}
 }
 
 /**
@@ -516,7 +557,7 @@ export async function moveRecordToConnection(keyring: SqlKeyring, conn: DirectCo
 
 		// Step 2: the connection, made from the record's own login
 		const login = recordLoginOf(conn, type);
-		const created = await keyring.create(connectionCreateParams(type, connectionNameFor(conn.name, conn.id), login));
+		const created = await createRecordConnection(keyring, type, conn.name, conn.id, login);
 
 		// Step 3: the record names it and keeps no login field
 		return { id: conn.id, mode: 'direct', name: conn.name, provider: conn.provider, config: withoutLogin(conn.config), connectionId: created.id };
