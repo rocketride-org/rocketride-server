@@ -70,6 +70,7 @@ from .identity import EngineRef, Grant, Identity, IdentityError, ticket
 from .keyring import AccountRef, KeyringBackend, keyring_backend, secret_fields
 from .label import Label
 from .origins import effective_fields, origin_problem
+from .rules import scopes_admit
 
 _log = logging.getLogger(__name__)
 
@@ -229,7 +230,10 @@ def granted_scopes(
         raise IdentityError(403, 'scope_not_granted', f'The {ctype.name} connection does not allow {", ".join(beyond)}')
     if targets is None:
         return asking, tuple(sorted(scope for scope in allows if scope not in names))
-    return asking, tuple(target for target in targets if target in allows)
+    # A name its connection lists or a pattern of it names; a node's own
+    # pattern (a converted pipe's path) only when the connection holds it or "*"
+    patterns = ctype.scope_patterns
+    return asking, tuple(target for target in targets if scopes_admit(allows, target, patterns=patterns))
 
 
 def _plain_fields(fields: Mapping[str, Any]) -> Dict[str, str]:

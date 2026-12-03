@@ -3648,3 +3648,33 @@ async def test_an_egress_proxy_that_cannot_be_told_still_answers_success_and_log
     assert server.forgotten == ['own', 'own']
     assert len(said) == 2 and all('own' in line for line in said)
     _no_secret(said)
+
+
+@pytest.mark.asyncio
+async def test_a_buckets_pattern_is_kept_and_one_that_is_not_a_pattern_is_refused_in_the_form(keyring, monkeypatch):
+    """A connection's bucket may be a pattern (logs-*, * for every bucket); a broken one is refused as it is saved."""
+    from ....egress.types_fixture import fixture_schemas
+
+    schemas = {'s3': {**fixture_schemas()['s3'], 'type': 's3', 'scopePatterns': True}}
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr(cmd_credentials, 'load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+    base = {'endpoint': 'https://minio.example.com', 'region': 'us-east-1', 'accessKeyId': 'AKIA'}
+
+    for scopes, field in ((['logs-*', 'logs-[a'], 'fields.scopes'),):
+        with pytest.raises(TaskError) as refused:
+            await _call(
+                _conn(),
+                'create',
+                **_create_args(type='s3', fields={**base, 'scopes': scopes}, secretFields={'secretAccessKey': APIKEY}),
+            )
+        assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
+        assert 'holds a pattern where a "[" opens a class it never closes' in str(refused.value)
+    assert keyring.created == []
+
+    await _call(
+        _conn(),
+        'create',
+        **_create_args(type='s3', fields={**base, 'scopes': ['logs-*', '*']}, secretFields={'secretAccessKey': APIKEY}),
+    )
+    assert keyring.created[0]['scopes'] == ('logs-*', '*')

@@ -1540,6 +1540,8 @@ TEST_CASE("store::Services::credentialTypes") {
              "has the transport grpc, which has no \"clientBase\""},
             {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "usage": "openai" })js"_json,
              "has the transport grpc, which has no \"usage\" parser"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "scopePatterns": false })js"_json,
+             "has the transport grpc, which has no \"scopePatterns\""},
             {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"],
                     "bodyTargets": [{ "url": "^/c/", "method": "POST", "paths": ["/a"] }] })js"_json,
              "has the transport grpc, which has no \"bodyTargets\""},
@@ -3033,6 +3035,46 @@ TEST_CASE("store::Services::credentialTypes") {
             INFO(custom.toStyledString());
             auto type = ownType();
             type["customOrigin"] = custom;
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam, refusal.c_str());
+        }
+    }
+
+    SECTION("a scopePatterns member is checked in the proxy's words") {
+        // Whether a connection's targets may be patterns. The proxy's
+        // SCOPE_PATTERNS_TAKEN and SCOPE_PATTERNS_REFUSED
+        // (test_credential_types.py) are the same lists, each row's members set
+        // on the fixture type (url, apikey secret, scopes; its rule on
+        // ^/c/($scopes)), and its parse_type refuses each in these words
+        const std::vector<json::Value> taken{
+            R"js({"scopePatterns": true, "objectPaths": ["/c/{scope}/{object*}"]})js"_json,
+            R"js({"scopePatterns": false})js"_json,
+            R"js({"scopePatterns": false, "objectPaths": ["/c/{scope}/{object*}"]})js"_json,
+        };
+        for (const auto &members : taken) {
+            INFO(members.toStyledString());
+            auto type = ownType();
+            for (const auto &name : members.getMemberNames())
+                type[name] = members[name];
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(type)));
+        }
+
+        const std::vector<std::pair<json::Value, std::string>> refused{
+            {R"js({"scopePatterns": "true"})js"_json,
+             "has a \"scopePatterns\" that is not true or false"},
+            {R"js({"scopePatterns": 1})js"_json,
+             "has a \"scopePatterns\" that is not true or false"},
+            {R"js({"scopePatterns": null})js"_json,
+             "has a \"scopePatterns\" that is not true or false"},
+            {R"js({"scopePatterns": true})js"_json,
+             "has \"scopePatterns\" but no \"objectPaths\": a pattern names "
+             "the scope an object path starts with"},
+        };
+        for (const auto &[members, refusal] : refused) {
+            INFO(members.toStyledString());
+            auto type = ownType();
+            for (const auto &name : members.getMemberNames())
+                type[name] = members[name];
             REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
                           Ec::InvalidParam, refusal.c_str());
         }

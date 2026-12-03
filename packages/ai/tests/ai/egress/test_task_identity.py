@@ -331,6 +331,19 @@ async def test_the_labels_scopes_are_what_the_store_is_asked_for():
 
 STORE = parse_type('store', bearer(scoped=True))
 PLAIN = parse_type('plain', bearer())
+BUCKETS = parse_type(
+    'buckets',
+    bearer(scoped=True, allow=[{'url': '^/c/($scopes)/.'}], objectPaths=['/c/{scope}/{object*}'], scopePatterns=True),
+)
+
+
+def test_a_configured_nodes_buckets_are_granted_by_name_or_by_a_pattern_of_its_connection():
+    # a converted pipe's own pattern is granted only when its connection holds the same one, or "*"
+    asked = ('logs-a', 'other', 'logs-*', 'logs-b*')
+    assert granted_scopes(BUCKETS, ['logs-*'], (), asked) == ((), ('logs-a', 'logs-*'))
+    assert granted_scopes(BUCKETS, ['*'], (), asked) == ((), asked)
+    # a type that takes no patterns: "logs-*" is the name it spells
+    assert granted_scopes(STORE, ['logs-*'], (), asked) == ((), ('logs-*',))
 
 
 def test_a_grant_is_the_nodes_ask_within_the_connections_scopes():

@@ -110,13 +110,13 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		block holding any of them declares a type of its own; one holding
 ///		none of them references a shared type
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 27> TypeKeys{
-    "label",      "description",  "properties",  "origin",    "auth",
-    "allow",      "deny",         "bodyTargets", "usage",     "includeUsage",
-    "clientBase", "authorize",    "token",       "refresh",   "protocol",
-    "tiers",      "regions",      "hostLabels",  "transport", "grpcServices",
-    "unprefixed", "grpcMetadata", "objectPaths", "tls",       "test",
-    "testList",   "customOrigin"};
+static constexpr std::array<const char *, 28> TypeKeys{
+    "label",      "description",  "properties",   "origin",    "auth",
+    "allow",      "deny",         "bodyTargets",  "usage",     "includeUsage",
+    "clientBase", "authorize",    "token",        "refresh",   "protocol",
+    "tiers",      "regions",      "hostLabels",   "transport", "grpcServices",
+    "unprefixed", "grpcMetadata", "objectPaths",  "tls",       "test",
+    "testList",   "customOrigin", "scopePatterns"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1618,11 +1618,11 @@ static constexpr std::array<const char *, 8> LoginProtocols{
 ///		the HTTP lane, or pick the relay (HTTP or gRPC) that serves a
 ///		type, which the login lane never sees
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 18> HttpOnlyKeys{
-    "allow",        "deny",       "bodyTargets",  "clientBase",  "usage",
-    "includeUsage", "authorize",  "token",        "refresh",     "transport",
-    "grpcServices", "unprefixed", "grpcMetadata", "objectPaths", "tls",
-    "test",         "testList",   "customOrigin"};
+static constexpr std::array<const char *, 19> HttpOnlyKeys{
+    "allow",        "deny",         "bodyTargets",  "clientBase",  "usage",
+    "includeUsage", "authorize",    "token",        "refresh",     "transport",
+    "grpcServices", "unprefixed",   "grpcMetadata", "objectPaths", "tls",
+    "test",         "testList",     "customOrigin", "scopePatterns"};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -2044,6 +2044,8 @@ static Text checkTransport(const json::Value &decl) {
         return "has the transport grpc, which has no \"tls\"";
     if (decl.isMember("customOrigin"))
         return "has the transport grpc, which has no \"customOrigin\"";
+    if (decl.isMember("scopePatterns"))
+        return "has the transport grpc, which has no \"scopePatterns\"";
     if (decl.isMember("usage") && !decl["usage"].asString().empty())
         return "has the transport grpc, which has no \"usage\" parser";
     for (const auto *key : {"allow", "deny"})
@@ -2466,6 +2468,18 @@ static Text checkTypeShape(const json::Value &decl, bool inNode,
                    "\"objectPaths\"";
         if (auto wrong = checkObjectPaths(decl["objectPaths"]))
             return _ts("has an \"objectPaths\" list where ", wrong);
+    }
+
+    // Whether a connection's targets may be patterns (logs-*, *): true or
+    // false, and true only where a scope is a path segment an object path
+    // judges strictly before any rule. The same check as the proxy's
+    // parse_type (credential_types.py), in the same words
+    if (decl.isMember("scopePatterns")) {
+        if (!decl["scopePatterns"].isBool())
+            return "has a \"scopePatterns\" that is not true or false";
+        if (decl["scopePatterns"].asBool() && !decl.isMember("objectPaths"))
+            return "has \"scopePatterns\" but no \"objectPaths\": a pattern "
+                   "names the scope an object path starts with";
     }
 
     // The store's own TLS (O7): {"ca": "$field", "verify": "$field"}, each a
@@ -3140,6 +3154,11 @@ static Text describeService(const IServices::ServiceDefinition &def) {
 //			each a plain field of the type: a CA's PEM text its certificate
 //			is checked against beside the usual roots, and (on a type whose
 //			requests are signed only) a boolean that turns the check off.
+//		"scopePatterns" (optional):
+//			true on a type with "objectPaths" whose scopes are names that
+//			never hold *, ?, [ or ] (buckets, containers): a connection's or a
+//			node's target may then be a pattern (logs-*, *, [ab]*). The proxy
+//			reads them; the engine checks the member.
 //		"objectPaths" (optional):
 //			["/{scope}/{object*}", "/storage/v1/b/{scope}/o/{object}", ...]:
 //			1 to 8 paths where the provider takes an object's name as data

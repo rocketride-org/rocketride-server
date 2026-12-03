@@ -65,6 +65,12 @@ A resolved type holds, as the engine hands it over:
   takes an object's name as data after a scope (``/{scope}/{object*}``,
   ``/storage/v1/b/{scope}/o/{object}``): the scope is judged strictly and
   the name forwarded untouched (``rules.object_path_verdict``, R261).
+- ``scopePatterns``: ``true`` on a type with ``objectPaths`` whose scopes are
+  names that never hold ``*``, ``?``, ``[`` or ``]`` (buckets, containers): a
+  connection's or a node's target may then be a pattern (``logs-*``, ``*``,
+  ``[ab]*``), standing in ``$scopes`` for every name it names
+  (``rules.scope_pattern_regex``). On any other type a target is a name,
+  whatever it holds.
 - ``tls``: ``{"ca": "$field", "verify": "$field"}``, the store's own TLS
   (O7): a plain field holding a CA its certificate is checked against (beside
   the usual roots), and, on a type whose requests are signed only, a plain
@@ -155,9 +161,11 @@ from .rules import (
     ObjectPath,
     RuleError,
     RuleSet,
+    is_scope_pattern,
     parse_body_targets,
     parse_object_paths,
     parse_rules,
+    scope_pattern_problem,
 )
 from .flows import FLOWS, TokenFlow
 from .signers import SIGNERS, Signer
@@ -201,6 +209,7 @@ SCHEMA_KEYS = frozenset(
         'test',
         'testList',
         'customOrigin',
+        'scopePatterns',
     }
 )
 
@@ -330,6 +339,7 @@ _HTTP_ONLY_KEYS = frozenset(
         'test',
         'testList',
         'customOrigin',
+        'scopePatterns',
     }
 )
 
@@ -866,6 +876,11 @@ class CredentialType:
         return self.rules.scoped
 
     @property
+    def scope_patterns(self) -> bool:
+        """Whether a connection's or a node's target of this type may be a pattern (``scopePatterns``)."""
+        return self.rules.patterns
+
+    @property
     def signing(self) -> Optional[Placement]:
         """Its ``sign`` placement, the only one a type that signs has; None for a type whose credential is placed."""
         return next((p for p in self.auth if p.kind == 'sign'), None)
@@ -1318,6 +1333,35 @@ def _custom_origin(
             f'{where} has a "customOrigin" that reads ${name}, a field with "secret": true - an origin is a plain field'
         )
     return name
+
+
+def scope_pattern_refusal(ctype: 'CredentialType', targets: Iterable[str], field: str) -> Optional[str]:
+    """
+    Why a list of targets cannot be saved for a type, as a sentence naming the field; None when it can.
+
+    On a type that takes patterns (``scopePatterns``), each target holding a
+    pattern character must be a pattern (``rules.scope_pattern_problem``),
+    so the proxy never holds one it reads as matching nothing. On any other
+    type every target is a name, whatever it holds: nothing is refused here.
+
+    Args:
+        ctype: The connection's type.
+        targets: The targets given (a connection's scopes, a node's).
+        field: The argument or field that holds them; the sentence names
+            it, never a value.
+
+    Returns:
+        ``fields.scopes holds a pattern where a "[" opens a class it never
+        closes``, or None.
+    """
+    if not ctype.scope_patterns:
+        return None
+    for target in targets:
+        if isinstance(target, str) and is_scope_pattern(target):
+            reason = scope_pattern_problem(target)
+            if reason is not None:
+                return f'{field} holds a pattern where {reason}'
+    return None
 
 
 def custom_origin_problem(ctype: 'CredentialType', fields: Mapping[str, Any]) -> Optional[Tuple[str, str]]:
@@ -1798,6 +1842,15 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         raise CredentialTypeError(
             f'{where}: bodyTargets names where a body names a target, but the type has no {name}.scopes'
         )
+    # Patterns only where a scope is a path segment the object path judges
+    # strictly, before any rule (a bucket, a container); the engine says the same
+    scope_patterns = schema.get('scopePatterns', False)
+    if not isinstance(scope_patterns, bool):
+        raise CredentialTypeError(f'{where} has a "scopePatterns" that is not true or false')
+    if scope_patterns and not object_paths:
+        raise CredentialTypeError(
+            f'{where} has "scopePatterns" but no "objectPaths": a pattern names the scope an object path starts with'
+        )
 
     # Step 7: the named built-ins: its usage parser, whether it asks a stream
     # for its usage, and its OAuth flows
@@ -1908,7 +1961,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
             )
 
     # Step 9: its Test (R344 group 4b): requests a person asks for, of a form the proxy can send
-    rule_set = RuleSet(allow, deny, scoped)
+    rule_set = RuleSet(allow, deny, scoped, scope_patterns)
     # Absent is none; present, even null, is read (the engine refuses "test": null too)
     test = _read_test(schema, 'test', f'{where}: test', transport, scoped, listing=False)
     test_list = _read_test(schema, 'testList', f'{where}: testList', transport, scoped, listing=True)
@@ -2580,6 +2633,8 @@ def _transport(
         raise CredentialTypeError(f'{where} has the transport grpc, which has no "tls"')
     if 'customOrigin' in schema:
         raise CredentialTypeError(f'{where} has the transport grpc, which has no "customOrigin"')
+    if 'scopePatterns' in schema:
+        raise CredentialTypeError(f'{where} has the transport grpc, which has no "scopePatterns"')
     if usage:
         raise CredentialTypeError(f'{where}: a grpc type has no usage parser')
     if any(rule.query or rule.query_names is not None for rule in (*(allow or ()), *deny)):

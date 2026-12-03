@@ -119,6 +119,7 @@ from .rules import (
     object_path_verdict,
     path_ambiguity,
     query_pairs,
+    scopes_admit,
     usable_target,
 )
 from .signers import SigningError
@@ -549,9 +550,16 @@ def check_request(
         permitted = rules.matcher(targets).permits(method, path, header_values, pairs, readings, structure)
     except RuleError:
         permitted = False
-    # On an object path, a bucket the grant does not hold is named, so a tool's
-    # caller (often a model) can act on it: the name it sent, never the list
-    if not permitted and verdict is not None and verdict.fits and targets is not None and verdict.scope not in targets:
+    # On an object path, a bucket the grant does not hold (by name, or by a
+    # pattern on a type that takes them) is named, so a tool's caller (often
+    # a model) can act on it: the name it sent, never the list
+    if (
+        not permitted
+        and verdict is not None
+        and verdict.fits
+        and targets is not None
+        and not scopes_admit(targets, verdict.scope, patterns=ctype.scope_patterns)
+    ):
         # Worded by the list it is missing from: the connection's (a per-call node is
         # granted every target it lists) or the node's own (its configuration names them)
         if whole_list:

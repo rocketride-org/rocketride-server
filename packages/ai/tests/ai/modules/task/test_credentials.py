@@ -82,6 +82,7 @@ from ai.modules.task.task_credentials import (
     env_scope_refusals,
     is_dev_key,
     ladder_account,
+    needs_beyond,
     node_scopes,
     requirement,
     pipeline_key,
@@ -2324,3 +2325,51 @@ async def test_a_connection_whose_value_agrees_is_bound(matched, keyring):
 
     assert check.errors == []
     assert [entry['status'] for entry in check.bindings] == ['bound']
+
+
+# ==== Scope patterns: a node's buckets, and its connection's ===========================
+
+
+def _buckets_type():
+    from ai.egress.credential_types import parse_type
+
+    from ...egress.types_fixture import bearer
+
+    return parse_type(
+        'buckets',
+        bearer(
+            scoped=True, allow=[{'url': '^/c/($scopes)/.'}], objectPaths=['/c/{scope}/{object*}'], scopePatterns=True
+        ),
+    )
+
+
+def test_a_run_starts_with_a_bucket_its_connections_pattern_names_and_names_one_it_does_not():
+    ctype = _buckets_type()
+    scopes = NodeScopes((), ('logs-a', 'logs-*', 'other'))
+    assert needs_beyond(ctype, ['logs-*'], scopes) == ['other']
+    assert needs_beyond(ctype, ['*'], scopes) == []
+    # a node's pattern within another is not judged: only the same one or "*" covers it
+    assert needs_beyond(ctype, ['logs-*'], NodeScopes((), ('logs-b*',))) == ['logs-b*']
+
+
+def test_a_nodes_pattern_is_checked_where_its_type_takes_them_and_is_a_name_elsewhere():
+    taking = CredentialDecl('buckets', (ScopeField('bucket'),), None, False, (), True)
+    assert node_scopes(taking, {'bucket': ['logs-*', 'plain']}, 'store_1').targets == ('logs-*', 'plain')
+    with pytest.raises(TaskError) as refused:
+        node_scopes(taking, {'bucket': 'logs-[a'}, 'store_1')
+    assert 'bucket holds a pattern where a "[" opens a class it never closes' in str(refused.value)
+    # a type that takes none: "logs-[a" is the name it spells
+    plain = CredentialDecl('qdrant', (ScopeField('collection'),), None, False)
+    assert node_scopes(plain, {'collection': 'logs-[a'}, 'store_1').targets == ('logs-[a',)
+
+
+def test_a_declaration_carries_whether_its_type_takes_patterns():
+    from ai.egress.credential_types import CredentialTypes
+
+    service = {'credentials': {'type': 'buckets', 'scopes': [{'field': 'bucket'}]}, 'properties': []}
+    schema = {'properties': [{'name': 'bucket', 'path': 'bucket', 'type': 'string'}]}
+    # the type as the engine resolves it: a scopes field, so the node's bucket field may name one
+    scopes = {'name': 'scopes', 'path': 'scopes', 'type': 'array', 'item': {'name': 'bucket', 'type': 'string'}}
+    schemas = {'buckets': {'properties': [scopes]}}
+    decl = credential_decl(service, schema, CredentialTypes([_buckets_type()]), schemas=schemas)
+    assert decl.patterns is True

@@ -54,6 +54,7 @@ from ai.egress.credential_types import (
     load_credential_types,
     normalize_connection_fields,
     parse_type,
+    scope_pattern_refusal,
 )
 
 from .types_fixture import (
@@ -657,6 +658,62 @@ def test_a_tls_form_both_parsers_take_is_read(tls):
 @pytest.mark.parametrize('tls, refusal', TLS_REFUSED)
 def test_a_tls_form_both_parsers_refuse_is_refused_in_the_engines_words(tls, refusal):
     assert refusal in str(_refused(bearer(tls=tls)))
+
+
+#: Members of a scoped type (url, apikey, scopes; its rule on ``/c/($scopes)``) both parsers take for
+#: ``scopePatterns``. The engine's test "a scopePatterns member is checked in the proxy's words" reads
+#: the same lists.
+SCOPE_PATTERNS_TAKEN = [
+    {'scopePatterns': True, 'objectPaths': ['/c/{scope}/{object*}']},
+    {'scopePatterns': False},
+    {'scopePatterns': False, 'objectPaths': ['/c/{scope}/{object*}']},
+]
+
+#: Members both refuse on that type, and the refusal each gets.
+SCOPE_PATTERNS_REFUSED = [
+    ({'scopePatterns': 'true'}, 'has a "scopePatterns" that is not true or false'),
+    ({'scopePatterns': 1}, 'has a "scopePatterns" that is not true or false'),
+    ({'scopePatterns': None}, 'has a "scopePatterns" that is not true or false'),
+    (
+        {'scopePatterns': True},
+        'has "scopePatterns" but no "objectPaths": a pattern names the scope an object path starts with',
+    ),
+]
+
+
+def _scoped_type(**members):
+    return bearer(scoped=True, allow=[{'url': '^/c/($scopes)(/|$)'}], **members)
+
+
+@pytest.mark.parametrize('members', SCOPE_PATTERNS_TAKEN)
+def test_a_scope_patterns_member_both_parsers_take_is_read(members):
+    ctype = parse_type('acme', _scoped_type(**members))
+    assert ctype.scope_patterns is members['scopePatterns']
+
+
+@pytest.mark.parametrize('members, refusal', SCOPE_PATTERNS_REFUSED)
+def test_a_scope_patterns_member_both_parsers_refuse_is_refused_in_the_engines_words(members, refusal):
+    assert refusal in str(_refused(_scoped_type(**members)))
+
+
+def test_a_grpc_type_takes_no_scope_patterns():
+    assert 'has the transport grpc, which has no "scopePatterns"' in str(_refused(_grpc(scopePatterns=False)))
+
+
+def test_the_shipped_stores_take_patterns_and_no_other_type_does():
+    taking = {ctype.name for ctype in fixture_types() if ctype.scope_patterns}
+    assert taking == {'s3', 'azure_blob', 'google_storage'}
+
+
+def test_a_pattern_that_is_not_one_is_refused_for_a_type_that_takes_them_and_read_as_a_name_elsewhere():
+    patterned = parse_type('acme', _scoped_type(scopePatterns=True, objectPaths=['/c/{scope}/{object*}']))
+    plain = parse_type('acme', _scoped_type())
+    assert scope_pattern_refusal(patterned, ['logs-*', '[ab'], 'fields.scopes') == (
+        'fields.scopes holds a pattern where a "[" opens a class it never closes'
+    )
+    assert scope_pattern_refusal(patterned, ['logs-*', '[ab]*', 'plain'], 'fields.scopes') is None
+    # every target a name on a type that takes no patterns: a quoted database name may hold "["
+    assert scope_pattern_refusal(plain, ['[ab'], 'fields.scopes') is None
 
 
 #: Forms of ``customOrigin`` both parsers take on a plain type (url, apikey). The engine's test

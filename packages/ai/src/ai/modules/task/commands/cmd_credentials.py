@@ -141,6 +141,7 @@ from ai.egress.credential_types import (
     custom_origin_problem,
     load_credential_types,
     normalize_connection_fields,
+    scope_pattern_refusal,
     tls_field_problem,
 )
 from ai.egress.keyring import (
@@ -873,7 +874,27 @@ def _split_scopes(kind: str, fields: Dict[str, Any]) -> Tuple[Dict[str, Any], Op
     if SCOPES_FIELD not in fields or not _scoped(kind):
         return fields, None
     rest = {name: value for name, value in fields.items() if name != SCOPES_FIELD}
-    return rest, _scope_list(fields[SCOPES_FIELD], f'fields.{SCOPES_FIELD}')
+    scopes = _scope_list(fields[SCOPES_FIELD], f'fields.{SCOPES_FIELD}')
+    _check_patterns(kind, scopes, f'fields.{SCOPES_FIELD}')
+    return rest, scopes
+
+
+def _check_patterns(kind: str, scopes: List[str], field: str) -> None:
+    """
+    Refuse a pattern the egress proxy would read as matching nothing, on a type that takes patterns.
+
+    Args:
+        kind: The credential type.
+        scopes: The scopes given.
+        field: The argument the refusal names.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` (``credential_types.scope_pattern_refusal``).
+    """
+    ctype = credential_types().get(kind)
+    refusal = scope_pattern_refusal(ctype, scopes, field) if ctype is not None else None
+    if refusal is not None:
+        raise _refuse(field, refusal)
 
 
 async def _owned(backend: KeyringBackend, reach: _Reach, row_id: str) -> AccountRef:
@@ -1565,6 +1586,7 @@ class CredentialsCommands(DAPConn):
         row = await self._credentials_changeable(backend, reach, row_id)
         if not _scoped(row.provider):
             raise _refuse('credentialId', f'A {row.provider} connection holds no scopes to add to')
+        _check_patterns(row.provider, scopes, 'scopes')
 
         # Step 2: within the limit ``update`` holds a list to, so what
         # ``list`` answers can be sent back whole. Refused here, saying how
