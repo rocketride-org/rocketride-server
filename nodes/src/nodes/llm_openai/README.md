@@ -15,11 +15,11 @@ Provides an OpenAI-backed chat LLM for agents and other nodes that need a langua
 ## Configuration
 
 Choose a model from the **Model** selector to pin the OpenAI model id and token limits;
-most users only need to select a model and provide an API key. The default is
+most users only need to select a model and choose a connection (see Authentication). The default is
 **GPT-5.2** (`gpt-5.2`). Listed models keep their details fixed, while **Custom model**
 exposes the model id, context limit and output limit for models not listed here.
 
-The model settings (the selector, a custom model id and its token limits) and the temperature are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from the key and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call, though it may set the temperature.
+The model settings (the selector, a custom model id and its token limits) and the temperature are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call, though it may set the temperature.
 
 ### Models
 
@@ -79,9 +79,15 @@ For **Custom model**, enter an OpenAI model id and a positive context limit. The
 
 ## Authentication
 
-Set `apikey` to an OpenAI API key for every model (including **Custom model**). The key is
-verified with a live one-word test call during pipeline validation, so a bad key or model
-name is reported before the pipeline runs rather than at first invoke.
+The node has no `apikey` field and holds no key. Its service declares an `openai`
+credential, so the key is the one held by an **Agent Connections** connection of the
+OpenAI type: add one in Settings → Agent Connections with your OpenAI API key, then
+choose it for the node (for yourself, your team or the workspace). The node reaches
+OpenAI through the egress proxy, which writes the connection's key into each request;
+the node's clients carry only a placeholder key. A pipeline started with no connection
+chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
+connection chosen"). A pipe saved before connections existed still opens: the
+`apikey` it stored is dropped when it is converted.
 
 ## Notes
 
@@ -98,7 +104,7 @@ reasoning models ignore it, because OpenAI's Responses API controls sampling sep
 
 ### Validation and errors
 
-Pipeline validation makes a small live call to verify the API key and model name. Models whose names begin with `gpt-5` are probed with `max_completion_tokens`; older models use `max_tokens`. Authentication errors fail immediately with `Invalid API key.`, and every other openai API error fails immediately with `An error occurred with the OpenAI API.` That includes rate-limit and connection errors: `RateLimitError` and `APIConnectionError` are subclasses of `APIError` in the openai SDK, and the node checks `APIError` first, so neither is retried.
+Saving the node checks its configuration against the schema (and a custom context limit above 0) and no longer test-calls OpenAI: a connection's key is tested in Agent Connections. At run time, authentication errors fail immediately with `Invalid API key.`, and every other openai API error fails immediately with `An error occurred with the OpenAI API.` That includes rate-limit and connection errors: `RateLimitError` and `APIConnectionError` are subclasses of `APIError` in the openai SDK, and the node checks `APIError` first, so neither is retried.
 
 ### Testing
 
@@ -109,6 +115,9 @@ Automated node tests are declared in `services.json`:
   `RR_MOCK` must point to `nodes/test/mocks`.
 - **Real group**: skipped unless `ROCKETRIDE_OPENAI_KEY` is set; calls the live API with
   the `gpt-4o-mini` model.
+
+Each group's `connection` is the OpenAI connection the test adds to the keyring and
+chooses for the node; the real group's key is read from `ROCKETRIDE_OPENAI_KEY`.
 
 ---
 

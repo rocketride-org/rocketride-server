@@ -27,27 +27,35 @@
 // sql-ui on the ToolChannel (the reference tool for the sidebar-as-controller
 // architecture). The protocol is the shared explorer bridge's
 // (shared/explorer/bridge.ts): the retained 'connections' state, the
-// 'saveConnection', 'openError' and 'active' events, and the app's ops —
-// here sql.* ENDPOINT LIFECYCLE only (resolve/release), because refcounted
-// direct-mode temp pipelines must be managed in ONE realm. Statement traffic
-// runs on each frame's own realm client (sqlEnv.ts). The topics, events and
-// ops are typed in ops/types.ts.
+// 'openError' and 'active' events, and the app's ops — here sql.* ENDPOINT
+// LIFECYCLE (resolve/release), because refcounted direct-mode temp pipelines
+// must be managed in ONE realm, and SAVES (sql.saveConnection: a full
+// record, id minted by the editor, answered once its write landed).
+// Statement traffic runs on each frame's own realm client (sqlEnv.ts). The
+// topics, events and ops are typed in ops/types.ts.
 //
 // This module creates the app's one bridge over its saved-connection store
 // and its active-key store, and keeps the names the app imports.
 // =============================================================================
 
 import { createExplorerBridge, needRealmClient } from 'shared/explorer';
-import type { ExplorerSidebarBridge, ExplorerToolMountContext } from 'shared/explorer';
+import type { ExplorerOpenFailure, ExplorerSidebarBridge, ExplorerToolMountContext } from 'shared/explorer';
 import { resolveEndpoint, savedConnectionsStore } from './connect';
 import type { SavedSqlConnection } from './connect';
-import { serveSqlOps } from './ops';
+import { createSqlOpsClient, serveSqlOps } from './ops';
 import { activeConnection } from './navigation';
 import { connectionEditorUri, connectionUri, getDocs } from './docs';
 
 // =============================================================================
 // TYPES
 // =============================================================================
+
+/**
+ * An open that failed, as the sidebar shows it: its words, the connection
+ * when known, and whether the run was refused with `TASK_AUTH_REQUIRED` (the
+ * sidebar then offers "Choose connections").
+ */
+export type SqlOpenFailure = ExplorerOpenFailure;
 
 /** The sidebar's frame-facing actions plus the frame's state feeds. */
 export type SqlSidebarBridge = ExplorerSidebarBridge<SavedSqlConnection>;
@@ -63,6 +71,7 @@ const bridge = createExplorerBridge<SavedSqlConnection>({
 	store: savedConnectionsStore,
 	active: activeConnection,
 	serveOps: serveSqlOps,
+	sendSave: (channel, conn) => createSqlOpsClient(channel).saveConnection(conn),
 });
 
 /**
@@ -87,8 +96,9 @@ export const localSidebarBridge: SqlSidebarBridge = bridge.createLocalSidebarBri
 });
 
 /**
- * Builds the CONTROLLER's bridge and wires its channel duties: commit
- * incoming saves (this realm owns the list), serve the sql.* ops, and publish
+ * Builds the CONTROLLER's bridge and wires its channel duties: serve the
+ * sql.* ops (endpoint lifecycle, and saves, committed here because this realm
+ * owns the list), and publish
  * the list as retained state on every change. Call once per sidebar mount
  * lifetime.
  */
@@ -102,5 +112,10 @@ export const createSidebarToolBridge = bridge.createSidebarBridge;
  */
 export const attachSqlDocumentHost = bridge.attachDocumentHost;
 
-/** Posts an editor document's save to the controller realm for commit. */
+/**
+ * Commits an editor document's save in the controller realm, and waits for
+ * it: the reply comes once the store write landed, and a failed write is a
+ * rejection carrying its message, so the editor reports a save only once it
+ * is durable (R313).
+ */
 export const sendConnectionSave = bridge.sendConnectionSave;

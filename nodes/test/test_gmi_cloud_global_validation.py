@@ -158,8 +158,10 @@ class TestSaveTime:
     def test_an_unlisted_model_is_a_hard_error(self, monkeypatch):
         """A model id the catalog does not carry is refused by the resolver, not probed."""
         requests, _warnings, _chats = _stubs(monkeypatch)
-        with pytest.raises(ConfigError, match="'no-such-model'"):
+        # The field and its options are named, never the rejected value (rocketlib's rule)
+        with pytest.raises(ConfigError, match='"model" is set to a value that is not one of its options') as raised:
             _validator(_config('no-such-model')).validateConfig()
+        assert 'no-such-model' not in str(raised.value)
         assert requests == []
 
 

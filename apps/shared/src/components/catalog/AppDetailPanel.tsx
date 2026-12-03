@@ -13,7 +13,7 @@ import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
 import { ChevronLeft, Check } from 'lucide-react';
-import { Banner, getShellApi } from 'shell';
+import { Banner, getShellApi, readmeImageAllowed } from 'shell';
 import type { AppManifestEntry } from 'shell';
 import { iconOf, type ICatalogPalette } from './palette';
 import { canLaunchEntry, entryLabel, isAgentEntry, type LaunchSurface } from './agentEntry';
@@ -451,10 +451,21 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 									return readmeBase + url.replace(/^\.\//, '');
 								}}
 								components={{
-									/* Images scale to fit the panel */
-									img: ({ node: _node, ...props }) => (
-										<img {...props} style={{ maxWidth: '100%', height: 'auto', borderRadius: 8 }} />
-									),
+									/* Images scale to fit the panel. A third party wrote this README, so an
+									   image loads only from our artifact store or inline (readmeImageAllowed,
+									   the shell's rule); any other shows its alt text, since a remote image
+									   would tell its host who opened the listing. */
+									img: ({ node: _node, src, alt, ...props }) =>
+										readmeImageAllowed(typeof src === 'string' ? src : undefined) ? (
+											<img {...props} src={src} alt={alt} style={{ maxWidth: '100%', height: 'auto', borderRadius: 8 }} />
+										) : (
+											<span title="Image not loaded" style={{ border: `1px dashed ${t.border}`, borderRadius: 3, padding: '0 4px', fontSize: 12, color: t.textSec }}>
+												{alt || 'image'}
+											</span>
+										),
+									/* A <source>'s srcset is not vetted candidate by candidate: dropped, so a
+									   <picture> falls back to its checked <img> */
+									source: () => null,
 									/* Tables get horizontal scroll and themed borders */
 									table: ({ node: _node, ...props }) => (
 										<div style={{ overflowX: 'auto', margin: '12px 0' }}>

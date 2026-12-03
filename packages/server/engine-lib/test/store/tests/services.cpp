@@ -805,13 +805,24 @@ TEST_CASE("store::Services::credentials") {
 //-----------------------------------------------------------------------------
 namespace {
 
-// A fixture node whose credentials block is the given one
+// A fixture node whose credentials block is the given one. The fxdb fields
+// are a login type's, its scopes field holding its tiers and databases;
+// fxdb.limits is a group holding that field, which is then not at the top
 json::Value credentialNode(const json::Value &block) {
     auto node = fixture(R"js({
         "fx.url": { "type": "string", "title": "Server" },
         "fx.apikey": { "type": "string", "title": "Key", "secret": true },
         "fx.scopes": { "type": "array", "title": "Allowed", "item": { "name": "one", "type": "string" } },
-        "fx.collection": { "type": "string", "title": "Collection" }
+        "fx.collection": { "type": "string", "title": "Collection" },
+        "fxdb.host": { "type": "string", "title": "Host" },
+        "fxdb.port": { "type": "integer", "title": "Port" },
+        "fxdb.user": { "type": "string", "title": "User" },
+        "fxdb.password": { "type": "string", "title": "Password", "secret": true },
+        "fxdb.readUser": { "type": "string", "title": "Read-only user" },
+        "fxdb.readPassword": { "type": "string", "title": "Read-only password", "secret": true },
+        "fxdb.scopes": { "type": "array", "title": "Access and databases",
+            "item": { "name": "scope", "type": "string", "title": "Access or database" } },
+        "fxdb.limits": { "title": "Limits", "properties": ["fxdb.scopes"] }
     })js"_json,
                         R"js(["fx.collection"])js"_json);
     node["credentials"] = block;
@@ -829,6 +840,22 @@ json::Value ownType() {
         "allow": [{ "url": "^/c/($scopes)(/|$)", "method": ["GET", "POST"] }],
         "deny": [{ "method": "DELETE", "header": { "x-mode": "^admin$" } }],
         "scopes": [{ "field": "collection" }]
+    })js"_json;
+}
+
+// A valid login type a node declares for itself, which a test breaks one
+// member of
+json::Value loginType() {
+    return R"js({
+        "type": "fixture_db",
+        "label": "Database",
+        "protocol": "postgres",
+        "properties": ["fxdb.host", "fxdb.port", "fxdb.user", "fxdb.password",
+                       "fxdb.readUser", "fxdb.readPassword", "fxdb.scopes"],
+        "origin": { "host": "$host", "port": "$port" },
+        "auth": [{ "type": "login", "user": "$user", "password": "$password" }],
+        "tiers": { "read": { "user": "$readUser", "password": "$readPassword" } },
+        "scopes": ["write", { "field": "collection" }]
     })js"_json;
 }
 
@@ -887,7 +914,8 @@ TEST_CASE("store::Services::credentialTypes") {
             CHECK(type["type"] == name);
             CHECK(type["label"].isString());
             CHECK(type["description"].isString());
-            CHECK(type["origin"].isString());
+            // An origin, or the regions a connection picks among
+            CHECK((type["origin"].isString() || type["regions"].isArray()));
             CHECK(type["auth"].isArray());
             REQUIRE(type["properties"].isArray());
             for (const auto &field : type["properties"])
@@ -912,6 +940,25 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(apikey["path"] == "apikey");
         CHECK(apikey["secret"] == true);
         CHECK(apikey["title"] == "API key");
+        CHECK(apikey["required"] == true);
+
+        // An OpenAI-compatible server may take no key: its own apikey is
+        // not required, and its one placement is left out without one
+        const auto &compatible = (*types)["openai_compatible"];
+        CHECK(compatible["origin"] == "$url");
+        REQUIRE(compatible["auth"].size() == 1u);
+        CHECK(compatible["auth"][0] ==
+              R"js({ "type": "header", "name": "authorization",
+                     "value": "Bearer $apikey", "optional": true })js"_json);
+        REQUIRE(compatible["properties"].size() == 2u);
+        CHECK(compatible["properties"][0]["path"] == "url");
+        CHECK(compatible["properties"][0]["required"] == true);
+        const auto &optionalKey = compatible["properties"][1];
+        CHECK(optionalKey["name"] == "apikey");
+        CHECK(optionalKey["path"] == "apikey");
+        CHECK(optionalKey["secret"] == true);
+        CHECK(optionalKey["title"] == "API key");
+        CHECK_FALSE(optionalKey.isMember("required"));
 
         const auto &qdrant = (*types)["qdrant"];
         CHECK(qdrant["origin"] == "$url");
@@ -923,13 +970,207 @@ TEST_CASE("store::Services::credentialTypes") {
         REQUIRE(qdrant["allow"].size() == 1u);
         CHECK(qdrant["allow"][0]["url"] == "^/collections/($scopes)(/|$)");
 
+        // Its body targets pass through as authored
+        CHECK(qdrant["bodyTargets"] == R"js([
+            { "url": "^/collections/[^/]+/points/query/?$", "method": "POST",
+              "paths": ["/lookup_from/collection", "/prefetch*/lookup_from/collection"] },
+            { "url": "^/collections/[^/]+/?$", "method": "PUT", "paths": ["/init_from/collection"] }
+        ])js"_json);
+
         const auto &gateway = (*types)["discord_gateway"]["auth"][0];
         CHECK(gateway["type"] == "frame");
         CHECK(gateway["pointer"] == "/d/token");
         CHECK(gateway["when"]["/op"] == R"js([2, 6])js"_json);
 
-        CHECK((*types)["pipedrive"]["auth"][0]["type"] == "query");
-        CHECK((*types)["pipedrive"]["auth"][0]["name"] == "api_token");
+        // Pipedrive's token goes in a header, never the URL (R269)
+        CHECK((*types)["pipedrive"]["auth"] ==
+              R"js([{ "type": "header", "name": "x-api-token", "value": "$apikey" }])js"_json);
+    }
+
+    SECTION("the shared types with regions and host templates (R269)") {
+        // Two regions each, the first the type's origin before it had them
+        const auto &qianfan = (*types)["qianfan"];
+        CHECK_FALSE(qianfan.isMember("origin"));
+        CHECK_FALSE(qianfan.isMember("clientBase"));
+        CHECK(qianfan["regions"] == R"js([
+            { "id": "china", "label": "China (mainland)", "origin": "https://qianfan.baidubce.com/v2" },
+            { "id": "global", "label": "International", "origin": "https://api.baiduqianfan.ai/v1" }
+        ])js"_json);
+        REQUIRE(qianfan["properties"].size() == 2u);
+        CHECK(qianfan["properties"][0]["path"] == "apikey");
+        CHECK(qianfan["properties"][1] == R"js({
+            "name": "region", "path": "region", "type": "string", "title": "Region",
+            "enum": [["china", "China (mainland)"], ["global", "International"]], "default": "china"
+        })js"_json);
+        for (const auto &[name, first, second] :
+             std::vector<std::tuple<const char *, const char *, const char *>>{
+                 {"zai", "https://api.z.ai", "https://open.bigmodel.cn"},
+                 {"moonshot", "https://api.moonshot.ai", "https://api.moonshot.cn"},
+                 {"minimax", "https://api.minimax.io", "https://api.minimaxi.com"}}) {
+            INFO(name);
+            const auto &type = (*types)[name];
+            REQUIRE(type["regions"].size() == 2u);
+            CHECK(type["regions"][0u]["id"] == "global");
+            CHECK(type["regions"][0u]["origin"] == first);
+            CHECK(type["regions"][1u]["id"] == "china");
+            CHECK(type["regions"][1u]["origin"] == second);
+            CHECK(type["properties"][1]["default"] == "global");
+        }
+        CHECK((*types)["zai"]["clientBase"] == "/api/paas/v4");
+
+        // A company's own subdomain, and a deployment's host of up to three labels
+        const auto &pipedrive = (*types)["pipedrive"];
+        CHECK(pipedrive["origin"] == "https://$company.pipedrive.com");
+        CHECK(pipedrive["hostLabels"] == 1);
+        CHECK(pipedrive["clientBase"] == "/api");
+        REQUIRE(pipedrive["properties"].size() == 2u);
+        CHECK(pipedrive["properties"][0]["path"] == "company");
+        CHECK(pipedrive["properties"][0]["default"] == "api");
+        CHECK(pipedrive["properties"][0]["title"] == "Company domain");
+        const auto &gmi = (*types)["gmi"];
+        CHECK(gmi["origin"] == "https://$deployment.gmi-serving.com");
+        CHECK(gmi["hostLabels"] == 3);
+        CHECK(gmi["properties"][0]["path"] == "deployment");
+        CHECK(gmi["properties"][0]["default"] == "api");
+
+        // "region" is the engine's on a type with regions only: S3's own
+        // region field, the one requests are signed for, is untouched
+        const auto &s3 = (*types)["s3"];
+        CHECK_FALSE(s3.isMember("regions"));
+        CHECK(s3["origin"] == "$endpoint");
+        bool found = false;
+        for (const auto &field : s3["properties"])
+            if (field["path"] == "region") {
+                found = true;
+                CHECK(field["default"] == "us-east-1");
+                CHECK_FALSE(field.isMember("enum"));
+            }
+        CHECK(found);
+    }
+
+    SECTION("the shared login types load: PostgreSQL, MySQL and MariaDB") {
+        const std::vector<const char *> paths{
+            "host",     "port",         "user",    "password",    "readUser",
+            "readPassword", "sslmode", "sslrootcert", "scopes"};
+        for (const auto *name : {"postgres", "mysql", "mariadb"}) {
+            INFO(name);
+            REQUIRE(types->isMember(name));
+            const auto &type = (*types)[name];
+            CHECK(type["type"] == name);
+            CHECK(type["protocol"] == name);
+            CHECK(type["description"].isString());
+            CHECK(type["origin"] ==
+                  R"js({ "host": "$host", "port": "$port" })js"_json);
+            CHECK(type["auth"] == R"js([
+                { "type": "login", "user": "$user", "password": "$password" }
+            ])js"_json);
+            CHECK(type["tiers"] == R"js({
+                "read": { "user": "$readUser", "password": "$readPassword" }
+            })js"_json);
+            for (const auto *key : {"allow", "deny", "bodyTargets", "usage",
+                                    "includeUsage", "clientBase"})
+                CHECK_FALSE(type.isMember(key));
+
+            // The shared database fields, the passwords secret, and the
+            // scopes field a list of free text: the tiers and the databases
+            size_t at = 0;
+            for (const auto &field : type["properties"]) {
+                REQUIRE(at < paths.size());
+                CHECK(field["path"] == paths[at]);
+                ++at;
+            }
+            CHECK(at == paths.size());
+            CHECK(type["properties"][3]["secret"] == true);
+            CHECK(type["properties"][5]["secret"] == true);
+            CHECK(type["properties"][6]["default"] == "prefer");
+            // The root certificate: free text, not secret, a textarea
+            CHECK(type["properties"][7]["path"] == "sslrootcert");
+            CHECK_FALSE(type["properties"][7].isMember("secret"));
+            const auto &scopes = type["properties"][8];
+            CHECK(scopes["type"] == "array");
+            CHECK(scopes["title"] == "Access and databases");
+            CHECK(scopes["item"]["type"] == "string");
+            CHECK(scopes["item"]["path"] == "scopes[].scope");
+            CHECK_FALSE(scopes["item"].isMember("enum"));
+        }
+        CHECK((*types)["postgres"]["label"] == "PostgreSQL");
+        CHECK((*types)["mysql"]["label"] == "MySQL");
+        CHECK((*types)["mariadb"]["label"] == "MariaDB");
+    }
+
+    SECTION(
+        "the shared file loads: the API-key tool types (R290), each with its "
+        "origin, key header, client base and allow rules") {
+        struct Tool {
+            const char *name;
+            const char *origin;
+            const char *header;
+            const char *value;
+            const char *clientBase;  // "" for none
+            json::Value allow;       // the allow list, as authored
+        };
+        const Tool tools[] = {
+            {"exa", "https://api.exa.ai", "x-api-key", "$apikey", "",
+             R"js([{ "url": "^/search$", "method": "POST" }])js"_json},
+            {"tavily", "https://api.tavily.com", "authorization",
+             "Bearer $apikey", "",
+             R"js([{ "url": "^/search$", "method": "POST" }])js"_json},
+            {"crustdata", "https://api.crustdata.com", "authorization",
+             "Bearer $apikey", "",
+             R"js([{ "url": "^/(company|person)/search$", "method": "POST" }])js"_json},
+            {"firecrawl", "https://api.firecrawl.dev", "authorization",
+             "Bearer $apikey", "",
+             R"js([{ "url": "^/v2/(scrape|map)$", "method": "POST" }])js"_json},
+            {"apify", "https://api.apify.com", "authorization",
+             "Bearer $apikey", "/v2",
+             R"js([{ "url": "^/v2/actors/[^/]+/runs$", "method": "POST" },
+                   { "url": "^/v2/actors/[^/]+$", "method": "GET" },
+                   { "url": "^/v2/actor-runs/[^/]+(/log)?$", "method": "GET" },
+                   { "url": "^/v2/datasets/[^/]+/items$", "method": "GET" }])js"_json},
+            {"reducto", "https://platform.reducto.ai", "authorization",
+             "Bearer $apikey", "",
+             R"js([{ "url": "^/(upload|parse)$", "method": "POST" }])js"_json},
+            {"twelvelabs", "https://api.twelvelabs.io", "x-api-key", "$apikey",
+             "/v1.3",
+             R"js([{ "url": "^/v1\\.3/(indexes|tasks|analyze)$", "method": "POST" },
+                   { "url": "^/v1\\.3/tasks/[^/]+$", "method": "GET" },
+                   { "url": "^/v1\\.3/indexes/[^/]+$", "method": "DELETE" }])js"_json},
+            // The raw key, with no Bearer: what Bland's API takes
+            {"bland", "https://api.bland.ai", "authorization", "$apikey", "/v1",
+             R"js([{ "url": "^/v1/calls$", "method": "POST" },
+                   { "url": "^/v1/calls/[^/]+$", "method": "GET" },
+                   { "url": "^/v1/calls/[^/]+/analyze$", "method": "POST" }])js"_json},
+            {"v0", "https://api.v0.dev", "authorization", "Bearer $apikey",
+             "/v1",
+             R"js([{ "url": "^/v1/chats$", "method": "POST" },
+                   { "url": "^/v1/chats/[^/]+/messages$", "method": "POST" }])js"_json},
+        };
+        for (const auto &tool : tools) {
+            INFO(tool.name);
+            REQUIRE(types->isMember(tool.name));
+            const auto &type = (*types)[tool.name];
+            CHECK(type["type"] == tool.name);
+            CHECK(type["label"].isString());
+            CHECK(type["description"].isString());
+            CHECK(type["origin"] == tool.origin);
+            REQUIRE(type["auth"].size() == 1u);
+            CHECK(type["auth"][0]["type"] == "header");
+            CHECK(type["auth"][0]["name"] == tool.header);
+            CHECK(type["auth"][0]["value"] == tool.value);
+            if (*tool.clientBase)
+                CHECK(type["clientBase"] == tool.clientBase);
+            else
+                CHECK_FALSE(type.isMember("clientBase"));
+            CHECK(type["allow"] == tool.allow);
+            CHECK_FALSE(type.isMember("deny"));
+            CHECK_FALSE(type.isMember("usage"));
+
+            // The one shared API key field, secret and required
+            REQUIRE(type["properties"].size() == 1u);
+            CHECK(type["properties"][0]["path"] == "apikey");
+            CHECK(type["properties"][0]["secret"] == true);
+            CHECK(type["properties"][0]["required"] == true);
+        }
     }
 
     SECTION("a node that references a shared type carries it resolved") {
@@ -1042,7 +1283,7 @@ TEST_CASE("store::Services::credentialTypes") {
              "reads $nope"},
             {R"js({ "allow": {} })js"_json, "is not a list of rules"},
             {R"js({ "allow": [{}] })js"_json,
-             "a rule that is not {url, method, header}"},
+             "a rule that is not {url, method, header, query, queryNames}"},
             {R"js({ "allow": [{ "path": "^/" }] })js"_json,
              "has a rule with the unknown member \"path\""},
             {R"js({ "allow": [{ "url": "/c/($scopes)" }] })js"_json,
@@ -1064,7 +1305,11 @@ TEST_CASE("store::Services::credentialTypes") {
             {R"js({ "allow": [{ "url": "^/c/(" }] })js"_json,
              "leaves a group or a class open"},
             {R"js({ "allow": [{ "url": "^/c/[z-a]" }] })js"_json,
-             "is not a regular expression"},
+             "has a url \"^/c/[z-a]\" has a reversed range z-a in a class"},
+            // A range ending in a class escape: MSVC's, libc++'s and RE2 all
+            // refuse it, so the compile check speaks
+            {R"js({ "allow": [{ "url": "^/c/[a-\\d]" }] })js"_json,
+             "has a url \"^/c/[a-\\d]\" is not a regular expression"},
             {R"js({ "deny": [{ "method": "delete" }] })js"_json,
              "upper-case METHOD"},
             {R"js({ "deny": [{ "method": [] }] })js"_json,
@@ -1073,6 +1318,20 @@ TEST_CASE("store::Services::credentialTypes") {
              "is not anchored"},
             {R"js({ "deny": [{ "header": { "x mode": "^admin" } }] })js"_json,
              "which is no header name"},
+            {R"js({ "deny": [{ "query": [] }] })js"_json,
+             "has a query that is not {<name>: <regex>}"},
+            {R"js({ "deny": [{ "query": { "a b": "^x" } }] })js"_json,
+             "which is no parameter name"},
+            {R"js({ "deny": [{ "query": { "comp": "acl" } }] })js"_json,
+             "is not anchored"},
+            {R"js({ "allow": [{ "url": "^/", "query": { "c": "^($scopes)$" } }] })js"_json,
+             "has a query parameter c that names $scopes"},
+            {R"js({ "deny": [{ "queryNames": "acl" }] })js"_json,
+             "is not anchored"},
+            {R"js({ "deny": [{ "queryNames": "^($scopes)$" }] })js"_json,
+             "has queryNames that names $scopes"},
+            {R"js({ "deny": [{ "queryNames": ["^acl$"] }] })js"_json,
+             "has queryNames"},
             {R"js({ "includeUsage": true })js"_json,
              "has \"includeUsage\", which the proxy does for the openai usage "
              "parser only"},
@@ -1135,6 +1394,111 @@ TEST_CASE("store::Services::credentialTypes") {
              "\"usage\" that names no usage parser the proxy runs"},
             {R"js({ "clientBase": 1 })js"_json,
              "\"clientBase\" that is not a path starting with /"},
+            // "optional": a flag, on a header or a query parameter only
+            {R"js({ "auth": [{ "type": "header", "name": "a", "value": "$apikey", "optional": "yes" }] })js"_json,
+             "has an auth entry that has an \"optional\" that is not true or "
+             "false"},
+            {R"js({ "auth": [{ "type": "query", "name": "k", "value": "$apikey", "optional": 1 }] })js"_json,
+             "has an \"optional\" that is not true or false"},
+            {R"js({ "auth": [{ "type": "header", "name": "a", "value": "$apikey", "optional": null }] })js"_json,
+             "has an \"optional\" that is not true or false"},
+            {R"js({ "auth": [{ "type": "url", "value": "/bot$apikey", "optional": true }] })js"_json,
+             "of type url has the unknown member \"optional\""},
+            {R"js({ "auth": [{ "type": "frame", "pointer": "/d/token", "value": "$apikey", "when": { "/op": [2] }, "optional": true }] })js"_json,
+             "of type frame has the unknown member \"optional\""},
+            {R"js({ "auth": [{ "type": "sign", "sign": "aws-sigv4", "values": { "secret": "$apikey" }, "optional": true }] })js"_json,
+             "of type sign has the unknown member \"optional\""},
+            // A login type's members on an HTTP type
+            {R"js({ "tiers": { "read": { "user": "$url", "password": "$apikey" } } })js"_json,
+             "has \"tiers\", which only a login type (one with a \"protocol\") "
+             "takes"},
+            {R"js({ "auth": [{ "type": "login", "user": "$url", "password": "$apikey" }] })js"_json,
+             "has the type \"login\", not header, query, url, frame or sign"},
+            {R"js({ "origin": { "host": "$url", "port": 443 } })js"_json,
+             "has an origin that is neither"},
+            // "encoding": base64, on a header only
+            {R"js({ "auth": [{ "type": "header", "name": "a", "value": "$apikey", "encoding": "hex" }] })js"_json,
+             "has an auth entry that has an \"encoding\" that is not \"base64\""},
+            {R"js({ "auth": [{ "type": "header", "name": "a", "value": "$apikey", "encoding": true }] })js"_json,
+             "has an \"encoding\" that is not \"base64\""},
+            {R"js({ "auth": [{ "type": "query", "name": "k", "value": "$apikey", "encoding": "base64" }] })js"_json,
+             "of type query has the unknown member \"encoding\""},
+            {R"js({ "auth": [{ "type": "url", "value": "/bot$apikey", "encoding": "base64" }] })js"_json,
+             "of type url has the unknown member \"encoding\""},
+            // "transport" and "grpcServices": a gRPC type is metadata on fixed method paths
+            {R"js({ "transport": "websocket" })js"_json,
+             "has a \"transport\" that is not \"http\" or \"grpc\""},
+            {R"js({ "transport": 1 })js"_json,
+             "has a \"transport\" that is not \"http\" or \"grpc\""},
+            {R"js({ "grpcServices": ["pkg.Service"] })js"_json,
+             "has \"grpcServices\", which only a type whose transport is grpc has"},
+            {R"js({ "transport": "http", "grpcServices": ["pkg.Service"] })js"_json,
+             "which only a type whose transport is grpc has"},
+            {R"js({ "transport": "grpc" })js"_json,
+             "has the transport grpc and lists no \"grpcServices\""},
+            {R"js({ "transport": "grpc", "grpcServices": [] })js"_json,
+             "lists no \"grpcServices\""},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg..Service"] })js"_json,
+             "has a \"grpcServices\" entry that is not a gRPC service name"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.1Service"] })js"_json,
+             "that is not a gRPC service name"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg/Service"] })js"_json,
+             "that is not a gRPC service name"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service", "pkg.Service"] })js"_json,
+             "names a service twice in \"grpcServices\""},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"],
+                    "auth": [{ "type": "query", "name": "k", "value": "$apikey" }] })js"_json,
+             "has the transport grpc, so it takes its credential in headers only"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "clientBase": "/v1" })js"_json,
+             "has the transport grpc, which has no \"clientBase\""},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "usage": "openai" })js"_json,
+             "has the transport grpc, which has no \"usage\" parser"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"],
+                    "bodyTargets": [{ "url": "^/c/", "method": "POST", "paths": ["/a"] }] })js"_json,
+             "has the transport grpc, which has no \"bodyTargets\""},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"],
+                    "deny": [{ "url": "^/pkg\\.Service/Drop$", "query": { "a": "^b$" } }] })js"_json,
+             "has the transport grpc, whose rules judge no query"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"],
+                    "deny": [{ "url": "^/pkg\\.Service/Drop$", "queryNames": "^a$" }] })js"_json,
+             "whose rules judge no query"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "unprefixed": true })js"_json,
+             "has the transport grpc, which is not served \"unprefixed\""},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "origin": null, "regions": [{ "id": "eu", "label": "Europe", "origin": "https://eu.example.com" }] })js"_json,
+             "has the transport grpc, which takes no regions or host template"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "origin": "https://$url.example.com" })js"_json,
+             "has the transport grpc, which takes no regions or host template"},
+            // "grpcMetadata": the engine metadata a gRPC type lets through beyond gRPC's own
+            {R"js({ "grpcMetadata": ["x-custom"] })js"_json,
+             "has \"grpcMetadata\", which only a type whose transport is grpc has"},
+            {R"js({ "transport": "http", "grpcMetadata": [] })js"_json,
+             "has \"grpcMetadata\", which only a type whose transport is grpc has"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": "x-custom" })js"_json,
+             "has a \"grpcMetadata\" that is not a list of header names"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": ["x custom"] })js"_json,
+             "has a \"grpcMetadata\" entry that is not a header name"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": [1] })js"_json,
+             "has a \"grpcMetadata\" entry that is not a header name"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": ["X-Custom"] })js"_json,
+             "has a \"grpcMetadata\" entry that is not lower case"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": ["authorization"] })js"_json,
+             "has \"grpcMetadata\" naming \"authorization\", a credential"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": ["cookie"] })js"_json,
+             "naming \"cookie\", a credential"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": ["x-rr-engine"] })js"_json,
+             "naming \"x-rr-engine\", a credential, one of its slots or a header the proxy writes"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": ["x-key"],
+                    "auth": [{ "type": "header", "name": "X-Key", "value": "$apikey" }] })js"_json,
+             "naming \"x-key\", a credential, one of its slots"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "grpcMetadata": ["x-a", "x-a"] })js"_json,
+             "names a header twice in \"grpcMetadata\""},
+            // "unprefixed": a flag, on a type whose credential goes in headers only
+            {R"js({ "unprefixed": "yes" })js"_json,
+             "has an \"unprefixed\" that is not true or false"},
+            {R"js({ "unprefixed": true, "auth": [{ "type": "query", "name": "k", "value": "$apikey" }] })js"_json,
+             "is \"unprefixed\", so it takes its credential in headers only"},
+            {R"js({ "unprefixed": true, "auth": [{ "type": "url", "value": "/k$apikey" }] })js"_json,
+             "is \"unprefixed\", so it takes its credential in headers only"},
         };
         for (const auto &[change, expected] : broken) {
             auto type = ownType();
@@ -1197,6 +1561,30 @@ TEST_CASE("store::Services::credentialTypes") {
         ])js"_json;
         REQUIRE_NO_ERROR(resolveDefinition(credentialNode(framed)));
 
+        // A gRPC type: its key in metadata, base64 where the service reads it
+        // so, its rules on the method paths, its services listed
+        auto grpcType = ownType();
+        grpcType["transport"] = "grpc";
+        grpcType["grpcServices"] = R"js(["milvus.proto.milvus.MilvusService", "_x.Y_2"])js"_json;
+        grpcType["auth"] = R"js([
+            { "type": "header", "name": "authorization", "value": "$apikey", "encoding": "base64" }
+        ])js"_json;
+        grpcType["allow"] = R"js([{ "url": "^/milvus\\.proto\\.milvus\\.MilvusService/(Search|Query)$" }])js"_json;
+        grpcType["deny"] = R"js([{ "header": { "x-mode": "^admin$" } }])js"_json;
+        auto grpcDef = resolveDefinition(credentialNode(grpcType));
+        REQUIRE_NO_ERROR(grpcDef);
+
+        // ... letting engine metadata of its own through (none by default)
+        auto withMetadata = grpcType;
+        withMetadata["grpcMetadata"] = R"js(["x-custom", "x-request-id"])js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(withMetadata)));
+
+        // An HTTP type may say so, and may base64 a header too (Basic auth)
+        auto httpType = ownType();
+        httpType["transport"] = "http";
+        httpType["auth"] = R"js([{ "type": "header", "name": "authorization", "value": "user:$apikey", "encoding": "base64" }])js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(httpType)));
+
         // The other usage parsers the proxy runs, which ask no stream
         for (const auto *kind : {"anthropic", "gemini"}) {
             auto parsed = ownType();
@@ -1225,6 +1613,847 @@ TEST_CASE("store::Services::credentialTypes") {
         builtins["token"] = "google";
         builtins["refresh"] = "google";
         REQUIRE_NO_ERROR(resolveDefinition(credentialNode(builtins)));
+
+        // A login type (one with a "protocol"): each breaks one member of a
+        // valid one. The same rules as the egress proxy's
+        // (credential_types.py, _parse_login_type)
+        const std::vector<std::pair<json::Value, const char *>> loginBroken{
+            // What every type shares
+            {R"js({ "label": null })js"_json, "has no \"label\""},
+            {R"js({ "bogus": 1 })js"_json, "has the unknown member \"bogus\""},
+            {R"js({ "properties": [] })js"_json, "lists no \"properties\""},
+            // A wire protocol the login lane knows of; without one, the
+            // tiers are an HTTP type's, which takes none
+            {R"js({ "protocol": "oracle" })js"_json,
+             "has a \"protocol\" that names no login protocol (postgres, "
+             "mysql, mariadb, clickhouse, redis, bolt, mongo or iggy)"},
+            {R"js({ "protocol": "Postgres" })js"_json,
+             "names no login protocol"},
+            {R"js({ "protocol": 5 })js"_json, "names no login protocol"},
+            {R"js({ "protocol": null })js"_json,
+             "has \"tiers\", which only a login type"},
+            // None of the HTTP lane's members
+            {R"js({ "allow": [{ "url": "^/" }] })js"_json,
+             "has \"allow\", which a login type (one with a \"protocol\") "
+             "does not take"},
+            {R"js({ "deny": [] })js"_json, "has \"deny\", which a login type"},
+            {R"js({ "bodyTargets": [] })js"_json,
+             "has \"bodyTargets\", which a login type"},
+            {R"js({ "clientBase": "/v1" })js"_json,
+             "has \"clientBase\", which a login type"},
+            {R"js({ "usage": "" })js"_json, "has \"usage\", which a login type"},
+            {R"js({ "includeUsage": false })js"_json,
+             "has \"includeUsage\", which a login type"},
+            {R"js({ "authorize": "google" })js"_json,
+             "has \"authorize\", which a login type"},
+            {R"js({ "token": "google" })js"_json,
+             "has \"token\", which a login type"},
+            {R"js({ "refresh": "google" })js"_json,
+             "has \"refresh\", which a login type"},
+            // ... nor any that picks the relay serving a type (E4): the login
+            // lane serves it whatever they say, so they are refused, not ignored
+            {R"js({ "transport": "grpc" })js"_json,
+             "has \"transport\", which a login type"},
+            {R"js({ "transport": "http" })js"_json,
+             "has \"transport\", which a login type"},
+            {R"js({ "grpcServices": ["pkg.Service"] })js"_json,
+             "has \"grpcServices\", which a login type"},
+            {R"js({ "unprefixed": true })js"_json,
+             "has \"unprefixed\", which a login type"},
+            {R"js({ "grpcMetadata": ["x-custom"] })js"_json,
+             "has \"grpcMetadata\", which a login type"},
+            // Its origin: a host and a port, each a field or a literal
+            {R"js({ "origin": null })js"_json, "has no \"origin\""},
+            {R"js({ "origin": "$host" })js"_json,
+             "has an origin that is not {\"host\": ..., \"port\": ...}"},
+            {R"js({ "origin": "postgres://db.example.com:5432" })js"_json,
+             "has an origin that is not {\"host\""},
+            {R"js({ "origin": { "host": "$host" } })js"_json,
+             "has an origin that does not name both its \"host\" and its "
+             "\"port\""},
+            {R"js({ "origin": { "port": "$port" } })js"_json,
+             "does not name both its \"host\" and its \"port\""},
+            {R"js({ "origin": { "host": "$host", "port": "$port", "database": "x" } })js"_json,
+             "has an origin that has the unknown member \"database\""},
+            {R"js({ "origin": { "host": "postgres://db.example.com", "port": "$port" } })js"_json,
+             "has the host \"postgres://db.example.com\", which is neither "
+             "one \"$field\" nor a host name or address"},
+            {R"js({ "origin": { "host": "db.example.com/x", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "user@db.example.com", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db.example.com?x", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db#x", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db\\x", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db x", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db\tx", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db\u007fx", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db-$host", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "$", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            // A host holding a colon is an IPv6 address to the egress
+            // proxy, and brackets stand only around a whole one
+            {R"js({ "origin": { "host": "db.example.com:5432", "port": "$port" } })js"_json,
+             "has the host \"db.example.com:5432\", which is neither one "
+             "\"$field\" nor a host name or address"},
+            {R"js({ "origin": { "host": "10.0.0.5:5432", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "[::1]:5432", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": ":1", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "1:2", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": ":::", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "1::2::3", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "1:2:3:4:5:6:7:8:9", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "1:2:3:4:5:6:7", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "12345::1", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "::g", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "::ffff:10.0.0.256", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "::ffff:10.0.0.05", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "::ffff:10.0.0", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "fe80::1%eth0", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "[db.example.com]", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "[]", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "[", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "[::1", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "::1]", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db[1]", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            // ASCII only: an internationalised name is written in punycode,
+            // and a Unicode space or look-alike would load and never log in
+            {R"js({ "origin": { "host": "db name.example", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db　name.example", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db name.example", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "bücher.example", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "db．example.com", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "[::１]", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "аpple.example", "port": "$port" } })js"_json,
+             "nor a host name or address"},
+            {R"js({ "origin": { "host": "", "port": "$port" } })js"_json,
+             "has a host that is neither one \"$field\" nor a host name"},
+            {R"js({ "origin": { "host": 5, "port": "$port" } })js"_json,
+             "has a host that is neither"},
+            {R"js({ "origin": { "host": "$nope", "port": "$port" } })js"_json,
+             "reads $nope, which is none of its fields"},
+            {R"js({ "origin": { "host": "$host", "port": 0 } })js"_json,
+             "has an origin that has a port that is neither one \"$field\" "
+             "nor a number from 1 to 65535"},
+            {R"js({ "origin": { "host": "$host", "port": 65536 } })js"_json,
+             "has a port that is neither"},
+            {R"js({ "origin": { "host": "$host", "port": -1 } })js"_json,
+             "has a port that is neither"},
+            {R"js({ "origin": { "host": "$host", "port": "5432" } })js"_json,
+             "has a port that is neither"},
+            {R"js({ "origin": { "host": "$host", "port": 5432.5 } })js"_json,
+             "has a port that is neither"},
+            {R"js({ "origin": { "host": "$host", "port": true } })js"_json,
+             "has a port that is neither"},
+            {R"js({ "origin": { "host": "$host", "port": "$nope" } })js"_json,
+             "reads $nope, which is none of its fields"},
+            // Its auth: one login placement, and no other
+            {R"js({ "auth": null })js"_json,
+             "does not list exactly one \"auth\" entry - a login type takes "
+             "one login placement"},
+            {R"js({ "auth": [] })js"_json, "does not list exactly one"},
+            {R"js({ "auth": [{ "type": "login", "user": "$user", "password": "$password" },
+                             { "type": "login", "user": "$user", "password": "$password" }] })js"_json,
+             "does not list exactly one"},
+            {R"js({ "auth": ["login"] })js"_json,
+             "has an auth entry that is not an object with a \"type\""},
+            {R"js({ "auth": [{ "type": "header", "name": "authorization", "value": "Bearer $password" }] })js"_json,
+             "has an auth entry of the type \"header\" - a login type takes a "
+             "login placement and no other"},
+            {R"js({ "auth": [{ "type": "login", "user": "$user", "password": "$password", "database": "x" }] })js"_json,
+             "has a login placement with the unknown member \"database\""},
+            {R"js({ "auth": [{ "type": "login", "password": "$password" }] })js"_json,
+             "has a login placement whose user is neither one \"$field\" nor "
+             "a literal name holding no \"$\""},
+            {R"js({ "auth": [{ "type": "login", "user": "", "password": "$password" }] })js"_json,
+             "whose user is neither"},
+            {R"js({ "auth": [{ "type": "login", "user": "app_$user", "password": "$password" }] })js"_json,
+             "whose user is neither"},
+            {R"js({ "auth": [{ "type": "login", "user": "$nope", "password": "$password" }] })js"_json,
+             "reads $nope, which is none of its fields"},
+            {R"js({ "auth": [{ "type": "login", "user": "$user" }] })js"_json,
+             "whose password is not one \"$field\""},
+            {R"js({ "auth": [{ "type": "login", "user": "$user", "password": "hunter2" }] })js"_json,
+             "has a login placement whose password is not one \"$field\" - a "
+             "password is never written in a type"},
+            // A test fixture: not a secret
+            {R"js({ "auth": [{ "type": "login", "user": "$user", "password": "x$password" }] })js"_json, // gitleaks:allow
+             "whose password is not one \"$field\""},
+            {R"js({ "auth": [{ "type": "login", "user": "$user", "password": "$nope" }] })js"_json,
+             "reads $nope, which is none of its fields"},
+            // A password is read from a secret field only: any other is
+            // saved in plain text and listed with the connection
+            {R"js({ "auth": [{ "type": "login", "user": "$user", "password": "$user" }] })js"_json,
+             "has a login placement whose password reads $user, a field "
+             "without \"secret\": true - a password is read from a secret "
+             "field only"},
+            // Its tiers: a read tier and no other, each value a field
+            {R"js({ "tiers": {} })js"_json,
+             "has \"tiers\" that are not {\"read\": {\"user\": \"$field\", "
+             "\"password\": \"$field\"}}"},
+            {R"js({ "tiers": [] })js"_json, "has \"tiers\" that are not"},
+            {R"js({ "tiers": { "write": { "user": "$user", "password": "$password" } } })js"_json,
+             "has the tier \"write\" - a login type has a read tier only"},
+            {R"js({ "tiers": { "read": "$readUser" } })js"_json,
+             "has a read tier that is not {\"user\""},
+            {R"js({ "tiers": { "read": { "user": "$readUser", "password": "$readPassword", "database": "x" } } })js"_json,
+             "has a read tier with the unknown member \"database\""},
+            {R"js({ "tiers": { "read": { "user": "reader", "password": "$readPassword" } } })js"_json,
+             "has a read tier whose user and password are not each one "
+             "\"$field\""},
+            {R"js({ "tiers": { "read": { "user": "$readUser" } } })js"_json,
+             "has a read tier whose user and password are not each one"},
+            {R"js({ "tiers": { "read": { "user": "$readUser", "password": "$nope" } } })js"_json,
+             "reads $nope, which is none of its fields"},
+            {R"js({ "tiers": { "read": { "user": "$readUser", "password": "$host" } } })js"_json,
+             "has a read tier whose password reads $host, a field without "
+             "\"secret\": true"},
+            // Its scopes field, at its top level: without one it could never
+            // log in
+            {R"js({ "properties": ["fxdb.host", "fxdb.port", "fxdb.user", "fxdb.password",
+                                   "fxdb.readUser", "fxdb.readPassword"] })js"_json,
+             "has no \"scopes\" field at its top level - a login connection "
+             "lists there read and/or write and the databases it may log in "
+             "to, so without one it could never log in"},
+            {R"js({ "properties": ["fxdb.host", "fxdb.port", "fxdb.user", "fxdb.password",
+                                   "fxdb.readUser", "fxdb.readPassword", "fxdb.limits"] })js"_json,
+             "has no \"scopes\" field at its top level"},
+            {R"js({ "scopes": "write" })js"_json,
+             "\"scopes\" that are not a list"},
+            // No regions and no host template: the login lane resolves a
+            // login type's origin itself (R269)
+            {R"js({ "regions": [{ "id": "eu", "label": "Europe", "origin": "https://eu.example.com" }] })js"_json,
+             "is a login type (one with a \"protocol\"), whose login lane "
+             "resolves its origin itself - it takes no \"regions\", host "
+             "template or \"hostLabels\""},
+            {R"js({ "hostLabels": 1 })js"_json,
+             "whose login lane resolves its origin itself"},
+            {R"js({ "origin": "https://$host.example.com" })js"_json,
+             "whose login lane resolves its origin itself"},
+            {R"js({ "origin": "https://$host.example.com", "hostLabels": 2 })js"_json,
+             "whose login lane resolves its origin itself"},
+        };
+        for (const auto &[change, expected] : loginBroken) {
+            auto type = loginType();
+            for (const auto &member : change.getMemberNames()) {
+                if (change[member].isNull())
+                    type.removeMember(member);
+                else
+                    type[member] = change[member];
+            }
+            INFO(_ts(change.toStyledString(), " -> ", expected));
+            auto rejected = resolveDefinition(credentialNode(type));
+            REQUIRE_FALSE(rejected);
+            CHECK(refusal(rejected.ccode()).contains(expected));
+        }
+
+        // What the checks accept for a login type, and pass through as
+        // authored: its protocol, origin, login placement and read tier
+        auto loginDef = resolveDefinition(credentialNode(loginType()));
+        REQUIRE_NO_ERROR(loginDef);
+        const auto &loginBlock = loginDef->serviceSchema["credentials"];
+        CHECK(loginBlock["protocol"] == "postgres");
+        CHECK(loginBlock["origin"] == loginType()["origin"]);
+        CHECK(loginBlock["auth"] == loginType()["auth"]);
+        CHECK(loginBlock["tiers"] == loginType()["tiers"]);
+        CHECK(loginBlock["scopes"] == loginType()["scopes"]);
+        REQUIRE(loginBlock["properties"].size() == 7u);
+        CHECK(loginBlock["properties"][6]["path"] == "scopes");
+        CHECK(loginDef->secureParameters.empty());
+
+        // Literals for the host, the port and the user
+        for (const auto *host :
+             {"db.example.com", "10.0.0.5", "::1", "[::1]", "db_1.internal",
+              "xn--bcher-kva.example", "::", "2001:db8::5",
+              "[2001:DB8:0:0:0:0:0:5]",
+              "1:2:3:4:5:6:7::", "::ffff:10.0.0.5"}) {
+            INFO(host);
+            auto literal = loginType();
+            literal["origin"]["host"] = host;
+            literal["origin"]["port"] = 5432;
+            literal["auth"][0]["user"] = "app";
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(literal)));
+        }
+        for (const auto port : {1, 65535}) {
+            auto edge = loginType();
+            edge["origin"]["port"] = port;
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(edge)));
+        }
+
+        // The password's own field, or the read tier's, saved in plain
+        // text (no "secret": true) is refused, as the egress proxy refuses
+        // it (credential_types.py, _secret_password)
+        for (const auto &[definition, expected] :
+             std::vector<std::pair<const char *, const char *>>{
+                 {"fxdb.password",
+                  "has a login placement whose password reads $password, a "
+                  "field without \"secret\": true"},
+                 {"fxdb.readPassword",
+                  "has a read tier whose password reads $readPassword, a "
+                  "field without \"secret\": true"}}) {
+            INFO(definition);
+            auto node = credentialNode(loginType());
+            node["propertyDefinitions"][definition].removeMember("secret");
+            REQUIRE_ERROR(resolveDefinition(node), Ec::InvalidParam, expected);
+        }
+
+        // No read tier (and no read-only fields)
+        auto untiered = loginType();
+        untiered.removeMember("tiers");
+        untiered["properties"] = R"js([
+            "fxdb.host", "fxdb.port", "fxdb.user", "fxdb.password", "fxdb.scopes"
+        ])js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(untiered)));
+
+        // Any scopes field at its top level: its values are not restricted,
+        // since it holds the databases as well as the tiers
+        auto anyScopes = loginType();
+        anyScopes["properties"][6] = "fx.scopes";
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(anyScopes)));
+
+        // ... but a list of names, as the server saves a connection's
+        // scopes: text, a number, or a list of anything but text is refused,
+        // for a login type and an HTTP type alike
+        const std::vector<json::Value> notNames{
+            R"js({ "type": "string", "title": "Allowed" })js"_json,
+            R"js({ "type": "integer", "title": "Allowed" })js"_json,
+            R"js({ "type": "array", "title": "Allowed", "item": { "name": "one", "type": "integer" } })js"_json,
+            R"js({ "type": "array", "title": "Allowed", "item": { "name": "one", "title": "One" } })js"_json,
+        };
+        for (const auto &shape : notNames) {
+            INFO(shape.toStyledString());
+            for (const bool login : {true, false}) {
+                auto type = login ? loginType() : ownType();
+                type["properties"][login ? 6 : 2] = "fxbad.scopes";
+                auto node = credentialNode(type);
+                node["propertyDefinitions"]["fxbad.scopes"] = shape;
+                REQUIRE_ERROR(resolveDefinition(node), Ec::InvalidParam,
+                              "has a \"scopes\" field that is not a list of "
+                              "names");
+            }
+        }
+
+        // Every protocol the engine knows of: the egress proxy keeps one it
+        // has no terminator for out of its table, saying so
+        for (const auto *protocol : {"postgres", "mysql", "mariadb",
+                                     "clickhouse", "redis", "bolt", "mongo",
+                                     "iggy"}) {
+            INFO(protocol);
+            auto speaking = loginType();
+            speaking["protocol"] = protocol;
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(speaking)));
+        }
+    }
+
+    SECTION(
+        "an optional placement reads only fields the type does not require") {
+        // A header and a query parameter that may be left out, reading a
+        // field the type does not require: they load, "optional" passing
+        // through as authored, and false reads as not optional
+        auto optional = ownType();
+        optional["auth"] = R"js([
+            { "type": "header", "name": "authorization", "value": "Bearer $apikey", "optional": true },
+            { "type": "query", "name": "key", "value": "$apikey", "optional": true },
+            { "type": "header", "name": "x-server", "value": "$url", "optional": false }
+        ])js"_json;
+        auto loaded = resolveDefinition(credentialNode(optional));
+        REQUIRE_NO_ERROR(loaded);
+        CHECK(loaded->serviceSchema["credentials"]["auth"] == optional["auth"]);
+
+        // One that reads a field the type requires is refused, naming it:
+        // at the top of the type, in a group, and beside a field it may read
+        const std::vector<std::pair<json::Value, const char *>> requiring{
+            {R"js(["fx.url", "fx.key", "fx.scopes"])js"_json, "Bearer $key"},
+            {R"js(["fx.url", "fx.keys", "fx.scopes"])js"_json, "Bearer $key"},
+            {R"js(["fx.url", "fx.apikey", "fx.key", "fx.scopes"])js"_json,
+             "$apikey:$key"}};
+        for (const auto &[properties, value] : requiring) {
+            auto node = credentialNode(ownType());
+            node["propertyDefinitions"]["fx.key"] =
+                R"js({ "type": "string", "title": "Key", "secret": true, "required": true })js"_json;
+            node["propertyDefinitions"]["fx.keys"] =
+                R"js({ "title": "Keys", "properties": ["fx.key"] })js"_json;
+            node["credentials"]["properties"] = properties;
+            node["credentials"]["auth"] = R"js([
+                { "type": "header", "name": "authorization", "value": "", "optional": true }
+            ])js"_json;
+            node["credentials"]["auth"][0]["value"] = value;
+            INFO(_ts(properties.toStyledString(), " ", value));
+            auto refused = resolveDefinition(node);
+            REQUIRE_ERROR(refused, Ec::InvalidParam,
+                          "has an optional auth entry that reads $key, a "
+                          "field the type requires");
+        }
+
+        // The same field read by a placement that is not optional loads
+        auto node = credentialNode(ownType());
+        node["propertyDefinitions"]["fx.key"] =
+            R"js({ "type": "string", "title": "Key", "secret": true, "required": true })js"_json;
+        node["credentials"]["properties"] =
+            R"js(["fx.url", "fx.key", "fx.scopes"])js"_json;
+        node["credentials"]["auth"] = R"js([
+            { "type": "header", "name": "authorization", "value": "Bearer $key", "optional": false }
+        ])js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(node));
+    }
+
+    SECTION("regions: in place of an origin, checked, the first the default") {
+        const auto regions = R"js([
+            { "id": "china", "label": "China (mainland)", "origin": "https://cn.example.com/v2" },
+            { "id": "global", "label": "International", "origin": "https://api.example.com/v1" }
+        ])js"_json;
+        auto regional = ownType();
+        regional.removeMember("origin");
+        regional["regions"] = regions;
+
+        // Accepted as authored, and the engine adds the field the connection
+        // picks one with: last, a string enum of the ids by label, in order,
+        // defaulting to the first, neither secret nor required
+        auto def = resolveDefinition(credentialNode(regional));
+        REQUIRE_NO_ERROR(def);
+        const auto &block = def->serviceSchema["credentials"];
+        CHECK(block["regions"] == regions);
+        CHECK_FALSE(block.isMember("origin"));
+        REQUIRE(block["properties"].size() == 4u);
+        CHECK(block["properties"][3] == R"js({
+            "name": "region", "path": "region", "type": "string", "title": "Region",
+            "enum": [["china", "China (mainland)"], ["global", "International"]], "default": "china"
+        })js"_json);
+
+        // One region; sixteen; plain http on loopback with a base path
+        auto one = regional;
+        one["regions"] = R"js([{ "id": "local-1", "label": "Here", "origin": "http://127.0.0.1:8080/api/v1/" }])js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(one)));
+        auto sixteen = regional;
+        sixteen["regions"] = json::Value{json::arrayValue};
+        for (size_t count = 0; count < 16; ++count)
+            sixteen["regions"].append(json::Value{});
+        for (size_t count = 0; count < 16; ++count) {
+            auto &region = sixteen["regions"][static_cast<int>(count)];
+            region["id"] = _ts("r", count);
+            region["label"] = _ts("R", count);
+            region["origin"] = _ts("https://r", count, ".example.com");
+        }
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(sixteen)));
+
+        // Seventeen are too many
+        auto seventeen = sixteen;
+        seventeen["regions"].append(regions[0u]);
+        REQUIRE_ERROR(resolveDefinition(credentialNode(seventeen)),
+                      Ec::InvalidParam, "is not a list of 1 to 16 regions");
+
+        // Each breaks one member of a valid type with regions
+        const std::vector<std::pair<json::Value, const char *>> broken{
+            {R"js({ "origin": "https://api.example.com" })js"_json,
+             "has both \"origin\" and \"regions\""},
+            {R"js({ "regions": [] })js"_json, "is not a list of 1 to 16 regions"},
+            {R"js({ "regions": {} })js"_json, "is not a list of 1 to 16 regions"},
+            {R"js({ "regions": ["china"] })js"_json,
+             "has a region that is not {id, label, origin}"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://cn.example.com", "name": "x" }] })js"_json,
+             "has a region with the unknown member \"name\""},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://cn.example.com" },
+                                { "id": "china", "label": "D", "origin": "https://d.example.com" }] })js"_json,
+             "has the region id \"china\" twice"},
+            {R"js({ "regions": [{ "id": "China", "label": "C", "origin": "https://cn.example.com" }] })js"_json,
+             "has a region whose id is not 1 to 64 lowercase letters"},
+            {R"js({ "regions": [{ "id": "cn east", "label": "C", "origin": "https://cn.example.com" }] })js"_json,
+             "has a region whose id is not"},
+            {R"js({ "regions": [{ "id": "", "label": "C", "origin": "https://cn.example.com" }] })js"_json,
+             "has a region whose id is not"},
+            {R"js({ "regions": [{ "label": "C", "origin": "https://cn.example.com" }] })js"_json,
+             "has a region whose id is not"},
+            {R"js({ "regions": [{ "id": "china", "label": "", "origin": "https://cn.example.com" }] })js"_json,
+             "has the region china with no label"},
+            {R"js({ "regions": [{ "id": "china", "label": 7, "origin": "https://cn.example.com" }] })js"_json,
+             "has the region china with no label"},
+            {R"js({ "regions": [{ "id": "china", "label": "C" }] })js"_json,
+             "has the region china whose origin is not https://host[:port][/base path]"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "$url" }] })js"_json,
+             "whose origin is not https://host[:port][/base path] holding no ?, #, $ or space"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://$url.example.com" }] })js"_json,
+             "whose origin is not https://host[:port][/base path]"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://cn.example.com/v2/$path" }] })js"_json,
+             "whose origin is not https://host[:port][/base path]"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://cn.example.com/v2?x=1" }] })js"_json,
+             "whose origin is not https://host[:port][/base path]"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://cn.example.com/v2#top" }] })js"_json,
+             "whose origin is not https://host[:port][/base path]"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://cn.example.com/v 2" }] })js"_json,
+             "whose origin is not https://host[:port][/base path]"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://user@cn.example.com/v2" }] })js"_json,
+             "has the region china whose origin is neither a fixed"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://user:pw@cn.example.com" }] })js"_json,
+             "whose origin is neither a fixed"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "cn.example.com/v2" }] })js"_json,
+             "whose origin is neither a fixed"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "http://cn.example.com/v2" }] })js"_json,
+             "whose origin is plain http"},
+            {R"js({ "auth": [{ "type": "frame", "pointer": "/d/token", "value": "$apikey", "when": { "/op": [2] } }] })js"_json,
+             "takes its credential in a frame, so its origin is a fixed "
+             "https://host[:port], not regions"},
+        };
+        for (const auto &[change, expected] : broken) {
+            auto type = regional;
+            for (const auto &member : change.getMemberNames()) type[member] = change[member];
+            INFO(_ts(change.toStyledString(), " -> ", expected));
+            auto refused = resolveDefinition(credentialNode(type));
+            REQUIRE_FALSE(refused);
+            CHECK(refusal(refused.ccode()).contains(expected));
+        }
+
+        // The region field is the engine's to add: a type with regions
+        // declares none, at its top or in a group
+        auto declared = credentialNode(regional);
+        declared["propertyDefinitions"]["fx.region"] =
+            R"js({ "type": "string", "title": "Region" })js"_json;
+        declared["credentials"]["properties"].append("fx.region");
+        REQUIRE_ERROR(resolveDefinition(declared), Ec::InvalidParam,
+                      "has regions and declares a \"region\" field");
+        auto grouped = credentialNode(regional);
+        grouped["propertyDefinitions"]["fx.region"] =
+            R"js({ "type": "string", "title": "Region" })js"_json;
+        grouped["propertyDefinitions"]["fx.more"] =
+            R"js({ "title": "More", "properties": ["fx.region"] })js"_json;
+        grouped["credentials"]["properties"].append("fx.more");
+        REQUIRE_ERROR(resolveDefinition(grouped), Ec::InvalidParam,
+                      "has regions and declares a \"region\" field");
+
+        // ... and only there: a type with an origin keeps its own "region"
+        auto own = credentialNode(ownType());
+        own["propertyDefinitions"]["fx.region"] =
+            R"js({ "type": "string", "title": "Region", "default": "us-east-1" })js"_json;
+        own["credentials"]["properties"].append("fx.region");
+        auto ownDef = resolveDefinition(own);
+        REQUIRE_NO_ERROR(ownDef);
+        REQUIRE(ownDef->serviceSchema["credentials"]["properties"].size() == 4u);
+        CHECK(ownDef->serviceSchema["credentials"]["properties"][3]["default"] == "us-east-1");
+        CHECK_FALSE(ownDef->serviceSchema["credentials"]["properties"][3].isMember("enum"));
+
+        // Nor a group named "region" at its top level: a group has no path,
+        // but the added field would share its name
+        auto group = credentialNode(regional);
+        group["propertyDefinitions"]["fx.region"] =
+            R"js({ "title": "Region", "properties": ["fx.collection"] })js"_json;
+        group["credentials"]["properties"].append("fx.region");
+        REQUIRE_ERROR(resolveDefinition(group), Ec::InvalidParam,
+                      "has regions and declares a \"region\" field");
+
+        // A placement may read the region the engine adds, as any field
+        auto reading = regional;
+        reading["auth"].append(
+            R"js({ "type": "header", "name": "x-region", "value": "$region" })js"_json);
+        auto readingDef = resolveDefinition(credentialNode(reading));
+        REQUIRE_NO_ERROR(readingDef);
+        CHECK(readingDef->serviceSchema["credentials"]["auth"][1]["value"] == "$region");
+        // ... but not one the type declares itself, read or not
+        auto readingOwn = credentialNode(reading);
+        readingOwn["propertyDefinitions"]["fx.region"] =
+            R"js({ "type": "string", "title": "Region" })js"_json;
+        readingOwn["credentials"]["properties"].append("fx.region");
+        REQUIRE_ERROR(resolveDefinition(readingOwn), Ec::InvalidParam,
+                      "has regions and declares a \"region\" field");
+        // and a type without regions has no region field to read
+        auto unregioned = ownType();
+        unregioned["auth"].append(
+            R"js({ "type": "header", "name": "x-region", "value": "$region" })js"_json);
+        REQUIRE_ERROR(resolveDefinition(credentialNode(unregioned)),
+                      Ec::InvalidParam, "reads $region, which is none of its fields");
+
+        // A type that signs reaches a service's root in every region: its
+        // signer refuses a pathed endpoint at every request, so the type is
+        // refused when it loads
+        auto signing = regional;
+        signing["auth"] = R"js([
+            { "type": "sign", "sign": "aws-sigv4", "values": { "secret": "$apikey" } }
+        ])js"_json;
+        signing["regions"] = R"js([
+            { "id": "eu", "label": "Europe", "origin": "https://s3.eu.example.com" },
+            { "id": "us", "label": "United States", "origin": "https://s3.us.example.com/" }
+        ])js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(signing)));
+        auto pathed = signing;
+        pathed["regions"][1]["origin"] = "https://s3.us.example.com/v1";
+        REQUIRE_ERROR(resolveDefinition(credentialNode(pathed)), Ec::InvalidParam,
+                      "has the region us whose origin has a base path, which a "
+                      "signing type's requests cannot carry (the signer "
+                      "refuses a pathed endpoint)");
+    }
+
+    SECTION("host templates: one plain field as the host's leftmost labels") {
+        // The connection's url field (a plain string) before a fixed suffix
+        auto templated = ownType();
+        templated["origin"] = "https://$url.example.com";
+        auto def = resolveDefinition(credentialNode(templated));
+        REQUIRE_NO_ERROR(def);
+        CHECK(def->serviceSchema["credentials"]["origin"] == "https://$url.example.com");
+        CHECK_FALSE(def->serviceSchema["credentials"].isMember("hostLabels"));
+        for (const int labels : {1, 4}) {
+            auto counted = templated;
+            counted["hostLabels"] = labels;
+            auto countedDef = resolveDefinition(credentialNode(counted));
+            REQUIRE_NO_ERROR(countedDef);
+            CHECK(countedDef->serviceSchema["credentials"]["hostLabels"] == labels);
+        }
+        auto deep = templated;
+        deep["origin"] = "https://$url.eu.api-1.example.co.uk";
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(deep)));
+
+        // Each breaks one member of a valid type with a host template
+        const std::vector<std::pair<json::Value, const char *>> broken{
+            {R"js({ "origin": "http://$url.example.com" })js"_json,
+             "is a host template, which is https only"},
+            {R"js({ "origin": "https://$url.example.com:8443" })js"_json,
+             "is a host template with a port, path, query or user information"},
+            {R"js({ "origin": "https://$url.example.com/v1" })js"_json,
+             "with a port, path, query or user information"},
+            {R"js({ "origin": "https://$url.example.com?x=1" })js"_json,
+             "with a port, path, query or user information"},
+            {R"js({ "origin": "https://$url.example.com#top" })js"_json,
+             "with a port, path, query or user information"},
+            {R"js({ "origin": "https://user@$url.example.com" })js"_json,
+             "with a port, path, query or user information"},
+            {R"js({ "origin": "https://$url@example.com" })js"_json,
+             "with a port, path, query or user information"},
+            {R"js({ "origin": "https://$url.$apikey.example.com" })js"_json,
+             "is a host template that names more than one \"$field\""},
+            {R"js({ "origin": "https://api.$url.example.com" })js"_json,
+             "is a host template whose \"$field\" is not the host's leftmost part"},
+            {R"js({ "origin": "https://x$url.example.com" })js"_json,
+             "is not the host's leftmost part"},
+            {R"js({ "origin": "https://$url-eu.example.com" })js"_json,
+             "is not a whole label before the suffix"},
+            {R"js({ "origin": "https://$.example.com" })js"_json,
+             "is a host template whose \"$\" names no field"},
+            {R"js({ "origin": "https://$url.com" })js"_json,
+             "is a host template whose suffix is not two or more lowercase DNS "
+             "labels"},
+            {R"js({ "origin": "https://$url.Example.com" })js"_json,
+             "whose suffix is not two or more lowercase DNS labels"},
+            {R"js({ "origin": "https://$url.example..com" })js"_json,
+             "whose suffix is not two or more lowercase DNS labels"},
+            {R"js({ "origin": "https://$url.-x.example.com" })js"_json,
+             "whose suffix is not two or more lowercase DNS labels"},
+            {R"js({ "origin": "https://$nope.example.com" })js"_json,
+             "reads $nope, which is none of its fields"},
+            {R"js({ "origin": "https://$apikey.example.com" })js"_json,
+             "has a host template that reads $apikey, which is not a plain "
+             "string field"},
+            {R"js({ "origin": "https://$scopes.example.com" })js"_json,
+             "reads $scopes, which is not a plain string field"},
+            {R"js({ "origin": "$url", "hostLabels": 1 })js"_json,
+             "has \"hostLabels\" but no host template origin"},
+            {R"js({ "origin": "https://api.example.com", "hostLabels": 1 })js"_json,
+             "has \"hostLabels\" but no host template origin"},
+            {R"js({ "hostLabels": 0 })js"_json,
+             "has \"hostLabels\" that is not 1 to 4"},
+            {R"js({ "hostLabels": 5 })js"_json, "has \"hostLabels\" that is not 1 to 4"},
+            {R"js({ "hostLabels": "2" })js"_json, "has \"hostLabels\" that is not 1 to 4"},
+            {R"js({ "hostLabels": true })js"_json, "has \"hostLabels\" that is not 1 to 4"},
+            {R"js({ "hostLabels": 2.5 })js"_json, "has \"hostLabels\" that is not 1 to 4"},
+            {R"js({ "regions": [{ "id": "china", "label": "C", "origin": "https://cn.example.com" }] })js"_json,
+             "has both \"origin\" and \"regions\""},
+            {R"js({ "auth": [{ "type": "sign", "sign": "aws-sigv4", "values": { "secret": "$apikey" } }] })js"_json,
+             "has a host template origin, which takes no sign or frame placement"},
+            {R"js({ "auth": [{ "type": "frame", "pointer": "/d/token", "value": "$apikey", "when": { "/op": [2] } }] })js"_json,
+             "has a host template origin, which takes no sign or frame placement"},
+        };
+        for (const auto &[change, expected] : broken) {
+            auto type = templated;
+            for (const auto &member : change.getMemberNames()) type[member] = change[member];
+            INFO(_ts(change.toStyledString(), " -> ", expected));
+            auto refused = resolveDefinition(credentialNode(type));
+            REQUIRE_FALSE(refused);
+            CHECK(refusal(refused.ccode()).contains(expected));
+        }
+
+        // The field is one at the type's top level: a connection's fields
+        // are kept by path, so one in a group would never be read
+        auto grouped = credentialNode(templated);
+        grouped["propertyDefinitions"]["fx.host"] =
+            R"js({ "type": "string", "title": "Host" })js"_json;
+        grouped["propertyDefinitions"]["fx.more"] =
+            R"js({ "title": "More", "properties": ["fx.host"] })js"_json;
+        grouped["credentials"]["origin"] = "https://$host.example.com";
+        grouped["credentials"]["properties"].append("fx.more");
+        REQUIRE_ERROR(resolveDefinition(grouped), Ec::InvalidParam,
+                      "has a host template that reads $host, which is not one "
+                      "top-level field of the type");
+
+        // ... as the shared types' fields are
+        CHECK((*types)["pipedrive"]["properties"][0]["path"] == "company");
+        CHECK((*types)["gmi"]["properties"][0]["path"] == "deployment");
+    }
+
+    SECTION("body targets are checked, and pass through as authored") {
+        // Each entry of a broken list, and the refusal that names it
+        const std::vector<std::pair<json::Value, const char *>> broken{
+            {R"js({})js"_json, "has a \"bodyTargets\" list that is not a list"},
+            {R"js([])js"_json, "names no entry - leave \"bodyTargets\" out"},
+            {R"js([1])js"_json,
+             "has an entry that is not {url, method, paths}"},
+            {R"js([{ "url": "^/c$", "paths": ["/a"], "header": {} }])js"_json,
+             "has an entry with the unknown member \"header\""},
+            {R"js([{ "paths": ["/a"] }])js"_json, "has an entry with no url"},
+            {R"js([{ "url": "^/c/($scopes)$", "paths": ["/a"] }])js"_json,
+             "has an entry whose url names $scopes, which a body target's url "
+             "may not"},
+            {R"js([{ "url": "/c", "paths": ["/a"] }])js"_json,
+             "has an entry with a url \"/c\" is not anchored"},
+            {R"js([{ "url": "^/a|/b", "paths": ["/a"] }])js"_json,
+             "has an alternative outside a group"},
+            {R"js([{ "url": "^/c$", "method": "post", "paths": ["/a"] }])js"_json,
+             "has an entry that has a method that is not an upper-case METHOD"},
+            {R"js([{ "url": "^/c$", "method": [], "paths": ["/a"] }])js"_json,
+             "has a method that is not a METHOD or a list of them"},
+            {R"js([{ "url": "^/c$" }])js"_json,
+             "has an entry with no \"paths\" (JSON pointers)"},
+            {R"js([{ "url": "^/c$", "paths": [] }])js"_json,
+             "has an entry with no \"paths\""},
+            {R"js([{ "url": "^/c$", "paths": "/a" }])js"_json,
+             "has an entry with no \"paths\""},
+            {R"js([{ "url": "^/c$", "paths": [1] }])js"_json,
+             "has a path that is not a string"},
+            {R"js([{ "url": "^/c$", "paths": ["a/b"] }])js"_json,
+             "has the path \"a/b\", which is not a JSON pointer starting with "
+             "/"},
+            {R"js([{ "url": "^/c$", "paths": [""] }])js"_json,
+             "which is not a JSON pointer starting with /"},
+            {R"js([{ "url": "^/c$", "paths": ["/"] }])js"_json,
+             "has the path \"/\", which has an empty segment"},
+            {R"js([{ "url": "^/c$", "paths": ["/a//b"] }])js"_json,
+             "which has an empty segment"},
+            {R"js([{ "url": "^/c$", "paths": ["/a/"] }])js"_json,
+             "which has an empty segment"},
+            {R"js([{ "url": "^/c$", "paths": ["/*a/b"] }])js"_json,
+             "which uses * other than as a whole segment (*) or after a "
+             "member's name (name*)"},
+            {R"js([{ "url": "^/c$", "paths": ["/a*b/c"] }])js"_json,
+             "which uses * other than as a whole segment"},
+            {R"js([{ "url": "^/c$", "paths": ["/a**/b"] }])js"_json,
+             "which uses * other than as a whole segment"},
+            {R"js([{ "url": "^/c$", "paths": ["/***/b"] }])js"_json,
+             "which uses * other than as a whole segment"},
+            {R"js([{ "url": "^/c$", "paths": ["/a/**/b"] }])js"_json,
+             "which uses ** - name the member a level repeats in instead"},
+            {R"js([{ "url": "^/c$", "paths": ["/a/b*"] }])js"_json,
+             "which ends in a repeated member - a path names one value"},
+            {R"js([{ "url": "^/c$", "paths": ["/a~2"] }])js"_json,
+             "which has a ~ that is not ~0 or ~1"},
+            {R"js([{ "url": "^/c$", "paths": ["/a~"] }])js"_json,
+             "which has a ~ that is not ~0 or ~1"},
+            {R"js([{ "url": "^/c$", "paths": ["/a/**"] }])js"_json,
+             "which uses ** - name the member a level repeats in instead"},
+        };
+        for (const auto &[targets, expected] : broken) {
+            auto type = ownType();
+            type["bodyTargets"] = targets;
+            INFO(_ts(targets.toStyledString(), " -> ", expected));
+            auto refused = resolveDefinition(credentialNode(type));
+            REQUIRE_FALSE(refused);
+            CHECK(refusal(refused.ccode()).contains(expected));
+        }
+
+        // A valid entry, which a limit test repeats
+        const auto entry = R"js({
+            "url": "^/c/[^/]+/q$", "method": "POST", "paths": ["/a/b"]
+        })js"_json;
+
+        // More than 32 entries, 16 paths an entry, 256 characters a path
+        auto many = ownType();
+        many["bodyTargets"] = json::Value{json::arrayValue};
+        for (size_t count = 0; count < 33; ++count)
+            many["bodyTargets"].append(entry);
+        REQUIRE_ERROR(resolveDefinition(credentialNode(many)), Ec::InvalidParam,
+                      "has 33 entries: a type has at most 32");
+
+        auto wide = ownType();
+        wide["bodyTargets"] = json::Value{json::arrayValue};
+        wide["bodyTargets"].append(entry);
+        for (size_t count = 1; count < 17; ++count)
+            wide["bodyTargets"][0]["paths"].append(_ts("/p", count));
+        REQUIRE_ERROR(resolveDefinition(credentialNode(wide)), Ec::InvalidParam,
+                      "has an entry with 17 paths: an entry has at most 16");
+
+        auto longPath = ownType();
+        longPath["bodyTargets"] = json::Value{json::arrayValue};
+        longPath["bodyTargets"].append(entry);
+        longPath["bodyTargets"][0]["paths"][0] =
+            _ts("/", std::string(256, 'a'));
+        REQUIRE_ERROR(resolveDefinition(credentialNode(longPath)),
+                      Ec::InvalidParam,
+                      "has a path of 257 characters: a path is at most 256");
+
+        // A type with body targets has the scopes field they come from
+        auto unscoped = ownType();
+        unscoped["properties"] = R"js(["fx.url", "fx.apikey"])js"_json;
+        unscoped["allow"] = R"js([{ "url": "^/c/" }])js"_json;
+        unscoped["bodyTargets"] = json::Value{json::arrayValue};
+        unscoped["bodyTargets"].append(entry);
+        REQUIRE_ERROR(resolveDefinition(credentialNode(unscoped)),
+                      Ec::InvalidParam,
+                      "has \"bodyTargets\" but no \"scopes\" field at its top "
+                      "level");
+
+        // What the checks accept, at every limit, passed through as authored
+        auto valid = ownType();
+        valid["bodyTargets"] = R"js([
+            { "url": "^/c/[^/]+/q$", "method": "POST",
+              "paths": ["/lookup_from/collection", "/prefetch*/lookup_from/collection"] },
+            { "url": "^/c/[^/]+$", "method": ["PUT", "PATCH"], "paths": ["/init_from/collection"] },
+            { "url": "^/c/(a|b)/x$", "paths": ["/*/name", "/a*/*/name", "/a~0b/c~1d*/e"] }
+        ])js"_json;
+        for (size_t count = 3; count < 32; ++count)
+            valid["bodyTargets"].append(entry);
+        for (size_t count = 1; count < 16; ++count)
+            valid["bodyTargets"][3]["paths"].append(_ts("/p", count));
+        valid["bodyTargets"][4]["paths"][0] = _ts("/", std::string(255, 'a'));
+        // Rules that read the query: a parameter that must be there, and
+        // what every parameter's name may be
+        valid["allow"] = R"js([
+            { "url": "^/($scopes)/?$", "method": ["GET", "HEAD"], "query": { "restype": "^container$" } },
+            { "url": "^/($scopes)/?$", "queryNames": "^(list-type|prefix)$" }
+        ])js"_json;
+        valid["deny"] = R"js([{ "url": "^/[^/]+/.", "queryNames": "^(acl|retention)$" }])js"_json;
+        auto def = resolveDefinition(credentialNode(valid));
+        REQUIRE_NO_ERROR(def);
+        CHECK(def->serviceSchema["credentials"]["bodyTargets"] ==
+              valid["bodyTargets"]);
+        CHECK(def->serviceSchema["credentials"]["allow"] == valid["allow"]);
+        CHECK(def->serviceSchema["credentials"]["deny"] == valid["deny"]);
     }
 
     SECTION("a rule std::regex would compile too deep is refused first") {
@@ -1273,6 +2502,89 @@ TEST_CASE("store::Services::credentialTypes") {
             if ((*types)["qdrant"].isMember(key))
                 qdrantRules[key] = (*types)["qdrant"][key];
         REQUIRE_NO_ERROR(resolveDefinition(credentialNode(qdrantRules)));
+    }
+
+    SECTION("a reversed range is refused by the engine, not the library") {
+        // libc++'s std::regex accepts each of these (it matches nothing)
+        // and MSVC's refuses it, so the engine finds them itself; the
+        // proxy's reversed_range (test_rules.py) refuses the same ones
+        // with the same words
+        const std::vector<std::pair<std::string, std::string>> reversed{
+            {R"(^/c/[z-a])", "z-a"},
+            {R"(^/c/[^z-a])", "z-a"},
+            {R"(^/c/[0-9b-a])", "b-a"},
+            {R"(^/c/[a-z-0z-a])", "z-a"},
+            {R"(^/c/[\x5a-\x41])", R"(\x5a-\x41)"},
+            {R"(^/c/[a-\]])", R"(a-\])"},
+            {R"(^/c/[\]-\-])", R"(\]-\-)"},
+            {R"(^/c/[\n-\t])", R"(\n-\t)"},
+            {"^/c/[\xC3\xA9-z]", "\xC3\xA9-z"},
+            {R"(^/c/[a]/[z-a])", "z-a"},
+            // A named element's "]" does not end the class
+            {R"(^/c/[[:alpha:]z-a])", "z-a"},
+            // ... and a member with no value starts no range
+            {R"(^/c/[[:alpha:]-z-a])", "z-a"},
+        };
+        for (const auto &[pattern, range] : reversed) {
+            INFO(pattern);
+            auto type = ownType();
+            type["allow"][0]["url"] = pattern.c_str();
+            REQUIRE_ERROR(resolveDefinition(credentialNode(type)),
+                          Ec::InvalidParam,
+                          _ts("has a url \"", pattern,
+                              "\" has a reversed range ", range, " in a class"));
+        }
+
+        // A header's, a query parameter's and queryNames' patterns too
+        auto header = ownType();
+        header["deny"][0]["header"]["x-mode"] = "^[9-0]";
+        REQUIRE_ERROR(resolveDefinition(credentialNode(header)),
+                      Ec::InvalidParam,
+                      "has a header x-mode \"^[9-0]\" has a reversed range 9-0 "
+                      "in a class");
+        auto names = ownType();
+        names["deny"][0]["queryNames"] = "^[z-a]$";
+        REQUIRE_ERROR(resolveDefinition(credentialNode(names)),
+                      Ec::InvalidParam,
+                      "has queryNames \"^[z-a]$\" has a reversed range z-a");
+
+        // What still loads: an escaped "-" is no range, an escaped "]"
+        // starts one, "-" first or last is itself, a "-" after a range is
+        // itself, a negated class, an escaped "[" opens no class
+        auto valid = ownType();
+        valid["allow"] = json::Value{json::arrayValue};
+        for (const auto *pattern :
+             {R"(^/c/[a\-z])", R"(^/c/[\]-a])", R"(^/c/[\]a])", R"(^/c/[-a])",
+              R"(^/c/[a-])", R"(^/c/[a-z-0])", R"(^/c/[^/]+$)",
+              R"(^/c/[\--/])", R"(^/c/[+--])", R"(^/c/[\x41-\x5a])",
+              R"(^/c/[a-a])", R"(^/c/\[z-a\])", R"(^/c/[[:alpha:]a-z])",
+              R"(^/c/[[:digit:]])"}) {
+            json::Value rule{json::objectValue};
+            rule["url"] = pattern;
+            valid["allow"].append(rule);
+        }
+        REQUIRE_NO_ERROR(resolveDefinition(credentialNode(valid)));
+    }
+
+    SECTION("every shared type's rules pass the checks") {
+        // Each type's allow, deny and bodyTargets on a type with scopes
+        size_t checked = 0;
+        for (const auto &name : types->getMemberNames()) {
+            auto rules = ownType();
+            rules.removeMember("allow");
+            rules.removeMember("deny");
+            bool any = false;
+            for (const auto *key : {"allow", "deny", "bodyTargets"}) {
+                if (!(*types)[name].isMember(key)) continue;
+                rules[key] = (*types)[name][key];
+                any = true;
+            }
+            if (!any) continue;
+            INFO(name);
+            REQUIRE_NO_ERROR(resolveDefinition(credentialNode(rules)));
+            ++checked;
+        }
+        CHECK(checked >= 14);  // the types with rules the file holds today
     }
 
     SECTION("custom services: a declared type is seen by its call only") {

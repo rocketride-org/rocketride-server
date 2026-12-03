@@ -50,7 +50,7 @@ import { createContext, ReactElement, ReactNode, useCallback, useContext, useEff
 
 import { Connection, Edge, EdgeChange, Node, NodeChange, useEdgesState, useNodesState, useReactFlow, getConnectedEdges, useUpdateNodeInternals } from '@xyflow/react';
 
-import { INode, INodeData, IProject, IProjectLayout, INodeType, PIPELINE_SCHEMA_VERSION } from '../types';
+import { INode, INodeData, IProject, IProjectLayout, INodeType } from '../types';
 
 /** ReactFlow Node with strongly-typed data. Used throughout the canvas. */
 export type FlowNode = Node<INodeData>;
@@ -59,8 +59,8 @@ import { getNodesFromProject, getEdgesFromNodes, getProjectComponents, generateN
 import { useFlowPreferences } from './FlowPreferencesContext';
 import { useFlowProject } from './FlowProjectContext';
 import { deepEquals, hasConfigurableSchema } from '../util/helpers';
-import { constantMarkers, validateConfig } from 'shared/components/node-config';
-import type { INodeSchema } from 'shared/components/node-config';
+import { PIPELINE_SCHEMA_VERSION, constantMarkers, validateConfig } from 'shell';
+import type { INodeSchema } from 'shell';
 import { unknownConfigKeyNodes } from 'shared/tools/pipelines/convertOnOpen';
 
 // =============================================================================

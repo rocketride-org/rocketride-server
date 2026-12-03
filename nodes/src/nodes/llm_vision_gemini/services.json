@@ -79,16 +79,10 @@
 	//		Local property definitions. The model is the selector (one branch per
 	//		model, the branch value is the model id); each branch pins its context
 	//		window and capabilities as constants, and the leaves every model shares
-	//		(credentials, generation settings) sit at the root and are stored flat.
+	//		(the generation settings) sit at the root and are stored flat.
 	//		The "custom" branch takes a model id the catalog does not list.
 	//
 	"propertyDefinitions": {
-		"llm_vision_gemini.apikey": {
-			"base": "llm.cloud.apikey",
-			"description": "Google AI API key (from https://aistudio.google.com/apikey)",
-			"env": "ROCKETRIDE_LLM_VISION_GEMINI_APIKEY",
-			"required": true
-		},
 		"llm_vision_gemini.systemPrompt": {
 			"type": "string",
 			"format": "textarea",
@@ -185,10 +179,18 @@
 				}
 			}
 		},
-		"llm_vision_gemini.apikey",
 		"llm_vision_gemini.systemPrompt",
 		"llm_vision_gemini.prompt"
 	],
+	//
+	// Optional:
+	//		The connection this node reaches Gemini with: a keyring connection
+	//		of the shared "gemini" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "gemini" },
 	"legacy": {
 		"selector": "profile",
 		"default": "gemini-2_5-flash",
@@ -196,34 +198,29 @@
 			"gemini-2_5-flash": {
 				"title": "Gemini 2.5 Flash - Fast Vision (1M tokens)",
 				"model": "models/gemini-2.5-flash",
-				"modelTotalTokens": 1048576,
-				"apikey": ""
+				"modelTotalTokens": 1048576
 			},
 			"gemini-2_5-pro": {
 				"title": "Gemini 2.5 Pro - High Quality Vision (1M tokens)",
 				"model": "models/gemini-2.5-pro",
-				"modelTotalTokens": 1048576,
-				"apikey": ""
+				"modelTotalTokens": 1048576
 			},
 			"gemini-2_5-flash-lite": {
 				"title": "Gemini 2.5 Flash Lite - Fastest & Cheapest (1M tokens)",
 				"model": "models/gemini-2.5-flash-lite",
-				"modelTotalTokens": 1048576,
-				"apikey": ""
+				"modelTotalTokens": 1048576
 			},
 			"gemini-3_1-pro-preview": {
 				"title": "Gemini 3.1 Pro - Latest Vision (1M tokens)",
 				"model": "models/gemini-3.1-pro-preview",
-				"modelTotalTokens": 1048576,
-				"apikey": ""
+				"modelTotalTokens": 1048576
 			},
 			"gemini-3_1-flash-image-preview": {
 				"title": "Gemini 3.1 Flash Image Preview (131k tokens)",
 				"model": "models/gemini-3.1-flash-image-preview",
-				"modelTotalTokens": 131072,
-				"apikey": ""
+				"modelTotalTokens": 131072
 			}
 		},
-		"dropped": []
+		"dropped": ["apikey"]
 	}
 }

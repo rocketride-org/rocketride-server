@@ -95,7 +95,7 @@ from rocketride.mixins.connection import ConnectionMixin
 
 # Import pipelines - using absolute imports since they're in the same directory
 from echo_pipeline import get_echo_pipeline
-from chat_pipeline import get_chat_pipeline
+from chat_pipeline import connect_chat_llm, disconnect_chat_llm, get_chat_pipeline
 
 # Define type aliases for the types that may not be exported directly
 UPLOAD_RESULT = Dict[str, Any]
@@ -733,11 +733,14 @@ class TestChatOperations:
     @pytest.mark.asyncio
     async def test_should_send_simple_chat_question(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
+        llm_connection = None
         chat_token = None
         try:
             await client.connect()
 
-            result = await client.use(pipeline=get_chat_pipeline(), token=private_token('py-chat'))
+            llm_token = private_token('py-chat')
+            llm_connection = await connect_chat_llm(client, llm_token)
+            result = await client.use(pipeline=get_chat_pipeline(), token=llm_token)
             chat_token = result['token']
 
             question = Question()
@@ -774,17 +777,21 @@ class TestChatOperations:
         finally:
             if chat_token:
                 await ensure_clean_pipeline(client, chat_token)
+            await disconnect_chat_llm(client, llm_connection)
             if client.is_connected():
                 await client.disconnect()
 
     @pytest.mark.asyncio
     async def test_should_handle_json_response_questions(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
+        llm_connection = None
         chat_token = None
         try:
             await client.connect()
 
-            result = await client.use(pipeline=get_chat_pipeline(), token=private_token('py-chat'))
+            llm_token = private_token('py-chat')
+            llm_connection = await connect_chat_llm(client, llm_token)
+            result = await client.use(pipeline=get_chat_pipeline(), token=llm_token)
             chat_token = result['token']
 
             question = Question(expectJson=True)
@@ -820,17 +827,21 @@ class TestChatOperations:
         finally:
             if chat_token:
                 await ensure_clean_pipeline(client, chat_token)
+            await disconnect_chat_llm(client, llm_connection)
             if client.is_connected():
                 await client.disconnect()
 
     @pytest.mark.asyncio
     async def test_should_handle_questions_with_instructions(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
+        llm_connection = None
         chat_token = None
         try:
             await client.connect()
 
-            result = await client.use(pipeline=get_chat_pipeline(), token=private_token('py-chat'))
+            llm_token = private_token('py-chat')
+            llm_connection = await connect_chat_llm(client, llm_token)
+            result = await client.use(pipeline=get_chat_pipeline(), token=llm_token)
             chat_token = result['token']
 
             question = Question()
@@ -865,17 +876,21 @@ class TestChatOperations:
         finally:
             if chat_token:
                 await ensure_clean_pipeline(client, chat_token)
+            await disconnect_chat_llm(client, llm_connection)
             if client.is_connected():
                 await client.disconnect()
 
     @pytest.mark.asyncio
     async def test_should_handle_questions_with_context(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
+        llm_connection = None
         chat_token = None
         try:
             await client.connect()
 
-            result = await client.use(pipeline=get_chat_pipeline(), token=private_token('py-chat'))
+            llm_token = private_token('py-chat')
+            llm_connection = await connect_chat_llm(client, llm_token)
+            result = await client.use(pipeline=get_chat_pipeline(), token=llm_token)
             chat_token = result['token']
 
             question = Question()
@@ -910,17 +925,21 @@ class TestChatOperations:
         finally:
             if chat_token:
                 await ensure_clean_pipeline(client, chat_token)
+            await disconnect_chat_llm(client, llm_connection)
             if client.is_connected():
                 await client.disconnect()
 
     @pytest.mark.asyncio
     async def test_should_validate_chat_response_structure_matches_pipeline_result(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
+        llm_connection = None
         chat_token = None
         try:
             await client.connect()
 
-            result = await client.use(pipeline=get_chat_pipeline(), token=private_token('py-chat'))
+            llm_token = private_token('py-chat')
+            llm_connection = await connect_chat_llm(client, llm_token)
+            result = await client.use(pipeline=get_chat_pipeline(), token=llm_token)
             chat_token = result['token']
 
             question = Question()
@@ -949,6 +968,7 @@ class TestChatOperations:
         finally:
             if chat_token:
                 await ensure_clean_pipeline(client, chat_token)
+            await disconnect_chat_llm(client, llm_connection)
             if client.is_connected():
                 await client.disconnect()
 
@@ -1794,11 +1814,14 @@ Line 3: random data {random.random()}"""
     @pytest.mark.asyncio
     async def test_should_handle_chat_workflow_with_multiple_interactions(self):
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
+        llm_connection = None
         token = None
         try:
             await client.connect()
 
-            result = await client.use(pipeline=get_chat_pipeline(), token=private_token('py-chat'))
+            llm_token = private_token('py-chat')
+            llm_connection = await connect_chat_llm(client, llm_token)
+            result = await client.use(pipeline=get_chat_pipeline(), token=llm_token)
             token = result['token']
 
             await client.set_events(token, ['summary', 'task'])
@@ -1842,6 +1865,7 @@ Line 3: random data {random.random()}"""
         finally:
             if token:
                 await ensure_clean_pipeline(client, token)
+            await disconnect_chat_llm(client, llm_connection)
             if client.is_connected():
                 await client.disconnect()
 

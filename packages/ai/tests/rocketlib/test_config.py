@@ -204,8 +204,10 @@ class TestSelectors:
         assert 'auth' not in local
 
     def test_stale_selector_value_is_an_error(self):
-        with pytest.raises(ConfigError, match='"authType" is set to \'ldap\''):
+        with pytest.raises(ConfigError, match='"authType" is set to a value that is not one of its options') as refused:
             resolveConfig(GOOGLE_WORKSPACE, {'authType': 'ldap'})
+        # The options are named, never the value the config holds
+        assert 'ldap' not in str(refused.value)
 
     def test_params_descriptors_returned(self):
         view = resolveConfig(DEPTH_ESTIMATE, {})
@@ -254,10 +256,13 @@ class TestHardErrors:
         assert 'key' not in view
 
     def test_out_of_range(self):
-        with pytest.raises(ConfigError, match='"maxEdge" must be <= 4096, got 9000'):
+        # The bound is named, never the rejected value (a numeric secret in the wrong field must not print)
+        with pytest.raises(ConfigError, match='"maxEdge" must be <= 4096') as raised:
             resolveConfig(DEPTH_ESTIMATE, {'maxEdge': 9000})
-        with pytest.raises(ConfigError, match='"score" must be >= 0'):
+        assert '9000' not in str(raised.value)
+        with pytest.raises(ConfigError, match='"score" must be >= 0') as raised:
             resolveConfig(QDRANT, {'score': -0.1})
+        assert '-0.1' not in str(raised.value)
 
     def test_type_mismatch(self):
         with pytest.raises(ConfigError, match='"maxEdge" expects integer, got str'):

@@ -47,7 +47,7 @@
 	// Optional:
 	//		Description to of this driver
 	//
-	"description": ["A processing component that takes structured table data and inserts it ", "into a MySQL database. Designed for straightforward data ingestion, it ", "supports field mapping and basic configuration of connection credentials ", "and target tables. Ideal for storing processed results or structured outputs, ", "this component ensures reliable insertion of records into relational storage."],
+	"description": ["A processing component that takes structured table data and inserts it ", "into a MySQL database. Designed for straightforward data ingestion, it ", "supports field mapping and reaches the database through a MySQL connection ", "chosen in Agent Connections. Ideal for storing processed results or structured outputs, ", "this component ensures reliable insertion of records into relational storage."],
 	//
 	// Optional:
 	//	  The icon is the icon to display in the UI for this node
@@ -77,8 +77,8 @@
 	},
 	//
 	// Optional:
-	//		Local property definitions. Every field is stored flat; the
-	//		password is a secret an account variable can supply.
+	//		Local property definitions. Every field is stored flat. The node
+	//		holds no host, user or password: those are its connection's.
 	//
 	"propertyDefinitions": {
 		"mysql.db_description": {
@@ -88,32 +88,13 @@
 			"default": "",
 			"description": "What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries."
 		},
-		"mysql.host": {
-			"type": "string",
-			"title": "MySQL host",
-			"default": "localhost",
-			"description": "Host name or IP address of the MySQL server"
-		},
-		"mysql.user": {
-			"type": "string",
-			"title": "User",
-			"default": "root",
-			"description": "User to connect to the MySQL server"
-		},
-		"mysql.password": {
-			"type": "string",
-			"title": "Password",
-			"description": "Password to connect to the MySQL server",
-			"secret": true,
-			"env": "ROCKETRIDE_DB_MYSQL_PASSWORD"
-		},
 		"mysql.database": {
 			"type": "string",
 			"title": "Database name",
 			"default": "database",
 			"minLength": 2,
 			"maxLength": 32,
-			"description": "Name of database"
+			"description": "Name of database. The node's connection must allow it."
 		},
 		"mysql.table": {
 			"type": "string",
@@ -142,14 +123,28 @@
 	//
 	"properties": [
 		"mysql.db_description",
-		"mysql.host",
-		"mysql.user",
-		"mysql.password",
 		"mysql.database",
 		"mysql.table",
 		"mysql.max_attempts",
 		"mysql.allow_execute"
 	],
+	//
+	// Optional:
+	//		The connection this node reaches MySQL with: a keyring connection of
+	//		the shared "mysql" type (core/services.credentials.json), which holds
+	//		the server's address, its user and password and the databases it may
+	//		open. The node's config names none: each level (a person, a team,
+	//		the workspace) chooses one for the node, and the node logs in through
+	//		the egress proxy's login lane, which logs in to MySQL for it. "write"
+	//		is the tier it asks for; the database is its scope, so the
+	//		connection must allow it. The proxy checks the database at login
+	//		only: after it, "USE x" is SQL the proxy does not read, so the
+	//		database user's own grants are the real boundary.
+	//
+	"credentials": {
+		"type": "mysql",
+		"scopes": ["write", { "field": "database" }]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "default",
@@ -158,6 +153,6 @@
 				"database": "database"
 			}
 		},
-		"dropped": []
+		"dropped": ["host", "port", "user", "password"]
 	}
 }

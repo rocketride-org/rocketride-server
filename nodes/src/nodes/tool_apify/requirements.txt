@@ -1,1 +1,1 @@
-apify-client>=3.2.1,<4
+apify-client>=3.5.1,<4

@@ -48,9 +48,8 @@
 import { CSSProperties, KeyboardEvent, ReactElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ServiceParamDescriptor } from 'rocketride';
 
-import { AnchoredPopup, Button, commonStyles, InputField } from 'shell';
+import { AnchoredPopup, Button, commonStyles, deleteAtPath, getAtPath, InputField, publicNameProblem, PUBLIC_NAME_PATTERN, setAtPath } from 'shell';
 
-import { deleteAtPath, getAtPath, publicNameProblem, PUBLIC_NAME_PATTERN, setAtPath } from '../../../../components/node-config';
 import { CallExamples } from './CallExamplesBlock';
 import { pipelineExampleParams } from './callExamples';
 import { pipeAddressLanes } from './callBody';

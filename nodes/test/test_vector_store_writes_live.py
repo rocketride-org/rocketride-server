@@ -39,6 +39,26 @@ def _resolved(logical_type: str, config: dict) -> dict:
 
 _REQUIRED = bool(os.environ.get('RR_REQUIRE_DB_TESTS'))
 
+
+class _DirectServer:
+    """Stands in for store_postgres's ``self.server``: its login lane opens the test database directly.
+
+    The egress proxy's login lane is not what these tests exercise; the node's
+    side of it is ``store_postgres/test_login_lane.py``'s.
+    """
+
+    def __init__(self, dsn: str) -> None:
+        """
+        Args:
+            dsn: The test database's DSN.
+        """
+        self._dsn = dsn
+
+    def db_connect(self, connect, database: str, **kwargs):
+        """Open ``database`` on the test server with the driver's ``connect``, as the lane would hand it over."""
+        return connect(self._dsn, dbname=database, **kwargs)
+
+
 # One xdist worker runs every module that creates tables in the RR_TEST_PG_DSN
 # database (see the group in test_rocketride_db_live.py).
 pytestmark = pytest.mark.xdist_group('rocketride_pg_live')
@@ -85,16 +105,12 @@ def store_env(monkeypatch, request):
             monkeypatch.setitem(sys.modules, spec.name, module)
             spec.loader.exec_module(module)
         config = {'collection': table, 'similarity': 'cosine'}
+        connection = ()
         if node == 'store_postgres':
-            fields = psycopg2.extensions.parse_dsn(dsn)
-            config.update(
-                host=fields['host'],
-                port=int(fields.get('port', 5432)),
-                user=fields['user'],
-                password=fields.get('password', ''),
-                database=fields['dbname'],
-            )
-        store = module.Store(driver, _resolved(driver, config), {})
+            # The login is the connection's: a stand-in for self.server connects straight to the test database
+            config.update(database=psycopg2.extensions.parse_dsn(dsn)['dbname'])
+            connection = (_DirectServer(dsn),)
+        store = module.Store(driver, _resolved(driver, config), {}, *connection)
         yield store, raw, table
     finally:
         try:

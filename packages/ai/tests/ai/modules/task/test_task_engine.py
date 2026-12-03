@@ -95,6 +95,9 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t.id = 'task-test'
     t.engine_key = 'enginehash:user-1'
     t.engine_id = 1
+    # Refused output lines' reports, as __init__ starts them (the teardown cancels any due)
+    t._refusal_reports = {}
+    t._is_terminating = False
     t.shared = False
     # A request source's engine: it runs no work of its own, so it keeps no started values
     t.self_driven = False
@@ -123,6 +126,9 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t._last_pipeline_event = 0.0
     t._status_updated = False
     t.info = {}
+    # No metrics until a start sets them up, and no shares kept from a run, as __init__ leaves it
+    t._task_metrics = None
+    t._final_control_tokens = {}
     # Run-log continuum state consulted by _forward_task_event's stamping
     # safety net (see TaskEngine.stamp_log_event): fresh-stream counter + no writer.
     t._log_seq_next = 1
@@ -872,6 +878,34 @@ async def test_subprocess_env_scrubs_broker_credentials(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('parent', [None, '0', 'false', '1'])
+@pytest.mark.parametrize('opt_in', [None, '*', 'PYTHON_DOTENV_DISABLED'])
+async def test_every_task_subprocess_loads_no_dotenv_whatever_the_parent_or_an_opt_in_says(monkeypatch, parent, opt_in):
+    # E4: a library calling load_dotenv() at import (pymilvus) adds no .env to
+    # the child's allowlisted environment: python-dotenv reads this switch
+    from ai.modules.task.task_engine import CONST_DOTENV_DISABLED_ENV
+
+    if parent is None:
+        monkeypatch.delenv(CONST_DOTENV_DISABLED_ENV, raising=False)
+    else:
+        monkeypatch.setenv(CONST_DOTENV_DISABLED_ENV, parent)
+    if opt_in is None:
+        monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
+    else:
+        monkeypatch.setenv('RR_SUBPROCESS_ENV', opt_in)
+
+    async def fake_resolve(tenant_id):
+        return 'postgresql://tenant@pooler/db?sslmode=require'
+
+    _patch_resolve(monkeypatch, fake_resolve)
+    # a task with no database and one with one: both build their env here
+    for pipeline in ({}, _DB_PIPELINE):
+        env = await _build_env(_env_task(pipeline=pipeline))
+        assert CONST_DOTENV_DISABLED_ENV == 'PYTHON_DOTENV_DISABLED'
+        assert env[CONST_DOTENV_DISABLED_ENV] == '1'
+
+
+@pytest.mark.asyncio
 async def test_subprocess_env_injects_resolved_dsn(monkeypatch):
     # Capture the tenant OUTSIDE the stub and assert after: _build_subprocess_env
     # converts resolver exceptions into ROCKETRIDE_DB_RESOLVE_ERROR, so an
@@ -1177,8 +1211,10 @@ async def test_malformed_scope_fails_task_start(monkeypatch):
     """The resolver refuses the value against the schema's enum before the DB layer sees it."""
     calls = _fake_db_account(monkeypatch)
     pipeline = {'components': [{'id': 'sql_1', 'provider': 'rocketride_sql', 'config': {'scope': 'everyone'}}]}
-    with pytest.raises(ValueError, match="sql_1: \"scope\" must be one of \\['org', 'team', 'user'\\], got 'everyone'"):
+    with pytest.raises(ValueError, match="sql_1: \"scope\" must be one of \\['org', 'team', 'user'\\]") as refused:
         await _build_env(_env_task(pipeline=pipeline))
+    # The options are named, never the value the config holds
+    assert 'everyone' not in str(refused.value)
     assert calls['authorize'] == []
 
 
@@ -1466,6 +1502,12 @@ def test_filter_subprocess_env_is_an_allowlist():
         'MEDIA_TOOLKIT_FFMPEG': '/opt/ffmpeg',
         'NOTION_API_KEY': 'notion',
     }
+
+
+def test_filter_subprocess_env_no_longer_passes_the_exa_or_crustdata_key():
+    """The Exa and Crustdata keys are Agent Connections connections' (R290): neither bare name reaches an engine."""
+    env = filter_subprocess_env({'PATH': '/usr/bin', 'EXA_API_KEY': 'exa', 'CRUSTDATA_API_KEY': 'crust'})
+    assert env == {'PATH': '/usr/bin'}
 
 
 def test_filter_subprocess_env_opt_in_names_and_prefixes():
@@ -2998,6 +3040,106 @@ async def test_a_self_driven_engines_started_values_are_the_ones_its_start_loade
     assert t.started_env == ({'ROCKETRIDE_TONE': 'warm'} if self_driven else None)
 
 
+async def test_a_self_driven_engine_that_names_no_one_control_fails_its_start(monkeypatch):
+    """MUST 1 (R57): with no one control to take its config from, the start fails and ends its run; nothing launches.
+
+    A scan or a listener launched on an empty config would find nothing or
+    run unconfigured; the writer (``_self_driven_configs``) refuses instead.
+    """
+    # An engine whose key names its owner but no control, with the real task-file writer
+    t, launches = _startable_task(monkeypatch)
+    t.self_driven = True
+    t.started_env = {}
+    t._default_env = AsyncMock(return_value={})
+    del t._task_file_bytes
+
+    with pytest.raises(RuntimeError, match="^Refusing to run: the source's engine names no control in its key"):
+        await TaskEngine.start_task(t)
+
+    # The start failed and ended its run before any process was launched
+    assert launches == [] and t._start_failed
+    t._terminated.assert_awaited_once()
+
+
+#: A secure parameter's value once the deployment secret decrypts it.
+PLAIN_SECRET = 'decrypted-bot-token-7c41-never-in-a-task-file'
+
+
+@pytest.mark.parametrize('decrypting', [True, False])
+async def test_a_self_driven_start_with_secure_parameters_is_refused_before_any_task_file_is_written(
+    monkeypatch, decrypting
+):
+    """R286 not built yet: secure parameters on a scan or a listener are refused, decrypted or not; no file is written.
+
+    With RR_PARAM_TOKEN_SECRET set the server decrypts them into the config
+    (``resolve_parameter_tokens``), so a self-driven engine's task file would
+    carry their plain values. Without it they stay encrypted: refused the same.
+    """
+    import rocketlib
+    from ai.modules.task import task_engine
+    from ai.modules.task.launcher import subprocess as subprocess_launcher
+
+    # A deployment secret, and a decrypter that merges the plain value into the config as the engine's does
+    if decrypting:
+        monkeypatch.setenv(CONST_PARAM_TOKEN_SECRET_ENV, 'deployment-secret')
+    else:
+        monkeypatch.delenv(CONST_PARAM_TOKEN_SECRET_ENV, raising=False)
+
+    def decrypt(pipeline):
+        for component in pipeline['components']:
+            secure = component['config'].pop('secureParameters', None)
+            if secure:
+                component['config'].setdefault('parameters', {})['botToken'] = PLAIN_SECRET
+        return pipeline
+
+    monkeypatch.setattr(rocketlib, 'resolveSecureParameters', decrypt)
+    written = []
+
+    async def write_task_file(task_id, data):
+        written.append(data)
+        raise AssertionError('no task file may be written')
+
+    monkeypatch.setattr(subprocess_launcher, 'write_task_file', write_task_file)
+
+    # A listener's engine whose stored config carries a secure parameter, with the real task-file writer
+    t, launches = _startable_task(monkeypatch)
+    t.self_driven = True
+    t.started_env = {}
+    t.started_config = None
+    t._default_env = AsyncMock(return_value={})
+    t._pipeline = {
+        'source': 'telegram_1',
+        'components': [
+            {
+                'id': 'telegram_1',
+                'provider': 'telegram',
+                'config': {'parameters': {'mode': 'polling'}, 'secureParameters': {'token': 'encrypted-blob'}},
+            }
+        ],
+    }
+    del t._task_file_bytes
+    built = []
+    real_build = TaskEngine._build_task
+
+    def recording_build(self, *args, **kwargs):
+        built.append(args[0])
+        return real_build(self, *args, **kwargs)
+
+    monkeypatch.setattr(task_engine.TaskEngine, '_build_task', recording_build)
+
+    with pytest.raises(RuntimeError) as refused:
+        await TaskEngine.start_task(t)
+
+    # The fixed refusal, before any file: nothing written, nothing launched, the run ended
+    assert str(refused.value) == task_engine.CONST_SELF_DRIVEN_SECURE_PARAMETERS
+    assert written == [] and launches == [] and t._start_failed
+    t._terminated.assert_awaited_once()
+    # The writer saw the decrypted value (with the secret set) and refused it
+    assert len(built) == 1
+    assert (PLAIN_SECRET in json.dumps(built[0])) is decrypting
+    assert t.started_config is None
+
+
 async def test_data_connection_presents_the_token(monkeypatch):
     """The parent dials /task/data with its run's token on the handshake."""
     from ai.modules.task import task_engine
@@ -3302,3 +3444,169 @@ async def test_a_reader_whose_child_exits_0_ends_a_run_that_did_not_fail_to_star
     await process.wait()
 
     assert marks == [False] and not reader.connecting
+
+
+# ---------------------------------------------------------------------------
+# The metrics of a launch: who a control is, its own share, its hold
+# ---------------------------------------------------------------------------
+
+
+def test_usage_for_a_control_with_no_request_is_attributed_as_its_trees_are():
+    """R90: a control's own attribution (the one its trees are claimed with), or None for no such control."""
+    from ai.modules.task.types import TaskError
+
+    billing = SimpleNamespace(org_id='org-1', user_id='user-1', team_id='team-1')
+    control = SimpleNamespace(
+        key='ctrl-1',
+        billing=billing,
+        address='acme.proj.src',
+        rung='team',
+        app_id='app-1',
+        publication=lambda: ('=team/team-1', 3),
+    )
+
+    def control_by_key(key):
+        if key != 'ctrl-1':
+            raise TaskError(TaskError.NOT_REGISTERED, 'gone')
+        return control
+
+    t = _task()
+    t._server.control_by_key = control_by_key
+
+    usage = t._attribute_control('ctrl-1')
+    assert (usage.control_key, usage.billing, usage.address, usage.rung) == ('ctrl-1', billing, 'acme.proj.src', 'team')
+    assert (usage.team, usage.version, usage.app_id) == ('=team/team-1', 3, 'app-1')
+    assert t._attribute_control('gone') is None
+
+
+def test_a_hold_and_its_release_reach_the_launchs_metrics():
+    """The metrics keep a control's entry while it holds the engine and drop it after; no metrics, nothing to tell."""
+    t = _task()
+    assert t.control_tokens('ctrl-1') is None  # no metrics yet
+    t.acquire('ctrl-1', ttl=60, ages=True)  # before the start: nothing to tell
+    t._task_metrics = MagicMock()
+    t._task_metrics.control_tokens.return_value = {'total': 1.2}
+
+    t.acquire('ctrl-1', ttl=60, ages=True)
+    t.release('ctrl-1')
+    t.release('ctrl-1')  # holds nothing now: nothing more to tell
+
+    t._task_metrics.hold_control.assert_called_once_with('ctrl-1')
+    t._task_metrics.release_control.assert_called_once_with('ctrl-1')
+    assert t.control_tokens('ctrl-1') == {'total': 1.2}
+
+
+#: A control's share of a shared engine, as ``TaskMetrics.control_tokens`` shows it
+_SHARE = {
+    'cpu_utilization': 0.3,
+    'gpu_inference': 1.0,
+    'gpu_memory': 0.0,
+    'cpu_memory': 0.0,
+    'custom': {'hold_time': 0.2},
+    'total': 1.5,
+}
+
+
+@pytest.mark.asyncio
+async def test_a_shared_engines_holders_keep_their_share_after_the_teardown():
+    """R234: the shares the final report left outlive the metrics; each control reads its own, nobody else's."""
+    t = _ending_task(0)
+    t.shared = True
+    metrics = MagicMock()
+    metrics.stop_monitoring = AsyncMock()
+    metrics.all_control_tokens.return_value = {'ctrl-a': {**_SHARE, 'custom': dict(_SHARE['custom'])}}
+    t._task_metrics = metrics
+
+    await TaskEngine._terminated(t)
+
+    # Read once the final report was through, then the metrics went
+    metrics.stop_monitoring.assert_awaited_once()
+    metrics.all_control_tokens.assert_called_once_with()
+    assert t._task_metrics is None
+    assert t.control_tokens('ctrl-a') == _SHARE
+    assert t.control_tokens('ctrl-b') is None
+    # Each read is a copy: a caller that changes one changes nothing kept
+    t.control_tokens('ctrl-a')['custom']['hold_time'] = 9.0
+    assert t.control_tokens('ctrl-a') == _SHARE
+
+
+@pytest.mark.asyncio
+async def test_a_failed_final_report_still_keeps_the_shares_posted_before_it():
+    """R234: a final report that raised still leaves each control the share posted before it."""
+    t = _ending_task(0)
+    t.shared = True
+    metrics = MagicMock()
+    metrics.stop_monitoring = AsyncMock(side_effect=RuntimeError('ledger down'))
+    metrics.all_control_tokens.return_value = {'ctrl-a': {**_SHARE, 'custom': dict(_SHARE['custom'])}}
+    t._task_metrics = metrics
+
+    await TaskEngine._terminated(t)
+
+    assert t._task_metrics is None and t.control_tokens('ctrl-a') == _SHARE
+
+
+async def test_a_launch_that_fails_to_start_never_shows_the_last_runs_shares(monkeypatch):
+    """R234: the last run's shares go at the top of start_task, before any status or await, so a launch that
+    fails on its way up (here at the engine spawn) leaves no previous charges on show.
+    """
+    t, _ = _startable_task(monkeypatch)
+    t.shared = True
+    key = 'dev.user-1.acme.proj-test.src-id'
+    t._final_control_tokens = {key: {**_SHARE, 'custom': dict(_SHARE['custom'])}}
+    assert t.control_tokens(key) == _SHARE
+
+    with pytest.raises(_LaunchStop):
+        await TaskEngine.start_task(t)
+
+    assert t._final_control_tokens == {}
+    assert t.control_tokens(key) is None
+
+
+async def test_the_next_launch_drops_the_last_runs_shares(monkeypatch):
+    """R234: the last run's shares are shown until a launch replaces the metrics, never beside the new run's."""
+    import ai.account
+    from ai.modules.task import task_engine
+
+    t, _ = _startable_task(monkeypatch)
+    t._status.name = ''
+    t.shared = True
+    t.app_id = ''  # the metrics' identity names the app a spec run was started for
+    key = 'dev.user-1.acme.proj-test.src-id'
+    t._final_control_tokens = {key: {**_SHARE, 'custom': dict(_SHARE['custom'])}}
+    assert t.control_tokens(key) == _SHARE  # no metrics yet: the last run's share
+    control = SimpleNamespace(
+        owner='=user/user-1',
+        owner_id='user-1',
+        project_id='proj-test',
+        source='src-id',
+        run_kind='dev',
+        teamId='team-1',
+        orgId='org-1',
+        pinned_version=None,
+        trigger='manual',
+        userId='user-1',
+        pipeline={},
+        trace_level=None,
+    )
+    t._server.control_by_key = lambda _key: control
+    t._forward_task_event = AsyncMock()
+    t._status_update_loop = AsyncMock()
+    monkeypatch.setattr(
+        task_engine.asyncio, 'create_subprocess_exec', AsyncMock(return_value=SimpleNamespace(pid=4321))
+    )
+    monkeypatch.setattr(TaskEngine, 'TaskDbgStdio', MagicMock(return_value=SimpleNamespace(connect=AsyncMock())))
+    monkeypatch.setattr(ai.account.Store, 'file_store', MagicMock())
+    run_log = SimpleNamespace(open=AsyncMock(), chapter_begin_seq=1)
+    monkeypatch.setattr(task_engine, 'RunLogWriter', MagicMock(return_value=run_log))
+    metrics = MagicMock()
+    metrics.return_value.control_tokens.return_value = None  # the new run has charged nothing yet
+    monkeypatch.setattr(task_engine, 'TaskMetrics', metrics)
+
+    await TaskEngine.start_task(t)
+
+    metrics.assert_called_once()
+    assert t._final_control_tokens == {}
+    assert t.control_tokens(key) is None
+    # The stubbed run started a status loop and wrote a task file: end both
+    await t._status_update_task
+    await t._launch.cleanup()

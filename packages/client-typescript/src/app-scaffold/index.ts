@@ -298,7 +298,14 @@ function globalDts(): string {
 	return `${TS_HEADER}
 /** RocketRide pipeline files — JSON with a .pipe extension (see the .pipe
  * rule in rsbuild.config.mts). Import one and pass it to
- * client.use({ pipeline }) — browser bundles cannot use filepath loading. */
+ * client.use({ pipeline }) — browser bundles cannot use filepath loading.
+ * Run it through the client from useShellConnection() (or useClient()): that
+ * client adds your app's id, appId, to the run, so the run is your app's and
+ * works for users whose organization has no developer id. A client from
+ * getClient() adds nothing; pass the id yourself there, as
+ * client.use({ pipeline, appId: useWorkspace().activeAppId }), but only when
+ * it is a registry name (developerId.slug): a local.<slug> preview has none,
+ * so leave appId out there, as the app's client does. */
 declare module '*.pipe' {
 	const value: Record<string, unknown>;
 	export default value;
