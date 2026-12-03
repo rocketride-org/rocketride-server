@@ -40,7 +40,7 @@ import assert from 'node:assert/strict';
 import type { CreateCredentialParams, CredentialRecord, CredentialSummary, RocketRideClient } from 'rocketride';
 import type { DirectConnection, PipelineBoundConnection, SavedSqlConnection } from '../src/connect';
 import {
-	MOVE_BANNER_TEXT, allowsWrite, anyHoldsPassword, failuresNeedOwnBanner, choiceAfterListing, claimMoves, commitThenFinish, runOneSave, sessionRecordId, connectionCreateParams, connectionNameFor, connectionNeed, discardedMoveMessage, holdsPassword, loginDraftOf, loginFromDraft,
+	MOVE_BANNER_TEXT, allowsWrite, anyHoldsPassword, failuresNeedOwnBanner, choiceAfterListing, claimMoves, commitThenFinish, runOneSave, sessionRecordId, connectionForSave, connectionCreateParams, connectionNameFor, connectionNeed, discardedMoveMessage, holdsPassword, loginDraftOf, loginFromDraft,
 	moveAllToConnections, moveRecordToConnection, withoutLogin,
 } from '../src/connect/keyring';
 import type { SqlKeyring } from '../src/connect/keyring';
@@ -498,6 +498,59 @@ describe('moving saved passwords into connections', () => {
 		assert.equal(await first, true);
 		assert.deepEqual(busy, [true, false]);
 		assert.equal(inFlight.current, false);
+	});
+
+	it('reuses the connection a failed save created when the retry has the same login, and makes a new one when the login changed', async () => {
+		const held = { current: null as { connectionId: string; madeFrom: string } | null };
+		const created: string[] = [];
+		const create = async (): Promise<CredentialSummary> => {
+			const id = `conn-${created.length + 1}`;
+			created.push(id);
+			return { id, name: id } as unknown as CredentialSummary;
+		};
+		const loginA = JSON.stringify(['postgres', { host: 'db', user: 'u', password: 'pw-1', database: 'shop' }]);
+		const loginB = JSON.stringify(['postgres', { host: 'db', user: 'u', password: 'pw-2', database: 'shop' }]);
+
+		const listed = async (): Promise<{ id: string }[]> => created.map((id) => ({ id }));
+
+		// The first save makes the connection; its settings write fails and the person saves again unchanged
+		assert.equal(await connectionForSave(held, loginA, create, listed), 'conn-1');
+		assert.equal(await connectionForSave(held, loginA, create, listed), 'conn-1');
+		assert.deepEqual(created, ['conn-1']);
+
+		// A corrected password makes a new connection: the stale one is never reused
+		assert.equal(await connectionForSave(held, loginB, create, listed), 'conn-2');
+		assert.deepEqual(created, ['conn-1', 'conn-2']);
+
+		// A refused create leaves nothing held, so the next try creates again
+		const refusing = { current: null as { connectionId: string; madeFrom: string } | null };
+		await assert.rejects(connectionForSave(refusing, loginA, async () => { throw new Error('the keyring is unavailable'); }, listed), /the keyring is unavailable/);
+		assert.equal(refusing.current, null);
+	});
+
+	it('checks the held connection still exists before a retry reuses it: gone is replaced, an unreadable listing saves nothing', async () => {
+		const login = JSON.stringify(['postgres', { host: 'db', user: 'u', password: 'pw', database: 'shop' }]);
+		let made = 0;
+		const create = async (): Promise<CredentialSummary> => ({ id: `conn-${++made}`, name: 'x' }) as unknown as CredentialSummary;
+
+		// Still listed: reused, nothing made
+		const kept = { current: { connectionId: 'conn-0', madeFrom: login } };
+		assert.equal(await connectionForSave(kept, login, create, async () => [{ id: 'conn-0' }]), 'conn-0');
+		assert.equal(made, 0);
+
+		// Deleted since the failed save: a replacement is made and held
+		const gone = { current: { connectionId: 'conn-0', madeFrom: login } };
+		assert.equal(await connectionForSave(gone, login, create, async () => [{ id: 'someone-else' }]), 'conn-1');
+		assert.deepEqual(gone.current, { connectionId: 'conn-1', madeFrom: login });
+
+		// The listing fails: that failure, nothing created, nothing to save under
+		const unreadable = { current: { connectionId: 'conn-0', madeFrom: login } };
+		await assert.rejects(
+			connectionForSave(unreadable, login, create, async () => { throw new Error('the server is unreachable'); }),
+			/Could not read your connections, so the one this save made cannot be checked: the server is unreachable/,
+		);
+		assert.equal(made, 1);
+		assert.equal(unreadable.current.connectionId, 'conn-0');
 	});
 
 	it('saves a new record under one id for the whole editor session, so a retry after an uncertain save never adds a second', () => {

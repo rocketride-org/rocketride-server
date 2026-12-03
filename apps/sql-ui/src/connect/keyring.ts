@@ -374,6 +374,52 @@ export function connectionNameFor(recordName: string, recordId: string, attempt 
 	return `${slug.slice(0, CONNECTION_NAME_MAX - suffix.length - 1)}-${suffix}`;
 }
 
+/** A connection a direct save created, kept in case that save's write fails and is retried. */
+export interface CreatedForRetry {
+	/** The connection's id. */
+	connectionId: string;
+	/** What it was made from: the connection type and the login, database included. */
+	madeFrom: string;
+}
+
+/**
+ * The connection a direct save logs in with when it makes one. A save whose
+ * connection was created but whose settings write failed keeps the editor
+ * open; retried with the same type and login, it reuses that connection
+ * rather than create a second one, as long as a fresh listing still holds
+ * it: one deleted meanwhile is replaced, and a listing that fails is that
+ * failure, so the save never names a connection it cannot confirm. A retry
+ * with a changed login makes a new one, so a stale password is never reused.
+ *
+ * @param held - The connection this editor session's last save created, held across renders (a React ref).
+ * @param madeFrom - What this save would make it from (see {@link CreatedForRetry.madeFrom}).
+ * @param create - Makes the connection.
+ * @param list - Lists the person's connections of the type, fresh; it throws when the listing fails.
+ * @returns The connection's id.
+ */
+export async function connectionForSave(
+	held: { current: CreatedForRetry | null },
+	madeFrom: string,
+	create: () => Promise<CredentialSummary>,
+	list: () => Promise<readonly { id: string }[]>,
+): Promise<string> {
+	if (held.current && held.current.madeFrom === madeFrom) {
+		const kept = held.current.connectionId;
+		let rows: readonly { id: string }[];
+		try {
+			rows = await list();
+		} catch (err) {
+			throw new Error(`Could not read your connections, so the one this save made cannot be checked: ${messageOf(err)}. Try again.`);
+		}
+		if (rows.some((row) => row.id === kept)) return kept;
+		// Deleted since the save that made it: a replacement is made below
+		held.current = null;
+	}
+	const created = await create();
+	held.current = { connectionId: created.id, madeFrom };
+	return created.id;
+}
+
 /**
  * Creates a record's connection under the first name the person does not
  * already have among their connections of the type: the record's own, then
