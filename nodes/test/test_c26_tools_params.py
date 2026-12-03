@@ -164,7 +164,7 @@ SCHEMAS = {
     ),
     'tool_deepl': (['targetLang', 'formality', 'modelType'], [], {'apikey': 'k1'}),
     'tool_tavily': (['maxResults', 'searchDepth', 'topic'], [], {'apikey': 'k1'}),
-    'tool_exa_search': (['numResults', 'useAutoprompt', 'searchType', 'includeText'], [], {'apikey': 'k1'}),
+    'tool_exa_search': (['numResults', 'useAutoprompt', 'searchType', 'includeText'], [], {}),
     'summarization': (
         ['numberOfSummaries', 'numberOfSummaryWords', 'numberOfKeyPointWords', 'numberOfEntities'],
         [],
