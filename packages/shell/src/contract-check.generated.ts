@@ -972,8 +972,24 @@ import type { DatabaseTransaction as Frozen_DatabaseTransaction } from '../contr
 import type { DatabaseTransaction as Current_DatabaseTransaction } from './api';
 import type { CreatedPipe as Frozen_CreatedPipe } from '../contract/versions/v15';
 import type { CreatedPipe as Current_CreatedPipe } from './api';
+import type { FirstUseRecord as Frozen_FirstUseRecord } from '../contract/versions/v15';
+import type { FirstUseRecord as Current_FirstUseRecord } from './api';
 import type { SettingsSectionSource as Frozen_SettingsSectionSource } from '../contract/versions/v15';
 import type { SettingsSectionSource as Current_SettingsSectionSource } from './api';
+import type { FirstUseMode as Frozen_FirstUseMode } from '../contract/versions/v15';
+import type { FirstUseMode as Current_FirstUseMode } from './api';
+import type { IFirstUse as Frozen_IFirstUse } from '../contract/versions/v15';
+import type { IFirstUse as Current_IFirstUse } from './api';
+import type { IAppTour as Frozen_IAppTour } from '../contract/versions/v15';
+import type { IAppTour as Current_IAppTour } from './api';
+import type { ITourMenu as Frozen_ITourMenu } from '../contract/versions/v15';
+import type { ITourMenu as Current_ITourMenu } from './api';
+import type { IGuidedTourStop as Frozen_IGuidedTourStop } from '../contract/versions/v15';
+import type { IGuidedTourStop as Current_IGuidedTourStop } from './api';
+import type { IGuidedTourCard as Frozen_IGuidedTourCard } from '../contract/versions/v15';
+import type { IGuidedTourCard as Current_IGuidedTourCard } from './api';
+import type { IGuidedTourProps as Frozen_IGuidedTourProps } from '../contract/versions/v15';
+import type { IGuidedTourProps as Current_IGuidedTourProps } from './api';
 import type { ChatMessageBody as Frozen_ChatMessageBody } from '../contract/versions/v15';
 import type { ChatMessageBody as Current_ChatMessageBody } from './api';
 import type { ChatMessageBodyRenderer as Frozen_ChatMessageBodyRenderer } from '../contract/versions/v15';
@@ -994,6 +1010,8 @@ import type { INodeConfigExposure as Frozen_INodeConfigExposure } from '../contr
 import type { INodeConfigExposure as Current_INodeConfigExposure } from './api';
 import type { IOAuthEnv as Frozen_IOAuthEnv } from '../contract/versions/v15';
 import type { IOAuthEnv as Current_IOAuthEnv } from './api';
+import type { DesktopFirstUse as Frozen_DesktopFirstUse } from '../contract/versions/v15';
+import type { DesktopFirstUse as Current_DesktopFirstUse } from './api';
 
 // VALUE floors — the live surface must still satisfy every frozen version.
 const _floor_v0: ShellApiV0 = {} as ShellApiShape;
@@ -1974,8 +1992,24 @@ const _t_DatabaseTransaction: Frozen_DatabaseTransaction = {} as Current_Databas
 void _t_DatabaseTransaction;
 const _t_CreatedPipe: Frozen_CreatedPipe = {} as Current_CreatedPipe;
 void _t_CreatedPipe;
+const _t_FirstUseRecord: Frozen_FirstUseRecord = {} as Current_FirstUseRecord;
+void _t_FirstUseRecord;
 const _t_SettingsSectionSource: Frozen_SettingsSectionSource = {} as Current_SettingsSectionSource;
 void _t_SettingsSectionSource;
+const _t_FirstUseMode: Frozen_FirstUseMode = {} as Current_FirstUseMode;
+void _t_FirstUseMode;
+const _t_IFirstUse: Frozen_IFirstUse = {} as Current_IFirstUse;
+void _t_IFirstUse;
+const _t_IAppTour: Frozen_IAppTour = {} as Current_IAppTour;
+void _t_IAppTour;
+const _t_ITourMenu: Frozen_ITourMenu = {} as Current_ITourMenu;
+void _t_ITourMenu;
+const _t_IGuidedTourStop: Frozen_IGuidedTourStop = {} as Current_IGuidedTourStop;
+void _t_IGuidedTourStop;
+const _t_IGuidedTourCard: Frozen_IGuidedTourCard = {} as Current_IGuidedTourCard;
+void _t_IGuidedTourCard;
+const _t_IGuidedTourProps: Frozen_IGuidedTourProps = {} as Current_IGuidedTourProps;
+void _t_IGuidedTourProps;
 const _t_ChatMessageBody: Frozen_ChatMessageBody = {} as Current_ChatMessageBody;
 void _t_ChatMessageBody;
 const _t_ChatMessageBodyRenderer: Frozen_ChatMessageBodyRenderer = {} as Current_ChatMessageBodyRenderer;
@@ -1996,3 +2030,5 @@ const _t_INodeConfigExposure: Frozen_INodeConfigExposure = {} as Current_INodeCo
 void _t_INodeConfigExposure;
 const _t_IOAuthEnv: Frozen_IOAuthEnv = {} as Current_IOAuthEnv;
 void _t_IOAuthEnv;
+const _t_DesktopFirstUse: Frozen_DesktopFirstUse = {} as Current_DesktopFirstUse;
+void _t_DesktopFirstUse;
