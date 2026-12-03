@@ -47,6 +47,9 @@ The rest is here, once:
 - Anything else that keeps a token from being minted is ``502
   token_unavailable``.
 - :meth:`CachedTokenFlow.forget` drops the token a provider just refused.
+- :meth:`CachedTokenFlow.forget_row` drops every token and refusal kept for
+  a keyring row that was deleted or changed (the keys of each row's grants
+  are noted as they are used, :data:`CAPACITY` rows at most).
 
 A message names the connection's type and at most the provider's error
 code: never a secret, a token, an assertion or the endpoint's answer. An
@@ -64,7 +67,7 @@ import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, FrozenSet, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, Mapping, Optional, Set, Tuple
 
 import httpx
 
@@ -175,6 +178,11 @@ class CachedTokenFlow(TokenFlow):
         self._slots: Dict[Key, _Slot] = {}
         # Each key the endpoint refused: the refusal, and until when it is answered again
         self._refused: 'OrderedDict[Key, Tuple[Tuple[int, str, str], float]]' = OrderedDict()
+        # The keys each keyring row's grants were kept under, so the row's
+        # deletion or change finds them (forget_row); the oldest row goes first
+        self._rows: 'OrderedDict[str, Set[Key]]' = OrderedDict()
+        # How many rows were forgotten: a mint that spans a forget keeps nothing
+        self._forgets = 0
 
     # ---------------------------------------------------------------------------------------
     # The steps a flow supplies
@@ -235,8 +243,11 @@ class CachedTokenFlow(TokenFlow):
                 when the endpoint refuses the connection's secret; 502
                 ``token_unavailable`` for any other failure.
         """
-        # Step 1: the connection's secret, checked, and the key its token is kept under
+        # Step 1: the connection's secret, checked, and the key its token is
+        # kept under, filed under the grant's keyring row for forget_row
         key, material = self._credentials(grant)
+        self._note_row(grant.row_id, key)
+        forgets = self._forgets
 
         # Step 2: a token kept from before; a refusal of this very secret
         # answered again for a while, without asking the endpoint
@@ -281,7 +292,9 @@ class CachedTokenFlow(TokenFlow):
                         )
                 except FlowError as error:
                     slot.failure = (error.status, error.code, str(error))
-                    if error.code == 'auth_required':
+                    # a refusal answered across a row forget is not kept either:
+                    # the row's next request asks the endpoint again
+                    if error.code == 'auth_required' and self._forgets == forgets:
                         self._refused.pop(key, None)
                         self._refused[key] = (slot.failure, self._clock() + REFUSED_FOR)
                         while len(self._refused) > self._capacity:
@@ -290,7 +303,10 @@ class CachedTokenFlow(TokenFlow):
                     raise
                 slot.failure = None
                 slot.attempts += 1
-                self._keep(key, token, lifetime, asked)
+                # A row forgotten while this mint ran may be the one it minted
+                # for: the request already under way gets its token, nothing keeps it
+                if self._forgets == forgets:
+                    self._keep(key, token, lifetime, asked)
                 return {'accessToken': token}
         finally:
             # Step 6: the slot goes with its last request, so slots never pile up
@@ -317,6 +333,61 @@ class CachedTokenFlow(TokenFlow):
         refused = grant.secrets.get('accessToken')
         if kept is not None and (refused is None or refused == kept.token):
             del self._tokens[key]
+
+    def forget_row(self, row_id: str) -> None:
+        """
+        Drop every token and refusal kept under a keyring row's keys: the row was deleted or changed.
+
+        A key another row shares (the same secret saved twice) loses its
+        token too, and mints once more at that row's next request.
+
+        Args:
+            row_id: The row's id; an empty one, or one never seen, drops nothing.
+        """
+        if not row_id:
+            return
+        # Counted even for a row never seen: its first mint may be under way
+        self._forgets += 1
+        keys = self._rows.pop(row_id, None)
+        if not keys:
+            return
+        for key in keys:
+            self._tokens.pop(key, None)
+            self._refused.pop(key, None)
+        self._forget_keys(keys)
+
+    def _forget_keys(self, keys: Iterable[Key]) -> None:
+        """
+        Drop whatever else a flow keeps under a forgotten row's keys; the base keeps nothing else.
+
+        Args:
+            keys: The keys :meth:`forget_row` dropped.
+        """
+
+    def _note_row(self, row_id: str, key: Key) -> None:
+        """
+        File a key under the keyring row whose grant it came from, :attr:`_capacity` rows at most, the oldest dropped first.
+
+        Args:
+            row_id: The grant's row; an empty one (a grant from no row) files nothing.
+            key: The key the grant's token is kept under.
+        """
+        if not row_id:
+            return
+        keys = self._rows.get(row_id)
+        if keys is None:
+            keys = self._rows[row_id] = set()
+        else:
+            self._rows.move_to_end(row_id)
+        keys.add(key)
+        while len(self._rows) > self._capacity:
+            # A row no longer filed could not be forgotten later: what it kept
+            # goes now. Another row sharing a key mints once more
+            _, evicted = self._rows.popitem(last=False)
+            for old in evicted:
+                self._tokens.pop(old, None)
+                self._refused.pop(old, None)
+            self._forget_keys(evicted)
 
     # ---------------------------------------------------------------------------------------
     # The kept tokens

@@ -32,9 +32,10 @@ the few calls it needs:
   engine's per-launch token, and :meth:`~EgressService.task_file_block`, the
   task file's ``egress`` section carrying it (read in the engine by
   ``ProxyEndpoints.from_task_file``);
-- :meth:`~EgressService.revoke_engine` when the engine ends, and
+- :meth:`~EgressService.revoke_engine` when the engine ends,
   :meth:`~EgressService.forget_control` when a control releases its engine or
-  its credentials are resolved again;
+  its credentials are resolved again, and :meth:`~EgressService.forget_row`
+  when a keyring row is deleted or changed;
 - :meth:`~EgressService.credential_value` when a control starts: the value a
   node with a credential finds under ``credential`` in its config.
 
@@ -57,7 +58,7 @@ import ipaddress
 import logging
 import secrets
 import threading
-from typing import Any, Callable, Dict, FrozenSet, Iterable, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Tuple
 
 import httpx
 
@@ -599,6 +600,81 @@ class EgressService:
             else:
                 relay.close_control(key)
 
+    def forget_row(self, row_id: str) -> None:
+        """
+        Drop everything the proxy kept from one keyring row, which was deleted or whose secret, fields, scopes or status changed.
+
+        The server calls it after the keyring's write (``rrext_credentials``
+        ``delete`` and ``update``). The row's cached grants go, so its next
+        request reads the row as it is now (a deleted one is refused); each
+        token flow drops the tokens, refusals and loaded keys it kept for the
+        row; and the row's open database sessions on the login lane are cut,
+        a login in progress on it refused at ``track``; and its gRPC streams
+        are reset.
+
+        It waits until the change is done on the proxy's loop, as
+        :meth:`revoke_engine` does: when it returns, the row's old secret
+        serves no new request.
+
+        Args:
+            row_id: The row's id; an empty one does nothing.
+
+        Raises:
+            TimeoutError: The proxy's loop did not run the change in time; it
+                still runs when the loop gets to it.
+        """
+        if not row_id:
+            return
+        self._on_proxy_loop(self._withdraw_row, row_id)
+
+    def _withdraw_row(self, row_id: str) -> None:
+        """
+        Drop a keyring row's cached grants, its flows' tokens, its login lane sessions and its gRPC streams, on the proxy's loop.
+
+        All of it happens in this one call, for the reason in :meth:`_withdraw`.
+        Each step runs whatever an earlier one raised, so one failing never
+        leaves a session or a stream on the row relaying; the first failure
+        is raised once all have run.
+
+        Args:
+            row_id: The row's id.
+
+        Raises:
+            Exception: The first step that failed, after the others ran.
+        """
+        failures: List[BaseException] = []
+
+        def step(fn: Callable[..., None], *args: Any) -> None:
+            try:
+                fn(*args)
+            except Exception as error:  # noqa: BLE001 - raised after the other steps
+                failures.append(error)
+
+        # Step 1: the cache, so the row's next request or login reads the row again
+        step(self._identity.forget_row, row_id)
+
+        # Step 2: each token flow a served type mints with, once: types may share one
+        seen = set()
+        for ctype in self._types:
+            flow = getattr(ctype, 'token_flow', None)
+            if flow is None or id(flow) in seen:
+                continue
+            seen.add(id(flow))
+            step(flow.forget_row, row_id)
+
+        # Step 3: the open database sessions
+        lane = self._lane
+        if lane is not None:
+            step(lane.close_row, row_id)
+
+        # Step 4: the gRPC streams relaying on the row's key
+        relay = self._grpc
+        if relay is not None:
+            step(relay.close_row, row_id)
+
+        if failures:
+            raise failures[0]
+
     def task_file_block(self, token: str, runtime: str = 'spawn') -> Dict[str, Any]:
         """
         The task file's ``egress`` section for one engine, as ``ProxyEndpoints.from_task_file`` reads it.
@@ -782,7 +858,7 @@ class EgressService:
                 pass
 
         # Step 2: from another thread, under the lifecycle lock so the core
-        # cannot stop meanwhile; with no core, nothing reads the cache
+        # cannot stop before the change is queued; with no core, nothing reads the cache
         with self._lifecycle:
             core = self._core
             if core is None:
@@ -798,4 +874,9 @@ class EgressService:
             async def change() -> None:
                 fn(*args)
 
-            core.call(change(), _CALL_WAIT)
+            pending = asyncio.run_coroutine_threadsafe(change(), core.loop)
+
+        # Step 4: the wait, outside the lock: a worker thread waiting here
+        # (forget_row) must not hold the lock that a change queued from the
+        # server's loop (forget_control) takes, or that loop stalls behind it
+        pending.result(_CALL_WAIT)

@@ -156,6 +156,10 @@ MAX_EMPTY_FRAMES = 100
 #: settings and one request's headers fit well inside it.
 MAX_BEFORE_REQUEST = 64 * 1024
 
+#: Keyring rows whose cut the relay remembers for streams still looking up
+#: their grant (:meth:`GrpcRelay.close_row`); the oldest go first.
+CUTS_KEPT = 10_000
+
 #: Seconds a connection with no open stream may go without a byte from the engine.
 IDLE_TIMEOUT = 300.0
 
@@ -433,6 +437,10 @@ class GrpcRelay:
         self.loopback_only = loopback_only
         self.pending = _PendingPool(MAX_PENDING_CONNECTIONS)
         self.connections: Set[_Downstream] = set()
+        # Each keyring row cut, at the epoch it was cut at: a stream whose
+        # grant lookup began before the cut is refused once it has the grant
+        self.epoch = 0
+        self.cut_rows: Dict[str, int] = {}
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """
@@ -477,6 +485,28 @@ class GrpcRelay:
         """
         for conn in list(self.connections):
             conn.reset_control(control_id)
+
+    def close_row(self, row_id: str) -> None:
+        """
+        Reset every stream whose grant came from one keyring row: the row was deleted, or its secret, fields, scopes or status changed.
+
+        A stream still looking up its grant is refused once it has it, if
+        that lookup began before this cut (the grant it gets may be the
+        row's old one). Every change cuts, one that only widens what the row
+        allows as well: the engine calls again under the row as it is now.
+
+        Args:
+            row_id: The row's id; an empty one cuts nothing.
+        """
+        if not row_id:
+            return
+        self.epoch += 1
+        self.cut_rows.pop(row_id, None)
+        self.cut_rows[row_id] = self.epoch
+        while len(self.cut_rows) > CUTS_KEPT:
+            del self.cut_rows[next(iter(self.cut_rows))]
+        for conn in list(self.connections):
+            conn.reset_row(row_id)
 
 
 class _Downstream:
@@ -639,6 +669,12 @@ class _Downstream:
         """Reset the streams on a control's grant."""
         for stream in list(self.streams.values()):
             if stream.control_id == control_id:
+                stream.cut()
+
+    def reset_row(self, row_id: str) -> None:
+        """Reset the streams whose grant came from a keyring row."""
+        for stream in list(self.streams.values()):
+            if stream.row_id == row_id:
                 stream.cut()
 
     # ---- frames in ----------------------------------------------------------------
@@ -829,6 +865,7 @@ class _Stream:
         self.task: Optional[asyncio.Task] = None
         self.inbox: 'asyncio.Queue[Optional[Tuple[bytes, int]]]' = asyncio.Queue()
         self.control_id = ''
+        self.row_id = ''
         self.up: Optional[_Upstream] = None
         self.up_id = 0
         self.answered = False
@@ -959,12 +996,18 @@ class _Stream:
         # "<label>:<token>" in the type's own slot
         label_text, token = self._label_and_token(provider, first)
 
-        # Step 4: the calling engine, then what its label may reach, in a bounded time
+        # Step 4: the calling engine, then what its label may reach, in a bounded time.
+        # A keyring row cut during the lookup refuses the stream: the grant
+        # may be the row's old one; from here a cut resets it (close_row)
+        since = relay.epoch
         try:
             engine, grant = await asyncio.wait_for(self._grant(provider, label_text, token), GRANT_TIMEOUT)
         except asyncio.TimeoutError:
             raise _Refusal(UNAVAILABLE, f'The {provider.name} credential could not be checked in time') from None
         self.control_id = grant.control_id
+        self.row_id = grant.row_id
+        if grant.row_id and relay.cut_rows.get(grant.row_id, -1) > since:
+            raise _Refusal(UNAVAILABLE, f'The {provider.name} connection changed while the call was checked')
 
         # Step 5: a token trade, after the rules pass with a stand-in, so a refused call mints nothing
         if provider.token_flow is not None:

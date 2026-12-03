@@ -582,7 +582,9 @@ class PostgresTerminator:
         # too; one that came after the epoch refuses it here
         up_reader, up_writer = await self._lane.open(upstream)
         session.upstream_reader, session.upstream_writer = up_reader, up_writer
-        session.untrack = self._lane.track(upstream.engine_id, upstream.control_id, writer, up_writer, since=since)
+        session.untrack = self._lane.track(
+            upstream.engine_id, upstream.control_id, writer, up_writer, since=since, row_id=upstream.row_id
+        )
 
         # Step 3: TLS as the policy says, then the startup as the connection's user
         await _negotiate_tls(up_reader, up_writer, upstream)

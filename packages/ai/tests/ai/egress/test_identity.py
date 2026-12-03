@@ -191,6 +191,69 @@ async def test_forgetting_a_control_drops_its_grants():
     assert inner.grant_calls == 2
 
 
+class _RowInner:
+    """Answers each label with a grant from the keyring row the label's account names."""
+
+    def __init__(self) -> None:
+        self.grant_calls = 0
+        self.gate: asyncio.Event | None = None
+
+    async def grant(self, engine, label, provider):
+        self.grant_calls += 1
+        if self.gate is not None:
+            await self.gate.wait()
+        row = {'a': 'row-A', 'b': 'row-B'}[label.account]
+        return Grant(f'=control/{label.control_id}', label.account, provider, 'https://x', {'apikey': 'k'}, row_id=row)
+
+
+OTHER_CONTROL = 'fedcba9876543210fedcba9876543210'
+
+
+async def test_forgetting_a_row_drops_only_the_grants_read_from_that_row_under_every_control():
+    inner = _RowInner()
+    cached = CachedIdentity(inner)
+    labels = [Label(c, a) for c in (CONTROL, OTHER_CONTROL) for a in ('a', 'b')]
+    for label in labels:
+        await cached.grant(ENGINE, label, 'openai')
+    assert inner.grant_calls == 4
+
+    # Row A goes under both controls; row B's grants stay cached
+    cached.forget_row('row-A')
+    for label in labels:
+        await cached.grant(ENGINE, label, 'openai')
+    assert inner.grant_calls == 6
+
+
+async def test_forgetting_an_empty_row_id_drops_nothing_and_leaves_lookups_in_flight_alone():
+    inner = _RowInner()
+    cached = CachedIdentity(inner)
+    await cached.grant(ENGINE, Label(CONTROL, 'a'), 'openai')
+    epoch = cached._epoch
+    cached.forget_row('')
+    await cached.grant(ENGINE, Label(CONTROL, 'a'), 'openai')
+    assert inner.grant_calls == 1
+    assert cached._epoch == epoch
+
+
+async def test_a_grant_fetched_across_a_row_forget_serves_its_request_but_is_not_kept():
+    inner = _RowInner()
+    inner.gate = asyncio.Event()
+    cached = CachedIdentity(inner)
+    label = Label(CONTROL, 'a')
+    task = asyncio.create_task(cached.grant(ENGINE, label, 'openai'))
+    await asyncio.sleep(0)
+    # The row is deleted while the first lookup is still in flight
+    cached.forget_row('row-A')
+    inner.gate.set()
+    assert (await task).row_id == 'row-A'
+    await cached.grant(ENGINE, label, 'openai')
+    assert inner.grant_calls == 2
+
+
+def test_a_grant_from_no_row_carries_an_empty_row_id():
+    assert GRANT.row_id == ''
+
+
 async def test_forgetting_an_engine_drops_its_recognition_and_grants():
     inner = _Inner()
     cached = CachedIdentity(inner)

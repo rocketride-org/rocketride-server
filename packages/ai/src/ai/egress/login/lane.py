@@ -40,8 +40,9 @@ sides; this module answers its questions, in order:
 3. Open it: :meth:`LoginLane.open` connects to the first reachable checked
    address. The terminator then does TLS and the upstream login itself.
 4. Track it: :meth:`LoginLane.track` registers the two sockets of a session,
-   which :meth:`LoginLane.close_engine` (an engine's token revoked) and
+   which :meth:`LoginLane.close_engine` (an engine's token revoked),
    :meth:`LoginLane.close_control` (a control's hold ended or its accounts
+   changed) and :meth:`LoginLane.close_row` (its keyring row deleted or
    changed) cut.
 
 Nothing here logs or raises a password or a token: a :class:`LoginRefused`
@@ -309,6 +310,8 @@ class Upstream:
         tls: The TLS policy for the hop.
         engine_id: The engine the session belongs to.
         control_id: The control the label names (``=control/<hex>``).
+        row_id: The keyring row the grant was read from (``Grant.row_id``),
+            or empty: what :meth:`LoginLane.close_row` finds the session by.
     """
 
     protocol: str
@@ -321,6 +324,7 @@ class Upstream:
     tls: TlsPolicy = field(default_factory=lambda: TlsPolicy('disable'))
     engine_id: str = ''
     control_id: str = ''
+    row_id: str = ''
 
 
 # =============================================================================
@@ -363,11 +367,14 @@ class LoginLane:
         self._connect_timeout = connect_timeout
         self._by_engine: Dict[str, Set[asyncio.StreamWriter]] = {}
         self._by_control: Dict[str, Set[asyncio.StreamWriter]] = {}
+        # Sessions by the keyring row their grant came from (only those from one)
+        self._by_row: Dict[str, Set[asyncio.StreamWriter]] = {}
         # Revocations, by epoch: a login records the epoch before its engine
-        # is proven, and track() refuses it if its engine or control was cut since
+        # is proven, and track() refuses it if its engine, control or row was cut since
         self._epoch = 0
         self._cut_engine: Dict[str, int] = {}
         self._cut_control: Dict[str, int] = {}
+        self._cut_row: Dict[str, int] = {}
         # Logins in progress: not yet proven (all listeners), and per proven engine
         self._pending: Dict[int, asyncio.StreamWriter] = {}
         self._pending_seq = 0
@@ -539,6 +546,7 @@ class LoginLane:
             tls=tls,
             engine_id=engine.engine_id,
             control_id=grant.control_id,
+            row_id=grant.row_id,
         )
 
     # -------------------------------------------------------------------------
@@ -579,7 +587,7 @@ class LoginLane:
         The revocation epoch now: a login takes it BEFORE its engine is proven and hands it to :meth:`track`.
 
         Returns:
-            A number that grows with every :meth:`close_engine` and :meth:`close_control`.
+            A number that grows with every :meth:`close_engine`, :meth:`close_control` and :meth:`close_row`.
         """
         return self._epoch
 
@@ -635,38 +643,50 @@ class LoginLane:
                 del self._engine_gates[engine_id]
 
     def track(
-        self, engine_id: str, control_id: str, *writers: asyncio.StreamWriter, since: Optional[int] = None
+        self,
+        engine_id: str,
+        control_id: str,
+        *writers: asyncio.StreamWriter,
+        since: Optional[int] = None,
+        row_id: str = '',
     ) -> Callable[[], None]:
         """
-        Register a session's sockets, so a revocation or the end of a hold closes them.
+        Register a session's sockets, so a revocation, the end of a hold or a changed keyring row closes them.
 
         A login in progress is not yet tracked, so a revocation in that window
         would miss it: with ``since`` (the :meth:`epoch` taken before the
-        engine was proven), a login whose engine or control was cut since is
-        refused here and its sockets are aborted.
+        engine was proven), a login whose engine, control or keyring row was
+        cut since is refused here and its sockets are aborted.
 
         Args:
             engine_id: The engine the session belongs to.
             control_id: The control its label names.
             writers: Both sides' writers.
             since: The epoch the login began at.
+            row_id: The keyring row its grant was read from (``Upstream.row_id``),
+                or empty for none: then :meth:`close_row` never finds it.
 
         Returns:
             The call that unregisters them, for the session's own close.
 
         Raises:
-            LoginRefused: ``revoked`` when the engine or the control was cut since ``since``.
+            LoginRefused: ``revoked`` when the engine, the control or the row was cut since ``since``.
         """
         if since is not None and (
-            self._cut_engine.get(engine_id, -1) > since or self._cut_control.get(control_id, -1) > since
+            self._cut_engine.get(engine_id, -1) > since
+            or self._cut_control.get(control_id, -1) > since
+            or (row_id and self._cut_row.get(row_id, -1) > since)
         ):
             _abort(writers)
             raise LoginRefused('revoked', "The connection's access was withdrawn during the login")
-        for table, key in ((self._by_engine, engine_id), (self._by_control, control_id)):
+        tables = [(self._by_engine, engine_id), (self._by_control, control_id)]
+        if row_id:
+            tables.append((self._by_row, row_id))
+        for table, key in tables:
             table.setdefault(key, set()).update(writers)
 
         def untrack() -> None:
-            for table, key in ((self._by_engine, engine_id), (self._by_control, control_id)):
+            for table, key in tables:
                 held = table.get(key)
                 if held is None:
                     continue
@@ -684,7 +704,9 @@ class LoginLane:
             engine_id: The engine's id.
         """
         self._mark(self._cut_engine, engine_id)
-        self._cut(self._by_engine.pop(engine_id, set()), self._by_control)
+        writers = self._by_engine.pop(engine_id, set())
+        self._cut(writers, self._by_control)
+        self._drop(writers, self._by_row)
 
     def close_control(self, control_id: str) -> None:
         """
@@ -694,15 +716,35 @@ class LoginLane:
             control_id: The control's id (``=control/<hex>``).
         """
         self._mark(self._cut_control, control_id)
-        self._cut(self._by_control.pop(control_id, set()), self._by_engine)
+        writers = self._by_control.pop(control_id, set())
+        self._cut(writers, self._by_engine)
+        self._drop(writers, self._by_row)
+
+    def close_row(self, row_id: str) -> None:
+        """
+        Cut every open session whose grant came from one keyring row: the row was deleted, or its secret, fields, scopes or status changed.
+
+        A login in progress on that row is refused at :meth:`track`, as for
+        :meth:`close_control`. Every change cuts, one that only widens what
+        the row allows as well: the session logs in again under the row as it is now.
+
+        Args:
+            row_id: The row's id; an empty one cuts nothing.
+        """
+        if not row_id:
+            return
+        self._mark(self._cut_row, row_id)
+        writers = self._by_row.pop(row_id, set())
+        self._cut(writers, self._by_engine)
+        self._drop(writers, self._by_control)
 
     def _mark(self, cuts: Dict[str, int], key: str) -> None:
         """
         Record a cut at a new epoch, for logins in progress; the oldest records go past :data:`_CUTS_KEPT`.
 
         Args:
-            cuts: The engines' or the controls' records.
-            key: The engine's or the control's id.
+            cuts: The engines', the controls' or the rows' records.
+            key: The engine's, the control's or the row's id.
         """
         self._epoch += 1
         cuts.pop(key, None)
@@ -724,10 +766,23 @@ class LoginLane:
             other: The other table, which still lists them.
         """
         _abort(writers)
-        for key in list(other):
-            other[key].difference_update(writers)
-            if not other[key]:
-                del other[key]
+        LoginLane._drop(writers, other)
+
+    @staticmethod
+    def _drop(writers: Set[asyncio.StreamWriter], table: Dict[str, Set[asyncio.StreamWriter]]) -> None:
+        """
+        Drop cut sockets from a table that still lists them, and any entry left empty.
+
+        Args:
+            writers: The sockets cut.
+            table: A table that may still list them.
+        """
+        if not writers:
+            return
+        for key in list(table):
+            table[key].difference_update(writers)
+            if not table[key]:
+                del table[key]
 
 
 # =============================================================================

@@ -2923,3 +2923,127 @@ async def test_the_limit_is_held_inside_the_keyrings_write_whatever_was_added_me
 
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'scopes')
     assert file_keyring.get(row_id).scopes == ('a', 'b', 'docs')
+
+
+# =============================================================================
+# THE EGRESS PROXY HEARS OF A DELETED OR CHANGED ROW (R312)
+# =============================================================================
+
+
+class _EgressServer:
+    """A server stand-in recording each row the egress proxy is told to forget, and what the keyring held by then."""
+
+    def __init__(self, ring: _AdminKeyring, *, fail: bool = False) -> None:
+        self.ring = ring
+        self.fail = fail
+        self.forgotten: List[str] = []
+        self.written_by_then: List[Tuple[int, int]] = []
+
+    def egress_forget_row(self, row_id: str) -> None:
+        self.forgotten.append(row_id)
+        self.written_by_then.append((len(self.ring.deleted), len(self.ring.updated)))
+        if self.fail:
+            raise TimeoutError(f'the proxy loop is busy holding {APIKEY}')
+
+
+def _egress_conn(server: Any) -> CredentialsCommands:
+    """A connection whose server is ``server``, as ``TaskConn`` sets it."""
+    conn = _conn()
+    conn._server = server
+    return conn
+
+
+@pytest.mark.asyncio
+async def test_a_delete_tells_the_egress_proxy_to_forget_the_row_after_the_keyrings_write(keyring):
+    server = _EgressServer(keyring)
+
+    body = await _call(_egress_conn(server), 'delete', credentialId='own')
+
+    assert body == {'id': 'own'}
+    assert server.forgotten == ['own']
+    # Told after the row was removed, never before
+    assert server.written_by_then == [(1, 0)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'arguments',
+    [
+        {'secretFields': {'apikey': ROTATED}},
+        {'fields': {'url': 'https://q2.example.com'}},
+        {'fields': {'url': 'https://q.example.com', 'scopes': []}},
+        {'status': 'disabled'},
+        {'name': 'renamed', 'status': 'disabled'},
+    ],
+    ids=['secret', 'fields', 'scopes', 'status', 'name-and-status'],
+)
+async def test_an_update_of_what_the_row_opens_tells_the_egress_proxy_after_the_keyrings_write(keyring, arguments):
+    server = _EgressServer(keyring)
+
+    await _call(_egress_conn(server), 'update', credentialId='own', **arguments)
+
+    assert server.forgotten == ['own']
+    assert server.written_by_then == [(0, 1)]
+
+
+@pytest.mark.asyncio
+async def test_a_rename_alone_does_not_tell_the_egress_proxy(keyring):
+    server = _EgressServer(keyring)
+
+    body = await _call(_egress_conn(server), 'update', credentialId='own', name='renamed')
+
+    assert body['name'] == 'renamed'
+    assert server.forgotten == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand', ['delete', 'update'])
+async def test_a_refused_change_of_a_row_not_the_callers_tells_the_egress_proxy_nothing(keyring, subcommand):
+    server = _EgressServer(keyring)
+    arguments = {'status': 'disabled'} if subcommand == 'update' else {}
+
+    with pytest.raises(PermissionError):
+        await _call(_egress_conn(server), subcommand, credentialId='someone-else', **arguments)
+
+    assert server.forgotten == []
+    assert 'someone-else' in keyring.rows
+
+
+@pytest.mark.asyncio
+async def test_a_write_the_keyring_refuses_tells_the_egress_proxy_nothing(keyring, monkeypatch):
+    # The row is deleted between the check and the write: the keyring's KeyError
+    server = _EgressServer(keyring)
+
+    def gone(row_id, *, org_id):
+        raise KeyError(row_id)
+
+    monkeypatch.setattr(keyring, 'delete', gone)
+    with pytest.raises(PermissionError):
+        await _call(_egress_conn(server), 'delete', credentialId='own')
+    assert server.forgotten == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('server', [None, SimpleNamespace()], ids=['no-server', 'no-egress-call'])
+async def test_a_server_with_no_egress_proxy_still_deletes_and_updates(keyring, server):
+    conn = _egress_conn(server)
+
+    assert (await _call(conn, 'update', credentialId='own', status='disabled'))['status'] == 'disabled'
+    assert await _call(conn, 'delete', credentialId='own') == {'id': 'own'}
+    assert 'own' not in keyring.rows
+
+
+@pytest.mark.asyncio
+async def test_an_egress_proxy_that_cannot_be_told_still_answers_success_and_logs_no_secret(keyring, monkeypatch):
+    said: List[str] = []
+    monkeypatch.setattr(cmd_credentials, 'warning', said.append)
+    server = _EgressServer(keyring, fail=True)
+    conn = _egress_conn(server)
+
+    updated = await _call(conn, 'update', credentialId='own', secretFields={'apikey': ROTATED})
+    deleted = await _call(conn, 'delete', credentialId='own')
+
+    assert updated['id'] == 'own' and deleted == {'id': 'own'}
+    assert server.forgotten == ['own', 'own']
+    assert len(said) == 2 and all('own' in line for line in said)
+    _no_secret(said)

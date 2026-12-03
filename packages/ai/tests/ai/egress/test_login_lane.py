@@ -74,9 +74,15 @@ class _Identity:
     """Grants every label of CONTROL_ID with the scopes and targets given; records what it is asked."""
 
     def __init__(
-        self, scopes=('write',), targets=('sales',), fields=None, secrets=None, origin='postgres://127.0.0.1:5432'
+        self,
+        scopes=('write',),
+        targets=('sales',),
+        fields=None,
+        secrets=None,
+        origin='postgres://127.0.0.1:5432',
+        row_id='',
     ):
-        self.scopes, self.targets, self.origin = scopes, targets, origin
+        self.scopes, self.targets, self.origin, self.row_id = scopes, targets, origin, row_id
         self.fields = {'user': 'app', 'readUser': 'reader', **(fields or {})}
         self.secrets = {'password': WRITE_PASSWORD, 'readPassword': READ_PASSWORD, **(secrets or {})}
         self.asked = []
@@ -96,7 +102,15 @@ class _Identity:
         if label.control != CONTROL:
             raise IdentityError(403, 'not_held', 'The engine does not hold this control')
         return Grant(
-            CONTROL_ID, label.account, provider, self.origin, self.secrets, self.scopes, self.fields, self.targets
+            CONTROL_ID,
+            label.account,
+            provider,
+            self.origin,
+            self.secrets,
+            self.scopes,
+            self.fields,
+            self.targets,
+            **({'row_id': self.row_id} if self.row_id else {}),
         )
 
 
@@ -358,6 +372,73 @@ def test_closing_a_control_cuts_its_sessions_and_untrack_forgets_one():
     # Nothing left to cut, and closing again is harmless
     lane.close_control(CONTROL_ID)
     lane.close_engine('e1')
+
+
+async def test_the_upstream_carries_the_keyring_row_its_grant_was_read_from():
+    _, upstream = await _lane(_Identity(row_id='row-A')).authorize(
+        'postgres', f'postgres/{_label("write")}', 'sales', ENGINE
+    )
+    assert upstream.row_id == 'row-A'
+
+
+def test_closing_a_row_cuts_its_sessions_from_every_table_and_leaves_another_rows():
+    lane = _lane()
+    mine, theirs, rowless = (_Writer(), _Writer()), (_Writer(), _Writer()), (_Writer(), _Writer())
+    lane.track('e1', CONTROL_ID, *mine, row_id='row-A')
+    lane.track('e1', CONTROL_ID, *theirs, row_id='row-B')
+    lane.track('e1', CONTROL_ID, *rowless)
+    assert lane.open_sessions() == 6
+
+    lane.close_row('row-A')
+    assert all(writer.transport.aborted for writer in mine)
+    assert not any(writer.transport.aborted for writer in (*theirs, *rowless))
+    # Gone from the engine's and the control's tables too, not only the row's
+    assert lane.open_sessions() == 4
+    assert not any(writer in held for held in lane._by_control.values() for writer in mine)
+    assert 'row-A' not in lane._by_row
+
+    # An empty row id cuts nothing; another row's sessions go with their own row
+    lane.close_row('')
+    assert lane.open_sessions() == 4
+    lane.close_row('row-B')
+    assert all(writer.transport.aborted for writer in theirs)
+    assert lane.open_sessions() == 2
+
+
+def test_closing_a_rows_only_session_leaves_no_table_holding_it():
+    lane = _lane()
+    lane.track('e1', CONTROL_ID, _Writer(), _Writer(), row_id='row-A')
+    lane.close_row('row-A')
+    assert lane.open_sessions() == 0
+    assert (lane._by_engine, lane._by_control, lane._by_row) == ({}, {}, {})
+
+
+def test_untrack_forgets_a_session_from_the_rows_table_and_an_engine_cut_drops_it_there_too():
+    lane = _lane()
+    first, second = (_Writer(), _Writer()), (_Writer(), _Writer())
+    untrack = lane.track('e1', CONTROL_ID, *first, row_id='row-A')
+    lane.track('e2', '=control/other', *second, row_id='row-A')
+    untrack()
+    assert lane._by_row == {'row-A': set(second)}
+    lane.close_engine('e2')
+    assert lane._by_row == {}
+
+
+def test_a_login_whose_row_was_cut_after_it_began_is_refused_at_track_and_another_rows_is_not():
+    lane = _lane()
+    since = lane.epoch()
+    # The row is deleted while the login awaits its grant or the database
+    lane.close_row('row-A')
+    writers = (_Writer(), _Writer())
+    with pytest.raises(LoginRefused) as info:
+        lane.track('e1', CONTROL_ID, *writers, since=since, row_id='row-A')
+    assert info.value.code == 'revoked'
+    assert all(writer.transport.aborted for writer in writers) and lane.open_sessions() == 0
+
+    # A login on another row, or on none, began at the same epoch and goes on
+    lane.track('e1', CONTROL_ID, _Writer(), _Writer(), since=since, row_id='row-B')
+    lane.track('e1', CONTROL_ID, _Writer(), _Writer(), since=since)
+    assert lane.open_sessions() == 4
 
 
 # ==== Review fixes: revocation mid-login, login slots, NUL, root certificates =========

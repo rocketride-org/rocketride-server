@@ -173,7 +173,7 @@ def test_an_account_ref_is_frozen_and_holds_no_secret():
 # ==== The account store ===============================================================
 
 
-async def test_a_grant_carries_the_rows_fields_and_origin_and_what_the_node_may_use(backend):
+async def test_a_grant_carries_the_rows_fields_and_origin_and_what_the_node_may_use_and_its_row_id(backend):
     backend.rows['row-1'] = _row(scopes=('read', 'docs'))
     store = _store({(CONTROL_ID, 'store_1'): (_row(scopes=('read', 'docs')), ('read',), ('docs', 'other'))})
 
@@ -181,8 +181,18 @@ async def test_a_grant_carries_the_rows_fields_and_origin_and_what_the_node_may_
 
     fields = {'region': 'eu', 'url': 'https://q.example.com'}
     assert grant == Grant(
-        CONTROL_ID, 'store_1', 'qdrant', 'https://q.example.com', {'apikey': SECRET}, ('read',), fields, ('docs',)
+        CONTROL_ID,
+        'store_1',
+        'qdrant',
+        'https://q.example.com',
+        {'apikey': SECRET},
+        ('read',),
+        fields,
+        ('docs',),
+        row_id='row-1',
     )
+    # The row's id rides with the grant, so the row's deletion or change finds it (forget_row)
+    assert grant.row_id == 'row-1'
     # The row is read again at the lookup, not trusted from the control's
     # start: before its secret, and after it to prove the two are one revision
     assert backend.got == ['row-1', 'row-1']

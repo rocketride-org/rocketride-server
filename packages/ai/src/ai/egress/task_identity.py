@@ -103,9 +103,10 @@ class AccountStore(Protocol):
             scopes: The scope names the label asks for; none asks for the node's own.
 
         Returns:
-            The grant, with the connection's fields and ``control_id`` the
-            one asked for (the cache drops a control's grants by it), or None
-            when the control has no such account.
+            The grant, with the connection's fields, ``control_id`` the
+            one asked for (the cache drops a control's grants by it) and
+            ``row_id`` the keyring row it was read from (the cache drops a
+            row's grants by it), or None when the control has no such account.
 
         Raises:
             IdentityError: 403 ``scope_not_granted`` when the label asks for
@@ -448,7 +449,19 @@ class KeyringAccountStore:
                 403, 'unsupported_credential', f'The {provider} credential is not stored as the proxy reads it'
             )
         fields = _plain_fields(effective_fields(row, ctype))
-        return Grant(control_id, account, provider, _origin(ctype, fields), secrets, granted, fields, granted_targets)
+        # The row's id rides with the grant, so the row's deletion or change
+        # finds what the proxy kept from it (CachedIdentity.forget_row)
+        return Grant(
+            control_id,
+            account,
+            provider,
+            _origin(ctype, fields),
+            secrets,
+            granted,
+            fields,
+            granted_targets,
+            row_id=ref.row_id,
+        )
 
 
 #: What a login origin's host may not hold: a scheme, a path, a query, a user part, a backslash, a

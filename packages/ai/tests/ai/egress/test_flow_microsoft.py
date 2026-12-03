@@ -32,6 +32,7 @@ Microsoft's token endpoint and Graph are stand-in transports.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 from urllib.parse import parse_qsl
 
@@ -350,6 +351,125 @@ async def test_the_kept_tokens_are_bounded_the_oldest_dropped(clock, endpoint):
     assert len(endpoint.requests) == 3
     await small.fields(grant(secrets[0]), endpoint.client)
     assert len(endpoint.requests) == 4
+
+
+# ==== Forgetting a keyring row =========================================================
+
+
+def rowed(row_id: str, secret: str = SECRET) -> Grant:
+    """A ``microsoft`` connection's grant read from keyring row ``row_id``."""
+    return replace(grant(secret), row_id=row_id)
+
+
+async def test_forgetting_a_row_drops_its_token_so_the_next_request_on_it_mints(flow, endpoint):
+    first = await flow.fields(rowed('A'), endpoint.client)
+    assert await flow.fields(rowed('A'), endpoint.client) == first
+    flow.forget_row('A')
+    assert await flow.fields(rowed('A'), endpoint.client) == {'accessToken': endpoint.token(2)}
+    assert len(endpoint.requests) == 2
+
+
+async def test_forgetting_another_row_or_an_empty_one_leaves_the_rows_token(flow, endpoint):
+    first = await flow.fields(rowed('A'), endpoint.client)
+    flow.forget_row('B')
+    flow.forget_row('')
+    assert await flow.fields(rowed('A'), endpoint.client) == first
+    assert len(endpoint.requests) == 1
+
+
+async def test_forgetting_a_row_drops_a_refusal_kept_under_it_so_the_next_request_asks_again(flow, endpoint):
+    endpoint.answers = [answer(401, {'error': 'invalid_client'})]
+    with pytest.raises(FlowError):
+        await flow.fields(rowed('A'), endpoint.client)
+    # The refusal is answered again without asking ...
+    with pytest.raises(FlowError):
+        await flow.fields(rowed('A'), endpoint.client)
+    assert len(endpoint.requests) == 1
+    # ... until the row is forgotten: then the endpoint is asked at once
+    flow.forget_row('A')
+    assert await flow.fields(rowed('A'), endpoint.client) == {'accessToken': endpoint.token(1)}
+    assert len(endpoint.requests) == 2
+
+
+async def test_a_mint_under_way_when_its_row_is_forgotten_serves_its_request_and_keeps_nothing(flow, endpoint):
+    # the independent review of R312: a token minted for the row's old secret
+    # must not stay in memory past the forget that was meant to drop it
+    started, release = asyncio.Event(), asyncio.Event()
+    real = flow._mint
+
+    async def slow(*args):
+        started.set()
+        await release.wait()
+        return await real(*args)
+
+    flow._mint = slow
+    asked = asyncio.ensure_future(flow.fields(rowed('A'), endpoint.client))
+    await started.wait()
+    flow.forget_row('A')
+    release.set()
+    assert await asked == {'accessToken': endpoint.token(1)}
+    assert len(flow._tokens) == 0
+
+    # the row's next request mints anew
+    flow._mint = real
+    assert await flow.fields(rowed('A'), endpoint.client) == {'accessToken': endpoint.token(2)}
+
+
+async def test_a_refusal_answered_across_its_rows_forget_is_not_kept(flow, endpoint):
+    # the row was changed while its mint was refused: the next request asks again
+    started, release = asyncio.Event(), asyncio.Event()
+    real = flow._mint
+    endpoint.answers = [answer(401, {'error': 'invalid_client'})]
+
+    async def slow(*args):
+        started.set()
+        await release.wait()
+        return await real(*args)
+
+    flow._mint = slow
+    asked = asyncio.ensure_future(flow.fields(rowed('A'), endpoint.client))
+    await started.wait()
+    flow.forget_row('A')
+    release.set()
+    with pytest.raises(FlowError):
+        await asked
+
+    flow._mint = real
+    assert await flow.fields(rowed('A'), endpoint.client) == {'accessToken': endpoint.token(1)}
+    assert len(endpoint.requests) == 2
+
+
+async def test_a_grant_from_no_row_is_filed_under_none(flow, endpoint):
+    await flow.fields(grant(), endpoint.client)
+    assert flow._rows == {}
+
+
+async def test_the_rows_table_is_bounded_at_the_flows_capacity_the_oldest_row_dropped(clock, endpoint):
+    small = MicrosoftClientCredentials(clock=clock, capacity=2)
+    for row in ('A', 'B', 'C'):
+        await small.fields(rowed(row), endpoint.client)
+    assert list(small._rows) == ['B', 'C']
+    # A row used again is the newest
+    await small.fields(rowed('B'), endpoint.client)
+    await small.fields(rowed('D'), endpoint.client)
+    assert list(small._rows) == ['B', 'D']
+
+
+async def test_a_row_leaving_the_rows_table_takes_its_token_with_it(clock, endpoint):
+    # CodeRabbit on #3692: a row no longer in the table could not be forgotten
+    # later, so its token goes as it leaves; a row still in it keeps its own
+    small = MicrosoftClientCredentials(clock=clock, capacity=2)
+    other = 'secret-y-0123456789'  # gitleaks:allow (a fixture)
+    await small.fields(rowed('A'), endpoint.client)
+    await small.fields(rowed('B', other), endpoint.client)
+    await small.fields(rowed('C', other), endpoint.client)
+    assert list(small._rows) == ['B', 'C'] and len(endpoint.requests) == 2
+    # A's token went with A; B's and C's shared one stays
+    assert len(small._tokens) == 1
+    await small.fields(rowed('C', other), endpoint.client)
+    assert len(endpoint.requests) == 2
+    await small.fields(rowed('A'), endpoint.client)
+    assert len(endpoint.requests) == 3
 
 
 # ==== One mint at a time ===============================================================

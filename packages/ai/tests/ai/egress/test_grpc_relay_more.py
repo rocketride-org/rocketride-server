@@ -42,6 +42,7 @@ import ssl
 import threading
 import time
 from concurrent import futures
+from dataclasses import replace
 
 import grpc
 import h2.config
@@ -910,3 +911,135 @@ def test_data_the_engine_resets_while_its_window_is_shut_gives_the_provider_its_
             assert _wait(lambda: sum(acked) == size), f'the provider got back {sum(acked)} of {size} bytes of window'
     finally:
         upstream.stop()
+
+
+# ==== A keyring row cut (R312) ===============================================================================
+
+
+class _RowIdentity(_Identity):
+    """Every grant read from keyring row ``row-A``."""
+
+    async def grant(self, engine, label, provider):
+        return replace(await super().grant(engine, label, provider), row_id='row-A')
+
+
+class _RecordingProvider:
+    """A raw h2 server that answers nothing: it records each stream's request bytes and whether it was reset."""
+
+    def __init__(self) -> None:
+        self.received = {}
+        self.reset = set()
+        self.listener = socket.socket()
+        self.listener.bind(('127.0.0.1', 0))
+        self.listener.listen(8)
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def stop(self) -> None:
+        """Stop accepting."""
+        self.listener.close()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                sock, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(sock,), daemon=True).start()
+
+    def _serve(self, sock: socket.socket) -> None:
+        conn = h2.connection.H2Connection(h2.config.H2Configuration(client_side=False, header_encoding=None))
+        conn.initiate_connection()
+        try:
+            sock.sendall(conn.data_to_send())
+            while True:
+                data = sock.recv(65536)
+                if not data:
+                    break
+                try:
+                    events = conn.receive_data(data)
+                except h2.exceptions.ProtocolError:
+                    break
+                for event in events:
+                    if isinstance(event, h2.events.RequestReceived):
+                        self.received[event.stream_id] = b''
+                    elif isinstance(event, h2.events.DataReceived):
+                        self.received[event.stream_id] = self.received.get(event.stream_id, b'') + event.data
+                        conn.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
+                    elif isinstance(event, h2.events.StreamReset):
+                        self.reset.add(event.stream_id)
+                sock.sendall(conn.data_to_send())
+        except OSError:
+            pass
+        finally:
+            sock.close()
+
+
+def _on_loop(core, fn, *args):
+    """Run ``fn(*args)`` on the proxy's loop and wait until it has run."""
+    done = threading.Event()
+    core.call_soon(lambda: (fn(*args), done.set()))
+    assert done.wait(10)
+
+
+def test_a_cut_keyring_row_resets_its_streams_and_nothing_more_goes_upstream(core):
+    upstream = _RecordingProvider()
+    try:
+        relay = GrpcRelay(
+            identity=_RowIdentity(f'http://127.0.0.1:{upstream.port}'), types=_types(), allow_private=True
+        )
+        sock, conn = _raw(_listen(core, relay))
+        with sock:
+            conn.send_headers(1, _request_headers())
+            conn.send_data(1, _message(b'one'))
+            sock.sendall(conn.data_to_send())
+            assert _wait(lambda: any(body == _message(b'one') for body in upstream.received.values()))
+
+            # another row's cut leaves the stream relaying
+            _on_loop(core, relay.close_row, 'row-B')
+            conn.send_data(1, _message(b'two'))
+            sock.sendall(conn.data_to_send())
+            assert _wait(lambda: any(body.endswith(_message(b'two')) for body in upstream.received.values()))
+
+            # its own row's cut resets it toward the engine and the provider
+            _on_loop(core, relay.close_row, 'row-A')
+            seen = _events_until(sock, conn, lambda events: any(isinstance(e, h2.events.StreamReset) for e in events))
+            assert any(isinstance(e, h2.events.StreamReset) and e.stream_id == 1 for e in seen)
+            assert _wait(lambda: len(upstream.reset) == 1)
+            sent = dict(upstream.received)
+        time.sleep(0.2)
+        assert upstream.received == sent
+    finally:
+        upstream.stop()
+
+
+def test_a_keyring_row_cut_while_a_stream_looks_up_its_grant_refuses_the_stream(core, provider):
+    # the grant a lookup begun before the cut returns may be the row's old one
+    import concurrent.futures
+
+    asking, release = threading.Event(), threading.Event()
+
+    class SlowRowIdentity(_RowIdentity):
+        async def grant(self, engine, label, provider_name):
+            asking.set()
+            while not release.is_set():
+                await asyncio.sleep(0.01)
+            return await super().grant(engine, label, provider_name)
+
+    relay = GrpcRelay(identity=SlowRowIdentity(f'http://127.0.0.1:{provider.port}'), types=_types(), allow_private=True)
+    port = _listen(core, relay)
+    calls = provider.calls
+    with _channel(port) as channel, concurrent.futures.ThreadPoolExecutor(1) as pool:
+        call = pool.submit(_unary, channel, '/pkg.Echo/Unary')
+        assert asking.wait(10)
+        _on_loop(core, relay.close_row, 'row-A')
+        release.set()
+        with pytest.raises(grpc.RpcError) as refused:
+            call.result(timeout=20)
+        assert refused.value.code() == grpc.StatusCode.UNAVAILABLE
+        assert provider.calls == calls
+
+        # a lookup begun after the cut is served
+        response, _ = _unary(channel, '/pkg.Echo/Unary')
+    assert response == b'echo:hi'
+    assert provider.calls == calls + 1

@@ -105,6 +105,9 @@ class Grant:
             placement's value may name as it names a secret one.
         targets: The node's targets the connection allows (its collections):
             what a rule's ``$scopes`` stands for. Never in the label.
+        row_id: The keyring row the grant was read from, or empty when it
+            came from none: what a deleted or changed row's withdrawal
+            (:meth:`CachedIdentity.forget_row`) finds its grants by.
     """
 
     control_id: str
@@ -116,6 +119,7 @@ class Grant:
     scopes: Tuple[str, ...] = ()
     fields: Mapping[str, str] = field(default_factory=dict, hash=False)
     targets: Tuple[str, ...] = ()
+    row_id: str = field(default='', hash=False)
 
     def __post_init__(self) -> None:
         """Freeze the fields and secrets, so a grant the cache shares cannot change under a request."""
@@ -223,8 +227,9 @@ class CachedIdentity:
 
     Grants are kept for at most ``ttl`` seconds (60 by default, the plan's bound
     on how long a decrypted key may sit in memory) and dropped at once by
-    :meth:`forget_control` and :meth:`forget_engine`, which the server calls
-    when a control releases its engine, its accounts change, or an engine ends.
+    :meth:`forget_control`, :meth:`forget_engine` and :meth:`forget_row`, which
+    the server calls when a control releases its engine, its accounts change,
+    an engine ends, or a keyring row is deleted or changed.
     Refusals are never cached, so a control that has just been granted an
     account is served on the next request.
 
@@ -435,6 +440,23 @@ class CachedIdentity:
         self._epoch += 1
         self._pending.clear()
         for key in [k for k, (_, g) in self._grants.items() if g.control_id == control_id]:
+            del self._grants[key]
+
+    def forget_row(self, row_id: str) -> None:
+        """
+        Drop every grant read from one keyring row: the row was deleted, or its secret, fields, scopes or status changed.
+
+        As :meth:`forget_control`, a lookup in flight across it serves the
+        requests already waiting on it and keeps nothing.
+
+        Args:
+            row_id: The row's id; an empty one drops nothing (a grant from no row carries an empty one).
+        """
+        if not row_id:
+            return
+        self._epoch += 1
+        self._pending.clear()
+        for key in [k for k, (_, g) in self._grants.items() if g.row_id == row_id]:
             del self._grants[key]
 
     def forget_engine(self, engine_id: str) -> None:
