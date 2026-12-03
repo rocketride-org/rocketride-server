@@ -1086,6 +1086,85 @@ async def test_allow_keeps_a_connection_within_the_scopes_update_takes(keyring):
 
 
 # =============================================================================
+# RECEIPTS
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_each_change_leaves_one_receipt_of_ids_and_names_never_a_value(keyring, monkeypatch):
+    """R76: create, update, allow, choose and delete each write one audit entry; a refused one writes none."""
+    entries: List[Dict[str, Any]] = []
+
+    async def audit(user_id, source, reason, request_data=None, response_data=None, org_id=None):
+        entries.append({'user': user_id, 'source': source, 'reason': reason, 'data': request_data, 'org': org_id})
+
+    monkeypatch.setattr(account, 'audit', audit)
+    keyring.need('qdrant_1')
+
+    # Step 1: one change of each kind, by the same person
+    created = await _call(_conn(), 'create', **_create_args())
+    await _call(
+        _conn(),
+        'update',
+        credentialId='own',
+        name='renamed-vectors',
+        fields={'url': 'https://q2.example.com', 'scopes': ['docs']},
+        secretFields={'apikey': ROTATED},
+    )
+    await _call(_conn(), 'allow', credentialId='own', scopes=['invoices'])
+    await _choose(_conn(), user='own')
+    await _call(_conn(), 'delete', credentialId=created['id'])
+
+    # Step 2: one entry each, in order, as the person in their org
+    assert [entry['reason'] for entry in entries] == [
+        'credentials_create',
+        'credentials_update',
+        'credentials_allow',
+        'credentials_choose',
+        'credentials_delete',
+    ]
+    assert {(entry['user'], entry['source'], entry['org']) for entry in entries} == {(USER, 'credentials', ORG)}
+    create, update, allow, choose, delete = (entry['data'] for entry in entries)
+    assert create == {
+        'credentialId': created['id'],
+        'type': 'qdrant',
+        'scope': 'user',
+        'scopeId': USER,
+        'fields': ['url'],
+        'secretFields': ['apikey'],
+        'scopes': [],
+    }
+    assert update == {
+        'credentialId': 'own',
+        'type': 'qdrant',
+        'changed': ['name', 'fields', 'secretFields'],
+        'fields': ['url'],
+        'secretFields': ['apikey'],
+        'scopes': ['docs'],
+    }
+    assert allow == {'credentialId': 'own', 'type': 'qdrant', 'scopes': ['invoices']}
+    assert choose == {
+        'agentKey': AGENT,
+        'nodeId': 'qdrant_1',
+        'changes': [{'level': 'user', 'ownerId': USER, 'connectionId': 'own'}],
+    }
+    assert delete == {'credentialId': created['id'], 'type': 'qdrant', 'scope': 'user'}
+
+    # Step 3: no secret, no name a person gave and no field's value
+    text = json.dumps(entries)
+    for value in (APIKEY, ROTATED, 'prod-vectors', 'renamed-vectors', 'q.example.com', 'q2.example.com'):
+        assert value not in text
+
+    # Step 4: a refused change records nothing
+    entries.clear()
+    with pytest.raises(PermissionError):
+        await _call(_conn(), 'delete', credentialId='someone-else')
+    with pytest.raises(PermissionError):
+        await _call(_conn(), 'allow', credentialId='other-team', scopes=['docs'])
+    assert entries == []
+
+
+# =============================================================================
 # CREATE
 # =============================================================================
 
