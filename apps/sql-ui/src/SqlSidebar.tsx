@@ -42,15 +42,15 @@
 // the user store, so the banner shows whichever record is open.
 // =============================================================================
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { useShellConnection, useOptionalWorkspace } from 'shell';
 import { Banner, Button, SidebarMenu, BxPlus, BxCheck, BxEditAlt, BxTrash } from 'shell';
 import type { DevToolProps, ViewMenu } from 'shell';
 import {
 	useSavedConnections, useSavedConnectionsStatus, loadSavedConnections, deleteSavedConnection, endpointKeyForConnection, releaseDirectEndpoint, setDirectAppId,
-	MOVE_BANNER_TEXT, MOVE_ONE_LABEL, anyHoldsPassword, connectionNeed, getSavedConnections, keyringFromClient, moveAllToConnections, refreshListedConnections,
-	upsertSavedConnection, useListedConnectionIds,
+	MOVE_BANNER_TEXT, MOVE_ONE_LABEL, anyHoldsPassword, claimMoves, connectionNeed, getSavedConnections, keyringFromClient, moveAllToConnections, refreshListedConnections,
+	replaceSavedConnectionIfUnchanged, useListedConnectionIds,
 } from './connect';
 import type { MoveFailure, SavedSqlConnection } from './connect';
 import { CHOOSE_CONNECTIONS } from 'shared/tools/pipelines/authRequired';
@@ -255,7 +255,11 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 	}, [isConnected, client, connections]);
 
 	// Moves in flight (one record from its row, or all from the banner) and
-	// the records the last moves could not take, each named.
+	// the records the last moves could not take, each named. The ref is the
+	// claim itself, read and written synchronously so a second click before
+	// the next render can never start a second move of the same record; the
+	// state mirrors it for rendering.
+	const inFlight = useRef<Set<string>>(new Set());
 	const [movingIds, setMovingIds] = useState<ReadonlySet<string>>(() => new Set());
 	const [movingAll, setMovingAll] = useState(false);
 	const [moveFailures, setMoveFailures] = useState<MoveFailure[]>([]);
@@ -263,25 +267,30 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 
 	/**
 	 * Moves records into keyring connections, each its own create-and-rewrite
-	 * committed in this (the owner) realm. A record that fails is named under
-	 * the banner; the others go on.
+	 * committed in this (the owner) realm, written only over the record the
+	 * move began from and counted only once written. A record that fails is
+	 * named under the banner; the others go on. No record is in two moves at
+	 * once, and "Move all" waits until no row move is in flight.
 	 *
 	 * @param records - The records to move (those holding no password are skipped).
 	 * @param all - True for the banner's "Move all".
 	 */
 	const moveRecords = useCallback(async (records: readonly SavedSqlConnection[], all: boolean): Promise<void> => {
 		if (!isConnected || !client) return;
-		// Step 1: mark the records in flight so their actions disable
-		const ids = records.map((conn) => conn.id);
-		setMovingIds((prev) => new Set([...prev, ...ids]));
+		// Step 1: claim the records no other move holds, and disable their actions
+		const claimed = claimMoves(records, inFlight.current, all);
+		if (claimed.length === 0) return;
+		const ids = claimed.map((conn) => conn.id);
+		setMovingIds(new Set(inFlight.current));
 		if (all) setMovingAll(true);
 		try {
 			// Step 2: each record's create-and-rewrite; failures come back named
-			const failures = await moveAllToConnections(keyringFromClient(client), records, upsertSavedConnection);
+			const failures = await moveAllToConnections(keyringFromClient(client), claimed, replaceSavedConnectionIfUnchanged);
 			// Step 3: the moved records leave the failure list; the failed ones replace their old entries
 			setMoveFailures((prev) => [...prev.filter((f) => !ids.includes(f.id)), ...failures]);
 		} finally {
-			setMovingIds((prev) => new Set([...prev].filter((id) => !ids.includes(id))));
+			ids.forEach((id) => inFlight.current.delete(id));
+			setMovingIds(new Set(inFlight.current));
 			if (all) setMovingAll(false);
 		}
 	}, [isConnected, client]);
@@ -355,7 +364,7 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 							<div key={failure.id} style={styles.moveFailure}>Could not move {failure.name}: {failure.message}</div>
 						))}
 						<div style={styles.bannerAction}>
-							<Button variant="primary" small onClick={() => { void moveRecords(getSavedConnections(), true); }} disabled={movingAll || !isConnected}>
+							<Button variant="primary" small onClick={() => { void moveRecords(getSavedConnections(), true); }} disabled={movingAll || movingIds.size > 0 || !isConnected}>
 								{movingAll ? 'Moving…' : 'Move all'}
 							</Button>
 						</div>

@@ -25,8 +25,13 @@
 //
 // What these prove: a move leaves no password in the store's written bytes
 // or in the log, and one failed record leaves the others alone; a record
-// whose connection was deleted needs a connection; the temp pipeline's node
-// has its connection chosen under the key and node id its run reads; the
+// counts as moved only once its rewrite is written, and a move over a record
+// edited or deleted meanwhile is discarded; no record is in two moves at
+// once; only connections allowing write are offered, and a CA certificate
+// is carried into the connection; a record whose connection was deleted
+// needs a connection; the temp pipeline's node has its connection chosen
+// under the key and node id its run reads, a revival of a deleted record is
+// refused, and a changed connection stops the live control first; the
 // banner shows whenever any record still holds a password.
 // =============================================================================
 
@@ -35,11 +40,14 @@ import assert from 'node:assert/strict';
 import type { CreateCredentialParams, CredentialRecord, CredentialSummary, RocketRideClient } from 'rocketride';
 import type { DirectConnection, PipelineBoundConnection, SavedSqlConnection } from '../src/connect';
 import {
-	MOVE_BANNER_TEXT, anyHoldsPassword, connectionNameFor, connectionNeed, holdsPassword, loginDraftOf, loginFromDraft, moveAllToConnections, moveRecordToConnection, withoutLogin,
+	MOVE_BANNER_TEXT, allowsWrite, anyHoldsPassword, claimMoves, connectionCreateParams, connectionNameFor, connectionNeed, discardedMoveMessage, holdsPassword, loginDraftOf, loginFromDraft,
+	moveAllToConnections, moveRecordToConnection, withoutLogin,
 } from '../src/connect/keyring';
 import type { SqlKeyring } from '../src/connect/keyring';
-import { getSavedConnections, loadSavedConnections, resetSavedConnections, upsertSavedConnection } from '../src/connect/savedConnections';
-import { resolveEndpoint } from '../src/connect/resolver';
+import {
+	deleteSavedConnection, getSavedConnection, getSavedConnections, loadSavedConnections, replaceSavedConnectionIfUnchanged, resetSavedConnections, upsertSavedConnection,
+} from '../src/connect/savedConnections';
+import { releaseDirectEndpoint, resolveEndpoint, revivalFor } from '../src/connect/resolver';
 
 // =============================================================================
 // FIXTURES
@@ -111,6 +119,52 @@ const NAMED: DirectConnection = {
 // FAKES
 // =============================================================================
 
+/**
+ * What the client receives when the keyring refuses a taken name: cmd_credentials' own words for the
+ * file keyring's refusal of its `name` field (the hosted keyring's names no field and reads only "The
+ * keyring does not keep a value this request gives it"). Neither carries a code or field of its own for
+ * a taken name, so the move never reads it.
+ */
+const TAKEN_NAME_TEXT =
+	'The keyring does not keep the name given: a name is 1 to 64 letters, digits, "-" or "_", ' +
+	'and not one another connection of the type at that level already has';
+
+/**
+ * A refusal as the client SDK raises it: a CommandException-shaped error with the packet's code.
+ *
+ * @param message - The packet's message.
+ * @returns The error.
+ */
+function clientRefusal(message: string): Error {
+	return Object.assign(new Error(message), { name: 'CommandException', code: 'TASK_INVALID_ARGUMENT' });
+}
+
+/** A create's parameters with nothing but a name and a type, to take a name in a fake keyring. */
+const CREATE_STUB: CreateCredentialParams = { type: 'postgres', scope: 'user', name: '', fields: {}, secretFields: {} };
+
+/**
+ * A keyring whose names are unique per scope and type, as both servers keep them: list shows every
+ * connection, and create refuses a taken name with what the client really receives.
+ *
+ * @returns The keyring, every create it accepted, and a way to take a name behind its back.
+ */
+function uniqueNameKeyring(): { keyring: SqlKeyring; created: CreateCredentialParams[]; take: (name: string) => void } {
+	const names = new Set<string>();
+	const created: CreateCredentialParams[] = [];
+	const keyring: SqlKeyring = {
+		list: async () => [...names].map((name) => ({ id: `conn-${name}`, name }) as CredentialRecord),
+		create: async (params) => {
+			if (names.has(params.name)) throw clientRefusal(TAKEN_NAME_TEXT);
+			names.add(params.name);
+			created.push(params);
+			return { id: `conn-${created.length}`, scope: 'user', scopeId: 'u1', scopeName: 'Pat', type: params.type, name: params.name, origin: '', status: 'active' } as CredentialSummary;
+		},
+		allow: async () => { throw new Error('not used'); },
+		credentialType: async () => 'postgres',
+	};
+	return { keyring, created, take: (name) => { names.add(name); } };
+}
+
 /** A keyring that records every create and refuses RECORD_D's. */
 function fakeKeyring(): { keyring: SqlKeyring; created: CreateCredentialParams[] } {
 	const created: CreateCredentialParams[] = [];
@@ -127,15 +181,22 @@ function fakeKeyring(): { keyring: SqlKeyring; created: CreateCredentialParams[]
 	return { keyring, created };
 }
 
-/** A client whose user store holds `stored` and records every write's bytes. */
-function fakeStoreClient(stored: SavedSqlConnection[]): { client: RocketRideClient; writes: string[] } {
+/**
+ * A client whose user store holds `stored` and records the bytes of every
+ * write that landed; while `store.failing` is set, every write fails.
+ */
+function fakeStoreClient(stored: SavedSqlConnection[]): { client: RocketRideClient; writes: string[]; store: { failing: boolean } } {
 	const writes: string[] = [];
+	const store = { failing: false };
 	const client = {
 		fsMkdir: async () => undefined,
 		fsReadJson: async () => JSON.parse(JSON.stringify(stored)),
-		fsWriteJson: async (_path: string, value: unknown) => { writes.push(JSON.stringify(value)); },
+		fsWriteJson: async (_path: string, value: unknown) => {
+			if (store.failing) throw new Error('the store is unavailable');
+			writes.push(JSON.stringify(value));
+		},
 	} as unknown as RocketRideClient;
-	return { client, writes };
+	return { client, writes, store };
 }
 
 /** Every console.log line while a test runs, as text. */
@@ -163,7 +224,7 @@ describe('moving saved passwords into connections', () => {
 		await loadSavedConnections(client);
 		const { keyring, created } = fakeKeyring();
 
-		const failures = await moveAllToConnections(keyring, getSavedConnections(), upsertSavedConnection);
+		const failures = await moveAllToConnections(keyring, getSavedConnections(), replaceSavedConnectionIfUnchanged);
 
 		// The two that failed are named, each with why; the password is masked
 		assert.deepEqual(failures.map((f) => [f.id, f.name]), [[RECORD_B.id, 'Broken'], [RECORD_D.id, 'Echo']]);
@@ -205,7 +266,7 @@ describe('moving saved passwords into connections', () => {
 	it('moves only records that hold a password: pipeline-bound and named records are left as they are', async () => {
 		const { keyring, created } = fakeKeyring();
 		const commits: SavedSqlConnection[] = [];
-		const failures = await moveAllToConnections(keyring, [PIPELINE, NAMED], (conn) => commits.push(conn));
+		const failures = await moveAllToConnections(keyring, [PIPELINE, NAMED], async (_original, conn) => { commits.push(conn); return true; });
 		assert.deepEqual(failures, []);
 		assert.deepEqual(commits, []);
 		assert.deepEqual(created, []);
@@ -219,20 +280,9 @@ describe('moving saved passwords into connections', () => {
 	});
 
 	it('moves a record again after a create whose rewrite was lost: the next free name, never the orphan', async () => {
-		// A keyring whose names are unique per scope, refusing a taken one in the server's own words
-		const names = new Set<string>();
-		const created: CreateCredentialParams[] = [];
-		const keyring: SqlKeyring = {
-			list: async () => [] as CredentialRecord[],
-			create: async (params) => {
-				if (names.has(params.name)) throw new Error(`This scope already has a ${params.type} account named '${params.name}'`);
-				names.add(params.name);
-				created.push(params);
-				return { id: `conn-${created.length}`, scope: 'user', scopeId: 'u1', scopeName: 'Pat', type: params.type, name: params.name, origin: '', status: 'active' } as CredentialSummary;
-			},
-			allow: async () => { throw new Error('not used'); },
-			credentialType: async () => 'postgres',
-		};
+		// A keyring whose names are unique per scope and per type: list shows them, and create refuses a taken one
+		// as the client really receives it (no code or field of its own for a taken name)
+		const { keyring, created } = uniqueNameKeyring();
 
 		// Step 1: the first move creates its connection, and its rewrite never lands (nothing is committed)
 		const lost = await moveRecordToConnection(keyring, RECORD_A);
@@ -240,7 +290,7 @@ describe('moving saved passwords into connections', () => {
 
 		// Step 2: the record still holds its password, so it moves again, under the next free name
 		const moved: SavedSqlConnection[] = [];
-		const failures = await moveAllToConnections(keyring, [RECORD_A], (conn) => moved.push(conn));
+		const failures = await moveAllToConnections(keyring, [RECORD_A], async (_original, conn) => { moved.push(conn); return true; });
 		assert.deepEqual(failures, []);
 		assert.equal(created.length, 2);
 		assert.equal(created[1].name, connectionNameFor(RECORD_A.name, RECORD_A.id, 2));
@@ -252,23 +302,30 @@ describe('moving saved passwords into connections', () => {
 		assert.equal(holdsPassword(rewritten), false);
 	});
 
-	it('retries only a taken name, and only so many times', async () => {
-		// A refusal for any other reason is not retried
+	it('picks the free name from the listing, throws a refusal as it is, and gives up when every name is taken', async () => {
+		// A refusal, whatever its words, is thrown once and never retried: the next move lists again
+		const { keyring, created } = uniqueNameKeyring();
 		let tries = 0;
-		const refusing: SqlKeyring = {
-			list: async () => [] as CredentialRecord[],
-			create: async () => { tries++; throw new Error('the keyring is unavailable'); },
-			allow: async () => { throw new Error('not used'); },
-			credentialType: async () => 'postgres',
-		};
-		await assert.rejects(moveRecordToConnection(refusing, RECORD_A), /unavailable/);
+		const refusing: SqlKeyring = { ...keyring, create: async () => { tries++; throw clientRefusal(TAKEN_NAME_TEXT); } };
+		await assert.rejects(moveRecordToConnection(refusing, RECORD_A), /does not keep the name given/);
 		assert.equal(tries, 1);
 
-		// Every name taken: it gives up after the bound, naming the refusal
-		tries = 0;
-		const full: SqlKeyring = { ...refusing, create: async (params) => { tries++; throw new Error(`This scope already has a postgres account named '${params.name}'`); } };
-		await assert.rejects(moveRecordToConnection(full, RECORD_A), /already has a postgres account named/);
-		assert.equal(tries, 9);
+		// A name another realm took after the listing: this move fails once, and the next takes the next name
+		const racing = uniqueNameKeyring();
+		const raced: SqlKeyring = {
+			...racing.keyring,
+			list: async () => { const rows = await racing.keyring.list(); racing.take(connectionNameFor(RECORD_A.name, RECORD_A.id)); return rows; },
+		};
+		await assert.rejects(moveRecordToConnection(raced, RECORD_A), /does not keep the name given/);
+		const second = await moveRecordToConnection(racing.keyring, RECORD_A);
+		assert.equal(racing.created[racing.created.length - 1].name, connectionNameFor(RECORD_A.name, RECORD_A.id, 2));
+		assert.equal(holdsPassword(second), false);
+
+		// Every name the record may take is already a connection: no create is tried, and the message says what to do
+		for (let attempt = 1; attempt <= 9; attempt++) await keyring.create({ ...CREATE_STUB, name: connectionNameFor(RECORD_A.name, RECORD_A.id, attempt) });
+		const before = created.length;
+		await assert.rejects(moveRecordToConnection(keyring, RECORD_A), /up to -9; delete the unused ones/);
+		assert.equal(created.length, before);
 	});
 
 	it('names a connection in the characters the keyring accepts, within 64', () => {
@@ -285,6 +342,95 @@ describe('moving saved passwords into connections', () => {
 		assert.equal(loginDraftOf(envRef).password, '');
 		assert.deepEqual(loginFromDraft({ host: ' h ', port: '', user: 'u', password: 'p', sslmode: '' }, 'postgres', 'd'), { host: 'h', port: 5432, user: 'u', password: 'p', database: 'd' });
 		assert.throws(() => loginFromDraft({ host: 'h', port: '99999', user: 'u', password: 'p', sslmode: '' }, 'postgres', 'd'), /port/);
+	});
+
+	it('carries an old record\'s CA certificate from the editor\'s draft into the connection it creates', () => {
+		const withCa: DirectConnection = { ...RECORD_A, config: { ...RECORD_A.config, sslmode: 'verify-ca', sslrootcert: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----' } };
+		const draft = loginDraftOf(withCa);
+		assert.equal(draft.sslrootcert, withCa.config.sslrootcert);
+		const login = loginFromDraft(draft, 'postgres', 'shop');
+		assert.equal(login.sslrootcert, withCa.config.sslrootcert);
+		const params = connectionCreateParams('postgres', 'n', login);
+		assert.equal(params.fields?.sslrootcert, withCa.config.sslrootcert);
+		assert.equal(params.fields?.sslmode, 'verify-ca');
+		// A record naming none sends none: the system's certificates apply
+		assert.equal('sslrootcert' in (connectionCreateParams('postgres', 'n', loginFromDraft(loginDraftOf(RECORD_A), 'postgres', 'shop')).fields ?? {}), false);
+	});
+
+	it('counts a record as moved only once its rewrite is written: a failed write is a failure, and the list keeps the stored record', async () => {
+		const { client, writes, store } = fakeStoreClient([RECORD_A]);
+		await loadSavedConnections(client);
+		const { keyring } = fakeKeyring();
+		store.failing = true;
+
+		const failures = await moveAllToConnections(keyring, getSavedConnections(), replaceSavedConnectionIfUnchanged);
+
+		// The record is named, why is said, and the password is not in it
+		assert.deepEqual(failures.map((f) => f.id), [RECORD_A.id]);
+		assert.match(failures[0]!.message, /could not be saved without its password, so they still hold it: the store is unavailable/);
+		assert.ok(!failures[0]!.message.includes(PASSWORD_A));
+
+		// Nothing landed, and the list shows the record as the store holds it, not as moved
+		assert.deepEqual(writes, []);
+		assert.deepEqual(getSavedConnection(RECORD_A.id), RECORD_A);
+		assert.equal(anyHoldsPassword(getSavedConnections()), true);
+
+		// The log never says it moved, and holds no password
+		const log = logged.join('\n');
+		assert.ok(!/moved a saved connection/.test(log), 'the log says a record moved whose write failed');
+		assert.ok(!log.includes(PASSWORD_A));
+	});
+
+	it('makes a store write observable: an upsert rejects when its write fails', async () => {
+		const { client, store } = fakeStoreClient([]);
+		await loadSavedConnections(client);
+		await upsertSavedConnection(NAMED);
+		store.failing = true;
+		await assert.rejects(upsertSavedConnection({ ...NAMED, name: 'Renamed' }), /the store is unavailable/);
+	});
+
+	it('discards a move whose record was edited or deleted meanwhile: the stored record is kept, and nothing is written over it', async () => {
+		// Edited while its connection was being made
+		const edited: DirectConnection = { ...RECORD_A, name: 'Shop DB (renamed)' };
+		const first = fakeStoreClient([RECORD_A]);
+		await loadSavedConnections(first.client);
+		const base = fakeKeyring().keyring;
+		const editing: SqlKeyring = { ...base, create: async (params) => { await upsertSavedConnection(edited); return base.create(params); } };
+		const failures = await moveAllToConnections(editing, getSavedConnections(), replaceSavedConnectionIfUnchanged);
+		assert.deepEqual(failures, [{ id: RECORD_A.id, name: 'Shop DB', message: discardedMoveMessage('Shop DB') }]);
+		assert.match(failures[0]!.message, /^the migration was discarded for Shop DB/);
+		assert.deepEqual(getSavedConnection(RECORD_A.id), edited);
+		assert.ok(first.writes.every((bytes) => !bytes.includes('connectionId')), 'a discarded move was written');
+
+		// Deleted while its connection was being made: it never comes back
+		resetSavedConnections();
+		const second = fakeStoreClient([RECORD_A, NAMED]);
+		await loadSavedConnections(second.client);
+		const deleting: SqlKeyring = { ...base, create: async (params) => { deleteSavedConnection(RECORD_A.id); return base.create(params); } };
+		const gone = await moveAllToConnections(deleting, getSavedConnections(), replaceSavedConnectionIfUnchanged);
+		assert.deepEqual(gone.map((f) => f.message), [discardedMoveMessage('Shop DB')]);
+		assert.equal(getSavedConnection(RECORD_A.id), undefined);
+		assert.ok(!second.writes.at(-1)!.includes(RECORD_A.id), 'a deleted record came back');
+	});
+
+	it('never puts a record in two moves at once, and "Move all" waits while any row move is in flight', () => {
+		const inFlight = new Set<string>();
+		// A row move claims only records holding a password
+		assert.deepEqual(claimMoves([RECORD_A, PIPELINE, NAMED], inFlight, false).map((c) => c.id), [RECORD_A.id]);
+		// A second move of the same record claims nothing
+		assert.deepEqual(claimMoves([RECORD_A], inFlight, false), []);
+		// "Move all" claims nothing while the row move is in flight
+		assert.deepEqual(claimMoves([RECORD_A, RECORD_C], inFlight, true), []);
+		// Once it ends, "Move all" claims every record holding a password
+		inFlight.clear();
+		assert.deepEqual(claimMoves([RECORD_A, PIPELINE, RECORD_C], inFlight, true).map((c) => c.id), [RECORD_A.id, RECORD_C.id]);
+		assert.deepEqual([...inFlight], [RECORD_A.id, RECORD_C.id]);
+	});
+
+	it('offers only connections that allow write, which every database node asks for', () => {
+		assert.equal(allowsWrite({ scopes: ['write', 'shop'] }), true);
+		assert.equal(allowsWrite({ scopes: ['read', 'shop'] }), false);
+		assert.equal(allowsWrite({ scopes: [] }), false);
 	});
 });
 
@@ -321,9 +467,10 @@ describe('needs a connection', () => {
 // =============================================================================
 
 describe('the temp pipeline\'s connection choice', () => {
-	/** A client that records `choose` and `use` in the order they are made. */
+	/** A client that records `choose`, `use` and `terminate` in the order they are made; each start answers a new control id. */
 	function recordingClient(): { client: RocketRideClient; calls: Array<[string, unknown]> } {
 		const calls: Array<[string, unknown]> = [];
+		let started = 0;
 		const client = {
 			credentials: {
 				choose: async (agentKey: string, nodeId: string, changes: unknown) => {
@@ -333,12 +480,53 @@ describe('the temp pipeline\'s connection choice', () => {
 			},
 			use: async (spec: unknown) => {
 				calls.push(['use', spec]);
-				return { token: 'ctl-1' };
+				return { token: `ctl-${++started}` };
 			},
-			terminate: async () => undefined,
+			terminate: async (address: string) => { calls.push(['terminate', address]); },
 		} as unknown as RocketRideClient;
 		return { client, calls };
 	}
+
+	it('refuses a revival once the record is deleted or no longer direct, never starting from the copy it was opened with', async () => {
+		const conn: DirectConnection = { id: 'c11', name: 'Gone', mode: 'direct', provider: 'db_postgres', config: { database: 'g' }, connectionId: 'conn-k1' };
+		await loadSavedConnections(fakeStoreClient([conn]).client);
+		const { client, calls } = recordingClient();
+		const endpoint = await resolveEndpoint(client, conn);
+		const revive = revivalFor(endpoint.key)!;
+
+		// Deleted: refused, nothing chosen or started
+		deleteSavedConnection(conn.id);
+		await assert.rejects(revive(), /Gone was deleted or is no longer a direct connection/);
+
+		// The id now names a pipeline-bound record: refused too
+		await upsertSavedConnection({ ...PIPELINE, id: conn.id });
+		await assert.rejects(revive(), /no longer a direct connection/);
+		assert.deepEqual(calls.map(([name]) => name), ['choose', 'use']);
+		await releaseDirectEndpoint(client, endpoint.key);
+	});
+
+	it('stops a live temp pipeline started with the previous connection before reopening the record with its new one', async () => {
+		const conn: DirectConnection = { id: 'c12', name: 'Switch', mode: 'direct', provider: 'db_postgres', config: { database: 's' }, connectionId: 'conn-k1' };
+		await loadSavedConnections(fakeStoreClient([conn]).client);
+		const { client, calls } = recordingClient();
+
+		// Opened twice with the same connection: the live control is attached to, never stopped
+		const endpoint = await resolveEndpoint(client, conn);
+		await resolveEndpoint(client, conn);
+		assert.deepEqual(calls.map(([name]) => name), ['choose', 'use', 'choose', 'use']);
+
+		// The record now names another connection: the live control is stopped before the new choice and start
+		await upsertSavedConnection({ ...conn, connectionId: 'conn-k2' });
+		await resolveEndpoint(client, getSavedConnection(conn.id)!);
+		assert.deepEqual(calls.slice(4).map(([name]) => name), ['terminate', 'choose', 'use']);
+		assert.equal(calls[4]![1], 'ctl-2');
+		assert.deepEqual((calls[5]![1] as { changes: unknown }).changes, [{ level: { kind: 'user' }, connectionId: 'conn-k2' }]);
+
+		// A revival with the connection unchanged stops nothing
+		await revivalFor(endpoint.key)!();
+		assert.deepEqual(calls.slice(7).map(([name]) => name), ['choose', 'use']);
+		for (let held = 0; held < 3; held++) await releaseDirectEndpoint(client, endpoint.key);
+	});
 
 	it('chooses the record\'s connection under dev:<project id> for <provider>_1, before the pipeline starts', async () => {
 		const { client, calls } = recordingClient();

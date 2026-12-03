@@ -23,12 +23,13 @@
 // SESSION — tool calls by address, and the revival retry of direct connections
 // =============================================================================
 
-import { describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { RocketRideClient } from 'shell';
 import type { DirectConnection, SqlEndpoint } from '../src/connect';
 import { createSqlSession } from '../src/connect/session';
 import { resolveEndpoint, setDirectAppId } from '../src/connect/resolver';
+import { applySavedConnections, resetSavedConnections } from '../src/connect/savedConnections';
 
 // =============================================================================
 // FAKES
@@ -67,6 +68,12 @@ const DIRECT: DirectConnection = {
 	provider: 'db_mysql',
 	config: { host: 'localhost' },
 };
+
+// A revival starts the record as the realm's list holds it now, and refuses
+// one the list no longer holds: the realm resolving a direct connection
+// holds its record, so these tests do too.
+before(() => applySavedConnections([DIRECT]));
+after(() => resetSavedConnections());
 
 /**
  * Build a fake client whose `tool()` answers through `behave` and whose

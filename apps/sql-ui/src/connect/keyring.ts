@@ -72,14 +72,17 @@ const CONNECTION_NAME_MAX = 64;
 const MASK = '***';
 
 /**
- * The names a create tries before it gives up: the record's own, then
- * `-2` up to this. A connection made for a record whose rewrite never
- * landed keeps the record's name, so the next move takes the next one.
+ * The names a create may take: the record's own, then `-2` up to this. A
+ * connection made for a record whose rewrite never landed keeps the
+ * record's name, so the next move takes the next free one.
+ *
+ * The free name is found by listing the person's connections, never by
+ * reading a refusal: a taken name reaches the client with no code or field
+ * of its own on either server (TASK_INVALID_ARGUMENT, the command's own
+ * words; on the hosted keyring not even a name), so no wording can be
+ * relied on.
  */
 const MAX_NAME_ATTEMPTS = 9;
-
-/** The keyring's refusal of a name its scope already holds, in either server's words. */
-const NAME_TAKEN = /already has an? .*account named/i;
 
 /** The sidebar banner's words while any direct record still holds a password. */
 export const MOVE_BANNER_TEXT = 'Saved passwords here are stored in your workspace settings. Move them into connections, which keep them encrypted.';
@@ -159,6 +162,12 @@ export interface LoginDraft {
 	password: string;
 	/** The TLS mode ('' for the type's default). */
 	sslmode: string;
+	/**
+	 * The CA certificate an old record named, carried into the connection
+	 * as it was; absent for one that trusts the system's certificates. The
+	 * editor has no field for it.
+	 */
+	sslrootcert?: string;
 }
 
 /** What a moved record's connection is made from. */
@@ -345,12 +354,14 @@ export function connectionNameFor(recordName: string, recordId: string, attempt 
 }
 
 /**
- * Creates a record's connection under the record's name, or, when the
- * person already has a connection of that name, under the next free one
- * (`-2`, `-3` …). That happens when an earlier create succeeded and its
+ * Creates a record's connection under the first name the person does not
+ * already have among their connections of the type: the record's own, then
+ * `-2`, `-3` … A name is taken when an earlier create succeeded and its
  * record's rewrite never landed (the store write failed, the tab closed, two
  * realms raced). The existing connection is never reused: its password
- * cannot be compared with the record's.
+ * cannot be compared with the record's. A refusal is thrown as it is: should
+ * another realm take the name between the listing and the create, this move
+ * fails once and the next one lists again.
  *
  * @param keyring - The keyring calls.
  * @param type - The credential type.
@@ -358,18 +369,18 @@ export function connectionNameFor(recordName: string, recordId: string, attempt 
  * @param recordId - The record's id.
  * @param login - What the connection is made from.
  * @returns The new connection's summary.
- * @throws What the keyring refused other than a taken name, or a taken name
- *         on every try.
+ * @throws What the keyring refused, or when every name the record may take is taken.
  */
 export async function createRecordConnection(keyring: SqlKeyring, type: string, recordName: string, recordId: string, login: RecordLogin): Promise<CredentialSummary> {
-	for (let attempt = 1; ; attempt++) {
-		try {
-			return await keyring.create(connectionCreateParams(type, connectionNameFor(recordName, recordId, attempt), login));
-		} catch (err) {
-			// Only a taken name moves on to the next one, and only so many times
-			if (!NAME_TAKEN.test(messageOf(err)) || attempt >= MAX_NAME_ATTEMPTS) throw err;
-		}
+	// Step 1: the names the person's connections of this type already hold
+	const taken = new Set((await keyring.list(type)).map((row) => row.name));
+
+	// Step 2: the first free one, then the create
+	for (let attempt = 1; attempt <= MAX_NAME_ATTEMPTS; attempt++) {
+		const name = connectionNameFor(recordName, recordId, attempt);
+		if (!taken.has(name)) return keyring.create(connectionCreateParams(type, name, login));
 	}
+	throw new Error(`you already have connections named for this record up to -${MAX_NAME_ATTEMPTS}; delete the unused ones and move it again`);
 }
 
 /**
@@ -444,7 +455,8 @@ export function recordLoginOf(conn: DirectConnection, type: string): RecordLogin
  * The editor's starting fields for a new connection: a record that still
  * holds its old login starts from it, so saving moves it; any other record
  * starts empty. An environment reference is not carried as a password: the
- * editor cannot resolve it, so the person types the password.
+ * editor cannot resolve it, so the person types the password. The record's
+ * CA certificate rides along when it names one.
  *
  * @param conn - The record being edited, or null for a new one.
  * @returns The draft.
@@ -452,7 +464,8 @@ export function recordLoginOf(conn: DirectConnection, type: string): RecordLogin
 export function loginDraftOf(conn: SavedSqlConnection | null): LoginDraft {
 	if (conn?.mode !== 'direct') return { host: '', port: '', user: '', password: '', sslmode: '' };
 	const text = (name: string): string => textOf(readConfigField(conn.config, name));
-	return { host: text('host'), port: text('port'), user: text('user'), password: passwordOf(conn) ?? '', sslmode: text('sslmode') };
+	const sslrootcert = text('sslrootcert');
+	return { host: text('host'), port: text('port'), user: text('user'), password: passwordOf(conn) ?? '', sslmode: text('sslmode'), ...(sslrootcert ? { sslrootcert } : {}) };
 }
 
 /**
@@ -480,7 +493,21 @@ export function loginFromDraft(draft: LoginDraft, type: string, database: string
 		throw new Error('Enter the port the database server listens on.');
 	}
 	const sslmode = draft.sslmode.trim();
-	return { host, port, user, password: draft.password, database, ...(sslmode ? { sslmode } : {}) };
+	const sslrootcert = draft.sslrootcert?.trim() ?? '';
+	return { host, port, user, password: draft.password, database, ...(sslmode ? { sslmode } : {}), ...(sslrootcert ? { sslrootcert } : {}) };
+}
+
+/**
+ * Whether a connection allows the write tier every database node asks its
+ * connection for. One that does not cannot be named by a direct record,
+ * and this app never grants it: that changes what the connection may do,
+ * which is its owner's decision.
+ *
+ * @param row - One of the person's connections.
+ * @returns True when its scopes include `write`.
+ */
+export function allowsWrite(row: Pick<CredentialRecord, 'scopes'>): boolean {
+	return (row.scopes ?? []).includes(WRITE_SCOPE);
 }
 
 /**
@@ -568,23 +595,74 @@ export async function moveRecordToConnection(keyring: SqlKeyring, conn: DirectCo
 }
 
 /**
+ * Writes one moved record to the store, durably, over the record the move
+ * began from (savedConnections.replaceSavedConnectionIfUnchanged).
+ *
+ * @param original - The record as it was when the move began.
+ * @param moved - Its rewrite.
+ * @returns True once written; false when the stored record changed or is
+ *          gone since the move began, with nothing written.
+ * @throws When the write failed.
+ */
+export type MoveCommit = (original: DirectConnection, moved: DirectConnection) => Promise<boolean>;
+
+/**
+ * What a record whose move was discarded reads as: it changed or went away
+ * while its connection was being made, so its stored record is kept.
+ *
+ * @param name - The record's name.
+ * @returns The message.
+ */
+export function discardedMoveMessage(name: string): string {
+	return `the migration was discarded for ${name}, because it was changed or deleted while it moved; its stored settings are kept`;
+}
+
+/**
+ * Claims records for a move, so no record is in two moves at once: the
+ * records holding a password that no move in flight holds, their ids added
+ * to `inFlight`. "Move all" claims nothing while any move is in flight.
+ *
+ * @param records - The records asked for.
+ * @param inFlight - The ids of the records moving now; the claimed ones are added.
+ * @param all - True for "Move all".
+ * @returns The records this move may take.
+ */
+export function claimMoves(records: readonly SavedSqlConnection[], inFlight: Set<string>, all: boolean): SavedSqlConnection[] {
+	if (all && inFlight.size > 0) return [];
+	const claimed = records.filter((conn) => holdsPassword(conn) && !inFlight.has(conn.id));
+	claimed.forEach((conn) => inFlight.add(conn.id));
+	return claimed;
+}
+
+/**
  * Moves every record that holds a password, one at a time, each its own
  * create-and-rewrite: a record that fails is named in the result and the
- * others go on. Each moved record is committed as soon as it is rewritten.
+ * others go on. A record counts as moved only once its rewrite is written;
+ * a failed write, or a record changed or deleted meanwhile, is a failure.
  *
  * @param keyring - The keyring calls.
  * @param list - The saved connections.
- * @param commit - Writes one rewritten record to the store.
+ * @param commit - Writes one rewritten record to the store, durably.
  * @returns The records that could not be moved, in list order.
  */
-export async function moveAllToConnections(keyring: SqlKeyring, list: readonly SavedSqlConnection[], commit: (conn: SavedSqlConnection) => void): Promise<MoveFailure[]> {
+export async function moveAllToConnections(keyring: SqlKeyring, list: readonly SavedSqlConnection[], commit: MoveCommit): Promise<MoveFailure[]> {
 	const failures: MoveFailure[] = [];
 	for (const conn of list) {
 		// Only a direct record still holding a password moves
 		if (conn.mode !== 'direct' || !holdsPassword(conn)) continue;
 		try {
-			// Its create and its rewrite, then the commit that drops the password
-			commit(await moveRecordToConnection(keyring, conn));
+			// Step 1: its create and its rewrite
+			const moved = await moveRecordToConnection(keyring, conn);
+
+			// Step 2: the rewrite written over the record the move began
+			// from; it counts only once the write landed
+			let written: boolean;
+			try {
+				written = await commit(conn, moved);
+			} catch (err) {
+				throw new Error(masked(`its connection was made, but your workspace settings could not be saved without its password, so they still hold it: ${messageOf(err)}`, passwordOf(conn)));
+			}
+			if (!written) throw new Error(discardedMoveMessage(conn.name));
 			console.log('[sql-ui] moved a saved connection into a keyring connection', conn.id, conn.name);
 		} catch (err) {
 			// One failure is named and leaves every other record alone

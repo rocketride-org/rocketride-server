@@ -154,6 +154,13 @@ const addresses = new Map<string, string>();
 const revivals = new Map<string, () => Promise<void>>();
 /** Direct endpoint key -> open documents holding it. */
 const holders = new Map<string, number>();
+/**
+ * Direct endpoint key -> the keyring connection its live temp pipeline was
+ * started with. A live control keeps the credentials it resolved when it
+ * started, so a start for a record now naming another connection stops it
+ * first instead of attaching to it.
+ */
+const startedWith = new Map<string, string | undefined>();
 
 /**
  * The revival procedure of a direct endpoint, when one is registered.
@@ -255,21 +262,42 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 	// apps restarts the same connection, so it stays attributed to the app
 	// that opened it.
 	const appId = activeAppId;
-	const start = async (): Promise<void> => {
+	const start = async (revival: boolean): Promise<void> => {
 		// Step 1: the record as it is NOW. A revival after the record was
 		// edited or moved into a connection starts with its current config and
-		// connection, never the copy this endpoint was first opened with.
+		// connection, never the copy this endpoint was first opened with; a
+		// revival of a record deleted or no longer direct is refused. The
+		// first start may use the record it was handed: a just-saved record
+		// can be opened before its commit reaches this realm's list.
 		const current = getSavedConnection(conn.id);
+		if (revival && current?.mode !== 'direct') {
+			throw new Error(`${conn.name} was deleted or is no longer a direct connection, so it is not started again`);
+		}
 		const record = current?.mode === 'direct' ? current : conn;
 
-		// Step 2: the record's connection, chosen for the node before the run
+		// Step 2: a live control started with another connection is stopped,
+		// so this start resolves the record's connection instead of
+		// attaching to one still holding the previous connection's login
+		const live = addresses.get(key);
+		if (live && startedWith.get(key) !== record.connectionId) {
+			addresses.delete(key);
+			startedWith.delete(key);
+			try {
+				await client.terminate(live);
+			} catch (err) {
+				// An idle ttl may have ended it already
+				console.log('[sql-ui] could not stop a temp pipeline started with the previous connection', key, err);
+			}
+		}
+
+		// Step 3: the record's connection, chosen for the node before the run
 		// reads its choices. A record naming none starts without a choice, and
 		// the server refuses the run with TASK_AUTH_REQUIRED.
 		if (record.connectionId) {
 			await client.credentials.choose(directAgentKey(record), nodeId, [{ level: { kind: 'user' }, connectionId: record.connectionId }]);
 		}
 
-		// Step 3: the temp pipeline, its node config without any login field
+		// Step 4: the temp pipeline, its node config without any login field
 		// an old record may still hold
 		const started = await client.use({
 			pipeline: {
@@ -288,9 +316,10 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 		// The token slot carries the control id (C.22); the direct endpoint's
 		// "address" is that id, since tool() sends it in the same slot.
 		addresses.set(key, started.token);
+		startedWith.set(key, record.connectionId);
 	};
-	await start();
-	revivals.set(key, start);
+	await start(false);
+	revivals.set(key, () => start(true));
 	holders.set(key, (holders.get(key) ?? 0) + 1);
 	return endpointForConnection(conn);
 }
@@ -311,6 +340,7 @@ export async function releaseDirectEndpoint(client: RocketRideClient, endpointKe
 	}
 	holders.delete(endpointKey);
 	revivals.delete(endpointKey);
+	startedWith.delete(endpointKey);
 	const address = addresses.get(endpointKey);
 	addresses.delete(endpointKey);
 	if (!address) return;

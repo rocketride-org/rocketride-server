@@ -37,8 +37,10 @@
 // resolves. The node holds no login: the record names a keyring connection
 // of the node's credential type, one of the person's own picked here or a
 // new one created from the host, port, user and password typed here (scope
-// user, allowing the write tier and the record's database). A picked
-// connection that does not allow the database is allowed it first. Save
+// user, allowing the write tier and the record's database). Only a
+// connection that allows the write tier can be picked: this editor never
+// grants it. A picked connection that does not allow the database is
+// allowed it first. Save
 // validates the single component server-side before persisting, and the
 // record stores no secret.
 // =============================================================================
@@ -52,7 +54,7 @@ import { PipePicker } from 'shared/components/pipe-picker';
 import type { IPipeChoice } from 'shared/components/pipe-picker';
 import {
 	DATABASE_CLASS_TYPE,
-	createRecordConnection, credentialTypeOfService, endpointFromChoice, holdsPassword, loginDraftOf, loginFromDraft,
+	allowsWrite, createRecordConnection, credentialTypeOfService, endpointFromChoice, holdsPassword, loginDraftOf, loginFromDraft,
 	newConnectionId, readConfigField, upsertSavedConnection, withoutLogin,
 } from '../connect';
 import { useSqlEnv } from '../sqlEnv';
@@ -348,8 +350,13 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 	const [ownConnections, setOwnConnections] = useState<CredentialRecord[] | null>(null);
 	const [listError, setListError] = useState('');
 	const [choice, setChoice] = useState<string>(editing?.mode === 'direct' && editing.connectionId ? editing.connectionId : NEW_CONNECTION);
-	// A connection the edited record named that is no longer listed.
-	const [missingConnection, setMissingConnection] = useState(false);
+	// Why the connection the edited record named cannot be kept: it is no
+	// longer listed, or it does not allow the write tier the node asks for.
+	const [namedUnusable, setNamedUnusable] = useState<'missing' | 'read-only' | null>(null);
+	// Only connections allowing `write` can be named; the others are listed
+	// by name in a note, never granted it here.
+	const writable = useMemo(() => ownConnections?.filter(allowsWrite) ?? null, [ownConnections]);
+	const readOnly = useMemo(() => ownConnections?.filter((row) => !allowsWrite(row)) ?? [], [ownConnections]);
 	// A record that still holds its old login starts the new connection from
 	// it, so saving moves the password out of the workspace settings.
 	const [login, setLogin] = useState<LoginDraft>(() => loginDraftOf(editing));
@@ -407,11 +414,14 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 			}
 			if (!alive) return;
 			setOwnConnections(rows);
-			// A named connection no longer listed was deleted: say so, and
-			// fall back to creating one
+			// A named connection no longer listed was deleted, and one that
+			// does not allow write cannot serve the node: say which, and fall
+			// back to creating one
 			setChoice((current) => {
-				if (current === NEW_CONNECTION || rows.some((row) => row.id === current)) return current;
-				setMissingConnection(true);
+				if (current === NEW_CONNECTION) return current;
+				const named = rows.find((row) => row.id === current);
+				if (named && allowsWrite(named)) return current;
+				setNamedUnusable(named ? 'read-only' : 'missing');
 				return NEW_CONNECTION;
 			});
 		})();
@@ -495,8 +505,8 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 				const created = await createRecordConnection(keyring, credentialType, recordName, recordId, loginFromDraft(login, credentialType, database));
 				connectionId = created.id;
 			} else {
-				const picked = ownConnections?.find((row) => row.id === choice);
-				if (!picked) throw new Error('Choose a connection, or create a new one.');
+				const picked = writable?.find((row) => row.id === choice);
+				if (!picked) throw new Error('Choose a connection that allows write, or create a new one.');
 				if (!picked.scopes.includes(database)) await keyring.allow(picked.id, [...picked.scopes, database]);
 				connectionId = picked.id;
 			}
@@ -518,7 +528,7 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 		} finally {
 			setSaving(false);
 		}
-	}, [provider, env, name, editing, commit, onClose, onSaved, providerTitle, service, credentialType, choice, login, ownConnections]);
+	}, [provider, env, name, editing, commit, onClose, onSaved, providerTitle, service, credentialType, choice, login, writable]);
 
 	/** Footer Save — routes to the active path. */
 	const handleSave = useCallback(() => {
@@ -538,7 +548,7 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 		setProvider(p);
 		setConfig({});
 		setChoice(NEW_CONNECTION);
-		setMissingConnection(false);
+		setNamedUnusable(null);
 	}, []);
 
 	// No list-readiness gate here: commits run in (or are queued for) the
@@ -648,19 +658,21 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 							<span style={styles.fieldLabel}>Connection</span>
 							<span style={styles.fieldHint}>The server, user and password live in a connection, which keeps them encrypted. This record names it and stores no password.</span>
 							{!credentialType && <div style={styles.bannerWrap}><Banner variant="error">{providerTitle(provider)} declares no connection type, so it cannot log in.</Banner></div>}
-							{missingConnection && <div style={styles.bannerWrap}><Banner variant="warning">The connection this record named no longer exists. Choose another, or create a new one.</Banner></div>}
+							{namedUnusable === 'missing' && <div style={styles.bannerWrap}><Banner variant="warning">The connection this record named no longer exists. Choose another, or create a new one.</Banner></div>}
+							{namedUnusable === 'read-only' && <div style={styles.bannerWrap}><Banner variant="warning">The connection this record named does not allow write, which this database node needs. Choose another, or create a new one.</Banner></div>}
 							{editingHoldsPassword && <div style={styles.bannerWrap}><Banner variant="warning">This record's password is saved in your workspace settings. Saving creates a connection from it and removes it from there.</Banner></div>}
 							{listError && <div style={styles.bannerWrap}><Banner variant="error">Could not read your connections: {listError}</Banner></div>}
 							{credentialType && ownConnections === null && <div style={styles.listEmpty}>Loading your connections…</div>}
-							{ownConnections !== null && (
+							{writable !== null && (
 								<ToggleGroup
 									wrap
-									options={[...ownConnections.map((row) => ({ id: row.id, label: row.name })), { id: NEW_CONNECTION, label: 'New connection' }]}
+									options={[...writable.map((row) => ({ id: row.id, label: row.name })), { id: NEW_CONNECTION, label: 'New connection' }]}
 									value={choice}
 									onChange={setChoice}
 									disabled={saving}
 								/>
 							)}
+							{readOnly.length > 0 && <span style={styles.fieldHint}>Not offered, because they do not allow write, which this database node needs: {readOnly.map((row) => row.name).join(', ')}.</span>}
 							{ownConnections !== null && choice === NEW_CONNECTION && (
 								<div style={styles.loginFields}>
 									<PropertyField id="sql-conn-host" title="Host" required>

@@ -45,13 +45,13 @@ export { createSqlSession, probeSqlEndpoint } from './session';
 export {
 	loadSavedConnections, resetSavedConnections, useSavedConnections, useSavedConnectionsStatus,
 	upsertSavedConnection, newConnectionId, deleteSavedConnection, getSavedConnection,
-	applySavedConnections, subscribeSavedConnections, getSavedConnections, getSavedConnectionsStatus,
+	applySavedConnections, subscribeSavedConnections, getSavedConnections, getSavedConnectionsStatus, replaceSavedConnectionIfUnchanged,
 } from './savedConnections';
 export type { SavedSqlConnection, PipelineBoundConnection, DirectConnection, SavedConnectionsStatus } from './savedConnections';
 export {
-	MOVE_BANNER_TEXT, MOVE_ONE_LABEL, anyHoldsPassword, holdsPassword, connectionNeed, connectionNameFor, connectionCreateParams, createRecordConnection,
-	credentialTypeOfService, keyringFromClient, loginDraftOf, loginFromDraft, moveAllToConnections, moveRecordToConnection, readConfigField,
+	MOVE_BANNER_TEXT, MOVE_ONE_LABEL, allowsWrite, anyHoldsPassword, claimMoves, holdsPassword, connectionNeed, connectionNameFor, connectionCreateParams, createRecordConnection,
+	credentialTypeOfService, discardedMoveMessage, keyringFromClient, loginDraftOf, loginFromDraft, moveAllToConnections, moveRecordToConnection, readConfigField,
 	recordLoginOf, refreshListedConnections, useListedConnectionIds, withoutLogin,
 } from './keyring';
-export type { ConnectionNeed, LoginDraft, MoveFailure, RecordLogin, SqlKeyring } from './keyring';
+export type { ConnectionNeed, LoginDraft, MoveCommit, MoveFailure, RecordLogin, SqlKeyring } from './keyring';
 export { resolveEndpoint, setDirectAppId, endpointForConnection, endpointForOpenTool, releaseDirectEndpoint, endpointKeyForConnection, isDirectEndpointKey } from './resolver';
