@@ -46,6 +46,7 @@ from ai.egress.rules import (
     path_ambiguity,
     pattern_grammar,
     query_pairs,
+    trimmed,
     reversed_range,
     scopes_alternation,
     target_refusal,
@@ -638,6 +639,48 @@ def test_s3_refuses_a_copy_an_open_object_a_lock_and_a_restore(method, path, que
 )
 def test_azure_blob_refuses_an_immutability_policy_and_a_legal_hold(method, path, query, headers):
     assert not _permits(AZURE_BLOB, method, path, targets=('photos',), headers=_headers(**headers), query=query)
+
+
+@pytest.mark.parametrize(
+    'query',
+    [
+        'comp=legalhold%20',
+        'comp=%20legalhold',
+        'comp=legalhold%C2%A0',
+        'comp=legalhold%C2%85',
+        'comp=legalhold%E2%80%8B',
+        'comp=%EF%BB%BFlegalhold',
+        'comp=legalhold%E3%80%80%20',
+        'comp%20=legalhold',
+        'comp%C2%A0=immutabilityPolicies',
+    ],
+)
+def test_azure_blobs_deny_reads_a_query_value_or_name_as_a_server_that_trims_it_does(query):
+    # R338: none is a control character, so R316 lets each through to the rules; a server that
+    # trims reads each as comp=legalhold or comp=immutabilityPolicies, which deny[3] refuses
+    assert not _permits(AZURE_BLOB, PUT, '/photos/a.jpg', targets=('photos',), query=query)
+
+
+def test_a_trimmed_spelling_is_denied_and_never_allowed():
+    rules = _rules(
+        allow=[{'url': '^/', 'query': {'restype': '^container$'}}],
+        deny=[{'queryNames': '^(acl)$'}, {'query': {'comp': '^legalhold$'}}],
+    )
+    # a deny reads the name and the value trimmed
+    assert not _permits(rules, GET, '/c', query='restype=container&acl%20')
+    assert not _permits(rules, GET, '/c', query='restype=container&comp=legalhold%C2%A0')
+    # an allow reads them as sent: a spelling that trims to an allowed value is not allowed
+    assert _permits(rules, GET, '/c', query='restype=container')
+    assert not _permits(rules, GET, '/c', query='restype=container%20')
+    # a value that only holds a space inside is no trimmed spelling
+    assert _permits(rules, GET, '/c', query='restype=container&comp=legal%20hold')
+
+
+def test_trimmed_takes_whitespace_zero_width_spaces_and_byte_order_marks_from_both_ends():
+    assert trimmed(' a b\u00a0') == 'a b'
+    assert trimmed('\u200b\ufeff\u0085a\u3000\u200b') == 'a'
+    assert trimmed('a\u200bb') == 'a\u200bb'
+    assert trimmed('') == ''
 
 
 MICROSOFT = _shared_rules('microsoft')
