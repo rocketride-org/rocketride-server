@@ -21,6 +21,8 @@
 // SOFTWARE.
 // =============================================================================
 
+#pragma once
+
 namespace ap::file::snap {
 
 class LvmClient {};
