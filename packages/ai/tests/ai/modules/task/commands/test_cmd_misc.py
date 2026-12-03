@@ -2251,6 +2251,46 @@ async def test_on_rrext_validate_of_an_apps_own_pipe_refuses_a_session_replaced_
 
 
 @pytest.mark.asyncio
+async def test_on_rrext_validate_of_an_apps_own_pipe_never_answers_a_session_replaced_after_it_loaded(monkeypatch):
+    """A session replaced during a later await (the merged environment) gets no reply carrying the app's pipe."""
+    from ai.account import account
+    from ai.modules.task.task_control import AppPipeRef
+
+    recorded = []
+    component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {}}
+    loaded = {'project_id': 'docBrain', 'source': 'qdrant_1', 'components': [component]}
+    conn = _validate_conn(monkeypatch, env={})
+    conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
+
+    async def record(org_id, key, nodes, user_id=None):
+        recorded.append((org_id, key, user_id))
+
+    async def check(components, **kwargs):
+        return task_credentials.CredentialCheck()
+
+    async def resolve(c, args):
+        return copy.deepcopy(loaded), AppPipeRef('store.viewer', 3, 'pipelines/doc.pipe', 'docBrain')
+
+    async def merged_then_replaced(user_id, org_id, team_id):
+        # A second auth on the same connection after the pipe loaded
+        conn._account_info = SimpleNamespace(userId='user-2', devTeam='team-9', organization={'id': 'org-2'})
+        return {}
+
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})
+    monkeypatch.setattr(cmd_misc, 'record_requirements', record)
+    monkeypatch.setattr(cmd_misc, 'check_credentials', check)
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline: [{'node_id': 'qdrant_1'}])
+    monkeypatch.setattr(cmd_misc, 'resolve_app_pipe', resolve)
+    monkeypatch.setattr(account, 'get_merged_env', merged_then_replaced)
+    app = {'appId': 'store.viewer', 'pipe': 'pipelines/doc.pipe', 'version': 3}
+
+    with pytest.raises(PermissionError, match='session changed'):
+        await MiscCommands.on_rrext_validate(conn, {'arguments': {'app': app}})
+    # Nothing was recorded for either session either
+    assert recorded == []
+
+
+@pytest.mark.asyncio
 async def test_on_rrext_validate_of_an_apps_own_pipe_checks_and_records_under_the_apps_key(monkeypatch):
     """validate({app}) loads the pipe as a by-reference run does (R252) and keeps its requirements under app:<appId>/<project_id>."""
     from ai.modules.task import app_pipe

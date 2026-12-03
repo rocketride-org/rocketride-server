@@ -31,11 +31,16 @@ Usage:
     from chat_pipeline import connect_chat_llm, disconnect_chat_llm, get_chat_pipeline
 
     # The LLM node runs on a keyring connection made from the env key, chosen
-    # under the run's key (a token override is the run's project id)
+    # under the run's key (a token override is the run's project id). The
+    # setup stays outside the try (it removes its own connection when it
+    # fails); everything after it is inside, so a run that fails still
+    # removes the connection from the developer's keyring
     connection = await connect_chat_llm(client, token_override)
-    result = await client.use(pipeline=get_chat_pipeline(), token=token_override)
-    ...
-    await disconnect_chat_llm(client, connection)
+    try:
+        result = await client.use(pipeline=get_chat_pipeline(), token=token_override)
+        ...
+    finally:
+        await disconnect_chat_llm(client, connection)
 """
 
 import os

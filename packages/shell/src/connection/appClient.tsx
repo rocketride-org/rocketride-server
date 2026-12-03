@@ -120,7 +120,9 @@ export function stampableAppId(appId: string): string | null {
 /**
  * The options with the app added. A spec call that sets no `appId` gets the
  * app's id; a call naming the app's own pipe (`app`) gets the app's id and the
- * version the shell loaded in `app`, for the members it leaves out. A call's
+ * version the shell loaded in `app`, for the members it leaves out (the
+ * version only when the call names this app, or none: another app's version
+ * is never this scope's). A call's
  * own members win, and a name call (`submit({ name })`) is left alone: its
  * usage belongs to the named publication, and the server would list the id in
  * `ignored`.
@@ -132,7 +134,9 @@ export function stampableAppId(appId: string): string | null {
 function stamped<T extends ISpecOptions>(options: T | undefined, app: StampedApp): T | undefined {
 	if (!options) return options;
 	if (options.app !== undefined) {
-		const { appId = app.appId, version = app.version } = options.app;
+		// The scope's version is ITS app's: a call naming another app takes none from it
+		const appId = options.app.appId ?? app.appId;
+		const version = options.app.version ?? (appId === app.appId ? app.version : undefined);
 		return { ...options, app: { ...options.app, appId, version } };
 	}
 	if (options.appId !== undefined) return options;
@@ -141,8 +145,9 @@ function stamped<T extends ISpecOptions>(options: T | undefined, app: StampedApp
 }
 
 /**
- * Why a call naming the app's own pipe cannot be sent: neither the call nor the
- * scope names a version. The scope has none when the app's running code came
+ * Why a call naming an app pipe cannot be sent: the call names no version, and
+ * either it names another app (whose version this scope does not know) or the
+ * scope has none. The scope has none when the app's running code came
  * from no registry version (a local or dev build), and a by-reference run
  * loads exactly one version's pipe, so the call is refused here, before any
  * request, and never sent with a guessed version nor as a pipeline body.
@@ -152,7 +157,13 @@ function stamped<T extends ISpecOptions>(options: T | undefined, app: StampedApp
  * @returns The refusal, or null when the call may go.
  */
 function unversionedAppPipe(options: ISpecOptions | undefined, app: StampedApp): Error | null {
-	if (options?.app === undefined || options.app.version !== undefined || app.version !== undefined) return null;
+	if (options?.app === undefined || options.app.version !== undefined) return null;
+	const named = options.app.appId ?? app.appId;
+	// Another app's pipe: this scope's version is not its version
+	if (named !== app.appId) {
+		return new Error(`A by-reference call for ${named}'s pipe ${options.app.pipe} from ${app.appId} names no version: pass app.version for ${named}`);
+	}
+	if (app.version !== undefined) return null;
 	return new Error(
 		`${app.appId} is running code that came from no registry version (a local or dev build), so it cannot run its own pipe ` +
 			`${options.app.pipe} by reference: deploy the app and open a deployed version, or pass app.version explicitly`,

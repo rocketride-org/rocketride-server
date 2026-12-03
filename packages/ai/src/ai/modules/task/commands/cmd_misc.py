@@ -653,6 +653,13 @@ class MiscCommands(DAPConn):
                 data = dict(data)
                 data['warnings'] = list(data.get('warnings') or []) + credentials.warnings
 
+            # An app's own pipe (R252) goes back only to the session it was
+            # loaded for: one replaced during any await since the load (the
+            # environment, the keyring, the requirements) is refused here,
+            # after the last await, so the reply never carries the pipe to it
+            if app_key and not self._validating_still(identity, ladder_team):
+                raise PermissionError("The session changed while the app's pipe was validated: validate it again")
+
             # Return the results
             return self.build_response(request, body=data)
 

@@ -218,6 +218,29 @@ test("an app pipe's own members win", async () => {
 	assert.deepEqual(client.calls[1].options, { app: { pipe: 'p.pipe', appId: 'acme.brandy', version: 6 } });
 });
 
+test("a call naming another app's pipe never takes this scope's version", async () => {
+	const client = new RecordingClient({});
+	const view = appClientView(client, 'acme.brandy', 4);
+
+	// Unversioned: refused before any request, whatever the scope's own version
+	await assert.rejects(() => view.use({ app: { appId: 'acme.other', pipe: 'p.pipe' } }), /acme\.other's pipe p\.pipe from acme\.brandy names no version/);
+	// (a length check: deepEqual against [] would narrow the calls' type for the checks below)
+	assert.equal(client.calls.length, 0);
+
+	// With its own version it goes as named; the scope's own app, named or not, takes the scope's version
+	await view.use({ app: { appId: 'acme.other', pipe: 'p.pipe', version: 9 } });
+	await view.use({ app: { appId: 'acme.brandy', pipe: 'p.pipe' } });
+	await view.use({ app: { pipe: 'p.pipe' } });
+	assert.deepEqual(
+		client.calls.map((call) => (call.options as { app: unknown }).app),
+		[
+			{ appId: 'acme.other', pipe: 'p.pipe', version: 9 },
+			{ appId: 'acme.brandy', pipe: 'p.pipe', version: 4 },
+			{ appId: 'acme.brandy', pipe: 'p.pipe', version: 4 },
+		],
+	);
+});
+
 test('code loaded from no registry version refuses a by-reference call before any request, never sending a body', async () => {
 	const client = new RecordingClient({});
 	const validated: unknown[] = [];
