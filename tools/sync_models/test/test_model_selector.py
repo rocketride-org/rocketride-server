@@ -104,8 +104,15 @@ class _Listing(CloudProvider):
         return [dict(model) for model in self._models]
 
 
-def _sync(path: Path, models: List[Dict[str, Any]], apply: bool = True, protected=None):
-    """Run a provider-sourced sync with discovery on, through the file's selector."""
+def _sync(
+    path: Path,
+    models: List[Dict[str, Any]],
+    apply: bool = True,
+    protected=None,
+    discovery: bool = True,
+    verify_existing: bool = False,
+):
+    """Run a provider-sourced sync (discovery on by default) through the file's selector."""
     node = read_selector(str(path))
     return _Listing(models).sync(
         current_profiles=node.profiles(),
@@ -116,8 +123,9 @@ def _sync(path: Path, models: List[Dict[str, Any]], apply: bool = True, protecte
         apply=apply,
         services_json_path=str(path),
         model_sources=['provider'],
-        enable_discovery=True,
+        enable_discovery=discovery,
         global_protected_profiles=protected or ['custom'],
+        verify_existing=verify_existing,
         node=node,
     )
 
@@ -1037,3 +1045,41 @@ class TestLookAlike:
         with pytest.raises(FormatError, match="possible alias of 'grok-4-1-fast-reasoning'"):
             patch(str(path), profiles)
         assert path.read_text(encoding='utf-8') == _GROK
+
+
+# =============================================================================
+# CodeRabbit round 2: a look-alike never causes or cancels a deprecation by mistake
+# =============================================================================
+
+
+class TestLookAlikeDeprecation:
+    def test_with_discovery_off_the_look_alike_is_still_held_and_its_branch_kept(self, tmp_path):
+        # The discovery gate drops the listed m.a; m-a must not then read as unlisted
+        path = _write(tmp_path, _TWO_BRANCHES)
+        report = _sync(path, [{'id': 'm.a'}], discovery=False)
+
+        assert report.added == [] and report.error is None
+        assert [key for key, _reason in report.held] == ['m.a']
+        assert report.held[0][1].startswith('possible alias of `m-a`')
+        # m-b is genuinely absent and is deprecated; m-a is left as it was
+        assert report.deprecated == ['m-b']
+        branches = _enum(path)
+        assert branches['m-b']['title'] == 'M B (deprecated)'
+        assert branches['m-a']['title'] == 'M A'
+
+    def test_a_retirement_confirmed_by_a_call_stands_beside_a_look_alike(self, tmp_path, monkeypatch):
+        # m.a passes its smoke call; a direct call says m-a is retired. m.a resembling
+        # m-a may cancel a mark inferred from m-a being unlisted, never this one.
+        def smoke(_kind, _client, model_id):
+            """m-a is retired; every other call passes."""
+            return SmokeResult('retired', 'm-a was retired') if model_id == 'm-a' else SmokeResult('pass')
+
+        monkeypatch.setattr(base, 'smoke_run', smoke)
+        path = _write(tmp_path, _TWO_BRANCHES)
+        report = _sync(path, [{'id': 'm-b'}, {'id': 'm.a'}], verify_existing=True)
+
+        assert report.error is None and report.warning is None
+        assert [key for key, _reason in report.held] == ['m.a']
+        assert report.retired == [('m-a', 'm-a was retired')]
+        assert report.deprecated == ['m-a']
+        assert _enum(path)['m-a']['title'] == 'M A (deprecated)'

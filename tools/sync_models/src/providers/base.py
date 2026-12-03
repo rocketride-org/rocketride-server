@@ -509,6 +509,22 @@ class CloudProvider(ABC):
         # If discovery is off, OR no source qualifies for discovery, drop new models
         # from api_models so the merger only enriches existing profiles.
         existing_model_ids = {p.get('model') for p in current_profiles.values() if isinstance(p, dict)}
+
+        # --- Look-alikes ---
+        # A listed id that matches no branch, exactly or by the provider's declared
+        # normalisation, but differs from one only in case or punctuation is held for
+        # a human (see _hold_look_alikes). It is taken out here, before any gate drops
+        # it: a gate that dropped it first would leave the branch it resembles looking
+        # unlisted, and nothing after could tell that deprecation from a real one.
+        look_alikes: Dict[str, str] = {}
+        if node is not None:
+            known = existing_model_ids | {self.normalize_profile_model_id(mid) for mid in existing_model_ids if mid}
+            for m in api_models:
+                existing = None if m['id'] in known else node.look_alike(m['id'])
+                if existing is not None:
+                    look_alikes[m['id']] = existing
+            api_models = [m for m in api_models if m['id'] not in look_alikes]
+
         discovery_skipped_due_to_strict_mode = False
         if not enable_discovery:
             api_models = [m for m in api_models if m['id'] in existing_model_ids]
@@ -629,6 +645,7 @@ class CloudProvider(ABC):
             retired_models=retired_models,
             revived_models=revived_models,
             node=node,
+            look_alikes=look_alikes,
         )
 
     def _fetch_litellm_models(self) -> List[Dict[str, Any]]:
@@ -748,6 +765,7 @@ class CloudProvider(ABC):
         retired_models: Dict[str, str] | None = None,
         revived_models: set | None = None,
         node: Optional[ModelSelector] = None,
+        look_alikes: Dict[str, str] | None = None,
     ) -> ProviderReport:
         """
         Run the smart merge and optionally write results to disk.
@@ -771,6 +789,8 @@ class CloudProvider(ABC):
                 (e.g. "xAI API", "OpenRouter", "LiteLLM"). Written into the
                 "migration" field of newly deprecated profiles.
             node: The node's ``model`` selector, or None for a dry run on plain profiles
+            look_alikes: listed id -> the branch it resembles, for the ids held as
+                possible aliases (already out of ``api_models``)
 
         Returns:
             The populated ProviderReport
@@ -824,7 +844,7 @@ class CloudProvider(ABC):
         ]
         # A protected branch is never marked (patch() leaves it), so it is not reported as deprecated
         report.deprecated = [key for key in merge_result.deprecated if key not in protected]
-        self._hold_look_alikes(report, node, updated_profiles)
+        self._hold_look_alikes(report, node, updated_profiles, look_alikes or {}, retired_models or {})
         changed = {key for key, *_rest in report.updated} | set(report.deprecated)
         unrecorded = {key for key, *_rest in merge_result.updated} | (set(merge_result.deprecated) - changed)
         report.unchanged_count = len((set(merge_result.unchanged) | unrecorded) - changed)
@@ -859,45 +879,48 @@ class CloudProvider(ABC):
         return report
 
     @staticmethod
-    def _hold_look_alikes(report: ProviderReport, node: ModelSelector, updated_profiles: Dict[str, Any]) -> None:
+    def _hold_look_alikes(
+        report: ProviderReport,
+        node: ModelSelector,
+        updated_profiles: Dict[str, Any],
+        look_alikes: Dict[str, str],
+        retired_models: Dict[str, str],
+    ) -> None:
         """
-        Hold every new model whose id differs from a branch's only in case or punctuation.
+        Report every listed id that differs from a branch's only in case or punctuation.
 
         Such an id (``grok-4.1-fast-reasoning`` beside ``grok-4-1-fast-reasoning``) may be
         the branch's model under another spelling or a different model. Merging it would
         put one model's limits on the other; adding it would quietly offer a duplicate.
-        So it is neither: it is reported under "Not added" as a possible alias, and the
-        branch it resembles is left as it was (not deprecated for being listed under
-        the other spelling). A provider's declared alias is matched by the merger and
-        never reaches this.
+        So it is neither: ``sync`` took it out of the listing, and it is reported under
+        "Not added" as a possible alias. The branch it resembles is left as it was: a
+        deprecation the merge inferred from the branch's own id being unlisted is
+        undone, since the provider may list it under the other spelling. A retirement
+        a direct call confirmed is evidence about the branch itself and stands. A
+        provider's declared alias is matched by the merger and never reaches this.
 
         Args:
             report: The provider's report (mutated)
             node: The node's model selector
             updated_profiles: model id -> profile, as the merge left them (mutated)
+            look_alikes: listed id -> the branch it resembles
+            retired_models: model id -> provider message, for models a direct call found retired
         """
         original = node.profiles()
-        kept = []
-        for key, profile in report.added:
-            existing = node.look_alike(key)
-            if existing is None:
-                kept.append((key, profile))
-                continue
+        for key, existing in sorted(look_alikes.items()):
             report.held.append(
                 (
                     key,
                     f'possible alias of `{existing}`: the ids differ only in case or punctuation; add it, or declare the alias, by hand',
                 )
             )
-            updated_profiles.pop(key, None)
-            if existing in report.deprecated and not original[existing].get('deprecated'):
-                report.deprecated.remove(existing)
-                for field in ('deprecated', 'deprecatedBy', 'migration'):
-                    updated_profiles[existing].pop(field, None)
-        if len(kept) != len(report.added):
-            held = {key for key, _reason in report.held}
-            report.estimated_tokens = [key for key in report.estimated_tokens if key not in held]
-            report.added = kept
+            if existing not in report.deprecated or original[existing].get('deprecated'):
+                continue
+            if updated_profiles[existing].get('model', existing) in retired_models:
+                continue
+            report.deprecated.remove(existing)
+            for field in ('deprecated', 'deprecatedBy', 'migration'):
+                updated_profiles[existing].pop(field, None)
 
     @staticmethod
     def _hold_limits(report: ProviderReport, node: ModelSelector, updated_profiles: Dict[str, Any]) -> None:
