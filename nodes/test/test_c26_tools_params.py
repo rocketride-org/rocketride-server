@@ -147,7 +147,7 @@ SCHEMAS = {
     'extract_data': (['fields'], [], {}),
     'preprocessor_llm': (['numberOfTokens'], [], {}),
     'twelvelabs': (['instructions'], [], {}),
-    'tool_crustdata': (['defaultLimit'], [], {'apikey': 'k1'}),
+    'tool_crustdata': (['defaultLimit'], [], {}),
     'aparavi_aql': (['db_description'], ['db_description'], {'url': 'https://aql.example'}),
     'tool_pipe': (['tool_description', 'return_type'], ['tool_description', 'return_type'], {}),
     'mcp_client': (
