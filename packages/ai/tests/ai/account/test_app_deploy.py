@@ -506,6 +506,62 @@ async def test_add_unpacks_zip_and_returns_rail_entry(registry, content_store):
     assert registry.set_calls == []
 
 
+#: Two pipes of an app source zip, one in the file's wrapper form, one flat
+_SUMMARIZE_PIPE = json.dumps({'pipeline': {'project_id': 'summarize', 'source': 'chat_1', 'components': []}})
+_SHARED_PIPE = json.dumps({'project_id': 'shared', 'source': 'webhook_1', 'components': []})
+
+
+def test_pipes_of_zip_lists_every_runnable_pipe_at_its_zip_path():
+    """Every *.pipe entry with a project id, wrapped or flat, include extras outside the app root too; nothing else."""
+    import hashlib
+
+    from ai.account.app_deploy import pipes_of_zip
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        archive.writestr('app/pipelines/summarize.pipe', _SUMMARIZE_PIPE)
+        archive.writestr('shared/flat.pipe', _SHARED_PIPE)
+        archive.writestr('app/pipelines/broken.pipe', '{not json')
+        archive.writestr('app/pipelines/nameless.pipe', json.dumps({'pipeline': {'components': []}}))
+        archive.writestr('app/src/App.tsx', 'x')
+    pipes = pipes_of_zip(zipfile.ZipFile(io.BytesIO(buffer.getvalue())))
+
+    assert pipes == [
+        {
+            'path': 'app/pipelines/summarize.pipe',
+            'projectId': 'summarize',
+            'sha256': hashlib.sha256(_SUMMARIZE_PIPE.encode()).hexdigest(),
+        },
+        {
+            'path': 'shared/flat.pipe',
+            'projectId': 'shared',
+            'sha256': hashlib.sha256(_SHARED_PIPE.encode()).hexdigest(),
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_add_records_the_versions_pipes_and_a_client_sent_list_never_stands(registry, content_store):
+    """metadata.pipes is the server's, listed from the zip, written after the caller's metadata (R252)."""
+    from ai.account.app_deploy import recorded_pipes
+
+    conn = _FakeConn()
+    forged = [{'path': 'pipelines/evil.pipe', 'projectId': 'evil', 'sha256': '0' * 64}]
+    data = _app_zip(files={'pipelines/summarize.pipe': _SUMMARIZE_PIPE})
+    result = await handle_app_add(conn, _add_request(data=data, metadata={'projectId': 'wc-1', 'pipes': forged}))
+
+    assert result['success'] is True
+    metadata = registry.publish_calls[0]['metadata']
+    assert [pipe['path'] for pipe in metadata['pipes']] == ['pipelines/summarize.pipe']
+    assert metadata['projectId'] == 'wc-1'
+    # The pipe is unpacked at the path the record names, under source/
+    home = 'orgs/org1/files/.deployments/acme.brandy/v000001-shanew00'
+    assert _written(content_store)[f'{home}/source/pipelines/summarize.pipe'] == _SUMMARIZE_PIPE.encode()
+    # A version with no pipes records an empty list; one deployed before the list reads as None
+    assert recorded_pipes({'metadata': {'pipes': []}}) == []
+    assert recorded_pipes({'metadata': {'manifest': {}}}) is None
+
+
 @pytest.mark.asyncio
 async def test_add_ticks_uploaded_on_the_card(registry, content_store):
     """A successful receipt broadcasts the org-scoped 'uploaded' card tick —

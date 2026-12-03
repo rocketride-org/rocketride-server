@@ -27,12 +27,24 @@ from ai.common.chat import ChatBase
 
 
 class IGlobal(IGlobalBase):
+    """
+    The control's Anthropic chat.
+
+    The node holds no key: its service declares an ``anthropic`` credential,
+    so the server resolves the connection its caller's levels chose, and the
+    chat reaches Anthropic through the egress proxy, which writes the
+    connection's key into each request.
+    """
+
     chat: ChatBase | None = None
 
     def beginGlobal(self):
         """Initialize the global filter state by loading dependencies and creating a Chat instance.
 
-        Sets up the node configuration and establishes connection to Anthropic API.
+        The chat is built on the node's connection at the egress proxy.
+
+        Raises:
+            GatewayError: This engine has no egress proxy, or the node has no connection.
         """
         from depends import depends  # type: ignore
 
@@ -45,15 +57,20 @@ class IGlobal(IGlobalBase):
         # Get our bag
         bag = self.IEndpoint.endpoint.bag
 
+        # The connection's URL and label at the proxy; no key is in either
+        credential = self.server.credential()
+
         # Get this nodes config
         config = self.config
 
         # Get a chat to interface
-        self._chat = Chat(self.config.node.provider, config, bag)
+        self._chat = Chat(self.config.node.provider, config, bag, credential)
 
     def endGlobal(self):
-        """Clean up global filter state by clearing the chat instance.
+        """Clean up global filter state by closing the chat's clients and clearing the chat instance.
 
         Called when the filter is being destroyed or reset.
         """
-        self._chat = None
+        chat, self._chat = getattr(self, '_chat', None), None
+        if chat is not None:
+            chat.close()

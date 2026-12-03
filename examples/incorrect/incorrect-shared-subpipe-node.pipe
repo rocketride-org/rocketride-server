@@ -56,8 +56,6 @@
         "profile": "custom",
         "custom": {
           "model": "${ROCKETRIDE_OLLAMA_MODEL}",
-          "base_url": "${ROCKETRIDE_OLLAMA_BASE_URL}",
-          "apikey": "ollama",
           "modelTotalTokens": 32768
         }
       },
@@ -180,8 +178,6 @@
         "profile": "custom",
         "custom": {
           "model": "${ROCKETRIDE_OLLAMA_MODEL}",
-          "base_url": "${ROCKETRIDE_OLLAMA_BASE_URL}",
-          "apikey": "ollama",
           "modelTotalTokens": 32768
         }
       },

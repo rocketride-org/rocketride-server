@@ -8,7 +8,7 @@ Accepts single image frames or streams of image documents and calls OpenAI's Cha
 
 Uses the official **`openai` Python SDK** (`>=2.38.0`). The **Prompt** field defaults to `"Describe this image in detail."`.
 
-Each API call runs in a daemon thread with a **30-second hard timeout** and is retried **once** on retryable errors (rate limits, connection errors, timeouts, 5xx responses). Rate-limit retries honor the `retry-after` response header (default 60 s); other retries use exponential backoff starting at 1 s. A fresh HTTP client is created per attempt to avoid exhausting the connection pool from a prior timed-out attempt. API errors are translated to user-friendly messages covering authentication failure, rate limits, quota or billing issues, invalid input, model not found, timeout, and server unavailability.
+Each API call runs in a daemon thread with a **30-second hard timeout** and is retried **once** on retryable errors (rate limits, connection errors, timeouts, 5xx responses). Rate-limit retries honor the `retry-after` response header (default 60 s); other retries use exponential backoff starting at 1 s. A fresh HTTP client is created per attempt (each with its own connection pool, aimed at the egress proxy) to avoid exhausting the connection pool from a prior timed-out attempt. API errors are translated to user-friendly messages covering authentication failure, rate limits, quota or billing issues, invalid input, model not found, timeout, and server unavailability.
 
 When both lanes carry the same frame, the node makes only **one** API call per frame: the first lane to process the frame caches the answer, and the second lane reuses it. The cache is cleared at the start of each new frame.
 
@@ -21,11 +21,11 @@ When both lanes carry the same frame, the node makes only **one** API call per f
 
 ## Configuration
 
-Choose a model from the **Model** selector, then provide the API key and prompts for the
-analysis task. Each listed model pins its model id and context limit. The default is
+Choose a model from the **Model** selector, then choose a connection (see Authentication)
+and set the prompts for the analysis task. Each listed model pins its model id and context limit. The default is
 **GPT-4.1** (`gpt-4.1`).
 
-The model settings (the selector, a custom model id and its token limits), the system prompt and the prompt are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which keeps one API key and sends each request on the call's model. The call's output limit is sent to the provider as the request's output cap. A caller may choose the model, its limits and the system prompt; an LLM may set only the prompt, through a tool call.
+The model settings (the selector, a custom model id and its token limits), the system prompt and the prompt are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which keeps its one connection and sends each request on the call's model. The call's output limit is sent to the provider as the request's output cap. A caller may choose the model, its limits and the system prompt; an LLM may set only the prompt, through a tool call.
 
 ### Models
 
@@ -76,7 +76,15 @@ the system message. Use **Prompt** to describe the task for each image; it defau
 
 ## Authentication
 
-Provide an OpenAI API key in `apikey`. The key is validated at pipeline start: it must be present and must begin with `sk-`, otherwise the node raises a configuration error before any image is processed.
+The node has no `apikey` field and holds no key. Its service declares an `openai`
+credential, so the key is the one held by an **Agent Connections** connection of the
+OpenAI type: add one in Settings → Agent Connections with your OpenAI API key, then
+choose it for the node (for yourself, your team or the workspace). The node reaches
+OpenAI through the egress proxy, which writes the connection's key into each request;
+the node's clients carry only a placeholder key. A pipeline started with no connection
+chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
+connection chosen"). A pipe saved before connections existed still opens: the
+`apikey` it stored is dropped when it is converted.
 
 ## Upstream docs
 

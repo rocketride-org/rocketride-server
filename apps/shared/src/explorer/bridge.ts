@@ -13,16 +13,16 @@
  *                             persistence, commits every mutation); document
  *                             realms apply the snapshot as a read-only
  *                             replica and never touch the server file.
- *   EVENT  'saveConnection'   editor document → controller: a full record
- *                             (id minted by the editor) to insert/replace.
  *   EVENT  'openError'        document → controller: an open/resolve failure.
  *   EVENT  'active'           document → controller: this document's
  *                             endpoint key came to front — the fallback
  *                             selection signal for hosts without
  *                             DevToolProps.activeDocKey.
  *   OPS    (the app's)        document → controller → document: ENDPOINT
- *                             LIFECYCLE only (see ops.ts). Statement traffic
- *                             runs on each frame's own realm client.
+ *                             LIFECYCLE (resolve/release) and SAVES (a full
+ *                             record, id minted by the editor, answered once
+ *                             its write landed; see ops.ts). Statement
+ *                             traffic runs on each frame's own realm client.
  *
  * Each app creates ONE bridge at module scope over its saved-connection store
  * and its active-key store; the document-host wiring is ref-counted inside it.
@@ -30,6 +30,7 @@
 
 import { typedToolChannel } from 'shell';
 import type { DevToolProps, ToolChannel, ToolEventMap, ToolStateMap, TypedToolChannel } from 'shell';
+import { isAuthRequiredRefusal } from '../tools/pipelines/authRequired';
 import { editorDocKey } from './docKeys';
 import type { IActiveKeyStore } from './navigation';
 import type { ISavedConnectionsStore, SavedConnectionBase } from './savedConnections';
@@ -44,14 +45,25 @@ export interface ExplorerStateMap<C extends SavedConnectionBase> extends ToolSta
 	connections: C[];
 }
 
-/** The explorer's events. */
+/** The explorer's events (C: the app's record type, kept so each app names its own map). */
 export interface ExplorerEventMap<C extends SavedConnectionBase> extends ToolEventMap {
-	/** Editor save, handed to the controller realm to commit. */
-	saveConnection: C;
 	/** Open/resolve failure message, surfaced to the sidebar. */
 	openError: string;
 	/** The frame realm's active endpoint key (activeDocKey fallback). */
 	active: string | null;
+}
+
+/** An open that failed, as the sidebar shows it. */
+export interface ExplorerOpenFailure {
+	/** What went wrong, in the failure's own words. */
+	message: string;
+	/** The saved connection that failed to open, when known. */
+	connId: string | null;
+	/**
+	 * True when the run was refused because its node has no connection it
+	 * may use (`TASK_AUTH_REQUIRED`): the sidebar offers "Choose connections".
+	 */
+	chooseConnections: boolean;
 }
 
 /** The sidebar's frame-facing actions plus the frame's state feeds. */
@@ -63,7 +75,7 @@ export interface ExplorerSidebarBridge<C extends SavedConnectionBase> {
 	/** Subscribe to the active connection key (replays current). Returns unsubscribe. */
 	subscribeActive(cb: (key: string | null) => void): () => void;
 	/** Subscribe to open failures (direct resolves can fail). Returns unsubscribe. */
-	subscribeError(cb: (message: string) => void): () => void;
+	subscribeError(cb: (failure: ExplorerOpenFailure) => void): () => void;
 }
 
 /** The controller's bridge, which can be torn down. */
@@ -101,6 +113,15 @@ export interface ExplorerBridgeOptions<C extends SavedConnectionBase> {
 	 * @returns Dispose.
 	 */
 	serveOps(channel: ToolChannel): () => void;
+	/**
+	 * Commits an editor document's save in the controller realm over the
+	 * app's save op, and waits for it.
+	 *
+	 * @param channel - The document mount's channel.
+	 * @param conn - The full record (id minted by the editor).
+	 * @returns Resolves once the write landed; rejects when it failed or the controller did not answer.
+	 */
+	sendSave(channel: ToolChannel, conn: C): Promise<void>;
 }
 
 /** One app's bridge builders. */
@@ -111,8 +132,11 @@ export interface IExplorerBridge<C extends SavedConnectionBase> {
 	createSidebarBridge(ctx: ExplorerToolMountContext): ExplorerControllerBridge<C>;
 	/** Attach the document side for this realm (ref-counted); returns detach. */
 	attachDocumentHost(ctx: ExplorerToolMountContext): () => void;
-	/** Post an editor document's save to the controller realm for commit. */
-	sendConnectionSave(ctx: ExplorerToolMountContext, conn: C): void;
+	/**
+	 * Commit an editor document's save in the controller realm, and wait for
+	 * it: resolves once the store write landed, rejects when it failed.
+	 */
+	sendConnectionSave(ctx: ExplorerToolMountContext, conn: C): Promise<void>;
 }
 
 // =============================================================================
@@ -126,7 +150,7 @@ export interface IExplorerBridge<C extends SavedConnectionBase> {
  * @returns The bridge builders.
  */
 export function createExplorerBridge<C extends SavedConnectionBase>(options: ExplorerBridgeOptions<C>): IExplorerBridge<C> {
-	const { store, active, serveOps } = options;
+	const { store, active, serveOps, sendSave } = options;
 
 	/** The mount's channel as the explorer's typed protocol view. */
 	const channelOf = (ctx: ExplorerToolMountContext): TypedToolChannel<ExplorerStateMap<C>, ExplorerEventMap<C>> =>
@@ -184,12 +208,18 @@ export function createExplorerBridge<C extends SavedConnectionBase>(options: Exp
 	return {
 		// ── LOCAL BRIDGE — sidebar and frame in the same document ────────────
 		createLocalSidebarBridge(actions) {
-			const errorSubs = new Set<(message: string) => void>();
+			const errorSubs = new Set<(failure: ExplorerOpenFailure) => void>();
 			return {
 				openConnection(conn) {
 					actions.open(conn).catch((err: unknown) => {
-						const message = err instanceof Error ? err.message : String(err);
-						errorSubs.forEach((fn) => fn(message));
+						// The refusal's code, not its words, decides whether the sidebar
+						// offers "Choose connections"
+						const failure: ExplorerOpenFailure = {
+							message: err instanceof Error ? err.message : String(err),
+							connId: conn.id,
+							chooseConnections: isAuthRequiredRefusal(err),
+						};
+						errorSubs.forEach((fn) => fn(failure));
 					});
 				},
 				openConnectionEditor: (editing) => actions.openEditor(editing),
@@ -208,17 +238,14 @@ export function createExplorerBridge<C extends SavedConnectionBase>(options: Exp
 		createSidebarBridge(ctx) {
 			const channel = channelOf(ctx);
 			const activeSubs = new Set<(key: string | null) => void>();
-			const errorSubs = new Set<(message: string) => void>();
+			const errorSubs = new Set<(failure: ExplorerOpenFailure) => void>();
 			let activeKey: string | null = null;
 
-			// Editor saves commit here (upsert queues internally until the owner
-			// load installs the writer, so a racing save defers instead of dying).
-			const offSave = channel.onEvent('saveConnection', (payload) => {
-				store.upsert(payload);
-			});
-
 			// ENDPOINT LIFECYCLE, served in this one realm — direct-mode temp
-			// pipelines are refcounted, and the refcount must have a single owner.
+			// pipelines are refcounted, and the refcount must have a single owner —
+			// and editor SAVES, committed here and answered once the write landed
+			// (upsert queues internally until the owner load installs the writer, so
+			// a racing save defers instead of dying).
 			const offOps = serveOps(ctx.channel);
 
 			// The list rides to every document as retained state — now, whenever
@@ -236,7 +263,9 @@ export function createExplorerBridge<C extends SavedConnectionBase>(options: Exp
 				activeSubs.forEach((fn) => fn(activeKey));
 			});
 			const offError = channel.onEvent('openError', (payload) => {
-				errorSubs.forEach((fn) => fn(String(payload)));
+				// A frame's report carries words only; its document shows any offer itself
+				const failure: ExplorerOpenFailure = { message: String(payload), connId: null, chooseConnections: false };
+				errorSubs.forEach((fn) => fn(failure));
 			});
 
 			return {
@@ -257,7 +286,6 @@ export function createExplorerBridge<C extends SavedConnectionBase>(options: Exp
 					return () => { errorSubs.delete(cb); };
 				},
 				dispose() {
-					offSave();
 					offOps();
 					offStore();
 					offActive();
@@ -278,8 +306,6 @@ export function createExplorerBridge<C extends SavedConnectionBase>(options: Exp
 			};
 		},
 
-		sendConnectionSave(ctx, conn) {
-			channelOf(ctx).sendEvent('saveConnection', conn);
-		},
+		sendConnectionSave: (ctx, conn) => sendSave(ctx.channel, conn),
 	};
 }

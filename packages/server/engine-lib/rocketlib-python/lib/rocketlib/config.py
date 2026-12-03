@@ -375,7 +375,8 @@ def _type_error(kind: str, value: Any) -> Optional[str]:
     check = checks.get(kind)
     if check is None or check(value):
         return None
-    return f'expects {kind}, got {type(value).__name__} {value!r}'
+    # The value itself is never quoted: a value of the wrong type may be a secret pasted into the wrong field
+    return f'expects {kind}, got {type(value).__name__}'
 
 
 def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: List[str]) -> None:
@@ -400,13 +401,15 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
 
     allowed = _enum_values(descriptor.get('enum'))
     if allowed is not None and value not in allowed:
-        problems.append(f'"{key}" must be one of {allowed}, got {value!r}')
+        # The options are named, never the value: a secret pasted into the wrong field must not print
+        problems.append(f'"{key}" must be one of {allowed}')
 
     if kind in ('number', 'integer'):
+        # The bound is named, never the value: a numeric secret (a PIN) in the wrong field must not print
         if 'minimum' in descriptor and value < descriptor['minimum']:
-            problems.append(f'"{key}" must be >= {descriptor["minimum"]}, got {value!r}')
+            problems.append(f'"{key}" must be >= {descriptor["minimum"]}')
         if 'maximum' in descriptor and value > descriptor['maximum']:
-            problems.append(f'"{key}" must be <= {descriptor["maximum"]}, got {value!r}')
+            problems.append(f'"{key}" must be <= {descriptor["maximum"]}')
     elif kind == 'string':
         if 'minLength' in descriptor and len(value) < descriptor['minLength']:
             problems.append(f'"{key}" must be at least {descriptor["minLength"]} characters')
@@ -477,7 +480,7 @@ def _validate_object(key: str, value: Any, fields: List[Dict[str, Any]], problem
     block of a branch it does not select is refused.
     """
     if not isinstance(value, dict):
-        problems.append(f'"{key}" expects object, got {type(value).__name__} {value!r}')
+        problems.append(f'"{key}" expects object, got {type(value).__name__}')
         return
     declared = {str(child['name']): child for child in fields if child.get('name')}
     blocks = {
@@ -1105,7 +1108,7 @@ def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeIn
         choice = value_of(selector.path)
         if choice not in selector.branches:
             problems.append(
-                f'"{selector.path}" is set to {choice!r}, which is not one of its options {list(selector.branches)}'
+                f'"{selector.path}" is set to a value that is not one of its options {list(selector.branches)}'
             )
 
     # Step 5: a stored key under a branch that is not selected is TOLERATED -

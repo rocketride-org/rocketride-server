@@ -93,6 +93,10 @@ class _StubInstanceBase:
 
 def _install_stubs():
     rocketlib = types.ModuleType('rocketlib')
+    # Package-shaped: a submodule nobody imported yet (``rocketlib.process``, which
+    # IGlobalBase's begin/end hook imports) loads the real one.
+    rocketlib.__path__ = list(_real_rocketlib.__path__)
+    rocketlib.__package__ = 'rocketlib'
     rocketlib.IInstanceBase = _StubInstanceBase
     # The real base: self.config resolves through the engine's schema.
     rocketlib.IGlobalBase = _real_rocketlib.IGlobalBase

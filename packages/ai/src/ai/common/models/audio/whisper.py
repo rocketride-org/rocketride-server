@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from ai.web.metrics import metrics
 from ai.common.utils.cuda_utils import model_gpu_gb
 from ..base import BaseLoader, get_model_server_address, ModelClient
+from ..shared import NO_LOCK, SharedModel, acquire
 
 logger = logging.getLogger('rocketlib.models.whisper')
 
@@ -1058,6 +1059,10 @@ class Whisper:
             print(f"{seg['start']:.2f} - {seg['end']:.2f}: {seg['text']}")
     """
 
+    # Its use of the shared local weights, and their inference lock (none under a model server)
+    _shared: Optional[SharedModel] = None
+    lock: Any = NO_LOCK
+
     def __init__(
         self,
         model_name: str = 'base',
@@ -1104,12 +1109,16 @@ class Whisper:
             self._client = None
 
             # Use loader to load model
-            self._model, self._metadata, _ = WhisperLoader.load(
+            self._shared = acquire(
+                WhisperLoader,
                 model_name,
                 device=device if device != 'server' else None,
                 language=language,
                 compute_type=compute_type,
+                owner=self,
             )
+            self._model, self._metadata = self._shared.model, self._shared.metadata
+            self.lock = self._shared.lock
 
     def _init_proxy(self) -> None:
         """Initialize proxy connection and load model on server.
@@ -1270,6 +1279,10 @@ class Whisper:
 
     def disconnect(self) -> None:
         """Disconnect from model server (proxy mode only)."""
+        # This facade no longer uses the shared local weights
+        if self._shared is not None:
+            self._shared.release()
+            self._shared = None
         if self._proxy_mode and self._client:
             self._client.disconnect()
 

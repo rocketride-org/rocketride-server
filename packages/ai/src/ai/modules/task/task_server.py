@@ -131,6 +131,7 @@ from .task_control import (
     RESOLVE_READ,
     RESOLVE_START,
     RUNGS,
+    AppPipeRef,
     CallerConfigError,
     DeploymentRef,
     Drain,
@@ -143,9 +144,18 @@ from .task_control import (
     is_control_id,
     mint_control_id,
 )
-from .engine_key import EngineContent, engine_content, key_for_control, key_owner, key_shape, properties_digest
+from .engine_key import (
+    EngineContent,
+    engine_content,
+    key_for_control,
+    key_owner,
+    key_shape,
+    properties_digest,
+    written_config_digest,
+)
 from .node_id import node_id
 from .task_engine import (
+    CONST_SELF_DRIVEN_SECURE_PARAMETERS,
     TaskEngine,
     _is_saas_engine,
     authorize_db_targets,
@@ -155,6 +165,7 @@ from .task_engine import (
     db_identity,
     hosted_refusal,
     resolve_parameter_tokens,
+    secure_parameter_nodes,
 )
 from .launcher import Launcher, create_launcher
 from ai.common.rocketride_db import DB_PROVIDERS, dsn_key
@@ -3623,6 +3634,12 @@ class TaskServer(DAPBase):
         hosted, where the network is its operator's own, and refused on the
         hosted one, where it is the provider's. Link-local and metadata
         addresses are refused either way (``ai.egress.destination``).
+
+        ``refused_ranges`` lists the cluster's own ranges (its pods and
+        services) as CIDR blocks, refused on every lane even where private
+        addresses are allowed (R98 item 32). The hosted server must name
+        them, and says so when it does not; a value that is not a list of
+        CIDR blocks starts no proxy.
         """
         # Step 1: the operator's settings; turned off, there is nothing to start
         settings = self._config.get('egress') or {}
@@ -3638,6 +3655,22 @@ class TaskServer(DAPBase):
         elif not isinstance(allow_private, bool):
             warning('The egress proxy did not start: the "egress.allow_private" setting must be true or false')
             return
+        # The cluster's own ranges (its pods and services), refused on every
+        # lane even where private addresses are allowed (R98 item 32). The
+        # hosted server must name them; checked as CIDR blocks when the service is built
+        # Left out or null is none; any other value that is not a list (an
+        # empty string, false, 0, an object) is refused, never read as none
+        refused_ranges = settings.get('refused_ranges')
+        if refused_ranges is None:
+            refused_ranges = []
+        if not isinstance(refused_ranges, list):
+            warning('The egress proxy did not start: the "egress.refused_ranges" setting must be a list of CIDR blocks')
+            return
+        if _is_saas_engine() and not refused_ranges:
+            warning(
+                'The egress proxy runs on the hosted server without "egress.refused_ranges": '
+                "set the cluster's pod and service ranges so no connection can name them"
+            )
 
         # Step 2: build and start it. Imported here, so its libraries load only
         # when it starts and one that is missing is a proxy that does not
@@ -3658,6 +3691,9 @@ class TaskServer(DAPBase):
                 ports=settings.get('ports') or None,
                 meter=self._egress_meter,
                 allow_private=allow_private,
+                # On the hosted server a database on a public host is reached over verify-full TLS only (E6, R75)
+                hosted=_is_saas_engine(),
+                extra_refused=refused_ranges,
             )
             service.start()
         except Exception as e:
@@ -3742,8 +3778,9 @@ class TaskServer(DAPBase):
         that has ended, or whose control no longer holds it, gets nothing
         booked. Its ``TaskMetrics`` converts the counters at their rates in
         its next report; with no rate row (none is seeded for these names),
-        they convert to nothing, and a control with no request on that engine
-        yet has them dropped there.
+        they convert to nothing. A control with no request on that engine yet
+        (a listener's own loop calling its provider) has them booked under
+        its own attribution (R90).
 
         Args:
             traffic: What the request moved.
@@ -3766,7 +3803,7 @@ class TaskServer(DAPBase):
         if counters and not engine.add_control_usage(traffic.control_id, counters=counters):
             debug(
                 f'[egress] Usage for control {traffic.control_id} dropped: '
-                f'engine launch {traffic.engine_id} has no metrics'
+                f'engine launch {traffic.engine_id} has no metrics, or the control is not registered'
             )
 
     def _egress_credential(
@@ -3934,6 +3971,27 @@ class TaskServer(DAPBase):
         except Exception as e:
             warning(f'The egress proxy did not forget control {control_id}: {e!r}')
 
+    def egress_forget_row(self, row_id: str) -> None:
+        """
+        A keyring row was deleted, or its secret, fields, scopes or status changed: the egress proxy drops what it kept from it.
+
+        Its cached grants, its token flows' tokens and loaded keys, and its
+        open database sessions go; its next request reads the row as it is
+        now. Called by ``rrext_credentials`` after the keyring's write. It
+        waits for the proxy to apply it, and never raises.
+
+        Args:
+            row_id: The row's id in the keyring.
+        """
+        service = self._egress
+        if service is None:
+            return
+        try:
+            service.forget_row(row_id)
+        except Exception as e:
+            # its type only: a cache change's error text could quote what the row held
+            warning(f'The egress proxy did not forget keyring row {row_id}: {type(e).__name__}')
+
     def _note_launch_owner(self, control: TaskControl, conn: Any) -> None:
         """Record that ``conn`` launched ``control`` (auto-terminated when it disconnects)."""
         if control.launch_owner is not None and control.launch_owner is not conn:
@@ -4059,6 +4117,7 @@ class TaskServer(DAPBase):
         listing: Optional[Listing] = None,
         apply_env: bool = False,
         app_id: str = '',
+        by_reference: Optional[AppPipeRef] = None,
     ) -> Dict[str, Any]:
         """
         Resolve a spec to a control and acquire its hold on an engine, starting one if needed.
@@ -4136,6 +4195,14 @@ class TaskServer(DAPBase):
                 it to its usage rows, its index key holds it (the same spec
                 for another app, or for none, is another control) and so
                 does its engine's key. Only a dev run takes one.
+            by_reference: The app pipe the request's ``pipeline`` was loaded
+                from by the server's own resolver (``app_pipe``, R252), for
+                ``app_id``'s by-reference run; None for a pipeline the call
+                sent. Passed by ``TaskCommands.on_execute`` only, never
+                taken from arguments: the control carries it, its index key
+                ends in ``#ref.<version>`` (each version of the app's pipe a
+                control of its own) and its connection choices are the app's.
+                A ``token`` override is refused with it.
 
         Returns:
             Dict[str, Any]: The task's identity; ``token`` carries the CONTROL
@@ -4267,7 +4334,20 @@ class TaskServer(DAPBase):
         # mistake in the trusted dispatch, refused rather than dropped
         if app_id and run_kind != 'dev':
             raise ValueError('only a spec run is started for an app')
+        # A by-reference run is the app's own pipe exactly as its version
+        # shipped it (R252): it is the run's app's, and nothing of the call
+        # renames it, so a token override is refused rather than applied
+        if by_reference is not None:
+            if by_reference.app_id != app_id:
+                raise ValueError("a by-reference run is started for its pipe's app")
+            if token_override is not None:
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    "A run of an app's own pipe takes no token override: it runs as the app's version shipped it",
+                    field='token',
+                )
         control.app_id = app_id
+        control.by_reference = by_reference
         control.pipeline = args.get('pipeline', None)
         control.source = args.get('source', None)
 
@@ -4755,8 +4835,9 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError: TASK_INVALID_ARGUMENT for a root the owner cannot reach,
-                an env value that does not fit its typed leaf or a pipeline
-                writing the server's ``credential`` key;
+                an env value that does not fit its typed leaf, a pipeline
+                writing the server's ``credential`` key or a self-driven
+                source's spec with secure parameters;
                 TASK_ENGINE_START_FAILED for a spec that cannot be keyed;
                 TASK_AUTH_REQUIRED naming every node no keyring row can be
                 chosen for.
@@ -4813,6 +4894,15 @@ class TaskServer(DAPBase):
         # it, identifies the control, so a spelled-out default is not another
         # control and an encrypted secret apart is
         key, threads, content = self._engine_shape(control, launch_args)
+
+        # Step 5b: a self-driven source's task file carries its control's
+        # config, which holds a secure parameter's plain value once the
+        # deployment secret decrypts it; such a spec is refused here, before
+        # any engine exists, on a start, a restart and a submit alike (R286
+        # is the proper fix). The task-file writer refuses it again
+        secure = secure_parameter_nodes(control.pipeline) if content.self_driven else []
+        if secure:
+            raise TaskError(TaskError.INVALID_ARGUMENT, CONST_SELF_DRIVEN_SECURE_PARAMETERS, field=secure[0])
         control.config = [dict(entry) for entry in content.stored_by_index]
         control.config_hash = config_hash(content)
 
@@ -4924,7 +5014,9 @@ class TaskServer(DAPBase):
           approved for; or its source drives itself and the new values are
           not the ones the engine started with: a listener, a poller or a
           scan runs work no caller sent, configured with those values,
-          ``_self_driven_env_differs``): the control takes the spec and its
+          ``_self_driven_env_differs``, or with the configs its task file
+          was written with, ``_self_driven_config_differs``, R284): the
+          control takes the spec and its
           next request starts or joins the engine of ``shape``
           (``moved_to``). The engine it leaves keeps the control's hold only
           while requests through the control are still open there
@@ -4978,6 +5070,8 @@ class TaskServer(DAPBase):
             elif self._engine_db_mismatch(spec, running):
                 moves = True
             elif self._self_driven_env_differs(spec, running):
+                moves = True
+            elif self._self_driven_config_differs(spec, running):
                 moves = True
 
         # Step 3: the spec goes on the control, every cache with it. The key
@@ -5650,6 +5744,40 @@ class TaskServer(DAPBase):
         names = set(started) | set(control.env)
         return sorted(name for name in names if started.get(name) != control.env.get(name))
 
+    @staticmethod
+    def _self_driven_config_differs(control: TaskControl, engine: TaskEngine) -> bool:
+        """
+        Whether ``control`` would write other configs than a self-driven ``engine``'s task file carries (R284).
+
+        A scan or a listener runs its own work on the configs its start wrote
+        (``TaskEngine._self_driven_configs``), not on any open, so a restart
+        that changes a literal value (a token, a path) keeps the same engine
+        key yet cannot keep the engine: the configs the control would write
+        now, filled with the values the engine started with, are compared by
+        digest with the ones it wrote (``TaskEngine.started_config``). Other
+        values of the environment are ``_self_driven_env_differs``'s.
+
+        Args:
+            control: The control about to hold ``engine`` (or the spec a restart checked).
+            engine: The live engine of the control's key.
+
+        Returns:
+            True when they differ, or when the control's configs cannot be
+            written on the engine's values; False for an engine whose source
+            does not drive itself, or that has written no configs yet.
+        """
+        # Step 1: only an engine that wrote the configs its own work runs on has any to differ from
+        started = engine.started_config if engine.self_driven else None
+        if started is None:
+            return False
+
+        # Step 2: the control's configs as the writer would write them on the engine's values
+        try:
+            configs = control.caller_config_by_id(dict(engine.started_env or {}))
+        except Exception:
+            return True
+        return written_config_digest(configs) != started
+
     async def _acquire_engine(
         self,
         key: str,
@@ -5860,6 +5988,17 @@ class TaskServer(DAPBase):
                     address=control.address,
                     engineKey=engine.engine_key,
                 )
+            # The same for its configuration: a self-driven engine runs its own
+            # work on the configs its task file was written with (R284)
+            if moved is not None and self._self_driven_config_differs(control, engine):
+                raise TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    f'Task "{control.id}" was restarted with another configuration, and its pipeline drives itself: '
+                    'the engine of its key still runs on the configuration it started with. Send the request again '
+                    'once that engine has stopped, or restart the task with its earlier configuration',
+                    address=control.address,
+                    engineKey=engine.engine_key,
+                )
             # The hold it lets go of: a stopped engine's goes now; an engine it
             # drains keeps its hold for the requests still open there; an
             # engine it moved off and released holds nothing of it
@@ -5992,7 +6131,9 @@ class TaskServer(DAPBase):
             SubscriptionRequiredError: The control serves a paid publication
                 the caller's org holds no subscription to.
             TaskError: The spec cannot be keyed (engine_start_failed), breaks
-                a door check (invalid_argument), or the deployment the control
+                a door check (invalid_argument), the control runs an app's
+                own pipe by reference (invalid_argument, ``field='token'``:
+                its body is the app's version's, R252), or the deployment the control
                 resolved through was revoked (engine_unavailable,
                 ``reason='unpublished'``).
         """
@@ -6016,6 +6157,18 @@ class TaskServer(DAPBase):
             account_info = getattr(conn, '_account_info', None) if conn else None
             control = self.control_by_id(control_id, account_info, 'task.control')
             self.debug_message(f'Restart requested for task "{control.id}"')
+
+            # A run of an app's own pipe (R252) runs the bytes the server
+            # loaded from the app's version, and its connection choices are
+            # the app's: a restart would put the caller's body on it, so it
+            # is refused. A new use() of the app's pipe starts it again
+            if control.by_reference is not None:
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    f'Task "{control.id}" runs the app\'s own pipe as its version shipped it and cannot be '
+                    "restarted with another pipeline: terminate it and run the app's pipe again",
+                    field='token',
+                )
 
             # The store gate (plan 0 S9/S10, 8.4): a restart is a use of the
             # publication the control serves through, so it stands here as it

@@ -1,0 +1,374 @@
+# =============================================================================
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""
+No binding lets node text forge a frame on the engine's stdout (R299, part B).
+
+Every frame is one line of the engine's stdout. Each test runs a real engine
+child (``--monitor=app``, as the server launches it) on a script that hands
+node text with CR / LF to one binding, then feeds the child's stdout through
+the server's real reader (``TransportStdio._read_stream``) and records every
+line the reader would parse. A node's text may land inside one frame of the
+binding's own tag, or in plain output, but never start a frame of its own.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import List
+
+import pytest
+
+engLib = pytest.importorskip('engLib')
+
+from ai.common.dap.transport_stdio import TransportStdio  # noqa: E402
+
+# Node text that would start a forged frame if it reached stdout raw
+EVIL = ['x\n>EXIT*0*bye', 'x\r\n>SSE*{"traceId":8}']
+
+# The forged frames: none may ever reach the server as a frame
+FORGED = ('>EXIT*0*bye', '>SSE*{"traceId":8}')
+
+PIPELINE = {
+    'pipeline': {
+        'source': 'prompt_1',
+        'components': [
+            {'id': 'prompt_1', 'provider': 'prompt', 'config': {}},
+            {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'text', 'from': 'prompt_1'}]},
+        ],
+    }
+}
+
+# The child's prelude: the payloads, the pipeline, and a case runner that
+# says on a plain line whether the binding wrote or refused
+CHILD_HEAD = f"""
+import engLib
+EVIL = {EVIL!r}
+PIPELINE = {PIPELINE!r}
+
+def case(name, call):
+    try:
+        call()
+        print(f'CASE {{name}}: written', flush=True)
+    except Exception as e:
+        print(f'CASE {{name}}: refused {{type(e).__name__}}', flush=True)
+"""
+
+
+class _Reader(TransportStdio):
+    """The server's stdio reader, recording each line it would parse instead of parsing it."""
+
+    def __init__(self):
+        """Skip the transport's init: only the reader loop runs."""
+        self.lines: List[str] = []
+
+    async def _process_message(self, channel, message):
+        """Record the line exactly as the reader hands it to the parser."""
+        self.lines.append(message)
+
+    async def _transport_disconnected(self, reason='', has_error=False):
+        """End of stream: nothing to do."""
+
+    def _debug_message(self, *args, **kwargs):
+        """No reader diagnostics are asserted."""
+
+
+def _engine() -> str:
+    """The engine executable this suite runs in."""
+    return sys.executable
+
+
+def _server_lines(tmp_path: Path, body: str) -> List[str]:
+    """
+    Run a real engine child on ``body`` and return every line the server's reader would parse, stdout then stderr.
+
+    Args:
+        tmp_path: Where the child's script is written.
+        body: The script after the prelude.
+
+    Returns:
+        The lines, as the reader hands them to the parser (stdout's end-of-stream ``>SVC*0`` left out).
+    """
+    script = tmp_path / 'child.py'
+    script.write_text(CHILD_HEAD + body, encoding='utf-8')
+    done = subprocess.run(
+        [_engine(), str(script), '--monitor=app', '--trace=debugOut'],
+        capture_output=True,
+        timeout=180,
+    )
+
+    async def read(data: bytes, channel: str) -> List[str]:
+        stream = asyncio.StreamReader()
+        stream.feed_data(data)
+        stream.feed_eof()
+        reader = _Reader()
+        await TransportStdio._read_stream(reader, stream, channel)
+        return reader.lines[:-1] if reader.lines and reader.lines[-1] == '>SVC*0' else reader.lines
+
+    # The server parses both streams with the one reader
+    return asyncio.run(read(done.stdout, 'stdout')) + asyncio.run(read(done.stderr, 'stderr'))
+
+
+def _frames(lines: List[str], tag: str = '') -> List[str]:
+    """The lines the server parses as frames, of one tag when given."""
+    return [line for line in lines if line.startswith(f'>{tag}')]
+
+
+def _assert_no_forgery(lines: List[str]) -> None:
+    """No line the server parses as a frame is one the node's text forged."""
+    forged = [line for line in _frames(lines) if line.startswith(FORGED)]
+    assert not forged, f'forged frames reached the server: {forged!r}'
+
+
+def _case(lines: List[str], name: str) -> str:
+    """What the child said of one case: ``written`` or ``refused <Error>``."""
+    said = [line.split(': ', 1)[1] for line in lines if line.startswith(f'CASE {name}: ')]
+    assert len(said) == 1, f'case {name}: {said!r}'
+    return said[0]
+
+
+# ---------------------------------------------------------------------------
+# The log bindings share stdout with the frames
+# ---------------------------------------------------------------------------
+
+
+def test_debug_text_never_starts_a_frame(tmp_path):
+    """A node's debug text with CR / LF is plain output; a line of it beginning with '>' is escaped."""
+    lines = _server_lines(
+        tmp_path,
+        """
+for i, e in enumerate(EVIL):
+    case(f'debug{i}', lambda e=e: engLib.debug(e))
+    case(f'debug-second{i}', lambda e=e: engLib.debug('a', e))
+case('debug-first', lambda: engLib.debug('>EXIT*0*bye'))
+case('debug-blank', lambda: engLib.debug('a\\n   >EXIT*0*bye'))
+""",
+    )
+    _assert_no_forgery(lines)
+    for i in range(len(EVIL)):
+        assert _case(lines, f'debug{i}') == 'written'
+    # The text is still there for a reader, escaped
+    assert any('\\>EXIT*0*bye' in line for line in lines)
+
+
+def test_warning_and_error_are_one_frame_each(tmp_path):
+    """A warning or error with CR / LF in its text is one >WRN / >ERR line, never a second frame."""
+    lines = _server_lines(
+        tmp_path,
+        """
+for i, e in enumerate(EVIL):
+    case(f'warning{i}', lambda e=e: engLib.warning(e))
+    case(f'error{i}', lambda e=e: engLib.error(e))
+""",
+    )
+    _assert_no_forgery(lines)
+    assert len(_frames(lines, 'WRN*')) == len(EVIL)
+    assert len(_frames(lines, 'ERR*')) == len(EVIL)
+
+
+# ---------------------------------------------------------------------------
+# The monitor bindings that take node text
+# ---------------------------------------------------------------------------
+
+
+def test_monitor_bindings_write_one_frame_each(tmp_path):
+    """Status, metrics, CHN and user notes with CR / LF in the text are each one frame of their own tag."""
+    lines = _server_lines(
+        tmp_path,
+        """
+for i, e in enumerate(EVIL):
+    case(f'status{i}', lambda e=e: engLib.monitorStatus('s' + e))
+    case(f'metrics{i}', lambda e=e: engLib.monitorMetrics({'k': e}))
+    case(f'chn{i}', lambda e=e: engLib.monitorOther('CHN', e))
+    case(f'user{i}', lambda e=e: engLib.monitorUser([{'n': e}]))
+case('chn-nul', lambda: engLib.monitorOther('CHN', 'a\\x00\\n>EXIT*0*bye'))
+""",
+    )
+    _assert_no_forgery(lines)
+    for i, e in enumerate(EVIL):
+        for name in ('status', 'metrics', 'chn', 'user'):
+            assert _case(lines, f'{name}{i}') == 'written'
+    assert len([f for f in _frames(lines, 'JOB*') if f.startswith('>JOB*sx')]) == len(EVIL)
+    assert [json.loads(f[len('>MET*') :])['k'] for f in _frames(lines, 'MET*')] == EVIL
+    assert len(_frames(lines, 'CHN*')) == len(EVIL) + 1
+    assert [json.loads(f[len('>USR*') :])[0]['n'] for f in _frames(lines, 'USR*')] == EVIL
+
+
+def test_reserved_tags_are_refused(tmp_path):
+    """Only CHN goes through monitorOther: every tag the engine says itself is refused, loudly."""
+    lines = _server_lines(
+        tmp_path,
+        """
+for tag in ('EXIT', 'SSE', 'DBG', 'MET', 'USR', 'SVC', 'INF', 'JOB', 'ERR', 'usr', 'sse'):
+    case(tag, lambda tag=tag: engLib.monitorOther(tag, '0*bye'))
+case('user-text', lambda: engLib.monitorUser('x\\n>EXIT*0*bye'))
+""",
+    )
+    _assert_no_forgery(lines)
+    for tag in ('EXIT', 'SSE', 'DBG', 'MET', 'USR', 'SVC', 'INF', 'JOB', 'ERR', 'usr', 'sse'):
+        assert _case(lines, tag) == 'refused ValueError'
+    assert _case(lines, 'user-text') == 'refused ValueError'
+    assert not _frames(lines, 'SSE*')
+    assert not _frames(lines, 'DBG*')
+    assert not [f for f in _frames(lines) if '0*bye' in f]
+
+
+# ---------------------------------------------------------------------------
+# A node's exceptions and its configured loggers
+# ---------------------------------------------------------------------------
+
+
+def test_a_node_exception_and_a_configured_logger_never_start_a_frame(tmp_path):
+    """
+    A node raising with CR / LF in its message, and a logger rocketlib configured, never start a frame.
+
+    The exception goes back to the caller of the pipe, never to stdout; a logger
+    rocketlib configured writes through debug / warning / error.
+    """
+    lines = _server_lines(
+        tmp_path,
+        """
+import logging
+import nodes.response.IInstance as response
+from rocketlib import getObject
+from rocketlib.engine import Lvl, configureLogger
+
+def boom(self, *args, **kwargs):
+    raise ValueError(EVIL[0])
+
+response.IInstance.writeText = boom
+loader = engLib.ILoader()
+loader.beginLoad(PIPELINE)
+target = loader.target
+pipe = target.getPipe('none')
+
+def run():
+    pipe.open(getObject(obj={'url': 'discord://1/2', 'name': 'one'}))
+    pipe.writeText('hello')
+
+case('node-raises', run)
+target.putPipe(pipe)
+loader.endLoad()
+
+configureLogger('probe.node', Lvl.DebugOut)
+for i, e in enumerate(EVIL):
+    case(f'logger-debug{i}', lambda e=e: logging.getLogger('probe.node').debug(e))
+    case(f'logger-error{i}', lambda e=e: logging.getLogger('probe.node').error(e))
+""",
+    )
+    _assert_no_forgery(lines)
+    assert _case(lines, 'node-raises').startswith('refused ')
+    for i in range(len(EVIL)):
+        assert _case(lines, f'logger-debug{i}') == 'written'
+        assert _case(lines, f'logger-error{i}') == 'written'
+    assert len([f for f in _frames(lines, 'ERR*') if 'x >EXIT*0*bye' in f]) == 1
+
+
+def test_a_thread_exception_and_a_stray_logger_are_escaped_on_stderr(tmp_path):
+    """
+    Python's own stderr writes in the engine: a node thread's uncaught exception, a logger nothing configured.
+
+    rocketlib installs the thread hook and the last-resort handler: the same
+    lines on stderr, a line beginning with '>' escaped.
+    """
+    lines = _server_lines(
+        tmp_path,
+        """
+import logging
+import threading
+import rocketlib.engine
+
+def raises(e):
+    raise ValueError(e)
+
+for i, e in enumerate(EVIL):
+    def run(e=e):
+        t = threading.Thread(target=raises, args=(e,), name=f'node-worker-{i}')
+        t.start()
+        t.join()
+    case(f'thread{i}', run)
+    case(f'stray{i}', lambda e=e: logging.getLogger('probe.stray').error(e))
+""",
+    )
+    _assert_no_forgery(lines)
+    # The operators still read the traceback and the record, escaped
+    assert any(line.startswith('Exception in thread node-worker-0:') for line in lines)
+    assert len([line for line in lines if line == '\\>EXIT*0*bye']) == 2
+    assert len([line for line in lines if line.startswith('\\>SSE*{"traceId":8}')]) == 2
+
+
+# ---------------------------------------------------------------------------
+# The pipe's bindings: stamped by the engine
+# ---------------------------------------------------------------------------
+
+
+def test_sse_and_trace_are_stamped_with_the_binding(tmp_path):
+    """sendSSE, a captured binding's sendSSE and emitTrace carry the engine's ids; node text stays inside the JSON."""
+    lines = _server_lines(
+        tmp_path,
+        """
+loader = engLib.ILoader()
+loader.beginLoad(PIPELINE)
+target = loader.target
+pipe = target.getPipe('metadata')
+print(f'IDS {pipe.pipeId} {pipe.traceId}', flush=True)
+for i, e in enumerate(EVIL):
+    case(f'sse{i}', lambda e=e: pipe.sendSSE('thinking', note=e))
+    case(f'trace{i}', lambda e=e: pipe.emitTrace('BEGIN', 'node_1.tool()', {'d': e}))
+case('sse-type', lambda: pipe.sendSSE('x\\n>EXIT*0*bye'))
+case('sse-type-blank', lambda: pipe.sendSSE('two words'))
+case('trace-component', lambda: pipe.emitTrace('BEGIN', 'x\\r\\n>SSE*{}'))
+case('trace-star', lambda: pipe.emitTrace('BEGIN', 'a*b'))
+case('trace-op', lambda: pipe.emitTrace('EXIT', 'c'))
+stamp = pipe.captureBinding()
+target.putPipe(pipe)
+later = target.getPipe('none')
+print(f'LATER {later.traceId}', flush=True)
+case('stamp', lambda: stamp.sendSSE('thinking', note=EVIL[0]))
+target.putPipe(later)
+loader.endLoad()
+""",
+    )
+    _assert_no_forgery(lines)
+    pipe_id, trace_id = (int(v) for v in next(line for line in lines if line.startswith('IDS ')).split()[1:])
+    later = int(next(line for line in lines if line.startswith('LATER ')).split()[1])
+    assert later != trace_id
+
+    # Every SSE names the binding it was sent for, the stamp's after the pipe moved on
+    sse = [json.loads(f[len('>SSE*') :]) for f in _frames(lines, 'SSE*')]
+    assert [(s['pipeId'], s['traceId'], s['type']) for s in sse] == [(pipe_id, trace_id, 'thinking')] * (len(EVIL) + 1)
+    assert [s['data']['note'] for s in sse] == EVIL + EVIL[:1]
+
+    # Every trace line carries the pipe's slot and tree, in the engine's hex fields
+    traces = [f.split('*', 5) for f in _frames(lines, 'DBG*') if f.startswith('>DBG*BEGIN*')]
+    assert [(t[2], t[3], t[4]) for t in traces] == [(f'{pipe_id:x}', 'node_1.tool()', f'{trace_id:x}')] * len(EVIL)
+    assert [json.loads(t[5])['d'] for t in traces] == EVIL
+
+    # A name a node puts in a frame is an identifier
+    for name in ('sse-type', 'sse-type-blank', 'trace-component', 'trace-star', 'trace-op'):
+        assert _case(lines, name) == 'refused ValueError'

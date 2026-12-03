@@ -47,9 +47,9 @@ from ai.egress.core import ProxyCore
 from ai.egress.http_relay import create_http_app, create_upstream_client
 from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
 from ai.egress.label import Label
-from ai.egress.ws_relay import install_websocket_relay, sendable_close_code
+from ai.egress.ws_relay import CUTS_KEPT, SocketCuts, install_websocket_relay, sendable_close_code
 
-from .types_fixture import bearer, kind, types_of
+from .types_fixture import bearer, kind, login, types_of
 
 HEX = '0123456789abcdef0123456789abcdef'
 OTHER = 'fedcba9876543210fedcba9876543210'
@@ -116,16 +116,16 @@ def _serve(core, name, app, parser):
     """
     Serve an app on the core's loop as the proxy does, its HTTP read by one named uvicorn parser.
 
-    The proxy runs uvicorn with ``http='auto'``: httptools where it is
-    installed, h11 otherwise. What a raw "#" in a request target becomes is
-    the parser's choice, so a test names the parser it runs under.
+    The proxy runs uvicorn with ``http='h11'`` (R310). What a raw "#" in a
+    request target becomes is the parser's choice, so a test names the parser
+    it runs under, httptools included should the pin ever go.
     """
     config = core_module._ServerLoggingConfig
     built = []
 
     def build(app, **kw):
-        """The core's uvicorn config, with the parser named."""
-        built.append(config(app, http=parser, **kw))
+        """The core's uvicorn config, with the parser named in place of the core's own."""
+        built.append(config(app, **{**kw, 'http': parser}))
         return built[-1]
 
     with mock.patch.object(core_module, '_ServerLoggingConfig', build):
@@ -158,12 +158,13 @@ def stack():
             return EngineRef('e1')
 
         async def grant(self, engine, label, provider):
-            if label.control not in state['granted'] or label.account not in ('work', 'elsewhere'):
+            if label.control not in state['granted'] or label.account not in ('work', 'elsewhere', 'keyless'):
                 raise IdentityError(403, 'not_granted', 'no')
-            # 'elsewhere' is an account that names its own origin; every grant
-            # holds the target docs, which the scoped gateway's deny rule names
+            # 'elsewhere' is an account that names its own origin, 'keyless' one
+            # that holds no secret (a local server's); every grant holds the
+            # target docs, which the scoped gateway's deny rule names
             where = 'https://elsewhere.example' if label.account == 'elsewhere' else origin
-            secrets = {'apikey': APIKEY, 'token': BOT_TOKEN}
+            secrets = {} if label.account == 'keyless' else {'apikey': APIKEY, 'token': BOT_TOKEN}
             return Grant(label.control_id, label.account, provider, where, secrets, targets=('docs',))
 
     def frame(*ops):
@@ -171,6 +172,8 @@ def stack():
 
     types = types_of(
         realtime=bearer(),
+        # a database login (E6): reached through its protocol's listener, never a WebSocket path
+        postgres=login('postgres'),
         # the same API, its connect URL held to one path
         locked=bearer(allow=[{'url': '^/v1/realtime$', 'method': 'GET'}]),
         # the same API, its connect URL refused: what a decoded path would slip past
@@ -180,6 +183,19 @@ def stack():
         placeholder_allowed=bearer(allow=[{'url': '^/', 'header': {'authorization': '^Bearer placeholder$'}}]),
         placeholder_denied=bearer(deny=[{'header': {'authorization': '^Bearer placeholder$'}}]),
         sent_key_denied=bearer(deny=[{'header': {'authorization': f'^Bearer {APIKEY}$'}}]),
+        # the key in a query slot, and the same type whose rules refuse that very slot
+        query_key=kind([{'type': 'query', 'name': 'key', 'value': '$apikey'}]),
+        # the key in the connect URL's path (a url placement's prefix)
+        url_key=kind([{'type': 'url', 'value': '/open/k$apikey'}]),
+        query_key_denied=kind([{'type': 'query', 'name': 'key', 'value': '$apikey'}], deny=[{'queryNames': '^key$'}]),
+        # a key that may be left out: of the bearer header, and of a query slot (a keyless local server)
+        optional_header=kind(
+            [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey', 'optional': True}]
+        ),
+        optional_query=kind([{'type': 'query', 'name': 'key', 'value': '$apikey', 'optional': True}]),
+        # rules on a query value holding a space, which the connect URL writes %20 as the rules read it
+        query_space_allowed=bearer(allow=[{'url': '^/', 'query': {'q': '^two words$'}}]),
+        query_space_denied=bearer(deny=[{'query': {'q': '^two words$'}}]),
         gw=kind([frame(2, 6)], origin, ('token',)),
         # a gateway whose deny rule names the grant's targets: its handshake has
         # no grant, so the rule can only hold once a frame's grant is known
@@ -222,6 +238,7 @@ def stack():
             'state': state,
             'core': core,
             'identity': cached,
+            'origin': origin,
         }
     finally:
         core.call(http_client.aclose(), 5)
@@ -285,6 +302,102 @@ def test_a_handshake_key_is_written_into_the_upstream_handshake(stack):
     assert seen['headers']['authorization'] == f'Bearer {APIKEY}'
     assert 'x-rr-credential' not in seen['headers'] and 'x-rr-engine' not in seen['headers']
     assert seen['query'] == 'model=gpt-realtime'
+
+
+def _holds(value, secret, depth=0):
+    """Whether a frame local holds the secret: as text, bytes, a grant, headers or a request, a level or two down."""
+    if depth > 3:
+        return False
+    if isinstance(value, str):
+        return secret in value
+    if isinstance(value, (bytes, bytearray)):
+        return secret.encode() in value
+    if isinstance(value, Grant):
+        return any(secret in v for v in value.secrets.values())
+    if isinstance(value, httpx.Headers):
+        return any(secret.encode() in v for _, v in value.raw)
+    if isinstance(value, httpx.Request):
+        return _holds(value.headers, secret, depth + 1) or _holds(str(value.url), secret, depth + 1)
+    if isinstance(value, httpx.Response):
+        try:
+            return _holds(value.request, secret, depth + 1)
+        except RuntimeError:
+            return False
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return any(_holds(v, secret, depth + 1) for v in value)
+    if isinstance(value, dict):
+        return any(_holds(v, secret, depth + 1) for v in value.values())
+    if hasattr(value, 'response') and isinstance(getattr(value, 'response', None), httpx.Response):
+        return _holds(value.response, secret, depth + 1)
+    return False
+
+
+def _suspended_frames(*modules):
+    """The frames of every suspended coroutine, async generator and generator whose code is in one of the modules."""
+    import gc
+    import types
+
+    found = []
+    for obj in gc.get_objects():
+        if isinstance(obj, types.CoroutineType):
+            frame = obj.cr_frame
+        elif isinstance(obj, types.AsyncGeneratorType):
+            frame = obj.ag_frame
+        elif isinstance(obj, types.GeneratorType):
+            frame = obj.gi_frame
+        else:
+            continue
+        if frame is not None and any(m in frame.f_code.co_filename for m in modules):
+            found.append(frame)
+    return found
+
+
+def test_an_open_socket_holds_no_handshake_key(stack):
+    # R98 item 31: once the provider's socket is open, the relay's frames and
+    # httpx-ws's no longer hold the key written into the handshake. The
+    # identity's cache keeps its grant, by design, for its own expiry
+    with httpx.Client() as client:
+        with connect_ws(
+            f'{stack["proxy"]}/ws/realtime/v1/realtime?model=gpt-realtime',
+            client,
+            headers={**_hooks(), 'authorization': 'Bearer placeholder'},
+        ) as ws:
+            json.loads(ws.receive_text())
+            ws.send_text('hello')
+            assert ws.receive_text() == 'echo:hello'
+            # the relay's and httpx-ws's suspended frames, while the socket is open
+            frames = _suspended_frames('ws_relay.py', 'httpx_ws')
+            assert any(f.f_code.co_name == 'relay' for f in frames)
+            holding = [f.f_code.co_name for f in frames if any(_holds(v, APIKEY) for v in f.f_locals.values())]
+            assert holding == []
+
+
+def test_an_open_socket_lets_go_of_a_url_placements_prefix(stack):
+    # CodeRabbit on #3661: a url placement's path prefix holds the key
+    # (/open/k<key>), so the relay's frame drops it with the rest of the
+    # handshake. httpx-ws keeps its own copy of the connect URL until the
+    # socket closes (ws_relay.py's step 8 says so): its session, the relay's
+    # `upstream`, is the one local that may still reach it
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/url_key/x', client, headers=_hooks()) as ws:
+            ws.send_text('hello')
+            assert ws.receive_text() == 'ack'
+            frames = [f for f in _suspended_frames('ws_relay.py') if f.f_code.co_name == 'relay']
+            assert frames
+            holding = [
+                name for f in frames for name, v in f.f_locals.items() if name != 'upstream' and _holds(v, APIKEY)
+            ]
+            assert holding == []
+
+
+def test_the_frame_check_proves_it_sees_a_key_it_is_shown():
+    # the check above is only as good as _holds: it finds the key in each place it looks
+    request = httpx.Request('GET', 'http://p/x', headers={'authorization': f'Bearer {APIKEY}'})
+    assert _holds(request, APIKEY)
+    assert _holds(httpx.Headers({'authorization': f'Bearer {APIKEY}'}), APIKEY)
+    assert _holds(Grant('=control/' + HEX, 'work', 'realtime', 'http://o', {'apikey': APIKEY}), APIKEY)
+    assert _holds([('authorization', f'Bearer {APIKEY}')], APIKEY)
+    assert not _holds(httpx.Headers({'authorization': 'Bearer placeholder'}), APIKEY)
 
 
 def test_an_escaped_path_reaches_the_provider_as_the_engine_sent_it(parsed):
@@ -431,6 +544,27 @@ def test_a_connect_url_the_type_allows_opens(stack):
     assert seen['headers']['authorization'] == f'Bearer {APIKEY}'
 
 
+@pytest.mark.parametrize('query', ['q=a%0Ab', 'q=a%0D', 'q%00=1', 'q=%7F'])
+def test_a_connect_query_holding_a_control_character_is_refused_on_a_ruled_type_only(stack, query):
+    # locked's rule names no query: the refusal is the control character's, before any rule
+    reached = list(stack['state']['reached'])
+    with httpx.Client() as client:
+        with pytest.raises(WebSocketUpgradeError) as refused:
+            with connect_ws(f'{stack["proxy"]}/ws/locked/v1/realtime?{query}', client, headers=_hooks()) as ws:
+                ws.receive_text()
+    assert refused.value.response.status_code == 403
+    assert stack['state']['reached'] == reached
+    # an unruled type's connect query goes on as the engine sent it
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/realtime/v1/realtime?{query}', client, headers=_hooks()) as ws:
+            seen = json.loads(ws.receive_text())
+    assert seen['query'] == query
+    # and locked opens on the same query once it is clean
+    with httpx.Client() as client:
+        with connect_ws(f'{stack["proxy"]}/ws/locked/v1/realtime?q=ab', client, headers=_hooks()) as ws:
+            assert json.loads(ws.receive_text())['query'] == 'q=ab'
+
+
 @pytest.mark.parametrize('path', ['/raw/x', '/v1/realtime/more', '/v1/realtime%2F', '/v1//realtime'])
 def test_a_connect_url_the_type_does_not_allow_is_refused_before_the_provider(stack, path):
     # the upgrade is answered 403 before any socket is accepted: httpx-ws raises
@@ -562,6 +696,17 @@ def test_a_frame_grant_whose_targets_a_deny_rule_names_closes_the_socket_unsent(
     assert frames == []
 
 
+def test_a_database_login_type_is_refused_at_the_handshake(stack):
+    # Closed before it is accepted, which reaches the client as a refused
+    # upgrade (HTTP 403, no close reason); the HTTP relay's test pins the
+    # login_type code and its place first
+    with httpx.Client() as client:
+        with pytest.raises(WebSocketUpgradeError) as refused:
+            with connect_ws(f'{stack["proxy"]}/ws/postgres/anything', client, headers=_hooks()) as ws:
+                ws.receive_text()
+    assert refused.value.response.status_code == 403
+
+
 # a path outside the deny rule, and one inside its prefix naming a target the grant does not hold
 @pytest.mark.parametrize('path', ['/open/docs', '/blocked/other'])
 def test_a_frame_grant_whose_targets_no_deny_rule_names_gets_its_key(stack, path):
@@ -573,3 +718,271 @@ def test_a_frame_grant_whose_targets_no_deny_rule_names_gets_its_key(stack, path
             ws.send_text(identify)
             assert ws.receive_text() == 'ack'
     assert [json.loads(frame)['d']['token'] for frame in frames] == [BOT_TOKEN]
+
+
+def test_the_rules_judge_the_connect_query_with_the_credentials_own_slot(stack):
+    # The query sent carries the key in its slot: a rule refusing that slot refuses the connect, as on HTTP
+    reached = list(stack['state']['reached'])
+    assert _raw_handshake(stack['proxy'], '/ws/query_key_denied/v1/realtime') == 403
+    assert stack['state']['reached'] == reached
+    # the control: the same type without the rule opens
+    assert _raw_handshake(stack['proxy'], '/ws/query_key/v1/realtime') == 101
+
+
+def test_a_query_value_with_a_space_is_judged_and_sent_in_one_spelling(stack):
+    # The engine's %20 is read as a space and written %20 again, never "+", which a rule reads as a plus: an
+    # allow rule on the space lets the connect through, with the space sent as the engine sent it...
+    with httpx.Client() as client:
+        with connect_ws(
+            f'{stack["proxy"]}/ws/query_space_allowed/v1/realtime?q=two%20words',
+            client,
+            headers={**_hooks(), 'authorization': 'Bearer placeholder'},
+        ) as ws:
+            seen = json.loads(ws.receive_text())
+    assert seen['query'] == 'q=two%20words'
+    # ...and a deny rule on it refuses the connect before the provider is reached
+    reached = list(stack['state']['reached'])
+    assert _raw_handshake(stack['proxy'], '/ws/query_space_denied/v1/realtime?q=two%20words') == 403
+    assert stack['state']['reached'] == reached
+
+
+# ==== An optional placement: a keyless connection =========================================
+
+KEYLESS = str(Label(HEX, 'keyless'))
+
+
+def test_a_keyless_connection_drops_the_engines_own_header_and_writes_none(stack):
+    # The node's SDK sends a stand-in key: dropped from the handshake as the slot's, and nothing written in its place
+    with httpx.Client() as client:
+        with connect_ws(
+            f'{stack["proxy"]}/ws/optional_header/v1/realtime?model=local',
+            client,
+            headers={**_hooks(label=KEYLESS), 'authorization': 'Bearer placeholder'},
+        ) as ws:
+            seen = json.loads(ws.receive_text())
+    assert 'authorization' not in seen['headers']
+    assert 'placeholder' not in json.dumps(seen)
+    assert seen['query'] == 'model=local'
+
+
+def test_a_keyless_connection_drops_the_engines_own_query_slot_and_writes_none(stack):
+    with httpx.Client() as client:
+        with connect_ws(
+            f'{stack["proxy"]}/ws/optional_query/v1/realtime?key=placeholder&model=local',
+            client,
+            headers=_hooks(label=KEYLESS),
+        ) as ws:
+            seen = json.loads(ws.receive_text())
+    assert seen['query'] == 'model=local'
+    assert 'placeholder' not in json.dumps(seen)
+
+
+def test_an_optional_placement_with_a_key_writes_it_into_the_handshake(stack):
+    with httpx.Client() as client:
+        with connect_ws(
+            f'{stack["proxy"]}/ws/optional_header/v1/realtime',
+            client,
+            headers={**_hooks(), 'authorization': 'Bearer placeholder'},
+        ) as ws:
+            header = json.loads(ws.receive_text())
+        with connect_ws(
+            f'{stack["proxy"]}/ws/optional_query/v1/realtime?key=placeholder&model=local', client, headers=_hooks()
+        ) as ws:
+            query = json.loads(ws.receive_text())
+    assert header['headers']['authorization'] == f'Bearer {APIKEY}'
+    assert query['query'] == f'model=local&key={APIKEY}'
+
+
+# ==== A cut closes a handshake key's socket (R328) ====================================================
+
+TOKEN_B = 'engine-token-2'
+
+#: Each control's keyring row
+ROWS = {HEX: 'row-A', OTHER: 'row-B'}
+
+
+@pytest.fixture
+def cut(stack):
+    """A relay registering its sockets in a SocketCuts: ``{'proxy', 'cuts', 'gate', 'on_loop'}``; ``gate`` holds grants while clear."""
+    import asyncio
+
+    core = stack['core']
+    origin = stack['origin']
+    gate = threading.Event()
+    gate.set()
+    # set once a grant lookup has begun, so a test cuts only after the handshake took its epoch
+    asking = threading.Event()
+
+    class Identity:
+        async def engine_for(self, token, peer):
+            engines = {TOKEN: 'e1', TOKEN_B: 'e2'}
+            if token not in engines:
+                raise IdentityError(401, 'unknown_engine', 'no')
+            return EngineRef(engines[token])
+
+        async def grant(self, engine, label, provider):
+            asking.set()
+            while not gate.is_set():
+                await asyncio.sleep(0.01)
+            if label.control not in ROWS:
+                raise IdentityError(403, 'not_granted', 'no')
+            return Grant(
+                label.control_id,
+                label.account,
+                provider,
+                origin,
+                {'apikey': APIKEY},
+                targets=(),
+                row_id=ROWS[label.control],
+            )
+
+    async def make_client():
+        return create_upstream_client(http2=False)
+
+    client = core.call(make_client(), 5)
+    cuts = SocketCuts()
+    app = FastAPI()
+    install_websocket_relay(app, identity=Identity(), types=types_of(realtime=bearer()), client=client, cuts=cuts)
+    proxy = _serve(core, f'cut-{id(cuts)}', app, 'h11')
+
+    def on_loop(fn, *args):
+        done = threading.Event()
+        core.call_soon(lambda: (fn(*args), done.set()))
+        assert done.wait(10)
+
+    try:
+        yield {
+            'proxy': f'http://127.0.0.1:{proxy.port}',
+            'cuts': cuts,
+            'gate': gate,
+            'asking': asking,
+            'on_loop': on_loop,
+        }
+    finally:
+        gate.set()
+        core.call(client.aclose(), 5)
+
+
+@pytest.mark.parametrize(
+    ('kind', 'key'), [('row', 'row-A'), ('control', Label(HEX, 'work').control_id), ('engine', 'e1')]
+)
+def test_a_cut_closes_its_handshake_key_sockets_on_both_sides_and_leaves_another(stack, cut, kind, key):
+    closes = stack['state']['closes']
+    mine = closes[f'cut-{kind}-mine'] = {'event': threading.Event(), 'code': None}
+    url = f'{cut["proxy"]}/ws/realtime/v1/realtime?tag='
+    with httpx.Client() as client:
+        with (
+            connect_ws(url + f'cut-{kind}-mine', client, headers=_hooks()) as ws,
+            connect_ws(
+                url + f'cut-{kind}-theirs', client, headers=_hooks(label=str(Label(OTHER, 'work')), token=TOKEN_B)
+            ) as theirs,
+        ):
+            ws.receive_text()
+            theirs.receive_text()
+            assert cut['cuts'].open_sockets() == 2
+
+            cut['on_loop'](getattr(cut['cuts'], f'close_{kind}'), key)
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_text()
+            assert (closed.value.code, closed.value.reason) == (1008, 'revoked')
+            assert mine['event'].wait(10) and mine['code'] == 1008
+
+            # another engine's socket, on another control and row, relays on
+            theirs.send_text('still')
+            assert theirs.receive_text() == 'echo:still'
+            assert cut['cuts'].open_sockets() == 1
+
+
+def test_a_cut_while_the_handshake_is_checked_refuses_it_before_the_provider(stack, cut):
+    import concurrent.futures
+
+    reached = len(stack['state']['reached'])
+    cut['gate'].clear()
+
+    def open_socket():
+        with httpx.Client() as client:
+            with connect_ws(f'{cut["proxy"]}/ws/realtime/v1/realtime', client, headers=_hooks()):
+                pass
+
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        opening = pool.submit(open_socket)
+        assert cut['asking'].wait(10) and not opening.done()
+        cut['on_loop'](cut['cuts'].close_row, 'row-A')
+        cut['gate'].set()
+        with pytest.raises(WebSocketUpgradeError) as refused:
+            opening.result(timeout=20)
+    assert refused.value.response.status_code == 403
+    assert len(stack['state']['reached']) == reached
+    assert cut['cuts'].open_sockets() == 0
+
+    # a handshake begun after the cut opens
+    with httpx.Client() as client:
+        with connect_ws(f'{cut["proxy"]}/ws/realtime/v1/realtime', client, headers=_hooks()) as ws:
+            ws.receive_text()
+
+
+def test_a_cut_while_the_providers_socket_opens_refuses_the_handshake(stack, cut, monkeypatch):
+    # the cut lands after the grant checked out, while the provider's socket opens
+    from contextlib import asynccontextmanager
+
+    from ai.egress import ws_relay
+
+    real = ws_relay.aconnect_ws
+
+    @asynccontextmanager
+    async def opening(*args, **kwargs):
+        async with real(*args, **kwargs) as upstream:
+            cut['cuts'].close_row('row-A')  # on the proxy's loop, where the relay runs
+            yield upstream
+
+    monkeypatch.setattr(ws_relay, 'aconnect_ws', opening)
+    with httpx.Client() as client:
+        with pytest.raises(WebSocketUpgradeError) as refused:
+            with connect_ws(f'{cut["proxy"]}/ws/realtime/v1/realtime', client, headers=_hooks()):
+                pass
+    assert refused.value.response.status_code == 403
+    assert cut['cuts'].open_sockets() == 0
+
+
+def test_a_cut_while_the_engine_streams_frames_closes_it_as_revoked(stack, cut):
+    with httpx.Client() as client:
+        with connect_ws(f'{cut["proxy"]}/ws/realtime/v1/realtime', client, headers=_hooks()) as ws:
+            ws.receive_text()
+            stop = threading.Event()
+
+            def stream():
+                try:
+                    while not stop.is_set():
+                        ws.send_text('frame')
+                except Exception:  # noqa: BLE001 - the socket closed under it
+                    pass
+
+            sender = threading.Thread(target=stream, daemon=True)
+            sender.start()
+            cut['on_loop'](cut['cuts'].close_engine, 'e1')
+            with pytest.raises(WebSocketDisconnect) as closed:
+                while True:
+                    ws.receive_text()
+            stop.set()
+            sender.join(5)
+    assert (closed.value.code, closed.value.reason) == (1008, 'revoked')
+    assert cut['cuts'].open_sockets() == 0
+
+
+def test_the_cuts_remembered_are_bounded_and_an_empty_key_cuts_nothing():
+    cuts = SocketCuts()
+    closed = []
+    cuts.track('e1', '=control/c', 'row-A', cuts.epoch, lambda: closed.append('A'))
+    cuts.close_row('')
+    cuts.close_engine('')
+    assert closed == [] and cuts.open_sockets() == 1
+    for n in range(CUTS_KEPT + 5):
+        cuts.close_row(f'row-{n}')
+    assert len(cuts._cuts['row']) == CUTS_KEPT
+    assert 'row-0' not in cuts._cuts['row']
+    # a socket closed by itself leaves; untracking it twice, or None, does nothing
+    registration = cuts.track('e2', '=control/d', '', cuts.epoch, lambda: closed.append('B'))
+    cuts.untrack(registration)
+    cuts.untrack(registration)
+    cuts.untrack(None)
+    assert cuts.open_sockets() == 1

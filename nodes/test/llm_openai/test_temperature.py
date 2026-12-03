@@ -26,6 +26,10 @@ import pytest
 import rocketlib
 from rocketlib.config import resolveConfig
 
+from ai.egress.client import PLACEHOLDER_KEY
+
+from test._egress import egress_credential
+
 NODES_SRC = Path(__file__).resolve().parents[2] / 'src' / 'nodes'
 while str(NODES_SRC) in sys.path:
     sys.path.remove(str(NODES_SRC))
@@ -36,6 +40,9 @@ from llm_openai import openai_client  # noqa: E402
 _LOGICAL_TYPE = 'llm_openai'
 _MODEL = 'gpt-4o'  # no reasoning constant on its branch
 _REASONING_MODEL = 'gpt-5.2'  # reasoning pinned on its branch
+
+#: The node's connection URL at the egress proxy.
+_URL = 'http://127.0.0.1:7480/h/openai/v1'
 
 
 class _RecordingChatOpenAI:
@@ -57,7 +64,12 @@ def _view(config):
     """The node's config resolved through the engine's schema."""
     schema = rocketlib.getServiceSchema(_LOGICAL_TYPE)
     assert schema is not None, f'{_LOGICAL_TYPE} is not registered with the engine'
-    return resolveConfig(schema, {'apikey': 'sk-test', **config})
+    return resolveConfig(schema, config)
+
+
+def _new_chat(view):
+    """The chat as the IGlobal builds it: the control's view and the node's connection at the proxy."""
+    return openai_client.Chat(_LOGICAL_TYPE, view.restricted(refuse_params=True), {}, egress_credential(_URL))
 
 
 def _call_kwargs(*, temperature=None, reasoning=False):
@@ -67,15 +79,25 @@ def _call_kwargs(*, temperature=None, reasoning=False):
         config['temperature'] = temperature
     view = _view(config)
     # The IGlobal's view refuses the per-call leaves; the call's settings serve them
-    chat = openai_client.Chat(_LOGICAL_TYPE, view.restricted(refuse_params=True), {})
+    chat = _new_chat(view)
     with chat.calling(chat.resolve_call(view)):
         return chat, chat.call_kwargs()
 
 
-def test_the_client_is_built_from_the_key_alone():
+def test_the_client_is_built_on_the_connection_alone():
+    """No call value and no key: the proxy's URL, a placeholder key and the proxy's clients."""
     chat, _ = _call_kwargs(temperature=1.4)
 
-    assert chat._llm.kwargs == {'model': openai_client.UNBOUND_MODEL, 'api_key': 'sk-test'}
+    assert chat._llm.kwargs == {
+        'model': openai_client.UNBOUND_MODEL,
+        'base_url': _URL,
+        'api_key': PLACEHOLDER_KEY,
+        'http_client': chat._http_client,
+        'http_async_client': chat._http_async_client,
+        'stream_usage': True,
+        # Explicitly none: an OPENAI_PROXY in the environment must not reach a model built on the clients
+        'openai_proxy': None,
+    }
 
 
 def test_configured_temperature_reaches_the_request():
@@ -109,7 +131,7 @@ def test_reasoning_models_never_receive_temperature():
 def test_one_chat_serves_two_temperatures_and_two_models():
     """The control's chat is built once; each call's settings decide its request."""
     view = _view({'model': _MODEL})
-    chat = openai_client.Chat(_LOGICAL_TYPE, view.restricted(refuse_params=True), {})
+    chat = _new_chat(view)
     llm = chat._llm
 
     seen = []

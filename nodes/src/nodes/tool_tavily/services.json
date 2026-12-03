@@ -9,23 +9,15 @@
 	"prefix": "tavily",
 	"icon": "tavily.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_tavily",
-	"description": ["Exposes Tavily real-time web search as an agent tool.", "Performs live web searches via the Tavily API and returns structured results with titles, URLs, content snippets, and relevance scores."],
+	"description": ["Exposes Tavily real-time web search as an agent tool.", "Performs live web searches via the Tavily API and returns structured results with titles, URLs, content snippets, and relevance scores.", "The API key is the node's Tavily connection's (Agent Connections), which the egress proxy writes into each request."],
 	"tile": [],
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The API key is a required secret the account
-	//		variable supplies.
+	//		Local property definitions: the search defaults, each call's. The
+	//		key is the node's connection's (see "credentials"), never its config's.
 	//
 	"propertyDefinitions": {
-		"tool_tavily.apikey": {
-			"type": "string",
-			"title": "API Key",
-			"description": "Tavily API key (from https://tavily.com)",
-			"secret": true,
-			"env": "ROCKETRIDE_TAVILY_KEY",
-			"required": true
-		},
 		"tool_tavily.maxResults": {
 			"param": true,
 			"type": "integer",
@@ -59,9 +51,27 @@
 			]
 		}
 	},
-	"properties": ["type", "tool_tavily.apikey", "tool_tavily.maxResults", "tool_tavily.searchDepth", "tool_tavily.topic"],
+	"properties": ["type", "tool_tavily.maxResults", "tool_tavily.searchDepth", "tool_tavily.topic"],
+	//
+	// Optional:
+	//		The connection this node reaches Tavily with: a keyring connection
+	//		of the shared "tavily" type (core/services.credentials.json), which
+	//		holds the API key. The node's config names none and holds no key:
+	//		each level (a person, a team, the workspace) chooses a connection
+	//		for the node, and the egress proxy writes its key into each request.
+	//
+	"credentials": { "type": "tavily" },
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "connection" is the
+	//		connection the test adds to the keyring and chooses for the node:
+	//		its secret fields, as rrext_credentials create takes them (${NAME}
+	//		reads the environment).
+	//
 	"test": {
 		"profiles": ["default"],
+		// A dummy key: the case only starts the node, it sends no search
+		"connection": { "secretFields": { "apikey": "mock-tavily-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": [],
 		"cases": [
 			{
@@ -76,12 +86,11 @@
 		"profiles": {
 			"default": {
 				"title": "Tavily",
-				"apikey": "",
 				"maxResults": 5,
 				"searchDepth": "advanced",
 				"topic": "general"
 			}
 		},
-		"dropped": []
+		"dropped": ["apikey"]
 	}
 }
