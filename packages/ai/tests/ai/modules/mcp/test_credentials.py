@@ -1,4 +1,5 @@
 # Copyright 2026 Aparavi Software AG. MIT License.
+import asyncio
 import json
 
 import pytest
@@ -575,6 +576,75 @@ async def test_a_type_the_server_does_not_serve_is_unavailable_here():
 
     assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNAVAILABLE_HERE
     assert creds.evaluate(_connection_spec('store_qdrant'), None, connections)['status'] == creds.AVAILABLE
+
+
+async def test_a_types_list_with_a_malformed_entry_is_unconfirmed_not_unavailable_here():
+    # Not a complete answer, so it cannot say openai is unserved
+    keyring = _Keyring(records=[_record('c1', 'Mine', 'user')])
+
+    async def raw_types():
+        return [{'type': 'qdrant', 'label': 'Qdrant'}, {}]
+
+    keyring.credential_types = raw_types
+    connections = await creds.fetch_connections(keyring, ['openai', 'qdrant'])
+
+    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNCONFIRMED
+    assert keyring.list_calls == 0
+
+
+@pytest.mark.parametrize(
+    'malformed',
+    [
+        None,  # not an object
+        {'id': 'c9', 'scope': 'user', 'status': 'active'},  # no type
+        {'id': 'c9', 'type': 7, 'scope': 'user', 'status': 'active'},  # a type that is not a string
+        {'type': 'openai', 'scope': 'user', 'status': 'active'},  # a row the call needs, with no id
+    ],
+)
+async def test_a_malformed_list_row_is_unconfirmed_never_available(malformed):
+    # Skipping the row could drop the caller's only connection and read "none"
+    keyring = _Keyring(records=[_record('c1', 'Off', 'user', status='disabled'), malformed])
+    connections = await creds.fetch_connections(keyring, ['openai'])
+
+    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNCONFIRMED
+
+
+async def test_a_well_formed_row_of_another_type_is_skipped_without_its_id():
+    # Only the rows the call needs must name an id; others are not read
+    other = {'type': 'qdrant', 'scope': 'user', 'status': 'active'}
+    keyring = _Keyring(records=[_record('c1', 'Mine', 'user'), other])
+    connections = await creds.fetch_connections(keyring, ['openai'])
+
+    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.CONNECTED
+
+
+class _Silent(_Keyring):
+    """A seam client whose chosen read is accepted and never answered."""
+
+    def __init__(self, silent, **kwargs):
+        super().__init__(**kwargs)
+        self.silent = silent
+
+    async def _never(self):
+        await asyncio.Event().wait()
+
+    async def credential_types(self):
+        return await (self._never() if self.silent == 'types' else super().credential_types())
+
+    async def credential_list(self):
+        return await (self._never() if self.silent == 'list' else super().credential_list())
+
+    async def credential_context(self):
+        return await (self._never() if self.silent == 'context' else super().credential_context())
+
+
+@pytest.mark.parametrize('silent', ['types', 'list', 'context'])
+async def test_a_read_the_engine_never_answers_times_out_unconfirmed(silent, monkeypatch):
+    monkeypatch.setattr('ai.modules.mcp.tools._common.DEFAULT_TIMEOUT_SECONDS', 0.05)
+    keyring = _Silent(silent, records=[_record('c1', 'Mine', 'user')])
+    connections = await asyncio.wait_for(creds.fetch_connections(keyring, ['openai']), timeout=5)
+
+    assert creds.evaluate(_connection_spec(), None, connections)['status'] == creds.UNCONFIRMED
 
 
 async def test_no_served_type_needed_reads_no_connections():

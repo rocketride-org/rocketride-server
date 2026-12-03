@@ -319,14 +319,21 @@ def _usable_by_type(records: Any, kinds: Iterable[str], home_team: Optional[str]
     stay out of a reply that goes to a third-party model.
 
     Raises:
-        TypeError: The answer is not a list, so it says nothing either way.
+        TypeError: The answer is not a list, or a row in it is malformed (not
+            an object, or without a string ``type``; a row of a type the call
+            needs also without a string ``id``). Skipping such a row could
+            drop the caller's only connection and read the rest as "none".
     """
     if not isinstance(records, list):
         raise TypeError(f'credentials.list answered {type(records).__name__}, not a list')
     grouped: Dict[str, List[dict]] = {kind: [] for kind in kinds}
     for record in records:
-        if not isinstance(record, Mapping) or record.get('type') not in grouped:
+        if not isinstance(record, Mapping) or not isinstance(record.get('type'), str):
+            raise TypeError('credentials.list answered a malformed row')
+        if record['type'] not in grouped:
             continue
+        if not isinstance(record.get('id'), str):
+            raise TypeError('credentials.list answered a row without an id')
         if record.get('status') != 'active' or record.get('problem'):
             continue
         level = record.get('scope')
@@ -343,17 +350,24 @@ async def fetch_connections(client, kinds: Iterable[str]) -> Connections:
     served, one unfiltered ``credentials.list`` and one ``credentials.context``
     (for the home team), concurrently: three round trips at most, whatever
     the number of types. Any failure is recorded as unknown (None), never as
-    "none": a read error must not look like "nothing is set up".
+    "none": a read error must not look like "nothing is set up". Each read
+    has the deadline every tool's engine call has: the SDK sets none, and a
+    request the engine accepts but never answers would hang the tool.
     """
+    # Imported here: the tools package imports this module
+    from .tools._common import DEFAULT_TIMEOUT_SECONDS
+
     try:
-        types = await client.credential_types()
+        types = await asyncio.wait_for(client.credential_types(), timeout=DEFAULT_TIMEOUT_SECONDS)
         if not isinstance(types, list):
             # Anything but a list says nothing about what is served; reading
             # it as an empty list would call every type unavailable here
             raise TypeError(f'credentials.types answered {type(types).__name__}, not a list')
-        served = frozenset(
-            entry['type'] for entry in types if isinstance(entry, Mapping) and isinstance(entry.get('type'), str)
-        )
+        if not all(isinstance(entry, Mapping) and isinstance(entry.get('type'), str) for entry in types):
+            # A list with a malformed entry is not a complete answer, so it
+            # cannot say a type is unserved
+            raise TypeError('credentials.types answered a malformed entry')
+        served = frozenset(entry['type'] for entry in types)
         if not served:
             # Only called for a catalog the engine built with connection
             # nodes in it, so a server serving no type at all contradicts the
@@ -367,7 +381,10 @@ async def fetch_connections(client, kinds: Iterable[str]) -> Connections:
     if not wanted:
         return Connections(served=served, usable={})
     try:
-        records, context = await asyncio.gather(client.credential_list(), client.credential_context())
+        records, context = await asyncio.wait_for(
+            asyncio.gather(client.credential_list(), client.credential_context()),
+            timeout=DEFAULT_TIMEOUT_SECONDS,
+        )
         usable: Dict[str, Optional[tuple]] = dict(_usable_by_type(records, wanted, _home_team(context)))
     except Exception as exc:  # noqa: BLE001 - any failure means "unknown", not "empty"
         logger.warning('credentials.list or context failed; connection readiness degrades to unconfirmed: %s', exc)
