@@ -23,8 +23,8 @@
 /**
  * node:test suite for the Agent Connections group's store: its nav (the
  * Connections landing, then the agents with their attention counts), the
- * landing's service rows, whose data is shown, and the reload after every
- * change. Run via `./builder shell:test`.
+ * landing's service rows and its Other services, whose data is shown, and
+ * the reload after every change. Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -33,7 +33,7 @@ import { CONNECTIONS_LANDING_SECTION, agentConnectionsSection } from 'rocketride
 
 import type { AgentConnectionsApi } from './api';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
-import { LANDING_TITLE, createAgentConnectionsStore, serviceRows } from './store';
+import { LANDING_TITLE, createAgentConnectionsStore, otherServiceRows, serviceRows } from './store';
 import type { IStoreState } from './store';
 import { CONNECTIONS, TYPES, seedFor } from './testSeed';
 
@@ -105,6 +105,30 @@ test('the landing lists each service the person has a connection to, with how ma
 	assert.deepEqual(serviceRows(TYPES, [hook]).map((row) => [row.type.label, row.count, row.type.fields]), [['Slack', 1, null]]);
 	// None: no rows
 	assert.deepEqual(serviceRows(TYPES, []), []);
+});
+
+test('Other services lists every served type the person has no connection to, by label; a connection moves it to Services', () => {
+	const connections = CONNECTIONS.map(({ secrets: _secrets, ...connection }) => ({ ...connection, canEdit: true }));
+	const labels = (types: Array<{ label: string }>): string[] => types.map((type) => type.label);
+
+	// The admin has Google, OpenAI and Qdrant connections: PostgreSQL alone is other
+	assert.deepEqual(labels(otherServiceRows(TYPES, connections)), ['PostgreSQL']);
+	// The served type itself, so its page opens with its fields
+	assert.equal(otherServiceRows(TYPES, connections)[0], TYPES.find((type) => type.type === 'postgres'));
+
+	// No connections at all: every served type, by label (the catalog is not in label order)
+	assert.deepEqual(labels(TYPES), ['Qdrant', 'OpenAI', 'Google', 'PostgreSQL']);
+	assert.deepEqual(labels(otherServiceRows(TYPES, [])), ['Google', 'OpenAI', 'PostgreSQL', 'Qdrant']);
+
+	// A PostgreSQL connection moves it from Other services to Services; every type connected leaves none
+	const login = { ...connections[0], id: 'p1', type: 'postgres' };
+	assert.deepEqual(otherServiceRows(TYPES, [...connections, login]), []);
+	assert.deepEqual(labels(serviceRows(TYPES, [...connections, login]).map((row) => row.type)), ['Google', 'OpenAI', 'PostgreSQL', 'Qdrant']);
+
+	// A type the server starts serving is other with no change; a connection to a type it does not serve adds nothing
+	const mysql = { type: 'mysql', label: 'MySQL', fields: null };
+	assert.deepEqual(labels(otherServiceRows([...TYPES, mysql], connections)), ['MySQL', 'PostgreSQL']);
+	assert.deepEqual(labels(otherServiceRows(TYPES, [{ ...connections[0], id: 'x1', type: 'slack' }])), ['Google', 'OpenAI', 'PostgreSQL', 'Qdrant']);
 });
 
 test('a reload with no server supersedes a load still in flight', async () => {

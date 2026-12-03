@@ -24,8 +24,9 @@
  * node:test smoke suite for the Agent Connections screens over the stand-in
  * and the sample workspace: the agent page's rows, the service page's cards
  * per caller, the node panel's sections, captions and level filtering, the
- * connection panel in add and edit, the pill bar and landing states, and the
- * section source the shell registers. Run via `./builder shell:test`.
+ * connection panel in add and edit, the pill bar and landing states (its
+ * Services and Other services), and the section source the shell registers.
+ * Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -40,14 +41,14 @@ import type { IIdentityAccount, IIdentityEvents } from './AgentConnectionsSettin
 import { AgentPageView } from './AgentPage';
 import { ConnectionPanel } from './ConnectionPanel';
 import type { IConnectionActions } from './ConnectionPanel';
-import { ADD_CONNECTION, LandingPageView, NO_CONNECTIONS, connectionCountWords } from './LandingPage';
+import { ADD_CONNECTION, LandingPageView, NO_CONNECTIONS, OTHER_SERVICES, connectionCountWords } from './LandingPage';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import { NodePanel } from './NodePanel';
 import type { INodePanelActions } from './NodePanel';
 import { OpenableRow } from './OpenableRow';
 import type { IOpenableRowProps } from './OpenableRow';
 import { ServicePageView } from './ServicePage';
-import { createAgentConnectionsStore, serviceRows } from './store';
+import { createAgentConnectionsStore, otherServiceRows, serviceRows } from './store';
 import { AGENTS, CALLERS, DEV, TYPES, seedFor } from './testSeed';
 
 // =============================================================================
@@ -371,25 +372,34 @@ test('an agent page does not count a choice of another type as ready', async () 
 // THE GROUP: THE LANDING, THE PAGES, THE SOURCE
 // =============================================================================
 
-test('the landing has Add Connection in its header and a row per service the person has, with how many', async () => {
+test('the landing has Add Connection in its header, a row per service the person has, with how many, then Other services', async () => {
 	const connections = await connectionsFor('admin');
-	const markup = renderToStaticMarkup(<LandingPageView rows={serviceRows(TYPES, connections)} onAdd={() => undefined} onOpen={() => undefined} />);
+	const opened: string[] = [];
+	const element = LandingPageView({ rows: serviceRows(TYPES, connections), others: otherServiceRows(TYPES, connections), onAdd: () => undefined, onOpen: (type) => opened.push(type.type) });
+	const markup = renderToStaticMarkup(element);
 	// The header, its primary action, then the services: by label, each with its count and Open
 	assert.match(text(markup), /^ Connections Add Connection /);
 	assert.match(text(markup), /SERVICES|Services/);
 	assert.match(text(markup), /Google 2 connections Open .*OpenAI 3 connections Open .*Qdrant 4 connections Open/);
-	// A service the person has no connection to has no row
-	assert.doesNotMatch(text(markup), /PostgreSQL/);
-	assert.equal(occurrences(markup, 'role="button"'), 3);
+	// The service the person has no connection to is under Other services, after them, with Open and no count
+	assert.match(text(markup), /Qdrant 4 connections Open Other services PS PostgreSQL Open $/);
+	assert.equal(occurrences(markup, 'role="button"'), 4);
 	assert.equal(connectionCountWords(1), '1 connection');
+	// Its row opens its service, as a Services row does
+	const other = findElement(element.props.children, (candidate) => candidate.type === OpenableRow && findElement((candidate.props as IOpenableRowProps).children, (cell) => (cell.props as { children?: unknown }).children === 'PostgreSQL') !== undefined);
+	assert.ok(other);
+	(other.props as { onOpen: () => void }).onOpen();
+	assert.deepEqual(opened, ['postgres']);
 });
 
-test('with no connections the landing is one empty state, whose action is Add Connection', () => {
+test('with no connections the landing is an empty state, whose action is Add Connection, over every service in Other services', () => {
 	const added: string[] = [];
-	const element = LandingPageView({ rows: [], onAdd: () => added.push('add'), onOpen: () => undefined });
+	const element = LandingPageView({ rows: [], others: otherServiceRows(TYPES, []), onAdd: () => added.push('add'), onOpen: () => undefined });
 	const markup = text(renderToStaticMarkup(element));
 	assert.match(markup, /No connections yet/);
-	assert.doesNotMatch(markup, /Services|connections Open/);
+	assert.doesNotMatch(markup, /connections Open/);
+	// Every served type, by label, under Other services below the empty state
+	assert.match(markup, /No connections yet .* Add Connection Other services G Google Open OA OpenAI Open PS PostgreSQL Open Q Qdrant Open $/);
 	// The empty state's own action is Add Connection, and it opens the panel as the header's does
 	const empty = findElement(element.props.children, (candidate) => (candidate.props as { title?: unknown }).title === NO_CONNECTIONS);
 	assert.ok(empty);
@@ -397,6 +407,14 @@ test('with no connections the landing is one empty state, whose action is Add Co
 	assert.equal((action.props as { children: unknown }).children, ADD_CONNECTION);
 	(action.props as { onClick: () => void }).onClick();
 	assert.deepEqual(added, ['add']);
+});
+
+test('with a connection to every service the landing draws no Other services', async () => {
+	const login = { ...(await connectionsFor('admin'))[0], id: 'p1', name: 'warehouse', type: 'postgres' };
+	const connections = [...(await connectionsFor('admin')), login];
+	const markup = text(renderToStaticMarkup(<LandingPageView rows={serviceRows(TYPES, connections)} others={otherServiceRows(TYPES, connections)} onAdd={() => undefined} onOpen={() => undefined} />));
+	assert.match(markup, /PostgreSQL 1 connection Open/);
+	assert.doesNotMatch(markup, new RegExp(OTHER_SERVICES));
 });
 
 test('a page is the landing or an agent’s page, with no pill bar; the states while there is neither', async () => {
