@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // Concatenate chr + view = str
 template <typename ChrT, typename TraitsT>
@@ -83,4 +83,4 @@ _const bool operator!=(const ChrT *str, StrView<ChrT, TraitsT> view) noexcept {
     return !(operator==(view, str));
 }
 
-}  // namespace ap::string
+}  // namespace rocketride::string

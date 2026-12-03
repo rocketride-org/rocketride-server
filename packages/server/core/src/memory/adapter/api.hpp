@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::memory::adapter {
+namespace rocketride::memory::adapter {
 
 template <typename OBackingT, typename IBackingT>
 inline decltype(auto) operator<<(Output<OBackingT> &out,
@@ -40,4 +40,4 @@ Error copy(const IBackingT &source, OBackingT &dest) noexcept {
     return _callChk([&] { out << in; });
 }
 
-}  // namespace ap::memory::adapter
+}  // namespace rocketride::memory::adapter

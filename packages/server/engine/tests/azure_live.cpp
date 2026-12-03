@@ -51,10 +51,10 @@
 
 
 
-namespace engine::store::filter::azure::test_live {
+namespace rocketride::store::filter::azure::test_live {
 
-using namespace engine::store;
-namespace test = engine::test;
+using namespace rocketride::store;
+namespace test = rocketride::test;
 
 namespace {
 
@@ -91,7 +91,7 @@ constexpr const char *Body = "the direct client wrote this";
 Entry liveEntry(TextView path) {
     Url url;
     if (auto ccode = Url::toUrl("rocketride.azure"_itv,
-                                engine::store::Path{_ts(Account, "/", path)},
+                                rocketride::store::Path{_ts(Account, "/", path)},
                                 url))
         throw ccode;
     Entry entry(url);
@@ -272,7 +272,7 @@ TEST_CASE("azure-live: the direct client writes, lists, reads and deletes") {
 
         // LIST what is there now
         std::vector<Text> found;
-        engine::store::Path path{_ts(Account, "/", Listed, "/live")};
+        rocketride::store::Path path{_ts(Account, "/", Listed, "/live")};
         REQUIRE_NO_ERROR((*source)->scanObjects(path, [&](Entry &seen) -> Error {
             if (!seen.isContainer()) found.push_back(seen.name());
             return {};
@@ -322,7 +322,7 @@ TEST_CASE("azure-live: the direct client writes, lists, reads and deletes") {
         auto source = endpointOf(settings("source"), OPEN_MODE::SOURCE);
         REQUIRE_NO_ERROR(source);
         std::vector<Text> containers;
-        engine::store::Path path{Account};
+        rocketride::store::Path path{Account};
         REQUIRE_NO_ERROR((*source)->scanObjects(path, [&](Entry &seen) -> Error {
             containers.push_back(seen.name());
             return {};
@@ -356,7 +356,7 @@ TEST_CASE("azure-live: a credential fetch names the binding when one is current"
     SECTION("with a binding current, the fetch is SERVED") {
         // A request's binding, made current exactly as the engine makes it
         // current around a pipe's work (egress::BindingScope in binder.cpp)
-        engine::egress::BindingScope request{Text{"cid-live-1"}};
+        rocketride::egress::BindingScope request{Text{"cid-live-1"}};
 
         auto source = endpointOf(settings("source"), OPEN_MODE::SOURCE);
         REQUIRE_NO_ERROR(source);
@@ -442,4 +442,4 @@ TEST_CASE("azure-live: the connection's TLS settings decide what is trusted") {
     }
 }
 
-}  // namespace engine::store::filter::azure::test_live
+}  // namespace rocketride::store::filter::azure::test_live

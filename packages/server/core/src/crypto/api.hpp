@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 // Decrypts a buffer (allocated)
 inline ErrorOr<Buffer> decrypt(InputData ciphertext, const Key &key,
@@ -135,4 +135,4 @@ inline ErrorOr<Buffer> embedAndEncrypt(InputData plaintext, const Key &key,
     return _call(_mv(callback));
 }
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto

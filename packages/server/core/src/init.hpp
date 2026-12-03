@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Main entry point for core's global state. The scope deinits on destruction,
 // so a failed init still tears down whatever came up before it
@@ -36,7 +36,7 @@ inline auto init() noexcept {
     auto scope = util::Guard{[&ccode] {
                            LOG(Init, "Init begin");
                            async::init();
-                           ccode = application::init();
+                           ccode = app::init();
                            log::init();
                            async::work::init();
                            crypto::init();
@@ -48,7 +48,7 @@ inline auto init() noexcept {
                            async::work::deinit();
                            plat::deinit();
                            crypto::deinit();
-                           application::deinit();
+                           app::deinit();
                            log::deinit();
                            async::deinit();
                            std::set_new_handler(prevHandler);
@@ -60,4 +60,4 @@ inline auto init() noexcept {
     return ErrorOr<Scope>{_mv(scope)};
 }
 
-}  // namespace ap
+}  // namespace rocketride

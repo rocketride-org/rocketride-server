@@ -34,7 +34,7 @@
 // does not have to
 #include <mutex>
 
-namespace engine::store::filter::baseObjectStore {
+namespace rocketride::store::filter::objstore::base {
 
 
 //-----------------------------------------------------------------
@@ -603,4 +603,4 @@ ErrorOr<S3Request> IBaseEndpoint::makeRequest(const Url &url) noexcept {
     if (auto ccode = Url::toPath(url, path)) return ccode;
     return makeRequest<S3Request>(path.toView());
 }
-}  // namespace engine::store::filter::baseObjectStore
+}  // namespace rocketride::store::filter::objstore::base

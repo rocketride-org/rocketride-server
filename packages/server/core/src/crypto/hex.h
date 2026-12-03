@@ -23,9 +23,9 @@
 
 #pragma once
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 Buffer hexDecode(TextView input) noexcept;
 Text hexEncode(InputData input) noexcept;
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto

@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::string {
+
 TEST_CASE("string::encoding") {
     SECTION("Convert from wchar_t array") {
 #if WIN32
@@ -101,3 +103,5 @@ TEST_CASE("string::encoding") {
         REQUIRE(_tr<Text, Utf16View>(Utf16View{pair, 2}) == Text{smile});
     }
 }
+
+}  // namespace rocketride::string

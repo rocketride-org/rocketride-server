@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 // Specialization of lock for shared mutex
 template <>
@@ -49,4 +49,4 @@ protected:
     SharedMutex m_lock;
 };
 
-}  // namespace ap::async
+}  // namespace rocketride::async

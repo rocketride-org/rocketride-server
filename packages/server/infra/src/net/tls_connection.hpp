@@ -27,7 +27,7 @@
 #include <openssl/err.h>
 #include <openssl/conf.h>
 
-namespace engine::net {
+namespace rocketride::net {
 
 // This class implements a client side TLS socket connection and validation.
 class TlsConnection final {
@@ -449,4 +449,4 @@ protected:
     mutable SSL *m_ssl{};
 };
 
-}  // namespace engine::net
+}  // namespace rocketride::net

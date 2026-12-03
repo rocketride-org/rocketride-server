@@ -25,8 +25,7 @@
 
 #include "ibuffer.hpp"
 
-namespace engine::store {
-using namespace ap;
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		This class manages an in-memory buffer with an overflow capability
@@ -97,4 +96,4 @@ private:
     //-----------------------------------------------------------------
     file::FileStream m_overflowStream;
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 // Static class that provides apis to manage the this thread of
 // execution
@@ -78,7 +78,7 @@ public:
     }
 
     // Name of a context implicitly made for a thread the engine did not start,
-    // until something better is known (engine::python::syncThreadName)
+    // until something better is known (rocketride::python::syncThreadName)
     static constexpr TextView ExternalName = "External";
 
     // This function returns a pointer to the this thread context
@@ -110,4 +110,4 @@ private:
 
 };
 
-}  // namespace ap::async
+}  // namespace rocketride::async

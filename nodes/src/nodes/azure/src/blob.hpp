@@ -32,7 +32,7 @@
 #include <azure/storage/blobs.hpp>
 #include <azure/core/http/policies/policy.hpp>
 
-namespace engine::store::filter::azure {
+namespace rocketride::store::filter::azure {
 //-------------------------------------------------------------------------
 /// @details
 ///		Declare our factory info
@@ -252,7 +252,7 @@ struct BlobConfig {
             if (path.empty()) return {};
             Path within{path};
             Text container = within[0];
-            if (ap::globber::containsWildcard(container))
+            if (rocketride::glob::containsWildcard(container))
                 return APERR(
                     Ec::InvalidParam,
                     "A path names its container, not a pattern:", path);
@@ -265,7 +265,7 @@ struct BlobConfig {
         if (serviceConfig.serviceMode == SERVICE_MODE::SOURCE) {
             for (const auto &item : service["include"]) {
                 // A path string (the server's form) or {path} (older pipes)
-                const auto include = ap::file::Selections::selectionItem(item);
+                const auto include = rocketride::file::Selections::selectionItem(item);
                 Text path;
                 if (auto ccode = include.lookupAssign("path", path))
                     return ccode;
@@ -559,9 +559,9 @@ public:
                permission.find('l') != string::npos;    // list
     }
 
-    ErrorOr<engine::perms::Rights> getRights(
+    ErrorOr<perms::Rights> getRights(
         const std::string &permission) noexcept {
-        using namespace engine::perms;
+        using namespace rocketride::perms;
         if (permission.empty())
             return APERR(Ec::NoPermissions, "Permissions are not set");
 
@@ -677,4 +677,4 @@ private:
 
 // helper function
 time_t convertFromAzureDateTime(const Azure::DateTime &dt) noexcept;
-}  // namespace engine::store::filter::azure
+}  // namespace rocketride::store::filter::azure

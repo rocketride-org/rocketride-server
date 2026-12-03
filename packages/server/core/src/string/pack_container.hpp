@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string::internal {
+namespace rocketride::string::detail {
 
 template <typename T, typename B>
 inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
@@ -56,4 +56,4 @@ inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
     }
 }
 
-}  // namespace ap::string::internal
+}  // namespace rocketride::string::detail

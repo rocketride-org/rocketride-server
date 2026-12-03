@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file::stream {
+namespace rocketride::file::stream {
 
 class SmbFile {
 public:
@@ -223,4 +223,4 @@ private:
     mutable uint64_t m_offset = {};
 };
 
-}  // namespace ap::file::stream
+}  // namespace rocketride::file::stream

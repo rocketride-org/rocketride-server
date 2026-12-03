@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::json {
+namespace rocketride::json {
 
 // Makes a json schema from a list of args and names, each arg should be
 // followed by a name, e.g.
@@ -53,4 +53,4 @@ inline auto makeSchema(Args &&...args) noexcept {
     return makePair<>(_mv(values), _mv(names));
 }
 
-}  // namespace ap::json
+}  // namespace rocketride::json

@@ -27,6 +27,3 @@
 #include <core.h>
 
 #include "test/util.hpp"
-
-using namespace ap;
-using namespace ap::test;

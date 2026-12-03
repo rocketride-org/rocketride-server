@@ -27,7 +27,7 @@
 #include <time.h>
 #endif
 
-namespace engine::store::busy {
+namespace rocketride::store::busy {
 
 namespace {
 //-------------------------------------------------------------------------
@@ -124,4 +124,4 @@ uint64_t busyCpuNs() noexcept {
     return g_busyNs + (g_open > 0 ? sinceMark() : 0);
 }
 
-}  // namespace engine::store::busy
+}  // namespace rocketride::store::busy

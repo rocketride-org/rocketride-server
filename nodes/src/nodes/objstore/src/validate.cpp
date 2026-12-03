@@ -22,7 +22,7 @@
 // =============================================================================
 #include "base.hpp"
 
-namespace engine::store::filter::baseObjectStore {
+namespace rocketride::store::filter::objstore::base {
 class IBaseInstance;
 
 //-------------------------------------------------------------------------
@@ -96,4 +96,4 @@ Error IBaseEndpoint::validateConfig(bool syntaxOnly) noexcept {
     // Run the test if needed
     return Parent::validateConfig(syntaxOnly);
 }
-}  // namespace engine::store::filter::baseObjectStore
+}  // namespace rocketride::store::filter::objstore::base

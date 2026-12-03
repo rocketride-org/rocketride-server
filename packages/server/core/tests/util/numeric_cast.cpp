@@ -22,6 +22,8 @@
 // =============================================================================
 
 #include "test.h"
+
+namespace rocketride::util {
 using namespace boost::numeric;
 
 // Custom overflow handler that just records the result
@@ -35,7 +37,7 @@ struct TestOverflowHandler {
 // (we don't care whether it was underflow or overflow)
 template <typename To, typename From>
 inline Opt<To> testNumericCast(From value) noexcept {
-    auto res = ap::numericCast<To, From, TestOverflowHandler>(value);
+    auto res = numericCast<To, From, TestOverflowHandler>(value);
     if (TestOverflowHandler::lastRangeCheckResult == cInRange) return res;
     return {};
 }
@@ -48,3 +50,5 @@ TEST_CASE("util::numericCast") {
     REQUIRE_FALSE(testNumericCast<uint32_t>(5967911418));
     REQUIRE_FALSE(testNumericCast<int32_t>(5967911418));
 }
+
+}  // namespace rocketride::util

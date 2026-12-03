@@ -22,6 +22,8 @@
 // =============================================================================
 #include "test.h"
 
+namespace rocketride {
+
 //-----------------------------------------------------------------------------
 // WHAT THE PROVIDER RECORD ACTUALLY STORES.
 //
@@ -43,15 +45,15 @@
 // something nobody has chosen yet.
 //-----------------------------------------------------------------------------
 TEST_CASE("transform::what a provider stat record stores") {
-    ap::file::StatInfo original;
+    rocketride::file::StatInfo original;
     original.size = 42;
     original.isDir = false;
     original.sizeOnDisk = 4096;
     original.inode = 7;
     original.volumeId = 9;
 
-    engine::StatInfo stored;
-    engine::__transform(original, stored);
+    rocketride::StatInfo stored;
+    rocketride::__transform(original, stored);
 
     // THE RECORD FIRST, before any assertion can end the case: this is what a
     // reader would have to parse, and it is the fact the follow-up starts
@@ -86,3 +88,5 @@ TEST_CASE("transform::what a provider stat record stores") {
     // than asserted: it has not been read yet, and a case that guesses it
     // would be a red test for a contract nobody has chosen
 }
+
+}  // namespace rocketride

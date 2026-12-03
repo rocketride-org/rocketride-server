@@ -27,6 +27,8 @@
 
 #include "../store.h"
 
+namespace rocketride::store {
+
 namespace py = pybind11;
 
 namespace {
@@ -114,7 +116,7 @@ TEST_CASE("store::bindings::caller") {
     // A case that passes only after its neighbours have run is a case that
     // fails under a different order, so it does its own setup
     _block() {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
         py::module_::import("engLib");
     }
 
@@ -291,3 +293,5 @@ TEST_CASE("store::bindings::caller") {
 
     REQUIRE_NO_ERROR(endpoint->endEndpoint());
 }
+
+}  // namespace rocketride::store

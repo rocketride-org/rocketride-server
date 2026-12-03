@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::keystore {
+namespace rocketride::keystore {
 
 /**
  * @brief Definition of `ServiceKeyStore`
@@ -77,4 +77,4 @@ private:
     SharedPtr<KeyStore> m_keystore;
 };
 
-}  // namespace engine::keystore
+}  // namespace rocketride::keystore

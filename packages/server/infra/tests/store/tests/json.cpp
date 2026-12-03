@@ -23,6 +23,8 @@
 
 #include "../store.h"
 
+namespace rocketride::store {
+
 /**
  * Pipeline that routes the json lane into the dedicated Return JSON response
  * node (rocketride.response_json://), which writes each input lane into the
@@ -30,9 +32,9 @@
  * entry per writeJson call), mirroring how the response node handles the table
  * lane.
  */
-class JsonFilterTest : public IFilterTest {
+class JsonFilterTest : public test::IFilterTest {
 public:
-    JsonFilterTest() : IFilterTest({"rocketride.response_json"}) {}
+    JsonFilterTest() : test::IFilterTest({"rocketride.response_json"}) {}
 
     /// Returns the array of json values the response node captured, or a null
     /// value if the json lane was not written to the object results.
@@ -53,9 +55,9 @@ public:
     }
 };
 
-class TextFilterTest : public IFilterTest {
+class TextFilterTest : public test::IFilterTest {
 public:
-    TextFilterTest() : IFilterTest({"rocketride.response_text"}) {}
+    TextFilterTest() : test::IFilterTest({"rocketride.response_text"}) {}
 
     json::Value getTextResults() const noexcept {
         const auto &entry = getEntry();
@@ -164,3 +166,5 @@ TEST_CASE("store::json") {
         REQUIRE(std::memcmp(got.data(), expected.data(), expected.size()) == 0);
     }
 }
+
+}  // namespace rocketride::store

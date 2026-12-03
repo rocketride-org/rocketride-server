@@ -21,7 +21,7 @@
 // SOFTWARE.
 // =============================================================================
 
-namespace engine::python {
+namespace rocketride::python {
 namespace py = pybind11;
 
 //-------------------------------------------------------------
@@ -193,4 +193,4 @@ void setJsonValue(json::Value &target,
                   const py::object &value) noexcept(false) {
     setJsonValueDepth(target, value, 0);
 }
-}  // namespace engine::python
+}  // namespace rocketride::python

@@ -26,7 +26,7 @@
 //
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // The rocketride formatting syntax is as follows:
 //
@@ -195,4 +195,4 @@ _const size_t DefWidth = 0;
 _const size_t DefMaxFields = 20;
 }  // namespace Format
 
-}  // namespace ap
+}  // namespace rocketride

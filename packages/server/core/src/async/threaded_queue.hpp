@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 // Threaded queues provides a thread and a queue for an arbitrary number of
 // threads, each queue is handed to each thread when they are started and
@@ -192,4 +192,4 @@ private:
     StarterType m_starter;
 };
 
-}  // namespace ap::async
+}  // namespace rocketride::async

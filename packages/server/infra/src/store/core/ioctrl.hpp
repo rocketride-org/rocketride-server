@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 class IServiceFilterInstance;
 
 //-----------------------------------------------------------------------------
@@ -72,4 +72,4 @@ struct IOCTRL_HASH : IOCTRL {
     //-----------------------------------------------------------------
     TextView m_hash;
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

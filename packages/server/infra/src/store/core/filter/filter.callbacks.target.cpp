@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 // These are callbacks from python. If the endpoint is not target mode,
 // we throw an error.
@@ -127,7 +127,7 @@ void IServiceFilterInstance::cb_control(std::string &classType,
                 enterTrace["invoke"] = classType.c_str();
 
                 if (traceLevel >= PIPELINE_TRACE_LEVEL::FULL)
-                    enterTrace["data"] = engine::python::pyjson::dictToJson(
+                    enterTrace["data"] = python::pyjson::dictToJson(
                         control.attr("model_dump")());
             }
 
@@ -146,7 +146,7 @@ void IServiceFilterInstance::cb_control(std::string &classType,
                     leaveTrace["error"] = ccode.message();
 
                 if (traceLevel >= PIPELINE_TRACE_LEVEL::FULL)
-                    leaveTrace["data"] = engine::python::pyjson::dictToJson(
+                    leaveTrace["data"] = python::pyjson::dictToJson(
                         control.attr("model_dump")());
             }
 
@@ -175,7 +175,7 @@ void IServiceFilterInstance::cb_control(std::string &classType,
             enterTrace["invoke"] = classType.c_str();
 
             if (traceLevel >= PIPELINE_TRACE_LEVEL::FULL)
-                enterTrace["data"] = engine::python::pyjson::dictToJson(
+                enterTrace["data"] = python::pyjson::dictToJson(
                     control.attr("model_dump")());
         }
 
@@ -194,7 +194,7 @@ void IServiceFilterInstance::cb_control(std::string &classType,
                 leaveTrace["result"] = "continue";
 
                 if (traceLevel >= PIPELINE_TRACE_LEVEL::FULL)
-                    leaveTrace["data"] = engine::python::pyjson::dictToJson(
+                    leaveTrace["data"] = python::pyjson::dictToJson(
                         control.attr("model_dump")());
             }
 
@@ -213,7 +213,7 @@ void IServiceFilterInstance::cb_control(std::string &classType,
                 leaveTrace["result"] = "skip";
 
                 if (traceLevel >= PIPELINE_TRACE_LEVEL::FULL)
-                    leaveTrace["data"] = engine::python::pyjson::dictToJson(
+                    leaveTrace["data"] = python::pyjson::dictToJson(
                         control.attr("model_dump")());
             }
 
@@ -255,7 +255,7 @@ void IServiceFilterInstance::cb_open(py::object entry) noexcept(false) {
     // nothing (R08-C11-06-b1).
     Error ccode;
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         // If we are the pipe filter, call it, otherwise the binder
         if (!this->filterLevel)
@@ -282,7 +282,7 @@ void IServiceFilterInstance::cb_writeTagBeginObject() noexcept(false) {
 
     // Unlock python and send it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         // Write an object begin
         auto objectBegin = TAG_OBJECT_BEGIN();
@@ -301,7 +301,7 @@ void IServiceFilterInstance::cb_writeTagBeginStream() noexcept(false) {
 
     // Unlock python and send it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         // Get the internal tag buffer
         TAG *pTagBuffer;
@@ -331,7 +331,7 @@ void IServiceFilterInstance::cb_writeTagData(py::object &data) noexcept(false) {
         Error ccode;
 
         // Unlock python and send it along
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         // Get the internal tag buffer
         TAG *pTagBuffer;
@@ -399,7 +399,7 @@ void IServiceFilterInstance::cb_writeTagData(py::object &data) noexcept(false) {
     if (PyDict_Check(object)) {
         LOGT("Sending dict");
 
-        auto str = engine::python::pyjson::dictToJson(data).stringify();
+        auto str = python::pyjson::dictToJson(data).stringify();
         send(str.size(), str.c_str());
         return;
     }
@@ -408,7 +408,7 @@ void IServiceFilterInstance::cb_writeTagData(py::object &data) noexcept(false) {
     if (PyList_Check(object)) {
         LOGT("Sending list");
 
-        auto str = engine::python::pyjson::dictToJson(data).stringify();
+        auto str = python::pyjson::dictToJson(data).stringify();
         send(str.size(), str.c_str());
         return;
     }
@@ -475,7 +475,7 @@ void IServiceFilterInstance::cb_writeText(const std::u16string &text) noexcept(
 
     // Unlock python and send it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = binder.writeText(text)) throw ccode;
     }
@@ -490,7 +490,7 @@ void IServiceFilterInstance::cb_writeTable(const std::u16string &text) noexcept(
 
     // Unlock python and send it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = binder.writeTable(text)) throw ccode;
     }
@@ -505,7 +505,7 @@ void IServiceFilterInstance::cb_writeWords(
 
     // Unlock python and send it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = binder.writeWords(textWords)) throw ccode;
     }
@@ -520,7 +520,7 @@ void IServiceFilterInstance::cb_writeJson(
 
     // Unlock python and send it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = binder.writeJson(*json.getJsonValue())) throw ccode;
     }
@@ -536,7 +536,7 @@ void IServiceFilterInstance::cb_writeAudio(
 
     // Unlock python and send it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = binder.writeAudio(action, mimeType, streamData))
             throw ccode;
@@ -553,7 +553,7 @@ void IServiceFilterInstance::cb_writeVideo(
 
     // Unlock python and send it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = binder.writeVideo(action, mimeType, streamData))
             throw ccode;
@@ -570,7 +570,7 @@ void IServiceFilterInstance::cb_writeImage(
 
     // Unlock python and send it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = binder.writeImage(action, mimeType, streamData))
             throw ccode;
@@ -586,7 +586,7 @@ void IServiceFilterInstance::cb_writeQuestions(
 
     // Unlock python and send it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = binder.writeQuestions(question)) throw ccode;
     }
@@ -601,7 +601,7 @@ void IServiceFilterInstance::cb_writeAnswers(
 
     // Unlock python and send it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = binder.writeAnswers(answers)) throw ccode;
     }
@@ -616,7 +616,7 @@ void IServiceFilterInstance::cb_writeDocuments(
 
     // Unlock python and send it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = binder.writeDocuments(documents)) throw ccode;
     }
@@ -632,7 +632,7 @@ void IServiceFilterInstance::cb_writeClassifications(
 
     // Unlock python and send it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = binder.writeClassifications(
                 classifications, classificationPolicy, classificationRules))
@@ -650,7 +650,7 @@ void IServiceFilterInstance::cb_writeClassificationContext(
 
     // Unlock python and send it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         if (auto ccode = binder.writeClassificationContext(context))
             throw ccode;
@@ -665,7 +665,7 @@ void IServiceFilterInstance::cb_writeTagEndStream() noexcept(false) {
 
     // Unlock python and send it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         // Create the tag
         const auto streamEndTag = TAG_OBJECT_STREAM_END();
@@ -683,7 +683,7 @@ void IServiceFilterInstance::cb_writeTagEndObject() noexcept(false) {
 
     // Unlock python and send it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         // Write an object end
         auto objectEnd = TAG_OBJECT_END(currentEntry->completionCode());
@@ -731,7 +731,7 @@ void IServiceFilterInstance::cb_close() noexcept(false) {
     // Unlock python and send it along
     Error ccode;
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         // If we are the pipe filter, call it, otherwise the binder
         if (!this->filterLevel)
@@ -754,7 +754,7 @@ void IServiceFilterInstance::cb_closing() noexcept(false) {
 
     // Unlock python and send it along
     _block() {
-        engine::python::UnlockPython unlock;
+        python::UnlockPython unlock;
 
         // Close  it
         Error ccode;
@@ -768,4 +768,4 @@ void IServiceFilterInstance::cb_closing() noexcept(false) {
         if (ccode) throw ccode;
     }
 }
-}  // namespace engine::store
+}  // namespace rocketride::store

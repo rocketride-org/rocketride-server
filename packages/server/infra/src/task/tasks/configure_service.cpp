@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::task::configureService {
+namespace rocketride::task::configure_service {
 Error Task::exec() noexcept {
     // Configure service or pipeline based on the task configuration
     if (taskConfig().isMember("pipeline") ||
@@ -141,4 +141,4 @@ Error Task::exec() noexcept {
     MONITOR(info, monitor);
     return {};
 }
-}  // namespace engine::task::configureService
+}  // namespace rocketride::task::configure_service

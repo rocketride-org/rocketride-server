@@ -25,6 +25,8 @@
 
 #include "test.h"
 
+namespace rocketride::python {
+
 namespace py = pybind11;
 
 //-----------------------------------------------------------------------------
@@ -45,19 +47,19 @@ namespace py = pybind11;
 // Python could still be an object underneath
 //-----------------------------------------------------------------------------
 TEST_CASE("python::IJson built from a list is an array") {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     // The IJson python type is registered inside engLib's module body and
     // nothing in this binary's startup imports it
     py::module_::import("engLib");
 
     // Builds an IJson through the registered Python type, as IJson(x) does
     const auto build = [](const py::object &from) {
-        return py::type::of<engine::python::IJson>()(from);
+        return py::type::of<rocketride::python::IJson>()(from);
     };
 
     // The json::Value an IJson built above wraps
     const auto stored = [](py::object &wrapped) -> json::Value & {
-        return *wrapped.cast<engine::python::IJson &>().getJsonValue();
+        return *wrapped.cast<rocketride::python::IJson &>().getJsonValue();
     };
 
     SECTION("an empty list is an empty ARRAY, not an empty object") {
@@ -219,7 +221,7 @@ for big in (2**32 + 1, 2**100, -(2**100)):
 
         // Null stays null when insert index is out of range; 0 promotes it to an array
         json::Value nullVal;
-        py::object wrapped = py::cast(engine::python::IJson(&nullVal));
+        py::object wrapped = py::cast(rocketride::python::IJson(&nullVal));
         REQUIRE_THROWS_AS(wrapped.attr("insert")(py::int_(uint64_t{1} << 32), "y"),
                           py::error_already_set);
         REQUIRE(nullVal.isNull());
@@ -231,7 +233,7 @@ for big in (2**32 + 1, 2**100, -(2**100)):
 }
 
 TEST_CASE("python::pyjson nested lists convert without quadratic deep-copy") {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
 
     constexpr size_t depth = 800;
     constexpr json::ArrayIndex leafSize = 20000;
@@ -252,13 +254,13 @@ TEST_CASE("python::pyjson nested lists convert without quadratic deep-copy") {
     }
 
     auto dictStart = std::chrono::steady_clock::now();
-    json::Value dictJson = engine::python::pyjson::dictToJson(nestedDict);
+    json::Value dictJson = rocketride::python::pyjson::dictToJson(nestedDict);
     auto dictUs = std::chrono::duration_cast<std::chrono::microseconds>(
                       std::chrono::steady_clock::now() - dictStart)
                       .count();
 
     auto listStart = std::chrono::steady_clock::now();
-    json::Value converted = engine::python::pyjson::dictToJson(nestedList);
+    json::Value converted = rocketride::python::pyjson::dictToJson(nestedList);
     auto listUs = std::chrono::duration_cast<std::chrono::microseconds>(
                       std::chrono::steady_clock::now() - listStart)
                       .count();
@@ -279,7 +281,7 @@ TEST_CASE("python::pyjson nested lists convert without quadratic deep-copy") {
 }
 
 TEST_CASE("python::pyjson and IJson handle integers across int64, uint64, and double") {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     py::module_::import("engLib");
 
     const auto evalPy = [](const char *expr) { return py::eval(expr); };
@@ -288,9 +290,9 @@ TEST_CASE("python::pyjson and IJson handle integers across int64, uint64, and do
         // Signed int64 range stays intValue
         for (const char *expr : {"-1", "-(2**63)", "2**63 - 1"}) {
             py::object src = evalPy(expr);
-            json::Value j = engine::python::pyjson::dictToJson(src);
+            json::Value j = rocketride::python::pyjson::dictToJson(src);
             REQUIRE(j.type() == json::intValue);
-            py::object back = engine::python::pyjson::jsonToDict(j);
+            py::object back = rocketride::python::pyjson::jsonToDict(j);
             REQUIRE(py::isinstance<py::int_>(back));
             REQUIRE(back.equal(src));
         }
@@ -298,9 +300,9 @@ TEST_CASE("python::pyjson and IJson handle integers across int64, uint64, and do
         // Unsigned top half [2^63, 2^64 - 1] stays uintValue
         for (const char *expr : {"2**63", "10**19", "2**64 - 1"}) {
             py::object src = evalPy(expr);
-            json::Value j = engine::python::pyjson::dictToJson(src);
+            json::Value j = rocketride::python::pyjson::dictToJson(src);
             REQUIRE(j.type() == json::uintValue);
-            py::object back = engine::python::pyjson::jsonToDict(j);
+            py::object back = rocketride::python::pyjson::jsonToDict(j);
             REQUIRE(py::isinstance<py::int_>(back));
             REQUIRE(back.equal(src));
         }
@@ -308,7 +310,7 @@ TEST_CASE("python::pyjson and IJson handle integers across int64, uint64, and do
         // Outside 64-bit integer range falls back to realValue (double)
         for (const char *expr : {"10**20", "-10**20", "-(2**63) - 1", "2**64"}) {
             py::object src = evalPy(expr);
-            json::Value j = engine::python::pyjson::dictToJson(src);
+            json::Value j = rocketride::python::pyjson::dictToJson(src);
             REQUIRE(j.type() == json::realValue);
             REQUIRE(j.asDouble() == py::float_(src).cast<double>());
         }
@@ -317,7 +319,7 @@ TEST_CASE("python::pyjson and IJson handle integers across int64, uint64, and do
         py::object huge = evalPy("10**400");
         bool raisedOverflow = false;
         try {
-            (void)engine::python::pyjson::dictToJson(huge);
+            (void)rocketride::python::pyjson::dictToJson(huge);
         } catch (py::error_already_set &e) {
             raisedOverflow = e.matches(PyExc_OverflowError);
         }
@@ -331,7 +333,7 @@ TEST_CASE("python::pyjson and IJson handle integers across int64, uint64, and do
         py::dict patch;
         patch["u"] = evalPy("10**19");
         patch["big"] = evalPy("10**20");
-        engine::python::pyjson::updateJsonValues(doc, patch);
+        rocketride::python::pyjson::updateJsonValues(doc, patch);
         REQUIRE(doc["u"].type() == json::uintValue);
         REQUIRE(doc["u"].asUInt64() == 10000000000000000000ULL);
         REQUIRE(doc["big"].type() == json::realValue);
@@ -340,10 +342,10 @@ TEST_CASE("python::pyjson and IJson handle integers across int64, uint64, and do
 
     SECTION("IJson matches pyjson across int64, uint64, double fallback, and overflow") {
         const auto build = [](const py::object &from) {
-            return py::type::of<engine::python::IJson>()(from);
+            return py::type::of<rocketride::python::IJson>()(from);
         };
         const auto stored = [](py::object &wrapped) -> json::Value & {
-            return *wrapped.cast<engine::python::IJson &>().getJsonValue();
+            return *wrapped.cast<rocketride::python::IJson &>().getJsonValue();
         };
 
         py::dict d;
@@ -385,7 +387,7 @@ TEST_CASE("python::pyjson and IJson handle integers across int64, uint64, and do
 }
 
 TEST_CASE("python::pyjson and IJson preserve embedded NUL bytes") {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     py::module_::import("engLib");
 
     const std::string multiNul("a\0b\0\0c", 6);
@@ -398,7 +400,7 @@ TEST_CASE("python::pyjson and IJson preserve embedded NUL bytes") {
             py::str(multiNul.data(), multiNul.size());
         src["only"] = py::str(onlyNul.data(), onlyNul.size());
 
-        json::Value j = engine::python::pyjson::dictToJson(src);
+        json::Value j = rocketride::python::pyjson::dictToJson(src);
         REQUIRE(j.isObject());
         REQUIRE(j[Text(nulKey)].asString().size() == multiNul.size());
         REQUIRE(std::memcmp(j[Text(nulKey)].asString().data(), multiNul.data(),
@@ -406,7 +408,7 @@ TEST_CASE("python::pyjson and IJson preserve embedded NUL bytes") {
         REQUIRE(j["only"].asString().size() == 1u);
         REQUIRE(j["only"].asString()[0] == '\0');
 
-        py::object back = engine::python::pyjson::jsonToDict(j);
+        py::object back = rocketride::python::pyjson::jsonToDict(j);
         REQUIRE(py::isinstance<py::dict>(back));
         py::dict backDict = back.cast<py::dict>();
         py::str pyNulKey(nulKey.data(), nulKey.size());
@@ -418,7 +420,7 @@ TEST_CASE("python::pyjson and IJson preserve embedded NUL bytes") {
         target["s"] = "";
         py::dict patch;
         patch["s"] = py::str(multiNul.data(), multiNul.size());
-        engine::python::pyjson::updateJsonValues(target, patch);
+        rocketride::python::pyjson::updateJsonValues(target, patch);
         REQUIRE(target["s"].asString().size() == multiNul.size());
         REQUIRE(std::memcmp(target["s"].asString().data(), multiNul.data(),
                             multiNul.size()) == 0);
@@ -437,7 +439,7 @@ TEST_CASE("python::pyjson and IJson preserve embedded NUL bytes") {
         arr.append(pyMulti);
         d["arr"] = arr;
 
-        py::object wrapped = py::type::of<engine::python::IJson>()(d);
+        py::object wrapped = py::type::of<rocketride::python::IJson>()(d);
         REQUIRE(wrapped[pyKey].cast<std::string>() == multiNul);
         REQUIRE(wrapped["only"].cast<std::string>() == onlyNul);
 
@@ -486,3 +488,5 @@ TEST_CASE("python::pyjson and IJson preserve embedded NUL bytes") {
                             multiNul.size()) == 0);
     }
 }
+
+}  // namespace rocketride::python

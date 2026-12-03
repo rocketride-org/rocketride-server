@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Text literals
 //	"blah"	<-- char_t (utf8/ascii)
@@ -106,4 +106,4 @@ constexpr iUtf32View operator""_itv(const Utf32Chr *str,
     return {str, count};
 }
 
-}  // namespace ap
+}  // namespace rocketride

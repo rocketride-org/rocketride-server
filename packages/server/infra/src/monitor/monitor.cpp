@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::monitor {
+namespace rocketride::monitor {
 //-------------------------------------------------------------------------
 /// @details
 ///		Called to update the monitor
@@ -248,4 +248,4 @@ void Monitor::stopMonitor() noexcept {
 
     // LOGTT(Perf, "Scan completed in {}", time::now() - start);
 }
-}  // namespace engine::monitor
+}  // namespace rocketride::monitor

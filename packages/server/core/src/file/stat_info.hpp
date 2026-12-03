@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 /**
  * A StatInfo object is what we create when a files stat is requested.
@@ -144,4 +144,4 @@ struct StatInfo final {
     }
 };
 
-}  // namespace ap::file
+}  // namespace rocketride::file

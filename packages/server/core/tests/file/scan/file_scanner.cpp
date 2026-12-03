@@ -23,9 +23,11 @@
 
 #include "test.h"
 
+namespace rocketride::file {
+
 TEST_CASE("file::scan::File") {
     SECTION("Utf8") {
-        file::FileScanner scanner(application::execPath(true));
+        FileScanner scanner(app::execPath(true));
         REQUIRE(!scanner.open());
         while (auto entry = scanner.next()) {
             LOG(Test, "Enumed: {}", entry->first);
@@ -34,20 +36,20 @@ TEST_CASE("file::scan::File") {
 
     SECTION("Utf8 Stack allocator") {
         StackStrAllocator<Utf8Chr> allocator;
-        file::scan::FileScanner<Utf8Chr, decltype(allocator)> scanner(
-            application::execPath(true), allocator);
+        scan::FileScanner<Utf8Chr, decltype(allocator)> scanner(
+            app::execPath(true), allocator);
         REQUIRE(!scanner.open());
         while (auto entry = scanner.next())
             LOG(Test, "Enumed: {}", entry->first);
     }
 
     SECTION("pathOf") {
-        const auto applicationDir = application::execPath(true);
-        const auto applicationPath = application::execPath(false);
+        const auto applicationDir = app::execPath(true);
+        const auto applicationPath = app::execPath(false);
 
         // Verify enumerated items for absolute directory path (must yield just
         // the directory itself)
-        _using(file::FileScanner dirScanner(applicationDir)) {
+        _using(FileScanner dirScanner(applicationDir)) {
             REQUIRE(!dirScanner.open());
             while (auto entry = dirScanner.next()) {
                 const auto entryPath = dirScanner.pathOf(entry->first);
@@ -58,7 +60,7 @@ TEST_CASE("file::scan::File") {
 
         // Verify enumerated items for absolute file path (must yield just the
         // file itself)
-        _using(file::FileScanner fileScanner(applicationPath)) {
+        _using(FileScanner fileScanner(applicationPath)) {
             REQUIRE(!fileScanner.open());
             while (auto entry = fileScanner.next()) {
                 const auto entryPath = fileScanner.pathOf(entry->first);
@@ -68,7 +70,7 @@ TEST_CASE("file::scan::File") {
         }
 
         // Verify enumerated items for absolute directory path + wildcard
-        _using(file::FileScanner dirScanner(applicationDir / "*")) {
+        _using(FileScanner dirScanner(applicationDir / "*")) {
             REQUIRE(!dirScanner.open());
             while (auto entry = dirScanner.next()) {
                 const auto entryPath = dirScanner.pathOf(entry->first);
@@ -80,7 +82,7 @@ TEST_CASE("file::scan::File") {
 
 #if ROCKETRIDE_PLAT_WIN
     SECTION("Utf16") {
-        file::scan::FileScanner<Utf16Chr, std::allocator<Utf16Chr>> scanner(
+        scan::FileScanner<Utf16Chr, std::allocator<Utf16Chr>> scanner(
             L"c:/windows/*"_tv);
         REQUIRE(!scanner.open());
         while (auto entry = scanner.next())
@@ -89,7 +91,7 @@ TEST_CASE("file::scan::File") {
 
     SECTION("Utf16 Stack allocator") {
         StackStrAllocator<Utf16Chr> allocator;
-        file::scan::FileScanner<Utf16Chr, decltype(allocator)> scanner(
+        scan::FileScanner<Utf16Chr, decltype(allocator)> scanner(
             L"c:/windows/*"_tv, allocator);
         REQUIRE(!scanner.open());
         while (auto entry = scanner.next())
@@ -97,3 +99,5 @@ TEST_CASE("file::scan::File") {
     }
 #endif
 }
+
+}  // namespace rocketride::file

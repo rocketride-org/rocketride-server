@@ -28,7 +28,7 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
-namespace engine::store::filter::null {
+namespace rocketride::store::filter::null {
 class IFilterGlobal;
 
 //-------------------------------------------------------------------------
@@ -140,4 +140,4 @@ public:
     //-------------------------------------------------------------------------
     virtual Error validateConfig(bool syntaxOnly) noexcept override;
 };
-}  // namespace engine::store::filter::null
+}  // namespace rocketride::store::filter::null

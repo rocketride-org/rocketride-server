@@ -23,11 +23,11 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 // Alias a Case trait that just maps to std::char_traits, this
 // allows for symmetric use of NoCase/Case types in the string suite
 template <typename ChrT>
 using Case = std::char_traits<ChrT>;
 
-}  // namespace ap::string
+}  // namespace rocketride::string

@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::compress {
+
 TEST_CASE("compress::api") {
     SECTION("Lz4") {
         using namespace compress;
@@ -109,3 +111,5 @@ TEST_CASE("compress::api") {
         }
     }
 }
+
+}  // namespace rocketride::compress

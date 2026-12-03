@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::index::search {
+namespace rocketride::index::search {
 
 // An Opcode result stack used during execution for basic boolean logic
 // calculations
@@ -86,4 +86,4 @@ private:
     std::vector<bool> m_results;
 };
 
-}  // namespace engine::index::search
+}  // namespace rocketride::index::search

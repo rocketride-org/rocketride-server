@@ -32,7 +32,7 @@
 
 #include "./headers.h"
 
-namespace engine::store::filter::baseObjectStore {
+namespace rocketride::store::filter::objstore::base {
 class IBaseEndpoint;
 class IBaseInstance;
 class IBaseGlobal;
@@ -118,7 +118,7 @@ struct AWSConfig {
             // Step 2: a source's include paths, each in a listed bucket (an
             // item is its path string, or {path, ...} in older pipelines)
             for (const auto &item : serviceConfig.serviceConfig["include"]) {
-                const auto include = ap::file::Selections::selectionItem(item);
+                const auto include = rocketride::file::Selections::selectionItem(item);
                 Text path;
                 if (auto ccode = include.lookupAssign("path", path))
                     return ccode;
@@ -570,7 +570,7 @@ public:
     virtual Error getPermissions(Entry &entry) noexcept override;
     virtual ErrorOr<std::list<Text>> outputPermissions() noexcept override;
 
-    ErrorOr<engine::perms::Rights> getRights(
+    ErrorOr<perms::Rights> getRights(
         const Aws::S3::Model::Permission &permission) noexcept;
     Error mapId(TextView idStr, std::unordered_set<Text> &mappedIds) noexcept;
 
@@ -682,4 +682,4 @@ private:
     mutable async::MutexLock m_lock;
 };
 
-}  // namespace engine::store::filter::baseObjectStore
+}  // namespace rocketride::store::filter::objstore::base

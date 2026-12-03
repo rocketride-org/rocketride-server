@@ -30,7 +30,7 @@
 //-----------------------------------------------------------------------------
 #include "base.hpp"
 
-namespace engine::store::filter::baseObjectStore {
+namespace rocketride::store::filter::objstore::base {
 //---------------------------------------------------------------------
 /// @details
 ///        Get the cached scan client, creating it on first use. The
@@ -242,4 +242,4 @@ Error IBaseEndpoint::processBuckets(const ScanAddObject &callback) noexcept {
 
     return {};
 }
-}  // namespace engine::store::filter::baseObjectStore
+}  // namespace rocketride::store::filter::objstore::base

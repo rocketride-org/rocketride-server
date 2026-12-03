@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::plat {
+namespace rocketride::plat {
 
 inline ErrorOr<Text> osVersion() noexcept {
     // Get specific distro information if /etc/os-release is present
@@ -79,4 +79,4 @@ inline Text renderSoname(TextView libName, int version) noexcept {
     return _fmt("{}.{}.{}", libName, LibraryExtension, version);
 }
 
-}  // namespace ap::plat
+}  // namespace rocketride::plat

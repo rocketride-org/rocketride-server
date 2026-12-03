@@ -23,17 +23,13 @@
 
 #include "test.h"
 
-template <class Type>
-using IPaginatedVectorDataSupplier =
-    ap::memory::IPaginatedVectorDataSupplier<Type>;
-template <class Type>
-using PaginatedVector = ap::memory::PaginatedVector<Type>;
+namespace rocketride::memory {
 
 template <typename Type>
 class PaginatedVectorDataSupplierFromVector
     : public IPaginatedVectorDataSupplier<Type> {
 public:
-    using parent = ap::memory::IPaginatedVectorDataSupplier<Type>;
+    using parent = IPaginatedVectorDataSupplier<Type>;
 
 public:
     // rule of file + destructor
@@ -371,3 +367,5 @@ TEST_CASE("PaginatedVector") {
         LOG(Test, "Finished for standard vector with size of {}", KVectorSize);
     }
 }
+
+}  // namespace rocketride::memory

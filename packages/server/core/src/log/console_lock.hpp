@@ -23,9 +23,9 @@
 
 #pragma once
 
-namespace ap::log {
+namespace rocketride::log {
 
 // The global lock for console i/o
 ROCKETRIDE_CORE_SHARED async::MutexLock::Guard consoleLock() noexcept;
 
-}  // namespace ap::log
+}  // namespace rocketride::log

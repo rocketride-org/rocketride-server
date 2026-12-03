@@ -26,7 +26,7 @@
 #include <cmath>
 #include <limits>
 
-namespace engine::store::pipeline {
+namespace rocketride::store::pipeline {
 
 PipelineConfig::PipelineConfig(json::Value root) noexcept : m_root(_mv(root)) {}
 
@@ -66,7 +66,7 @@ void PipelineConfig::setRoot(json::Value root) noexcept {
  *        - Must contain a string "from".
  *  11. The value of "pipeline.source" must reference a valid component id.
  *  12. The value of each "lane" in component inputs must match one of
- *      engine::store::Binder::MethodNames.
+ *      rocketride::store::Binder::MethodNames.
  *  13. "pipeline.schema" must be a number with an integer value of at
  *      least 2: 2 and 2.0 are the marker; 2.5, 1, "2" and true are not.
  *      The engine reads one
@@ -521,4 +521,4 @@ void PipelineConfig::addError(const Error &ccode, TextView id) noexcept {
     addError(m_root, ccode, id);
 }
 
-}  // namespace engine::store::pipeline
+}  // namespace rocketride::store::pipeline

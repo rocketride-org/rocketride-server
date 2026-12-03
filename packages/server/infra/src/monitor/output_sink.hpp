@@ -63,7 +63,7 @@
 // whatever object is given a closed handle's value next.
 //-----------------------------------------------------------------------------
 
-namespace engine::monitor {
+namespace rocketride::monitor {
 
 //-----------------------------------------------------------------------------
 /// @details
@@ -251,4 +251,4 @@ int startReader(int realFd) noexcept;
 }  // namespace testing
 
 }  // namespace sink
-}  // namespace engine::monitor
+}  // namespace rocketride::monitor

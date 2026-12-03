@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::perms {
+namespace rocketride::perms {
 
 enum { cUidNobody = 65534, cGidNoGroup = 65534 };
 
@@ -137,4 +137,4 @@ ErrorOr<Text> expandGroup(gid_t gid, Callback &&callback) noexcept {
     return group.gr_name;
 }
 
-}  // namespace engine::perms
+}  // namespace rocketride::perms

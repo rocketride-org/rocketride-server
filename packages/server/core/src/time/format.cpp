@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap::time {
+namespace rocketride::time {
 
 // Formats a date time according to a format specifier
 Text formatDateTime(SystemStamp time, const Text &fmt) noexcept {
@@ -64,4 +64,4 @@ ErrorOr<SystemStamp> parseDateTime(const Text &date, const Text &fmt) noexcept {
     return SystemStamp{tp};
 }
 
-}  // namespace ap::time
+}  // namespace rocketride::time

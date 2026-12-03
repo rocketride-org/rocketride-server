@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::time {
+namespace rocketride::time {
 
 // Returns the current time with either Precise or System clocks. A precise
 // clock will have a higher granularity then seconds, where the system clock
@@ -95,4 +95,4 @@ inline T fromTimeT(time_t stamp) noexcept {
         return _tr<T>(Clock::System::from_time_t(stamp));
 }
 
-}  // namespace ap::time
+}  // namespace rocketride::time

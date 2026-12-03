@@ -24,7 +24,7 @@
 #include "azure.hpp"
 #include <unicode/unistr.h>
 
-namespace engine::store::filter::azure {
+namespace rocketride::store::filter::azure {
 inline Text renderUid(Text uid) noexcept { return _fmt("U:{}", uid); }
 inline Text renderGid(Text uid) noexcept { return _fmt("G:{}", uid); }
 inline ErrorOr<TextView> parseId(TextView string) noexcept {
@@ -109,7 +109,7 @@ Error IFilterInstance::getPermissions(Entry &entry) noexcept {
     LOGT("Checking for Permissions Azure object '{}'", entry.fileName());
     // Clear entry fields in case we fail
     entry.permissionId.reset();
-    using namespace engine::perms;
+    using namespace rocketride::perms;
     Path path;
     if (auto ccode = Url::toPath(entry.url(), path)) return ccode;
     auto errorOr = endpoint.getAccessPolicy(path);
@@ -168,4 +168,4 @@ ErrorOr<std::list<Text>> IFilterInstance::outputPermissions() noexcept {
     return endpoint.outputPermissions();
 }
 
-}  // namespace engine::store::filter::azure
+}  // namespace rocketride::store::filter::azure

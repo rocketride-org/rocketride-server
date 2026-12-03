@@ -23,8 +23,10 @@
 
 #include "test.h"
 
+namespace rocketride::string {
+
 TEST_CASE("string::unicode::surrogates") {
-    using namespace string::unicode;
+    using namespace unicode;
 
     // A surrogate pair, "tetragram for centre", U+1D306 (𝌆)
     const auto tetragram = u"\xd834\xdf06"_tv;
@@ -140,3 +142,5 @@ TEST_CASE("string::unicode::surrogates") {
         REQUIRE(iterationCount == repeatedRunsInTestString);
     }
 }
+
+}  // namespace rocketride::string

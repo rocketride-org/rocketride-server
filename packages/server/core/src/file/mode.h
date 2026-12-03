@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 APUTIL_DEFINE_ENUM(Mode, 0, 5, NONE = _begin, STAT, READ, WRITE, UPDATE);
 
@@ -93,4 +93,4 @@ inline auto isWriteMode(Mode mode) noexcept {
 
 inline auto isUpdateMode(Mode mode) noexcept { return mode == Mode::UPDATE; }
 
-}  // namespace ap::file
+}  // namespace rocketride::file

@@ -23,8 +23,10 @@
 
 #include "test.h"
 
+namespace rocketride::perms {
+
 TEST_CASE("perms::rights") {
-    using namespace engine::perms;
+    using namespace rocketride::perms;
 
     std::pair<int, Text> p{4, "3"};
     std::pair<int, Text> p2{5, "2"};
@@ -74,7 +76,7 @@ TEST_CASE("perms::a stored rights value that cannot be read is an error") {
 }
 
 TEST_CASE("perms::permissionSet") {
-    using namespace engine::perms;
+    using namespace rocketride::perms;
 
     // Just owners
     _using(PermissionSetBuilder psb) {
@@ -129,3 +131,5 @@ TEST_CASE("perms::permissionSet") {
         REQUIRE(ps.perms.size() == 1);
     }
 }
+
+}  // namespace rocketride::perms

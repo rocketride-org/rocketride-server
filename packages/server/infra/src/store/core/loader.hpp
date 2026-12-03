@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 namespace py = pybind11;
 
 //-----------------------------------------------------------------------------
@@ -104,4 +104,4 @@ private:
     mutable std::mutex m_lock;
     LoaderTargetPtr m_target;
 };
-}  // namespace engine::store
+}  // namespace rocketride::store

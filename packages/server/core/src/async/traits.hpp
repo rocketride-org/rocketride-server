@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::traits {
+namespace rocketride::traits {
 
 // Declare re-useable detector traits
 template <typename ArgType>
@@ -52,4 +52,4 @@ template <typename ArgType>
 using DetectTryLockSharedFor =
     decltype(std::declval<ArgType &>().try_lock_shared_for());
 
-}  // namespace ap::traits
+}  // namespace rocketride::traits

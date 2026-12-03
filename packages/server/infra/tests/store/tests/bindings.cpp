@@ -32,12 +32,14 @@
 
 #include "../store.h"
 
+namespace rocketride::store {
+
 //-----------------------------------------------------------------------------
 // A monitor that records every `>DBG` line the engine emits. The emission gate
 // also requires an app monitor, so this one claims to be one.
 //-----------------------------------------------------------------------------
 namespace {
-class CaptureMonitor : public engine::monitor::TestConsole {
+class CaptureMonitor : public rocketride::monitor::TestConsole {
 public:
     using TestConsole::TestConsole;
 
@@ -71,7 +73,7 @@ std::vector<std::string> fields(const std::string &line) {
 // and a FULL binding side by side and only the FULL one speaks.
 //-----------------------------------------------------------------------------
 TEST_CASE("store::bindings") {
-    IFilterTest test({"pipe", "rocketride.null", "bottom"});
+    test::IFilterTest test({"pipe", "rocketride.null", "bottom"});
     REQUIRE_NO_ERROR(test.connect());
 
     // Reach the endpoint the way a native source does
@@ -90,7 +92,7 @@ TEST_CASE("store::bindings") {
         REQUIRE_NO_ERROR(pipe);
         REQUIRE(!(*pipe)->binding());
         {
-            engine::python::LockPython lock;
+            rocketride::python::LockPython lock;
             pybind11::dict caller;
             caller["correlationId"] = id;
             caller["controlId"] = "control-a";
@@ -107,14 +109,14 @@ TEST_CASE("store::bindings") {
 
         // A frozen Caller's attribute reads the same; no text there is none
         {
-            engine::python::LockPython lock;
+            rocketride::python::LockPython lock;
             auto frozen = pybind11::module_::import("types").attr("SimpleNamespace")(
                 pybind11::arg("correlationId") = "fedcba9876543210fedcba9876543210");
             (*pipe)->setCaller(frozen);
         }
         REQUIRE(*(*pipe)->binding() == Text{"fedcba9876543210fedcba9876543210"});
         {
-            engine::python::LockPython lock;
+            rocketride::python::LockPython lock;
             pybind11::dict caller;
             caller["correlationId"] = 7;
             (*pipe)->setCaller(caller);
@@ -123,7 +125,7 @@ TEST_CASE("store::bindings") {
 
         // putPipe clears it with the caller: the slot's next holder names none
         {
-            engine::python::LockPython lock;
+            rocketride::python::LockPython lock;
             pybind11::dict caller;
             caller["correlationId"] = id;
             (*pipe)->setCaller(caller);
@@ -276,13 +278,13 @@ TEST_CASE("store::bindings") {
         // Swap in the capturing monitor for the section (a managed factory
         // Ptr, like the one monitor init installs)
         auto capture = new CaptureMonitor(
-            engine::monitor::Monitor::FactoryArgs{"TestConsole"});
-        ap::Ptr<engine::monitor::Monitor> mine(
-            capture, [](engine::monitor::Monitor *p) { delete p; });
-        auto saved = _mv(::engine::config::monitor());
-        ::engine::config::monitor() = _mv(mine);
+            rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
+        rocketride::Ptr<rocketride::monitor::Monitor> mine(
+            capture, [](rocketride::monitor::Monitor *p) { delete p; });
+        auto saved = _mv(::rocketride::config::monitor());
+        ::rocketride::config::monitor() = _mv(mine);
         util::Guard restore{[] {}, [&] {
-                                ::engine::config::monitor() = _mv(saved);
+                                ::rocketride::config::monitor() = _mv(saved);
                             }};
 
         auto quiet = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
@@ -513,13 +515,13 @@ TEST_CASE("store::bindings") {
 
     SECTION("END trace reports cancel/error instead of response for failed objects (R08-C04-05-b1)") {
         auto capture = new CaptureMonitor(
-            engine::monitor::Monitor::FactoryArgs{"TestConsole"});
-        ap::Ptr<engine::monitor::Monitor> mine(
-            capture, [](engine::monitor::Monitor *p) { delete p; });
-        auto saved = _mv(::engine::config::monitor());
-        ::engine::config::monitor() = _mv(mine);
+            rocketride::monitor::Monitor::FactoryArgs{"TestConsole"});
+        rocketride::Ptr<rocketride::monitor::Monitor> mine(
+            capture, [](rocketride::monitor::Monitor *p) { delete p; });
+        auto saved = _mv(::rocketride::config::monitor());
+        ::rocketride::config::monitor() = _mv(mine);
         util::Guard restore{[] {}, [&] {
-                                ::engine::config::monitor() = _mv(saved);
+                                ::rocketride::config::monitor() = _mv(saved);
                             }};
 
         auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::FULL);
@@ -608,7 +610,7 @@ TEST_CASE("store::bindings") {
             auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
             REQUIRE_NO_ERROR(pipe);
             _block() {
-                engine::python::LockPython lock;
+                rocketride::python::LockPython lock;
                 py::object engMod = py::module_::import("engLib");
                 py::object pyEntry = engMod.attr("Entry")();
                 pyEntry.attr("name") = "skipped-cb-close.txt";
@@ -625,12 +627,12 @@ TEST_CASE("store::bindings") {
         // acquire the GIL in endFilterInstance rather than crashing in
         // pybind11_object_dealloc -> PyErr_Fetch.
         {
-            IFilterTest teardownTest({"pipe", "rocketride.null", "bottom"});
+            test::IFilterTest teardownTest({"pipe", "rocketride.null", "bottom"});
             REQUIRE_NO_ERROR(teardownTest.connect());
             auto pipe = teardownTest.getPipe();
             REQUIRE_NO_ERROR(pipe);
             _block() {
-                engine::python::LockPython lock;
+                rocketride::python::LockPython lock;
                 py::object engMod = py::module_::import("engLib");
                 py::object pyEntry = engMod.attr("Entry")();
                 pyEntry.attr("name") = "teardown-retained.txt";
@@ -652,7 +654,7 @@ TEST_CASE("store::bindings") {
             auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
             REQUIRE_NO_ERROR(pipe);
             _block() {
-                engine::python::LockPython lock;
+                rocketride::python::LockPython lock;
                 py::object engMod = py::module_::import("engLib");
                 py::object first = engMod.attr("Entry")();
                 first.attr("name") = "active-entry.txt";
@@ -704,7 +706,7 @@ void quarantine(const ServicePipe &pipe) {
 }  // namespace
 
 TEST_CASE("store::calls from another thread") {
-    IFilterTest test({"pipe", "rocketride.null", "bottom"});
+    test::IFilterTest test({"pipe", "rocketride.null", "bottom"});
     REQUIRE_NO_ERROR(test.connect());
 
     auto first = test.getPipe();
@@ -956,7 +958,7 @@ for name, cls in (('fp_flush', FlushOnly), ('fp_closing', ClosingOnly), ('fp_bot
 void install() {
     // Under the GIL, the source runs in a fresh named scope, so nothing it
     // defines collides with another test's source
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     py::dict scope;
     scope["__name__"] = "fptest_source";
     py::exec(kSource, scope);
@@ -990,7 +992,7 @@ json::Value definitions() {
 // One of the package's string lists
 std::vector<std::string> strings(const char *name) {
     // Copied out under the GIL, in the order the nodes appended them
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     std::vector<std::string> out;
     for (auto item : py::module_::import("fptest").attr(name))
         out.push_back(py::cast<std::string>(item));
@@ -1000,7 +1002,7 @@ std::vector<std::string> strings(const char *name) {
 // The package's record of whether the object had failed at each close hook
 std::vector<bool> failedAtClose() {
     // Copied out under the GIL, one flag per close hook, in hook order
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     std::vector<bool> out;
     for (auto item : py::module_::import("fptest").attr("failed_at_close"))
         out.push_back(py::cast<bool>(item));
@@ -1011,7 +1013,7 @@ std::vector<bool> failedAtClose() {
 // flush pass there (preventDefault: no node boundary follows it)
 void cancelIn(const char *where, bool prevent = false) {
     // Written under the GIL into the dict every hook reads
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     auto state = py::module_::import("fptest").attr("state");
     state["cancel_in"] = where;
     state["prevent"] = prevent;
@@ -1020,7 +1022,7 @@ void cancelIn(const char *where, bool prevent = false) {
 // Names the close hooks that raise once they have recorded their close
 void raiseIn(const std::vector<std::string> &hooks) {
     // Written under the GIL into the dict every hook reads
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     auto state = py::module_::import("fptest").attr("state");
     py::list names;
     for (const auto &hook : hooks) names.append(hook);
@@ -1036,9 +1038,9 @@ std::vector<Text> endedIn;
 
 // fp_neither's instance: the Python filter's own, recording the binding
 // current on the thread as its binding ends
-class RecordingInstance : public engine::store::filter::python::IFilterInstance {
+class RecordingInstance : public rocketride::store::filter::python::IFilterInstance {
 public:
-    using Parent = engine::store::filter::python::IFilterInstance;
+    using Parent = rocketride::store::filter::python::IFilterInstance;
     using Parent::Parent;
 
     Error endBinding() noexcept override {
@@ -1050,10 +1052,10 @@ public:
 
 TEST_CASE("store::flushPass") {
     using namespace flushpass;
-    using PyFilterGlobal = engine::store::filter::python::IFilterGlobal;
-    using PyFilterInstance = engine::store::filter::python::IFilterInstance;
-    using engine::store::pythonBase::IPythonGlobalBase;
-    using engine::store::pythonBase::IPythonInstanceBase;
+    using PyFilterGlobal = rocketride::store::filter::python::IFilterGlobal;
+    using PyFilterInstance = rocketride::store::filter::python::IFilterInstance;
+    using rocketride::store::python_base::IPythonGlobalBase;
+    using rocketride::store::python_base::IPythonInstanceBase;
 
     // The nodes: their packages, their definitions for this thread, their
     // factories
@@ -1105,7 +1107,7 @@ TEST_CASE("store::flushPass") {
         taskConfig["config"]["service"]["filters"].append(node);
     }
 
-    IFilterTest test({"pipe", "bottom"}, taskConfig);
+    test::IFilterTest test({"pipe", "bottom"}, taskConfig);
     REQUIRE_NO_ERROR(test.connect());
 
     // One request: a pipe with its object open, inside the request's binding
@@ -1114,7 +1116,7 @@ TEST_CASE("store::flushPass") {
     REQUIRE_NO_ERROR(pipe);
     const std::string binding = "0123456789abcdef0123456789abcdef";
     {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
         pybind11::dict caller;
         caller["correlationId"] = binding;
         (*pipe)->setCaller(caller);
@@ -1498,7 +1500,7 @@ for name, glb, cls in (('cc_first', IGlobal, First), ('cc_last', LastGlobal, Las
 
 // Installs the packages, in a scope of their own
 void install() {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     py::dict scope;
     scope["__name__"] = "cctest_source";
     py::exec(kSource, scope);
@@ -1532,13 +1534,13 @@ py::module_ records() { return py::module_::import("cctest"); }
 // Sets one of the nodes' state values
 template <typename T>
 void setState(const char *key, T value) {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     records().attr("state")[key] = value;
 }
 
 // Sets one of the nodes' state values to None
 void setNone(const char *key) {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     records().attr("state")[key] = py::none();
 }
 
@@ -1546,7 +1548,7 @@ void setNone(const char *key) {
 // test takes back with setNone: its pyInstance reaches bindToGeneration
 // itself, and its control reaches cb_control
 void setRaw(const char *key, const ServiceInstance &instance) {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     records().attr("state")[key] =
         py::cast(instance.get(), py::return_value_policy::reference);
 }
@@ -1554,7 +1556,7 @@ void setRaw(const char *key, const ServiceInstance &instance) {
 // Hands the endpoint to the nodes, as the object Python's putPipe is called
 // on (a reference: the test owns it, and takes it back with setNone)
 void setEndpoint(const ServiceEndpoint &endpoint) {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     records().attr("state")["endpoint"] =
         py::cast(endpoint.get(), py::return_value_policy::reference);
 }
@@ -1562,20 +1564,20 @@ void setEndpoint(const ServiceEndpoint &endpoint) {
 // Calls one of the records' functions with string arguments
 template <typename... Args>
 void call(const char *function, Args... args) {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     records().attr(function)(args...);
 }
 
 // Waits, at most 10 s, for one of the records' events (Event.wait lets the
 // GIL go while it waits)
 bool waitFor(const char *event) {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     return py::cast<bool>(records().attr(event).attr("wait")(10));
 }
 
 // The log, copied out in order
 std::vector<std::string> logged() {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     std::vector<std::string> out;
     for (auto item : records().attr("log"))
         out.push_back(py::cast<std::string>(item));
@@ -1607,7 +1609,7 @@ bool waitLogged(const std::string &entry, size_t times = 1) {
 
 // One use's outcome, "" if it has none yet
 std::string result(const char *name) {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     auto results = records().attr("results");
     return results.contains(name) ? py::cast<std::string>(results[name])
                                   : std::string{};
@@ -1626,7 +1628,7 @@ bool waitResult(const char *name) {
 
 // The controls cc_last has run
 int controls() {
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     return py::cast<int>(records().attr("counts")["control"]);
 }
 
@@ -1678,10 +1680,10 @@ ServiceInstance nodeOf(const ServiceEndpoint &endpoint,
 
 TEST_CASE("store::concurrent calls over Python nodes") {
     using namespace concurrent;
-    using PyFilterGlobal = engine::store::filter::python::IFilterGlobal;
-    using PyFilterInstance = engine::store::filter::python::IFilterInstance;
-    using engine::store::pythonBase::IPythonGlobalBase;
-    using engine::store::pythonBase::IPythonInstanceBase;
+    using PyFilterGlobal = rocketride::store::filter::python::IFilterGlobal;
+    using PyFilterInstance = rocketride::store::filter::python::IFilterInstance;
+    using rocketride::store::python_base::IPythonGlobalBase;
+    using rocketride::store::python_base::IPythonInstanceBase;
 
     // The nodes: their packages, their definitions for this thread, their
     // factories
@@ -1716,7 +1718,7 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         taskConfig["config"]["service"]["filters"].append(node);
     }
 
-    IFilterTest test({"pipe", "bottom"}, taskConfig);
+    test::IFilterTest test({"pipe", "bottom"}, taskConfig);
     REQUIRE_NO_ERROR(test.connect());
 
     // The endpoint, reached as a native source reaches it; one pipe is built
@@ -2641,7 +2643,7 @@ TEST_CASE("store::concurrent calls over Python nodes") {
 
         // cc_last's endInstance logs the binding current as it runs
         {
-            engine::python::LockPython lock;
+            rocketride::python::LockPython lock;
             records().attr("state")["binding_probe"] = py::cpp_function(
                 [] { return std::string(egress::currentBinding()); });
         }
@@ -2819,3 +2821,5 @@ TEST_CASE("store::concurrent calls over Python nodes") {
 
     REQUIRE_NO_ERROR(test.disconnect());
 }
+
+}  // namespace rocketride::store

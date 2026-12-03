@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Constructs a managed factory ptr
 template <typename T, typename... Args>
@@ -88,4 +88,4 @@ inline SharedPtr<T> nullSharedPtr() noexcept {
     return SharedPtr<T>{nullptr, &Factory::objectDeleter};
 }
 
-}  // namespace ap
+}  // namespace rocketride

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 // Unix path api, plugs into FilePath to provide unixy style path parsing
 template <typename ChrT, typename AllocT = std::allocator<ChrT>>
@@ -108,4 +108,4 @@ struct UnxPathApi {
     }
 };
 
-}  // namespace ap::file
+}  // namespace rocketride::file

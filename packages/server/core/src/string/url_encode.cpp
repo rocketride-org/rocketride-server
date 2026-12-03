@@ -26,7 +26,7 @@
 //
 #include <core.h>
 
-namespace ap::string {
+namespace rocketride::string {
 
 //---------------------------------------------------------------------
 /// @details
@@ -63,4 +63,4 @@ Text urlEncode(TextView input, bool encodeSlash) noexcept {
     return result;
 }
 
-}  // namespace ap::string
+}  // namespace rocketride::string

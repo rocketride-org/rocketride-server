@@ -23,8 +23,8 @@
 
 #pragma once
 
-namespace ap::file {
+namespace rocketride::file {
 
 typedef struct ::mntent PlatMntEntInfo;
 
-}  // namespace ap::file
+}  // namespace rocketride::file

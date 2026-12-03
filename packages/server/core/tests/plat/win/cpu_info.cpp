@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride::plat {
+
 TEST_CASE("plat::CpuInfo") {
     // Parse the CPU info from the "PROCESSOR_IDENTIFIER" environment variable
     // for comparison
@@ -33,3 +35,5 @@ TEST_CASE("plat::CpuInfo") {
     REQUIRE(envCpuInfo.stepping == plat::cpuInfo().stepping());
     REQUIRE(envCpuInfo.vendor == plat::cpuInfo().vendor());
 }
+
+}  // namespace rocketride::plat

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::net {
+namespace rocketride::net {
 
 // This class implements the lowest level of the socket
 class Socket final {
@@ -206,4 +206,4 @@ private:
     mutable SOCKET m_hSocket = INVALID_SOCKET;
 };
 
-}  // namespace engine::net
+}  // namespace rocketride::net

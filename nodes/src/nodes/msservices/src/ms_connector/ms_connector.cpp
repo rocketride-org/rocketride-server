@@ -23,7 +23,7 @@
 
 #include "msservices.hpp"
 
-namespace engine::store::filter::msNode {
+namespace rocketride::store::filter::msservices {
 using namespace utility;
 using namespace web::http;
 using namespace web::http::client;
@@ -151,7 +151,7 @@ Error MsNode::requestToken() noexcept {
             // registration belongs to. The tenant is one path segment of the
             // sign-in URL, percent-encoded so that no character of it can
             // reach another path; the host is the constant's
-            const Text url = _ts(*signIn, ap::string::urlEncode(tenant, true),
+            const Text url = _ts(*signIn, rocketride::string::urlEncode(tenant, true),
                                  "/oauth2/v2.0/token");
             http_client login(U_STRING_T(url));
 
@@ -159,11 +159,11 @@ Error MsNode::requestToken() noexcept {
             // "+", "&", "=" or "%" is sent as the characters it holds, never
             // read by the sign-in as a space, another field or an escape
             Text body = _ts(
-                "client_id=", ap::string::urlEncode(clientId, true),
-                "&client_secret=", ap::string::urlEncode(clientSecret, true),
+                "client_id=", rocketride::string::urlEncode(clientId, true),
+                "&client_secret=", rocketride::string::urlEncode(clientSecret, true),
                 "&grant_type=",
-                ap::string::urlEncode("client_credentials", true),
-                "&scope=", ap::string::urlEncode(".default", true));
+                rocketride::string::urlEncode("client_credentials", true),
+                "&scope=", rocketride::string::urlEncode(".default", true));
 
             http_headers headers;
             http_response response;
@@ -1015,11 +1015,11 @@ void MsNode::waitBeforeNextRequestThrottled(http_response &response) noexcept {
 
     try {
         int value = std::stoi(waitInSec.c_str());
-        ap::async::sleep(time::seconds(value));
+        async::sleep(time::seconds(value));
     } catch (...) {
         // stoi failed, sleep for 60 seconds
-        ap::async::sleep(time::seconds(DEFAULT_THROTTLE_WAIT));
+        async::sleep(time::seconds(DEFAULT_THROTTLE_WAIT));
     }
 }
 
-}  // namespace engine::store::filter::msNode
+}  // namespace rocketride::store::filter::msservices

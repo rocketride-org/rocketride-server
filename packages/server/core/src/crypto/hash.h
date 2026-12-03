@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 // A hash represents a low level byte array of hashed characters
 template <size_t DigestLenT>
@@ -87,13 +87,13 @@ using Sha512Hash = Hash<SHA512_DIGEST_LENGTH>;
 using Sha224Hash = Hash<SHA224_DIGEST_LENGTH>;
 using Sha384Hash = Hash<SHA384_DIGEST_LENGTH>;
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto
 
 // Add a hash specialization for hash so it can work in unordered maps/sets
 namespace std {
 template <size_t DigestLenT>
-struct hash<::ap::crypto::Hash<DigestLenT>> {
-    using HashType = ::ap::crypto::Hash<DigestLenT>;
+struct hash<::rocketride::crypto::Hash<DigestLenT>> {
+    using HashType = ::rocketride::crypto::Hash<DigestLenT>;
 
     size_t operator()(const HashType& h) const noexcept {
         size_t result = 0;

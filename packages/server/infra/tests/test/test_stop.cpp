@@ -23,14 +23,14 @@
 
 #include "test.h"
 
-namespace engine::test {
+namespace rocketride::test {
 TestStop::TestStop(bool raise) noexcept : m_monitor{config::monitor().get()} {
     if (m_monitor) m_monitor->stopMonitor();
-    if (raise) ap::async::globalCancelFlag() = true;
+    if (raise) rocketride::async::globalCancelFlag() = true;
 }
 
 TestStop::~TestStop() noexcept {
-    ap::async::globalCancelFlag() = false;
+    rocketride::async::globalCancelFlag() = false;
     if (m_monitor) m_monitor->startMonitor();
 }
-}  // namespace engine::test
+}  // namespace rocketride::test

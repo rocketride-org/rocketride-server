@@ -23,7 +23,9 @@
 
 #include "test.h"
 
-using TextPack = string::StrPack<TextChr, 1_mb>;
+namespace rocketride::string {
+
+using TextPack = StrPack<TextChr, 1_mb>;
 
 TEST_CASE("string::StrPack") {
     SECTION("basic") {
@@ -55,3 +57,5 @@ TEST_CASE("string::StrPack") {
         validate(pack);
     }
 }
+
+}  // namespace rocketride::string

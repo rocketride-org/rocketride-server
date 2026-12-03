@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::filter::pipe {
+namespace rocketride::store::filter::pipe {
 //-------------------------------------------------------------------------
 /// @details
 ///     In the PIPELINE mode, loads the Python module 'ai.web.metrics' and
@@ -62,7 +62,7 @@ Error IFilterGlobal::beginFilterGlobal() noexcept {
 }
 
 IFilterGlobal::~IFilterGlobal() noexcept {
-    engine::python::dropPyObject(m_metrics);
+    rocketride::python::dropPyObject(m_metrics);
 }
 
 //-------------------------------------------------------------------------
@@ -79,7 +79,7 @@ Error IFilterGlobal::endFilterGlobal() noexcept {
         ccode = callMetrics(&MetricsEntry::taskEnd);
     }
 
-    engine::python::dropPyObject(m_metrics);
+    rocketride::python::dropPyObject(m_metrics);
 
     return ccode;
 }
@@ -150,4 +150,4 @@ Error IFilterGlobal::callMetrics(py::object MetricsEntry::*hook,
 
     return callPython(python);
 }
-}  // namespace engine::store::filter::pipe
+}  // namespace rocketride::store::filter::pipe

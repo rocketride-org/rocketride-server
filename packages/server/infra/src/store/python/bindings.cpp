@@ -178,7 +178,7 @@
 //-----------------------------------------------------------------------------
 #define PYENUM(name, enumValue) value(#name, enumValue)
 
-namespace engine::store::pythonBase {
+namespace rocketride::store::python_base {
 // Set while a Python caller is inside getPipe(): the pipe gate's exception
 // goes there, so it is re-raised and released on the caller's thread
 static thread_local std::optional<pybind11::error_already_set> *pipeRefusal =
@@ -273,7 +273,7 @@ static void emitSSE(uint32_t pipeId, uint64_t traceId, const std::string &type,
     payload["traceId"] = json::Value(static_cast<json::UInt64>(traceId));
     payload["type"] = json::Value(type);
     if (pybind11::len(data))
-        payload["data"] = engine::python::pyjson::dictToJson(data);
+        payload["data"] = rocketride::python::pyjson::dictToJson(data);
     MONITOR(other, "SSE", payload.stringify(false));
 }
 
@@ -735,7 +735,7 @@ void defineInstanceApi(PyClass &cls) {
                          "digits, '_', '.', ':', '-', '/', '@', '(' or ')'");
                  self.pipe->emitTrace(
                      TextView{op}, TextView{component},
-                     engine::python::pyjson::dictToJson(trace));
+                     rocketride::python::pyjson::dictToJson(trace));
              }),
              py::arg("op"), py::arg("component"), py::arg("trace") = py::none())
 
@@ -784,7 +784,7 @@ static py::object targetObjectPath(IServiceFilterInstance &self) {
 PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     namespace py = pybind11;
     using namespace pybind11::literals;
-    using namespace engine::python;
+    using namespace rocketride::python;
 
     //-------------------------------------------------------------
     /// @details
@@ -860,7 +860,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // Held by the engine, not by any Python name
         static py::object *held = new py::object(gate);
         IServiceEndpoint::pipeGate = []() -> Error {
-            engine::python::LockPython lock;
+            python::LockPython lock;
             try {
                 (*held)();
                 return {};
@@ -879,7 +879,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		Return Engine version information.
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(getVersion, []() {
-        using namespace application;
+        using namespace app;
         py::dict versionInfo;
         versionInfo["version"] =
             py::str(projectVersion().data(), projectVersion().size());
@@ -896,7 +896,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(args, []() -> pybind11::list {
         // Get the cmd line
-        auto &cmds = application::cmdline();
+        auto &cmds = app::cmdline();
 
         // Return the original arguments as a list
         pybind11::list result;
@@ -917,7 +917,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // Call the working function. A pipeline task refuses to start
         // without the engine's metrics bound (pipe.global.cpp); other
         // engine commands need none
-        engine::python::executePythonArguments(argv);
+        rocketride::python::executePythonArguments(argv);
     });
 
     //-------------------------------------------------------------
@@ -926,7 +926,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///         even when they have no objects to send to the scan callback.
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(isCancelled, []() {
-        return ap::async::cancelled();
+        return async::cancelled();
     });
 
     //-------------------------------------------------------------
@@ -940,7 +940,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(getTask, []() -> py::object {
         // Read the published task (a copy; null when none is running)
-        auto task = engine::task::ITask::currentTask();
+        auto task = task::ITask::currentTask();
         if (task.isNull()) return py::none();
 
         // Hand python its own dict representation
@@ -958,7 +958,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		task file holds the addresses alone
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(launchEgress, []() -> py::object {
-        auto section = engine::launch::egress();
+        auto section = rocketride::launch::egress();
         if (!section.isObject()) return py::none();
         return pyjson::jsonToDict(section);
     });
@@ -1000,7 +1000,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // The slot locks are taken with the GIL released, as the sweep
         // thread takes them: a node's endGlobal and a binding waiting on
         // the slot both need the interpreter meanwhile
-        engine::python::UnlockPython unlock;
+        rocketride::python::UnlockPython unlock;
         IPythonGlobalBase::releaseGlobals(key, fingerprint);
     }, py::arg("controlId"), py::arg("globalKey") = "");
 
@@ -1035,7 +1035,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     //------------------------------------------------------------
     engLib.PYBIND_FUNCTION(monitorDependencyDownload, [](py::dict data) {
         // Transform status json from depends to Monitor
-        auto json = engine::python::pyjson::dictToJson(data);
+        auto json = python::pyjson::dictToJson(data);
         MONITOR(dependencyDownload, json);
     });
 
@@ -1059,7 +1059,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         [](py::object build, py::object written, py::object taskBegin,
            py::object objectBegin, py::object objectEnd, py::object taskEnd,
            size_t lineLimit) -> bool {
-            using Pipe = ::engine::store::filter::pipe::IFilterGlobal;
+            using Pipe = ::rocketride::store::filter::pipe::IFilterGlobal;
 
             // Bound already: the first binding stays
             if (Pipe::metricsEntry) {
@@ -1111,7 +1111,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		and never written
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(monitorMetrics, [](py::args args) {
-        using Pipe = ::engine::store::filter::pipe::IFilterGlobal;
+        using Pipe = ::rocketride::store::filter::pipe::IFilterGlobal;
 
         // Only the engine says what a snapshot holds
         if (args.size()) {
@@ -1137,7 +1137,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // Write it as one >MET line; a failure is logged before it is raised,
         // and the snapshot is not marked written, so its closed trees stay
         try {
-            auto json = engine::python::pyjson::dictToJson(snapshot);
+            auto json = rocketride::python::pyjson::dictToJson(snapshot);
 
             // The line the server reads: the frame's tag, the JSON, its end
             const size_t length = json.stringify(false).size() + 8;
@@ -1163,10 +1163,10 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     /// @details
     ///		The engine's busy CPU in milliseconds: the CPU this process
     ///		used while at least one pipe was out, a running total
-    ///		(engine::store::busy). The metrics snapshot carries it.
+    ///		(rocketride::store::busy). The metrics snapshot carries it.
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(busyCpuMs, []() -> double {
-        return static_cast<double>(engine::store::busy::busyCpuNs()) / 1e6;
+        return static_cast<double>(rocketride::store::busy::busyCpuNs()) / 1e6;
     });
 
     //-------------------------------------------------------------
@@ -1281,10 +1281,10 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // Unlock python and sent it along
         _block() {
             // Release the GIL so we can read from the console
-            engine::python::UnlockPython unlock;
+            python::UnlockPython unlock;
 
             // Read a line from the console (usually pipe)
-            auto result = ap::application::readLine();
+            auto result = app::readLine();
 
             // If we got an error, throw it
             if (!result) throw result.ccode();
@@ -1306,7 +1306,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		Checks to see if all of the levels specified are enabled.
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(isAppMonitor, []() {
-        return ::engine::config::monitor()->isAppMonitor();
+        return config::monitor()->isAppMonitor();
     });
 
     //-------------------------------------------------------------
@@ -1375,12 +1375,12 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     //-------------------------------------------------------------
     /// @details
     ///		The folder of node sources this engine was started with
-    ///		(application::nodesSourceDir: --nodes=<folder>, resolved),
+    ///		(app::nodesSourceDir: --nodes=<folder>, resolved),
     ///		or an empty string when it was given none. The server asks,
     ///		to start its runs with the same folder.
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(nodesSourceDir, []() -> std::string {
-        return application::nodesSourceDir().str().c_str();
+        return app::nodesSourceDir().str().c_str();
     });
 
     //-------------------------------------------------------------
@@ -1502,7 +1502,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         []() -> std::optional<std::tuple<std::string_view, int, std::string_view>> {
         // The names are interned for the life of the process (the engine's
         // shared, leaked pool; see internLocationText in python/init.cpp),
-        // because ap::Location holds string_views and Error keeps a Location
+        // because rocketride::Location holds string_views and Error keeps a Location
         // by value.
         const auto intern = [](std::string value) -> std::string_view {
             return internLocationText(std::move(value));
@@ -1547,14 +1547,14 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         }
         Ec ec = isError ? Ec::Error : Ec::Warning;
         auto pyLocOpt = getPythonCallerLocation();
-        if (pyLocOpt && ::engine::config::monitor()) {
+        if (pyLocOpt && config::monitor()) {
             auto &[pyPath, pyLine, pyFunc] = *pyLocOpt;
-            ::ap::Location pyloc{pyPath, pyLine, pyFunc, true};
-            Error ccode = ::ap::error::makeError(ec, pyloc, messageStr);
+            Location pyloc{pyPath, pyLine, pyFunc, true};
+            Error ccode = error::makeError(ec, pyloc, messageStr);
             if (isError)
-                ::engine::config::monitor()->error(std::move(ccode));
+                config::monitor()->error(std::move(ccode));
             else
-                ::engine::config::monitor()->warning(std::move(ccode));
+                config::monitor()->warning(std::move(ccode));
         } else {
             if (isError)
                 MONERR(error, Ec::Error, params);
@@ -1949,7 +1949,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
                 // Retrieve the pipe, letting others run meanwhile
                 auto result = [&] {
-                    engine::python::UnlockPython unlock;
+                    rocketride::python::UnlockPython unlock;
                     return traceId ? self.getPipeAs(level, *traceId)
                                    : self.getPipe(level, parent.traceId);
                 }();
@@ -2124,7 +2124,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // run meanwhile; a binding's teardown failure (an endInstance
                 // that raised) is this call's error, like getPipe's
                 auto ccode = [&] {
-                    engine::python::UnlockPython unlock;
+                    rocketride::python::UnlockPython unlock;
                     return self.putPipe(pipe);
                 }();
                 if (ccode) throw ccode;
@@ -2430,7 +2430,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                  // so the root is built by the same function rather than
                  // by a second copy of the reasoning here
                  if (py::isinstance<IJson>(member))
-                     return engine::python::snapshotChild(
+                     return rocketride::python::snapshotChild(
                          *member.cast<IJson &>().getJsonValue());
 
                  // AN ENDPOINT REACHED THROUGH THE HANDLE IS A HANDLE TOO.
@@ -2861,4 +2861,4 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
             return sizeof(TAG) + tag.size;
         });
 };
-}  // namespace engine::store::pythonBase
+}  // namespace rocketride::store::python_base

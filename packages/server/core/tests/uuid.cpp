@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+namespace rocketride {
+
 TEST_CASE("Uuid testing") {
     SECTION("Construct empty") {
         Uuid uuid;
@@ -49,3 +51,5 @@ TEST_CASE("Uuid testing") {
             _ts(uuid).equals("6ba7b810-9dad-11d1-80b4-00c04fd430c8", false));
     }
 }
+
+}  // namespace rocketride

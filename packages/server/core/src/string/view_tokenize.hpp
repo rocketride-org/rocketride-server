@@ -30,7 +30,7 @@
 //
 #pragma once
 
-namespace ap::string::view {
+namespace rocketride::string::view {
 
 // A split result is a little structure that holds the left and right
 // portions of the split operation
@@ -496,4 +496,4 @@ inline StrView<char> extractNext(size_t &cursor, StrView<char> _str,
     return extractNext<TraitsT>(cursor, _str, firstDelim, {&second, 1});
 }
 
-}  // namespace ap::string::view
+}  // namespace rocketride::string::view

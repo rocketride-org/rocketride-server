@@ -23,4 +23,4 @@
 
 #pragma once
 
-namespace ap::traits {}  // namespace ap::traits
+namespace rocketride::traits {}  // namespace rocketride::traits

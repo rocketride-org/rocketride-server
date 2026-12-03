@@ -47,6 +47,8 @@
 #include <unistd.h>
 #endif
 
+namespace rocketride::monitor {
+
 // The output sink's line splitter: what node output becomes
 // before it reaches the server's reader; a reader of its own held in its
 // write; and on Windows the move that keeps the handles fd 1 and fd 2
@@ -54,7 +56,7 @@
 // (tests/rocketlib/test_frame_injection.py)
 
 namespace {
-using engine::monitor::LineSplitter;
+using rocketride::monitor::LineSplitter;
 
 /// Feed the pieces in order, then end any held line
 std::string split(std::initializer_list<std::string_view> pieces,
@@ -255,7 +257,7 @@ struct ReleaseHeldWrite {
             g_held.released = true;
         }
         g_held.changed.notify_all();
-        engine::monitor::sink::testing::setForwardHook(nullptr);
+        rocketride::monitor::sink::testing::setForwardHook(nullptr);
         if (node >= 0) closeFd(node);
         node = -1;
     }
@@ -266,7 +268,7 @@ struct ReleaseHeldWrite {
 // did not count that time against PartialMs of the line it held, so a held
 // line whose rest was already waiting in the pipe was ended in two
 TEST_CASE("monitor::sink::reader") {
-    using namespace engine::monitor::sink;
+    using namespace rocketride::monitor::sink;
 
     SECTION("a line held while output is blocked is delivered whole") {
         RealStream real{"held-line"};
@@ -323,7 +325,7 @@ ChildResult runEngineSnippet(
     const std::vector<std::string> &extraArgs = {},
     const std::vector<std::pair<std::string, std::string>> &envOverrides = {}) {
     const std::string exe =
-        std::string{_ts(application::execDir() / "engine").c_str()};
+        std::string{_ts(app::execDir() / "engine").c_str()};
     int outPipe[2]{-1, -1};
     int errPipe[2]{-1, -1};
     REQUIRE(::pipe(outPipe) == 0);
@@ -411,7 +413,7 @@ ChildResult runEngineSnippet(
 // R14-C05-03-b1: os.abort() must not terminate the process before the signal
 // listener drains the output sink's held partial line and writes >EXIT
 TEST_CASE("monitor::sink::abort") {
-    const auto enginePath = application::execDir() / "engine";
+    const auto enginePath = app::execDir() / "engine";
     if (!file::exists(enginePath)) {
         WARN("engine binary not found next to infra_tests; skipping");
         return;
@@ -444,7 +446,7 @@ TEST_CASE("monitor::sink::abort") {
 // R14-C05-03-b2: queued stderr and held partial stdout lines must drain before
 // the crash handler writes signal / fatality text to the real stdout
 TEST_CASE("monitor::sink::crash_order") {
-    const auto enginePath = application::execDir() / "engine";
+    const auto enginePath = app::execDir() / "engine";
     if (!file::exists(enginePath)) {
         WARN("engine binary not found next to infra_tests; skipping");
         return;
@@ -499,7 +501,7 @@ TEST_CASE("monitor::sink::crash_order") {
     }
 
     SECTION("queued output precedes >DUMP when --dumps is enabled") {
-        const auto handler = application::execDir() / "crashpad_handler";
+        const auto handler = app::execDir() / "crashpad_handler";
         const char *handlerEnv = ::getenv("RR_CRASHPAD_HANDLER");
         if ((!handlerEnv || !*handlerEnv) && !file::exists(handler)) {
             WARN("crashpad_handler not found next to test binary; skipping");
@@ -557,7 +559,7 @@ TEST_CASE("monitor::sink::crash_order") {
 // 15292abe0d: first fatal signal is retained outside the lossy nonblocking
 // self-pipe so a full signal pipe cannot drop it before listener() reads it.
 TEST_CASE("monitor::sink::signal_pipe_full") {
-    const auto enginePath = application::execDir() / "engine";
+    const auto enginePath = app::execDir() / "engine";
     if (!file::exists(enginePath)) {
         WARN("engine binary not found next to infra_tests; skipping");
         return;
@@ -668,7 +670,7 @@ TEST_CASE("monitor::sink::signal_pipe_full") {
 // A forked child has no signal listener thread: it must take the default
 // action for every intercepted signal without writing to the parent's pipe.
 TEST_CASE("monitor::sink::forked_child_signals") {
-    const auto enginePath = application::execDir() / "engine";
+    const auto enginePath = app::execDir() / "engine";
     if (!file::exists(enginePath)) {
         WARN("engine binary not found next to infra_tests; skipping");
         return;
@@ -771,7 +773,7 @@ TEST_CASE("monitor::sink::moveKeeping") {
         REQUIRE(::SetHandleInformation(cached, HANDLE_FLAG_INHERIT,
                                        HANDLE_FLAG_INHERIT));
 
-        REQUIRE(engine::monitor::sink::moveKeeping(src.fd, target.fd));
+        REQUIRE(rocketride::monitor::sink::moveKeeping(src.fd, target.fd));
 
         // Kept, closable again, and no longer passed to children
         DWORD flags = 0;
@@ -800,7 +802,7 @@ struct WinChildResult {
 };
 
 WinChildResult runEngineSnippetWin(const std::string &pyCode) {
-    const auto enginePath = application::execDir() / "engine.exe";
+    const auto enginePath = app::execDir() / "engine.exe";
     const std::wstring exeW = std::filesystem::path{_ts(enginePath).c_str()}.wstring();
     const std::wstring pyW(pyCode.begin(), pyCode.end());
     std::wstring cmdLine =
@@ -865,7 +867,7 @@ TEST_CASE("monitor::sink::win_crash_order") {
         WARN("crash handlers are skipped under a debugger; skipping");
         return;
     }
-    const auto enginePath = application::execDir() / "engine.exe";
+    const auto enginePath = app::execDir() / "engine.exe";
     if (!file::exists(enginePath)) {
         WARN("engine.exe not found next to infra_tests; skipping");
         return;
@@ -922,3 +924,5 @@ TEST_CASE("monitor::sink::win_crash_order") {
     }
 }
 #endif
+
+}  // namespace rocketride::monitor

@@ -29,7 +29,7 @@
 #define PmrMultimap boost::container::pmr::multimap
 #define PmrDeque boost::container::pmr::deque
 
-namespace ap {
+namespace rocketride {
 namespace memory {
 using memory_resource = boost::container::pmr::memory_resource;
 
@@ -38,7 +38,7 @@ using memory_resource = boost::container::pmr::memory_resource;
 ///		Define our high level monitonic resource allocator
 //---------------------------------------------------------------------
 class constant_mbr;
-using MonotonicResource = ap::memory::constant_mbr;
+using MonotonicResource = memory::constant_mbr;
 
 //---------------------------------------------------------------------
 /// @details
@@ -205,4 +205,4 @@ private:
     size_t _M_chunk_size = 32 * 1024 * 1024;
 };
 }  // namespace memory
-}  // namespace ap
+}  // namespace rocketride

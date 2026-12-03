@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::compress {
+namespace rocketride::compress {
 
 // Integer compression api
 template <>
@@ -130,4 +130,4 @@ struct CompApi<Type::UINT32> {
     }
 };
 
-}  // namespace ap::compress
+}  // namespace rocketride::compress

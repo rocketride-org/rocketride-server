@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::store::pythonBase {
+namespace rocketride::store::python_base {
 //-----------------------------------------------------------------
 /// @details
 ///		Make static, finalized configs
@@ -109,7 +109,7 @@ Error IPythonEndpointBase::getPipeFilters(IPipeFilters &filters) noexcept {
                     // If the item is a dict, convert it to json::Value using
                     // pyjson::dictToJson
                     json::Value jsonValue =
-                        engine::python::pyjson::dictToJson(item);
+                        python::pyjson::dictToJson(item);
                     filters.emplace_back(
                         jsonValue);  // Add a copy of jsonValue to the filters
                 } else {
@@ -128,4 +128,4 @@ Error IPythonEndpointBase::getPipeFilters(IPipeFilters &filters) noexcept {
 
     return ccode;
 }
-}  // namespace engine::store::pythonBase
+}  // namespace rocketride::store::python_base

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string::icu {
+namespace rocketride::string::icu {
 
 // BoundaryIterator abstracts the ICU rule based break iterator for iterating a
 // non owned string view
@@ -178,4 +178,4 @@ protected:
     int m_end = BreakIterator::DONE;
 };
 
-}  // namespace ap::string::icu
+}  // namespace rocketride::string::icu

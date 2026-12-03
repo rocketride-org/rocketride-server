@@ -23,9 +23,9 @@
 
 #include <infra.h>
 
-using namespace engine::net::rpc::v3::keystore;
+using namespace rocketride::net::rpc::v3::keystore;
 
-namespace engine::keystore {
+namespace rocketride::keystore {
 
 template <typename T>
 inline Error checkReply(const ErrorOr<T> &reply) noexcept;
@@ -207,4 +207,4 @@ inline Error checkReply(const ErrorOr<T> &reply) noexcept {
     return {};
 }
 
-}  // namespace engine::keystore
+}  // namespace rocketride::keystore

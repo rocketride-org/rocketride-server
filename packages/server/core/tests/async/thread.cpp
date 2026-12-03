@@ -23,7 +23,7 @@
 
 #include "test.h"
 
-using namespace async;
+namespace rocketride::async {
 
 TEST_CASE("async::Thread") {
     Thread thread(_location, "A Thread!");
@@ -86,3 +86,5 @@ TEST_CASE("async::Thread") {
 #endif
     }
 }
+
+}  // namespace rocketride::async

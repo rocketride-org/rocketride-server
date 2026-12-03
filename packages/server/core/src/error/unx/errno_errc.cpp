@@ -23,7 +23,7 @@
 
 #include <core.h>
 
-namespace ap {
+namespace rocketride {
 
 // Define the Errno error category, representing a platform
 // error on the windows subsystem
@@ -47,4 +47,4 @@ ErrorCode make_error_code(int code) noexcept {
     return std::error_code{code, g_errno};
 }
 
-}  // namespace ap
+}  // namespace rocketride

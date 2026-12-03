@@ -25,7 +25,7 @@
 
 #include <algorithm>
 
-namespace engine::store::filter::pipe {
+namespace rocketride::store::filter::pipe {
 IFilterInstance::IFilterInstance(const FactoryArgs &args) noexcept
     : Parent(args),
       global(std::dynamic_pointer_cast<IFilterGlobal>(Parent::global)) {}
@@ -34,7 +34,7 @@ IFilterInstance::~IFilterInstance() noexcept {
     // The caller handle is a Python object: drop it under the GIL, through
     // the one door that drops the key with it
     _block() {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
 
         clearCaller();
     }
@@ -49,7 +49,7 @@ IFilterInstance::~IFilterInstance() noexcept {
 void IFilterInstance::emitTrace(TextView kind, TextView componentId,
                                 const json::Value &trace) noexcept {
     if (traceLevel < PIPELINE_TRACE_LEVEL::METADATA) return;
-    if (!::engine::config::monitor()->isAppMonitor()) return;
+    if (!::rocketride::config::monitor()->isAppMonitor()) return;
 
     // A null payload renders as an empty object so the parser always
     // sees json
@@ -69,7 +69,7 @@ void IFilterInstance::emitTrace(TextView kind, TextView componentId,
     _tsbo(msg, {Format::HEX, {}, '*'}, kind, this->pipeId, component,
           this->traceId, payload);
 
-    ::engine::config::monitor()->other("DBG", msg);
+    ::rocketride::config::monitor()->other("DBG", msg);
 }
 
 //-------------------------------------------------------------------------
@@ -232,7 +232,7 @@ Error IFilterInstance::endUnended() noexcept {
         // This thread ends that binding: its node's endInstance using its
         // own handle is the end's own call, admitted though the pipe is
         // marked closing by now (store::EndingScope)
-        engine::store::EndingScope ending{this, held.generation};
+        rocketride::store::EndingScope ending{this, held.generation};
         if (auto rc = held.instance->releaseBindingOf(held.generation);
             rc && !ccode)
             ccode = rc;
@@ -330,4 +330,4 @@ Error IFilterInstance::close() noexcept {
 
     return ccode;
 }
-}  // namespace engine::store::filter::pipe
+}  // namespace rocketride::store::filter::pipe

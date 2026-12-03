@@ -39,6 +39,8 @@
 #include <future>
 #include <tuple>
 
+namespace rocketride::test {
+
 namespace {
 
 /// What a request sent with standInSend got back
@@ -457,3 +459,5 @@ TEST_CASE("egress: the stand-in takes R310's target rule exactly") {
         REQUIRE(asked == 0);
     }
 }
+
+}  // namespace rocketride::test

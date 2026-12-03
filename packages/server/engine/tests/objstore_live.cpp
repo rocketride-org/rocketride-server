@@ -59,10 +59,10 @@
 
 #include "egress/credential_standin.hpp"
 
-namespace engine::store::filter::objstore::test_live {
+namespace rocketride::store::filter::objstore::test_live {
 
-using namespace engine::store;
-namespace test = engine::test;
+using namespace rocketride::store;
+namespace test = rocketride::test;
 
 namespace {
 
@@ -138,7 +138,7 @@ Text harnessCertificate() {
 Entry liveEntry(TextView path) {
     Url url;
     if (auto ccode = Url::toUrl("rocketride.objstore"_itv,
-                                engine::store::Path{path}, url))
+                                rocketride::store::Path{path}, url))
         throw ccode;
     Entry entry(url);
     entry.objectId("obj1");
@@ -273,7 +273,7 @@ TEST_CASE("objstore-live: the direct client reads, writes, lists and deletes") {
 
         // LIST what is there now, at the store
         std::vector<Text> found;
-        engine::store::Path path{_ts(Listed, "/live")};
+        rocketride::store::Path path{_ts(Listed, "/live")};
         REQUIRE_NO_ERROR(
             (*source)->scanObjects(path, [&](Entry &seen) -> Error {
                 if (!seen.isContainer()) found.push_back(seen.name());
@@ -322,7 +322,7 @@ TEST_CASE("objstore-live: a bucket the node does not list never leaves") {
     // THE SCAN is where the node refuses it, and it refuses before any
     // request leaves. Measured, at the store's own access log: a scan of
     // the unlisted bucket puts no line in it, and the listed one does
-    engine::store::Path unlisted{_ts(Unlisted, "/live")};
+    rocketride::store::Path unlisted{_ts(Unlisted, "/live")};
     const auto refused = (*source)->scanObjects(
         unlisted, [](Entry &) -> Error { return {}; });
     REQUIRE(refused);
@@ -333,7 +333,7 @@ TEST_CASE("objstore-live: a bucket the node does not list never leaves") {
     // The listed bucket, on the same endpoint, is scanned: the refusal is
     // about the bucket and not about the store being unreachable
     size_t seen = 0;
-    engine::store::Path listed{_ts(Listed, "/live")};
+    rocketride::store::Path listed{_ts(Listed, "/live")};
     REQUIRE_NO_ERROR((*source)->scanObjects(listed, [&](Entry &) -> Error {
         ++seen;
         return {};
@@ -489,4 +489,4 @@ TEST_CASE("objstore-live: the connection's TLS settings decide what is "
     }
 }
 
-}  // namespace engine::store::filter::objstore::test_live
+}  // namespace rocketride::store::filter::objstore::test_live

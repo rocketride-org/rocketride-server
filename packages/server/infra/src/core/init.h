@@ -23,10 +23,12 @@
 
 #pragma once
 
-namespace engine {
-extern application::Opt Stream;
+namespace rocketride {
+extern app::Opt Stream;
 extern Text StreamCommand;
 
+namespace infra {
 Error init() noexcept;
 void deinit() noexcept;
-}  // namespace engine
+}  // namespace infra
+}  // namespace rocketride

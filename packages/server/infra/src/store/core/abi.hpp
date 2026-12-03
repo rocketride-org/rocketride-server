@@ -62,7 +62,7 @@
 //
 //-----------------------------------------------------------------------------
 
-namespace engine::store {
+namespace rocketride::store {
 
 //-------------------------------------------------------------------------
 /// @details
@@ -88,7 +88,7 @@ static constexpr uint64_t abiStamp() noexcept {
         sizeof(IServiceFilterGlobal),
         sizeof(IServiceFilterInstance),
         sizeof(IServiceFilterInstancePipe),
-        sizeof(::engine::Entry),
+        sizeof(::rocketride::Entry),
         sizeof(ServicePipe),
         sizeof(ServiceInstance),
     };
@@ -100,4 +100,4 @@ static constexpr uint64_t abiStamp() noexcept {
     return stamp;
 }
 
-}  // namespace engine::store
+}  // namespace rocketride::store

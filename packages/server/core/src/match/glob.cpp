@@ -26,7 +26,7 @@
 //
 #include <core.h>
 
-namespace ap::globber {
+namespace rocketride::glob {
 int g_gmatchCount = 0;
 
 // Constructs a new glob entry and parses the expression and defined
@@ -257,4 +257,4 @@ Error Glob::init() noexcept {
     return {};
 }
 
-}  // namespace ap::globber
+}  // namespace rocketride::glob

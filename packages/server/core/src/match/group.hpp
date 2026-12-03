@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::globber {
+namespace rocketride::glob {
 
 // This is a collection of matchers, it unifies them and
 // provides an api that applies to all
@@ -116,4 +116,4 @@ private:
     std::vector<MatchT> m_matchers;
 };
 
-}  // namespace ap::globber
+}  // namespace rocketride::glob

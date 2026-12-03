@@ -31,7 +31,7 @@
 //-----------------------------------------------------------------------------
 // Define the types for the pipe
 //-----------------------------------------------------------------------------
-namespace engine::store::filter::pipe {
+namespace rocketride::store::filter::pipe {
 class IFilterGlobal;
 class IFilterInstance;
 
@@ -653,4 +653,4 @@ _const int CONST_MAX_BIND_DEPTH = 64;
 //-------------------------------------------------------------------------
 _const uint32_t REQUEST_CANCELLED = 0x1;
 _const uint32_t REQUEST_CLOSING = 0x2;
-}  // namespace engine::store::filter::pipe
+}  // namespace rocketride::store::filter::pipe

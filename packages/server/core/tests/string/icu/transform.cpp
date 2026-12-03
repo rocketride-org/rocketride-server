@@ -23,8 +23,10 @@
 
 #include "test.h"
 
+namespace rocketride::string {
+
 TEST_CASE("string::icu::transform") {
-    using namespace string::icu;
+    using namespace icu;
 
     const Text utf8 = "shamalamadingdong";
     const TextView utf8View = utf8;
@@ -85,3 +87,5 @@ TEST_CASE("string::icu::transform") {
         REQUIRE(compare == utf16);
     }
 }
+
+}  // namespace rocketride::string

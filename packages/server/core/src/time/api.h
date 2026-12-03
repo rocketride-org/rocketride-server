@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::time {
+namespace rocketride::time {
 
 Duration localZoneOffset() noexcept;
 
@@ -41,4 +41,4 @@ time_t toTimeT(T stamp) noexcept;
 template <typename T = SystemStamp>
 T fromTimeT(time_t stamp) noexcept;
 
-}  // namespace ap::time
+}  // namespace rocketride::time

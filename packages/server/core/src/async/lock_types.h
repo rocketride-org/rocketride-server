@@ -26,11 +26,11 @@
 //
 #pragma once
 
-namespace ap::async {
+namespace rocketride::async {
 
 using SharedLock = Lock<SharedMutex>;
 using MutexLock = Lock<LockApi<Mutex>>;
 using SpinLock = Lock<LockApi<AtomicFlag<>>>;
 
 using MutexLockSharedPtr = SharedPtr<MutexLock>;
-}  // namespace ap::async
+}  // namespace rocketride::async

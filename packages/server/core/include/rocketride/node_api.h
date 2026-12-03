@@ -40,7 +40,7 @@ extern "C" {
 #include <stdbool.h>
 #endif
 
-// Returns the module's layout stamp (engine::store::abiStamp() as the module
+// Returns the module's layout stamp (rocketride::store::abiStamp() as the module
 // was compiled)
 typedef uint64_t (*RocketrideNodeAbi)(void);
 

@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap::string {
+namespace rocketride::string {
 
 namespace {
 
@@ -53,7 +53,7 @@ inline auto pack(BufferType &buffer, FormatOptions opts,
                     buffer << opts.delimiter();
             }
 
-            ccode = internal::packSelector(arg, opts, buffer) || ccode;
+            ccode = detail::packSelector(arg, opts, buffer) || ccode;
         };
 
         size_t index = 0;
@@ -104,4 +104,4 @@ inline Error toStringEx(BufferType &buffer, FormatOptions opts,
     return pack(buffer, opts, std::forward<Args>(args)...);
 }
 
-}  // namespace ap::string
+}  // namespace rocketride::string

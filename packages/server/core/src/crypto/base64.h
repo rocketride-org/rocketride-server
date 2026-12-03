@@ -23,9 +23,9 @@
 
 #pragma once
 
-namespace ap::crypto {
+namespace rocketride::crypto {
 
 Text base64Encode(InputData input) noexcept;
 ErrorOr<Buffer> base64Decode(TextView input) noexcept;
 
-}  // namespace ap::crypto
+}  // namespace rocketride::crypto

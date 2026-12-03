@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 ///	@details
 ///		Define the class to handle services
@@ -236,7 +236,7 @@ public:
     ///		Loads nodes into this engine. An engine starts with none:
     ///		init() scans nothing. Each call scans the node sources (the
     ///		first call only, and only in an engine started
-    ///		--nodes=<folder>: application::nodesSourceDir) and then
+    ///		--nodes=<folder>: app::nodesSourceDir) and then
     ///		installed nodes, under execDir/nodes. It registers the node
     ///		types that are not registered yet and keeps the ones that
     ///		are, so it can be called again after more nodes are
@@ -543,4 +543,4 @@ private:
     inline static thread_local CredentialTypes *t_customTypes = nullptr;
 };
 
-}  // namespace engine::store
+}  // namespace rocketride::store

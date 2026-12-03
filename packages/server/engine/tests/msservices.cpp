@@ -32,6 +32,8 @@
 #include "test.h"
 #include "egress/standin.hpp"
 
+namespace rocketride::store {
+
 namespace msservices_test {
 
 const Text Tenant = "contoso-tenant";
@@ -149,14 +151,14 @@ py::dict credentialChannel(TextView fields, TextView second = {});
 class ServedApp {
 public:
     ServedApp() {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
         m_scope.emplace(credentialChannel(
             _ts("{'tenant': '", Tenant,
                 "', 'clientId': 'client', 'clientSecret': 'secret'}")));
     }
 
     ~ServedApp() {
-        engine::python::LockPython lock;
+        rocketride::python::LockPython lock;
         try {
             py::exec("import rocketlib\n"
                      "rocketlib.setNodeChannel(None)\n");
@@ -219,7 +221,7 @@ TEST_CASE(
             "credential": {"node": "s1", "type": "sharepoint"},
             "parameters": {"tenant": ")",
         Tenant, R"(", "storePath": "Archive/Documents/out"}})")).value();
-    IFilterTest filter({}, config);
+    test::IFilterTest filter({}, config);
     REQUIRE_NO_ERROR(filter.connect(OPEN_MODE::TARGET));
 
     auto pipe = filter.openObject("docs/report.txt");
@@ -372,13 +374,13 @@ TEST_CASE("msservices: a SharePoint source takes its app from its connection") {
     // The channel is Python, so this binary must have an interpreter up.
     // Asserted rather than assumed: a build where it is not up fails here
     // with a sentence instead of crashing inside py::exec
-    engine::python::LockPython lock;
+    rocketride::python::LockPython lock;
     REQUIRE(Py_IsInitialized());
 
     // Taken down however a section leaves, so one cannot leave a channel
     // behind for the next
     util::Guard noChannel{[] {}, [] {
-                              engine::python::LockPython lock;
+                              rocketride::python::LockPython lock;
                               py::exec("import rocketlib\n"
                                        "rocketlib.setNodeChannel(None)\n");
                           }};
@@ -586,7 +588,7 @@ TEST_CASE("msservices: a SharePoint source takes its app from its connection") {
 
         // Past the token's one second, so the next piece of work signs in
         // again rather than reusing it
-        ap::async::sleep(time::seconds(2));
+        rocketride::async::sleep(time::seconds(2));
 
         std::vector<Text> files;
         auto scanned = scanDrive(*endpoint, files);
@@ -647,7 +649,7 @@ namespace msservices_test {
 Entry sharepointFile(TextView path) {
     Url url;
     REQUIRE_NO_ERROR(Url::toUrl("rocketride.ms_sharepointcpp"_itv,
-                                engine::store::Path{path}, url));
+                                rocketride::store::Path{path}, url));
     Url root;
     REQUIRE_NO_ERROR(Url::toUrl("rocketride.ms_sharepointcpp"_itv, "", root));
     Entry entry(url);
@@ -777,7 +779,7 @@ test::StandInProxy::Handler pagedDriveHandler(
 
 /// The files a scan of Archive/Documents hands out, in order, and its error
 Error scanDrive(ServiceEndpoint &endpoint, std::vector<Text> &files) {
-    engine::store::Path path{"Archive/Documents"};
+    rocketride::store::Path path{"Archive/Documents"};
     return endpoint->scanObjects(path, [&](Entry &entry) -> Error {
         if (!entry.isContainer()) files.push_back(entry.name());
         return {};
@@ -986,7 +988,7 @@ TEST_CASE(
             body->set(odd);
             graph.clear();
             size_t added = 0;
-            engine::store::Path path{"Archive/Documents"};
+            rocketride::store::Path path{"Archive/Documents"};
             auto scanned =
                 (*endpoint)->scanObjects(path, [&](Entry &) -> Error {
                     ++added;
@@ -1047,7 +1049,7 @@ TEST_CASE(
     const auto scanned = [](TextView path, std::vector<Text> uniques) {
         Url url;
         REQUIRE_NO_ERROR(Url::toUrl("rocketride.ms_sharepointcpp"_itv,
-                                    engine::store::Path{path}, url));
+                                    rocketride::store::Path{path}, url));
         Url unique;
         REQUIRE_NO_ERROR(
             Url::toUrl("rocketride.ms_sharepointcpp"_itv, "", unique));
@@ -1137,7 +1139,7 @@ TEST_CASE(
 
     auto endpoint = sharepointSource();
     REQUIRE_NO_ERROR(endpoint);
-    engine::store::Path path{"Archive/Documents"};
+    rocketride::store::Path path{"Archive/Documents"};
 
     SECTION("its second page gone (404): the scan fails") {
         auto scanned =
@@ -1213,7 +1215,7 @@ TEST_CASE(
     REQUIRE_NO_ERROR(endpoint);
 
     std::vector<Text> files;
-    engine::store::Path path{"Archive/Documents"};
+    rocketride::store::Path path{"Archive/Documents"};
     REQUIRE_NO_ERROR((*endpoint)->scanObjects(path, [&](Entry &entry) {
         if (!entry.isContainer()) files.push_back(entry.name());
         return Error{};
@@ -1610,7 +1612,7 @@ TEST_CASE(
         Url url;
         REQUIRE_NO_ERROR(
             Url::toUrl("rocketride.ms_sharepointcpp"_itv,
-                       engine::store::Path{"Archive/Documents/a.txt"}, url));
+                       rocketride::store::Path{"Archive/Documents/a.txt"}, url));
         Entry entry(url);
         entry.name("a.txt");
         entry.uniqueName("item-1");
@@ -1917,7 +1919,7 @@ TEST_CASE(
     // As the scan hands it on: its URL, its name, its Graph id
     Url url;
     REQUIRE_NO_ERROR(Url::toUrl("rocketride.ms_sharepointcpp"_itv,
-                                engine::store::Path{"Archive/Documents/a.txt"},
+                                rocketride::store::Path{"Archive/Documents/a.txt"},
                                 url));
     Entry entry(url);
     entry.name("a.txt");
@@ -1958,7 +1960,7 @@ TEST_CASE(
     auto endpoint = sharepointSource();
     REQUIRE_NO_ERROR(endpoint);
     const auto scanAll = [&](std::vector<Text> &files) {
-        engine::store::Path path;
+        rocketride::store::Path path;
         return (*endpoint)->scanObjects(path, [&](Entry &entry) -> Error {
             if (!entry.isContainer()) files.push_back(entry.name());
             return {};
@@ -2021,7 +2023,7 @@ TEST_CASE(
         graph.clear();
         auto endpoint = sharepointSource();
         REQUIRE_NO_ERROR(endpoint);
-        engine::store::Path path{"Archive/Documents/Folder"};
+        rocketride::store::Path path{"Archive/Documents/Folder"};
         auto scanned =
             (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
         REQUIRE(scanned);
@@ -2486,3 +2488,5 @@ TEST_CASE(
         REQUIRE_FALSE(entry.objectFailed());
     }
 }
+
+}  // namespace rocketride::store

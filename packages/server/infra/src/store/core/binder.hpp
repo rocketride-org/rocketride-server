@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace engine::store {
+namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// @details
 ///		Define the things we are using
@@ -263,4 +263,4 @@ private:
 /// The pipe of whichever scope (`InChain` or `EndingScope`) was entered most
 /// recently on the calling thread, or nullptr when outside both.
 const IServiceFilterInstancePipe *innermostPipeScope() noexcept;
-}  // namespace engine::store
+}  // namespace rocketride::store

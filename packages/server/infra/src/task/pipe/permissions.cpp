@@ -23,7 +23,7 @@
 
 #include <infra.h>
 
-namespace engine::task::permissions {
+namespace rocketride::task::permissions {
 
 //-----------------------------------------------------------------
 /// @details
@@ -289,4 +289,4 @@ Error Task::endTask() noexcept {
     // Call the parent
     return Parent::endTask();
 }
-}  // namespace engine::task::permissions
+}  // namespace rocketride::task::permissions

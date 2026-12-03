@@ -23,7 +23,7 @@
 
 #pragma once
 
-namespace ap {
+namespace rocketride {
 
 // Creates a basic parent child relationship between two classes
 template <typename ParentT>
@@ -54,4 +54,4 @@ protected:
     Ref<ParentType> m_parent;
 };
 
-}  // namespace ap
+}  // namespace rocketride
