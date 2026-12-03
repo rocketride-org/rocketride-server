@@ -204,8 +204,10 @@ class TestSelectors:
         assert 'auth' not in local
 
     def test_stale_selector_value_is_an_error(self):
-        with pytest.raises(ConfigError, match='"authType" is set to \'ldap\''):
+        with pytest.raises(ConfigError, match='"authType" is set to a value that is not one of its options') as refused:
             resolveConfig(GOOGLE_WORKSPACE, {'authType': 'ldap'})
+        # The options are named, never the value the config holds
+        assert 'ldap' not in str(refused.value)
 
     def test_params_descriptors_returned(self):
         view = resolveConfig(DEPTH_ESTIMATE, {})

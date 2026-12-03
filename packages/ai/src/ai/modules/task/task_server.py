@@ -154,6 +154,7 @@ from .engine_key import (
 )
 from .node_id import node_id
 from .task_engine import (
+    CONST_SELF_DRIVEN_SECURE_PARAMETERS,
     TaskEngine,
     _is_saas_engine,
     authorize_db_targets,
@@ -163,6 +164,7 @@ from .task_engine import (
     db_identity,
     hosted_refusal,
     resolve_parameter_tokens,
+    secure_parameter_nodes,
 )
 from .launcher import Launcher, create_launcher
 from ai.common.rocketride_db import DB_PROVIDERS, dsn_key
@@ -4764,8 +4766,9 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError: TASK_INVALID_ARGUMENT for a root the owner cannot reach,
-                an env value that does not fit its typed leaf or a pipeline
-                writing the server's ``credential`` key;
+                an env value that does not fit its typed leaf, a pipeline
+                writing the server's ``credential`` key or a self-driven
+                source's spec with secure parameters;
                 TASK_ENGINE_START_FAILED for a spec that cannot be keyed;
                 TASK_AUTH_REQUIRED naming every node no keyring row can be
                 chosen for.
@@ -4822,6 +4825,15 @@ class TaskServer(DAPBase):
         # it, identifies the control, so a spelled-out default is not another
         # control and an encrypted secret apart is
         key, threads, content = self._engine_shape(control, launch_args)
+
+        # Step 5b: a self-driven source's task file carries its control's
+        # config, which holds a secure parameter's plain value once the
+        # deployment secret decrypts it; such a spec is refused here, before
+        # any engine exists, on a start, a restart and a submit alike (R286
+        # is the proper fix). The task-file writer refuses it again
+        secure = secure_parameter_nodes(control.pipeline) if content.self_driven else []
+        if secure:
+            raise TaskError(TaskError.INVALID_ARGUMENT, CONST_SELF_DRIVEN_SECURE_PARAMETERS, field=secure[0])
         control.config = [dict(entry) for entry in content.stored_by_index]
         control.config_hash = config_hash(content)
 

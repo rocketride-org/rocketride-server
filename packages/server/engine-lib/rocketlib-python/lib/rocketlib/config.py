@@ -401,7 +401,8 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
 
     allowed = _enum_values(descriptor.get('enum'))
     if allowed is not None and value not in allowed:
-        problems.append(f'"{key}" must be one of {allowed}, got {value!r}')
+        # The options are named, never the value: a secret pasted into the wrong field must not print
+        problems.append(f'"{key}" must be one of {allowed}')
 
     if kind in ('number', 'integer'):
         if 'minimum' in descriptor and value < descriptor['minimum']:
@@ -1106,7 +1107,7 @@ def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeIn
         choice = value_of(selector.path)
         if choice not in selector.branches:
             problems.append(
-                f'"{selector.path}" is set to {choice!r}, which is not one of its options {list(selector.branches)}'
+                f'"{selector.path}" is set to a value that is not one of its options {list(selector.branches)}'
             )
 
     # Step 5: a stored key under a branch that is not selected is TOLERATED -

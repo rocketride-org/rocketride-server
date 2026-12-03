@@ -44,10 +44,12 @@ import json
 import re
 import threading
 from typing import Any, Dict, List
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import rocketlib
+from rocketride.types.task import TASK_STATE
 
 from ai.common import node_config
 from ai.egress.credential_types import CredentialTypes, load_credential_types
@@ -55,6 +57,7 @@ from ai.egress.keyring import AccountRef, set_keyring_backend
 from ai.egress.label import Label
 from ai.egress.rules import target_refusal
 from ai.modules.task import task_engine
+from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
     REASON_NEEDS_ACCESS,
@@ -91,6 +94,9 @@ from . import test_global_key as global_key_tests
 from . import test_task_engine_sharing as sharing
 from .test_restart_in_place import _restart
 from .test_task_engine_sharing import _pipeline, _publish, _server, _start
+
+# The real start, captured before the engines fixture replaces it
+_REAL_START = TaskEngine.start_task
 
 # The runtime-model fixtures, under their own names
 catalog = sharing.catalog
@@ -1183,41 +1189,58 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
 
 
 @pytest.mark.asyncio
-async def test_a_self_driven_start_whose_config_was_decrypted_is_refused_before_its_task_file(
-    catalog, engines, monkeypatch, tmp_path
+@pytest.mark.parametrize('decrypting', [True, False])
+async def test_a_restart_adding_secure_parameters_while_a_self_driven_engine_starts_writes_no_task_file(
+    catalog, engines, monkeypatch, tmp_path, decrypting
 ):
-    """R286 not built yet: with the deployment secret set the server decrypts secure parameters into the config.
+    """The race (R286 not built yet): a spec with secure parameters put on the control while its engine starts.
 
-    A scan or a listener writes its control's config into its task file, so
-    the writer refuses any self-driven spec with secure parameters, with a
-    fixed message, and returns no bytes: the decrypted value never reaches a file.
+    The request that builds an engine raises no restart barrier, so a
+    restart can put another spec on the control during the start's await of
+    its default values. The engine's own spec has no secure parameters, and
+    with the deployment secret set the control's config is decrypted and
+    keeps no secureParameters key; its stored spec always does. The writer
+    reads that spec and refuses: no file is written, decrypted or not.
     """
     monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
-    monkeypatch.setenv(task_engine.CONST_PARAM_TOKEN_SECRET_ENV, 'deployment-secret')
 
-    def decrypt(pipeline):
-        for component in pipeline['components']:
-            if (component.get('config') or {}).pop('secureParameters', None):
-                component['config']['instructions'] = [PLAIN_SECRET]
-        return pipeline
-
-    monkeypatch.setattr(rocketlib, 'resolveSecureParameters', decrypt)
-    spec = _pipeline()
-    spec['components'][1]['config'] = {'secureParameters': {'token': 'encrypted-blob'}}
-
-    # The server decrypts it into the control's config: the value the file would carry
+    # A listener's control on its engine, which is about to start for real
     ts = _server()
-    control = await _start(ts, spec, source='prompt_1')
+    control = await _start(ts, _pipeline(instructions=['dry']), source='prompt_1')
     engine = control.task
-    assert engine.self_driven and PLAIN_SECRET in json.dumps(control.config)
-    assert 'secureParameters' in json.dumps(engine._pipeline)
+    assert engine.self_driven and not task_engine.secure_parameter_nodes(engine._pipeline)
+    engine._status.state = TASK_STATE.NONE.value
+    engine._launcher = SimpleNamespace(name='spawn', task_data_path=str(tmp_path), start=AsyncMock())
+    engine._terminated = AsyncMock()
+    engine._send_status_update = AsyncMock()
 
-    # The writer refuses before any bytes exist, decrypted spec or stored one alike
-    for pipeline in (task_engine.resolve_parameter_tokens(copy.deepcopy(engine._pipeline)), engine._pipeline):
-        with pytest.raises(RuntimeError) as refused:
-            engine._task_file_bytes(pipeline, str(tmp_path), env={})
-        assert str(refused.value) == task_engine.CONST_SELF_DRIVEN_SECURE_PARAMETERS
+    # The restart lands during the await of the default values: a new spec object with a secure block, and the
+    # control's config as put_spec leaves it (decrypted with the secret set, the block kept without it)
+    secured = copy.deepcopy(control.pipeline)
+    prompt = next(component for component in secured['components'] if component['id'] == 'prompt_1')
+    prompt['config'] = {'secureParameters': {'secure': ['instructions'], 'token': 'encrypted-blob'}}
+    index = control.index_map.to_index('prompt_1')
+
+    async def racing(_spec):
+        control.pipeline = secured
+        config = copy.deepcopy(control.config)
+        config[index] = {'instructions': [PLAIN_SECRET]} if decrypting else copy.deepcopy(prompt['config'])
+        control.config = config
+        control.param_views.clear()
+        return {}
+
+    engine._default_env = racing
+
+    with pytest.raises(RuntimeError) as refused:
+        await _REAL_START(engine)
+
+    # Refused with the fixed message; the runtime never got a task file, and nothing was kept as written
+    assert str(refused.value) == task_engine.CONST_SELF_DRIVEN_SECURE_PARAMETERS
+    engine._launcher.start.assert_not_awaited()
+    engine._terminated.assert_awaited_once()
     assert engine.started_config is None
+    # The control's config is what would have been written: decrypted with the secret set
+    assert (PLAIN_SECRET in json.dumps(control.caller_config())) is decrypting
 
 
 @pytest.mark.asyncio

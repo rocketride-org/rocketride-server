@@ -456,6 +456,34 @@ CONST_SELF_DRIVEN_SECURE_PARAMETERS = (
 # The config key a component's secure parameters sit under (rocketlib.config.ENGINE_OWNED_KEYS)
 CONST_SECURE_PARAMETERS_KEY = 'secureParameters'
 
+
+def secure_parameter_nodes(pipeline: Any) -> List[str]:
+    """
+    The ids of the components whose config carries secure parameters, in spec order.
+
+    Read from a spec as stored (a control's ``pipeline``, which is never
+    decrypted, so the block is there whether or not the deployment secret is
+    set) or from any copy of it. A self-driven source's spec with one is
+    refused, at admission (``TaskServer._build_spec``) and by the task-file
+    writer (``TaskEngine._self_driven_configs``), until R286.
+
+    Args:
+        pipeline: A spec, or anything else (which carries none).
+
+    Returns:
+        The component ids, empty when none carries the block.
+    """
+    if not isinstance(pipeline, dict):
+        return []
+    return [
+        str(component.get('id') or '')
+        for component in pipeline.get('components', []) or []
+        if isinstance(component, dict)
+        and isinstance(component.get('config'), dict)
+        and CONST_SECURE_PARAMETERS_KEY in component['config']
+    ]
+
+
 # The label a shared engine carries where a private one carries its starting
 # control's address (the DAP name, the task file's name, its metrics): a
 # shared engine names no user and no pipeline, only its shape
@@ -1889,12 +1917,14 @@ class TaskEngine(DAPBase):
         # Step 0: no secure parameters, in the spec as stored (still
         # encrypted) or as it is written from (decrypted, or kept encrypted
         # without the deployment secret)
-        for spec in (self._pipeline or {}, pipeline):
-            for component in spec.get('components', []) or []:
-                config = component.get('config') if isinstance(component, dict) else None
-                if isinstance(config, dict) and CONST_SECURE_PARAMETERS_KEY in config:
-                    self.debug_message(f'Self-driven engine "{self.engine_key}": secure parameters; refusing to run')
-                    raise RuntimeError(CONST_SELF_DRIVEN_SECURE_PARAMETERS)
+        def refuse_secure(spec: Any) -> None:
+            """Refuse the start, logged, when ``spec`` carries secure parameters."""
+            if secure_parameter_nodes(spec):
+                self.debug_message(f'Self-driven engine "{self.engine_key}": secure parameters; refusing to run')
+                raise RuntimeError(CONST_SELF_DRIVEN_SECURE_PARAMETERS)
+
+        refuse_secure(self._pipeline)
+        refuse_secure(pipeline)
 
         # Step 1: the one control its key names (a self-driven key always names one)
         named = key_control(self.engine_key)
@@ -1914,9 +1944,18 @@ class TaskEngine(DAPBase):
         except TaskError:
             raise refuse('is held by a control that is not registered') from None
 
+        # Step 3a: the spec the control holds NOW, as stored. Its config is
+        # what is written, and a restart may have put another spec on it
+        # while this start awaited (the request that builds an engine raises
+        # no restart barrier): with the deployment secret set that config
+        # is decrypted and keeps no secureParameters key, but the stored
+        # spec always does
+        refuse_secure(control.pipeline)
+
         # Step 4: its config, for every component this engine runs, of the
         # same provider in the control's spec
         configs = control.caller_config_by_id(dict(env or {}))
+        refuse_secure({'components': [{'id': key, 'config': value} for key, value in configs.items()]})
         providers = {
             str(component.get('id') or ''): component.get('provider')
             for component in (control.pipeline or {}).get('components', []) or []

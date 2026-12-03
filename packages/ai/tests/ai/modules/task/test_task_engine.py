@@ -1180,8 +1180,10 @@ async def test_malformed_scope_fails_task_start(monkeypatch):
     """The resolver refuses the value against the schema's enum before the DB layer sees it."""
     calls = _fake_db_account(monkeypatch)
     pipeline = {'components': [{'id': 'sql_1', 'provider': 'rocketride_sql', 'config': {'scope': 'everyone'}}]}
-    with pytest.raises(ValueError, match="sql_1: \"scope\" must be one of \\['org', 'team', 'user'\\], got 'everyone'"):
+    with pytest.raises(ValueError, match="sql_1: \"scope\" must be one of \\['org', 'team', 'user'\\]") as refused:
         await _build_env(_env_task(pipeline=pipeline))
+    # The options are named, never the value the config holds
+    assert 'everyone' not in str(refused.value)
     assert calls['authorize'] == []
 
 
