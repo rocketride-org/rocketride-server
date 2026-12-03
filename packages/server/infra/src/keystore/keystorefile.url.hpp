@@ -28,13 +28,13 @@ namespace rocketride::stream::keystorefile {
 ///	@details
 ///		The trace flag for this component
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::KeyStoreFile;
+inline constexpr auto Level = Lvl::KeyStoreFile;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		The type of this stream
 //-------------------------------------------------------------------------
-_const auto Type = "kvsfile"_itv;
+inline constexpr auto Type = "kvsfile"_itv;
 
 //-------------------------------------------------------------------------
 // Register the protocol config with the Url system. This

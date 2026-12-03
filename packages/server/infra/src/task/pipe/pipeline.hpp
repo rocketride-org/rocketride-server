@@ -78,13 +78,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobPipeline;
+    static constexpr auto LogLevel = Lvl::JobPipeline;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    _const auto Factory =
+    static constexpr auto Factory =
         Factory::makeFactory<Task, IPipeTask<Lvl::JobPipeline>>("pipeline");
 
     //-----------------------------------------------------------------

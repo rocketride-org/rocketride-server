@@ -40,8 +40,8 @@ public:
         uint64_t size = {};
     };
 
-    _const auto LogLevel = Lvl::FileStream;
-    _const auto MaxIOSize = 500_mb;
+    static constexpr auto LogLevel = Lvl::FileStream;
+    static constexpr auto MaxIOSize = 500_mb;
 
     File() = default;
 

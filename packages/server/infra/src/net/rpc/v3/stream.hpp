@@ -26,7 +26,7 @@
 namespace rocketride::net::rpc::v3::stream {
 
 struct OpenParam {
-    _const auto Name = "api.v3.stream.open";
+    static constexpr auto Name = "api.v3.stream.open";
 
     struct Request {
         Text contextToken;
@@ -48,7 +48,7 @@ struct OpenParam {
 using Open = Command<OpenParam>;
 
 struct WriteParam {
-    _const auto Name = "api.v3.stream.write";
+    static constexpr auto Name = "api.v3.stream.write";
 
     struct Request {
         Text streamHandle;
@@ -69,7 +69,7 @@ struct WriteParam {
 using Write = Command<WriteParam>;
 
 struct CloseParam {
-    _const auto Name = "api.v3.stream.close";
+    static constexpr auto Name = "api.v3.stream.close";
 
     struct Request {
         Text streamHandle;

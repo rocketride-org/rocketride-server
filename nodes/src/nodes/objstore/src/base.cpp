@@ -525,7 +525,7 @@ Error IBaseEndpoint::setConfig(const json::Value &jobConfig,
 //-----------------------------------------------------------------
 Error IBaseEndpoint::extractBucketAndKeyFromPath(TextView path, Text &bucket,
                                                  Text &prefixOrKey) noexcept {
-    _const auto delimiter = '/';
+    constexpr auto delimiter = '/';
 
     prefixOrKey = path;
     while (prefixOrKey.starts_with(delimiter)) prefixOrKey.erase(0, 1);

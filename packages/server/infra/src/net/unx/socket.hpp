@@ -32,9 +32,9 @@ namespace rocketride::net {
 // This class implements the lowest level of the socket
 class Socket final {
 public:
-    _const auto LogLevel = Lvl::Socket;
+    static constexpr auto LogLevel = Lvl::Socket;
 
-    _const auto InvalidSocket = -1;
+    static constexpr auto InvalidSocket = -1;
 
     ~Socket() noexcept { close(); }
 

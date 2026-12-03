@@ -36,7 +36,7 @@ public:
     using PathType = FilePath<ChrT, AllocT>;
     using StrType = typename PathType::StrType;
 
-    _const auto LogLevel = LevelT;
+    static constexpr auto LogLevel = LevelT;
 
     Error open(StrType path) noexcept {
         // According to the getmntinfo man page, this doesn't need to be freed

@@ -41,7 +41,7 @@ public:
     using Prefix = PathPrefixList<ViewType>;
     using Prefix16 = PathPrefixList<Utf16View>;
 
-    _const auto LogLevel = LevelT;
+    static constexpr auto LogLevel = LevelT;
 
     // Close on destruct
     ~VolumeMountPoint() noexcept { close(); }

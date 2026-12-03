@@ -36,7 +36,7 @@ struct MyObj {
 };
 
 static MyObj &myObj() noexcept {
-    _thread_local Tls<MyObj> obj(_location);
+    static thread_local Tls<MyObj> obj(_location);
     return *obj;
 }
 

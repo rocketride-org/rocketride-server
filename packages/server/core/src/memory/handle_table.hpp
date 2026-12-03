@@ -29,7 +29,7 @@ namespace rocketride::memory {
 template <typename Type, size_t MaxSlots = 1000>
 class HandleTable final : public Singleton<HandleTable<Type, MaxSlots>> {
 public:
-    _const auto LogLevel = Lvl::HandleTable;
+    static constexpr auto LogLevel = Lvl::HandleTable;
 
     using Parent = Singleton<HandleTable<Type, MaxSlots>>;
     using Parent::Parent;
@@ -104,7 +104,7 @@ private:
     // and broker construction and deconstruction of the held object templated
     // type.
     struct Slot {
-        _const auto LogLevel = Lvl::HandleTable;
+        static constexpr auto LogLevel = Lvl::HandleTable;
 
         // The current state of this slot
         STATE m_state = STATE::Init;

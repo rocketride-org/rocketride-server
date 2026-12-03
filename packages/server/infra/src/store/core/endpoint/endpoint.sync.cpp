@@ -25,11 +25,11 @@
 
 namespace rocketride::store {
 
-_const auto StateKey = "sync-tokens.state"_tv;
-_const auto ConfigurationKey = "selection.configuration-hash"_tv;
-_const auto StateTokenFamily = "sync-tokens.state"_tv;
-_const auto PendingTokenFamily = "sync-tokens.pending"_tv;
-_const auto BackupTokenFamily = "sync-tokens.backup"_tv;
+constexpr auto StateKey = "sync-tokens.state"_tv;
+constexpr auto ConfigurationKey = "selection.configuration-hash"_tv;
+constexpr auto StateTokenFamily = "sync-tokens.state"_tv;
+constexpr auto PendingTokenFamily = "sync-tokens.pending"_tv;
+constexpr auto BackupTokenFamily = "sync-tokens.backup"_tv;
 
 //-------------------------------------------------------------------------
 /// @details

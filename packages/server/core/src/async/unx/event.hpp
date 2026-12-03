@@ -86,7 +86,7 @@ public:
                 return true;
             }
 
-            _const long NSEC_IN_SEC = 1'000'000'000;
+            static constexpr long NSEC_IN_SEC = 1'000'000'000;
 
             ::timespec wait_time = {};
             if (0 != ::clock_gettime(CLOCK_REALTIME, &wait_time)) {

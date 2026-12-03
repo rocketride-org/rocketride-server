@@ -31,11 +31,11 @@ template <typename RuleSet, typename ChrT, typename TraitsT = Case<ChrT>,
           size_t maxWordSize = 256, typename AllocT = std::allocator<ChrT>>
 class BoundaryIterator {
 public:
-    _const auto LogLevel = Lvl::Icu;
+    static constexpr auto LogLevel = Lvl::Icu;
     using StrType = Str<ChrT, TraitsT, AllocT>;
     using ViewType = StrView<ChrT, TraitsT>;
-    _const auto IsWide = sizeof(ChrT) == sizeof(Utf16Chr);
-    _const auto MaxWordSize = maxWordSize;
+    static constexpr auto IsWide = sizeof(ChrT) == sizeof(Utf16Chr);
+    static constexpr auto MaxWordSize = maxWordSize;
 
     BoundaryIterator(const AllocT &alloc = {}) noexcept(false)
         : m_word(alloc), m_iter(*allocate()) {}
@@ -142,7 +142,7 @@ public:
     static ErrorOr<std::vector<StrType>> parseWords(
         StrView<ChrTT, TraitsTT> data, const AllocT &alloc = {}) noexcept {
         return _call([&] {
-            _thread_local async::Tls<BoundaryIterator> iter(_location);
+            static thread_local async::Tls<BoundaryIterator> iter(_location);
             iter->setText(data, alloc);
             std::vector<StrType> results;
             while (auto word = iter->next()) results.emplace_back(word, alloc);

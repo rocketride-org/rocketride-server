@@ -31,7 +31,7 @@ template <typename DataT>
 struct CommandRequest {
     using RequestType = typename DataT::Request;
 
-    _const auto commandId = DataT::Name;
+    static constexpr auto commandId = DataT::Name;
 
     Text connectionId;
     Text executeBy;

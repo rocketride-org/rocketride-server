@@ -28,12 +28,12 @@ namespace rocketride::stream::keystorenet {
 ///	@details
 ///		The trace flag for this component
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::KeyStoreNet;
+inline constexpr auto Level = Lvl::KeyStoreNet;
 //-------------------------------------------------------------------------
 ///	@details
 ///		The type of this stream
 //-------------------------------------------------------------------------
-_const auto Type = "kvsnet"_itv;
+inline constexpr auto Type = "kvsnet"_itv;
 
 //-------------------------------------------------------------------------
 // Register the protocol config with the Url system. This

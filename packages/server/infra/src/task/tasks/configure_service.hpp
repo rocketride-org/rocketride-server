@@ -41,13 +41,13 @@ public:
     ///	@details
     ///		Define our log level
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobConfigureService;
+    static constexpr auto LogLevel = Lvl::JobConfigureService;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<Task, ITask>("configureService");
+    static constexpr auto Factory = Factory::makeFactory<Task, ITask>("configureService");
 
 protected:
     //-----------------------------------------------------------------

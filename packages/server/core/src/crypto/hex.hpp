@@ -27,11 +27,11 @@ namespace rocketride::crypto {
 
 // Lowercase hex digits, matching the literal used in pack_number.hpp so encoded
 // output stays byte-for-byte identical to the previous string::format path.
-_const char HexLower[] = "0123456789abcdef";
+inline constexpr char HexLower[] = "0123456789abcdef";
 
 // Reverse lookup: hex character -> nibble value, 0xFF for anything that is
 // not a hex digit. Case-insensitive (a-f and A-F) to match the previous _fsh.
-_const auto HexReverse = [] {
+inline constexpr auto HexReverse = [] {
     std::array<uint8_t, 256> table{};
     for (auto &entry : table) entry = 0xFF;
     for (uint8_t i = 0; i < 10; ++i) table[static_cast<size_t>('0') + i] = i;

@@ -28,7 +28,7 @@ namespace rocketride::index::search {
 // Compiled search operation
 struct CompiledOp : Op {
 public:
-    _const auto LogLevel = Lvl::Search;
+    static constexpr auto LogLevel = Lvl::Search;
 
     CompiledOp(const WordDbRead &db, Op &&op) noexcept(false) : Op(std::move(op)) {
         // Validate word count

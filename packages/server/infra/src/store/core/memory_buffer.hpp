@@ -36,7 +36,7 @@ namespace rocketride::store {
 //-------------------------------------------------------------------------
 class MemoryBuffer : public IBuffer {
 public:
-    _const auto LogLevel = Lvl::MemoryBuffer;
+    static constexpr auto LogLevel = Lvl::MemoryBuffer;
 
     //-----------------------------------------------------------------
     // Public API

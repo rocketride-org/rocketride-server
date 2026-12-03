@@ -27,7 +27,7 @@ namespace rocketride::net::rpc::v3::file {
 
 // File open
 struct OpenParam {
-    _const auto Name = "api.v3.file.open";
+    static constexpr auto Name = "api.v3.file.open";
 
     struct Request {
         rocketride::file::Path directory;
@@ -54,7 +54,7 @@ using Open = Command<OpenParam>;
 
 // File write
 struct WriteParam {
-    _const auto Name = "api.v3.file.write";
+    static constexpr auto Name = "api.v3.file.write";
 
     struct Request {
         Text hFile;
@@ -81,7 +81,7 @@ using Write = Command<WriteParam>;
 
 // File length
 struct LengthParam {
-    _const auto Name = "api.v3.file.length";
+    static constexpr auto Name = "api.v3.file.length";
 
     struct Request {
         Text hFile;
@@ -104,7 +104,7 @@ using Length = Command<LengthParam>;
 
 // File remove
 struct RemoveParam {
-    _const auto Name = "api.v3.file.remove";
+    static constexpr auto Name = "api.v3.file.remove";
 
     struct Request {
         Text directory;
@@ -129,7 +129,7 @@ using Remove = Command<RemoveParam>;
 
 // File read
 struct ReadParam {
-    _const auto Name = "api.v3.file.read";
+    static constexpr auto Name = "api.v3.file.read";
 
     struct Request {
         Text hFile;
@@ -156,7 +156,7 @@ using Read = Command<ReadParam>;
 
 // File close
 struct CloseParam {
-    _const auto Name = "api.v3.file.close";
+    static constexpr auto Name = "api.v3.file.close";
 
     struct Request {
         Text hFile;

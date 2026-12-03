@@ -30,9 +30,9 @@ public:
     // Mapped IO not supported for SMB files
     struct MappedCtx {};
 
-    _const auto LogLevel = Lvl::FileStream;
+    static constexpr auto LogLevel = Lvl::FileStream;
     // We have a much more stable SMB connection with smaller packet sizes
-    _const auto MaxIOSize = 64_kb;
+    static constexpr auto MaxIOSize = 64_kb;
 
     SmbFile() = default;
 

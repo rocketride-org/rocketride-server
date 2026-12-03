@@ -26,12 +26,12 @@
 namespace rocketride::crypto {
 
 TEST_CASE("crypto::Hash") {
-    _const auto Data = "1234456789"_tv;
-    _const auto ExpectedSha512Hash =
+    static constexpr auto Data = "1234456789"_tv;
+    static constexpr auto ExpectedSha512Hash =
         "3f24aae825311e787c1be7071a0cf6d2bacfa685fef4a129b14e22066b8675ddb1ff34bb73d7b1a832850bd05cc592e03427f31c57596e108e9fe7a5d06bedc1"_tv;
-    _const auto ExpectedSha224Hash =
+    static constexpr auto ExpectedSha224Hash =
         "41284b7c42c8037cbf86b185559b878a9682bf943aca55125d9378b8"_tv;
-    _const auto ExpectedSha384Hash =
+    static constexpr auto ExpectedSha384Hash =
         "69d52b3d5fa87f8fc3ccef73c394a80949e54f21e0978108a872550abe11b04c28280ecaafed9932151d00cfb2dc04c3"_tv;
 
     SECTION("Sha512") {

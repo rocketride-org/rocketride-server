@@ -36,7 +36,7 @@ const char *Win32ErrorCategory::name() const noexcept { return "win32"; }
 
 std::string Win32ErrorCategory::message(int code) const {
     // Anything negative is com
-    _const auto trimChars = {'\t', '\n', '\r', ' ', '\0', '.'};
+    static constexpr auto trimChars = {'\t', '\n', '\r', ' ', '\0', '.'};
     if (code < 0) {
         try {
             _com_error err(code);

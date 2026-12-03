@@ -118,12 +118,12 @@ StandInResult standInSend(TextView method, const Text &url,
 }
 
 /// An S3 ListObjectsV2 reply
-_const TextView ListBucketResult =
+inline constexpr TextView ListBucketResult =
     R"(<?xml version="1.0" encoding="UTF-8"?>
 <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>reports</Name><Prefix>2026/</Prefix><KeyCount>1</KeyCount><Contents><Key>2026/q4.csv</Key><Size>5</Size></Contents></ListBucketResult>)"_tv;
 
 /// An Azure List Blobs reply
-_const TextView EnumerationResults =
+inline constexpr TextView EnumerationResults =
     R"(<?xml version="1.0" encoding="utf-8"?>
 <EnumerationResults ContainerName="docs"><Blobs><Blob><Name>a.txt</Name></Blob></Blobs></EnumerationResults>)"_tv;
 

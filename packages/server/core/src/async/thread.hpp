@@ -30,7 +30,7 @@ namespace rocketride::async {
 class Thread final {
 public:
     // Thread log level
-    _const auto LogLevel = Lvl::Thread;
+    static constexpr auto LogLevel = Lvl::Thread;
 
     // Allow move, this is accomplished by use of the ThreadCtx
     // ptr, and our Callback holding a ptr to the captured args.

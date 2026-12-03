@@ -38,7 +38,7 @@ public:
     //	Factory info
     //-----------------------------------------------------------------
     using Monitor::Monitor;
-    _const auto Factory = Factory::makeFactory<Console, Monitor>("Console");
+    static constexpr auto Factory = Factory::makeFactory<Console, Monitor>("Console");
 
     //-----------------------------------------------------------------
     ///	@details

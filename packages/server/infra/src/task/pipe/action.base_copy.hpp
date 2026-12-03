@@ -37,7 +37,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobAction;
+    static constexpr auto LogLevel = Lvl::JobAction;
 
     //-----------------------------------------------------------------
     /// @details

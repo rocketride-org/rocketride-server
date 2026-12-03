@@ -62,19 +62,19 @@ struct HasSchema<
     : std::true_type {};
 
 template <typename T>
-_const auto HasSchemaV = HasSchema<T>::value;
+inline constexpr auto HasSchemaV = HasSchema<T>::value;
 
 template <typename T>
 using DetectJsonValidateMethod = decltype(std::declval<T &>().__jsonValidate());
 
 template <typename T>
-_const auto HasJsonValidateV =
+inline constexpr auto HasJsonValidateV =
     traits::IsDetectedExact<Error, DetectJsonValidateMethod, T>{};
 
 template <typename T>
 using DetectValidMethod = decltype(std::declval<T &>().valid());
 
 template <typename T>
-_const auto HasValidV = traits::IsDetectedExact<bool, DetectValidMethod, T>{};
+inline constexpr auto HasValidV = traits::IsDetectedExact<bool, DetectValidMethod, T>{};
 
 }  // namespace rocketride::json

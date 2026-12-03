@@ -28,7 +28,7 @@ namespace rocketride::perms::adsi {
 template <ADSTYPE AdsiValueType>
 class Attribute abstract {
 public:
-    _const auto LogLevel = Lvl::Permissions;
+    static constexpr auto LogLevel = Lvl::Permissions;
 
     // For now, wrap a single ADSI object attribute, and retrieve the attribute
     // in the constructor
