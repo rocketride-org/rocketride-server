@@ -146,7 +146,7 @@ SCHEMAS = {
     'local-text-output': (['exclude'], ['exclude'], {}),
     'extract_data': (['fields'], [], {}),
     'preprocessor_llm': (['numberOfTokens'], [], {}),
-    'twelvelabs': (['instructions'], [], {'apikey': 'k1'}),
+    'twelvelabs': (['instructions'], [], {}),
     'tool_crustdata': (['defaultLimit'], [], {'apikey': 'k1'}),
     'aparavi_aql': (['db_description'], ['db_description'], {'url': 'https://aql.example'}),
     'tool_pipe': (['tool_description', 'return_type'], ['tool_description', 'return_type'], {}),
@@ -260,7 +260,7 @@ SCHEMAS = {
         + [f'simple.{mode}.lvm_model' for mode in ('agentic', 'agentic_plus', 'parse_page_with_lvm')],
         {'api_key': 'k1'},
     ),
-    'tool_bland_ai': (['voice', 'maxDuration', 'language', 'record'], ['maxDuration', 'record'], {'apikey': 'k1'}),
+    'tool_bland_ai': (['voice', 'maxDuration', 'language', 'record'], ['maxDuration', 'record'], {}),
     'tool_cognee': (
         ['dataset', 'allow_dataset_override', 'search_type', 'top_k', 'request_timeout'],
         ['allow_dataset_override'],
@@ -306,7 +306,7 @@ SCHEMAS = {
         ['parse_mode', 'Contains_Handwritten_Text', 'Contains_Non_English_Text', 'Summarize_Text']
         + ['options', 'advanced_options', 'experimental_options'],
         [],
-        {'api_key': 'k1'},
+        {},
     ),
     **{
         f'response_{lane}': (_RESPONSE, _RESPONSE, {})
