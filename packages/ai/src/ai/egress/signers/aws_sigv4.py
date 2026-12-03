@@ -127,6 +127,9 @@ _AWS_DOMAINS = ('.amazonaws.com', '.amazonaws.com.cn')
 #: label of a service endpoint, and a later one only in a bucket's virtual host.
 _S3_LABEL = re.compile(r's3(-[a-z0-9-]+)?')
 
+#: A segment of an S3 endpoint's path prefix (a store behind a reverse proxy).
+_PREFIX_SEGMENT = re.compile(r'[A-Za-z0-9._~-]+')
+
 #: Runs of the spaces a canonical header value collapses to one.
 _SPACES = re.compile(r'[ \t]+')
 
@@ -387,28 +390,44 @@ class AwsSigV4(Signer):
 
     def check_origin(self, origin: str, values: Mapping[str, str]) -> None:
         """
-        Refuse an origin with a path, and an AWS endpoint that is a bucket's own host.
+        Refuse an AWS endpoint with a path or that is a bucket's own host, and a path that is not plain segments.
 
-        Path-style requests name their bucket first in the path, which the
-        rules judge. A virtual-hosted bucket host (``<bucket>.s3.<region>.
+        Path-style requests name their bucket first in the path the rules
+        judge. A virtual-hosted bucket host (``<bucket>.s3.<region>.
         amazonaws.com``) is read by AWS as that bucket, so a granted bucket's
         name in the path would become a key prefix in another one. On AWS's
         own domains the host must be a service endpoint: its first label
         names S3 and no later one does (a bucket host's bucket comes first,
-        and S3's label after it, whatever the bucket is called);
-        another store's virtual hosts cannot be told apart, which its
-        connection's description warns of.
+        and S3's label after it, whatever the bucket is called), and it
+        takes no path (one there could name a bucket the same way). Another
+        store may sit behind a reverse proxy at a path (MinIO or Ceph at
+        ``https://host/s3``): its endpoint may carry that path, plain
+        segments of letters, digits, ``-``, ``.``, ``_`` and ``~`` (never
+        ``.`` or ``..``, never an escape), which the relay sends in front of
+        the engine's path and the signature covers. The path is the
+        connection's, chosen by its owner, never the request's; the rules
+        judge the bucket after it. Another store's virtual hosts cannot be
+        told apart, which its connection's description warns of.
 
         Args:
             origin: The grant's origin, as the request is sent to it.
             values: The ``sign`` placement's values, rendered.
 
         Raises:
-            SigningError: An origin with a path, or an AWS bucket host.
+            SigningError: An AWS endpoint with a path or a bucket host's, or
+                a path that is not plain segments.
         """
-        super().check_origin(origin, values)
         # A fully qualified name's trailing dot names the same host: the checks read it without
         host = (urlsplit(origin).hostname or '').lower().rstrip('.')
+        path = urlsplit(origin).path.rstrip('/')
+        if path and host.endswith(_AWS_DOMAINS):
+            raise SigningError("the connection's endpoint holds a path: name the S3 service's root, with no path")
+        if path and not all(
+            segment not in ('.', '..') and _PREFIX_SEGMENT.fullmatch(segment) for segment in path[1:].split('/')
+        ):
+            raise SigningError(
+                'the connection\'s endpoint path is not plain segments of letters, digits, "-", ".", "_" or "~"'
+            )
         labels = host.split('.')
         service = bool(_S3_LABEL.fullmatch(labels[0])) and not any(_S3_LABEL.fullmatch(label) for label in labels[1:])
         if host.endswith(_AWS_DOMAINS) and not service:

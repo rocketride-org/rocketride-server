@@ -908,6 +908,10 @@ def test_a_body_signed_in_chunks_is_refused_before_it_is_sent(signer):
         # a fully qualified name's trailing dot names the same host
         'https://s3.us-east-1.amazonaws.com.',
         MINIO,
+        # another store behind a reverse proxy at a path (O5): plain segments
+        MINIO + '/s3',
+        MINIO + '/s3/',
+        MINIO + '/a.b/c_d~e-f',
     ],
 )
 def test_a_service_endpoint_is_an_origin_the_signer_takes(origin):
@@ -925,14 +929,30 @@ def test_a_service_endpoint_is_an_origin_the_signer_takes(origin):
         'https://b.s3.dualstack.us-east-1.amazonaws.com',
         # the same with a trailing dot, which must not pass as another store's host
         'https://bucket-b.s3.us-east-1.amazonaws.com.',
-        # a path in front of every request's bucket
+        # a path in front of every request's bucket, on AWS's own domains
         'https://s3.us-east-1.amazonaws.com/other-bucket',
-        MINIO + '/base',
+        'https://s3.amazonaws.com/s3',
+        # another store's path that is not plain segments
+        MINIO + '/s3/../other',
+        MINIO + '/./s3',
+        MINIO + '/s3%2Fother',
+        MINIO + '/s3//x',
+        MINIO + '/a b',
     ],
 )
 def test_a_bucket_host_or_an_endpoint_with_a_path_is_refused(origin):
     with pytest.raises(SigningError):
         AwsSigV4().check_origin(origin, {})
+
+
+def test_a_store_behind_a_reverse_proxy_gets_its_prefix_signed_before_the_bucket(signer):
+    # O5: MinIO or Ceph at https://host/s3: the prefix is the connection's, the bucket after it the rules'
+    response, seen = asyncio.run(
+        _relay('GET', '/h/s3/my-bucket/docs/a%2Fb.csv', headers=_engine_headers(), origin=MINIO + '/s3')
+    )
+    assert response.status_code == 200, response.text
+    (sent,) = seen
+    assert sent['matched'] and sent['url'] == f'{MINIO}/s3/my-bucket/docs/a%2Fb.csv'
 
 
 @pytest.mark.parametrize('origin', ['https://bucket-b.s3.us-east-1.amazonaws.com', AWS + '/other-bucket'])
