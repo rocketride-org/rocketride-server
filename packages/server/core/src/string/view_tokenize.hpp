@@ -420,7 +420,7 @@ inline StrView<char> extractNext(size_t &cursor, StrView<char> _str,
     auto locate = [&str](auto delim, auto start,
                          bool skipRedundant) noexcept -> std::pair<size_t, size_t> {
         // Locate the first non escaped delimiter
-        _forever() {
+        while (true) {
             // Sanity check
             if (start >= str.size()) return {string::npos, string::npos};
 

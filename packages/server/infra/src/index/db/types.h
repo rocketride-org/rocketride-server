@@ -84,7 +84,7 @@ inline constexpr size_t ReservedWordIdCount = 10;
 ///	@details
 ///		Determine the maximum word id we can allocate
 //-------------------------------------------------------------------------
-inline constexpr WordId MaxWordId = MaxValue<WordId> - ReservedWordIdCount;
+inline constexpr WordId MaxWordId = std::numeric_limits<WordId>::max() - ReservedWordIdCount;
 
 //-------------------------------------------------------------------------
 ///	@details
@@ -297,7 +297,7 @@ inline constexpr size_t ReservedDocWordCount = 1024;
 ///	@details
 ///		Hard-cap the number of document words at Max - 1
 //-------------------------------------------------------------------------
-inline constexpr size_t DocWordCountHardCap = MaxValue<uint32_t>;
+inline constexpr size_t DocWordCountHardCap = std::numeric_limits<uint32_t>::max();
 
 //-------------------------------------------------------------------------
 ///	@details
@@ -339,7 +339,7 @@ public:
     // Whether we can still append document words
     bool capped() const noexcept {
         static_assert(DocWordCountSoftCap < DocWordCountHardCap);
-        static_assert(DocWordCountHardCap <= MaxValue<uint32_t>);
+        static_assert(DocWordCountHardCap <= std::numeric_limits<uint32_t>::max());
 
         return wordCount() >= DocWordCountSoftCap;
     }
@@ -376,7 +376,7 @@ protected:
     // Whether we can still append anything
     bool hardCapped() const noexcept {
         static_assert(DocWordCountHardCap > DocWordCountSoftCap);
-        static_assert(DocWordCountHardCap <= MaxValue<uint32_t>);
+        static_assert(DocWordCountHardCap <= std::numeric_limits<uint32_t>::max());
 
         return wordCount() >= DocWordCountHardCap;
     }

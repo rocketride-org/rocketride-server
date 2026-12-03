@@ -27,7 +27,7 @@ namespace rocketride::memory::adapter {
 // Specialize the io adapter to write out to a stream with
 // ap libs toBinary/fromBinary hooks
 template <>
-class Output<StreamPtr, AlwaysT> {
+class Output<StreamPtr> {
 public:
     Output(StreamPtr stream, std::optional<file::Path> path = {}) noexcept
         : m_stream(std::move(stream)), m_path(std::move(path)) {}
@@ -63,7 +63,7 @@ private:
 };
 
 template <>
-class Input<StreamPtr, AlwaysT> {
+class Input<StreamPtr> {
 public:
     Input(StreamPtr stream, std::optional<file::Path> path = {}) noexcept
         : m_stream(std::move(stream)), m_path(std::move(path)) {}
@@ -104,6 +104,6 @@ private:
 }  // namespace rocketride::memory::adapter
 
 namespace rocketride::stream {
-using InputStream = memory::adapter::Input<StreamPtr, AlwaysT>;
-using OutputStream = memory::adapter::Output<StreamPtr, AlwaysT>;
+using InputStream = memory::adapter::Input<StreamPtr>;
+using OutputStream = memory::adapter::Output<StreamPtr>;
 }  // namespace rocketride::stream

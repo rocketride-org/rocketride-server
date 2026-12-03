@@ -31,21 +31,21 @@ template <typename T>
 class Queue {
 public:
     // Construct the queue, set a max to block push calls
-    Queue(size_t maxDepth = MaxValue<size_t>) noexcept
+    Queue(size_t maxDepth = std::numeric_limits<size_t>::max()) noexcept
         : m_max(std::max<size_t>(1, maxDepth)) {}
 
     // Construct the queue, set a max to block push calls, share a lock
-    Queue(MutexLock &lock, size_t maxDepth = MaxValue<size_t>) noexcept
+    Queue(MutexLock &lock, size_t maxDepth = std::numeric_limits<size_t>::max()) noexcept
         : m_max(std::max<size_t>(1, maxDepth)), m_lock(lock) {}
 
-    Queue(Queue &queue, size_t maxDepth = MaxValue<size_t>) noexcept
+    Queue(Queue &queue, size_t maxDepth = std::numeric_limits<size_t>::max()) noexcept
         : m_max(std::max<size_t>(1, maxDepth)), m_lock(queue.m_lock) {}
 
     Queue(Queue &&queue) noexcept : m_items(std::move(queue.m_items)) {}
 
     ~Queue() noexcept {}
 
-    void setDepth(size_t maxDepth = MaxValue<size_t>) {
+    void setDepth(size_t maxDepth = std::numeric_limits<size_t>::max()) {
         m_max = std::max<size_t>(1, maxDepth);
     }
 

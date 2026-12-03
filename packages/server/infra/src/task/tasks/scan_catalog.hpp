@@ -93,7 +93,7 @@ private:
         ///		This gives use the size and counts that each batch
         ///		we create should not exceeed (approx)
         //-----------------------------------------------------------------
-        CountSize m_maxCounts = {.count = 250000, .size = MaxValue<Size>};
+        CountSize m_maxCounts = {.count = 250000, .size = std::numeric_limits<Size>::max()};
     };
 
 public:

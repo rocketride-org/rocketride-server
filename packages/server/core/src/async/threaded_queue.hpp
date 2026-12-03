@@ -38,7 +38,7 @@ public:
 
     using CallbackType = std::function<void()>;
 
-    ThreadedQueue(size_t maxDepth = MaxValue<size_t>) : Parent(maxDepth) {};
+    ThreadedQueue(size_t maxDepth = std::numeric_limits<size_t>::max()) : Parent(maxDepth) {};
     ~ThreadedQueue() noexcept {
         // Same as stop
         stop();

@@ -2169,7 +2169,7 @@ Error IServices::init() noexcept {
         if (auto ccode = scanner.open()) return {};
 
         // While we have entries
-        _forever() {
+        while (true) {
             // Get the next file
             auto entry = scanner.next();
             if (!entry) return {};

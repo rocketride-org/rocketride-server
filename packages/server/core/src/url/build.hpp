@@ -40,7 +40,7 @@ template <typename T = Text>
 inline decltype(auto) parameter(Text key, T val) noexcept {
     if constexpr (traits::IsOptionalV<T>) {
         if (!val) return ParameterValue<T>{};
-        return ParameterValue<T>{.key = std::move(key), .val = _mvOpt(val)};
+        return ParameterValue<T>{.key = std::move(key), .val = *std::exchange(val, std::nullopt)};
     } else {
         return ParameterValue<Text>{.key = std::move(key), .val = _ts(val)};
     }

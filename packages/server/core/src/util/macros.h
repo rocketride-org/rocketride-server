@@ -26,6 +26,13 @@
 //
 #pragma once
 
+// Bit flag with the given position
+#define BIT(n) ((uint32_t)(1l << n))
+
+// Scoped statement helpers
+#define _using(...) if (__VA_ARGS__; true)
+#define _block() if (true)
+
 // Help indirection for converting pre-processor bits to string
 #define APUTIL_MAKE_STR(...) #__VA_ARGS__
 

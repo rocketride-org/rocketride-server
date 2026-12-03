@@ -61,7 +61,7 @@ struct SmbFile final {
     }
     // Read using read / stat
     Error readImpl(StrType &name, EntryType &entry) noexcept {
-        _forever() {
+        while (true) {
             // Behold, the Sub-Mariner
             auto nameOr = smb::client().readDirectory(m_handle);
             if (!nameOr) return nameOr.ccode();
@@ -85,7 +85,7 @@ struct SmbFile final {
     Error readplus2Impl(StrType &name, EntryType &entry) noexcept {
         PlatStatInfo platStatInfo;
 
-        _forever() {
+        while (true) {
             // Behold, the Sub-Mariner
             auto nameOr =
                 smb::client().readplus2Directory(m_handle, platStatInfo);

@@ -502,7 +502,7 @@ Error Scanner::scan(ServiceEndpoint endpoint) noexcept {
     // as, even with the higher value, it can still hang, but it is
     // unlikely
     if (auto ccode =
-            m_queue.start(_location, "scanner", m_threadCount, MaxValue<size_t>,
+            m_queue.start(_location, "scanner", m_threadCount, std::numeric_limits<size_t>::max(),
                           std::bind(&Scanner::scanProcess, this))) {
         // Log a message
         MONERR(error, ccode, "Failed to start scan queue");

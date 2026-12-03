@@ -109,7 +109,7 @@ class IFilterInstance;
 // Define our caps
 //-----------------------------------------------------------------
 inline constexpr size_t ReservedDocWordCount = 1;
-inline constexpr size_t DocWordCountHardCap = MaxValue<uint32_t>;
+inline constexpr size_t DocWordCountHardCap = std::numeric_limits<uint32_t>::max();
 inline constexpr size_t DocWordCountSoftCap = DocWordCountHardCap - ReservedDocWordCount;
 
 //-------------------------------------------------------------------------

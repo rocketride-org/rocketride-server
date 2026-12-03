@@ -23,7 +23,24 @@
 
 #pragma once
 
+// Four-character codes packed into a uint32_t
+#define STR_CHARVAL(c) (0 + c)
+#define STR_CHARSHIFT(c, n) (STR_CHARVAL(c) << n)
+#define STR_DEFINE(str)                                                \
+    ((uint32_t)((STR_CHARSHIFT(str[0], 0) | STR_CHARSHIFT(str[1], 8) | \
+                 STR_CHARSHIFT(str[2], 16) | STR_CHARSHIFT(str[3], 24))))
+
 namespace rocketride::store {
+
+// Maximum size of a single I/O operation
+inline constexpr uint32_t MAX_IOSIZE = 256 * 1024;
+
+// Maximum overhead of a tag on top of its payload
+inline constexpr uint32_t MAX_TAGOVERHEAD = 2048;
+
+// Maximum size of a tag
+inline constexpr uint32_t MAX_TAGSIZE = MAX_IOSIZE + MAX_TAGOVERHEAD;
+
 // Tag definitions - pack all tag structures as they are stored
 // and need to be cross platform
 #pragma pack(push, 1)

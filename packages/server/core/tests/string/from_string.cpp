@@ -31,8 +31,8 @@ TEST_CASE("string::fromString") {
         REQUIRE(_fs<std::optional<int>>("4") == 4);
         REQUIRE(_fs<std::optional<int>>("") == std::nullopt);
 
-        REQUIRE(_fs<Count>("{max}") == MaxValue<Count::ValueType>);
-        REQUIRE(_fs<std::optional<Count>>("{max}") == MaxValue<Count::ValueType>);
+        REQUIRE(_fs<Count>("{max}") == std::numeric_limits<Count::ValueType>::max());
+        REQUIRE(_fs<std::optional<Count>>("{max}") == std::numeric_limits<Count::ValueType>::max());
         REQUIRE(_fs<std::optional<Count>>("") == std::nullopt);
     }
 

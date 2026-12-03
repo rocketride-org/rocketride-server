@@ -235,7 +235,7 @@ inline ErrorOr<DiskUtilization> diskUtilization(
     };
 
     DiskUtilization du;
-    _forever() {
+    while (true) {
         CComPtr<IWbemClassObject> obj;
         ULONG returned = {};
         if (auto hr = enumerator->Next(WBEM_INFINITE, 1, &obj, &returned);

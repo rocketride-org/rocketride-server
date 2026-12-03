@@ -151,7 +151,7 @@ Error IBaseEndpoint::scanObjects(Path &path,
     uint64_t count = 0;
     Aws::String continuationToken;
 
-    _forever() {
+    while (true) {
         // Define the request to list one page of objects. Default max keys to
         // retrieve is 1000. FetchOwner is needed for the owner info below
         auto listObjectsReq = Aws::S3::Model::ListObjectsV2Request()

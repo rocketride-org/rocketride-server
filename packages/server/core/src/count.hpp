@@ -220,7 +220,7 @@ public:
 
     friend std::ostream &operator<<(std::ostream &stream,
                                     const Count &count) noexcept {
-        if (count.m_value == MaxValue<ValueType>) return stream << "{max}";
+        if (count.m_value == std::numeric_limits<ValueType>::max()) return stream << "{max}";
         return stream << string::toHumanCount(count.m_value);
     }
 
@@ -229,7 +229,7 @@ public:
         if (opts.hex())
             _tsbo(buff, opts, m_value);
         else {
-            if (m_value == MaxValue<ValueType>)
+            if (m_value == std::numeric_limits<ValueType>::max())
                 buff << "{max}";
             else
                 buff << string::toHumanCount(m_value);
@@ -239,7 +239,7 @@ public:
     template <typename Buffer>
     static Error __fromString(Count &count, const Buffer &buff) noexcept {
         if (buff.toString().equals("{max}", false))
-            count = MaxValue<ValueType>;
+            count = std::numeric_limits<ValueType>::max();
         else {
             auto res = _fsc<ValueType>(buff);
             if (!res) return res.ccode();
@@ -267,10 +267,10 @@ template <>
 class numeric_limits<::rocketride::Count> {
 public:
     static constexpr ::rocketride::Count min() noexcept {
-        return {::rocketride::MinValue<::rocketride::Count::ValueType>};
+        return {std::numeric_limits<::rocketride::Count::ValueType>::lowest()};
     }
     static constexpr ::rocketride::Count max() noexcept {
-        return {::rocketride::MaxValue<::rocketride::Count::ValueType>};
+        return {std::numeric_limits<::rocketride::Count::ValueType>::max()};
     }
 };
 }  // namespace std

@@ -291,7 +291,7 @@ size_t IFilterInstance::wordCount() const noexcept {
 //-----------------------------------------------------------------
 bool IFilterInstance::capped() const noexcept {
     static_assert(DocWordCountSoftCap < DocWordCountHardCap);
-    static_assert(DocWordCountHardCap <= MaxValue<uint32_t>);
+    static_assert(DocWordCountHardCap <= std::numeric_limits<uint32_t>::max());
 
     return wordCount() >= DocWordCountSoftCap;
 }
@@ -302,7 +302,7 @@ bool IFilterInstance::capped() const noexcept {
 //-----------------------------------------------------------------
 bool IFilterInstance::hardCapped() const noexcept {
     static_assert(DocWordCountHardCap > DocWordCountSoftCap);
-    static_assert(DocWordCountHardCap <= MaxValue<uint32_t>);
+    static_assert(DocWordCountHardCap <= std::numeric_limits<uint32_t>::max());
 
     return wordCount() >= DocWordCountHardCap;
 }

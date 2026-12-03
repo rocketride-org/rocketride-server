@@ -421,7 +421,7 @@ Error IPipeTask<LvlT>::enumInput() noexcept {
     if (!_stream) return _stream.ccode();
 
     // Use the buffer api directly to avoid copies
-    auto stream = _polyPtrCast<stream::BufferedStream>(*_stream);
+    auto stream = boost::polymorphic_pointer_downcast<stream::BufferedStream>(*_stream);
     if (!stream)
         return APERRT(Ec::InvalidParam, "Buffering required for job",
                       Parent::type());

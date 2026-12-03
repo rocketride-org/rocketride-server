@@ -27,7 +27,7 @@ namespace rocketride::memory::adapter {
 
 // Specialize for file::Stream
 template <typename StreamT>
-class Input<file::stream::Stream<StreamT>, AlwaysT> {
+class Input<file::stream::Stream<StreamT>> {
 public:
     using BackingT = file::stream::Stream<StreamT>;
 
@@ -71,7 +71,7 @@ private:
 };
 
 template <typename StreamT>
-class Output<file::stream::Stream<StreamT>, AlwaysT> {
+class Output<file::stream::Stream<StreamT>> {
 public:
     using BackingT = file::stream::Stream<StreamT>;
 

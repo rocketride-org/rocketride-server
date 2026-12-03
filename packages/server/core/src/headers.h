@@ -123,7 +123,6 @@ using namespace std::chrono_literals;
 #include "util/flat/flat_set.hpp"
 #include <boost/polymorphic_cast.hpp>
 #include <boost/polymorphic_pointer_cast.hpp>
-#include <boost/compressed_pair.hpp>
 #include <boost/range/combine.hpp>
 #include <boost/lexical_cast.hpp>
 #include <boost/stacktrace.hpp>

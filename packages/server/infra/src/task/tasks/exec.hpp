@@ -229,7 +229,7 @@ public:
         int iterCount = 0;
 
         // Do this until we run out of input files
-        _forever() {
+        while (true) {
             // Format it
             Text batchIdString = _tso(Format::HEX | Format::FILL, batchId);
 

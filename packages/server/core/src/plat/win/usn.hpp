@@ -25,6 +25,9 @@
 
 namespace rocketride::plat {
 
+// Longest path the Windows API accepts with the \\?\ prefix
+inline constexpr uint32_t MAX_PATHNAME = 32768;
+
 // Types for UsnWalker class which is required to make sure the
 // static constexpr function is available to the UsnWalker class
 struct UsnWalkerTypes {
@@ -249,7 +252,7 @@ public:
             USN_RECORD_V4 v4;
         } record;
 
-        _forever() {
+        while (true) {
             if (auto ccode = primeNextResult()) return ccode;
 
             if (!m_buffer) return std::nullopt;
@@ -351,7 +354,7 @@ public:
             auto readFileName{[&]() noexcept -> bool {
                 // Read the file name on the stack unless the file name is
                 // so massive that it must be read on the heap
-                _forever() {
+                while (true) {
                     fileName.resize(fileName.size() + MAX_PATH);
                     auto result = GetFinalPathNameByHandleW(
                         handle.get(), fileName.data(),

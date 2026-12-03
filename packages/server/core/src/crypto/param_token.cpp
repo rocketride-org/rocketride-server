@@ -58,7 +58,7 @@ ErrorOr<ParamTokenCtxPtr> newParamTokenCtx() noexcept {
 // and the tag, with the prefix authenticated as additional data
 ErrorOr<Buffer> encryptVersioned(const ParamTokenKey &key,
                                  InputData plaintext) noexcept {
-    if (plaintext.size() > static_cast<size_t>(MaxValue<int>))
+    if (plaintext.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
         return APERRL(Crypto, Ec::InvalidParam,
                       "Parameters are too large for a token");
 
@@ -116,7 +116,7 @@ ErrorOr<Buffer> decryptVersioned(const ParamTokenKey &key,
     const auto bodyOffset = prefixLength + ParamTokenNonceLength;
     const auto ciphertextLength =
         token.size() - bodyOffset - ParamTokenTagLength;
-    if (ciphertextLength > static_cast<size_t>(MaxValue<int>))
+    if (ciphertextLength > static_cast<size_t>(std::numeric_limits<int>::max()))
         return APERRL(Crypto, Ec::InvalidParam, "Parameter token is too large");
 
     const auto prefix = token.slice(prefixLength);

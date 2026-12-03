@@ -61,7 +61,7 @@ public:
         if (entry.parentUniqueName) {
             // Pop the top entry until it is the parent of the adding one or the
             // items itself
-            _forever() {
+            while (true) {
                 if (m_entryPath.empty()) {
                     // The parent entry was not found on the stack
                     return APERRL(JobScan, Ec::InvalidFormat,

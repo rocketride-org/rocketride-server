@@ -33,7 +33,7 @@ inline ErrorOr<Buffer> decrypt(InputData ciphertext, const Key &key,
     return _call([&] {
         DecryptCtx ctx(key, iv);
         return ctx.decrypt(
-            ciphertext, alignUp(ciphertext.size(), ctx.cipher().blockSize()));
+            ciphertext, memory::alignUp(ciphertext.size(), ctx.cipher().blockSize()));
     });
 }
 
@@ -94,7 +94,7 @@ inline ErrorOr<Buffer> extractAndDecrypt(
     return _call([&] {
         DecryptCtx ctx(key, embeddedIv);
         return ctx.decrypt(
-            ciphertext, alignUp(ciphertext.size(), ctx.cipher().blockSize()));
+            ciphertext, memory::alignUp(ciphertext.size(), ctx.cipher().blockSize()));
     });
 }
 

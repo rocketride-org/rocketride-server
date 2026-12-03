@@ -220,7 +220,7 @@ public:
         if (m_map)
             return APERRT(Ec::InvalidParam, "Mapping already established");
 
-        auto mapSize = alignUp(requestedSize, plat::pageSize());
+        auto mapSize = memory::alignUp(requestedSize, plat::pageSize());
 
         if (isReadMode(mode)) {
             auto length = size();
@@ -267,8 +267,8 @@ public:
         auto offset = requestedOffset;
         auto size = requestedSize;
         if (isWriteMode(mode)) {
-            offset = alignUp(requestedOffset, plat::pageSize());
-            size = alignUp(requestedSize, plat::pageSize());
+            offset = memory::alignUp(requestedOffset, plat::pageSize());
+            size = memory::alignUp(requestedSize, plat::pageSize());
         }
 
         // Slice off a chunk

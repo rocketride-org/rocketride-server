@@ -31,7 +31,7 @@ inline auto makeInput(T &&in, std::optional<file::Path> path = {}) noexcept {
         if (!path || in.path() == path.value()) return in;
         if constexpr (traits::IsDetectedExact<
                           T, concepts::DetectConstMakeMethod, T>{})
-            return in.make(_mvOpt(path));
+            return in.make(*std::exchange(path, std::nullopt));
         else
             return makeInput(*in, std::move(path));
     } else
@@ -44,7 +44,7 @@ inline auto makeOutput(T &&out, std::optional<file::Path> path = {}) noexcept {
         if (!path || out.path() == path.value()) return out;
         if constexpr (traits::IsDetectedExact<T, concepts::DetectMakeMethod,
                                               T>{})
-            return out.make(_mvOpt(path));
+            return out.make(*std::exchange(path, std::nullopt));
         else
             return makeOutput(*out, std::move(path));
     } else

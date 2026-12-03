@@ -44,7 +44,7 @@ public:
         // We've spun beyond the pre spin amount, now switch to a larger
         // yield spin algorithm
         auto start = time::now();
-        _forever() {
+        while (true) {
             if (!m_flag.test_and_set(std::memory_order_acquire)) return;
 
             auto totalWaited = time::now() - start;

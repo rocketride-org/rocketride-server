@@ -61,7 +61,7 @@ ErrorOr<OutputData> EncryptCtx::encrypt(InputData in, OutputData out) noexcept {
 }
 
 ErrorOr<Buffer> EncryptCtx::encrypt(InputData in, size_t outLength) {
-    Buffer out(alignUp(outLength, m_cipher.blockSize()));
+    Buffer out(memory::alignUp(outLength, m_cipher.blockSize()));
     auto res = encrypt(in, OutputData{out});
     if (!res) return res.ccode();
 
