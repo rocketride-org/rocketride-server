@@ -195,6 +195,9 @@ NOT_YOURS_TO_CHANGE = 'No credential with that id is yours to change'
 #: out, while the role check ran: the check no longer speaks for the caller.
 SESSION_CHANGED = 'The session changed while the request ran, so nothing was added'
 
+#: A connection's Test refused because the session changed while its connection was looked up.
+TEST_SESSION_CHANGED = 'The session changed while the request ran, so the connection was not tested'
+
 #: The one refusal of a choice for a level the caller may not choose for: a
 #: team they do not administer, a team of another org and no team at all are
 #: not told apart.
@@ -1645,11 +1648,16 @@ class CredentialsCommands(DAPConn):
             targets = [scope for scope in row.scopes if isinstance(scope, str) and scope not in names]
         listing = any(_PATTERN.search(target) for target in targets)
 
-        # A Test spends a real request with the real key: one at a time per connection
+        # The lookups awaited: the Test sends the stored key only while the session is still the caller's
+        if not self._credentials_acts_for(caller):
+            raise PermissionError(TEST_SESSION_CHANGED)
+
+        # A Test spends a real request with the real key: one at a time per connection. One
+        # already running is no verdict on the connection, so it is "not available" now
         if row_id in _TESTING:
             return self.build_response(
                 request,
-                body={'ok': False, 'available': True, 'message': 'A test of this connection is already running'},
+                body={'ok': False, 'available': False, 'message': 'A test of this connection is already running'},
             )
         _TESTING.add(row_id)
         try:

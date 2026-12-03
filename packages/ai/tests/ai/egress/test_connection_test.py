@@ -184,6 +184,64 @@ def test_a_store_that_sends_the_proxys_own_header_is_read_as_the_store_never_as_
     assert result == {'scope': 'alpha', 'ok': False, 'status': 403, 'message': 'HTTP 403'}
 
 
+def test_an_error_code_header_that_is_no_code_is_not_returned(keyring):
+    # CodeRabbit on #3705: x-ms-error-code is read for a code only, never as text the store chose
+    async def run():
+        async with _upstream({'/alpha': (403, {'x-ms-error-code': 'see https://evil.example now'})}, []) as client:
+            return await _run(_type({'method': 'HEAD', 'path': '/$scope'}), 'row-1', ['alpha'], client=client)
+
+    (result,) = asyncio.run(run())['results']
+    assert result == {'scope': 'alpha', 'ok': False, 'status': 403, 'message': 'HTTP 403'}
+
+
+def test_a_status_field_is_read_as_protobuf_merges_a_message():
+    problem = connection_test_module._status_problem
+    # Two copies of the embedded status merge, the last code written winning: 0 then 7 is 7
+    assert problem(b'\x0a\x02\x18\x00\x0a\x02\x18\x07') == 'status code 7'
+    assert problem(b'\x0a\x02\x18\x07\x0a\x02\x18\x00') is None
+    # An empty status, or none, is success; a status of the wrong wire type is no such message, never a pass
+    assert problem(b'') is None and problem(b'\x0a\x00') is None
+    assert problem(b'\x08\x00') == 'an answer that is not the declared message'
+    assert problem(b'\x0a\x02\x1a\x00') == 'an answer that is not the declared message'
+    assert problem(b'\x0a\x05\x18') == 'an answer that is not the declared message'
+
+
+def test_the_tests_deadline_bounds_the_grant_lookup_too(keyring, monkeypatch):
+    # CodeRabbit on #3705: a lookup that does not return in the Test's time is a timeout, nothing sent
+    monkeypatch.setattr(connection_test_module, 'TEST_TOTAL', 0.05)
+    seen = []
+
+    async def slow(scope):
+        await asyncio.sleep(1.0)
+
+    async def run():
+        async with _upstream({'/alpha': (200, {})}, seen) as client:
+            ctype = _type({'method': 'HEAD', 'path': '/$scope'})
+            return await run_connection_test(ctype, ['alpha'], grant_for=slow, client=client)
+
+    (result,) = asyncio.run(run())['results']
+    assert (result['ok'], result['code']) == (False, 'timed_out') and seen == []
+
+
+def test_a_connection_gone_mid_test_keeps_what_was_tested_and_sends_no_more(keyring):
+    # CodeRabbit on #3705: alpha's result stands; beta is said gone; gamma is never sent
+    real = row_grants(_type({'method': 'HEAD', 'path': '/$scope'}), 'row-1')
+    seen = []
+
+    async def until_beta(scope):
+        return None if scope == 'beta' else await real(scope)
+
+    async def run():
+        async with _upstream({'/alpha': (200, {})}, seen) as client:
+            ctype = _type({'method': 'HEAD', 'path': '/$scope'})
+            return await run_connection_test(ctype, ['alpha', 'beta', 'gamma'], grant_for=until_beta, client=client)
+
+    answer = asyncio.run(run())
+    assert [(result['scope'], result['ok']) for result in answer['results']] == [('alpha', True), ('beta', False)]
+    assert answer['results'][1]['code'] == 'gone' and answer['untested'] == ['gamma']
+    assert [path for _, path, _ in seen] == ['/alpha']
+
+
 def test_an_s3_error_answer_is_read_for_its_code_and_nothing_else(keyring):
     xml = b'<?xml version="1.0"?><Error><Code>NoSuchBucket</Code><Message>The bucket gone</Message></Error>'
 

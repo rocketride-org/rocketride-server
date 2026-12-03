@@ -196,11 +196,11 @@
 			// useSSL chose the scheme of a URL written without one: the connection's endpoint names it now
 			{
 				"key": "parameters.useSSL",
-				"message": "this pipe set useSSL to {value}: its S3 connection's endpoint names the scheme now, https:// for True, http:// for False"
+				"message": "this pipe set useSSL to {value}, which chose the scheme only of a url written without one (https:// for True, http:// for False); a url that named its scheme kept it: its S3 connection's endpoint names the scheme now, so give it the one the store answered on"
 			},
 			{
 				"key": "useSSL",
-				"message": "this pipe set useSSL to {value}: its S3 connection's endpoint names the scheme now, https:// for True, http:// for False"
+				"message": "this pipe set useSSL to {value}, which chose the scheme only of a url written without one (https:// for True, http:// for False); a url that named its scheme kept it: its S3 connection's endpoint names the scheme now, so give it the one the store answered on"
 			}
 		],
 		// The buckets a pipe read were the first segments of its include paths: they are the node's scope now

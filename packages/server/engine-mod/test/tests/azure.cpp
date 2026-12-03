@@ -492,6 +492,12 @@ TEST_CASE(
         INFO("bundle " << contents);
         REQUIRE_ERROR(open(contents), Ec::InvalidParam, "holds no certificate");
     }
+    // A block cut short after a whole one is a damaged bundle, never the
+    // first certificate alone (CodeRabbit on #3705)
+    REQUIRE_ERROR(
+        open("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+             "-----BEGIN CERTIFICATE-----\nBBBB\n"),
+        Ec::InvalidParam, "with no END CERTIFICATE line");
     REQUIRE(rig.proxy.requests().empty());
 }
 

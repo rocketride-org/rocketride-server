@@ -2195,6 +2195,38 @@ def test_a_test_is_taken_or_refused_as_the_shared_case_table_says(case):
     assert str(refused).endswith(f'test: {reason}'), str(refused)
 
 
+def test_an_empty_member_name_is_an_unknown_member():
+    # Not in the shared table: the engine's JSON parser refuses an empty member name at parse, so a
+    # type holding one never reaches its checkTypeTest; the proxy refuses it as an unknown member
+    reason = module.TEST_REASONS['http_member'].format(member='')
+    refused = _refused(_scoped(test={'method': 'HEAD', 'path': '/$scope', '': 1}), name='store')
+    assert str(refused).endswith(f'test: {reason}')
+    refused = _refused(
+        _scoped(test={'method': 'POST', 'path': '/$scope', 'body': {'contentType': 'a/b', 'text': 'x', '': 1}}),
+        name='store',
+    )
+    assert str(refused).endswith(f'test: {module.TEST_REASONS["body"]}')
+
+
+def test_a_grpc_test_names_a_service_its_type_serves():
+    # CodeRabbit on #3705: the gRPC relay finds a call's type by its service; another reaches none
+    _refused(_grpc(test={'grpc': '/other.Service/Ping'}), match='names the gRPC service other.Service')
+    parse_type('milvusish', _grpc(test={'grpc': '/milvus.proto.milvus.MilvusService/Connect'}))
+
+
+def test_a_rule_on_a_header_the_credential_writes_is_left_to_the_live_relay():
+    # CodeRabbit on #3705: the Bearer value is written only when a connection is there, so a rule
+    # requiring it cannot be judged at load: the type loads, and the relay judges a live request
+    allow = [{'url': '^/', 'header': {'authorization': '^Bearer .+$'}}]
+    ctype = parse_type('acme', bearer(allow=allow, test={'method': 'GET', 'path': '/ping'}))
+    assert ctype.test.path == '/ping'
+    # A fixed request an unconditional deny covers is still refused at load
+    _refused(
+        bearer(allow=allow, deny=[{'url': '^/ping$'}], test={'method': 'GET', 'path': '/ping'}),
+        match="the type's own rules refuse its test",
+    )
+
+
 def test_a_listing_test_names_no_target_and_only_a_scoped_type_has_one():
     listing = {'method': 'GET', 'path': '/?comp=list'}
     allow = copy.deepcopy(SCOPED_ALLOW) + [{'url': '^/$', 'method': ['GET'], 'query': {'comp': '^list$'}}]

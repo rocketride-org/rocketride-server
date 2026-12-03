@@ -53,6 +53,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import secrets
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 import grpc
@@ -83,7 +84,8 @@ TEST_CONTROL = '0' * 32
 TEST_CONTROL_ID = f'=control/{TEST_CONTROL}'
 TEST_ACCOUNT = 'connection-test'
 
-#: The engine token a Test's in-process request carries: no engine's.
+#: The engine a Test's request names: no engine's. Its token is drawn fresh for each Test
+#: (:func:`run_connection_test`), so no other process reaches a gRPC Test's loopback listener.
 _TEST_ENGINE = 'connection-test'
 
 #: How much of a provider's error body is read for its code (never returned).
@@ -92,15 +94,19 @@ _CODE_BYTES = 4096
 #: S3's error code in its XML body.
 _S3_CODE = re.compile(rb'<Code>([A-Za-z0-9._-]{1,64})</Code>')
 
+#: An Azure error code as x-ms-error-code names one (``ContainerNotFound``): any other header text is not returned.
+_AZURE_CODE = re.compile(r'[A-Za-z][A-Za-z0-9]{0,63}')
+
 
 class _OneGrant:
-    """The relay's identity for a Test: its own engine, and the one grant it is sent on."""
+    """The relay's identity for a Test: its own engine, known by the Test's own token, and the one grant it is sent on."""
 
-    def __init__(self, grant: Grant) -> None:
+    def __init__(self, grant: Grant, token: str) -> None:
         self._grant = grant
+        self._token = token
 
     async def engine_for(self, token: str, peer: Optional[str]) -> EngineRef:
-        if token != _TEST_ENGINE:
+        if not secrets.compare_digest(str(token or ''), self._token):
             raise IdentityError(401, 'unknown_engine', 'The request names no engine the proxy knows')
         return EngineRef(_TEST_ENGINE)
 
@@ -121,6 +127,7 @@ async def _send(
     client: httpx.AsyncClient,
     tls_clients: Optional[TlsClients],
     audit: Callable[[str], None],
+    token: str,
 ) -> Dict[str, Any]:
     """Send one test request through the relay app; its answer, read for its status and code only."""
 
@@ -130,7 +137,7 @@ async def _send(
 
     # The listener's own TLS clients: a connection's CA, or its check off, is honoured as for a run
     app = create_http_app(
-        identity=_OneGrant(grant),
+        identity=_OneGrant(grant, token),
         types=CredentialTypes([ctype]),
         client=client,
         meter=meter,
@@ -138,7 +145,7 @@ async def _send(
     )
     headers = {
         'x-rr-credential': str(Label(TEST_CONTROL, TEST_ACCOUNT)),
-        'x-rr-engine': _TEST_ENGINE,
+        'x-rr-engine': token,
         **dict(test.headers),
     }
     if test.content_type:
@@ -166,6 +173,8 @@ async def _send(
     # The provider's answer: its own error code when it gave one, never its body
     passed = status in test.expect if test.expect else 200 <= status < 300
     code = response.headers.get('x-ms-error-code', '')
+    if not _AZURE_CODE.fullmatch(code):
+        code = ''
     if not code:
         found = _S3_CODE.search(body)
         code = found.group(1).decode('ascii') if found else ''
@@ -187,9 +196,9 @@ def _varint(data: bytes, at: int) -> Tuple[int, int]:
             return value, at
 
 
-def _fields(data: bytes) -> Dict[int, Any]:
-    """A protobuf message's first value of each field: a varint's number, a length-delimited one's bytes."""
-    found: Dict[int, Any] = {}
+def _fields(data: bytes) -> Dict[int, List[Tuple[int, Any]]]:
+    """Every occurrence of each field of a protobuf message, in order: ``(wire type, value)``; a varint's number, else bytes."""
+    found: Dict[int, List[Tuple[int, Any]]] = {}
     at = 0
     while at < len(data):
         key, at = _varint(data, at)
@@ -203,10 +212,12 @@ def _fields(data: bytes) -> Dict[int, Any]:
             value, at = data[at : at + size], at + size
         elif wire in (1, 5):
             size = 8 if wire == 1 else 4
+            if at + size > len(data):
+                raise ValueError('truncated field')
             value, at = data[at : at + size], at + size
         else:
             raise ValueError('unsupported wire type')
-        found.setdefault(number, value)
+        found.setdefault(number, []).append((wire, value))
     return found
 
 
@@ -215,23 +226,35 @@ def _status_problem(response: bytes) -> Optional[str]:
     What a ``statusField`` answer's first field says went wrong (Milvus's ``common.Status``), or None for success.
 
     The status is field 1, a message whose field 1 is the old error code and
-    field 3 the new one; absent, each is 0, success. Its reason (field 2) is
-    the provider's own text and is never read.
+    field 3 the new one; absent, each is 0, success. Read as protobuf merges
+    a message: every copy of the embedded status merged (their bytes in
+    order), and of each code the last value written. A field of another wire
+    type than declared is no such message, never a pass. Its reason (field
+    2) is the provider's own text and is never read.
     """
+    declared = 'an answer that is not the declared message'
     try:
-        status = _fields(response).get(1, b'')
-        fields = _fields(status) if isinstance(status, bytes) else {}
+        copies = _fields(response).get(1, [])
+        if any(wire != 2 for wire, _ in copies):
+            return declared
+        status = _fields(b''.join(value for _, value in copies))
     except ValueError:
-        return 'an answer that is not the declared message'
-    error_code, code = fields.get(1, 0), fields.get(3, 0)
+        return declared
+    codes = []
+    for number in (1, 3):
+        written = status.get(number, [])
+        if any(wire != 0 for wire, _ in written):
+            return declared
+        codes.append(written[-1][1] if written else 0)
+    error_code, code = codes
     if error_code or code:
         return f'status code {code or error_code}'
     return None
 
 
-def _call_grpc(port: int, test: TypeTest, timeout: float) -> Tuple[Optional[grpc.StatusCode], bytes]:
+def _call_grpc(port: int, test: TypeTest, timeout: float, token: str) -> Tuple[Optional[grpc.StatusCode], bytes]:
     """The one unary call, made with grpcio's blocking API on a worker thread: its status (None: OK) and answer."""
-    metadata = (('x-rr-credential', str(Label(TEST_CONTROL, TEST_ACCOUNT))), ('x-rr-engine', _TEST_ENGINE))
+    metadata = (('x-rr-credential', str(Label(TEST_CONTROL, TEST_ACCOUNT))), ('x-rr-engine', token))
     # never the environment's proxy: the relay is this process's own loopback port
     with grpc.insecure_channel(f'127.0.0.1:{port}', options=[('grpc.enable_http_proxy', 0)]) as channel:
         try:
@@ -246,21 +269,39 @@ async def _send_grpc(
     grant: Grant,
     relay_for: GrpcRelayFor,
     audit: Callable[[str], None],
-    timeout: float,
+    deadline: float,
+    token: str,
 ) -> Dict[str, Any]:
-    """Make the one gRPC call through a relay holding the Test's grant alone; its answer, read for its status only."""
+    """
+    Make the one gRPC call through a relay holding the Test's grant alone; its answer, read for its status only.
+
+    The call's deadline is :data:`TEST_TIMEOUT` or what is left of the
+    Test's, whichever is sooner, measured as the worker starts it; the wait
+    for the worker is bounded by the Test's deadline as well, so a call
+    queued behind other work on the pool never runs the Test past it
+    (``asyncio.TimeoutError``, reported as timed out).
+    """
     reached: List[Traffic] = []
+    loop = asyncio.get_running_loop()
 
     def meter(_grant: Grant, traffic: Traffic) -> None:
         # Called only for a stream sent upstream: none means the proxy answered itself
         reached.append(traffic)
         audit(f'connection test: {traffic.audit()}')
 
-    relay = relay_for(_OneGrant(grant), CredentialTypes([ctype]), meter)
+    def call(port: int) -> Tuple[Optional[grpc.StatusCode], bytes]:
+        left = min(TEST_TIMEOUT, deadline - loop.time())
+        if left <= 0:
+            return grpc.StatusCode.DEADLINE_EXCEEDED, b''
+        return _call_grpc(port, test, left, token)
+
+    relay = relay_for(_OneGrant(grant, token), CredentialTypes([ctype]), meter)
     server = await asyncio.start_server(relay.handle, '127.0.0.1', 0)
     try:
         port = server.sockets[0].getsockname()[1]
-        status, response = await asyncio.get_running_loop().run_in_executor(None, _call_grpc, port, test, timeout)
+        status, response = await asyncio.wait_for(
+            loop.run_in_executor(None, call, port), timeout=max(0.0, deadline - loop.time())
+        )
     finally:
         server.close()
         for conn in list(relay.connections):
@@ -366,28 +407,46 @@ async def run_connection_test(
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + TEST_TOTAL
+    # This Test's own engine token: no other process can name it to the relay
+    token = secrets.token_urlsafe(32)
     results: List[Dict[str, Any]] = []
-    for scope in runs:
+    stopped: List[str] = []
+    for index, scope in enumerate(runs):
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            results.append(_result(scope, ok=False, code='timed_out', message='The Test ran out of time before this'))
+            continue
+        # The grant's lookup spends the Test's time too (CodeRabbit on #3705)
+        try:
+            grant = await asyncio.wait_for(grant_for(scope), timeout=remaining)
+        except asyncio.TimeoutError:
+            results.append(
+                _result(scope, ok=False, code='timed_out', message='The connection could not be read in time')
+            )
+            continue
+        except IdentityError as error:
+            results.append(_result(scope, ok=False, refusal=error.code, message=str(error)))
+            continue
+        if grant is None:
+            gone = 'The connection is gone or disabled'
+            if not results:
+                return {'ok': False, 'available': True, 'message': gone, 'results': []}
+            # Gone after some targets were tested: their results stand, and nothing more is sent
+            results.append(_result(scope, ok=False, code='gone', message=gone))
+            stopped = [target for target in runs[index + 1 :] if target is not None]
+            break
         remaining = deadline - loop.time()
         if remaining <= 0:
             results.append(_result(scope, ok=False, code='timed_out', message='The Test ran out of time before this'))
             continue
         try:
-            grant = await grant_for(scope)
-        except IdentityError as error:
-            results.append(_result(scope, ok=False, refusal=error.code, message=str(error)))
-            continue
-        if grant is None:
-            return {'ok': False, 'available': True, 'message': 'The connection is gone or disabled', 'results': []}
-        timeout = min(TEST_TIMEOUT, remaining)
-        try:
             if test.grpc and grpc_relay is not None:
-                # bounded by the call's own deadline: a worker thread is not cancelled
-                results.append(await _send_grpc(ctype, test, grant, grpc_relay, audit, timeout))
+                results.append(await _send_grpc(ctype, test, grant, grpc_relay, audit, deadline, token))
             else:
                 results.append(
                     await asyncio.wait_for(
-                        _send(ctype, test, grant, scope, client, tls_clients, audit), timeout=timeout
+                        _send(ctype, test, grant, scope, client, tls_clients, audit, token),
+                        timeout=min(TEST_TIMEOUT, remaining),
                     )
                 )
         except asyncio.TimeoutError:
@@ -405,6 +464,7 @@ async def run_connection_test(
         else 'failed: ' + '; '.join(result['message'] for result in results if not result['ok']),
         'results': results,
     }
-    if test.scoped and len(wanted) > TEST_MAX_TARGETS:
-        answer['untested'] = wanted[TEST_MAX_TARGETS:]
+    untested = [*stopped, *(wanted[TEST_MAX_TARGETS:] if test.scoped else [])]
+    if untested:
+        answer['untested'] = untested
     return answer

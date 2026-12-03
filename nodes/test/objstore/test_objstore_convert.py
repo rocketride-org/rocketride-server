@@ -138,8 +138,8 @@ def test_a_pipe_names_its_use_ssl_and_the_scheme_it_chose(provider, use_ssl, sch
 
     assert not result.errors, result.errors
     (message,) = [m for m in _messages(result.warnings) if 'useSSL' in m]
-    assert f'this pipe set useSSL to {use_ssl}:' in message
-    assert f'{scheme} for {use_ssl}' in message
+    assert f'this pipe set useSSL to {use_ssl}, which chose the scheme only of a url written without one' in message
+    assert f'{scheme} for {use_ssl}' in message and 'a url that named its scheme kept it' in message
     assert 'parameters' not in kept
 
 

@@ -195,8 +195,13 @@ static ErrorOr<PemBundle> pemCertificates(TextView path) noexcept {
     PemBundle bundle;
     for (auto begin = text.find(Begin); begin != std::string::npos;
          begin = text.find(Begin, begin + Begin.size())) {
+        // A block with no end is a damaged bundle, never the certificates
+        // before it alone: a trust set cut short is refused (CodeRabbit)
         const auto end = text.find(End, begin);
-        if (end == std::string::npos) break;
+        if (end == std::string::npos)
+            return APERR(Ec::InvalidParam,
+                         "The egress proxy's CA bundle holds a certificate "
+                         "with no END CERTIFICATE line");
 
         std::string body;
         for (auto at = begin + Begin.size(); at < end; ++at)

@@ -36,6 +36,11 @@
 		{ "name": "an empty gRPC request", "transport": "grpc", "test": { "grpc": "/p.S/M", "request": "" }, "refused": null },
 
 		{ "name": "not an object", "transport": "http", "test": "HEAD /", "refused": "object" },
+		{ "name": "null", "transport": "http", "test": null, "refused": "object" },
+		{ "name": "a gRPC test of null", "transport": "grpc", "test": null, "refused": "object" },
+		{ "name": "a method that is a list", "transport": "http", "test": { "method": ["HEAD"], "path": "/$scope" }, "refused": "method" },
+		{ "name": "an empty part of a gRPC service", "transport": "grpc", "test": { "grpc": "/pkg..Service/Check" }, "refused": "grpc_method" },
+		{ "name": "a non-ASCII gRPC method", "transport": "grpc", "test": { "grpc": "/p.S/Chéck" }, "refused": "grpc_method" },
 		{ "name": "a gRPC test not an object", "transport": "grpc", "test": ["/p.S/M"], "refused": "object" },
 		{ "name": "an unknown member", "transport": "http", "test": { "method": "HEAD", "path": "/$scope", "retry": 1 }, "refused": "http_member", "member": "retry" },
 		{ "name": "the first unknown member by name", "transport": "http", "test": { "method": "HEAD", "path": "/$scope", "retry": 1, "after": 2 }, "refused": "http_member", "member": "after" },

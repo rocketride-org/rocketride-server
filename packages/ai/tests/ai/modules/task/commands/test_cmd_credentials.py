@@ -2270,6 +2270,25 @@ def test_declared_names_are_every_fixed_and_mapped_name_of_the_types_nodes(monke
 
 
 @pytest.mark.asyncio
+async def test_a_test_sends_nothing_when_the_session_changes_while_its_targets_are_looked_up(
+    keyring, testable, monkeypatch
+):
+    # CodeRabbit on #3705: the catalog lookup awaits; a session signed in again meanwhile is not the caller's
+    server = _Tester()
+    conn, _ = _tester_conn(server)
+
+    async def definitions_then_sign_in_again():
+        conn._account_info = _info(user='user-2')
+        return {'services': {}}
+
+    monkeypatch.setattr(cmd_credentials.services_catalog, 'get_definitions', definitions_then_sign_in_again)
+    with pytest.raises(PermissionError) as refused:
+        await _call(conn, 'test', credentialId='own')
+    assert str(refused.value) == cmd_credentials.TEST_SESSION_CHANGED
+    assert server.calls == []
+
+
+@pytest.mark.asyncio
 async def test_a_pattern_among_the_targets_runs_the_listing_test_with_none(keyring, testable):
     server = _Tester()
     conn, _ = _tester_conn(server)
@@ -2301,7 +2320,7 @@ async def test_a_second_test_of_a_connection_while_one_runs_is_told_so(keyring, 
         await asyncio.sleep(0)
     server.release.set()
 
-    assert second == {'ok': False, 'available': True, 'message': 'A test of this connection is already running'}
+    assert second == {'ok': False, 'available': False, 'message': 'A test of this connection is already running'}
     assert (await first)['ok'] and (await other)['ok']
     # Done, the connection is testable again
     server.release = None

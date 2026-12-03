@@ -132,7 +132,7 @@ TEST_CASE("egress::Endpoints") {
         REQUIRE_NO_ERROR(endpoints);
         REQUIRE(*endpoints->address("http") == "127.0.0.1:7480");
         REQUIRE(!endpoints->address("future"));
-        REQUIRE(!endpoints->ports.contains("future"));
+        REQUIRE(endpoints->ports.find("future") == endpoints->ports.end());
 
         // An unknown name's port is not read at all, whatever it holds
         section["ports"]["future"] = "not a port";

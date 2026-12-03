@@ -66,7 +66,7 @@ from .credential_types import (
     credential_types,
     host_labels,
 )
-from .identity import EngineRef, Grant, Identity, IdentityError
+from .identity import EngineRef, Grant, Identity, IdentityError, ticket
 from .keyring import AccountRef, KeyringBackend, keyring_backend, secret_fields
 from .label import Label
 from .origins import effective_fields, origin_problem
@@ -468,6 +468,12 @@ async def grant_for_row(
     if backend is None:
         return None
 
+    # The read's ticket, before the row is read: a row withdrawn while the
+    # read is under way is then seen as forgotten after this grant, as for a
+    # CachedIdentity lookup, so no token minted from its old secret is kept
+    # (a Test's grant comes here directly; CodeRabbit on #3705)
+    read = ticket()
+
     # Step 3: the row as it is now and its secret, on the worker pool (the
     # proxy loop's default executor): a keyring read may block on a
     # database or a file. A failure is logged by its type alone, since a
@@ -513,6 +519,7 @@ async def grant_for_row(
         fields,
         granted_targets,
         row_id=row_id,
+        read=read,
     )
 
 

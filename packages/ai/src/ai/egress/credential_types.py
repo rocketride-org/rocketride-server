@@ -139,7 +139,7 @@ import ipaddress
 import re
 import ssl
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 from urllib.parse import urlsplit
@@ -212,7 +212,7 @@ TEST_SCOPE = '$scope'
 TEST_SAMPLE_SCOPE = 'rr-test-scope'
 
 #: A gRPC test's method: ``/package.Service/Method``.
-_GRPC_METHOD = re.compile(r'^/[A-Za-z_][\w.]*\.[A-Za-z_]\w*/[A-Za-z_]\w*$')
+_GRPC_METHOD = re.compile(r'^/[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+/[A-Za-z_][A-Za-z0-9_]*$')
 
 #: Why a type's test is not a form the proxy can send, by case: the words the
 #: engine's parser (``services.cpp`` ``checkTypeTest``) writes too, each
@@ -1816,8 +1816,9 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
 
     # Step 9: its Test (R344 group 4b): requests a person asks for, of a form the proxy can send
     rule_set = RuleSet(allow, deny, scoped)
-    test = _read_test(schema.get('test'), f'{where}: test', transport, scoped, listing=False)
-    test_list = _read_test(schema.get('testList'), f'{where}: testList', transport, scoped, listing=True)
+    # Absent is none; present, even null, is read (the engine refuses "test": null too)
+    test = _read_test(schema, 'test', f'{where}: test', transport, scoped, listing=False)
+    test_list = _read_test(schema, 'testList', f'{where}: testList', transport, scoped, listing=True)
     if test_list is not None and not scoped:
         raise CredentialTypeError(f'{where}: testList lists what a scope names, but the type has no {name}.scopes')
 
@@ -1849,8 +1850,8 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
 
     # Step 10: each test judged by the very function a live request is, so a test
     # can never do what the type forbids
-    _judge_test(ctype, test, f'{where}: test')
-    _judge_test(ctype, test_list, f'{where}: testList')
+    _judge_test(ctype, test, f'{where}: test', judged)
+    _judge_test(ctype, test_list, f'{where}: testList', judged)
     return ctype
 
 
@@ -1864,7 +1865,9 @@ def _fixed_text(text: str) -> bool:
     return all(' ' <= c <= '~' for c in text) and '$' not in text
 
 
-def _read_test(raw: Any, where: str, transport: str, scoped: bool, *, listing: bool) -> Optional[TypeTest]:
+def _read_test(
+    schema: Mapping[str, Any], key: str, where: str, transport: str, scoped: bool, *, listing: bool
+) -> Optional[TypeTest]:
     """
     A type's ``test`` or ``testList``: one fixed request of a form the proxy can send.
 
@@ -1876,7 +1879,9 @@ def _read_test(raw: Any, where: str, transport: str, scoped: bool, *, listing: b
     parser's alone: the engine has no rule evaluator.
 
     Args:
-        raw: The member as authored, or None.
+        schema: The type as authored.
+        key: The member: ``test`` or ``testList``. Absent, there is none;
+            present, even null, it is read (null is no object).
         where: What a refusal names (``... test`` or ``... testList``).
         transport: The type's transport: an HTTP test for ``http``, a gRPC one for ``grpc``.
         scoped: Whether the type has scopes: its ``test`` then names
@@ -1891,8 +1896,9 @@ def _read_test(raw: Any, where: str, transport: str, scoped: bool, *, listing: b
             header, body, status or gRPC method it cannot send, or a target
             named where it may not be or missing where it must be.
     """
-    if raw is None:
+    if key not in schema:
         return None
+    raw = schema[key]
 
     def refuse(reason: str) -> CredentialTypeError:
         return CredentialTypeError(f'{where}: {reason}')
@@ -1921,7 +1927,8 @@ def _read_test(raw: Any, where: str, transport: str, scoped: bool, *, listing: b
     if unknown:
         raise refuse(TEST_REASONS['http_member'].format(member=unknown[0]))
     method = raw.get('method')
-    if method not in TEST_METHODS:
+    # A string first: a list is no method, and no TypeError from the set (CodeRabbit)
+    if not isinstance(method, str) or method not in TEST_METHODS:
         raise refuse(TEST_REASONS['method'])
     path = raw.get('path')
     if not isinstance(path, str) or not path.startswith('/') or any(not ('!' <= c <= '~') or c == '#' for c in path):
@@ -1978,7 +1985,7 @@ def _read_test(raw: Any, where: str, transport: str, scoped: bool, *, listing: b
     )
 
 
-def _judge_test(ctype: CredentialType, test: Optional[TypeTest], where: str) -> None:
+def _judge_test(ctype: CredentialType, test: Optional[TypeTest], where: str, judged: Set[Tuple[str, str]]) -> None:
     """
     Refuse a type whose own rules would refuse its test, judged by the very function a live request is.
 
@@ -1989,16 +1996,20 @@ def _judge_test(ctype: CredentialType, test: Optional[TypeTest], where: str) -> 
     relay judges one. So its deny readings (a decoded or merged path, R337;
     an object path's most lenient reading and its refusals, R261) and its
     ambiguity checks apply, and a test can never do what the type forbids.
-    The credential's own headers are not there yet (no connection is), so a
-    rule on them judges nothing here.
+    The credential's own headers are not there yet (no connection is): when
+    the rules judge a header a placement writes, a refusal may rest on a
+    value only a connection gives, so the live relay decides it and the type
+    is not refused here. A gRPC test names a service the type serves.
 
     Args:
         ctype: The type, as parsed.
         test: Its test or listing test; None for none.
         where: What a refusal names.
+        judged: ``(kind, name)`` of every header and query parameter the type's rules judge.
 
     Raises:
-        CredentialTypeError: The type's rules refuse the request.
+        CredentialTypeError: The type's rules refuse the request, or a gRPC
+            test names a service the type does not serve.
     """
     if test is None:
         return
@@ -2006,6 +2017,10 @@ def _judge_test(ctype: CredentialType, test: Optional[TypeTest], where: str) -> 
     from .http_relay import Refused, check_request, header_values_in
 
     if test.grpc:
+        # The gRPC relay finds a call's type by its service: one the type does not serve reaches none
+        service = test.grpc.split('/')[1]
+        if service not in ctype.grpc_services:
+            raise CredentialTypeError(f'{where}: names the gRPC service {service}, which the type does not serve')
         method, path, query, headers = 'POST', test.grpc, '', []
     else:
         path, _, query = test.target(TEST_SAMPLE_SCOPE).partition('?')
@@ -2015,10 +2030,40 @@ def _judge_test(ctype: CredentialType, test: Optional[TypeTest], where: str) -> 
     try:
         check_request(ctype, targets, method, path, header_values_in(headers), query)
     except Refused as refused:
+        # A rule on a header the credential writes judges a value only a connection has. Judged
+        # again with those conditions set aside (an allow rule's dropped, a deny rule holding one
+        # left out), a test that passes was refused over the credential alone: the live relay
+        # decides it, and the type is not refused here (CodeRabbit on #3705)
+        credential = {placement.name.lower() for placement in ctype.placements('header')}
+        if any(kind == 'header' and name in credential for kind, name in judged):
+            loosened = replace(ctype, rules=_without_headers(ctype.rules, credential))
+            try:
+                check_request(loosened, targets, method, path, header_values_in(headers), query)
+                return
+            except Refused:
+                pass
         written = test.grpc or test.path
         raise CredentialTypeError(
             f"{where}: the type's own rules refuse its test, {method} {written} ({refused.code})"
         ) from None
+
+
+def _without_headers(rules: RuleSet, names: Set[str]) -> RuleSet:
+    """
+    A type's rules with every condition on these headers set aside: an allow rule's dropped, a deny rule holding one left out.
+
+    What a request's verdict is when nothing turns on the values the
+    credential writes into these headers (:func:`_judge_test`).
+    """
+
+    def loosen(rule: Any) -> Any:
+        return replace(
+            rule, headers=tuple((name, expression) for name, expression in rule.headers if name not in names)
+        )
+
+    allow = None if rules.allow is None else tuple(loosen(rule) for rule in rules.allow)
+    deny = tuple(rule for rule in rules.deny if not any(name in names for name, _ in rule.headers))
+    return RuleSet(allow, deny, rules.scoped)
 
 
 def _test_bytes(raw: Any) -> Optional[bytes]:

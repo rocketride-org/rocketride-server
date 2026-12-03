@@ -2182,9 +2182,9 @@ static bool isFixedText(const std::string &text) noexcept {
 //-------------------------------------------------------------------------
 /// @details
 ///		The first member of an object that is not one of these, in name
-///		order; empty when there is none
+///		order; none when there is none (an empty key is a member too)
 //-------------------------------------------------------------------------
-static std::string unknownMember(
+static std::optional<std::string> unknownMember(
     const json::Value &object,
     std::initializer_list<std::string_view> known) noexcept {
     auto names = object.getMemberNames();
@@ -2192,7 +2192,7 @@ static std::string unknownMember(
     for (const auto &name : names)
         if (std::find(known.begin(), known.end(), name) == known.end())
             return name;
-    return {};
+    return std::nullopt;
 }
 
 //-------------------------------------------------------------------------
@@ -2223,8 +2223,8 @@ static Text checkTypeTest(const json::Value &test, bool grpc) {
     if (grpc) {
         if (auto member =
                 unknownMember(test, {"grpc", "request", "statusField"});
-            !member.empty())
-            return _ts("holds the member \"", member,
+            member)
+            return _ts("holds the member \"", *member,
                        "\", which a gRPC test does not take");
         const auto method =
             test["grpc"].isString() ? test["grpc"].asString() : std::string{};
@@ -2241,8 +2241,8 @@ static Text checkTypeTest(const json::Value &test, bool grpc) {
 
     if (auto member = unknownMember(
             test, {"method", "path", "headers", "body", "expect"});
-        !member.empty())
-        return _ts("holds the member \"", member,
+        member)
+        return _ts("holds the member \"", *member,
                    "\", which an HTTP test does not take");
     const auto method =
         test["method"].isString() ? test["method"].asString() : std::string{};
@@ -2259,21 +2259,19 @@ static Text checkTypeTest(const json::Value &test, bool grpc) {
                "with no space or \"#\"";
     // Every $scope written is one whole segment of the route: none in a
     // segment's text or the query, and no other "$"
-    const auto route = path.substr(0, path.find('?'));
+    // One pass over the "$" signs, nothing copied or erased (CodeRabbit):
+    // each must start a $scope that is a whole segment of the route, once
+    const auto routeEnd = std::min(path.find('?'), path.size());
     size_t named = 0;
-    bool whole = true;
-    for (size_t at = 0; (at = route.find("$scope", at)) != std::string::npos;
-         at += 6) {
-        whole = whole && route[at - 1] == '/' &&
-                (at + 6 == route.size() || route[at + 6] == '/');
-        ++named;
+    bool placed = true;
+    for (size_t at = path.find('$'); at != std::string::npos && placed;
+         at = path.find('$', at + 1)) {
+        const bool scope = path.compare(at, 6, "$scope") == 0;
+        const auto after = at + 6;
+        placed = scope && after <= routeEnd && path[at - 1] == '/' &&
+                 (after == routeEnd || path[after] == '/') && ++named == 1;
     }
-    auto rest = path;
-    size_t written = 0;
-    for (size_t at; (at = rest.find("$scope")) != std::string::npos; ++written)
-        rest.erase(at, 6);
-    if (!whole || named > 1 || written != named ||
-        rest.find('$') != std::string::npos)
+    if (!placed)
         return "names $scope other than as one whole segment of its path "
                "(never in its query), or another $";
     if (test.isMember("headers")) {
@@ -2291,7 +2289,7 @@ static Text checkTypeTest(const json::Value &test, bool grpc) {
     if (test.isMember("body")) {
         const auto &body = test["body"];
         if (!body.isObject() ||
-            !unknownMember(body, {"contentType", "text", "base64"}).empty())
+            unknownMember(body, {"contentType", "text", "base64"}))
             return "has a body that is not {contentType, text} or "
                    "{contentType, base64}";
         if (!body["contentType"].isString() ||
