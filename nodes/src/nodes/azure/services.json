@@ -185,10 +185,12 @@
 			"exclude.path",
 			"include.path"
 		],
-		// Where the pipe's requests went is named, so its connection is chosen for that account
+		// Where the pipe's requests went is named, so its connection is chosen for that account.
+		// accountName is renamed, not dropped, so its key is plain: read inside the parameters
+		// group, which the schema still declares; endpointSuffix is dropped, at its old path
 		"warn": [
 			{
-				"key": "parameters.accountName",
+				"key": "accountName",
 				"message": "this pipe used the storage account {value}: choose an Azure Blob Storage connection for that account in Settings > Agent Connections (the name stays as the account label its paths start with)"
 			},
 			{
