@@ -205,6 +205,56 @@ def test_the_check_turned_off_reaches_a_self_signed_store_and_is_logged_once_per
     assert len(warnings) == 1 and 'row-tls' in warnings[0].getMessage()
 
 
+def test_the_check_turned_off_in_a_stored_row_reaches_the_relay_through_the_real_grant(caplog):
+    # Blocker found in review: a row's verifyCertificate false is a flag, which the grant's plain fields
+    # dropped (task_identity._plain_fields), so the check stayed on. Built here from a stored row by the
+    # keyring account store, as a run's grant is
+    import json
+
+    from ai.egress.keyring import AccountRef, set_keyring_backend
+    from ai.egress.task_identity import KeyringAccountStore
+
+    key, certificate = _certificate(['localhost'])
+
+    async def run(origin):
+        fields = {'endpoint': origin, 'account': ACCOUNT, 'verifyCertificate': False}
+        row = AccountRef('row-stored', 'user', 'azure_blob', 'work', origin, fields, ('photos',))
+
+        class Backend:
+            def get(self, row_id):
+                return row if row_id == row.row_id else None
+
+            def secret(self, row_id):
+                return json.dumps({'accountKey': KEY})
+
+        types = types_of(azure_blob=fixture_schemas()['azure_blob'])
+        store = KeyringAccountStore(lambda control_id, node_id: (row, (), ('photos',)), types=types)
+
+        class Identity:
+            async def engine_for(self, token, peer):
+                return EngineRef('e-tls')
+
+            async def grant(self, engine, label, name):
+                return await store.lookup(label.control_id, label.account, name)
+
+        set_keyring_backend(Backend())
+        try:
+            hooks = {'x-rr-credential': str(Label(CONTROL, 'n1')), 'x-rr-engine': ENGINE, 'x-ms-version': VERSION}
+            async with httpx.AsyncClient(follow_redirects=False, trust_env=False) as client:
+                app = create_http_app(identity=Identity(), types=types, client=client)
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url='http://proxy.test'
+                ) as engine:
+                    return await engine.get('/h/azure_blob/photos/a.txt', headers=hooks)
+        finally:
+            set_keyring_backend(None)
+
+    with caplog.at_level(logging.WARNING, logger='ai.egress.http_relay'):
+        response = _with_server(key, certificate, run)
+    assert response.status_code == 200 and response.content == b'ok'
+    assert any('row-stored' in record.getMessage() for record in caplog.records)
+
+
 def test_a_ca_that_is_not_pem_stored_before_the_check_is_refused_before_anything_is_sent():
     key, certificate = _certificate(['localhost'])
     (response,) = _with_server(key, certificate, lambda origin: _relay(origin, {'caCertificate': 'not a certificate'}))

@@ -1151,7 +1151,9 @@ class TlsClients:
             return self._shared
         ca = grant.fields.get(ctype.tls.ca) if ctype.tls.ca else None
         ca = ca if isinstance(ca, str) and ca.strip() else ''
-        verify = not (ctype.tls.verify and grant.fields.get(ctype.tls.verify) is False)
+        # A grant's plain fields hold a flag as "true" or "false" (task_identity._plain_fields)
+        held = grant.fields.get(ctype.tls.verify) if ctype.tls.verify else None
+        verify = not (held is False or (isinstance(held, str) and held.strip().lower() == 'false'))
         if not ca and verify:
             return self._shared
         if not verify and grant.row_id not in self._warned:
