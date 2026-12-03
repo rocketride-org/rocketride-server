@@ -1475,6 +1475,10 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     transport, grpc_services, grpc_metadata = _transport(
         schema, where, placements, allow, deny, client_base, body_targets, usage
     )
+    # No regions or host template on a gRPC type yet (R269 beside E4): the
+    # relay's origin rules were built for one fixed or field origin
+    if transport == 'grpc' and (regions or host_template is not None):
+        raise CredentialTypeError(f'{where}: a grpc type takes no regions or host template (yet)')
 
     # Step 8c: served unprefixed on the HTTP listener as well. Such a request
     # names no type, so its label comes from the hooks' header only: a type

@@ -1460,6 +1460,10 @@ TEST_CASE("store::Services::credentialTypes") {
              "whose rules judge no query"},
             {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "unprefixed": true })js"_json,
              "has the transport grpc, which is not served \"unprefixed\""},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "origin": null, "regions": [{ "id": "eu", "label": "Europe", "origin": "https://eu.example.com" }] })js"_json,
+             "has the transport grpc, which takes no regions or host template"},
+            {R"js({ "transport": "grpc", "grpcServices": ["pkg.Service"], "origin": "https://$url.example.com" })js"_json,
+             "has the transport grpc, which takes no regions or host template"},
             // "grpcMetadata": the engine metadata a gRPC type lets through beyond gRPC's own
             {R"js({ "grpcMetadata": ["x-custom"] })js"_json,
              "has \"grpcMetadata\", which only a type whose transport is grpc has"},

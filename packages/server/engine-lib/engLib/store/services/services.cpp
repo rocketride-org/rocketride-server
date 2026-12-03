@@ -1486,6 +1486,12 @@ static Text checkTransport(const json::Value &decl) {
         decl["unprefixed"].asBool())
         return "has the transport grpc, which is not served \"unprefixed\"";
 
+    // No regions or host template yet: the relay's origin rules were built
+    // for one fixed or field origin (the same rule as the proxy's parser)
+    if (decl.isMember("regions") || isHostTemplate(decl))
+        return "has the transport grpc, which takes no regions or host "
+               "template (yet)";
+
     // What a gRPC stream can carry: metadata, and nothing of HTTP's
     for (const auto &entry : decl["auth"])
         if (entry["type"].asString() != "header")

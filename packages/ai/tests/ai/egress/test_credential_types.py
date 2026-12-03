@@ -1988,3 +1988,16 @@ def test_the_engines_table_answers_for_a_grpc_service(monkeypatch):
     assert held.for_grpc_service('test.echo.EchoService').name == 'echoish'
     assert held.for_grpc_service('milvus.proto.milvus.MilvusService').name == 'milvus'
     assert held.for_grpc_service('grpc.health.v1.Health') is None
+
+
+@pytest.mark.parametrize('make', [regional, templated], ids=['regions', 'a host template'])
+def test_a_grpc_type_takes_no_regions_or_host_template_yet(make):
+    # R269 beside E4: the relay's origin rules were built for one fixed or field
+    # origin, so the combination is refused at load, as the engine refuses it
+    schema = make()
+    schema['auth'] = [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
+    schema.update({'transport': 'grpc', 'grpcServices': ['pkg.S']})
+    _refused(schema, match='a grpc type takes no regions or host template')
+    # the same type on HTTP loads
+    schema.pop('transport'), schema.pop('grpcServices')
+    parse_type('acme', schema)

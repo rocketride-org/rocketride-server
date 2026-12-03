@@ -777,10 +777,40 @@ def test_a_control_released_while_its_grant_is_looked_up_resets_the_stream_and_s
     with _channel(port) as channel, concurrent.futures.ThreadPoolExecutor(1) as pool:
         call = pool.submit(_unary, channel, '/pkg.Echo/Unary')
         assert asking.wait(10)
-        core.call_soon(relay.close_control, f'=control/{HEX}')
-        time.sleep(0.2)
+        closed = threading.Event()
+        core.call_soon(lambda: (relay.close_control(f'=control/{HEX}'), closed.set()))
+        assert closed.wait(10)
         release.set()
         with pytest.raises(grpc.RpcError) as cut:
             call.result(timeout=20)
     assert cut.value.code() in (grpc.StatusCode.CANCELLED, grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.INTERNAL)
     assert provider.calls == calls
+
+
+def test_a_cancelled_rpc_leaves_a_shared_connect_to_the_rpc_still_waiting(core, provider, monkeypatch):
+    # CodeRabbit N3 on #3674: two RPCs wait on one connect to the provider; the
+    # first one's deadline cancels it mid-connect; the second still gets through
+    import concurrent.futures
+
+    started, release = threading.Event(), threading.Event()
+    real = grpc_relay.asyncio.open_connection
+
+    async def slow(*args, **kwargs):
+        started.set()
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(grpc_relay.asyncio, 'open_connection', slow)
+    relay = GrpcRelay(identity=_Identity(f'http://127.0.0.1:{provider.port}'), types=_types(), allow_private=True)
+    port = _listen(core, relay)
+    with _channel(port) as channel, concurrent.futures.ThreadPoolExecutor(2) as pool:
+        first = pool.submit(_unary, channel, '/pkg.Echo/Unary', b'one', _hooks(), 0.5)
+        assert started.wait(10)
+        second = pool.submit(_unary, channel, '/pkg.Echo/Unary', b'two', _hooks(), 20)
+        with pytest.raises(grpc.RpcError) as cancelled:
+            first.result(timeout=10)
+        assert cancelled.value.code() == grpc.StatusCode.DEADLINE_EXCEEDED
+        release.set()
+        response, _ = second.result(timeout=20)
+    assert response == b'echo:two'

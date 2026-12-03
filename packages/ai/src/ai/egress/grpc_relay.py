@@ -802,11 +802,18 @@ class _Downstream:
                 upstream.retire()
             upstream = _Upstream(self.relay, origin)
             self.upstreams[origin] = upstream
-            try:
-                await upstream.connect()
-            except BaseException:
-                self.upstreams.pop(origin, None)
-                raise
+            # The attempt is the connection's, not this stream's: it runs as a
+            # task of its own, so a stream cancelled while it waits (its
+            # engine gone, its control cut) leaves it to the others waiting on it
+            attempt = asyncio.get_running_loop().create_task(upstream.connect())
+
+            def failed(done: 'asyncio.Task', upstream: '_Upstream' = upstream) -> None:
+                # a failed attempt leaves the map, whoever is still waiting
+                if (done.cancelled() or done.exception() is not None) and self.upstreams.get(origin) is upstream:
+                    del self.upstreams[origin]
+
+            attempt.add_done_callback(failed)
+            await asyncio.shield(attempt)
         else:
             await upstream.ready()
         return upstream

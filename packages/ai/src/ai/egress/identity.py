@@ -348,7 +348,17 @@ class CachedIdentity:
         # Step 2: a first request already asking: wait for its answer
         pending = self._pending.get(key)
         if pending is not None:
-            return await asyncio.shield(pending)
+            try:
+                return await asyncio.shield(pending)
+            except asyncio.CancelledError:
+                # The request that asked was cancelled (its stream cut, its
+                # client gone), not this one: this request asks afresh. One
+                # asked to cancel itself too (a control release cuts both in one
+                # tick) stays cancelled, whatever became of the shared lookup
+                task = asyncio.current_task()
+                if not pending.cancelled() or (task is not None and task.cancelling()):
+                    raise
+                return await self.grant(engine, label, provider)
 
         # Step 3: ask once; share the answer (or the refusal) with the waiters,
         # and keep only a grant
@@ -357,6 +367,11 @@ class CachedIdentity:
         epoch = self._epoch
         try:
             granted = await self._inner.grant(engine, label, provider)
+        except asyncio.CancelledError:
+            # This request was cancelled, not the lookup's answer: the waiters
+            # see a cancelled lookup and ask afresh (Step 2), never this error
+            future.cancel()
+            raise
         except BaseException as error:
             future.set_exception(error)
             future.exception()  # retrieved here, so an unwaited refusal is not logged as lost

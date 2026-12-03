@@ -89,6 +89,64 @@ async def test_concurrent_first_requests_share_one_real_answer():
     assert inner.grant_calls == 1
 
 
+async def test_a_waiter_whose_shared_lookup_was_cancelled_is_served_by_a_fresh_lookup():
+    # CodeRabbit on #3674 (shared code: every relay's grant lookups go through
+    # this cache): the request that owned a lookup is cancelled (a gRPC stream
+    # cut, an HTTP client gone); a second request waiting on that same lookup
+    # is served by a fresh one, never handed the first request's cancellation
+    inner = _Inner()
+    inner.gate = asyncio.Event()
+    cached = CachedIdentity(inner)
+    owner = asyncio.create_task(cached.grant(ENGINE, LABEL, 'openai'))
+    await asyncio.sleep(0)
+    waiter = asyncio.create_task(cached.grant(ENGINE, LABEL, 'openai'))
+    await asyncio.sleep(0)
+    assert inner.grant_calls == 1
+    owner.cancel()
+    await asyncio.sleep(0)
+    inner.gate.set()
+    assert await waiter is GRANT
+    assert inner.grant_calls == 2
+    with pytest.raises(asyncio.CancelledError):
+        await owner
+
+
+async def test_an_owner_and_a_waiter_cancelled_together_both_end_cancelled_with_no_second_lookup():
+    # a control release cuts both streams in one tick (T7's path): the waiter
+    # was asked to cancel too, so it does not swallow that for a fresh lookup
+    inner = _Inner()
+    inner.gate = asyncio.Event()
+    cached = CachedIdentity(inner)
+    owner = asyncio.create_task(cached.grant(ENGINE, LABEL, 'openai'))
+    await asyncio.sleep(0)
+    waiter = asyncio.create_task(cached.grant(ENGINE, LABEL, 'openai'))
+    await asyncio.sleep(0)
+    owner.cancel()
+    waiter.cancel()
+    for task in (owner, waiter):
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    inner.gate.set()
+    await asyncio.sleep(0)
+    assert inner.grant_calls == 1
+
+
+async def test_a_waiter_cancelled_itself_is_cancelled_and_the_lookup_serves_the_rest():
+    inner = _Inner()
+    inner.gate = asyncio.Event()
+    cached = CachedIdentity(inner)
+    owner = asyncio.create_task(cached.grant(ENGINE, LABEL, 'openai'))
+    await asyncio.sleep(0)
+    waiter = asyncio.create_task(cached.grant(ENGINE, LABEL, 'openai'))
+    await asyncio.sleep(0)
+    waiter.cancel()
+    inner.gate.set()
+    assert await owner is GRANT
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    assert inner.grant_calls == 1
+
+
 async def test_a_refusal_is_not_cached():
     inner = _Inner()
     inner.refuse = True

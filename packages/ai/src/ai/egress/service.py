@@ -372,7 +372,10 @@ class EgressService:
                         extra_refused=self._extra_refused,
                     )
                     grpc_port['grpc'] = core.add_tcp_listener(
-                        'grpc', relay.handle, self._host, self._configured['grpc']
+                        'grpc',
+                        relay.handle,
+                        '127.0.0.1' if self._host == 'localhost' else self._host,
+                        self._configured['grpc'],
                     ).port
 
                 # Step 6: the login lane (E6): one listener per protocol a served
@@ -516,10 +519,12 @@ class EgressService:
         released hold's grant can serve in it as well as a changed account's.
         That window is the one the waiting form had too (the loop ran its
         queued work before the change then as well); only the caller no
-        longer waits through it. A request that already holds its grant runs
-        to its end, as before: nothing cancels a relay in flight. A login
-        session is cut, or refused at ``track`` by the lane's epoch. A lookup
-        in flight across the change is served to its request but not kept.
+        longer waits through it. An HTTP request that already holds its grant
+        runs to its end, as before: nothing cancels an HTTP relay in flight.
+        A gRPC stream on the control IS reset, even one still waiting on its
+        grant lookup (E4). A login session is cut, or refused at ``track`` by
+        the lane's epoch. A lookup in flight across the change is served to
+        its HTTP request but not kept.
 
         If the service stops before the loop gets to the change, the sessions
         end with the listeners instead (the lane is gone by then).
