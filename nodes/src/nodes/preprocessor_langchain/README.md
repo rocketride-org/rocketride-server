@@ -70,7 +70,8 @@ it before creating the splitter; this may delay the first run.
 
 The NLTK splitter installs its extra dependencies when selected and downloads
 `punkt` when it cannot find it; it also attempts to download `punkt_tab` when
-needed. All splitters use zero chunk overlap. Every emitted document receives a
+needed. All splitters use zero chunk overlap, and the size and its measure
+(characters or estimated tokens) reach every splitter. Every emitted document receives a
 sequential `chunkId` per object; table documents also receive a `tableId`.
 
 ## Upstream docs
