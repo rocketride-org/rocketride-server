@@ -42,7 +42,7 @@ static const TaskErrorCategory g_task{};
 
 // Make an rocketride error code
 std::error_code make_error_code(TaskEc code) noexcept {
-    return std::error_code{_cast<int>(code), g_task};
+    return std::error_code{static_cast<int>(code), g_task};
 }
 
 }  // namespace rocketride

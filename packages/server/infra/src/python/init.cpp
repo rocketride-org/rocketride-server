@@ -231,9 +231,9 @@ Error setConfig(int argc, wchar_t **argv) {
         return ccode;
 
     // Setup our home dir before processing arguments
-    path = _cast<Text>(root.plat(false));
+    path = static_cast<Text>(root.plat(false));
     if (auto ccode = checkStatus(::PyConfig_SetString(
-            &g_config, &g_config.home, _cast<const wchar_t *>(path))))
+            &g_config, &g_config.home, static_cast<const wchar_t *>(path))))
         return ccode;
 
     // Process the arguments

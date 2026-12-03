@@ -282,7 +282,7 @@ public:
                     descriptor.Type = FILE_ID_TYPE::FileIdType;
                     descriptor.FileId.QuadPart = useRecord.FileReferenceNumber;
                     fileIdRaw = {
-                        _reCast<uint8_t *>(&useRecord.FileReferenceNumber),
+                        reinterpret_cast<uint8_t *>(&useRecord.FileReferenceNumber),
                         sizeof(useRecord.FileReferenceNumber)};
                     break;
                 }
@@ -292,7 +292,7 @@ public:
                     descriptor.Type = FILE_ID_TYPE::ExtendedFileIdType;
                     descriptor.ExtendedFileId = useRecord.FileReferenceNumber;
                     fileIdRaw = {
-                        _reCast<uint8_t *>(&useRecord.FileReferenceNumber),
+                        reinterpret_cast<uint8_t *>(&useRecord.FileReferenceNumber),
                         sizeof(useRecord.FileReferenceNumber)};
                     break;
                 }
@@ -302,7 +302,7 @@ public:
                     descriptor.Type = FILE_ID_TYPE::ExtendedFileIdType;
                     descriptor.ExtendedFileId = useRecord.FileReferenceNumber;
                     fileIdRaw = {
-                        _reCast<uint8_t *>(&useRecord.FileReferenceNumber),
+                        reinterpret_cast<uint8_t *>(&useRecord.FileReferenceNumber),
                         sizeof(useRecord.FileReferenceNumber)};
                     break;
                 }
@@ -319,8 +319,8 @@ public:
             m_buffer->bytesRead -= record.common.RecordLength;
 
             // Point the next record to the record after this one
-            m_buffer->common = _reCast<decltype(m_buffer->common)>(
-                _reCast<uint8_t *>(m_buffer->common) +
+            m_buffer->common = reinterpret_cast<decltype(m_buffer->common)>(
+                reinterpret_cast<uint8_t *>(m_buffer->common) +
                 record.common.RecordLength);
 
             // Normalize the reason into a reason more easily interpreted
@@ -421,13 +421,13 @@ private:
         const PlatformFileIdDescriptor &id) noexcept {
         switch (id.Type) {
             case FILE_ID_TYPE::FileIdType:
-                return {_reCast<const uint8_t *>(&id.FileId.QuadPart),
+                return {reinterpret_cast<const uint8_t *>(&id.FileId.QuadPart),
                         sizeof(id.FileId.QuadPart)};
             case FILE_ID_TYPE::ObjectIdType:
-                return {_reCast<const uint8_t *>(&id.ObjectId),
+                return {reinterpret_cast<const uint8_t *>(&id.ObjectId),
                         sizeof(id.ObjectId)};
             case FILE_ID_TYPE::ExtendedFileIdType:
-                return {_reCast<const uint8_t *>(&id.ExtendedFileId),
+                return {reinterpret_cast<const uint8_t *>(&id.ExtendedFileId),
                         sizeof(id.ExtendedFileId)};
         }
         return {};
@@ -489,7 +489,7 @@ private:
 
         if (m_buffer->bytesRead >= sizeof(UsnType)) {
             // Grab a pointer to the "next" USN from the buffer
-            auto nextUsn = _reCast<UsnType *>(m_buffer->rawData.data());
+            auto nextUsn = reinterpret_cast<UsnType *>(m_buffer->rawData.data());
 
             // Extract the next USN into our current token
             memcpy(&(m_token->usnId), nextUsn, sizeof(m_token->usnId));
@@ -501,7 +501,7 @@ private:
                 LOGTO(UsnDetails,
                       "Found at least one record to consume, bytes read",
                       m_buffer->bytesRead);
-                m_buffer->common = _reCast<USN_RECORD_COMMON_HEADER *>(
+                m_buffer->common = reinterpret_cast<USN_RECORD_COMMON_HEADER *>(
                     &(m_buffer->rawData.data()[sizeof(UsnType)]));
                 return primeNextResult();
             }

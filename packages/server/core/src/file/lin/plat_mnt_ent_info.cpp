@@ -55,7 +55,7 @@ std::shared_ptr<MntEntInfoCache> refreshMounting() noexcept {
             continue;
         }
         MntEntInfo info{*mnt};
-        info.deviceId = _cast<decltype(info.deviceId)>(devStat.st_dev);
+        info.deviceId = static_cast<decltype(info.deviceId)>(devStat.st_dev);
         info.name = mnt->mnt_fsname;
         info.mountPath = mnt->mnt_dir;
         info.mountOptions = string::split(mnt->mnt_opts, ",");

@@ -31,7 +31,7 @@ inline void Hash<DigestLen>::__toString(Buffer &buff) const noexcept {
     char hex[DigestLen * 2];
     size_t pos = 0;
     for (auto &chr : data) {
-        auto byte = _cast<uint8_t>(chr);
+        auto byte = static_cast<uint8_t>(chr);
         hex[pos++] = HexLower[byte >> 4];
         hex[pos++] = HexLower[byte & 0x0F];
     }
@@ -51,7 +51,7 @@ inline Error Hash<DigestLen>::__fromString(Hash &hash,
 
     // Decode into a local buffer first so an invalid character leaves the
     // caller's hash untouched rather than partially overwritten.
-    auto src = _reCast<const uint8_t *>(str.data());
+    auto src = reinterpret_cast<const uint8_t *>(str.data());
     uint8_t decoded[DigestLen];
     for (size_t i = 0; i < DigestLen; ++i) {
         auto hi = HexReverse[src[i * 2]];
@@ -59,7 +59,7 @@ inline Error Hash<DigestLen>::__fromString(Hash &hash,
         if (hi == 0xFF || lo == 0xFF)
             return APERR(Ec::InvalidParam,
                          "Hex-encoded hash has an invalid character", str);
-        decoded[i] = _cast<uint8_t>((hi << 4) | lo);
+        decoded[i] = static_cast<uint8_t>((hi << 4) | lo);
     }
     std::copy(std::begin(decoded), std::end(decoded), std::begin(hash.data));
     return {};
@@ -96,7 +96,7 @@ public:
         static_assert(memory::adapter::concepts::IsInputV<In>);
         std::array<uint8_t, 64_kb> data;
         Api<Sha1Hash::DigestLen> ctx;
-        while (auto len = _cast<size_t>(in.read(data, 0)))
+        while (auto len = static_cast<size_t>(in.read(data, 0)))
             ctx.update(memory::DataView{&data.front(), len});
         return ctx.finalize();
     }
@@ -135,7 +135,7 @@ public:
         static_assert(memory::adapter::concepts::IsInputV<In>);
         std::array<uint8_t, 64_kb> data;
         Api<Sha256Hash::DigestLen> ctx;
-        while (auto len = _cast<size_t>(in.read(data, 0)))
+        while (auto len = static_cast<size_t>(in.read(data, 0)))
             ctx.update(memory::DataView{&data.front(), len});
         return ctx.finalize();
     }
@@ -174,7 +174,7 @@ public:
         static_assert(memory::adapter::concepts::IsInputV<In>);
         std::array<uint8_t, 64_kb> data;
         Api<Sha512Hash::DigestLen> ctx;
-        while (auto len = _cast<size_t>(in.read(data, 0)))
+        while (auto len = static_cast<size_t>(in.read(data, 0)))
             ctx.update(memory::DataView{&data.front(), len});
         return ctx.finalize();
     }
@@ -221,7 +221,7 @@ public:
         static_assert(memory::adapter::concepts::IsInputV<In>);
         std::array<uint8_t, 64_kb> data;
         Api<Sha224Hash::DigestLen> ctx;
-        while (auto len = _cast<size_t>(in.read(data, 0)))
+        while (auto len = static_cast<size_t>(in.read(data, 0)))
             ctx.update(memory::DataView{&data.front(), len});
         return ctx.finalize();
     }
@@ -268,7 +268,7 @@ public:
         static_assert(memory::adapter::concepts::IsInputV<In>);
         std::array<uint8_t, 64_kb> data;
         Api<Sha384Hash::DigestLen> ctx;
-        while (auto len = _cast<size_t>(in.read(data, 0)))
+        while (auto len = static_cast<size_t>(in.read(data, 0)))
             ctx.update(memory::DataView{&data.front(), len});
         return ctx.finalize();
     }

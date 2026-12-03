@@ -266,7 +266,7 @@ private:
         }
 
         explicit operator bool() const noexcept {
-            return _cast<bool>(HandleTable::get());
+            return static_cast<bool>(HandleTable::get());
         }
 
         // Renders information about the state of this slot.
@@ -291,7 +291,7 @@ private:
                     break;
                 default:
                     dev::fatality(_location, "Invalid handle state",
-                                  _cast<int>(m_state));
+                                  static_cast<int>(m_state));
                     break;
             }
 

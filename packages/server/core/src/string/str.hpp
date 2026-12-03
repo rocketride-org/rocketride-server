@@ -143,7 +143,7 @@ public:
         const AllocatorType &alloc = AllocatorType()) noexcept
         : Parent(alloc) {
         if constexpr (sizeof(ChrT) == sizeof(CharacterType))
-            assign(_reCast<const CharacterType *>(other.c_str()), other.size());
+            assign(reinterpret_cast<const CharacterType *>(other.c_str()), other.size());
         else
             __transform(StrView<ChrT>{other.c_str(), other.size()}, *this);
     }
@@ -152,7 +152,7 @@ public:
     decltype(auto) operator=(
         const std::basic_string<ChrT, TraitT, AllocT> &other) noexcept {
         if constexpr (sizeof(ChrT) == sizeof(CharacterType))
-            assign(_reCast<const CharacterType *>(other.c_str()), other.size());
+            assign(reinterpret_cast<const CharacterType *>(other.c_str()), other.size());
         else
             __transform(StrView<ChrT>{other.c_str(), other.size()}, *this);
         return *this;
@@ -164,7 +164,7 @@ public:
         const AllocatorType &alloc = AllocatorType()) noexcept
         : Parent(alloc) {
         if constexpr (sizeof(CharacterType) == sizeof(ChrT))
-            assign(_reCast<const CharacterType *>(str), len);
+            assign(reinterpret_cast<const CharacterType *>(str), len);
         else
             __transform(StrView<ChrT>{str, len}, *this);
     }
@@ -174,7 +174,7 @@ public:
     Str(const ChrT *str, const AllocatorType &alloc = AllocatorType()) noexcept
         : Parent(alloc) {
         if constexpr (sizeof(CharacterType) == sizeof(ChrT))
-            assign(_reCast<const CharacterType *>(str));
+            assign(reinterpret_cast<const CharacterType *>(str));
         else
             __transform(StrView<ChrT>{str}, *this);
     }
@@ -189,7 +189,7 @@ public:
         const AllocatorType &alloc = {}) noexcept
         : Parent(alloc) {
         if constexpr (sizeof(ChrT) == sizeof(CharacterType))
-            assign(_reCast<const CharacterType *>(str.c_str()), str.size());
+            assign(reinterpret_cast<const CharacterType *>(str.c_str()), str.size());
         else
             __transform(StrView<ChrT, CharTraits>{str}, *this);
     }
@@ -276,7 +276,7 @@ public:
         if (view.empty()) {
             clear();
         } else if constexpr (sizeof(ChrT) == sizeof(CharacterType)) {
-            assign(_reCast<const CharacterType *>(view.data()), view.size());
+            assign(reinterpret_cast<const CharacterType *>(view.data()), view.size());
         } else {
             __transform(view, *this);
         }
@@ -431,7 +431,7 @@ public:
         typename ChrT, typename TraitsT,
         typename = std::enable_if_t<sizeof(ChrT) == sizeof(CharacterType)>>
     auto &append(std::basic_string<ChrT, TraitsT> str) noexcept {
-        Parent::append(_reCast<const CharacterType *>(str.c_str()), str.size());
+        Parent::append(reinterpret_cast<const CharacterType *>(str.c_str()), str.size());
         return *this;
     }
 
@@ -472,7 +472,7 @@ public:
                                  std::is_integral_v<ChrT> &&
                                  sizeof(ChrT) == sizeof(CharacterType)>>
     auto &insert(size_t pos, const ChrT *str) noexcept {
-        Parent::insert(pos, _cast<CharacterType *>(str));
+        Parent::insert(pos, static_cast<CharacterType *>(str));
         return *this;
     }
 
@@ -675,7 +675,7 @@ public:
     template <typename ChrT>
     decltype(auto) threadLocalCast() const noexcept {
         if constexpr (sizeof(CharacterType) == sizeof(ChrT))
-            return _reCast<const ChrT *>(c_str());
+            return reinterpret_cast<const ChrT *>(c_str());
         else {
             // Use the most efficient path here, which will re-use the heap in
             // the arg and populate it directly
@@ -713,7 +713,7 @@ public:
         if constexpr (sizeof(Character) == sizeof(wchar_t))
             return {data(), size()};
         else
-            return _cast<const wchar_t *>(*this);
+            return static_cast<const wchar_t *>(*this);
     }
 
     operator StrView<CharacterType, TraitsType>() const noexcept {
@@ -723,7 +723,7 @@ public:
     template <typename ChrT = CharacterType,
               typename = std::enable_if_t<std::is_integral_v<ChrT>>>
     decltype(auto) ptr() const noexcept {
-        return _cast<const ChrT *>(*this);
+        return static_cast<const ChrT *>(*this);
     }
 
     // Boolean explicit operator
@@ -731,23 +731,23 @@ public:
 
     // Make this string lowercase
     decltype(auto) lowerCase() & noexcept {
-        for (auto &chr : *this) chr = _cast<CharacterType>(::tolower(chr));
+        for (auto &chr : *this) chr = static_cast<CharacterType>(::tolower(chr));
         return *this;
     }
 
     decltype(auto) lowerCase() && noexcept {
-        for (auto &chr : *this) chr = _cast<CharacterType>(::tolower(chr));
+        for (auto &chr : *this) chr = static_cast<CharacterType>(::tolower(chr));
         return _mv(*this);
     }
 
     // Make this string uppercase
     decltype(auto) upperCase() & noexcept {
-        for (auto &chr : *this) chr = _cast<CharacterType>(::toupper(chr));
+        for (auto &chr : *this) chr = static_cast<CharacterType>(::toupper(chr));
         return *this;
     }
 
     decltype(auto) upperCase() && noexcept {
-        for (auto &chr : *this) chr = _cast<CharacterType>(::toupper(chr));
+        for (auto &chr : *this) chr = static_cast<CharacterType>(::toupper(chr));
         return _mv(*this);
     }
 

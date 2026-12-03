@@ -168,7 +168,7 @@ public:
 
         auto oldPos = size();
         resize(size() + length);
-        std::memcpy(&at(oldPos), _reCast<const void *>(data), length);
+        std::memcpy(&at(oldPos), reinterpret_cast<const void *>(data), length);
         return *this;
     }
 
@@ -181,7 +181,7 @@ public:
                                           std::is_void_v<T>>>
     decltype(auto) append(const void *data,
                           size_t length = sizeof(T)) noexcept {
-        return append(_reCast<const uint8_t *>(data), length);
+        return append(reinterpret_cast<const uint8_t *>(data), length);
     }
 
     decltype(auto) append(DataView<const DataT> data) noexcept {
@@ -198,7 +198,7 @@ public:
     decltype(auto) castAt(size_t offset,
                           size_t expectedLength = sizeof(T)) noexcept {
         ASSERT(availAt(offset) >= expectedLength);
-        return _reCast<T *>(&at(offset));
+        return reinterpret_cast<T *>(&at(offset));
     }
 
     template <typename T = value_type,
@@ -207,7 +207,7 @@ public:
     decltype(auto) castAt(size_t offset,
                           size_t expectedLength = sizeof(T)) const noexcept {
         ASSERT(availAt(offset) >= expectedLength);
-        return _reCast<const T *>(&at(offset));
+        return reinterpret_cast<const T *>(&at(offset));
     }
 
     template <typename T = value_type,
@@ -215,7 +215,7 @@ public:
                                           std::is_void_v<T>>>
     T *tryCastAt(size_t offset, size_t expectedLength = sizeof(T)) noexcept {
         if (availAt(offset) < expectedLength) return nullptr;
-        return _reCast<T *>(&at(offset));
+        return reinterpret_cast<T *>(&at(offset));
     }
 
     template <typename T = value_type,
@@ -224,7 +224,7 @@ public:
     const T *tryCastAt(size_t offset,
                        size_t expectedLength = sizeof(T)) const noexcept {
         if (availAt(offset) < expectedLength) return nullptr;
-        return _reCast<const T *>(&at(offset));
+        return reinterpret_cast<const T *>(&at(offset));
     }
 
     template <typename T = value_type,
@@ -344,7 +344,7 @@ public:
             "Cannot cast to TextView with fundamentally different type size");
         auto slice = sliceAt(offset, length);
         return string::StrView<ChrT, TraitsT>(
-            _reCast<const ChrT *>(slice.data()), slice.size());
+            reinterpret_cast<const ChrT *>(slice.data()), slice.size());
     }
 
     template <typename Buffer>

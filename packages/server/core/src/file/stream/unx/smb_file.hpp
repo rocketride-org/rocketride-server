@@ -112,7 +112,7 @@ public:
             return pos;
         else {
             m_offset = _mv(*pos);
-            return _cast<size_t>(m_offset);
+            return static_cast<size_t>(m_offset);
         }
     }
 
@@ -165,7 +165,7 @@ public:
 
     ErrorOr<uint64_t> size() const noexcept {
         auto res = stat();
-        if (res) return _cast<uint64_t>(res->st_size);
+        if (res) return static_cast<uint64_t>(res->st_size);
         return res.ccode();
     }
 

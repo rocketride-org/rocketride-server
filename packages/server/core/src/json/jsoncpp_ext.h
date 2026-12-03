@@ -67,7 +67,7 @@ bool getStr(TextView path, Text &str) noexcept(false);
 // The const version of get key
 const Value *getKey(TextView path) const noexcept {
     Value *val;
-    if (!_constCast<Value *>(this)->getKey(path, &val, ValueType::nullValue))
+    if (!const_cast<Value *>(this)->getKey(path, &val, ValueType::nullValue))
         return nullptr;
     return val;
 }
@@ -82,7 +82,7 @@ Value *getKey(TextView path) noexcept {
 // The const version of get str
 std::optional<Text> getStr(TextView path) const noexcept(false) {
     Text str;
-    if (!_constCast<Value *>(this)->getStr(path, str)) return std::nullopt;
+    if (!const_cast<Value *>(this)->getStr(path, str)) return std::nullopt;
     return str;
 }
 

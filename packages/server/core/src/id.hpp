@@ -73,7 +73,7 @@ inline Text idNameImpl(uint64_t tagId) noexcept {
 
 template <typename TagIdT>
 Text idName(TagIdT tagId) noexcept {
-    return idNameImpl(_cast<uint64_t>(tagId));
+    return idNameImpl(static_cast<uint64_t>(tagId));
 }
 
 }  // namespace rocketride

@@ -62,7 +62,7 @@ struct PermissionSet {
 
     uint32_t id() const noexcept {
         // permissionSetId is 1-based to make it simpler for TypeScript
-        return _cast<uint32_t>(index + 1);
+        return static_cast<uint32_t>(index + 1);
     }
 
     // Ignore index when calculating identity

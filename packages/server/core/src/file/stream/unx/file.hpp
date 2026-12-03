@@ -151,7 +151,7 @@ public:
     ErrorOr<size_t> seek(uint64_t offset, int whence) const noexcept {
         auto res = ::lseek(m_hFile, offset, whence);
         if (res == -1) return APERRT(errno, "Seek offset", offset);
-        return _cast<size_t>(res);
+        return static_cast<size_t>(res);
     }
 
     ErrorOr<size_t> readAt(uint64_t offset, OutputData data) const noexcept {
@@ -159,7 +159,7 @@ public:
 
         auto res = ::pread(m_hFile, data, data.size(), offset);
         if (res == -1) return APERRT(errno, "Read offset", offset, data.size());
-        return _cast<size_t>(res);
+        return static_cast<size_t>(res);
     }
 
     ErrorOr<size_t> read(OutputData data) const noexcept {
@@ -167,7 +167,7 @@ public:
 
         auto res = ::read(m_hFile, data, data.size());
         if (res == -1) return APERRT(errno, "Read", data.size());
-        return _cast<size_t>(res);
+        return static_cast<size_t>(res);
     }
 
     Error write(InputData data) noexcept {
@@ -197,7 +197,7 @@ public:
 
     ErrorOr<uint64_t> size() const noexcept {
         auto res = stat();
-        if (res) return _cast<uint64_t>(res->st_size);
+        if (res) return static_cast<uint64_t>(res->st_size);
         return res.ccode();
     }
 

@@ -37,7 +37,7 @@ public:
         // Open searcher object for the LDAP path
         if (HRESULT hr =
                 ADsGetObject(ldapPath.ptr<WCHAR>(), IID_IDirectorySearch,
-                             _reCast<void **>(&m_searcher));
+                             reinterpret_cast<void **>(&m_searcher));
             FAILED(hr))
             APERRT_THROW(hr);
 
@@ -46,7 +46,7 @@ public:
         if (HRESULT hr = m_searcher->ExecuteSearch(
                 const_cast<LPWSTR>(filter.ptr<WCHAR>()),
                 const_cast<LPWSTR *>(attributes),
-                _cast<DWORD>(std::size(attributes)), &m_hSearch))
+                static_cast<DWORD>(std::size(attributes)), &m_hSearch))
             APERRT_THROW(hr);
     }
 

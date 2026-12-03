@@ -41,11 +41,11 @@ ErrorOr<KeyStorePtr> open(const Url &url) noexcept {
     if (url.protocol() == stream::keystorenet::Type) {
         auto keystore = std::make_shared<KeyStoreNet>();
         if (auto ccode = keystore->open(url)) return ccode;
-        return _cast<KeyStorePtr>(keystore);
+        return static_cast<KeyStorePtr>(keystore);
     } else if (url.protocol() == stream::keystorefile::Type) {
         auto keystore = std::make_shared<KeyStoreFile>();
         if (auto ccode = keystore->open(url)) return ccode;
-        return _cast<KeyStorePtr>(keystore);
+        return static_cast<KeyStorePtr>(keystore);
     } else {
         return APERR(Ec::InvalidParam, "Keystore protocol '", url.protocol(),
                      "' not supported");

@@ -90,7 +90,7 @@ inline bool searchWords(search::QueryCtx &ctx,
             default:
                 // Unhandled opcode (shouldn't be possible with compiled ops)
                 APERRL_THROW(Search, Ec::Bug, "Unhandled opcode",
-                             _cast<int>(op.opCode));
+                             static_cast<int>(op.opCode));
                 break;
         }
 
@@ -364,7 +364,7 @@ inline DocIdSet selectDocs(const WordDbRead &db,
             default:
                 // Shouldn't be possible with compiled ops
                 APERRL_THROW(Search, Ec::InvalidParam, "Invalid opcode",
-                             _cast<int>(op.opCode));
+                             static_cast<int>(op.opCode));
                 break;
         }
 

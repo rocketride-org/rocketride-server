@@ -58,7 +58,7 @@ ErrorOr<ParamTokenCtxPtr> newParamTokenCtx() noexcept {
 // and the tag, with the prefix authenticated as additional data
 ErrorOr<Buffer> encryptVersioned(const ParamTokenKey &key,
                                  InputData plaintext) noexcept {
-    if (plaintext.size() > _cast<size_t>(MaxValue<int>))
+    if (plaintext.size() > static_cast<size_t>(MaxValue<int>))
         return APERRL(Crypto, Ec::InvalidParam,
                       "Parameters are too large for a token");
 
@@ -79,31 +79,31 @@ ErrorOr<Buffer> encryptVersioned(const ParamTokenKey &key,
     OPENSSL_CHECK(EVP_EncryptInit_ex(ctx.get(), paramTokenCipher(), nullptr,
                                      nullptr, nullptr));
     OPENSSL_CHECK(EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN,
-                                      _cast<int>(ParamTokenNonceLength),
+                                      static_cast<int>(ParamTokenNonceLength),
                                       nullptr));
     OPENSSL_CHECK(EVP_EncryptInit_ex(ctx.get(), nullptr, nullptr,
                                      key.key.keyData().data(), nonce->data()));
     OPENSSL_CHECK(EVP_EncryptUpdate(ctx.get(), nullptr, &length,
                                     key.prefix.data(),
-                                    _cast<int>(prefixLength)));
+                                    static_cast<int>(prefixLength)));
 
     size_t written = 0;
     if (plaintext) {
         OPENSSL_CHECK(EVP_EncryptUpdate(ctx.get(), token.data() + bodyOffset,
                                         &length, plaintext.data(),
-                                        _cast<int>(plaintext.size())));
-        written = _cast<size_t>(length);
+                                        static_cast<int>(plaintext.size())));
+        written = static_cast<size_t>(length);
     }
 
     OPENSSL_CHECK(EVP_EncryptFinal_ex(
         ctx.get(), token.data() + bodyOffset + written, &length));
-    written += _cast<size_t>(length);
+    written += static_cast<size_t>(length);
     if (written != plaintext.size())
         return APERRL(Crypto, Ec::Bug, "Unexpected ciphertext length", written,
                       plaintext.size());
 
     OPENSSL_CHECK(EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG,
-                                      _cast<int>(ParamTokenTagLength),
+                                      static_cast<int>(ParamTokenTagLength),
                                       token.data() + bodyOffset + written));
     return token;
 }
@@ -116,7 +116,7 @@ ErrorOr<Buffer> decryptVersioned(const ParamTokenKey &key,
     const auto bodyOffset = prefixLength + ParamTokenNonceLength;
     const auto ciphertextLength =
         token.size() - bodyOffset - ParamTokenTagLength;
-    if (ciphertextLength > _cast<size_t>(MaxValue<int>))
+    if (ciphertextLength > static_cast<size_t>(MaxValue<int>))
         return APERRL(Crypto, Ec::InvalidParam, "Parameter token is too large");
 
     const auto prefix = token.slice(prefixLength);
@@ -135,23 +135,23 @@ ErrorOr<Buffer> decryptVersioned(const ParamTokenKey &key,
     OPENSSL_CHECK(EVP_DecryptInit_ex(ctx.get(), paramTokenCipher(), nullptr,
                                      nullptr, nullptr));
     OPENSSL_CHECK(EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN,
-                                      _cast<int>(ParamTokenNonceLength),
+                                      static_cast<int>(ParamTokenNonceLength),
                                       nullptr));
     OPENSSL_CHECK(EVP_DecryptInit_ex(ctx.get(), nullptr, nullptr,
                                      key.key.keyData().data(), nonce.data()));
     OPENSSL_CHECK(EVP_DecryptUpdate(ctx.get(), nullptr, &length, prefix.data(),
-                                    _cast<int>(prefix.size())));
+                                    static_cast<int>(prefix.size())));
 
     size_t written = 0;
     if (ciphertext) {
         OPENSSL_CHECK(EVP_DecryptUpdate(ctx.get(), plaintext.data(), &length,
                                         ciphertext.data(),
-                                        _cast<int>(ciphertext.size())));
-        written = _cast<size_t>(length);
+                                        static_cast<int>(ciphertext.size())));
+        written = static_cast<size_t>(length);
     }
 
     OPENSSL_CHECK(EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG,
-                                      _cast<int>(tag.size()), tag.data()));
+                                      static_cast<int>(tag.size()), tag.data()));
 
     if (EVP_DecryptFinal_ex(ctx.get(), plaintext.data() + written, &length) <=
         0) {
@@ -163,7 +163,7 @@ ErrorOr<Buffer> decryptVersioned(const ParamTokenKey &key,
                       "or damaged");
     }
 
-    written += _cast<size_t>(length);
+    written += static_cast<size_t>(length);
     plaintext.resize(written);
     return plaintext;
 }
@@ -223,7 +223,7 @@ ErrorOr<Buffer> paramTokenDecrypt(InputData token, TextView secret) noexcept {
     const auto version = token.data()[ParamTokenMagic.size()];
     if (version != ParamTokenVersion)
         return APERRL(Crypto, Ec::NotSupported,
-                      _ts("Parameter token version ", _cast<int>(version),
+                      _ts("Parameter token version ", static_cast<int>(version),
                           " is not supported"));
 
     if (!secret)

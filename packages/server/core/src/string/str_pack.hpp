@@ -138,10 +138,10 @@ private:
     static Entry *fromView(ViewType view) noexcept {
         if (!view) return nullptr;
 
-        auto data = _reCast<const unsigned char *>(view.data());
+        auto data = reinterpret_cast<const unsigned char *>(view.data());
         data -= EntryOverhead;
 
-        return _reCast<Entry *>(_constCast<unsigned char *>(data));
+        return reinterpret_cast<Entry *>(const_cast<unsigned char *>(data));
     }
 
     // Convert an entry ptr to a view

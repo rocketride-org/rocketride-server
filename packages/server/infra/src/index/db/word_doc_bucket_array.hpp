@@ -84,7 +84,7 @@ public:
             }
 
             SlistNode *docWordIdElement =
-                _reCast<SlistNode *>(m_resourseAllocator->allocate(
+                reinterpret_cast<SlistNode *>(m_resourseAllocator->allocate(
                     sizeof(SlistNode), nodeAlignment));
             docWordIdElement->data = data;
             docWordIdElement->pNext = nullptr;

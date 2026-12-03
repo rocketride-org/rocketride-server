@@ -148,10 +148,6 @@ inline T polymorphicConstCast(F &&arg) noexcept {
         const_cast<std::remove_const_t<F>>(std::forward<F>(arg)));
 }
 
-#define _cast static_cast
-#define _constCast const_cast
-#define _reCast reinterpret_cast
-#define _dynCast dynamic_cast
 #define _polyCast ::rocketride::polymorphicCast
 #define _polyPtrCast ::rocketride::polyPtrCast
 #define _polyConstCast ::rocketride::polymorphicConstCast

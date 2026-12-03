@@ -256,7 +256,7 @@ public:
     ///		The direct value
     //-----------------------------------------------------------------
     void set(const json::Value &value) noexcept {
-        _cast<json::Value &>(*this) = value;
+        static_cast<json::Value &>(*this) = value;
     }
 
     //-----------------------------------------------------------------
@@ -266,7 +266,7 @@ public:
     ///		The direct value
     //-----------------------------------------------------------------
     void set(json::Value &&value) noexcept {
-        _cast<json::Value &>(*this) = _mv(value);
+        static_cast<json::Value &>(*this) = _mv(value);
     }
 
     //-----------------------------------------------------------------

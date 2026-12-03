@@ -118,7 +118,7 @@ inline ErrorOr<MethodT *> dynamicBind(const file::Path &libPath,
     auto hLib = ::dlopen(libPath.plat(), RTLD_LAZY);
     if (!hLib) return APERR(Ec::Read, "Failed to load", libPath, ::dlerror());
 
-    auto method = _reCast<MethodT *>(::dlsym(hLib, methodName));
+    auto method = reinterpret_cast<MethodT *>(::dlsym(hLib, methodName));
     if (!method)
         return APERR(Ec::Read, "Failed to bind method", libPath, methodName,
                      ::dlerror());

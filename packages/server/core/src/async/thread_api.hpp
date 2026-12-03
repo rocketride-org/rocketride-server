@@ -102,7 +102,7 @@ private:
     // at this time we are in the spawned thread, so we can set the
     // native handle
     static decltype(auto) threadEntry(ThreadCtx *ctx) noexcept {
-        ctx->m_systemId = _reCast<SystemTid>(ctx->thread().native_handle());
+        ctx->m_systemId = reinterpret_cast<SystemTid>(ctx->thread().native_handle());
         setThisCtx(ctx);
         setName(ctx->m_systemId, ctx->name());
         return util::Guard{[&]() noexcept { ThreadApi::threadExit(); }};

@@ -79,7 +79,7 @@ inline ErrorOr<Ptr<T>> Factory::find(Location location, uint32_t requiredFlags,
                      factory->flags, requiredFlags);
 
     // Instantiate as the root type, then cast to T
-    auto factoryCallback = _reCast<Method<T>>(factory->method);
+    auto factoryCallback = reinterpret_cast<Method<T>>(factory->method);
     auto ptr = factoryCallback(
         location, typename T::FactoryArgs{std::forward<Args>(args)...});
     if (!ptr) return _mv(ptr.ccode());
@@ -102,7 +102,7 @@ inline void Factory::objectDeleter(T *instance) noexcept {
     // is enabled
     if (enabled)
         log::write(_location, "Destroying: {} ptr: {,x}", util::typeName<T>(),
-                   _reCast<uintptr_t>(instance));
+                   reinterpret_cast<uintptr_t>(instance));
 #endif
 
     delete instance;
@@ -144,7 +144,7 @@ inline Ptr<T> Factory::objectWrapper(Location location, F *instance) noexcept {
     // log if either factory log level or the types log level
     if (Log && enabled && location) {
         log::write(_location, "Instantiated: {} location: {} ptr: {,x}",
-                   util::typeName<F>(), location, _reCast<uintptr_t>(instance));
+                   util::typeName<F>(), location, reinterpret_cast<uintptr_t>(instance));
     }
 #endif
 

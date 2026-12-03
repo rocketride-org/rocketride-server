@@ -187,7 +187,7 @@ inline ErrorOr<Path> normalizePathCase(const Path &source) noexcept {
 inline ErrorOr<Path> getVolumePathName(const Path &source) noexcept {
     std::array<WCHAR, MAX_PATH + 1> name;
     if (!::GetVolumePathNameW(source.plat(), &name.front(),
-                              _cast<DWORD>(name.size())))
+                              static_cast<DWORD>(name.size())))
         return Error{::GetLastError(), _location,
                      "Failed to determine volume name for path {}", source};
     return Path{&name.front()};
@@ -205,7 +205,7 @@ inline ErrorOr<Path> getVolumeNameFromPath(
     // Now get the volume name from the mount point path
     std::array<WCHAR, MAX_PATH + 1> name;
     if (!::GetVolumeNameForVolumeMountPointW(
-            mountPointPath->plat(), &name.front(), _cast<DWORD>(name.size())))
+            mountPointPath->plat(), &name.front(), static_cast<DWORD>(name.size())))
         return Error{::GetLastError(), _location,
                      "Failed to determine volume name for path {}", source};
 
@@ -298,7 +298,7 @@ inline ErrorOr<uint64_t> getDiskClusterSize(const Path &path) noexcept {
         return APERR(::GetLastError(), "GetDiskFreeSpaceW failed", path);
 
     // Cache and return the result
-    auto diskClusterSize = _cast<uint64_t>(sectorsPerCluster * bytesPerSector);
+    auto diskClusterSize = static_cast<uint64_t>(sectorsPerCluster * bytesPerSector);
     auto writeLock = cacheLock.writeLock();
     auto inserted = cachedDiskClusterSizes.emplace(_mv(path), diskClusterSize);
     return diskClusterSize;
@@ -313,7 +313,7 @@ inline ErrorOr<uint64_t> getCompressedFileSize(const Path &path) noexcept {
     if (compressedSizeLow == INVALID_FILE_SIZE)
         return APERR(::GetLastError(), "GetCompressedFileSizeW failed", path);
 
-    return (_cast<uint64_t>(compressedSizeHigh) << 32) + compressedSizeLow;
+    return (static_cast<uint64_t>(compressedSizeHigh) << 32) + compressedSizeLow;
 }
 
 // Get on-disk size of file i.e. the actual file size aligned to the disk sector

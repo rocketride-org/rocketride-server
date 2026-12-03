@@ -76,9 +76,9 @@ Error IFilterInstance::open(Entry &entry) noexcept {
 
         // Calculate size of buffer for multipart upload
         m_azurePartSize =
-            std::max(_cast<size_t>(std::floor(_cast<double>(entry.size()) /
+            std::max(static_cast<size_t>(std::floor(static_cast<double>(entry.size()) /
                                               m_azureMaxPartNumber)),
-                     _cast<size_t>(m_azureDefaultPartSize));
+                     static_cast<size_t>(m_azureDefaultPartSize));
     }
     // Single part upload
     else {
@@ -98,7 +98,7 @@ Error IFilterInstance::open(Entry &entry) noexcept {
 //-------------------------------------------------------------------------
 Error IFilterInstance::writeTag(const TAG *pTag) noexcept {
     // Switch it to generic format so we can read the data values from it
-    const TAGS *pTagData = _reCast<const TAGS *>(pTag);
+    const TAGS *pTagData = reinterpret_cast<const TAGS *>(pTag);
 
     Error ccode = {};
 
@@ -192,7 +192,7 @@ Error IFilterInstance::processObjectStreamData(
     // Skip if object failed
     if (currentEntry->objectFailed()) return {};
 
-    const Byte *data = _cast<const Byte *>(pTag->data.data);
+    const Byte *data = static_cast<const Byte *>(pTag->data.data);
     auto dataSize = pTag->size;
 
     while (dataSize > 0) {
@@ -200,7 +200,7 @@ Error IFilterInstance::processObjectStreamData(
 
         m_targetObjectDataBuffer.append(data, copySize);
         data += copySize;
-        dataSize -= _cast<Dword>(copySize);
+        dataSize -= static_cast<Dword>(copySize);
 
         Concurrency::streams::container_buffer<memory::Data<Byte>> sbuf(
             m_targetObjectDataBuffer, std::ios_base::in);

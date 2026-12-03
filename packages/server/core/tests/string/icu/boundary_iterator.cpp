@@ -55,7 +55,7 @@ TEST_CASE("string::icu::tokenize") {
     LOG(Test, "Parsing: '{}'", *TextInput);
     size_t wordCount = 0;
     icu::BoundaryIterator<icu::BaseRules, Utf8Chr> it(
-        _cast<TextView>(TextInput));
+        static_cast<TextView>(TextInput));
     while (it.next()) {
         ++wordCount;
     }

@@ -77,7 +77,7 @@ public:
             return pos;
         else {
             m_offset = _mv(*pos);
-            return _cast<size_t>(m_offset);
+            return static_cast<size_t>(m_offset);
         }
     }
 
@@ -161,7 +161,7 @@ public:
                           "Cannot create input range on an un-opened file");
         auto ctx = mapRange(offset, size);
         if (!ctx) return ctx.ccode();
-        return InputData{_reCast<const uint8_t *>(ctx->get().data),
+        return InputData{reinterpret_cast<const uint8_t *>(ctx->get().data),
                          ctx->get().size};
     }
 
@@ -173,7 +173,7 @@ public:
                 "Attempt to map output range when file is opened for read");
         auto ctx = mapRange(offset, size);
         if (!ctx) return ctx.ccode();
-        return OutputData{_reCast<uint8_t *>(ctx->get().data), ctx->get().size};
+        return OutputData{reinterpret_cast<uint8_t *>(ctx->get().data), ctx->get().size};
     }
 
     template <Mode ModeT>

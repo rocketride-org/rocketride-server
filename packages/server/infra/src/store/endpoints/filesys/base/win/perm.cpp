@@ -190,7 +190,7 @@ Error permissions::getPermissions(
     }
     // Save permissions, so we can check for changes next time we process this
     // item
-    entry.permissions(_tj(_cast<perms::PermissionSet>(*rights)));
+    entry.permissions(_tj(static_cast<perms::PermissionSet>(*rights)));
 
     // Add the permissions and get a set number
     auto permSetId = permissions.add(_mv(*rights));

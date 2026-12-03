@@ -96,7 +96,7 @@ inline std::filesystem::path computeCrashDbDir() noexcept {
     std::filesystem::path dir;
 
     if (auto env = plat::env("ROCKETRIDE_CRASHDB_DIR")) {
-        dir = std::filesystem::path{_ts(_cast<file::Path>(env)).c_str()};
+        dir = std::filesystem::path{_ts(static_cast<file::Path>(env)).c_str()};
     } else {
         std::error_code ec;
         auto base = std::filesystem::temp_directory_path(ec);
@@ -118,7 +118,7 @@ inline std::filesystem::path computeCrashDbDir() noexcept {
         std::error_code exeEc;
         auto exe =
             std::filesystem::read_symlink("/proc/self/exe", exeEc).string();
-        auto tag = crypto::crc32({_reCast<const uint8_t *>(exe.data()),
+        auto tag = crypto::crc32({reinterpret_cast<const uint8_t *>(exe.data()),
                                   exe.size() * sizeof(exe.data()[0])});
 
         char suffix[48];
@@ -450,7 +450,7 @@ public:
         // overrides for relocated installs / CI.
         file::Path handlerPath;
         if (auto env = plat::env("ROCKETRIDE_CRASHPAD_HANDLER"))
-            handlerPath = _cast<file::Path>(env);
+            handlerPath = static_cast<file::Path>(env);
         else
             handlerPath = app::execDir() / "crashpad_handler";
 

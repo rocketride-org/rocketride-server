@@ -61,7 +61,7 @@ public:
             // Volume path names wants a path prefix, and trailing sep
             DWORD len;
             if (!::GetVolumePathNamesForVolumeNameW(
-                    path, m_names.data(), _cast<DWORD>(m_names.size()), &len)) {
+                    path, m_names.data(), static_cast<DWORD>(m_names.size()), &len)) {
                 if (::GetLastError() == ERROR_MORE_DATA) {
                     m_names.resize(len);
                     continue;
