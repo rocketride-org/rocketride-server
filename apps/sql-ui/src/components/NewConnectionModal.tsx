@@ -55,7 +55,7 @@ import type { IPipeChoice } from 'shared/components/pipe-picker';
 import {
 	DATABASE_CLASS_TYPE,
 	allowsWrite, choiceAfterListing, commitThenFinish, createRecordConnection, credentialTypeOfService, endpointFromChoice, holdsPassword, loginDraftOf, loginFromDraft,
-	newConnectionId, readConfigField, upsertSavedConnection, withoutLogin,
+	newConnectionId, readConfigField, runOneSave, upsertSavedConnection, withoutLogin,
 } from '../connect';
 import { useSqlEnv } from '../sqlEnv';
 import type { LoginDraft, SqlEndpoint, SavedSqlConnection } from '../connect';
@@ -345,6 +345,8 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 	const [config, setConfig] = useState<IFormData>(editing?.mode === 'direct' ? withoutLogin(editing.config) : {});
 	const [envKeys, setEnvKeys] = useState<string[]>([]);
 	const formRef = useRef<INodeConfigFormHandle | null>(null);
+	// Whether a pipeline save is waiting on its write (runOneSave)
+	const saveInFlight = useRef(false);
 
 	// ── Direct path: the keyring connection the node logs in with ────────────
 	// The node's credential type comes from its service definition; the
@@ -437,8 +439,12 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 
 	// ── Save paths ───────────────────────────────────────────────────────────
 
-	/** Persists the pipeline-bound record from the chosen node. */
-	const savePipeline = useCallback(async () => {
+	/**
+	 * Persists the pipeline-bound record from the chosen node. One save at a
+	 * time: Save is disabled while the write is pending, so a second click
+	 * cannot save a second record, and a refused write lets Save run again.
+	 */
+	const savePipeline = useCallback(() => runOneSave(saveInFlight, setSaving, async () => {
 		if (!chosen) {
 			// Nothing new chosen: an edited connection keeps its binding and
 			// takes the new name.
@@ -459,7 +465,7 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 			nodeId: chosen.nodeId,
 		};
 		await commitThenFinish(commit, record, { onSaved, onClose, onError: setError });
-	}, [chosen, name, editing, commit, onClose, onSaved]);
+	}), [chosen, name, editing, commit, onClose, onSaved]);
 
 	/**
 	 * Validates the configured component server-side, settles the keyring
@@ -580,7 +586,7 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 	const footer = (
 		<>
 			<Button variant="primary" onClick={handleSave} disabled={!saveReady || saving || !env.ready}>
-				{saving ? 'Validating…' : 'Save'}
+				{saving ? (path === 'pipeline' ? 'Saving…' : 'Validating…') : 'Save'}
 			</Button>
 			<Button variant="ghost" onClick={onClose} disabled={saving}>Cancel</Button>
 		</>

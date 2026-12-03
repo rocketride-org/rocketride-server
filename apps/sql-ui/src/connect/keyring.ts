@@ -672,6 +672,29 @@ export async function commitThenFinish(
 }
 
 /**
+ * Runs one editor save at a time. A Save pressed while a save is still
+ * waiting on its write does nothing, so a second click never mints a second
+ * record; a save that settles, written or refused, lets the next one run.
+ *
+ * @param inFlight - Whether a save is running, held across renders (a React ref).
+ * @param setBusy - Shows the save as running (the editor's `saving` state).
+ * @param save - The save itself.
+ * @returns True when this call ran the save; false when one was already running.
+ */
+export async function runOneSave(inFlight: { current: boolean }, setBusy: (busy: boolean) => void, save: () => Promise<void>): Promise<boolean> {
+	if (inFlight.current) return false;
+	inFlight.current = true;
+	setBusy(true);
+	try {
+		await save();
+	} finally {
+		inFlight.current = false;
+		setBusy(false);
+	}
+	return true;
+}
+
+/**
  * What the editor's connection choice becomes once the person's connections
  * are listed: a named connection still listed and allowing write stays; one
  * gone or read-only falls back to a new connection, saying which. A listing

@@ -40,7 +40,7 @@ import assert from 'node:assert/strict';
 import type { CreateCredentialParams, CredentialRecord, CredentialSummary, RocketRideClient } from 'rocketride';
 import type { DirectConnection, PipelineBoundConnection, SavedSqlConnection } from '../src/connect';
 import {
-	MOVE_BANNER_TEXT, allowsWrite, anyHoldsPassword, choiceAfterListing, claimMoves, commitThenFinish, connectionCreateParams, connectionNameFor, connectionNeed, discardedMoveMessage, holdsPassword, loginDraftOf, loginFromDraft,
+	MOVE_BANNER_TEXT, allowsWrite, anyHoldsPassword, choiceAfterListing, claimMoves, commitThenFinish, runOneSave, connectionCreateParams, connectionNameFor, connectionNeed, discardedMoveMessage, holdsPassword, loginDraftOf, loginFromDraft,
 	moveAllToConnections, moveRecordToConnection, withoutLogin,
 } from '../src/connect/keyring';
 import type { SqlKeyring } from '../src/connect/keyring';
@@ -476,6 +476,40 @@ describe('moving saved passwords into connections', () => {
 		assert.equal(await commitThenFinish(async (conn) => { written.push(conn); }, NAMED, done), true);
 		assert.deepEqual(calls, ['saved', 'closed']);
 		assert.deepEqual(written, [NAMED]);
+	});
+
+	it('ignores a second Save while the first one waits on its write, so it never saves a second record', async () => {
+		const inFlight = { current: false };
+		const busy: boolean[] = [];
+		let saves = 0;
+		let release: () => void = () => {};
+		const pending = new Promise<void>((resolve) => { release = resolve; });
+
+		// The first save waits on its write; the editor shows it running
+		const first = runOneSave(inFlight, (b) => busy.push(b), async () => { saves++; await pending; });
+		assert.deepEqual(busy, [true]);
+
+		// A second click meanwhile runs nothing
+		assert.equal(await runOneSave(inFlight, (b) => busy.push(b), async () => { saves++; }), false);
+		assert.equal(saves, 1);
+
+		// Once the write lands, the save is over
+		release();
+		assert.equal(await first, true);
+		assert.deepEqual(busy, [true, false]);
+		assert.equal(inFlight.current, false);
+	});
+
+	it('lets Save run again after a refused write', async () => {
+		const inFlight = { current: false };
+		const busy: boolean[] = [];
+		await assert.rejects(runOneSave(inFlight, (b) => busy.push(b), async () => { throw new Error('the store is unavailable'); }), /the store is unavailable/);
+		assert.deepEqual(busy, [true, false]);
+		assert.equal(inFlight.current, false);
+
+		let saves = 0;
+		assert.equal(await runOneSave(inFlight, (b) => busy.push(b), async () => { saves++; }), true);
+		assert.equal(saves, 1);
 	});
 
 	it('keeps the named connection when the listing fails, so a save never makes a duplicate in its place', () => {
