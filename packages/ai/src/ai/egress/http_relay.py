@@ -109,16 +109,19 @@ from .identity import EngineRef, Grant, Identity, IdentityError
 # client names them without importing this module); this module still offers
 # them under its own name, as its readers import them from here
 from .label import CREDENTIAL_HEADER, ENGINE_HEADER, LabelError, parse_label
+from .listing import LISTINGS, MAX_LISTING, Listing, ListingError, filter_listing
 from .rules import (
     PATH_SAFE,
     BodyShapeError,
     BodyTarget,
     RuleError,
     holds_control,
+    is_scope_pattern,
     normalized_path,
     object_path_verdict,
     path_ambiguity,
     query_pairs,
+    scope_pattern_problem,
     scopes_admit,
     usable_target,
 )
@@ -474,9 +477,9 @@ def check_request(
     header_values: Callable[[str], Sequence[str]],
     query: str = '',
     whole_list: bool = False,
-) -> None:
+) -> Optional[Listing]:
     """
-    Refuse a request the type's rules do not let through.
+    Refuse a request the type's rules do not let through; say when it is the account's listing.
 
     Args:
         ctype: The credential type.
@@ -493,6 +496,11 @@ def check_request(
             per-call node's grant, ``Grant.whole_list``): a refused target is
             then the connection's to add; else it is not one of the node's own.
 
+    Returns:
+        The type's account listing (``scopeListing``) when the request is
+        it and the grant holds a pattern: let through, judged by no rule,
+        its answer to be filtered (``listing.filter_listing``); else None.
+
     Raises:
         Refused: 400 ``bad_query`` for a query parameter whose decoded name
             or value holds a control character, on a type whose rules are
@@ -507,7 +515,7 @@ def check_request(
     # its query as sent: no rule runs, so nothing can be slipped past
     rules = ctype.rules
     if not rules.enforced:
-        return
+        return None
 
     # Step 2: the query decoded once, as every rule reads it; a control
     # character in a name or a value is refused before any rule is tried, so
@@ -545,6 +553,28 @@ def check_request(
                 f'The path holds {reason}, which a server may read another way: the {ctype.name} credential is not used for it',
             )
 
+    # Step 3b: the account's listing (scopeListing), its own request only:
+    # through for a grant holding a pattern ("*" lists every bucket), its
+    # answer filtered to what the patterns name; judged here, by no rule
+    listing = LISTINGS.get(ctype.scope_listing) if ctype.scope_listing else None
+    if listing is not None and listing.matches(method, path, pairs):
+        if targets is not None and any(
+            is_scope_pattern(target) and scope_pattern_problem(target) is None for target in targets
+        ):
+            return listing
+        # Worded by the list that holds no pattern: the connection's, or the node's own
+        if whole_list:
+            sentence = (
+                f"The {ctype.name} connection names each {listing.noun} it reaches, so the account's are not "
+                f'listed: ask its owner to add a pattern ("*" for every {listing.noun})'
+            )
+        else:
+            sentence = (
+                f"This node names each {ctype.name} {listing.noun} it reaches, so the account's are not listed: "
+                f'its configuration may name a pattern its connection holds ("*" for every {listing.noun})'
+            )
+        raise Refused(403, 'request_not_allowed', sentence)
+
     # Step 4: deny wins; an allow list must match; scopes with no allow list allow nothing
     try:
         permitted = rules.matcher(targets).permits(method, path, header_values, pairs, readings, structure)
@@ -572,6 +602,7 @@ def check_request(
         raise Refused(403, 'request_not_allowed', sentence)
     if not permitted:
         raise Refused(403, 'request_not_allowed', f'The {ctype.name} credential does not allow this request')
+    return None
 
 
 def _unique_members(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
@@ -1521,7 +1552,7 @@ def create_http_app(
             except SigningError as error:
                 return _error(403, 'unsupported_credential', f'The {provider.name} connection cannot be used: {error}')
 
-        def prepare(granted: Grant) -> Tuple[Rendered, List[Tuple[str, str]], httpx.URL, bytes]:
+        def prepare(granted: Grant) -> Tuple[Rendered, List[Tuple[str, str]], httpx.URL, bytes, Optional[Listing]]:
             """
             The request as it goes upstream on a grant, refused when the type's rules do not let it through.
 
@@ -1547,7 +1578,9 @@ def create_http_app(
                 parameters as it sent them, then the type's slots). The target goes on
                 the wire as it is (httpcore's ``target`` extension): httpx
                 would resolve a dot segment and escape characters again,
-                sending a path no rule saw (R261).
+                sending a path no rule saw (R261); and the account listing
+                the request is, its answer to be filtered, or None
+                (:func:`check_request`).
 
             Raises:
                 Refused: As the placements or the rules refuse.
@@ -1563,7 +1596,7 @@ def create_http_app(
             if query:
                 target += b'?' + query.encode('latin-1')
             judged = [('host', url.netloc.decode('ascii')), *headers]
-            check_request(
+            listing = check_request(
                 provider,
                 granted.targets,
                 request.method,
@@ -1572,7 +1605,7 @@ def create_http_app(
                 query,
                 granted.whole_list,
             )
-            return rendered, headers, url, target
+            return rendered, headers, url, target, listing
 
         # A type that trades its secret for a token: its rules first, with a
         # stand-in where the minted fields go, so a request they refuse mints
@@ -1595,9 +1628,13 @@ def create_http_app(
 
         # Step 4: the request as it goes upstream, and what the type's rules allow
         try:
-            rendered, headers, url, target = prepare(grant)
+            rendered, headers, url, target, listing = prepare(grant)
         except Refused as refused:
             return _error(refused.status, refused.code, str(refused))
+        # The account's listing is read whole to be filtered: asked for unencoded
+        if listing is not None:
+            headers = [(k, v) for k, v in headers if k.lower() != 'accept-encoding']
+            headers.append(('accept-encoding', 'identity'))
 
         # Step 5: a body the type says may name targets (its bodyTargets
         # entries that match the request, as the rules match it) is read
@@ -1801,6 +1838,35 @@ def create_http_app(
             finally:
                 await release()
 
+        async def filtered(listing: Listing, raw: List[Tuple[bytes, bytes]]) -> Response:
+            # Read whole, up to its bound and unencoded, then each entry no
+            # pattern names dropped (listing.filter_listing); its new length
+            # written. A listing that cannot be filtered is never relayed
+            try:
+                encoding = response.headers.get('content-encoding', '').strip().lower()
+                if encoding not in ('', 'identity'):
+                    raise ListingError('the answer is encoded')
+                chunks: List[bytes] = []
+                size = 0
+                async for chunk in response.aiter_raw():
+                    traffic.bytes_in += len(chunk)
+                    size += len(chunk)
+                    if size > MAX_LISTING:
+                        raise ListingError('the answer is larger than the proxy reads')
+                    chunks.append(chunk)
+                content = filter_listing(
+                    listing, b''.join(chunks), lambda name: scopes_admit(grant.targets, name, patterns=True)
+                )
+            except ListingError as error:
+                traffic.status = 502
+                return _error(502, 'listing_unreadable', f'The {provider.name} listing could not be filtered: {error}')
+            finally:
+                await release()
+            kept = [(k, v) for k, v in raw if k not in (b'content-length', b'transfer-encoding', b'content-encoding')]
+            answer = Response(content=content, status_code=200)
+            answer.raw_headers = [*kept, (b'content-length', str(len(content)).encode('ascii'))]
+            return answer
+
         try:
             tap = make_tap(
                 provider.usage,
@@ -1842,6 +1908,9 @@ def create_http_app(
                     'response_withheld',
                     f"The {provider.name} response was withheld: a header needed to read it held the connection's key",
                 )
+            # The account's listing, answered: read whole and filtered to what the grant's patterns name
+            if listing is not None and response.status_code == 200:
+                return await filtered(listing, raw)
             relayed = _RelayedResponse(body(), release, status_code=response.status_code)
             relayed.raw_headers = raw
         except BaseException:
