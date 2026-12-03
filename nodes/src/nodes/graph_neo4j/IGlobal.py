@@ -69,6 +69,13 @@ _AUTO_COMMIT_ONLY = re.compile(
 )
 
 
+# Errors that mean a schema procedure is unavailable to this server or user, so
+# a refresh falls back to bare names as start does; any other error fails it.
+_SCHEMA_FALLBACK_CODES = frozenset(
+    {'Neo.ClientError.Procedure.ProcedureNotFound', 'Neo.ClientError.Security.Forbidden'}
+)
+
+
 class IGlobal(GraphGlobalBase):
     """Neo4J-specific global connection state."""
 
@@ -243,7 +250,10 @@ class IGlobal(GraphGlobalBase):
 
     @staticmethod
     def _reflect_nodes(session, strict: bool) -> Dict[str, List[Tuple[str, str]]]:
-        """Read labels and their property types, falling back to bare labels; ``strict`` raises when neither works."""
+        """Read labels and their property types, falling back to bare labels.
+
+        ``strict`` falls back only when the procedure is unavailable and raises when neither works.
+        """
         node_props: Dict[str, List[Tuple[str, str]]] = {}
         try:
             for record in session.run('CALL db.schema.nodeTypeProperties()'):
@@ -256,7 +266,9 @@ class IGlobal(GraphGlobalBase):
                 if prop:
                     types = record.get('propertyTypes') or []
                     node_props[label].append((prop, types[0] if types else 'ANY'))
-        except Neo4jError:
+        except Neo4jError as e:
+            if strict and getattr(e, 'code', None) not in _SCHEMA_FALLBACK_CODES:
+                raise
             try:
                 for record in session.run('CALL db.labels()'):
                     label = record.get('label') or ''
@@ -269,7 +281,10 @@ class IGlobal(GraphGlobalBase):
 
     @staticmethod
     def _reflect_relationships(session, strict: bool) -> List[Dict[str, str]]:
-        """Read relationship types with endpoints, falling back to bare types; ``strict`` raises when neither works."""
+        """Read relationship types with endpoints, falling back to bare types.
+
+        ``strict`` falls back only when the procedure is unavailable and raises when neither works.
+        """
         try:
             rels = []
             for record in session.run('CALL db.schema.visualization()'):
@@ -286,7 +301,9 @@ class IGlobal(GraphGlobalBase):
                             }
                         )
             return rels
-        except Neo4jError:
+        except Neo4jError as e:
+            if strict and getattr(e, 'code', None) not in _SCHEMA_FALLBACK_CODES:
+                raise
             try:
                 return [
                     {'type': r.get('relationshipType', ''), 'start': '', 'end': ''}

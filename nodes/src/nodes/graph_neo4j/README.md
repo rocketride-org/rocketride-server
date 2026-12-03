@@ -67,6 +67,8 @@ It serves the schema reflected at start until `refresh_schema` replaces it, so
 labels and relationship types created since are invisible to it. `refresh_schema`
 takes no arguments and returns the same shape (unfiltered) plus `refreshed_at`;
 a failed reflection raises `Schema refresh failed: ...` and keeps the old schema.
+Where the schema procedures are missing or not allowed to the user, it reads
+bare labels and relationship types instead, as the reflection at start does.
 `execute` requires a non-empty raw `query`, accepts an optional object `params`
 whose values bind to `$name` placeholders, and returns `{rows, affected_rows}`;
 it raises an error while direct execution is disabled. `dialect` accepts no

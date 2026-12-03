@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import importlib.util
 import sys
-import threading
 import types
 
 from contextlib import contextmanager
@@ -329,7 +328,6 @@ class _FakeGlobal(_glb_mod.IGlobal):
         self.driver = driver
         self.database = database
         self.graph_schema = {'nodes': {}, 'relationships': []}
-        self._refresh_lock = threading.Lock()
 
 
 def _settings(**overrides):
@@ -591,14 +589,22 @@ def test_get_schema_filters_by_label():
     assert out['database'] == 'neo4j'
 
 
-def test_refresh_schema_raises_when_no_label_query_works_and_keeps_the_cache():
-    glb = _FakeGlobal(_FakeDriver(raise_error=_StubNeo4jError('procedure not found')))
-    glb.graph_schema = {'nodes': {'Person': []}, 'relationships': []}
-    inst = _instance(glb)
+def test_a_strict_reflection_raises_on_a_timeout_instead_of_falling_back_to_bare_names():
+    err = _StubNeo4jError('The transaction has been terminated (timeout)')
+    err.code = 'Neo.ClientError.Transaction.TransactionTimedOut'
 
-    with pytest.raises(RuntimeError, match='Schema refresh failed: procedure not found'):
-        inst.refresh_schema({})
-    assert inst.get_schema({})['labels'] == ['Person']
+    def run(query):
+        if 'db.schema.' in query:
+            raise err
+        return [{'label': 'Person', 'relationshipType': 'WORKS_AT'}]
+
+    session = types.SimpleNamespace(run=run)
+    assert _glb_mod.IGlobal._reflect_nodes(session, False) == {'Person': []}
+    for reflect in (_glb_mod.IGlobal._reflect_nodes, _glb_mod.IGlobal._reflect_relationships):
+        with pytest.raises(_StubNeo4jError, match='timeout'):
+            reflect(session, True)
+    err.code = 'Neo.ClientError.Procedure.ProcedureNotFound'
+    assert _glb_mod.IGlobal._reflect_nodes(session, True) == {'Person': []}
 
 
 def test_get_schema_unknown_label_returns_error():
