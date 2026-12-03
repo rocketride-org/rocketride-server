@@ -140,7 +140,7 @@ inline ErrorOr<string::Str<ChrT, TraitsT, AllocT>> fetchString(
     string::Str<ChrT, TraitsT, AllocT> str(allocator);
     str.resize(length);
     auto sizeRead = stream.read(
-        {_reCast<uint8_t *>(_constCast<ChrT *>(str.c_str())), length});
+        {reinterpret_cast<uint8_t *>(const_cast<ChrT *>(str.c_str())), length});
     if (sizeRead.check()) return sizeRead.ccode();
 
     // Check for truncated characters

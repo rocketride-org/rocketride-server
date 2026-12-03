@@ -27,14 +27,14 @@ namespace rocketride::string::unicode {
 
 // Byte order marks
 _const auto Utf16LeBomAsUtf8 = "\xFF\xFE"_tv;
-_const auto Utf16LeBom = _cast<Utf16Chr>(0xFEFF);
+_const auto Utf16LeBom = static_cast<Utf16Chr>(0xFEFF);
 _const auto Utf16BeBomAsUtf8 = "\xFE\xFF"_tv;
-_const auto Utf16BeBom = _cast<Utf16Chr>(0xFFFE);
+_const auto Utf16BeBom = static_cast<Utf16Chr>(0xFFFE);
 
 _const auto Utf32LeBomAsUtf8 = "\xFF\xFE\x00\x00"_tv;
-_const auto Utf32LeBom = _cast<Utf32Chr>(0x0000FEFF);
+_const auto Utf32LeBom = static_cast<Utf32Chr>(0x0000FEFF);
 _const auto Utf32BeBomAsUtf8 = "\x00\x00\xFE\xFF"_tv;
-_const auto Utf32BeBom = _cast<Utf32Chr>(0xFFFE0000);
+_const auto Utf32BeBom = static_cast<Utf32Chr>(0xFFFE0000);
 
 _const auto Utf8Bom = "\xEF\xBB\xBF"_tv;
 

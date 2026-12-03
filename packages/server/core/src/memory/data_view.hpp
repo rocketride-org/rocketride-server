@@ -76,7 +76,7 @@ public:
     template <typename Iter>
     DataView(Iter beg, Iter end) noexcept {
         m_size = std::distance(beg, end);
-        if (m_size) m_data = _reCast<DataT *>(&(*beg));
+        if (m_size) m_data = reinterpret_cast<DataT *>(&(*beg));
     }
 
     // Construct from immutable container
@@ -85,7 +85,7 @@ public:
         static_assert(
             sizeof(DataT) == sizeof(typename T::value_type),
             "Cannot construct view from fundamentally different type sizes");
-        if (!data.empty()) m_data = _reCast<DataT *>(&data.front());
+        if (!data.empty()) m_data = reinterpret_cast<DataT *>(&data.front());
         m_size = size.value_or<size_t>(data.size());
         ASSERT(m_size <= data.size());
     }
@@ -96,7 +96,7 @@ public:
         static_assert(
             sizeof(DataT) == sizeof(typename T::value_type),
             "Cannot construct view from fundamentally different type sizes");
-        if (!data.empty()) m_data = _reCast<DataT *>(&data.front());
+        if (!data.empty()) m_data = reinterpret_cast<DataT *>(&data.front());
         m_size = size.value_or<size_t>(data.size());
     }
 
@@ -106,14 +106,14 @@ public:
         static_assert(
             sizeof(DataT) == sizeof(T),
             "Cannot construct view from fundamentally different type sizes");
-        m_data = _reCast<DataT *>(&data[0]);
+        m_data = reinterpret_cast<DataT *>(&data[0]);
         m_size = N;
     }
 
     template <typename T, typename = std::enable_if_t<std::is_void_v<T>>>
     DataView(T *data, size_t size) noexcept {
         ASSERT(data);
-        m_data = _reCast<DataType *>(data);
+        m_data = reinterpret_cast<DataType *>(data);
         m_size = size;
     }
 
@@ -394,10 +394,10 @@ public:
             return T{&at(offset, len), len};
         } else if constexpr (IsConst) {
             auto len = expectedLength.value_or(sizeof(T));
-            return _reCast<const T *>(&at(offset, len));
+            return reinterpret_cast<const T *>(&at(offset, len));
         } else {
             auto len = expectedLength.value_or(sizeof(T));
-            return _reCast<T *>(&at(offset, len));
+            return reinterpret_cast<T *>(&at(offset, len));
         }
     }
 
@@ -405,7 +405,7 @@ public:
               typename = std::enable_if_t<std::is_standard_layout_v<T>>>
     decltype(auto) castAt(size_t offset,
                           std::optional<size_t> expectedLength = {}) const noexcept {
-        return _reCast<const T *>(&at(offset, expectedLength));
+        return reinterpret_cast<const T *>(&at(offset, expectedLength));
     }
 
     template <typename T = DataType>
@@ -483,7 +483,7 @@ struct std::hash<::rocketride::memory::DataView<DataT>> {
     size_t operator()(
         const ::rocketride::memory::DataView<DataT> &view) const noexcept {
         // Cast to uint8_t string view for hashing
-        auto strView = _cast<::rocketride::string::StrView<uint8_t>>(view);
+        auto strView = static_cast<::rocketride::string::StrView<uint8_t>>(view);
 
         // Custom hash implementation since
         // std::hash<std::basic_string_view<uint8_t>> is not provided by the

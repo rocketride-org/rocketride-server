@@ -427,7 +427,7 @@ Error IFilterInstance::writeIdsToBuffer(bool clearDocIds) noexcept {
     if (m_wordIds.empty()) return {};
 
     // Create data view into current doc structure vector
-    auto data = InputData{_reCast<const uint8_t *>(m_wordIds.data()),
+    auto data = InputData{reinterpret_cast<const uint8_t *>(m_wordIds.data()),
                           m_wordIds.size() * sizeof(WordId)};
 
     // Write it to the overflow buffer

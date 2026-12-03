@@ -290,7 +290,7 @@ Error IServiceEndpoint::buildGlobalPipe() noexcept {
                                         [this] { pipeStackIndex = -1; }};
 
         // And then begin the global filters
-        for (; _cast<size_t>(pipeStackIndex) < m_globalStack.size();
+        for (; static_cast<size_t>(pipeStackIndex) < m_globalStack.size();
              ++pipeStackIndex) {
             auto global = m_globalStack[pipeStackIndex];
 

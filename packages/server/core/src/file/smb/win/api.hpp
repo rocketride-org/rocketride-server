@@ -68,7 +68,7 @@ inline ErrorOr<std::vector<MountCtx>> mount(const Share &share) noexcept {
         Utf16 user = share.username;
         NETRESOURCEW resource = {};
         resource.dwType = RESOURCETYPE_DISK;
-        resource.lpRemoteName = _constCast<Utf16Chr *>(uncPath.c_str());
+        resource.lpRemoteName = const_cast<Utf16Chr *>(uncPath.c_str());
 
         if (share.username)
             LOG(Smb, "Opening SMB share", uncPath, "as", share.username);
@@ -161,7 +161,7 @@ inline ErrorOr<std::vector<Text>> enumShares(const Share &share,
     Utf16 user = share.username;
     NETRESOURCEW nr = {};
     nr.dwType = RESOURCETYPE_ANY;
-    nr.lpRemoteName = _constCast<Utf16Chr *>(uncPath.c_str());
+    nr.lpRemoteName = const_cast<Utf16Chr *>(uncPath.c_str());
 
     if (share.username)
         LOG(Smb, "Opening SMB server", uncPath, "as", share.username);
@@ -200,7 +200,7 @@ inline ErrorOr<std::vector<Text>> enumShares(const Share &share,
 
     // Go get the share
     do {
-        DWORD cEntries = _cast<DWORD>(-1);
+        DWORD cEntries = static_cast<DWORD>(-1);
         DWORD cbBuffer;
         NETRESOURCEW *pNet = (NETRESOURCEW *)buffer;
 

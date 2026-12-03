@@ -123,7 +123,7 @@ private:
     //-----------------------------------------------------------------
     ErrorOr<Path> processPath(PATH_PROCESSING_TYPE type,
                               const Path &path) noexcept {
-        return path.subpth(_cast<uint32_t>(type));
+        return path.subpth(static_cast<uint32_t>(type));
     }
 
     //-----------------------------------------------------------------

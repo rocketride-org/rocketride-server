@@ -93,7 +93,7 @@ public:
                 // create data view to fill the buffer either with compressed or
                 // uncompressed ids
                 auto outView =
-                    OutputData{_reCast<uint8_t *>(buffer), size * sizeof(Type)};
+                    OutputData{reinterpret_cast<uint8_t *>(buffer), size * sizeof(Type)};
 
                 auto guard = mutex->lock();
 

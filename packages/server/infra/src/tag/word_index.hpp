@@ -84,11 +84,11 @@ struct WordIndex {
     auto __validate() const noexcept(false) { hdr.__validate(); }
 
     operator InputData() const noexcept {
-        return {_reCast<const uint8_t *>(this), sizeof(WordIndex)};
+        return {reinterpret_cast<const uint8_t *>(this), sizeof(WordIndex)};
     }
 
     operator OutputData() noexcept {
-        return {_reCast<uint8_t *>(this), sizeof(WordIndex)};
+        return {reinterpret_cast<uint8_t *>(this), sizeof(WordIndex)};
     }
 
     template <typename Buffer>

@@ -35,7 +35,7 @@ template <typename T>
 inline ::utility::string_t toStr(T &&arg) noexcept {
     if constexpr (traits::IsSameTypeV<T, Text>)
 #if ROCKETRIDE_PLAT_WIN
-        return ::utility::string_t{_cast<const wchar_t *>(arg)};
+        return ::utility::string_t{static_cast<const wchar_t *>(arg)};
 #else
         return ::utility::string_t{arg.c_str()};
 #endif

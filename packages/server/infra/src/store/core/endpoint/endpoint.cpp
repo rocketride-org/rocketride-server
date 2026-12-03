@@ -369,7 +369,7 @@ Error IServiceEndpoint::insertFilter(const Text &filterName,
     filter.connConfig = filterConfig;
 
     // Ensure pipeStack is valid and insert the filter at the specified index
-    if (pipeStackIndex < 0 || _cast<size_t>(pipeStackIndex) > pipeStack.size())
+    if (pipeStackIndex < 0 || static_cast<size_t>(pipeStackIndex) > pipeStack.size())
         throw APERR(Ec::OutOfRange, "Invalid pipe stack index");
 
     // Insert the filter at the current index

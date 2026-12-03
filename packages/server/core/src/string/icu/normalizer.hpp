@@ -71,7 +71,7 @@ public:
               typename AllocT = std::allocator<ChrT>>
     auto normalize(const Str<ChrT, TraitsT> &text,
                    const AllocT &alloc = {}) const noexcept {
-        return normalize(_cast<StrView<ChrT, TraitsT>>(text), alloc);
+        return normalize(static_cast<StrView<ChrT, TraitsT>>(text), alloc);
     }
 
     template <typename ChrT, typename TraitsT = Case<ChrT>>
@@ -96,7 +96,7 @@ public:
 
     template <typename ChrT, typename TraitsT = Case<ChrT>>
     auto isNormalized(const Str<ChrT, TraitsT> &text) const noexcept {
-        return isNormalized(_cast<StrView<ChrT, TraitsT>>(text));
+        return isNormalized(static_cast<StrView<ChrT, TraitsT>>(text));
     }
 
 protected:
@@ -155,7 +155,7 @@ template <typename ChrT, typename TraitsT = Case<ChrT>,
 auto normalize(const Str<ChrT, TraitsT> &text,
                NormalizationForm form = Normalizer::DefaultForm,
                const AllocT &alloc = {}) noexcept {
-    return normalize(_cast<StrView<ChrT, TraitsT>>(text), form, alloc);
+    return normalize(static_cast<StrView<ChrT, TraitsT>>(text), form, alloc);
 }
 
 template <typename ChrT, typename TraitsT = Case<ChrT>>
@@ -169,7 +169,7 @@ bool isNormalized(StrView<ChrT, TraitsT> text,
 template <typename ChrT, typename TraitsT = Case<ChrT>>
 auto isNormalized(const Str<ChrT, TraitsT> &text,
                   NormalizationForm form = Normalizer::DefaultForm) noexcept {
-    return isNormalized(_cast<StrView<ChrT, TraitsT>>(text), form);
+    return isNormalized(static_cast<StrView<ChrT, TraitsT>>(text), form);
 }
 
 }  // namespace rocketride::string::icu

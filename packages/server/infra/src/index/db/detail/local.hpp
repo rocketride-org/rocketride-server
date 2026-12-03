@@ -369,7 +369,7 @@ private:
             m_hdrData.emplace(*m_stream.mapInputRange(loadFrom, loadSize));
 
             // Just cast it should be populated
-            auto hdr = _reCast<tag::WordIndex *>(m_hdrData->allocate(hdrSize));
+            auto hdr = reinterpret_cast<tag::WordIndex *>(m_hdrData->allocate(hdrSize));
 
             // Sanity check
             hdr->__validate();

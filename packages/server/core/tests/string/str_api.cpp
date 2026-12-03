@@ -278,17 +278,17 @@ TEST_CASE("string::api") {
     SECTION("Character type tests") {
         for (char ch = 0; ch < MaxValue<char>; ++ch) {
             REQUIRE(string::isAscii(ch) == isascii(ch));
-            REQUIRE(string::isSpace(ch) == _cast<bool>(std::isspace(ch)));
+            REQUIRE(string::isSpace(ch) == static_cast<bool>(std::isspace(ch)));
             REQUIRE(string::isNumeric(ch, false) ==
-                    _cast<bool>(std::isdigit(ch)));
+                    static_cast<bool>(std::isdigit(ch)));
             REQUIRE(string::isNumeric(ch, true) ==
-                    _cast<bool>(std::isxdigit(ch)));
+                    static_cast<bool>(std::isxdigit(ch)));
         }
     }
 
     SECTION("isSpace (Unicode)") {
         REQUIRE_FALSE(string::isSpace(
-            _cast<char>(0xA0)));  // Accented lower-case a in extended ASCII
+            static_cast<char>(0xA0)));  // Accented lower-case a in extended ASCII
         REQUIRE(string::isSpace(0x00A0));        // Non-breaking space (UTF-16)
         REQUIRE(string::isSpace(0x000000A0));    // Non-breaking space (UTF-32)
         REQUIRE_FALSE(string::isSpace(0x00AE));  // Registered trademark symbol

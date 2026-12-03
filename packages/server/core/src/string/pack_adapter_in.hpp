@@ -45,21 +45,21 @@ inline PackAdapter<BackingT> &PackAdapter<BackingT>::operator<<(
         __toString(std::forward<Input>(input), *this);
     else if constexpr (std::is_convertible_v<Input, char_type> &&
                        sizeof(char_type) == sizeof(Input))
-        write(_cast<char_type>(input));
+        write(static_cast<char_type>(input));
     else if constexpr (InputTraits::IsClassString) {
         if constexpr (sizeof(char_type) == sizeof(char) &&
                           InputTraits::IsUtf8String ||
                       InputTraits::IsUtf8Chr) {
             if constexpr (InputTraits::IsChar)
-                write(_cast<char_type>(input));
+                write(static_cast<char_type>(input));
             else if constexpr (traits::IsStrV<Input> ||
                                traits::IsStrViewV<Input> ||
                                InputTraits::IsStdString ||
                                InputTraits::IsStdStringView)
-                write({_cast<const char_type *>(input.data()), input.size()});
+                write({static_cast<const char_type *>(input.data()), input.size()});
             else if constexpr (InputTraits::IsUtf8StringPtr ||
                                std::is_convertible_v<Input, const char *>)
-                write(_cast<const char *>(input));
+                write(static_cast<const char *>(input));
             else
                 static_assert(
                     sizeof(Input) == 0,
@@ -69,7 +69,7 @@ inline PackAdapter<BackingT> &PackAdapter<BackingT>::operator<<(
         else if constexpr (InputTraits::IsUtf16String)
             write(_tr<Text>(input));
         else if constexpr (std::is_convertible_v<Input, const char *>)
-            write(_cast<const char *>(input));
+            write(static_cast<const char *>(input));
         else
             static_assert(
                 sizeof(Input) == 0,

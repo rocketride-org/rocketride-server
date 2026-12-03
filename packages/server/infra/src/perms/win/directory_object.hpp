@@ -36,7 +36,7 @@ public:
         const auto ldapPath = string::format("LDAP://<SID={}>", sid);
         if (HRESULT hr =
                 ADsGetObject(ldapPath.ptr<WCHAR>(), IID_IDirectoryObject,
-                             _reCast<void **>(&m_object));
+                             reinterpret_cast<void **>(&m_object));
             FAILED(hr))
             APERRT_THROW(hr);
     }
@@ -82,7 +82,7 @@ protected:
     void open(const Utf16View &dn) noexcept(false) {
         const Utf16 ldapPath = L"LDAP://" + dn;
         if (HRESULT hr = ADsGetObject(ldapPath, IID_IDirectoryObject,
-                                      _reCast<void **>(&m_object));
+                                      reinterpret_cast<void **>(&m_object));
             FAILED(hr))
             APERRT_THROW(hr);
     }

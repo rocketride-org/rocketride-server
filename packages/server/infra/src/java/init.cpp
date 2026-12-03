@@ -88,7 +88,7 @@ void processArguments(JNIEnv *env, jobject ins, jobjectArray args) {
     std::vector<Text> execArgs;
     for (auto index = 0; index < env->GetArrayLength(args); index++) {
         // Get the object
-        auto obj = env->GetObjectArrayElement(args, _cast<jsize>(index));
+        auto obj = env->GetObjectArrayElement(args, static_cast<jsize>(index));
 
         // Get the text from it
         Text arg = jni.jCast<Text>(obj);
@@ -113,9 +113,9 @@ void debugRegisterCallbacks() noexcept(false) {
 
     // Register native callbacks
     JNINativeMethod nativeMethodTable[] = {
-        {_constCast<char *>("processArguments"),
-         _constCast<char *>("([Ljava/lang/String;)V"),
-         _reCast<void *>(processArguments)}
+        {const_cast<char *>("processArguments"),
+         const_cast<char *>("([Ljava/lang/String;)V"),
+         reinterpret_cast<void *>(processArguments)}
 
     };
 
@@ -300,7 +300,7 @@ void initJvm() noexcept(false) {
     // because of exit's [[noreturn]] attribute, so typedef the C functions
     using jvmVfprintf = int (*)(FILE *, const char *, va_list);
     addOption("vfprintf",
-              _reCast<void *>(_cast<jvmVfprintf>(
+              reinterpret_cast<void *>(static_cast<jvmVfprintf>(
                   [](FILE *fp, const char *format, va_list args) noexcept {
                       char buffer[1_kb] = {'\0'};
                       auto retval =
@@ -310,7 +310,7 @@ void initJvm() noexcept(false) {
                   })));
 
     using jvmAbort = void (*)(void);
-    addOption("abort", _reCast<void *>(_cast<jvmAbort>([]() noexcept {
+    addOption("abort", reinterpret_cast<void *>(static_cast<jvmAbort>([]() noexcept {
                   const auto reason = string::format(
                       "JVM called abort on thread {}", async::threadId());
                   java::onJvmCrash(reason);
@@ -318,7 +318,7 @@ void initJvm() noexcept(false) {
               })));
 
     using jvmExit = void (*)(int);
-    addOption("exit", _reCast<void *>(_cast<jvmExit>([](int status) noexcept {
+    addOption("exit", reinterpret_cast<void *>(static_cast<jvmExit>([](int status) noexcept {
                   const auto reason = string::format(
                       "JVM called exit with status {} on thread {}", status,
                       async::threadId());
@@ -348,7 +348,7 @@ void initJvm() noexcept(false) {
     // Code, it continues on without stopping.
 
     if (auto result =
-            ::JNI_CreateJavaVM(&g_jvm, _reCast<void **>(&g_env), &vg_args);
+            ::JNI_CreateJavaVM(&g_jvm, reinterpret_cast<void **>(&g_env), &vg_args);
         result != JNI_OK) {
         g_jvm = nullptr;
         APERR_THROW(Ec::Java, "Failed to initialize JVM",
@@ -433,13 +433,13 @@ JNIEnv *initThread(bool detachable = false) noexcept(false) {
     // thread or normal thread
     if (detachable) {
         if (auto result =
-                g_jvm->AttachCurrentThread(_reCast<void **>(&env), nullptr);
+                g_jvm->AttachCurrentThread(reinterpret_cast<void **>(&env), nullptr);
             result != JNI_OK)
             APERR_THROW(Ec::Java, "Failed to attach thread to JVM",
                         renderJniError(result));
     } else {
         if (auto result = g_jvm->AttachCurrentThreadAsDaemon(
-                _reCast<void **>(&env), nullptr);
+                reinterpret_cast<void **>(&env), nullptr);
             result != JNI_OK)
             APERR_THROW(Ec::Java, "Failed to attach thread to JVM",
                         renderJniError(result));

@@ -676,7 +676,7 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
 
         // The name of this field is the end of the reference
         // everything after the last .
-        if (info->name != fieldName) _constCast<Text &>(info->name) = fieldName;
+        if (info->name != fieldName) const_cast<Text &>(info->name) = fieldName;
 
         return *info;
     };
@@ -1024,7 +1024,7 @@ ErrorOr<IServices::ServiceSchema> IServices::getField(
         localfcn(json::Value & fieldInfo)->ErrorOr<IServices::ServiceSchema> {
         IServices::ServiceSchema info{
             fieldInfo.isMember("section")
-                ? _cast<TextView>(fieldInfo.lookup<Text>("section"))
+                ? static_cast<TextView>(fieldInfo.lookup<Text>("section"))
                 : fieldName};
 
         // Setup the subsection name

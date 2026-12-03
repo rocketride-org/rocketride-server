@@ -32,7 +32,7 @@ _const auto MountBufferLength{1024_b};
 // Obtain removable drive information given a path.
 ErrorOr<bool> getMountInfo(const Path &path, wchar_t *const buffer,
                            size_t bufferLength) noexcept {
-    if (GetVolumePathNameW(path.str(), buffer, _cast<DWORD>(bufferLength)) ==
+    if (GetVolumePathNameW(path.str(), buffer, static_cast<DWORD>(bufferLength)) ==
         0) {
         auto result = APERR(::GetLastError(), "Failed to obtain volume name");
         LOG(File, result, path, bufferLength);

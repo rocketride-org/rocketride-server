@@ -392,7 +392,7 @@ public:
 
                     // If this is not it, skip it
                     if (arrayItem.asInt() ==
-                        _cast<int>(py::cast<py::int_>(item)))
+                        static_cast<int>(py::cast<py::int_>(item)))
                         return true;
                 }
 

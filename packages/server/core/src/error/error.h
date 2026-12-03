@@ -67,7 +67,7 @@ public:
         makeChain(_mv(errorCode));
     }
 
-    bool isSet() const noexcept { return _cast<bool>(m_code); }
+    bool isSet() const noexcept { return static_cast<bool>(m_code); }
 
     explicit operator bool() const noexcept { return isSet(); }
 
@@ -83,7 +83,7 @@ public:
     int plat() const noexcept { return m_code.value(); }
     template <typename T>
     T codeAs() const noexcept {
-        return _cast<T>(plat());
+        return static_cast<T>(plat());
     }
 
     template <typename ErrC>

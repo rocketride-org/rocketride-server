@@ -118,7 +118,7 @@ public:
                 // formatting of this object will itself fail
                 APERRL_THROW(Search, Ec::InvalidParam,
                              "Unhandled search operator type",
-                             _cast<int>(opCode));
+                             static_cast<int>(opCode));
                 break;
         }
     }

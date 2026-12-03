@@ -798,7 +798,7 @@ public:
 
             // Expected approximate number of comparisons as '2n log(n)' is
             // avarage for quicksort
-            size_t cmpCount = _cast<size_t>(2 * values.size() *
+            size_t cmpCount = static_cast<size_t>(2 * values.size() *
                                             std::log2(values.size())),
                    cmp = 0,  // current number of comparisons
                 val = 0;     // approximate number of sorted entries
@@ -817,13 +817,13 @@ public:
                 if (val < values.size() - 1) {
                     // Calculate the next approximate number of sorted entries
                     size_t nextVal =
-                        std::min(_cast<size_t>(_cast<double>(cmp) / cmpCount *
+                        std::min(static_cast<size_t>(static_cast<double>(cmp) / cmpCount *
                                                values.size()),
                                  values.size() - 1);
                     // Update progress if number of sorder values increased
                     if (nextVal > val) {
-                        uint64_t nextSize = _cast<uint64_t>(
-                            _cast<double>(nextVal) / values.size() * totalSize);
+                        uint64_t nextSize = static_cast<uint64_t>(
+                            static_cast<double>(nextVal) / values.size() * totalSize);
 
                         MONITOR(addCompleted, nextVal - val, nextSize - size);
 

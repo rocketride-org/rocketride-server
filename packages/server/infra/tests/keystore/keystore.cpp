@@ -313,7 +313,7 @@ void runKeyStoreServiceTests(TextView keystoreName) {
 
 TEST_CASE("keystore/net", "[.]") {
     REQUIRE(optKeyStoreNetUrl);
-    runKeyStoreTests<KeyStoreNet>(_cast<TextView>(optKeyStoreNetUrl));
+    runKeyStoreTests<KeyStoreNet>(static_cast<TextView>(optKeyStoreNetUrl));
 }
 
 TEST_CASE("keystore/file") {
@@ -322,7 +322,7 @@ TEST_CASE("keystore/file") {
 
 TEST_CASE("keystoreservice/net", "[.]") {
     REQUIRE(optKeyStoreNetUrl);
-    runKeyStoreServiceTests<KeyStoreNet>(_cast<TextView>(optKeyStoreNetUrl));
+    runKeyStoreServiceTests<KeyStoreNet>(static_cast<TextView>(optKeyStoreNetUrl));
 }
 
 TEST_CASE("keystoreservice/file") {

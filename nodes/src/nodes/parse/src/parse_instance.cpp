@@ -478,7 +478,7 @@ Error IFilterInstance::pumpTikaCallbacks() noexcept {
                         pybind11::bytes streamData("");
                         if (imageData.binaryData.size() > 0) {
                             streamData = pybind11::bytes(
-                                _reCast<const char *>(
+                                reinterpret_cast<const char *>(
                                     imageData.binaryData.data()),
                                 imageData.binaryData.size());
                         }
@@ -496,7 +496,7 @@ Error IFilterInstance::pumpTikaCallbacks() noexcept {
                         pybind11::bytes streamData("");
                         if (audioData.binaryData.size() > 0) {
                             streamData = pybind11::bytes(
-                                _reCast<const char *>(
+                                reinterpret_cast<const char *>(
                                     audioData.binaryData.data()),
                                 audioData.binaryData.size());
                         }
@@ -514,7 +514,7 @@ Error IFilterInstance::pumpTikaCallbacks() noexcept {
                         pybind11::bytes streamData("");
                         if (videoData.binaryData.size() > 0) {
                             streamData = pybind11::bytes(
-                                _reCast<const char *>(
+                                reinterpret_cast<const char *>(
                                     videoData.binaryData.data()),
                                 videoData.binaryData.size());
                         }

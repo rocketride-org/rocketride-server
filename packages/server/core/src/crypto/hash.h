@@ -39,10 +39,10 @@ struct Hash {
     template <typename Buffer>
     static Error __fromString(Hash& hash, const Buffer& buff) noexcept;
 
-    operator uint8_t*() noexcept { return _cast<uint8_t*>(&data.front()); }
+    operator uint8_t*() noexcept { return static_cast<uint8_t*>(&data.front()); }
 
     operator const uint8_t*() const noexcept {
-        return _cast<const uint8_t*>(&data.front());
+        return static_cast<const uint8_t*>(&data.front());
     }
 
     bool operator==(const Hash& other) const noexcept {

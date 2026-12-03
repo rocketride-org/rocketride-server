@@ -29,7 +29,7 @@ namespace rocketride::plat {
 inline Text hostName() noexcept {
     std::array<WCHAR, MAX_COMPUTERNAME_LENGTH + 1> name;
 
-    auto size = _cast<DWORD>(name.size());
+    auto size = static_cast<DWORD>(name.size());
     ASSERTD(::GetComputerNameW(&name.front(), &size));
 
     return Text{&name.front()};
@@ -136,7 +136,7 @@ inline ErrorOr<uint32_t> fileVersion(const file::Path &path) noexcept {
     if (!::VerQueryValueW(versionInfo, L"\\", &buffer, &bufferLength))
         return APERR(::GetLastError(), "VerQueryValue in getFileVersion", path);
 
-    return _reCast<VS_FIXEDFILEINFO *>(buffer)->dwProductVersionMS;
+    return reinterpret_cast<VS_FIXEDFILEINFO *>(buffer)->dwProductVersionMS;
 }
 
 inline TextView architecture() noexcept {
@@ -195,7 +195,7 @@ inline ErrorOr<DiskUtilization> diskUtilization(
     CComPtr<IWbemLocator> wbemLocator;
     if (auto hr = ::CoCreateInstance(CLSID_WbemLocator, 0, CLSCTX_INPROC_SERVER,
                                      IID_IWbemLocator,
-                                     _reCast<LPVOID *>(&wbemLocator));
+                                     reinterpret_cast<LPVOID *>(&wbemLocator));
         FAILED(hr))
         return APERR(hr, "CoCreateInstance(CLSID_WbemLocator)");
 
@@ -254,7 +254,7 @@ inline ErrorOr<DiskUtilization> diskUtilization(
         Text name;
         _using(auto nameProp = getProperty(L"Name")) {
             if (nameProp)
-                name = _cast<bstr_t>(*nameProp);
+                name = static_cast<bstr_t>(*nameProp);
             else
                 return nameProp.ccode();
         }
@@ -263,7 +263,7 @@ inline ErrorOr<DiskUtilization> diskUtilization(
         int percentIdleTime = {};
         _using(auto pitProp = getProperty(L"PercentIdleTime")) {
             if (pitProp)
-                percentIdleTime = _nc<int>(_cast<uint64_t>(*pitProp));
+                percentIdleTime = _nc<int>(static_cast<uint64_t>(*pitProp));
             else
                 return pitProp.ccode();
         }
@@ -328,7 +328,7 @@ inline ErrorOr<MethodT *> dynamicBind(const file::Path &libPath,
     auto hLib = ::LoadLibraryW(libPath.plat());
     if (!hLib) return APERR(::GetLastError(), "Failed to load", libPath);
 
-    auto method = _reCast<MethodT *>(::GetProcAddress(hLib, methodName));
+    auto method = reinterpret_cast<MethodT *>(::GetProcAddress(hLib, methodName));
     if (!method)
         return APERR(::GetLastError(), "Failed to bind method", libPath,
                      methodName);
@@ -490,7 +490,7 @@ inline ErrorOr<file::Path> getShortcutTarget(const file::Path &path) noexcept {
 
     // Get target path
     std::array<Utf16Chr, MAX_PATH + 1> target = {};
-    if (auto hr = shortcut->GetPath(&target[0], _cast<int>(target.size()),
+    if (auto hr = shortcut->GetPath(&target[0], static_cast<int>(target.size()),
                                     nullptr, 0);
         FAILED(hr))
         return APERR(hr);
@@ -508,14 +508,14 @@ inline Error createShortcut(const file::Path &path,
         return APERR(hr);
 
     // Set target path
-    if (auto hr = link->SetPath(_cast<const Utf16Chr *>(target)); FAILED(hr))
+    if (auto hr = link->SetPath(static_cast<const Utf16Chr *>(target)); FAILED(hr))
         return APERR(hr);
 
     // Save shortcut file
     IPersistFilePtr pf = link;
     if (!pf) return APERR(E_NOINTERFACE);
 
-    if (auto hr = pf->Save(_cast<const Utf16Chr *>(path), TRUE); FAILED(hr))
+    if (auto hr = pf->Save(static_cast<const Utf16Chr *>(path), TRUE); FAILED(hr))
         return APERR(hr);
 
     return {};
@@ -528,7 +528,7 @@ inline ErrorOr<file::Path> getModulePath(const Text &moduleName) noexcept {
         return APERR(::GetLastError(), "Module not loaded", moduleName);
 
     std::array<Utf16Chr, MAX_PATH + 1> path = {};
-    if (!::GetModuleFileNameW(hModule, &path[0], _cast<DWORD>(path.size())))
+    if (!::GetModuleFileNameW(hModule, &path[0], static_cast<DWORD>(path.size())))
         return APERR(::GetLastError(), "Unable to determine module path",
                      moduleName);
 

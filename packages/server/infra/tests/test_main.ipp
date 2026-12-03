@@ -214,7 +214,7 @@ Error TestMain(std::vector<const Utf8Chr*> arguments) noexcept {
         //         "--abort"   // Treat any assertion failure as a test failure
         //     };
         //     if (auto retCode =
-        //     session.applyCommandLine(_cast<int>(catch2Options.size()),
+        //     session.applyCommandLine(static_cast<int>(catch2Options.size()),
         //     &catch2Options.front()))
         //         return APERRL(Test, Ec::InvalidParam, "Error in Catch2
         //         configuration", retCode);
@@ -234,7 +234,7 @@ Error TestMain(std::vector<const Utf8Chr*> arguments) noexcept {
             cmdArguments.insert(cmdArguments.end(), arguments.begin(),
                                 arguments.end());
 
-        if (auto retCode = session.run(_cast<int>(cmdArguments.size()),
+        if (auto retCode = session.run(static_cast<int>(cmdArguments.size()),
                                        cmdArguments.data()))
             return APERR(Ec::Failed,
                          "Unit test run failed with code:", retCode);

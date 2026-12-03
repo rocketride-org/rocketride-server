@@ -317,7 +317,7 @@ namespace test {
 // unit-testing
 inline UtfCharsEx utfLengthsEx(Utf16View utf16) noexcept {
     UtfCharsEx res;
-    _cast<UtfChars &>(res) = utfLengths(utf16);
+    static_cast<UtfChars &>(res) = utfLengths(utf16);
     res.utf8Chars = _tr<Text>(utf16).length();
     return res;
 }

@@ -259,8 +259,8 @@ public:
             _tsbo(msg, {Format::HEX, {}, '*'}, total().size, total().count,
                   completed().size, completed().count, failed().size,
                   failed().count, words().size, words().count,
-                  _cast<uint64_t>(rate().rateSize * 100),
-                  _cast<uint32_t>(rate().rateCount * 100));
+                  static_cast<uint64_t>(rate().rateSize * 100),
+                  static_cast<uint32_t>(rate().rateCount * 100));
 
             // Output it
             outputTag(CountsTag, msg);

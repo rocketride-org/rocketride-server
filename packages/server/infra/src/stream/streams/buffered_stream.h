@@ -110,7 +110,7 @@ private:
             *m_ioThread.start(_bind(&BufferedStream::ioReader, this));
         else if (writeMode())
             *m_ioThread.start(_bind(&BufferedStream::ioWriter,
-                                    _constCast<BufferedStream *>(this)));
+                                    const_cast<BufferedStream *>(this)));
         else
             APERRT_THROW(Ec::InvalidParam, "Not opened for i/o", path(),
                          mode());

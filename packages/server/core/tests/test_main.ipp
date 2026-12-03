@@ -177,7 +177,7 @@ Error TestMain() noexcept {
         // 		"--abort"	// Treat any assertion failure as a test failure
         // 	};
         // 	if (auto retCode =
-        // session.applyCommandLine(_cast<int>(catch2Options.size()),
+        // session.applyCommandLine(static_cast<int>(catch2Options.size()),
         // &catch2Options.front())) 		return APERRL(Test, Ec::InvalidParam, "Error
         // in Catch2 configuration", retCode);
         // }

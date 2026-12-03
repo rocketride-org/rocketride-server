@@ -44,9 +44,9 @@ inline ErrorOr<Buffer> deriveKeyDataFromPassword(TextView password,
                                                  size_t keyLength) noexcept {
     Buffer keyData(keyLength);
     OPENSSL_CHECK(PKCS5_PBKDF2_HMAC_SHA1(
-        password.data(), _cast<int>(password.length()), salt.data(),
-        _cast<int>(salt.size()), _cast<int>(iterations),
-        _cast<int>(keyData.size()), keyData));
+        password.data(), static_cast<int>(password.length()), salt.data(),
+        static_cast<int>(salt.size()), static_cast<int>(iterations),
+        static_cast<int>(keyData.size()), keyData));
     return keyData;
 }
 }  // namespace impl
@@ -99,13 +99,13 @@ inline ErrorOr<Buffer> deriveKeyDataFromKey(int mode, InputData key,
     if (!ctx) return ctx.ccode();
 
     OPENSSL_CHECK(EVP_PKEY_CTX_set1_hkdf_key(ctx.get(), key.data(),
-                                             _cast<int>(key.size())));
+                                             static_cast<int>(key.size())));
     if (salt)
         OPENSSL_CHECK(EVP_PKEY_CTX_set1_hkdf_salt(ctx.get(), salt.data(),
-                                                  _cast<int>(salt.size())));
+                                                  static_cast<int>(salt.size())));
     if (info)
         OPENSSL_CHECK(EVP_PKEY_CTX_add1_hkdf_info(ctx.get(), info.data(),
-                                                  _cast<int>(info.size())));
+                                                  static_cast<int>(info.size())));
 
     Buffer keyData(derivedKeyLength);
     size_t outLen = keyData.size();

@@ -553,7 +553,7 @@ private:
             chunkLeadingBlock.resize(chunkLeadingBlockSize);
 
             auto outView =
-                OutputData{_reCast<uint8_t *>(chunkLeadingBlock.data()),
+                OutputData{reinterpret_cast<uint8_t *>(chunkLeadingBlock.data()),
                            chunkLeadingBlock.size() * sizeof(WordId)};
 
             _forever() {

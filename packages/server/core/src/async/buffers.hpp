@@ -105,7 +105,7 @@ public:
                              size.value_or(data.size() - offset.value_or(0)));
         }
 
-        explicit operator bool() const noexcept { return _cast<bool>(cursor); }
+        explicit operator bool() const noexcept { return static_cast<bool>(cursor); }
 
         auto readerSizeAvail() const noexcept { return cursor.size(); }
 

@@ -36,7 +36,7 @@ Error EncryptCtx::update(size_t inlen, const uint8_t *in, size_t *outlen,
     auto _outlen = _nc<int>(*outlen);
     if (!EVP_EncryptUpdate(m_ctx, out, &_outlen, in, _nc<int>(inlen)))
         return APERRT(Ec::Cipher, "Unable to update encryption", lastError());
-    *outlen = _cast<size_t>(_outlen);
+    *outlen = static_cast<size_t>(_outlen);
     return {};
 }
 
@@ -44,7 +44,7 @@ Error EncryptCtx::finalize(size_t *outlen, uint8_t *out) noexcept {
     auto _outlen = _nc<int>(*outlen);
     if (!EVP_EncryptFinal_ex(m_ctx, out, &_outlen))
         return APERRT(Ec::Cipher, "Unable to finalize encryption", lastError());
-    *outlen = _cast<size_t>(_outlen);
+    *outlen = static_cast<size_t>(_outlen);
     return {};
 }
 

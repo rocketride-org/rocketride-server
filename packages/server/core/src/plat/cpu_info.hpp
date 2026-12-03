@@ -48,9 +48,9 @@ public:
         // Capture vendor string
         char vendorBuffer[0x20];
         memset(vendorBuffer, 0, sizeof(vendorBuffer));
-        *_reCast<int *>(vendorBuffer) = data[0][1];
-        *_reCast<int *>(vendorBuffer + 4) = data[0][3];
-        *_reCast<int *>(vendorBuffer + 8) = data[0][2];
+        *reinterpret_cast<int *>(vendorBuffer) = data[0][1];
+        *reinterpret_cast<int *>(vendorBuffer + 4) = data[0][3];
+        *reinterpret_cast<int *>(vendorBuffer + 8) = data[0][2];
         m_vendor = vendorBuffer;
         m_vendor.trim();
         if (m_vendor == "GenuineIntel")

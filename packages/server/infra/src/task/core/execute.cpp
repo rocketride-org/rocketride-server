@@ -50,12 +50,12 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
         config::paths() = _mv(paths);
 
     // Allow paths to be overridden from the command line
-    if (PathsBase) config::paths() = _cast<file::Path>(*PathsBase);
-    if (PathsData) config::paths().data = _cast<file::Path>(*PathsData);
+    if (PathsBase) config::paths() = static_cast<file::Path>(*PathsBase);
+    if (PathsData) config::paths().data = static_cast<file::Path>(*PathsData);
     if (PathsControl)
-        config::paths().control = _cast<file::Path>(*PathsControl);
-    if (PathsCache) config::paths().cache = _cast<file::Path>(*PathsCache);
-    if (PathsLog) config::paths().log = _cast<file::Path>(*PathsLog);
+        config::paths().control = static_cast<file::Path>(*PathsControl);
+    if (PathsCache) config::paths().cache = static_cast<file::Path>(*PathsCache);
+    if (PathsLog) config::paths().log = static_cast<file::Path>(*PathsLog);
 
     // Emit crash dumps to the log path
     if (config::paths()) {

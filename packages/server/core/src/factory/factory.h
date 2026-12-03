@@ -262,7 +262,7 @@ private:
     // Adds a tracked instance
     template <typename T>
     static auto addInstance(Location location, T *instance) noexcept {
-        auto key = _reCast<uintptr_t>(instance);
+        auto key = reinterpret_cast<uintptr_t>(instance);
         auto [guard, instances] = lockInstanceMap();
 
         std::function<Text()> render;
@@ -287,7 +287,7 @@ private:
     // Removes an instance from the tracked instance list
     template <typename T>
     static auto removeInstance(T *instance) noexcept {
-        auto ptr = _reCast<uintptr_t>(instance);
+        auto ptr = reinterpret_cast<uintptr_t>(instance);
         auto [guard, instances] = lockInstanceMap();
         auto iter = instances.find(ptr);
         ASSERT(iter != instances.end());

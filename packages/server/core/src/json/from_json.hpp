@@ -40,7 +40,7 @@ inline Error parseSchema(T &result, const Value &val) noexcept {
             auto &typeVal = std::get<0>(value);
             ccode |= val.lookupAssign(
                 std::get<0>(path),
-                _constCast<traits::StripT<decltype(typeVal)> &>(typeVal));
+                const_cast<traits::StripT<decltype(typeVal)> &>(typeVal));
         });
 
     return ccode;

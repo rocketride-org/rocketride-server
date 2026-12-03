@@ -171,7 +171,7 @@ inline auto findChild(const Node *parent, const char *name) noexcept {
 }
 
 inline auto findChild(Element *parent, const char *name) noexcept {
-    return _constCast<Element *>(parent->FirstChildElement(name));
+    return const_cast<Element *>(parent->FirstChildElement(name));
 }
 
 inline auto childCount(Element *parent, const char *name = nullptr) noexcept {
@@ -207,7 +207,7 @@ inline void render(const Node &node, Buffer &buff,
     node.Accept(&printer);
 
     // Do not allow a rogue null terminator to be added to the view
-    auto len = _cast<size_t>(printer.CStrSize());
+    auto len = static_cast<size_t>(printer.CStrSize());
     if (len) len--;
 
     _tsb(buff, TextView{printer.CStr(), len});
