@@ -56,8 +56,9 @@ is converted.
 
 The node sends `POST /v2/scrape` and `POST /v2/map` itself, with the body the
 firecrawl-py SDK sent for a plain `scrape(url)` and `map(url)` (the URL alone; the SDK's
-`origin` attribution is not sent); it no longer uses the SDK. Each request may take 300
-seconds to answer and 10 to connect, where the SDK set no limit. As the SDK did, the node
+`origin` attribution is not sent); it no longer uses the SDK. Each request waits at most 10
+seconds to connect and at most 300 seconds for each read (a limit on silence, not on the
+whole answer), where the SDK set no limit. As the SDK did, the node
 tries a request up to three times on a 502 or a connection failure, and re-sends a scrape
 while Firecrawl answers that the document keeps processing (at most five times and 20
 minutes). Unlike the SDK, the node follows no redirect: a 3xx answer is raised as an error.
