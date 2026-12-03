@@ -63,17 +63,17 @@ using Size_t = size_t;
 // only functions can cross this boundary: exported data would need the real
 // dllimport, so the ABI exposes accessors instead (see Factory::factories).
 #ifdef _WIN32
-    #ifdef ROCKETRIDE_CORE_BUILD
-        #define ROCKETRIDE_CORE_API __declspec(dllexport)
-    #else
-        #define ROCKETRIDE_CORE_API
-    #endif
+#ifdef ROCKETRIDE_CORE_BUILD
+#define ROCKETRIDE_CORE_API __declspec(dllexport)
 #else
-    #ifdef ROCKETRIDE_CORE_BUILD
-        #define ROCKETRIDE_CORE_API __attribute__((visibility("default")))
-    #else
-        #define ROCKETRIDE_CORE_API
-    #endif
+#define ROCKETRIDE_CORE_API
+#endif
+#else
+#ifdef ROCKETRIDE_CORE_BUILD
+#define ROCKETRIDE_CORE_API __attribute__((visibility("default")))
+#else
+#define ROCKETRIDE_CORE_API
+#endif
 #endif
 
 // For the singletons the engine and its nodes MUST share - the factory
@@ -89,19 +89,19 @@ using Size_t = size_t;
 // every member it can reach, which the engine's headers do not survive - see
 // ROCKETRIDE_CORE_API above.
 #ifdef _WIN32
-    #ifdef ROCKETRIDE_CORE_BUILD
-        #define ROCKETRIDE_CORE_SHARED __declspec(dllexport)
-    #elif defined(ROCKETRIDE_CORE_IMPORT)
-        #define ROCKETRIDE_CORE_SHARED __declspec(dllimport)
-    #else
-        #define ROCKETRIDE_CORE_SHARED
-    #endif
+#ifdef ROCKETRIDE_CORE_BUILD
+#define ROCKETRIDE_CORE_SHARED __declspec(dllexport)
+#elif defined(ROCKETRIDE_CORE_IMPORT)
+#define ROCKETRIDE_CORE_SHARED __declspec(dllimport)
 #else
-    #ifdef ROCKETRIDE_CORE_BUILD
-        #define ROCKETRIDE_CORE_SHARED __attribute__((visibility("default")))
-    #else
-        #define ROCKETRIDE_CORE_SHARED
-    #endif
+#define ROCKETRIDE_CORE_SHARED
+#endif
+#else
+#ifdef ROCKETRIDE_CORE_BUILD
+#define ROCKETRIDE_CORE_SHARED __attribute__((visibility("default")))
+#else
+#define ROCKETRIDE_CORE_SHARED
+#endif
 #endif
 
 // Include the basic system headers
@@ -175,17 +175,17 @@ namespace rocketride::dev {
 typedef boost::stacktrace::stacktrace Backtrace;
 }
 #elif ROCKETRIDE_PLAT_LIN
-   // On Linux, use libbacktrace for stacktraces
+// On Linux, use libbacktrace for stacktraces
 #include "dev/lin/backtrace.h"
 #elif ROCKETRIDE_PLAT_MAC
-   // Don't support stacktraces on OSX
+// Don't support stacktraces on OSX
 // libbacktrace doesn't compile reliably and is reporting no symbols for OSX
 // binaries anyway
 namespace rocketride::dev {
 typedef Text Backtrace;
 }
 #else
-   // nothing
+// nothing
 #endif
 
 #include "util/tuple.hpp"

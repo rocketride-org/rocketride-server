@@ -116,8 +116,7 @@ TEST_CASE("util::Vars") {
         // Not all %-wrapped strings are aliases
         vars.add("foo", "rock ");
         vars.add("cat", " stone ");
-        REQUIRE(vars.expand("%foo%bar%var%cat%dog%mouse%") ==
-                "rock bar%var stone dog%mouse%");
+        REQUIRE(vars.expand("%foo%bar%var%cat%dog%mouse%") == "rock bar%var stone dog%mouse%");
     }
 }
 

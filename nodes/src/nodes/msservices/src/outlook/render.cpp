@@ -35,8 +35,7 @@ namespace rocketride::store::filter::outlook {
 /// @returns
 ///     Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::renderObject(ServicePipe &target,
-                                    Entry &object) noexcept {
+Error IFilterInstance::renderObject(ServicePipe &target, Entry &object) noexcept {
     Error ccode;
 
     LOGT("Rendering Outlook object {}", object);
@@ -74,8 +73,7 @@ Error IFilterInstance::renderObject(ServicePipe &target,
 ///    @returns
 ///        Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::renderStandardFile(ServicePipe &target,
-                                          Entry &object) noexcept {
+Error IFilterInstance::renderStandardFile(ServicePipe &target, Entry &object) noexcept {
     LOGT("Rendering MS Email object {}", object.fileName());
     Error ccode;
     auto start = time::now();
@@ -121,8 +119,7 @@ Error IFilterInstance::renderStandardFile(ServicePipe &target,
         const auto pDataTag = TAG_OBJECT_STREAM_DATA::build(pTagBuffer);
         auto dataBuffer = OutputData(pDataTag->data.data, sizeToRead);
         unsigned char *ptr = dataBuffer.template cast<unsigned char>();
-        std::copy(m_data.begin() + offset, m_data.begin() + offset + sizeToRead,
-                  ptr);
+        std::copy(m_data.begin() + offset, m_data.begin() + offset + sizeToRead, ptr);
         // Indicate end of TAG buffer
         pDataTag->setDataSize(static_cast<Dword>(sizeToRead));
 
@@ -135,8 +132,7 @@ Error IFilterInstance::renderStandardFile(ServicePipe &target,
 
     m_data.clear();
 
-    LOGT("Rendering elapsed {}, completed {} object", time::now() - start,
-         object.name.get());
+    LOGT("Rendering elapsed {}, completed {} object", time::now() - start, object.name.get());
 
     ccode = sendTagEndStream(target);
 
@@ -158,8 +154,7 @@ Error IFilterInstance::renderStandardFile(ServicePipe &target,
 ///    @returns
 ///        Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::sendTagMetadata(ServicePipe &target,
-                                       Entry &object) noexcept {
+Error IFilterInstance::sendTagMetadata(ServicePipe &target, Entry &object) noexcept {
     Error ccode;
 
     // Get the internal tag buffer
@@ -193,8 +188,7 @@ Error IFilterInstance::sendTagMetadata(ServicePipe &target,
 
     // Build the tag
     const auto pMetadata =
-        TAG_OBJECT_METADATA::build(pTagBuffer, &metadataString)
-            ->setAttributes(TAG_ATTRIBUTES::INSTANCE_DATA);
+        TAG_OBJECT_METADATA::build(pTagBuffer, &metadataString)->setAttributes(TAG_ATTRIBUTES::INSTANCE_DATA);
 
     // Write it out
     return pDown->sendTag(target, pMetadata);
@@ -212,8 +206,7 @@ Error IFilterInstance::sendTagMetadata(ServicePipe &target,
 ///    @returns
 ///        Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::sendTagBeginStream(ServicePipe &target, TAG *pTagBuffer,
-                                          Entry &object) noexcept {
+Error IFilterInstance::sendTagBeginStream(ServicePipe &target, TAG *pTagBuffer, Entry &object) noexcept {
     // Setup
     auto type = TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA;
     size_t streamOffset = 0;
@@ -284,8 +277,7 @@ Error IFilterInstance::getData(Entry &entry) noexcept {
     auto data = m_msEmailNode->getMessageInMime(entry);
     if (data.hasCcode()) return data.ccode();
 
-    if (!data.hasValue())
-        return MONERR(warning, Ec::NotFound, "Message not found");
+    if (!data.hasValue()) return MONERR(warning, Ec::NotFound, "Message not found");
     auto values = data.value();
 
     m_data.insert(m_data.begin(), values.begin(), values.end());

@@ -26,8 +26,7 @@
 namespace rocketride::file::scan {
 
 // Windows version of the os directory enumerator
-template <typename ChrT = Utf8Chr, typename AllocT = std::allocator<ChrT>,
-          Lvl LevelT = Lvl::Volume>
+template <typename ChrT = Utf8Chr, typename AllocT = std::allocator<ChrT>, Lvl LevelT = Lvl::Volume>
 class DriveLetter {
 public:
     // Null entry type
@@ -76,8 +75,7 @@ private:
 
         auto next = m_nextDrive++;
 
-        while (!(BIT((next - 'A')) & m_driveMap) && next <= 'Z')
-            next = m_nextDrive++;
+        while (!(BIT((next - 'A')) & m_driveMap) && next <= 'Z') next = m_nextDrive++;
 
         if (next > 'Z') return {};
 

@@ -27,8 +27,7 @@ namespace rocketride::file::scan {
 
 // A low level representation of a DIR used for
 // scanning the filesystem
-template <typename ChrT = Utf8Chr, typename AllocT = std::allocator<ChrT>,
-          Lvl LevelT = Lvl::File>
+template <typename ChrT = Utf8Chr, typename AllocT = std::allocator<ChrT>, Lvl LevelT = Lvl::File>
 struct File final {
     using EntryType = StatInfo;
     using PathType = FilePath<ChrT, AllocT>;
@@ -41,14 +40,11 @@ struct File final {
     Error open(const PathType &path, bool dirOnly = false) noexcept {
         close();
 
-        m_hFind.reset(::FindFirstFileExW(
-            path.plat(), FindExInfoBasic, &m_entry,
-            dirOnly ? FindExSearchLimitToDirectories : FindExSearchNameMatch,
-            nullptr, FIND_FIRST_EX_LARGE_FETCH));
+        m_hFind.reset(::FindFirstFileExW(path.plat(), FindExInfoBasic, &m_entry,
+                                         dirOnly ? FindExSearchLimitToDirectories : FindExSearchNameMatch, nullptr,
+                                         FIND_FIRST_EX_LARGE_FETCH));
 
-        if (!m_hFind)
-            return APERRT(::GetLastError(), "FindFirstFileExW failed",
-                          path.plat());
+        if (!m_hFind) return APERRT(::GetLastError(), "FindFirstFileExW failed", path.plat());
 
         // We loaded one but we're not returning it yet, flag it for
         // first call to read
@@ -63,15 +59,10 @@ struct File final {
     // Reads another entry from an open find file handle
     Error read(StrType &name, EntryType &entry) noexcept {
         if (!m_hFind) return APERRT(Ec::InvalidState, "File scanner not open");
-        while (std::exchange(m_first, false) ||
-               ::FindNextFileW(m_hFind.get(), &m_entry)) {
-            if (m_dirOnly &&
-                !(m_entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-                continue;
+        while (std::exchange(m_first, false) || ::FindNextFileW(m_hFind.get(), &m_entry)) {
+            if (m_dirOnly && !(m_entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
 
-            if (wcscmp(m_entry.cFileName, L".") == 0 ||
-                wcscmp(m_entry.cFileName, L"..") == 0)
-                continue;
+            if (wcscmp(m_entry.cFileName, L".") == 0 || wcscmp(m_entry.cFileName, L"..") == 0) continue;
 
             name = m_entry.cFileName;
             entry = _tr<EntryType>(m_entry, pathOf(name));
@@ -82,9 +73,7 @@ struct File final {
         return APERR(Ec::End);
     }
 
-    PathType pathOf(const StrType &name) const noexcept {
-        return m_parentPath / name;
-    }
+    PathType pathOf(const StrType &name) const noexcept { return m_parentPath / name; }
 
     // Closes the find operation
     void close() noexcept {

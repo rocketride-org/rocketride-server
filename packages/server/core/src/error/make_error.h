@@ -25,14 +25,12 @@
 
 namespace rocketride::error {
 template <typename Code, typename Prefix, typename... Msg>
-Error makeErrorPrefix(Code&& code, Location location, const Prefix& prefix,
-                      Msg&&... msg) noexcept;
+Error makeErrorPrefix(Code &&code, Location location, const Prefix &prefix, Msg &&...msg) noexcept;
 
 template <typename Code, typename Level, typename... Msg>
-Error makeErrorLevel(Code&& code, Location location, Level level,
-                     Msg&&... msg) noexcept;
+Error makeErrorLevel(Code &&code, Location location, Level level, Msg &&...msg) noexcept;
 
 template <typename Code, typename... Msg>
-Error makeError(Code&& code, Location location, Msg&&... msg) noexcept;
+Error makeError(Code &&code, Location location, Msg &&...msg) noexcept;
 
 }  // namespace rocketride::error

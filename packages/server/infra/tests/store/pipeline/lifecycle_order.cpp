@@ -69,8 +69,7 @@ TEST_CASE("store::lifecycleOrder") {
     //         SRC -> 2 ---> 3       (3 is a JOIN, fed by both 1 and 2)
     // Order:  1, 2, 3               (the join 3 must come after BOTH parents)
     SECTION("diamond join after both parents") {
-        Conn conns = {
-            {SRC, 1, "tags"}, {1, 3, "text"}, {SRC, 2, "tags"}, {2, 3, "text"}};
+        Conn conns = {{SRC, 1, "tags"}, {1, 3, "text"}, {SRC, 2, "tags"}, {2, 3, "text"}};
         auto order = store::computeLifecycleOrder(conns);
         REQUIRE_NO_ERROR(order);
         REQUIRE(*order == std::vector<int>{1, 2, 3});
@@ -81,8 +80,7 @@ TEST_CASE("store::lifecycleOrder") {
     // by first-seen order (1 appears first in the edge list), so 1 before 2.
     // Order:  1, 2, 3
     SECTION("join with late-declared parent edge") {
-        Conn conns = {{SRC, 1, "tags"}, {SRC, 2, "tags"}, {2, 3, "text"},
-                      {1, 3, "text"}};
+        Conn conns = {{SRC, 1, "tags"}, {SRC, 2, "tags"}, {2, 3, "text"}, {1, 3, "text"}};
         auto order = store::computeLifecycleOrder(conns);
         REQUIRE_NO_ERROR(order);
         REQUIRE(*order == std::vector<int>{1, 2, 3});
@@ -153,10 +151,8 @@ TEST_CASE("store::lifecycleOrder") {
     // lists 2 first -> {2,1,3}. Both are valid topological orders, and each is
     // pinned (the output never depends on hash-map iteration order).
     SECTION("deterministic first-seen tie-break") {
-        Conn orderX = {
-            {SRC, 1, "tags"}, {SRC, 2, "tags"}, {1, 3, "text"}, {2, 3, "text"}};
-        Conn orderY = {
-            {SRC, 2, "tags"}, {SRC, 1, "tags"}, {2, 3, "text"}, {1, 3, "text"}};
+        Conn orderX = {{SRC, 1, "tags"}, {SRC, 2, "tags"}, {1, 3, "text"}, {2, 3, "text"}};
+        Conn orderY = {{SRC, 2, "tags"}, {SRC, 1, "tags"}, {2, 3, "text"}, {1, 3, "text"}};
 
         auto rx = store::computeLifecycleOrder(orderX);
         auto ry = store::computeLifecycleOrder(orderY);
@@ -206,8 +202,7 @@ TEST_CASE("store::lifecycleOrder") {
     //                            this whole change fixes, one level down)
     // Head:      {}             (nothing is source-reachable)
     SECTION("control-root diamond ordered as its own region") {
-        Conn conns = {{7, 1, "text"}, {7, 2, "text"}, {1, 3, "text"},
-                      {2, 3, "text"}};
+        Conn conns = {{7, 1, "text"}, {7, 2, "text"}, {1, 3, "text"}, {2, 3, "text"}};
         auto region = store::computeLifecycleOrder(conns, 7);
         REQUIRE_NO_ERROR(region);
         REQUIRE(*region == std::vector<int>{1, 2, 3});
@@ -222,8 +217,7 @@ TEST_CASE("store::lifecycleOrder") {
     // Head:      1, 2
     // Region 7:  3, 4              (computed with the head's nodes claimed)
     SECTION("source and control regions partition") {
-        Conn conns = {{SRC, 1, "tags"}, {1, 2, "text"}, {7, 3, "text"},
-                      {3, 4, "text"}};
+        Conn conns = {{SRC, 1, "tags"}, {1, 2, "text"}, {7, 3, "text"}, {3, 4, "text"}};
         auto head = store::computeLifecycleOrder(conns, SRC, {7});
         REQUIRE_NO_ERROR(head);
         REQUIRE(*head == std::vector<int>{1, 2});
@@ -351,10 +345,8 @@ TEST_CASE("store::lifecycleOrder") {
     // ties break by first-seen order: orderX lists 1 first -> {1,2,3}; orderY
     // lists 2 first -> {2,1,3}. Each is pinned (no hash-order nondeterminism).
     SECTION("deterministic tie-break within a control region") {
-        Conn orderX = {{7, 1, "text"}, {7, 2, "text"}, {1, 3, "text"},
-                       {2, 3, "text"}};
-        Conn orderY = {{7, 2, "text"}, {7, 1, "text"}, {2, 3, "text"},
-                       {1, 3, "text"}};
+        Conn orderX = {{7, 1, "text"}, {7, 2, "text"}, {1, 3, "text"}, {2, 3, "text"}};
+        Conn orderY = {{7, 2, "text"}, {7, 1, "text"}, {2, 3, "text"}, {1, 3, "text"}};
 
         auto rx = store::computeLifecycleOrder(orderX, 7);
         auto ry = store::computeLifecycleOrder(orderY, 7);
@@ -407,8 +399,7 @@ TEST_CASE("store::lifecycleRegions") {
         Conn conns = {{SRC, 1, "tags"}, {1, 7, "text"}, {7, 2, "text"}};
         std::vector<int> invoked = {7};
         auto regions = store::computeLifecycleRegions(conns, invoked);
-        REQUIRE_ERROR(regions, Ec::InvalidParam,
-                      "drives a sub-pipeline and is also data-fed");
+        REQUIRE_ERROR(regions, Ec::InvalidParam, "drives a sub-pipeline and is also data-fed");
     }
 
     // Node 7 is invoked AND data-fed but has NO sub-pipeline (no outgoing data
@@ -428,8 +419,7 @@ TEST_CASE("store::lifecycleRegions") {
         Conn conns = {{7, 1, "text"}, {1, 8, "text"}, {8, 2, "text"}};
         std::vector<int> invoked = {7, 8};
         auto regions = store::computeLifecycleRegions(conns, invoked);
-        REQUIRE_ERROR(regions, Ec::InvalidParam,
-                      "drives a sub-pipeline and is also data-fed");
+        REQUIRE_ERROR(regions, Ec::InvalidParam, "drives a sub-pipeline and is also data-fed");
     }
 
     // Two invoked nodes with independent sub-pipelines and no data edge between
@@ -467,8 +457,7 @@ TEST_CASE("store::lifecycleRegions") {
     // SAME node re-invoked within its own subtree would need per-invocation
     // instance isolation, which is out of scope here.)
     SECTION("nested invoke chain: each tool_pipe owns a disjoint region") {
-        Conn conns = {{SRC, 1, "questions"}, {7, 2, "questions"},
-                      {8, 3, "questions"}, {9, 4, "questions"}};
+        Conn conns = {{SRC, 1, "questions"}, {7, 2, "questions"}, {8, 3, "questions"}, {9, 4, "questions"}};
         std::vector<int> invoked = {7, 8, 9};
         auto regions = store::computeLifecycleRegions(conns, invoked);
         REQUIRE_NO_ERROR(regions);
@@ -490,9 +479,8 @@ TEST_CASE("store::lifecycleRegions") {
     // second start K->L->M DATA-feeds F (M->F). tool_pipe reaches F, which the
     // main flow now owns (source-reachable via M) -> rejected.
     SECTION("reject: second start data-feeds the tool_pipe sub-pipe head") {
-        Conn conns = {{SRC, 1, "t"},  {1, 2, "t"},   {2, 3, "t"},  {3, 4, "t"},
-                      {4, 5, "t"},    {9, 6, "t"},    {6, 7, "t"},  {7, 8, "t"},
-                      {SRC, 11, "t"}, {11, 12, "t"}, {12, 13, "t"}, {13, 6, "t"}};
+        Conn conns = {{SRC, 1, "t"}, {1, 2, "t"}, {2, 3, "t"},    {3, 4, "t"},   {4, 5, "t"},   {9, 6, "t"},
+                      {6, 7, "t"},   {7, 8, "t"}, {SRC, 11, "t"}, {11, 12, "t"}, {12, 13, "t"}, {13, 6, "t"}};
         std::vector<int> invoked = {9};
         auto regions = store::computeLifecycleRegions(conns, invoked);
         REQUIRE_ERROR(regions, Ec::InvalidParam, "must not be shared with the main");
@@ -501,9 +489,8 @@ TEST_CASE("store::lifecycleRegions") {
     // Pipeline #2: as #1 but the second start feeds a MIDDLE node (M->G).
     // tool_pipe drives F, but F reaches G which the main flow owns -> rejected.
     SECTION("reject: second start data-feeds a middle tool_pipe sub-pipe node") {
-        Conn conns = {{SRC, 1, "t"},  {1, 2, "t"},   {2, 3, "t"},  {3, 4, "t"},
-                      {4, 5, "t"},    {9, 6, "t"},    {6, 7, "t"},  {7, 8, "t"},
-                      {SRC, 11, "t"}, {11, 12, "t"}, {12, 13, "t"}, {13, 7, "t"}};
+        Conn conns = {{SRC, 1, "t"}, {1, 2, "t"}, {2, 3, "t"},    {3, 4, "t"},   {4, 5, "t"},   {9, 6, "t"},
+                      {6, 7, "t"},   {7, 8, "t"}, {SRC, 11, "t"}, {11, 12, "t"}, {12, 13, "t"}, {13, 7, "t"}};
         std::vector<int> invoked = {9};
         auto regions = store::computeLifecycleRegions(conns, invoked);
         REQUIRE_ERROR(regions, Ec::InvalidParam, "must not be shared with the main");
@@ -513,8 +500,7 @@ TEST_CASE("store::lifecycleRegions") {
     // sub-pipeline merges back into the main-flow node D (source-reachable via
     // C->D). tool_pipe reaches a head-owned node -> rejected.
     SECTION("reject: tool_pipe sub-pipeline intersects the main pipeline") {
-        Conn conns = {{SRC, 1, "t"}, {1, 2, "t"}, {2, 3, "t"}, {3, 4, "t"},
-                      {4, 5, "t"},   {9, 6, "t"}, {6, 4, "t"}};
+        Conn conns = {{SRC, 1, "t"}, {1, 2, "t"}, {2, 3, "t"}, {3, 4, "t"}, {4, 5, "t"}, {9, 6, "t"}, {6, 4, "t"}};
         std::vector<int> invoked = {9};
         auto regions = store::computeLifecycleRegions(conns, invoked);
         REQUIRE_ERROR(regions, Ec::InvalidParam, "must not be shared with the main");
@@ -525,10 +511,11 @@ TEST_CASE("store::lifecycleRegions") {
     // invokers, one invoked node -> one region (the invoked node dedups). The
     // sub-pipeline is exclusively tool_pipe's; each invocation drives it in turn.
     // ALLOWED (nothing shared with the main flow).
-    SECTION("allow: same tool_pipe invoked from two starts collapses to one region") {
-        Conn conns = {{SRC, 1, "t"},  {1, 2, "t"},   {2, 3, "t"}, {3, 4, "t"},
-                      {4, 5, "t"},    {9, 6, "t"},    {6, 7, "t"}, {7, 8, "t"},
-                      {SRC, 11, "t"}, {11, 12, "t"}, {12, 13, "t"}};
+    SECTION(
+        "allow: same tool_pipe invoked from two starts collapses to one "
+        "region") {
+        Conn conns = {{SRC, 1, "t"}, {1, 2, "t"}, {2, 3, "t"},    {3, 4, "t"},   {4, 5, "t"},  {9, 6, "t"},
+                      {6, 7, "t"},   {7, 8, "t"}, {SRC, 11, "t"}, {11, 12, "t"}, {12, 13, "t"}};
         std::vector<int> invoked = {9, 9};  // invoked by C (3) and L (12)
         auto regions = store::computeLifecycleRegions(conns, invoked);
         REQUIRE_NO_ERROR(regions);

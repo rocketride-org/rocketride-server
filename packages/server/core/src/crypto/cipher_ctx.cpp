@@ -25,26 +25,20 @@
 
 namespace rocketride::crypto {
 
-CipherCtx::CipherCtx(const Key &key, InputData iv,
-                     bool encrypting) noexcept(false)
-    : m_cipher(key.cipher()) {
+CipherCtx::CipherCtx(const Key &key, InputData iv, bool encrypting) noexcept(false) : m_cipher(key.cipher()) {
     // Verify there is enough keying data for the algorithm
     const auto expectedLeyLength = m_cipher.keyLength();
     if (key.keyData().size() < expectedLeyLength)
-        APERRT_THROW(Ec::InvalidParam, "Invalid key length", key.keyLength(),
-                     "expecting", expectedLeyLength);
+        APERRT_THROW(Ec::InvalidParam, "Invalid key length", key.keyLength(), "expecting", expectedLeyLength);
 
     // Verify there is enough IV data for the algorithm
     const auto expectedIvLength = m_cipher.ivLength();
     if (iv.size() != expectedIvLength)
-        APERRT_THROW(Ec::InvalidParam, "Invalid IV length", iv.size(),
-                     "expecting", expectedIvLength);
+        APERRT_THROW(Ec::InvalidParam, "Invalid IV length", iv.size(), "expecting", expectedIvLength);
 
     // Get a new cipher context
     m_ctx = EVP_CIPHER_CTX_new();
-    if (!m_ctx)
-        APERRT_THROW(Ec::Cipher, "Failed to allocate cipher context",
-                     lastError());
+    if (!m_ctx) APERRT_THROW(Ec::Cipher, "Failed to allocate cipher context", lastError());
 
     // Init the cipher pointer
     EVP_CipherInit_ex(m_ctx, m_cipher, nullptr, nullptr, nullptr, encrypting);
@@ -55,8 +49,7 @@ CipherCtx::CipherCtx(const Key &key, InputData iv,
     // Now, init the key and the iv
     const auto keyData = reinterpret_cast<const unsigned char *>(key.keyData().data());
     const auto ivData = reinterpret_cast<const unsigned char *>(iv.data());
-    if (!EVP_CipherInit_ex(m_ctx, nullptr, nullptr, keyData, ivData,
-                           encrypting))
+    if (!EVP_CipherInit_ex(m_ctx, nullptr, nullptr, keyData, ivData, encrypting))
         APERRT_THROW(Ec::Cipher, "Unable to initialize cipher", lastError());
 
     m_initialIv = iv;
@@ -93,8 +86,7 @@ Error CipherCtx::finalize() noexcept {
 }
 
 // Resets, updates, then finalizes
-Error CipherCtx::resetUpdateFinal(size_t inlen, const uint8_t *in,
-                                  size_t *outlen, uint8_t *out) noexcept {
+Error CipherCtx::resetUpdateFinal(size_t inlen, const uint8_t *in, size_t *outlen, uint8_t *out) noexcept {
     if (auto ccode = reset()) return ccode;
 
     auto updateLen = *outlen;
@@ -109,10 +101,7 @@ Error CipherCtx::resetUpdateFinal(size_t inlen, const uint8_t *in,
 
 Error CipherCtx::setIv(uint64_t offset) noexcept {
     auto blockSize = m_cipher.blockSize();
-    if (offset % blockSize)
-        return APERRT(
-            Ec::Cipher,
-            "Offset should be a multiple of Cipher Block size:", blockSize);
+    if (offset % blockSize) return APERRT(Ec::Cipher, "Offset should be a multiple of Cipher Block size:", blockSize);
 
     // Nothing changed - don't update the IV
     uint64_t blockOffset = offset / blockSize;

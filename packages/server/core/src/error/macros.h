@@ -25,55 +25,39 @@
 
 // Non throw error construction macros
 #if ROCKETRIDE_PLAT_WIN
-#define APERRT(Code, ...) \
-    ::rocketride::error::makeErrorPrefix(Code, _location, *this, __VA_ARGS__)
+#define APERRT(Code, ...) ::rocketride::error::makeErrorPrefix(Code, _location, *this, __VA_ARGS__)
 #define APERRL(Level, Code, ...) \
     ::rocketride::error::makeErrorLevel(Code, _location, ::rocketride::Lvl::Level, __VA_ARGS__)
 #define APERRLL(Level, Code, Location, ...) \
     ::rocketride::error::makeErrorLevel(Code, Location, ::rocketride::Lvl::Level, __VA_ARGS__)
-#define APERRX(lvl, Code, ...) \
-    ::rocketride::error::makeErrorLevel(Code, _location, lvl, __VA_ARGS__)
+#define APERRX(lvl, Code, ...) ::rocketride::error::makeErrorLevel(Code, _location, lvl, __VA_ARGS__)
 #define APERR(Code, ...) ::rocketride::error::makeError(Code, _location, __VA_ARGS__)
 
 // Throw macros
-#define APERRT_THROW(Code, ...) \
-    throw ::rocketride::error::makeErrorPrefix(Code, _location, *this, __VA_ARGS__)
+#define APERRT_THROW(Code, ...) throw ::rocketride::error::makeErrorPrefix(Code, _location, *this, __VA_ARGS__)
 #define APERRL_THROW(Level, Code, ...) \
     throw ::rocketride::error::makeError(Code, _location, ::rocketride::Lvl::Level, __VA_ARGS__)
 #define APERRLL_THROW(Level, Code, Location, ...) \
     throw ::rocketride::error::makeError(Code, Location, ::rocketride::Lvl::Level, __VA_ARGS__)
-#define APERRX_THROW(lvl, Code, ...) \
-    throw ::rocketride::error::makeError(Code, _location, lvl, __VA_ARGS__)
-#define APERR_THROW(Code, ...) \
-    throw ::rocketride::error::makeError(Code, _location, __VA_ARGS__)
+#define APERRX_THROW(lvl, Code, ...) throw ::rocketride::error::makeError(Code, _location, lvl, __VA_ARGS__)
+#define APERR_THROW(Code, ...) throw ::rocketride::error::makeError(Code, _location, __VA_ARGS__)
 #else
-#define APERRT(Code, ...)                         \
-    ::rocketride::error::makeErrorPrefix(Code, _location, \
-                                 *this __VA_OPT__(, ) __VA_ARGS__)
-#define APERRL(Level, Code, ...)                 \
-    ::rocketride::error::makeErrorLevel(Code, _location, \
-                                ::rocketride::Lvl::Level __VA_OPT__(, ) __VA_ARGS__)
-#define APERRLL(Level, Code, Location, ...)     \
-    ::rocketride::error::makeErrorLevel(Code, Location, \
-                                ::rocketride::Lvl::Level __VA_OPT__(, ) __VA_ARGS__)
-#define APERRX(lvl, Code, ...) \
-    ::rocketride::error::makeErrorLevel(Code, _location, lvl __VA_OPT__(, ) __VA_ARGS__)
-#define APERR(Code, ...) \
-    ::rocketride::error::makeError(Code, _location __VA_OPT__(, ) __VA_ARGS__)
+#define APERRT(Code, ...) ::rocketride::error::makeErrorPrefix(Code, _location, *this __VA_OPT__(, ) __VA_ARGS__)
+#define APERRL(Level, Code, ...) \
+    ::rocketride::error::makeErrorLevel(Code, _location, ::rocketride::Lvl::Level __VA_OPT__(, ) __VA_ARGS__)
+#define APERRLL(Level, Code, Location, ...) \
+    ::rocketride::error::makeErrorLevel(Code, Location, ::rocketride::Lvl::Level __VA_OPT__(, ) __VA_ARGS__)
+#define APERRX(lvl, Code, ...) ::rocketride::error::makeErrorLevel(Code, _location, lvl __VA_OPT__(, ) __VA_ARGS__)
+#define APERR(Code, ...) ::rocketride::error::makeError(Code, _location __VA_OPT__(, ) __VA_ARGS__)
 
 // Throw macros
-#define APERRT_THROW(Code, ...)                         \
-    throw ::rocketride::error::makeErrorPrefix(Code, _location, \
-                                       *this __VA_OPT__(, ) __VA_ARGS__)
-#define APERRL_THROW(Level, Code, ...)            \
-    throw ::rocketride::error::makeError(Code, _location, \
-                                 ::rocketride::Lvl::Level __VA_OPT__(, ) __VA_ARGS__)
+#define APERRT_THROW(Code, ...) \
+    throw ::rocketride::error::makeErrorPrefix(Code, _location, *this __VA_OPT__(, ) __VA_ARGS__)
+#define APERRL_THROW(Level, Code, ...) \
+    throw ::rocketride::error::makeError(Code, _location, ::rocketride::Lvl::Level __VA_OPT__(, ) __VA_ARGS__)
 #define APERRLL_THROW(Level, Code, Location, ...) \
-    throw ::rocketride::error::makeError(Code, Location,  \
-                                 ::rocketride::Lvl::Level __VA_OPT__(, ) __VA_ARGS__)
-#define APERRX_THROW(lvl, Code, ...)              \
-    throw ::rocketride::error::makeError(Code, _location, \
-                                 lvl __VA_OPT__(, ) __VA_ARGS__)
-#define APERR_THROW(Code, ...) \
-    throw ::rocketride::error::makeError(Code, _location __VA_OPT__(, ) __VA_ARGS__)
+    throw ::rocketride::error::makeError(Code, Location, ::rocketride::Lvl::Level __VA_OPT__(, ) __VA_ARGS__)
+#define APERRX_THROW(lvl, Code, ...) \
+    throw ::rocketride::error::makeError(Code, _location, lvl __VA_OPT__(, ) __VA_ARGS__)
+#define APERR_THROW(Code, ...) throw ::rocketride::error::makeError(Code, _location __VA_OPT__(, ) __VA_ARGS__)
 #endif

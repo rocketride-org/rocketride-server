@@ -35,8 +35,7 @@ struct PathTrait : public ChrTraitsT<ChrT> {
 
     // Compare two names. This fixes the subtle bug where a directory
     // in a path is compared incorrectly. This goes along with pathcmp.
-    static int comparePath(const ChrT *lhs, const ChrT *rhs,
-                           size_t len) noexcept {
+    static int comparePath(const ChrT *lhs, const ChrT *rhs, size_t len) noexcept {
         ChrT c1 = {}, c2 = {};
 
         auto comp1 = memory::DataView{lhs, len};
@@ -82,25 +81,15 @@ struct PathTrait : public ChrTraitsT<ChrT> {
         return c1 - c2;
     }
 
-    static auto eq(ChrT c1, ChrT c2) noexcept {
-        return comparePath(&c1, &c2, 1) == 0;
-    }
+    static auto eq(ChrT c1, ChrT c2) noexcept { return comparePath(&c1, &c2, 1) == 0; }
 
-    static auto ne(ChrT c1, ChrT c2) noexcept {
-        return comparePath(&c1, &c2, 1) != 0;
-    }
+    static auto ne(ChrT c1, ChrT c2) noexcept { return comparePath(&c1, &c2, 1) != 0; }
 
-    static auto lt(ChrT c1, ChrT c2) noexcept {
-        return comparePath(&c1, &c2, 1) < 0;
-    }
+    static auto lt(ChrT c1, ChrT c2) noexcept { return comparePath(&c1, &c2, 1) < 0; }
 
-    static auto cmp(ChrT c1, ChrT c2) noexcept {
-        return comparePath(&c1, &c2, 1);
-    }
+    static auto cmp(ChrT c1, ChrT c2) noexcept { return comparePath(&c1, &c2, 1); }
 
-    static auto compare(const ChrT *s1, const ChrT *s2, size_t n) noexcept {
-        return comparePath(s1, s2, n);
-    }
+    static auto compare(const ChrT *s1, const ChrT *s2, size_t n) noexcept { return comparePath(s1, s2, n); }
 
     static const ChrT *find(const ChrT *s, size_t n, ChrT a) noexcept {
         while (n-- > 0) {

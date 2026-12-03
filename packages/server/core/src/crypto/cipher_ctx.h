@@ -77,8 +77,7 @@ public:
     virtual Error reset() noexcept = 0;
 
     // Encrypt another block; updates the new cipher text to the output
-    virtual Error update(size_t inlen, const uint8_t *in, size_t *outlen,
-                         uint8_t *out) noexcept = 0;
+    virtual Error update(size_t inlen, const uint8_t *in, size_t *outlen, uint8_t *out) noexcept = 0;
     ErrorOr<OutputData> update(InputData in, OutputData out) noexcept;
     ErrorOr<Buffer> update(InputData in) noexcept;
 
@@ -88,8 +87,7 @@ public:
     Error finalize() noexcept;
 
     // Resets, updates, then finalizes
-    Error resetUpdateFinal(size_t ulen, const uint8_t *u, size_t *rlen,
-                           uint8_t *r) noexcept;
+    Error resetUpdateFinal(size_t ulen, const uint8_t *u, size_t *rlen, uint8_t *r) noexcept;
 
     // Updates the original IV with the offset
     Error setIv(uint64_t offset) noexcept;

@@ -42,22 +42,17 @@ util::Vars &vars() noexcept {
 }
 
 Ptr<monitor::Monitor> &monitor() noexcept {
-    static Ptr<monitor::Monitor> mon =
-        nullPtr<monitor::Monitor>();
+    static Ptr<monitor::Monitor> mon = nullPtr<monitor::Monitor>();
     return mon;
 }
 
 const ErrorOr<json::Value> &user() noexcept {
     auto fetch = [] {
         // Cwd first
-        if (auto res =
-                file::fetchFromData<json::Value>(file::cwd() / "user.json"))
-            return res;
+        if (auto res = file::fetchFromData<json::Value>(file::cwd() / "user.json")) return res;
 
         // Didn't find it in cwd, well try exec path
-        if (auto res = file::fetchFromData<json::Value>(app::execDir() /
-                                                        "user.json"))
-            return res;
+        if (auto res = file::fetchFromData<json::Value>(app::execDir() / "user.json")) return res;
 
         // Now, look two levels up so to see if it is there. This will be for
         // running in the build/engine directory

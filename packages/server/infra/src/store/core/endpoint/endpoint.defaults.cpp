@@ -58,16 +58,11 @@ Error IServiceEndpoint::mapPath(const Url &sourceUrl, Url &targetUrl) noexcept {
     // @@HACK - this goes agains every design principle of the engine. This
     // eliminates the plug architecture and limits how we can
     TextView targetProtocol;
-    if (config.logicalType == filter::null::Type ||
-        config.logicalType == filter::filesys::filesys::Type ||
-        config.logicalType == filter::filesys::smb::Type ||
-        config.logicalType == "objstore"_itv ||
-        config.logicalType == "aws"_itv ||
-        config.logicalType == "azure"_itv ||
-        config.physicalType == filter::python::Type ||
-        config.logicalType == "ms-sharepointcpp"_itv ||
-        config.logicalType == "outlook-enterprise"_itv ||
-        config.logicalType == "outlook-personal"_itv)
+    if (config.logicalType == filter::null::Type || config.logicalType == filter::filesys::filesys::Type ||
+        config.logicalType == filter::filesys::smb::Type || config.logicalType == "objstore"_itv ||
+        config.logicalType == "aws"_itv || config.logicalType == "azure"_itv ||
+        config.physicalType == filter::python::Type || config.logicalType == "ms-sharepointcpp"_itv ||
+        config.logicalType == "outlook-enterprise"_itv || config.logicalType == "outlook-personal"_itv)
         targetProtocol = config.logicalType;
     else if (config.logicalType == store::filter::zip::Type)
         // APPLAT-2912: Zip endpoint uses only the path of the target url to
@@ -75,17 +70,15 @@ Error IServiceEndpoint::mapPath(const Url &sourceUrl, Url &targetUrl) noexcept {
         targetProtocol = sourceUrl.protocol();
     else
         // Return an informative error if the target protocol not supported
-        return APERR(Ec::NotSupported, "Mapping source url", sourceUrl,
-                     "for task", config.logicalType, "not supported");
+        return APERR(Ec::NotSupported, "Mapping source url", sourceUrl, "for task", config.logicalType,
+                     "not supported");
 
     // Get the target path
     auto targetPath = config.storePath;
 
     // Strip off all of the source path that matches the
     // base path
-    for (index = 0;
-         index < sourcePath.count() && index < config.commonTargetPath.count();
-         index++) {
+    for (index = 0; index < sourcePath.count() && index < config.commonTargetPath.count(); index++) {
         // Get the source and base components
         auto sourceComp = sourcePath[index];
         auto baseComp = config.commonTargetPath[index];
@@ -97,10 +90,8 @@ Error IServiceEndpoint::mapPath(const Url &sourceUrl, Url &targetUrl) noexcept {
 
     if (config.flatten) {
         // Flattening logic: Add only the filename
-        auto filename =
-            (Text)sourcePath.back();  // Get the last path component (filename)
-        targetPath /=
-            filename;  // Append the modified filename to the target path
+        auto filename = (Text)sourcePath.back();  // Get the last path component (filename)
+        targetPath /= filename;                   // Append the modified filename to the target path
     } else {
         // Add all the remaining source components to the target
         for (; index < sourcePath.count(); index++) {
@@ -137,10 +128,8 @@ Error IServiceEndpoint::getConfigSubKey(Text &key) noexcept {
 ///	@param[in]	callback
 ///		Pass a Entry with all the information filled
 //-----------------------------------------------------------------
-Error IServiceEndpoint::scanObjects(Path &path,
-                                    const ScanAddObject &callback) noexcept {
-    return APERRT(Ec::InvalidCommand, "The", config.protocol,
-                  "service does not support source scanning (scanObjects)");
+Error IServiceEndpoint::scanObjects(Path &path, const ScanAddObject &callback) noexcept {
+    return APERRT(Ec::InvalidCommand, "The", config.protocol, "service does not support source scanning (scanObjects)");
 }
 
 }  // namespace rocketride::store

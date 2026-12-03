@@ -77,15 +77,12 @@ public:
     ///    @returns
     ///        list of entry
     //---------------------------------------------------------------------
-    static std::list<Entry> getEntries(MsContainer msContainer,
-                                       const Entry &rootEntry = Entry(),
-                                       Text url = Text(),
+    static std::list<Entry> getEntries(MsContainer msContainer, const Entry &rootEntry = Entry(), Text url = Text(),
                                        Text parentId = Text()) noexcept {
         std::list<Entry> m_entries;
 
         // set sync type
-        auto syncType = msContainer.isDelta() ? Entry::SyncScanType::DELTA
-                                              : Entry::SyncScanType::FULL;
+        auto syncType = msContainer.isDelta() ? Entry::SyncScanType::DELTA : Entry::SyncScanType::FULL;
 
         for (auto values : msContainer.getValues()) {
             for (auto value : values) {
@@ -96,15 +93,13 @@ public:
 
                 // Value has parentFolderId
                 if (value.has_field(U_STRING_T("parentFolderId"))) {
-                    Text tempParentId =
-                        value[U_STRING_T("parentFolderId")].as_string();
+                    Text tempParentId = value[U_STRING_T("parentFolderId")].as_string();
                     // root entry name is changed to site id, so set site id as
                     // parentId for its children
                     if (tempParentId == rootEntry.uniqueName())
                         parentIdvalue = parentId;
                     else
-                        parentIdvalue =
-                            value[U_STRING_T("parentFolderId")].as_string();
+                        parentIdvalue = value[U_STRING_T("parentFolderId")].as_string();
                 } else
                     parentIdvalue = parentId;
 
@@ -122,8 +117,7 @@ public:
                     entry.uniqueName(value[U_STRING_T("id")].as_string());
 
                     // Got parent back, add the sync type
-                    if (entry.uniqueName() == parentId)
-                        entry.syncScanType(syncType);
+                    if (entry.uniqueName() == parentId) entry.syncScanType(syncType);
                 } else {
                     // Email entry
                     entry.isContainer(false);
@@ -144,8 +138,7 @@ public:
                     // we can append id, as it is unique but this id is long 64
                     // chars and crc32 is 8 chars for export we need a unique
                     // name, else same subject emails will override each other
-                    const auto data =
-                        memory::viewCast<uint8_t>(emailId.toView());
+                    const auto data = memory::viewCast<uint8_t>(emailId.toView());
                     auto output = crypto::crc32(data);
                     Text uniqueId = _tso(Format::HEX | Format::FILL, output);
 
@@ -157,21 +150,15 @@ public:
                         entry.name(_ts(name, "-", uniqueId, ".eml"));
 
                     // set the url so that it is picked by included logic
-                    time_t createTime = convertFromGraphAPIDateTime(
-                        utility::datetime::from_string(
-                            value[U_STRING_T("createdDateTime")].as_string(),
-                            utility::datetime::date_format::ISO_8601));
+                    time_t createTime = convertFromGraphAPIDateTime(utility::datetime::from_string(
+                        value[U_STRING_T("createdDateTime")].as_string(), utility::datetime::date_format::ISO_8601));
                     entry.createTime(createTime);
                     time_t modifyTime = convertFromGraphAPIDateTime(
-                        utility::datetime::from_string(
-                            value[U_STRING_T("lastModifiedDateTime")]
-                                .as_string(),
-                            utility::datetime::date_format::ISO_8601));
+                        utility::datetime::from_string(value[U_STRING_T("lastModifiedDateTime")].as_string(),
+                                                       utility::datetime::date_format::ISO_8601));
                     entry.modifyTime(modifyTime);
-                    time_t accessTime = convertFromGraphAPIDateTime(
-                        utility::datetime::from_string(
-                            value[U_STRING_T("sentDateTime")].as_string(),
-                            utility::datetime::date_format::ISO_8601));
+                    time_t accessTime = convertFromGraphAPIDateTime(utility::datetime::from_string(
+                        value[U_STRING_T("sentDateTime")].as_string(), utility::datetime::date_format::ISO_8601));
                     entry.accessTime(accessTime);
 
                     // get the size of email, singleValueExtendedProperties
@@ -179,16 +166,11 @@ public:
                     // Master Property List, the id PROPERTY_ID_FOR_SIZE
                     // provides size
                     size_t sizeEntry = 0;
-                    if (value.has_array_field(
-                            U_STRING_T("singleValueExtendedProperties"))) {
-                        for (auto fields :
-                             value[U_STRING_T("singleValueExtendedProperties")]
-                                 .as_array()) {
-                            if (Text(fields[U_STRING_T("id")].as_string()) ==
-                                PROPERTY_ID_FOR_SIZE) {
+                    if (value.has_array_field(U_STRING_T("singleValueExtendedProperties"))) {
+                        for (auto fields : value[U_STRING_T("singleValueExtendedProperties")].as_array()) {
+                            if (Text(fields[U_STRING_T("id")].as_string()) == PROPERTY_ID_FOR_SIZE) {
                                 // size comes as string
-                                sizeEntry = std::stoi(
-                                    fields[U_STRING_T("value")].as_string());
+                                sizeEntry = std::stoi(fields[U_STRING_T("value")].as_string());
                                 break;
                             }
                         }

@@ -69,12 +69,11 @@ class TlsCa final {
                     continue;
                 }
 
-                LOGT("Certificate loaded from certificate store with id:",
-                     reinterpret_cast<uintptr_t>(x509), " and data:",
+                LOGT("Certificate loaded from certificate store with id:", reinterpret_cast<uintptr_t>(x509),
+                     " and data:",
                      memory::DataView{
                          pContext->pbCertEncoded,
-                         reinterpret_cast<uintptr_t>(pEncoded) -
-                             reinterpret_cast<uintptr_t>(pContext->pbCertEncoded)});
+                         reinterpret_cast<uintptr_t>(pEncoded) - reinterpret_cast<uintptr_t>(pContext->pbCertEncoded)});
 
                 m_certs.push_back(x509);
             }
@@ -93,8 +92,7 @@ class TlsCa final {
             auto store = X509_STORE_new();
             for (auto cert : m_certs) {
                 if (X509_STORE_add_cert(store, cert)) {
-                    LOGT("Certificate added from certificate store with id:",
-                         reinterpret_cast<uintptr_t>(cert));
+                    LOGT("Certificate added from certificate store with id:", reinterpret_cast<uintptr_t>(cert));
                 } else {
                     LOGT(
                         "Failed to add certificate from certificate store with "

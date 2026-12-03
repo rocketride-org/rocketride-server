@@ -39,8 +39,7 @@ namespace rocketride::json {
 //	};
 template <typename... Args>
 inline auto makeSchema(Args &&...args) noexcept {
-    static_assert(sizeof...(args) % 2 == 0,
-                  "Invalid json schema argument list");
+    static_assert(sizeof...(args) % 2 == 0, "Invalid json schema argument list");
 
     // Step 1 make a tuple of all the args
     auto bundle = std::make_tuple(std::forward_as_tuple<Args>(args)...);

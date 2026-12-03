@@ -53,24 +53,20 @@ TEST_CASE("string::toString") {
         auto res = _tsd<'*', Format::DOUBLE_DELIMOK>("Hi", "", "there!");
         REQUIRE(res == "Hi**there!");
 
-        res = _tsd<'*', Format::LEAD | Format::DOUBLE_DELIMOK>("Hi", "",
-                                                               "there!");
+        res = _tsd<'*', Format::LEAD | Format::DOUBLE_DELIMOK>("Hi", "", "there!");
         REQUIRE(res == "*Hi**there!");
 
-        res = _tsd<'*', Format::TRAIL | Format::LEAD | Format::DOUBLE_DELIMOK>(
-            "Hi", "", "there!");
+        res = _tsd<'*', Format::TRAIL | Format::LEAD | Format::DOUBLE_DELIMOK>("Hi", "", "there!");
         REQUIRE(res == "*Hi**there!*");
     }
 
     SECTION("convert") {
-        REQUIRE(_ts("Hi", "There", "How", "Are", "You?") ==
-                "HiThereHowAreYou?");
+        REQUIRE(_ts("Hi", "There", "How", "Are", "You?") == "HiThereHowAreYou?");
         REQUIRE(_ts(1, 2, 3, 4, 5) == "12345");
     }
 
     SECTION("convertWithDelimiter") {
-        REQUIRE(_tsd<'-'>("Hi", "There", "How", "Are", "You?") ==
-                "Hi-There-How-Are-You?");
+        REQUIRE(_tsd<'-'>("Hi", "There", "How", "Are", "You?") == "Hi-There-How-Are-You?");
         REQUIRE(_tsd<'-'>(1, 2, 3, 4, 5) == "1-2-3-4-5");
     }
 

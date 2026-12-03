@@ -26,8 +26,7 @@
 namespace rocketride::string::detail {
 
 template <typename T, typename B>
-inline Error packWithStream(const T &arg, const FormatOptions &opts,
-                            B &buff) noexcept {
+inline Error packWithStream(const T &arg, const FormatOptions &opts, B &buff) noexcept {
     auto stream = opts.allocatePackStream<T>();
     if constexpr (std::is_pointer_v<T>) {
         if (!arg) {
@@ -39,68 +38,54 @@ inline Error packWithStream(const T &arg, const FormatOptions &opts,
     } else {
         stream << arg;
     }
-    if (stream.fail())
-        return Error{Ec::StringParse, _location,
-                     "Failed to render with stream {}", util::typeName<T>()};
+    if (stream.fail()) return Error{Ec::StringParse, _location, "Failed to render with stream {}", util::typeName<T>()};
     buff.write(stream.str());
     return {};
 }
 
 template <typename B>
-inline Error packTid(const async::Tid &arg, FormatOptions opts,
-                     B &buff) noexcept {
-    opts =
-        opts + FormatOptions{Format::HEX | Format::FILL | Format::ZEROFILL, 4};
+inline Error packTid(const async::Tid &arg, FormatOptions opts, B &buff) noexcept {
+    opts = opts + FormatOptions{Format::HEX | Format::FILL | Format::ZEROFILL, 4};
     auto stream = opts.allocatePackStream<uint32_t>();
     stream << arg;
-    if (stream.fail())
-        return Error{Ec::StringParse, _location, "Failed to render Tid"};
+    if (stream.fail()) return Error{Ec::StringParse, _location, "Failed to render Tid"};
     buff << stream.str();
     return {};
 }
 
 template <typename T, typename B>
-inline void packLocation(const T &arg, const FormatOptions &opts,
-                         B &buff) noexcept {
+inline void packLocation(const T &arg, const FormatOptions &opts, B &buff) noexcept {
     arg.toString(buff, false);
 }
 
 template <typename T, typename B>
-inline void packFrame(const T &arg, const FormatOptions &opts,
-                      B &buff) noexcept {
+inline void packFrame(const T &arg, const FormatOptions &opts, B &buff) noexcept {
     buff << boost::stacktrace::to_string(arg);
 }
 
 template <typename T, typename B>
-inline auto packChronoDuration(const T &arg, const FormatOptions &opts,
-                               B &buff) noexcept {
+inline auto packChronoDuration(const T &arg, const FormatOptions &opts, B &buff) noexcept {
     return time::Duration{arg}.__toString(buff, opts);
 }
 
 template <typename T, typename B>
-inline Error packStdException(const T &arg, const FormatOptions &opts,
-                              B &buff) noexcept {
+inline Error packStdException(const T &arg, const FormatOptions &opts, B &buff) noexcept {
     if (auto e = dynamic_cast<const Error *>(&arg); e) return _tsb(buff, e);
-    if (auto e = dynamic_cast<const std::logic_error *>(&arg); e)
-        return _tsb(buff, "std::logic_error: ", e->what());
+    if (auto e = dynamic_cast<const std::logic_error *>(&arg); e) return _tsb(buff, "std::logic_error: ", e->what());
 
     if (auto e = dynamic_cast<const std::invalid_argument *>(&arg); e)
         return _tsb(buff, "std::invalid_argument: ", e->what());
 
-    if (auto e = dynamic_cast<const std::domain_error *>(&arg); e)
-        return _tsb(buff, "std::domain_error: ", e->what());
+    if (auto e = dynamic_cast<const std::domain_error *>(&arg); e) return _tsb(buff, "std::domain_error: ", e->what());
 
-    if (auto e = dynamic_cast<const std::length_error *>(&arg); e)
-        return _tsb(buff, "std::length_error: ", e->what());
+    if (auto e = dynamic_cast<const std::length_error *>(&arg); e) return _tsb(buff, "std::length_error: ", e->what());
 
-    if (auto e = dynamic_cast<const std::out_of_range *>(&arg); e)
-        return _tsb(buff, "std::out_of_range: ", e->what());
+    if (auto e = dynamic_cast<const std::out_of_range *>(&arg); e) return _tsb(buff, "std::out_of_range: ", e->what());
 
     if (auto e = dynamic_cast<const std::runtime_error *>(&arg); e)
         return _tsb(buff, "std::runtime_error: ", e->what());
 
-    if (auto e = dynamic_cast<const std::range_error *>(&arg); e)
-        return _tsb(buff, "std::range_error: ", e->what());
+    if (auto e = dynamic_cast<const std::range_error *>(&arg); e) return _tsb(buff, "std::range_error: ", e->what());
 
     if (auto e = dynamic_cast<const std::overflow_error *>(&arg); e)
         return _tsb(buff, "std::overflow_error: ", e->what());
@@ -108,58 +93,47 @@ inline Error packStdException(const T &arg, const FormatOptions &opts,
     if (auto e = dynamic_cast<const std::underflow_error *>(&arg); e)
         return _tsb(buff, "std::underflow_error: ", e->what());
 
-    if (auto e = dynamic_cast<const std::bad_alloc *>(&arg); e)
-        return _tsb(buff, "std::bad_alloc: ", e->what());
+    if (auto e = dynamic_cast<const std::bad_alloc *>(&arg); e) return _tsb(buff, "std::bad_alloc: ", e->what());
 
-    if (auto e = dynamic_cast<const std::exception *>(&arg); e)
-        return _tsb(buff, "std::exception: ", e->what());
+    if (auto e = dynamic_cast<const std::exception *>(&arg); e) return _tsb(buff, "std::exception: ", e->what());
 
     return _tsb(buff, "(", util::typeName<T>(), ") ", arg.what());
 }
 
 template <typename T, typename B>
-inline Error packPtr(const T &arg, const FormatOptions &opts,
-                     B &buff) noexcept {
+inline Error packPtr(const T &arg, const FormatOptions &opts, B &buff) noexcept {
     if (!arg) {
         buff << "{nullptr}";
         return {};
     }
-    return pack<decltype(*arg), B>(*arg, opts, buff,
-                                   detectPackTag<decltype(*arg), B>());
+    return pack<decltype(*arg), B>(*arg, opts, buff, detectPackTag<decltype(*arg), B>());
 }
 
 template <typename T, typename B>
-inline Error packWeakPtr(const T &arg, const FormatOptions &opts,
-                         B &buff) noexcept {
+inline Error packWeakPtr(const T &arg, const FormatOptions &opts, B &buff) noexcept {
     auto _arg = arg.lock();
     if (!_arg) {
         buff << "{nullptr}";
         return {};
     }
-    return pack<decltype(*_arg), B>(*_arg, opts, buff,
-                                    detectPackTag<decltype(*_arg), B>());
+    return pack<decltype(*_arg), B>(*_arg, opts, buff, detectPackTag<decltype(*_arg), B>());
 }
 
 template <typename T, typename B>
-inline Error packOptional(const T &arg, const FormatOptions &opts,
-                          B &buff) noexcept {
+inline Error packOptional(const T &arg, const FormatOptions &opts, B &buff) noexcept {
     if (!arg) return {};
-    return pack<decltype(*arg), B>(*arg, opts, buff,
-                                   detectPackTag<decltype(*arg), B>());
+    return pack<decltype(*arg), B>(*arg, opts, buff, detectPackTag<decltype(*arg), B>());
 }
 
 template <typename T, typename B>
-inline void packNull(const T &arg, const FormatOptions &opts,
-                     B &buff) noexcept {
+inline void packNull(const T &arg, const FormatOptions &opts, B &buff) noexcept {
     buff << "{nullptr}";
 }
 
 template <typename T, typename B>
-inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
-                  PackTag::Misc) noexcept {
+inline Error pack(const T &arg, const FormatOptions &opts, B &buff, PackTag::Misc) noexcept {
     if constexpr (traits::IsPairV<T>) {
-        if (auto ccode = packSelector(arg.first, opts, buff); ccode)
-            return ccode;
+        if (auto ccode = packSelector(arg.first, opts, buff); ccode) return ccode;
 
         buff << opts.delimiter(' ');
 
@@ -187,8 +161,7 @@ inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
         log::__toString(arg, buff);
         return {};
     } else if constexpr (traits::IsSameTypeV<T, std::error_code>) {
-        buff << arg.category().name() << ":"
-             << string::toHex(static_cast<uint32_t>(arg.value()));
+        buff << arg.category().name() << ":" << string::toHex(static_cast<uint32_t>(arg.value()));
         return {};
     } else if constexpr (traits::IsSameTypeV<T, time::SystemStamp>) {
         buff << time::formatDateTime(arg);
@@ -196,8 +169,7 @@ inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
     } else if constexpr (traits::IsSameTypeV<T, std::initializer_list<TextView>>) {
         bool delim = false;
         for (auto &entry : arg) {
-            if (std::exchange(delim, true) && opts.delimiter())
-                buff << opts.delimiter();
+            if (std::exchange(delim, true) && opts.delimiter()) buff << opts.delimiter();
             buff << entry;
         }
         return {};
@@ -217,20 +189,15 @@ inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
     } else if constexpr (PackTraits<T>::HasStreamOut) {
         return packWithStream(arg, opts, buff);
     } else if constexpr (traits::IsSameTypeV<
-                             T, std::basic_string<
-                                    char, file::PathTrait<char, string::NoCase>,
-                                    std::allocator<char>>>) {
+                             T, std::basic_string<char, file::PathTrait<char, string::NoCase>, std::allocator<char>>>) {
         buff << TextView{arg.data(), arg.size()};
         return {};
     } else {
         // Attempt json if rtti or json are allowed and the type has a tojson
         // overload
         if (opts.jsonOk() || opts.rttiOk()) {
-            if constexpr (traits::IsDetectedExact<
-                              void, json::DetectToJsonMethod, T>{} ||
-                          traits::IsDetectedExact<
-                              Error, json::DetectToJsonMethod, T>{} ||
-                          json::HasSchemaV<T>) {
+            if constexpr (traits::IsDetectedExact<void, json::DetectToJsonMethod, T>{} ||
+                          traits::IsDetectedExact<Error, json::DetectToJsonMethod, T>{} || json::HasSchemaV<T>) {
                 if (auto res = _tjc(arg)) {
                     buff.write(res->stringify(true));
                     return {};

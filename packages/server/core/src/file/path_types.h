@@ -33,15 +33,11 @@ template <typename ChrT = Utf8Chr>
 using UnxPathTrait = PathTrait<ChrT, string::Case>;
 
 template <typename ChrT = Utf8Chr, typename AllocT = std::allocator<ChrT>>
-using PathStr =
-    std::conditional_t<plat::IsWindows,
-                       string::Str<ChrT, WinPathTrait<ChrT>, AllocT>,
-                       string::Str<ChrT, UnxPathTrait<ChrT>, AllocT>>;
+using PathStr = std::conditional_t<plat::IsWindows, string::Str<ChrT, WinPathTrait<ChrT>, AllocT>,
+                                   string::Str<ChrT, UnxPathTrait<ChrT>, AllocT>>;
 
 template <typename ChrT = Utf8Chr>
-using PathStrView =
-    std::conditional_t<plat::IsWindows,
-                       string::StrView<ChrT, WinPathTrait<ChrT>>,
-                       string::StrView<ChrT, UnxPathTrait<ChrT>>>;
+using PathStrView = std::conditional_t<plat::IsWindows, string::StrView<ChrT, WinPathTrait<ChrT>>,
+                                       string::StrView<ChrT, UnxPathTrait<ChrT>>>;
 
 }  // namespace rocketride::file

@@ -66,8 +66,8 @@ struct PipeTaskHeader {
     ///		a json structure
     //-----------------------------------------------------------------
     auto __jsonSchema() const noexcept {
-        return json::makeSchema(type, "type", schema, "schema", appVersion,
-                                "appVersion", engineVersion, "engineVersion");
+        return json::makeSchema(type, "type", schema, "schema", appVersion, "appVersion", engineVersion,
+                                "engineVersion");
     }
 
     //-----------------------------------------------------------------
@@ -94,10 +94,7 @@ public:
     // Public API
     //-----------------------------------------------------------------
     virtual Error writeText(const Text &text) noexcept { return {}; }
-    virtual Error writeWarning(const Entry &entry,
-                               const Error &ccode) noexcept {
-        return {};
-    }
+    virtual Error writeWarning(const Entry &entry, const Error &ccode) noexcept { return {}; }
 };
 
 //-------------------------------------------------------------------------
@@ -121,12 +118,9 @@ public:
     /// @details
     ///		Static factory hook to create the appropriate type
     //-----------------------------------------------------------------
-    static ErrorOr<Ptr<IPipeTask>> __factory(Location location,
-                                             uint32_t requiredFlags,
-                                             FactoryArgs args) noexcept {
+    static ErrorOr<Ptr<IPipeTask>> __factory(Location location, uint32_t requiredFlags, FactoryArgs args) noexcept {
         // Find the task factory
-        return Factory::find<IPipeTask>(location, requiredFlags,
-                                        buildType(args.cmd), args);
+        return Factory::find<IPipeTask>(location, requiredFlags, buildType(args.cmd), args);
     }
 
     //-----------------------------------------------------------------
@@ -150,16 +144,12 @@ public:
     // Public API
     //-----------------------------------------------------------------
     virtual Error writeText(const Text &text) noexcept override;
-    virtual Error writeWarning(const Entry &entry,
-                               const Error &ccode) noexcept override;
+    virtual Error writeWarning(const Entry &entry, const Error &ccode) noexcept override;
 
-    virtual Error writeError(const Entry &entry,
-                             const Error &errorCode) noexcept;
+    virtual Error writeError(const Entry &entry, const Error &errorCode) noexcept;
     virtual Error writeResult(const Text &value) noexcept;
-    virtual Error writeResult(const TextChr responseType,
-                              const json::Value &value) noexcept;
-    virtual Error writeResult(const TextChr responseType,
-                              const Entry &entry) noexcept;
+    virtual Error writeResult(const TextChr responseType, const json::Value &value) noexcept;
+    virtual Error writeResult(const TextChr responseType, const Entry &entry) noexcept;
 
 protected:
     //-----------------------------------------------------------------
@@ -196,10 +186,8 @@ protected:
     //-----------------------------------------------------------------
     virtual Error buildHeader(PipeTaskHeader &hdr) noexcept;
     virtual Error processHeader(const PipeTaskHeader &hdr) noexcept;
-    virtual ErrorOr<Entry> processLine(TextView opType, TextView line,
-                                       const Url &currentParent) noexcept;
-    virtual ErrorOr<Entry> processLine(TextView line,
-                                       const Url &currentParent) noexcept;
+    virtual ErrorOr<Entry> processLine(TextView opType, TextView line, const Url &currentParent) noexcept;
+    virtual ErrorOr<Entry> processLine(TextView line, const Url &currentParent) noexcept;
 
     //-----------------------------------------------------------------
     // The 3 main entry points to the task

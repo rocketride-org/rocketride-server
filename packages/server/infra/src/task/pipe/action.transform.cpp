@@ -32,11 +32,10 @@ namespace rocketride::task::action::transform {
 Error Task::beginTask() noexcept {
     // Get the target endpoint first, because the settings
     // for opening the source endpoint depend on the target endpoint
-    if (!(m_targetEndpoint = IServiceEndpoint::getTargetEndpoint(
-              {.jobConfig = jobConfig(),
-               .taskConfig = taskConfig(),
-               .serviceConfig = taskConfig()["target"],
-               .openMode = OPEN_MODE::TRANSFORM})))
+    if (!(m_targetEndpoint = IServiceEndpoint::getTargetEndpoint({.jobConfig = jobConfig(),
+                                                                  .taskConfig = taskConfig(),
+                                                                  .serviceConfig = taskConfig()["target"],
+                                                                  .openMode = OPEN_MODE::TRANSFORM})))
         return m_targetEndpoint.ccode();
 
     // Define the mode in which the source endpoint is to be opened
@@ -45,19 +44,16 @@ Error Task::beginTask() noexcept {
         m_targetEndpoint->config.taskConfig.lookup<bool>("wantsContext") ||
         m_targetEndpoint->config.taskConfig.lookup<bool>("wantsText")) {
         sourceOpenMode =
-            m_targetEndpoint->config.taskConfig.lookup<bool>("wantsData")
-                ? OPEN_MODE::SOURCE_INDEX
-                : OPEN_MODE::INDEX;
+            m_targetEndpoint->config.taskConfig.lookup<bool>("wantsData") ? OPEN_MODE::SOURCE_INDEX : OPEN_MODE::INDEX;
     } else {
         sourceOpenMode = OPEN_MODE::SOURCE;
     }
 
     // Get the source endpoint
-    if (!(m_sourceEndpoint = IServiceEndpoint::getSourceEndpoint(
-              {.jobConfig = jobConfig(),
-               .taskConfig = taskConfig(),
-               .serviceConfig = taskConfig()["source"],
-               .openMode = sourceOpenMode})))
+    if (!(m_sourceEndpoint = IServiceEndpoint::getSourceEndpoint({.jobConfig = jobConfig(),
+                                                                  .taskConfig = taskConfig(),
+                                                                  .serviceConfig = taskConfig()["source"],
+                                                                  .openMode = sourceOpenMode})))
         return m_sourceEndpoint.ccode();
 
     // And do the parent setup
@@ -79,8 +75,7 @@ ErrorOr<Entry> Task::processLine(TextView line, const Url &parent) noexcept {
     if (entry.hasCcode()) return entry;
     // transform action needs classification -> so adjust the flags
     // correspondingly
-    entry.value().flags(entry.value().flags() | Entry::FLAGS::INDEX |
-                        Entry::FLAGS::CLASSIFY | Entry::FLAGS::OCR);
+    entry.value().flags(entry.value().flags() | Entry::FLAGS::INDEX | Entry::FLAGS::CLASSIFY | Entry::FLAGS::OCR);
     return entry;
 }
 
@@ -113,8 +108,7 @@ Error Task::processItem(Entry &entry) noexcept {
             MONITOR(addFailed, 1, entry.size());
 
             // Write the error
-            if (auto ccode = Parent::writeError(entry, entry.completionCode()))
-                return ccode;
+            if (auto ccode = Parent::writeError(entry, entry.completionCode())) return ccode;
         }
     } else {
         // Add it to the completed

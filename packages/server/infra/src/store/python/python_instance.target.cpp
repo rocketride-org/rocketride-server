@@ -52,12 +52,10 @@ Error IPythonInstanceBase::open(Entry &object) noexcept {
     if (auto ccode = Parent::open(object)) return ccode;
 
     // Create the target url
-    if (auto ccode = endpoint->mapPath(object.url(), m_targetObjectUrl))
-        return ccode;
+    if (auto ccode = endpoint->mapPath(object.url(), m_targetObjectUrl)) return ccode;
 
     // Create the target path
-    if (auto ccode = Url::toPath(m_targetObjectUrl, m_targetObjectPath))
-        return ccode;
+    if (auto ccode = Url::toPath(m_targetObjectUrl, m_targetObjectPath)) return ccode;
 
     auto python = localfcn() {
         // Bind the object
@@ -94,9 +92,7 @@ Error IPythonInstanceBase::writeTag(const TAG *pTag) noexcept {
         auto res = m_pyInstance.attr("writeTag")(pyTag);
         if (res == py::none()) return {};
         int value = py::int_(res);
-        if (value)
-            currentEntry->completionCode(APERR(
-                static_cast<Ec>(value), "Python writeTag return code is", value));
+        if (value) currentEntry->completionCode(APERR(static_cast<Ec>(value), "Python writeTag return code is", value));
         return {};
     };
 

@@ -30,13 +30,10 @@ TEST_CASE("time::zone") {
     auto local = time::nowLocal();
     auto offset = time::localZoneOffset();
 
-    auto utcSec =
-        time::duration_cast<std::chrono::seconds>(utc.time_since_epoch());
-    auto localSec =
-        time::duration_cast<std::chrono::seconds>(local.time_since_epoch());
+    auto utcSec = time::duration_cast<std::chrono::seconds>(utc.time_since_epoch());
+    auto localSec = time::duration_cast<std::chrono::seconds>(local.time_since_epoch());
 
-    LOG(Test, "Utc time: {} Local time: {} Offset: {}", utc, local,
-        utcSec - localSec);
+    LOG(Test, "Utc time: {} Local time: {} Offset: {}", utc, local, utcSec - localSec);
     REQUIRE(offset == utcSec - localSec);
 }
 

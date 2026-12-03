@@ -66,8 +66,7 @@ public:
 
         // Hex-decode the key
         auto token = hexDecode(_fj<Text>(value["token"]));
-        if (!token)
-            APERRL_THROW(Crypto, Ec::InvalidParam, "Key is missing token");
+        if (!token) APERRL_THROW(Crypto, Ec::InvalidParam, "Key is missing token");
 
         // Decrypt the key using the master key
         return Key(engineCipher(), *engineDecrypt(token), std::move(id));
@@ -95,12 +94,8 @@ public:
         return true;
     }
 
-    bool operator==(const Key &compare) const noexcept {
-        return equals(compare);
-    }
-    bool operator!=(const Key &compare) const noexcept {
-        return !equals(compare);
-    }
+    bool operator==(const Key &compare) const noexcept { return equals(compare); }
+    bool operator!=(const Key &compare) const noexcept { return !equals(compare); }
 
 protected:
     Cipher m_cipher;

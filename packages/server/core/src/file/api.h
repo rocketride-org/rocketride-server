@@ -26,48 +26,42 @@
 namespace rocketride::file {
 
 template <typename DataT>
-Error put(const Path& src, const DataT& data) noexcept;
+Error put(const Path &src, const DataT &data) noexcept;
 
 template <typename DataT = uint8_t, typename AllocT = std::allocator<DataT>>
-ErrorOr<memory::Data<DataT, AllocT>> fetch(
-    const Path& src, const AllocT& allocator = {}) noexcept;
+ErrorOr<memory::Data<DataT, AllocT>> fetch(const Path &src, const AllocT &allocator = {}) noexcept;
 
 template <typename DataT = uint8_t, typename AllocT = std::allocator<DataT>>
-ErrorOr<memory::Data<DataT, AllocT>> fetchEx(
-    const Path& src, size_t maxLength, const AllocT& allocator = {}) noexcept;
+ErrorOr<memory::Data<DataT, AllocT>> fetchEx(const Path &src, size_t maxLength, const AllocT &allocator = {}) noexcept;
 
-template <typename ChrT = char, typename TraitsT = string::Case<ChrT>,
-          typename AllocT = std::allocator<ChrT>>
-ErrorOr<string::Str<ChrT, TraitsT, AllocT>> fetchString(
-    const Path& src, const AllocT& allocator = {}) noexcept;
+template <typename ChrT = char, typename TraitsT = string::Case<ChrT>, typename AllocT = std::allocator<ChrT>>
+ErrorOr<string::Str<ChrT, TraitsT, AllocT>> fetchString(const Path &src, const AllocT &allocator = {}) noexcept;
 
-template <typename ChrT = char, typename TraitsT = string::Case<ChrT>,
-          typename AllocT = std::allocator<ChrT>>
-ErrorOr<string::Str<ChrT, TraitsT, AllocT>> fetchStringEx(
-    const Path& src, size_t maxLength, const AllocT& allocator = {}) noexcept;
+template <typename ChrT = char, typename TraitsT = string::Case<ChrT>, typename AllocT = std::allocator<ChrT>>
+ErrorOr<string::Str<ChrT, TraitsT, AllocT>> fetchStringEx(const Path &src, size_t maxLength,
+                                                          const AllocT &allocator = {}) noexcept;
 
 template <typename DataT>
-ErrorOr<DataT> fetchFromData(const Path& src) noexcept;
+ErrorOr<DataT> fetchFromData(const Path &src) noexcept;
 
 template <typename ChrT, typename TraitT, typename AllocT>
-ErrorOr<size_t> fetch(const Path& src,
-                      string::Str<ChrT, TraitT, AllocT>& data) noexcept;
+ErrorOr<size_t> fetch(const Path &src, string::Str<ChrT, TraitT, AllocT> &data) noexcept;
 
-Error copy(const Path& src, const Path& dst) noexcept;
-Error remove(const Path& src) noexcept;
-Error rename(const Path& src, const Path& dst) noexcept;
-bool exists(const Path& src) noexcept;
-bool isDir(const Path& path) noexcept;
-bool isFile(const Path& path) noexcept;
-Error mkdir(const Path& path) noexcept;
+Error copy(const Path &src, const Path &dst) noexcept;
+Error remove(const Path &src) noexcept;
+Error rename(const Path &src, const Path &dst) noexcept;
+bool exists(const Path &src) noexcept;
+bool isDir(const Path &path) noexcept;
+bool isFile(const Path &path) noexcept;
+Error mkdir(const Path &path) noexcept;
 Path cwd() noexcept;
-ErrorOr<StatInfo> stat(const Path& path, bool full = false) noexcept;
-ErrorOr<uint64_t> length(const Path& path) noexcept;
+ErrorOr<StatInfo> stat(const Path &path, bool full = false) noexcept;
+ErrorOr<uint64_t> length(const Path &path) noexcept;
 ErrorOr<std::vector<Path>> loadRoots() noexcept;
-ErrorOr<size_t> count(const Path& path) noexcept;
+ErrorOr<size_t> count(const Path &path) noexcept;
 
 template <typename Api>
-ErrorOr<typename Api::Type> hash(const file::Path& path,
+ErrorOr<typename Api::Type> hash(const file::Path &path,
                                  std::optional<std::reference_wrapper<StatInfo>> info = {}) noexcept;
 
 #if ROCKETRIDE_PLAT_WIN

@@ -37,8 +37,7 @@ public:
     /// @details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    static constexpr auto Factory =
-        Factory::makeFactory<Task, IPipeTask<Lvl::JobAction>>("action.export");
+    static constexpr auto Factory = Factory::makeFactory<Task, IPipeTask<Lvl::JobAction>>("action.export");
 
     //-----------------------------------------------------------------
     /// @details

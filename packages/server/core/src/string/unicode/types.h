@@ -49,20 +49,16 @@ struct UtfChars {
     size_t utf16Chars = {};
     size_t utf32Chars = {};
 
-    constexpr bool equals(const UtfChars& other) const noexcept {
+    constexpr bool equals(const UtfChars &other) const noexcept {
         return utf16Chars == other.utf16Chars && utf32Chars == other.utf32Chars;
     }
 
-    constexpr bool operator==(const UtfChars& other) const noexcept {
-        return equals(other);
-    }
+    constexpr bool operator==(const UtfChars &other) const noexcept { return equals(other); }
 
-    constexpr bool operator!=(const UtfChars& other) const noexcept {
-        return !equals(other);
-    }
+    constexpr bool operator!=(const UtfChars &other) const noexcept { return !equals(other); }
 
     // Prefix increment operator
-    constexpr UtfChars& operator++() noexcept {
+    constexpr UtfChars &operator++() noexcept {
         ++utf16Chars;
         ++utf32Chars;
         return *this;
@@ -76,27 +72,26 @@ struct UtfChars {
         return res;
     }
 
-    constexpr UtfChars& operator+=(const UtfChars& other) noexcept {
+    constexpr UtfChars &operator+=(const UtfChars &other) noexcept {
         utf16Chars += other.utf16Chars;
         utf32Chars += other.utf32Chars;
         return *this;
     }
 
-    constexpr UtfChars operator+(const UtfChars& other) const noexcept {
+    constexpr UtfChars operator+(const UtfChars &other) const noexcept {
         auto copy = *this;
         copy += other;
         return copy;
     }
 
-    constexpr UtfChars& operator-=(const UtfChars& other) noexcept {
-        ASSERTD(utf16Chars >= other.utf16Chars &&
-                utf32Chars >= other.utf32Chars);
+    constexpr UtfChars &operator-=(const UtfChars &other) noexcept {
+        ASSERTD(utf16Chars >= other.utf16Chars && utf32Chars >= other.utf32Chars);
         utf16Chars -= other.utf16Chars;
         utf32Chars -= other.utf32Chars;
         return *this;
     }
 
-    constexpr UtfChars operator-(const UtfChars& other) const noexcept {
+    constexpr UtfChars operator-(const UtfChars &other) const noexcept {
         auto copy = *this;
         copy -= other;
         return copy;
@@ -112,26 +107,20 @@ struct UtfCharsEx : public UtfChars {
     UtfCharsEx() = default;
 
     // Can't use aggregate initialization due to having a base class
-    UtfCharsEx(size_t _utf8Chars, size_t _utf16Chars, size_t _utf32Chars)
-        : utf8Chars(_utf8Chars) {
+    UtfCharsEx(size_t _utf8Chars, size_t _utf16Chars, size_t _utf32Chars) : utf8Chars(_utf8Chars) {
         utf16Chars = _utf16Chars;
         utf32Chars = _utf32Chars;
     }
 
-    UtfCharsEx(const UtfChars& utfChars, size_t _utf8Chars)
-        : Parent(utfChars), utf8Chars(_utf8Chars) {}
+    UtfCharsEx(const UtfChars &utfChars, size_t _utf8Chars) : Parent(utfChars), utf8Chars(_utf8Chars) {}
 
-    constexpr bool equals(const UtfCharsEx& other) const noexcept {
+    constexpr bool equals(const UtfCharsEx &other) const noexcept {
         return Parent::equals(other) && utf8Chars == other.utf8Chars;
     }
 
-    constexpr bool operator==(const UtfCharsEx& other) const noexcept {
-        return equals(other);
-    }
+    constexpr bool operator==(const UtfCharsEx &other) const noexcept { return equals(other); }
 
-    constexpr bool operator!=(const UtfCharsEx& other) const noexcept {
-        return !equals(other);
-    }
+    constexpr bool operator!=(const UtfCharsEx &other) const noexcept { return !equals(other); }
 };
 
 }  // namespace rocketride::string::unicode

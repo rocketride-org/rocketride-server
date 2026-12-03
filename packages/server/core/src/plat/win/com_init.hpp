@@ -28,9 +28,7 @@ namespace rocketride::plat {
 // Simple object to init com on construction, and delete it
 // on destruction, gets bound to our tls model
 struct ComInit {
-    ComInit() noexcept {
-        hresult = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    }
+    ComInit() noexcept { hresult = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED); }
 
     ~ComInit() noexcept {
         if (hresult && SUCCEEDED(*hresult)) ::CoUninitialize();
@@ -45,8 +43,7 @@ struct ComInit {
     // Initializes com on the current thread
     static Error init() noexcept {
         static thread_local async::Tls<ComInit> init(_location);
-        if (FAILED(*init->hresult))
-            return APERR(*init->hresult, "Failed to initialize COM");
+        if (FAILED(*init->hresult)) return APERR(*init->hresult, "Failed to initialize COM");
         return {};
     }
 

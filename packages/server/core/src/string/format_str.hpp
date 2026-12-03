@@ -37,8 +37,7 @@ class FormatStr {
 public:
     // Gotta declare a constructor for compile time stuff
     constexpr FormatStr() noexcept = default;
-    constexpr FormatStr(TextView fmt) noexcept
-        : m_fmt(fmt), m_info(parseFieldInfo()) {}
+    constexpr FormatStr(TextView fmt) noexcept : m_fmt(fmt), m_info(parseFieldInfo()) {}
 
     // Declare a couple of types to distinguish between a failure to parse
     // and an unspecified group
@@ -64,20 +63,14 @@ public:
         // Define a constexpr constructor set
         constexpr Specifier() noexcept = default;
         constexpr Specifier(size_t defaultIndex, Groups groups) noexcept
-            : m_groups(groups),
-              m_position(parsePosition(defaultIndex)),
-              m_flags(parseFlags()),
-              m_width(parseWidth()) {
+            : m_groups(groups), m_position(parsePosition(defaultIndex)), m_flags(parseFlags()), m_width(parseWidth()) {
             // If we detect a width in the field its an implied fill
             // flag unlike the passed in defaults to the format api
-            if (m_width != StatusParseFailed && m_width != StatusBlank &&
-                m_width)
-                m_flags |= Format::FILL;
+            if (m_width != StatusParseFailed && m_width != StatusBlank && m_width) m_flags |= Format::FILL;
         }
 
         constexpr bool valid() const noexcept {
-            return m_position != StatusParseFailed &&
-                   m_width != StatusParseFailed && m_flags != StatusParseFailed;
+            return m_position != StatusParseFailed && m_width != StatusParseFailed && m_flags != StatusParseFailed;
         }
 
         // Parses the width group numeric value
@@ -87,9 +80,7 @@ public:
         uint32_t flags() const noexcept { return m_flags; }
 
         // Parses the width group numeric value
-        size_t width() const noexcept {
-            return m_width == StatusBlank ? 0 : m_width;
-        }
+        size_t width() const noexcept { return m_width == StatusBlank ? 0 : m_width; }
 
         // Parses the flags group, merges in callers flags
         FormatOptions options() const noexcept { return {flags(), width()}; }
@@ -107,9 +98,7 @@ public:
             return result;
         }
 
-        constexpr size_t parseWidth() const noexcept {
-            return parseNumber(m_groups[GrpWidth]);
-        }
+        constexpr size_t parseWidth() const noexcept { return parseNumber(m_groups[GrpWidth]); }
 
         constexpr size_t parsePosition(size_t defaultPosition) const noexcept {
             // Same with width
@@ -141,8 +130,7 @@ public:
                         flags |= Format::COUNT_HUMAN;
                         continue;
                     case Format::Mod::HEX_PREFIX:
-                        flags |=
-                            Format::ZEROFILL | Format::HEX | Format::PREFIX;
+                        flags |= Format::ZEROFILL | Format::HEX | Format::PREFIX;
                         continue;
                     case Format::Mod::HEX_NO_PREFIX:
                         flags |= Format::ZEROFILL | Format::HEX;
@@ -183,12 +171,8 @@ public:
         constexpr Field(const Field &) = default;
         constexpr Field() noexcept = default;
 
-        constexpr Field(size_t fieldIndex, size_t start, size_t stop,
-                        Specifier specifier = {}) noexcept
-            : m_index(fieldIndex),
-              m_start(start),
-              m_stop(stop),
-              m_specifier(specifier) {}
+        constexpr Field(size_t fieldIndex, size_t start, size_t stop, Specifier specifier = {}) noexcept
+            : m_index(fieldIndex), m_start(start), m_stop(stop), m_specifier(specifier) {}
 
         constexpr size_t start() const noexcept { return m_start; }
 
@@ -200,9 +184,7 @@ public:
 
         constexpr size_t index() const noexcept { return m_index; }
 
-        constexpr bool valid() const noexcept {
-            return m_index != string::npos;
-        }
+        constexpr bool valid() const noexcept { return m_index != string::npos; }
 
         constexpr explicit operator bool() const noexcept { return valid(); }
 
@@ -258,16 +240,12 @@ public:
         return TextView{&(*beg), field.size()};
     }
 
-    constexpr auto allFieldsInOrder() const noexcept {
-        return m_info.allFieldsInOrder;
-    }
+    constexpr auto allFieldsInOrder() const noexcept { return m_info.allFieldsInOrder; }
 
     auto positions() const noexcept { return m_info.positions; }
 
 private:
-    constexpr size_t find_last_of(TextView string, size_t startPosition,
-                                  char chr,
-                                  size_t lastPosition) const noexcept {
+    constexpr size_t find_last_of(TextView string, size_t startPosition, char chr, size_t lastPosition) const noexcept {
         // Walk backwards from the end of the range and find the first
         // occurrence of the character
         auto start = string.data() + startPosition;
@@ -296,22 +274,19 @@ private:
             auto endOfSpecifier = m_fmt.find_first_of('}', cursor);
             if (endOfSpecifier == npos) {
                 // Invalid, just add it as a range
-                info.fields[nextFieldIndex] = {nextFieldIndex, cursor,
-                                               m_fmt.size()};
+                info.fields[nextFieldIndex] = {nextFieldIndex, cursor, m_fmt.size()};
                 nextFieldIndex++;
                 break;
             }
 
             // Now starting at the endOfSpecifier position, go backwards
             // until we find the first leading delimiter
-            auto startOfSpecifier =
-                find_last_of(m_fmt, cursor, '{', endOfSpecifier);
+            auto startOfSpecifier = find_last_of(m_fmt, cursor, '{', endOfSpecifier);
             ;
             if (startOfSpecifier == npos) {
                 // Invalid, just add it as a range and keep going, may be
                 // some valid ones in here yet
-                info.fields[nextFieldIndex] = {nextFieldIndex, cursor,
-                                               endOfSpecifier + 1};
+                info.fields[nextFieldIndex] = {nextFieldIndex, cursor, endOfSpecifier + 1};
                 nextFieldIndex++;
                 cursor = endOfSpecifier + 1;
                 continue;
@@ -319,46 +294,33 @@ private:
 
             if (cursor != startOfSpecifier) {
                 // Add the previously invalid one here
-                info.fields[nextFieldIndex] = {nextFieldIndex, cursor,
-                                               startOfSpecifier};
+                info.fields[nextFieldIndex] = {nextFieldIndex, cursor, startOfSpecifier};
                 nextFieldIndex++;
             }
 
             // Potentially valid check for specifier possibility
-            if (m_fmt[startOfSpecifier] != '{' ||
-                m_fmt[endOfSpecifier] != '}') {
+            if (m_fmt[startOfSpecifier] != '{' || m_fmt[endOfSpecifier] != '}') {
                 // No specifier here just add a field back
-                info.fields[nextFieldIndex] = {nextFieldIndex, startOfSpecifier,
-                                               endOfSpecifier + 1};
+                info.fields[nextFieldIndex] = {nextFieldIndex, startOfSpecifier, endOfSpecifier + 1};
                 nextFieldIndex++;
             } else {
                 auto groupStart = startOfSpecifier + 1;
-                auto groupsStr =
-                    m_fmt.substr(groupStart, endOfSpecifier - groupStart);
+                auto groupsStr = m_fmt.substr(groupStart, endOfSpecifier - groupStart);
 
                 // May be a field here, split the groups and construct one
-                auto specifier = Specifier{
-                    nextSpecifierIndex,
-                    view::tokenizeArray<Specifier::GrpMax>(groupsStr, ',')};
+                auto specifier = Specifier{nextSpecifierIndex, view::tokenizeArray<Specifier::GrpMax>(groupsStr, ',')};
 
                 if (specifier.valid()) {
-                    info.fields[nextFieldIndex] = {
-                        nextFieldIndex, startOfSpecifier, endOfSpecifier + 1,
-                        specifier};
-                    info.positions.specToArg[specifier.position()] =
-                        nextSpecifierIndex;
-                    info.positions.argToSpec[nextSpecifierIndex] =
-                        specifier.position();
-                    info.positions.specToField[specifier.position()] =
-                        nextFieldIndex;
+                    info.fields[nextFieldIndex] = {nextFieldIndex, startOfSpecifier, endOfSpecifier + 1, specifier};
+                    info.positions.specToArg[specifier.position()] = nextSpecifierIndex;
+                    info.positions.argToSpec[nextSpecifierIndex] = specifier.position();
+                    info.positions.specToField[specifier.position()] = nextFieldIndex;
 
-                    if (nextSpecifierIndex != specifier.position())
-                        info.allFieldsInOrder = false;
+                    if (nextSpecifierIndex != specifier.position()) info.allFieldsInOrder = false;
 
                     nextSpecifierIndex++;
                 } else {
-                    info.fields[nextFieldIndex] = {
-                        nextFieldIndex, startOfSpecifier, endOfSpecifier + 1};
+                    info.fields[nextFieldIndex] = {nextFieldIndex, startOfSpecifier, endOfSpecifier + 1};
                 }
                 nextFieldIndex++;
             }

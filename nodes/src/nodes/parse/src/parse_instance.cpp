@@ -28,8 +28,7 @@
 namespace rocketride::store::filter::parse {
 IFilterInstance::IFilterInstance(const FactoryArgs &args)
     : Parent(args),
-      m_tikaThread(_location,
-                   _ts(async::ThreadApi::thisCtx()->name(), "/tika-parser"),
+      m_tikaThread(_location, _ts(async::ThreadApi::thisCtx()->name(), "/tika-parser"),
                    std::bind(&IFilterInstance::tikaThreadProc, this)) {}
 
 //-------------------------------------------------------------------------
@@ -44,8 +43,7 @@ IFilterInstance::IFilterInstance(const FactoryArgs &args)
 IFilterInstance::~IFilterInstance() {
     LOGT("Destroying parser instance");
 
-    if (auto ccode = stopTika())
-        LOG(Error, ccode);
+    if (auto ccode = stopTika()) LOG(Error, ccode);
 }
 
 //-------------------------------------------------------------------------
@@ -63,14 +61,11 @@ Error IFilterInstance::beginFilterInstance() noexcept {
     // Get an ICU normalizer instance. Note the use of NFC here - for parsing,
     // we will use NFC, and for classification, the classificaton filter
     // will normalize this to NFKC mode
-    auto normalizer =
-        string::icu::getNormalizer(string::icu::NormalizationForm::NFC);
-    if (!normalizer)
-        return APERRT(normalizer.ccode(), "Unable to get normalizer instance");
+    auto normalizer = string::icu::getNormalizer(string::icu::NormalizationForm::NFC);
+    if (!normalizer) return APERRT(normalizer.ccode(), "Unable to get normalizer instance");
 
     // Get our index section
-    const json::Value &indexConfig =
-        endpoint->config.taskConfig.lookup("index");
+    const json::Value &indexConfig = endpoint->config.taskConfig.lookup("index");
 
     // Get the max file size to process
     indexConfig.lookupAssign("maxFileSize", m_maxFileSize);
@@ -191,9 +186,8 @@ Error IFilterInstance::onText(const Utf16View text) noexcept {
 /// @returns
 ///     Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::onVideo(
-    const AVI_ACTION action, Text &mimeType,
-    const std::vector<uint8_t> &binaryData) noexcept {
+Error IFilterInstance::onVideo(const AVI_ACTION action, Text &mimeType,
+                               const std::vector<uint8_t> &binaryData) noexcept {
     if (!binder.hasListener("video")) {
         LOGT("Skipping video: no listeners on the video lane");
         return {};
@@ -217,9 +211,8 @@ Error IFilterInstance::onVideo(
 /// @returns
 ///     Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::onAudio(
-    const AVI_ACTION action, Text &mimeType,
-    const std::vector<uint8_t> &binaryData) noexcept {
+Error IFilterInstance::onAudio(const AVI_ACTION action, Text &mimeType,
+                               const std::vector<uint8_t> &binaryData) noexcept {
     if (!binder.hasListener("audio")) {
         LOGT("Skipping audio: no listeners on the audio lane");
         return {};
@@ -243,9 +236,8 @@ Error IFilterInstance::onAudio(
 /// @returns
 ///     Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::onImage(
-    const AVI_ACTION action, Text &mimeType,
-    const std::vector<uint8_t> &binaryData) noexcept {
+Error IFilterInstance::onImage(const AVI_ACTION action, Text &mimeType,
+                               const std::vector<uint8_t> &binaryData) noexcept {
     if (!binder.hasListener("image")) {
         LOGT("Skipping image: no listeners on the image lane");
         return {};
@@ -321,9 +313,7 @@ uint32_t IFilterInstance::tikaFlags(uint32_t entryFlags) noexcept {
     skip("image", Tika::SKIP_IMAGES);
     skip("audio", Tika::SKIP_AUDIO);
     skip("video", Tika::SKIP_VIDEO);
-    if (!skipped.empty())
-        LOGT("Tika will not extract media for lanes without a listener:",
-             skipped);
+    if (!skipped.empty()) LOGT("Tika will not extract media for lanes without a listener:", skipped);
     return flags;
 }
 
@@ -333,8 +323,7 @@ uint32_t IFilterInstance::tikaFlags(uint32_t entryFlags) noexcept {
 ///		that waits, or will wait, for the current object goes on
 //-------------------------------------------------------------------------
 void IFilterInstance::completeObject() noexcept {
-    if (auto ccode = m_buffer.setComplete() || m_tikaEndObjectEvent.set())
-        LOG(Error, ccode);
+    if (auto ccode = m_buffer.setComplete() || m_tikaEndObjectEvent.set()) LOG(Error, ccode);
 }
 
 //-------------------------------------------------------------------------
@@ -379,8 +368,7 @@ Error IFilterInstance::tikaThreadProc() noexcept {
             ParserContext context(*this);
 
             // Extract the text
-            auto ccode = m_tika.extractTextFromBuffer(
-                filename, m_buffer, tikaFlags(currentEntry->flags()), context);
+            auto ccode = m_tika.extractTextFromBuffer(filename, m_buffer, tikaFlags(currentEntry->flags()), context);
 
             // Push error code to callback queue always to process in instance
             // thread
@@ -477,16 +465,13 @@ Error IFilterInstance::pumpTikaCallbacks() noexcept {
                         // object
                         pybind11::bytes streamData("");
                         if (imageData.binaryData.size() > 0) {
-                            streamData = pybind11::bytes(
-                                reinterpret_cast<const char *>(
-                                    imageData.binaryData.data()),
-                                imageData.binaryData.size());
+                            streamData = pybind11::bytes(reinterpret_cast<const char *>(imageData.binaryData.data()),
+                                                         imageData.binaryData.size());
                         }
 
                         // Create a mutable copy of the MIME type
                         Text mimeType = imageData.mimeType;
-                        return binder.writeImage(imageData.action, mimeType,
-                                                 streamData);
+                        return binder.writeImage(imageData.action, mimeType, streamData);
                     },
                     [&](const AudioData &audioData) noexcept -> Error {
                         // Ensure the current thread is attached to the Python
@@ -495,16 +480,13 @@ Error IFilterInstance::pumpTikaCallbacks() noexcept {
 
                         pybind11::bytes streamData("");
                         if (audioData.binaryData.size() > 0) {
-                            streamData = pybind11::bytes(
-                                reinterpret_cast<const char *>(
-                                    audioData.binaryData.data()),
-                                audioData.binaryData.size());
+                            streamData = pybind11::bytes(reinterpret_cast<const char *>(audioData.binaryData.data()),
+                                                         audioData.binaryData.size());
                         }
 
                         // Create a mutable copy of the MIME type
                         Text mimeType = audioData.mimeType;
-                        return binder.writeAudio(audioData.action, mimeType,
-                                                 streamData);
+                        return binder.writeAudio(audioData.action, mimeType, streamData);
                     },
                     [&](const VideoData &videoData) noexcept -> Error {
                         // Ensure the current thread is attached to the Python
@@ -513,45 +495,36 @@ Error IFilterInstance::pumpTikaCallbacks() noexcept {
 
                         pybind11::bytes streamData("");
                         if (videoData.binaryData.size() > 0) {
-                            streamData = pybind11::bytes(
-                                reinterpret_cast<const char *>(
-                                    videoData.binaryData.data()),
-                                videoData.binaryData.size());
+                            streamData = pybind11::bytes(reinterpret_cast<const char *>(videoData.binaryData.data()),
+                                                         videoData.binaryData.size());
                         }
 
                         // Create a mutable copy of the MIME type
                         Text mimeType = videoData.mimeType;
-                        return binder.writeVideo(videoData.action, mimeType,
-                                                 streamData);
+                        return binder.writeVideo(videoData.action, mimeType, streamData);
                     },
                     // onMetadata
                     [&](const Metadata &metadata) noexcept -> Error {
                         // Pick up the creating user from the metadata
-                        if (auto value = metadata.get("dc:creator"))
-                            currentEntry->docCreator(value);
+                        if (auto value = metadata.get("dc:creator")) currentEntry->docCreator(value);
 
                         // Pick up the modifing user from the metadata
-                        if (auto value = metadata.get("dc:modifier"))
-                            currentEntry->docModifier(value);
+                        if (auto value = metadata.get("dc:modifier")) currentEntry->docModifier(value);
 
                         // Pick up the creation date from the metadata
-                        if (auto value = metadata.get("dcterms:created"))
-                            currentEntry->docCreateTime(value);
+                        if (auto value = metadata.get("dcterms:created")) currentEntry->docCreateTime(value);
 
                         // Pick up the modification date from the metadata
-                        if (auto value = metadata.get("dcterms:modified"))
-                            currentEntry->docModifyTime(value);
+                        if (auto value = metadata.get("dcterms:modified")) currentEntry->docModifyTime(value);
 
                         // Convert the metadata into a json object in the entry
                         auto jsonMetadata = _tj(metadata);
 
                         // Save the encyption setting
-                        if (metadata.isEncrypted())
-                            jsonMetadata["isEncrypted"] = true;
+                        if (metadata.isEncrypted()) jsonMetadata["isEncrypted"] = true;
 
                         // Merge (not overwrite) the metadata into the entry
-                        currentEntry->metadata(
-                            currentEntry->metadata.get().merge(jsonMetadata));
+                        currentEntry->metadata(currentEntry->metadata.get().merge(jsonMetadata));
                         return {};
                     },
                     [&](Error ccode) -> Error {
@@ -559,13 +532,11 @@ Error IFilterInstance::pumpTikaCallbacks() noexcept {
                         if (currentEntry->flags() & Entry::FLAGS::OCR) {
                             // If OCR is enabled: update the flags - set
                             // OCR_DONE flag
-                            currentEntry->flags(currentEntry->flags() |
-                                                Entry::FLAGS::OCR_DONE);
+                            currentEntry->flags(currentEntry->flags() | Entry::FLAGS::OCR_DONE);
                         } else {
                             // If OCR is disabled: update the flags - explicitly
                             // reset OCR_DONE flag
-                            currentEntry->flags(currentEntry->flags() &
-                                                ~Entry::FLAGS::OCR_DONE);
+                            currentEntry->flags(currentEntry->flags() & ~Entry::FLAGS::OCR_DONE);
                         }
 
                         // Now, we pretty much ignore any parsing errors here.
@@ -575,14 +546,10 @@ Error IFilterInstance::pumpTikaCallbacks() noexcept {
                         // signature since the hasher still worked, file
                         // metadata is still valid, but we will not be calling
                         // the writeText or writeWords interfaces
-                        if (ccode)
-                            return endpoint->taskWriteWarning(*currentEntry,
-                                                              ccode);
+                        if (ccode) return endpoint->taskWriteWarning(*currentEntry, ccode);
                         return {};
                     },
-                    [&](std::monostate) {
-                        return APERR(Ec::NotSupported, "invalid Tika callback");
-                    }},
+                    [&](std::monostate) { return APERR(Ec::NotSupported, "invalid Tika callback"); }},
                 callback);
 
         callbacks.pop();
@@ -599,8 +566,7 @@ Error IFilterInstance::pumpTikaCallbacks() noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::processObjectStreamBegin(
-    TAG_OBJECT_STREAM_BEGIN *pTag) noexcept {
+Error IFilterInstance::processObjectStreamBegin(TAG_OBJECT_STREAM_BEGIN *pTag) noexcept {
     // Determine if the is the primary data stream or not
     m_streamEnabled = isPrimaryDataStream(pTag);
     return {};
@@ -614,8 +580,7 @@ Error IFilterInstance::processObjectStreamBegin(
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::processObjectStreamData(
-    TAG_OBJECT_STREAM_DATA *pTag) noexcept {
+Error IFilterInstance::processObjectStreamData(TAG_OBJECT_STREAM_DATA *pTag) noexcept {
     Error ccode;
 
     // This happens if we are not restoring a windows file and
@@ -635,8 +600,7 @@ Error IFilterInstance::processObjectStreamData(
     // document
     if (m_tikaStop) {
         m_cutShort = true;
-        return APERR(Ec::Cancelled, "The parse filter ended before",
-                     m_buffer.name(), "was complete");
+        return APERR(Ec::Cancelled, "The parse filter ended before", m_buffer.name(), "was complete");
     }
 
     // Process text returned by tika
@@ -662,8 +626,7 @@ Error IFilterInstance::writeTag(const TAG *pTag) noexcept {
         // We received a tag and we are able to parse this file, so
         // setup the parsing of it
         if (!m_parsing) {
-            m_buffer.setup(currentEntry->url().fileName(),
-                           currentEntry->size());
+            m_buffer.setup(currentEntry->url().fileName(), currentEntry->size());
 
             // Notify tika thread to process the current object
             if (auto ccode = m_tikaBeginObjectEvent.set()) return ccode;
@@ -680,15 +643,13 @@ Error IFilterInstance::writeTag(const TAG *pTag) noexcept {
         switch (pTag->tagId) {
             case TAG_OBJECT_STREAM_BEGIN::ID: {
                 // Begin a new stream within the object
-                if (ccode = processObjectStreamBegin(&pTagData->streamBegin))
-                    return ccode;
+                if (ccode = processObjectStreamBegin(&pTagData->streamBegin)) return ccode;
                 break;
             }
 
             case TAG_OBJECT_STREAM_DATA::ID: {
                 // Write stream data
-                if (ccode = processObjectStreamData(&pTagData->streamData))
-                    return ccode;
+                if (ccode = processObjectStreamData(&pTagData->streamData)) return ccode;
                 break;
             }
 
@@ -724,15 +685,13 @@ Error IFilterInstance::open(Entry &object) noexcept {
         m_canParse = false;
         m_parsing = false;
         return m_buffer.setComplete() ||
-               APERR(Ec::Cancelled, "The parse filter ended before",
-                     object.fileName(), "was opened");
+               APERR(Ec::Cancelled, "The parse filter ended before", object.fileName(), "was opened");
     }
 
     // Something went wrong if tika callback queue is not empty
     {
         auto guard = m_tikaCallbackLock.acquire();
-        if (!m_tikaCallbackQueue.empty())
-            return APERR(Ec::Unexpected, "Empty Tika callbacks queue expected");
+        if (!m_tikaCallbackQueue.empty()) return APERR(Ec::Unexpected, "Empty Tika callbacks queue expected");
     }
 
     // Default to not parsing this file
@@ -743,15 +702,12 @@ Error IFilterInstance::open(Entry &object) noexcept {
     // We were incuded in the chain, so do it - don't be too clever in trying to
     // figure out whether we are needed or not
     if (m_maxFileSize && object.size() > m_maxFileSize) {
-        MONERR(warning, Ec::Excluded, "Skipping", object.fileName(),
-               "due to file size", _ts(object.size()),
+        MONERR(warning, Ec::Excluded, "Skipping", object.fileName(), "due to file size", _ts(object.size()),
                "which exceeds processing configured limit", _ts(m_maxFileSize));
     } else if (object.objectFailed()) {
-        MONERR(warning, Ec::Excluded, "Skipping", object.fileName(),
-               "due to error", object.completionCode());
+        MONERR(warning, Ec::Excluded, "Skipping", object.fileName(), "due to error", object.completionCode());
     } else if (!object.size()) {
-        MONERR(warning, Ec::Excluded, "Skipping", object.fileName(),
-               "because the file is empty");
+        MONERR(warning, Ec::Excluded, "Skipping", object.fileName(), "because the file is empty");
     } else {
         // We can parse it - it is enabled, the size is ok and no error
         m_canParse = true;
@@ -791,9 +747,7 @@ Error IFilterInstance::closing() noexcept {
                 auto guard = m_tikaCallbackLock.acquire();
                 std::swap(dropped, m_tikaCallbackQueue);
             }
-            ccode =
-                ccode || APERR(Ec::Cancelled, "The parse filter ended before",
-                               m_buffer.name(), "was complete");
+            ccode = ccode || APERR(Ec::Cancelled, "The parse filter ended before", m_buffer.name(), "was complete");
         } else {
             // Process final tika callbacks
             ccode = pumpTikaCallbacks() || ccode;

@@ -36,8 +36,7 @@ Error IPythonInstanceBase::writeWords(const WordVector &textWords) noexcept {
     Error ccode;
 
     // If WORDS API is not implemented, push it down
-    if (!(m_pyMethods & PythonMethod::WriteWords))
-        return Parent::writeWords(textWords);
+    if (!(m_pyMethods & PythonMethod::WriteWords)) return Parent::writeWords(textWords);
 
     auto python = localfcn()->Error {
         py::list pyTextWords;

@@ -25,13 +25,9 @@
 
 namespace rocketride::keystore {
 
-ErrorOr<Text> KeyStore::getValue(TextView key) noexcept {
-    return getValue(PARTITION_DEFAULT, key);
-}
+ErrorOr<Text> KeyStore::getValue(TextView key) noexcept { return getValue(PARTITION_DEFAULT, key); }
 
-Error KeyStore::setValue(TextView key, TextView value) noexcept {
-    return setValue(PARTITION_DEFAULT, key, value);
-}
+Error KeyStore::setValue(TextView key, TextView value) noexcept { return setValue(PARTITION_DEFAULT, key, value); }
 
 ErrorOr<Text> KeyStore::getSecureValue(TextView key) noexcept {
     // Get the value from the storage
@@ -64,9 +60,7 @@ Error KeyStore::setSecureValue(TextView key, TextView value) noexcept {
     return {};
 }
 
-Error KeyStore::deleteKey(TextView key) noexcept {
-    return deleteKey(PARTITION_DEFAULT, key);
-}
+Error KeyStore::deleteKey(TextView key) noexcept { return deleteKey(PARTITION_DEFAULT, key); }
 
 Error KeyStore::deleteAll() noexcept { return deleteAll(PARTITION_DEFAULT); }
 

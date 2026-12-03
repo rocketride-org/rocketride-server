@@ -27,10 +27,8 @@ namespace rocketride::memory {
 
 // Rounds n up to the next multiple of alignment (a power of two)
 template <typename SizeT>
-constexpr auto alignUp(SizeT n,
-                       size_t alignment = alignof(std::max_align_t)) noexcept {
-    if (n % alignment)
-        return static_cast<SizeT>((n + (alignment - 1)) & ~(alignment - 1));
+constexpr auto alignUp(SizeT n, size_t alignment = alignof(std::max_align_t)) noexcept {
+    if (n % alignment) return static_cast<SizeT>((n + (alignment - 1)) & ~(alignment - 1));
     return n;
 }
 

@@ -42,8 +42,7 @@ public:
     // Public API
     //-----------------------------------------------------------------
     ROCKETRIDE_CORE_API Error writeData(InputData &data) noexcept override;
-    ROCKETRIDE_CORE_API ErrorOr<size_t> readData(
-        uint64_t offset, OutputData &data) noexcept override;
+    ROCKETRIDE_CORE_API ErrorOr<size_t> readData(uint64_t offset, OutputData &data) noexcept override;
     ROCKETRIDE_CORE_API Error clear() noexcept override;
     TextView name() const noexcept { return m_name; }
     size_t size() const noexcept override { return m_size; }
@@ -115,8 +114,7 @@ private:
 
 template <typename Buffer>
 void MemoryBuffer::__toString(Buffer &buff) const noexcept {
-    buff << string::format("MemoryBuffer 0x{,X,16} [{}/{}]",
-                           reinterpret_cast<uint64_t>(this), m_buffer.size(),
+    buff << string::format("MemoryBuffer 0x{,X,16} [{}/{}]", reinterpret_cast<uint64_t>(this), m_buffer.size(),
                            m_readSize);
 }
 }  // namespace rocketride::store

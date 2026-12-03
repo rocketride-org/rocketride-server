@@ -33,8 +33,7 @@ public:
     using Name = std::array<char, 127>;
 
     // Construct and copy the callers name string, without allocating
-    RunCtx(Location location, std::variant<Name, TextView, Text> name) noexcept
-        : m_location(location) {
+    RunCtx(Location location, std::variant<Name, TextView, Text> name) noexcept : m_location(location) {
         setName(name);
     }
 
@@ -62,9 +61,7 @@ public:
                                   // replaced once in a while but ctx names are
                                   // always used for debugging and not
                                   // production anyway
-                                  _copyTo(
-                                      m_name, name,
-                                      std::min(name.size(), m_name.size() - 1));
+                                  _copyTo(m_name, name, std::min(name.size(), m_name.size() - 1));
                               },
                               [this](Name name) noexcept {
                                   // Direct assignment

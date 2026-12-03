@@ -52,9 +52,7 @@ Error MemoryBuffer::writeData(InputData &data) noexcept {
         LOGT("writeData", "full, waiting for read...");
 
         size_t eventIdx = 0;
-        if (auto eventIdxOr =
-                async::Event::waitAny({m_readEvent, m_completeEvent});
-            eventIdxOr.hasCcode())
+        if (auto eventIdxOr = async::Event::waitAny({m_readEvent, m_completeEvent}); eventIdxOr.hasCcode())
             return eventIdxOr.ccode();
         else
             eventIdx = eventIdxOr.value();
@@ -89,8 +87,7 @@ Error MemoryBuffer::writeData(InputData &data) noexcept {
 /// @details
 ///		Reads data from the buffer.
 //-------------------------------------------------------------------------
-ErrorOr<size_t> MemoryBuffer::readData(uint64_t offset,
-                                       OutputData &data) noexcept {
+ErrorOr<size_t> MemoryBuffer::readData(uint64_t offset, OutputData &data) noexcept {
     LOGT("readData", data.size(), "...");
 
     {
@@ -113,9 +110,7 @@ ErrorOr<size_t> MemoryBuffer::readData(uint64_t offset,
     LOGT("readData", "waiting for write...");
 
     // Wait until the data written or completed
-    if (auto ccode =
-            async::Event::waitAny({m_writeEvent, m_completeEvent}).check())
-        return ccode;
+    if (auto ccode = async::Event::waitAny({m_writeEvent, m_completeEvent}).check()) return ccode;
 
     {
         // Lock the buffer
@@ -123,8 +118,7 @@ ErrorOr<size_t> MemoryBuffer::readData(uint64_t offset,
 
         // The read offset must match the current offset
         if (m_offset != offset)
-            return APERR(Ec::OutOfRange, "Read offset", offset,
-                         "not maching current offset ", m_offset);
+            return APERR(Ec::OutOfRange, "Read offset", offset, "not maching current offset ", m_offset);
 
         // Size to read
         size_t readSize = std::min(m_buffer.size(), data.size());
@@ -164,9 +158,7 @@ Error MemoryBuffer::clear() noexcept {
     m_size = 0;
     m_offset = 0;
 
-    if (auto ccode = m_readEvent.reset() || m_writeEvent.reset() ||
-                     m_completeEvent.reset())
-        return ccode;
+    if (auto ccode = m_readEvent.reset() || m_writeEvent.reset() || m_completeEvent.reset()) return ccode;
 
     LOGT("reset");
 

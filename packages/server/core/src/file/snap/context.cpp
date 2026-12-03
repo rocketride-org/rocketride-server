@@ -31,8 +31,7 @@ void Context::__toJson(json::Value &val) const noexcept {
 }
 
 Error Context::__fromJson(Context &ctx, const json::Value &val) noexcept {
-    if (!val.isObject())
-        return APERRL(Snap, Ec::InvalidJson, "Expected object", val);
+    if (!val.isObject()) return APERRL(Snap, Ec::InvalidJson, "Expected object", val);
 
     for (auto &&vol : val.keys()) {
         auto &snap = ctx.snaps[vol];

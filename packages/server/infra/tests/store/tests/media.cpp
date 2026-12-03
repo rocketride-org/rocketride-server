@@ -65,8 +65,7 @@ TEST_CASE("store::media stream descriptor") {
     SECTION("video baseline carries the source backlink") {
         Text mime = "video/mp4"_tv;
         json::Value enrich;  // no producer enrichment
-        auto desc =
-            buildStreamDescriptor(entry, "VideoStream", mime, nodeId, 0, enrich);
+        auto desc = buildStreamDescriptor(entry, "VideoStream", mime, nodeId, 0, enrich);
 
         REQUIRE(desc["type"].asString() == "VideoStream");
 
@@ -88,8 +87,7 @@ TEST_CASE("store::media stream descriptor") {
     SECTION("unset fields are omitted, not null") {
         Text mime = "video/mp4"_tv;
         json::Value enrich;
-        auto desc =
-            buildStreamDescriptor(entry, "VideoStream", mime, nodeId, 0, enrich);
+        auto desc = buildStreamDescriptor(entry, "VideoStream", mime, nodeId, 0, enrich);
 
         // getDummyEntry does not set permissionId, so it must be absent.
         REQUIRE_FALSE(desc["metadata"].isMember("permissionId"));
@@ -104,25 +102,25 @@ TEST_CASE("store::media stream descriptor") {
     SECTION("stream_index is carried through") {
         Text mime = "video/mp4"_tv;
         json::Value enrich;
-        auto desc =
-            buildStreamDescriptor(entry, "VideoStream", mime, nodeId, 3, enrich);
+        auto desc = buildStreamDescriptor(entry, "VideoStream", mime, nodeId, 3, enrich);
         REQUIRE(desc["metadata"]["stream_index"].asInt() == 3);
     }
 
     //-----------------------------------------------------------------
     // Enrichment fills missing fields but never overwrites the backlink.
     //-----------------------------------------------------------------
-    SECTION("enrichment fills missing but does not overwrite the identity backlink") {
+    SECTION(
+        "enrichment fills missing but does not overwrite the identity "
+        "backlink") {
         Text mime = "audio/wav"_tv;
         json::Value enrich;
         enrich["duration"] = 240.0;
         enrich["origin"] = "extracted";
-        enrich["source_mime"] = "video/mp4";     // container mime (authoritative)
-        enrich["size"] = (uint64_t)12345;        // the stream's own size (overrides Entry)
-        enrich["objectId"] = "SHOULD_NOT_WIN";   // must NOT overwrite the backlink
+        enrich["source_mime"] = "video/mp4";    // container mime (authoritative)
+        enrich["size"] = (uint64_t)12345;       // the stream's own size (overrides Entry)
+        enrich["objectId"] = "SHOULD_NOT_WIN";  // must NOT overwrite the backlink
 
-        auto desc =
-            buildStreamDescriptor(entry, "AudioStream", mime, nodeId, 0, enrich);
+        auto desc = buildStreamDescriptor(entry, "AudioStream", mime, nodeId, 0, enrich);
 
         const auto &md = desc["metadata"];
         REQUIRE(desc["type"].asString() == "AudioStream");
@@ -144,13 +142,12 @@ TEST_CASE("store::media stream descriptor") {
     SECTION("image stream carries backlink plus enriched media detail") {
         Text mime = "image/png"_tv;
         json::Value enrich;
-        enrich["origin"] = "extracted";      // a frame derived from a video
+        enrich["origin"] = "extracted";  // a frame derived from a video
         enrich["width"] = 1920;
         enrich["height"] = 1080;
         enrich["resource_name"] = "media1.mp4 @ deck.pptx";
 
-        auto desc =
-            buildStreamDescriptor(entry, "ImageStream", mime, nodeId, 2, enrich);
+        auto desc = buildStreamDescriptor(entry, "ImageStream", mime, nodeId, 2, enrich);
 
         const auto &md = desc["metadata"];
         REQUIRE(desc["type"].asString() == "ImageStream");

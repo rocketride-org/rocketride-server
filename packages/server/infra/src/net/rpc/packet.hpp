@@ -49,10 +49,8 @@ struct PacketHdr {
     // Convert this hdr to a string, this creates the wire protocol format
     template <typename Buffer>
     auto __toString(Buffer &buff) const noexcept {
-        if (auto ccode =
-                _tsbo(buff, {Format::HEX | Format::FILL, {}, ':'}, "@PDU", type,
-                      static_cast<uint32_t>(id), static_cast<uint32_t>(length),
-                      static_cast<uint32_t>(dataLength)))
+        if (auto ccode = _tsbo(buff, {Format::HEX | Format::FILL, {}, ':'}, "@PDU", type, static_cast<uint32_t>(id),
+                               static_cast<uint32_t>(length), static_cast<uint32_t>(dataLength)))
             return ccode;
         buff << '@';
         return Error{};
@@ -62,8 +60,7 @@ struct PacketHdr {
     template <typename Buffer>
     static Error __fromString(PacketHdr &hdr, const Buffer &buff) noexcept {
         auto str = buff.toView();
-        if (str.size() != PacketHdrSize || !str.startsWith("@PDU:") ||
-            !str.endsWith('@'))
+        if (str.size() != PacketHdrSize || !str.startsWith("@PDU:") || !str.endsWith('@'))
             return APERR(Ec::InvalidRpc, "Invalid rpc header", str);
 
         // Trim the leading @PDU: and trailing @ from the view
@@ -156,8 +153,7 @@ public:
 
     Packet(PacketType &&cmd) noexcept : m_cmd(std::move(cmd)) {}
 
-    Packet(PacketType &&cmd, DataType &&data) noexcept
-        : m_cmd(std::move(cmd)), m_data(std::move(data)) {}
+    Packet(PacketType &&cmd, DataType &&data) noexcept : m_cmd(std::move(cmd)), m_data(std::move(data)) {}
 
     decltype(auto) operator->() const noexcept { return &m_cmd; }
 
@@ -168,14 +164,11 @@ public:
     memory::DataView<const uint8_t> data() noexcept { return m_data; }
 
     // Parse extracts a packet from a header, payload, and optionally some data
-    static ErrorOr<Packet> parse(HeaderType hdr, TextView payload,
-                                 DataType data = {}) noexcept {
+    static ErrorOr<Packet> parse(HeaderType hdr, TextView payload, DataType data = {}) noexcept {
         if (hdr.length != payload.size())
-            return APERR(Ec::InvalidRpc, "Payload size mismatch",
-                         payload.size(), hdr.length);
+            return APERR(Ec::InvalidRpc, "Payload size mismatch", payload.size(), hdr.length);
         if (hdr.dataLength != data.size())
-            return APERR(Ec::InvalidRpc, "Data size mismatch", data.size(),
-                         hdr.dataLength);
+            return APERR(Ec::InvalidRpc, "Data size mismatch", data.size(), hdr.dataLength);
 
         auto cmdVal = json::parse(payload);
         if (!cmdVal) return cmdVal.ccode();

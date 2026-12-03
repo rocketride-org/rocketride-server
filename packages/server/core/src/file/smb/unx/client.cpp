@@ -50,8 +50,7 @@ Error Client::init(const Text &username, const Text &password) noexcept {
 
     util::Guard ctxCleanup{[&] { api->free_context(ctx, 0); }};
 
-    if (!api->init_context(ctx))
-        return APERRT(errno, "Failed to initialize SMB context");
+    if (!api->init_context(ctx)) return APERRT(errno, "Failed to initialize SMB context");
 
     // Configure logging
     if (log::isLevelEnabled(Lvl::Smb)) {
@@ -60,11 +59,8 @@ Error Client::init(const Text &username, const Text &password) noexcept {
         // smbc_setLogCallback is not supported by version 4.3.8, which is the
         // default for Ubuntu 16
         if (api->setLogCallback) {
-            (*api->setLogCallback)(
-                ctx, nullptr,
-                [](void *userData, int level, const char *msg) noexcept {
-                    LOG(Smb, msg);
-                });
+            (*api->setLogCallback)(ctx, nullptr,
+                                   [](void *userData, int level, const char *msg) noexcept { LOG(Smb, msg); });
         } else
             LOGT(
                 "Installed version of libsmbclient does not support "
@@ -73,16 +69,13 @@ Error Client::init(const Text &username, const Text &password) noexcept {
         api->setDebug(ctx, 0);
 
     // Callback to supply credentials to SMB client library
-    api->setFunctionAuthData(ctx, [](const char *server, const char *share,
-                                     char *workgroup, int workgroupLen,
-                                     char *username, int usernameLen,
-                                     char *password, int passwordLen) noexcept {
+    api->setFunctionAuthData(ctx, [](const char *server, const char *share, char *workgroup, int workgroupLen,
+                                     char *username, int usernameLen, char *password, int passwordLen) noexcept {
         // If the username is of form "domain\user", set the workgroup and
         // username
         if (auto domain = plat::domainFromUsername(client().m_username)) {
             strncpy(workgroup, domain, workgroupLen - 1);
-            strncpy(username, plat::accountFromUsername(client().m_username),
-                    usernameLen - 1);
+            strncpy(username, plat::accountFromUsername(client().m_username), usernameLen - 1);
         } else
             strncpy(username, client().m_username, usernameLen - 1);
 
@@ -112,25 +105,20 @@ ErrorOr<std::vector<MountCtx>> Client::mount(const Share &share) noexcept {
     // Check if we've already verified and added this share
     // Temporarily add the share to the list of mounted shares and verify it
     for (const auto &shareName : share.names) {
-        if (std::find_if(m_mountedShares.begin(), m_mountedShares.end(),
-                         [&share, &shareName](const auto &pair) {
-                             return pair.first == share.server &&
-                                    pair.second == shareName;
-                         }) != m_mountedShares.end()) {
+        if (std::find_if(m_mountedShares.begin(), m_mountedShares.end(), [&share, &shareName](const auto &pair) {
+                return pair.first == share.server && pair.second == shareName;
+            }) != m_mountedShares.end()) {
             LOGT("Share already mounted", shareName);
             continue;
         }
 
-        m_mountedShares.emplace_back(
-            std::make_pair<TextView, TextView>(share.server, shareName));
-        const auto url =
-            string::format("//{}/{}", share.server, shareName);  // get UNC name
+        m_mountedShares.emplace_back(std::make_pair<TextView, TextView>(share.server, shareName));
+        const auto url = string::format("//{}/{}", share.server, shareName);  // get UNC name
 
         if (auto stats = stat(url); !stats) {
             // Failed; remove from list of mounted shares
             m_mountedShares.pop_back();
-            LOG(Always, "Failed to mount share `", shareName,
-                "`, skipping it; error code is: ", stats.ccode());
+            LOG(Always, "Failed to mount share `", shareName, "`, skipping it; error code is: ", stats.ccode());
             continue;
         }
 
@@ -141,8 +129,7 @@ ErrorOr<std::vector<MountCtx>> Client::mount(const Share &share) noexcept {
     return result;
 }
 
-ErrorOr<std::vector<Text>> Client::enumShares(
-    const Share &share, TextView originalShareName) noexcept {
+ErrorOr<std::vector<Text>> Client::enumShares(const Share &share, TextView originalShareName) noexcept {
     if (auto ccode = init(share.username, share.password)) return ccode;
 
     // Check if we've already verified and added this share
@@ -151,9 +138,7 @@ ErrorOr<std::vector<Text>> Client::enumShares(
     std::vector<Text> shares;
     // Create a glob matcher
     glob::Glob matcher;
-    if (auto ccode = glob::createPathMatcher(originalShareName, 0, matcher,
-                                                plat::PathCaseMode))
-        return ccode;
+    if (auto ccode = glob::createPathMatcher(originalShareName, 0, matcher, plat::PathCaseMode)) return ccode;
 
     glob::Globs includes;
     includes.add(std::move(matcher));
@@ -164,8 +149,7 @@ ErrorOr<std::vector<Text>> Client::enumShares(
         LOGT("Opened SMB root directory", url, "=>", hDirectory);
 
         while (auto dirent = m_api->readdir(hDirectory)) {
-            if (dirent->type == 3 && !Text{dirent->name}.ends_with("$") &&
-                includes.matches(Text{dirent->name})) {
+            if (dirent->type == 3 && !Text{dirent->name}.ends_with("$") && includes.matches(Text{dirent->name})) {
                 LOGT("SMB entry added", dirent->name);
                 shares.push_back(dirent->name);
             } else
@@ -173,8 +157,7 @@ ErrorOr<std::vector<Text>> Client::enumShares(
         }
 
         LOGT("Closing SMB root directory", hDirectory);
-        if (m_api->closedir(hDirectory))
-            return APERRT(errno, "Failed to close directory", hDirectory);
+        if (m_api->closedir(hDirectory)) return APERRT(errno, "Failed to close directory", hDirectory);
     } else {
         LOGT("Failure while opening SMB root directory", url, "=>", hDirectory);
     }

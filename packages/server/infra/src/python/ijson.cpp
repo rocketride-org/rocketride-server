@@ -67,8 +67,7 @@ py::object getPythonValue(const json::Value &val) noexcept(false) {
 ///         }
 ///     works as you would expect
 //-------------------------------------------------------------
-void setJsonValue(json::Value &target,
-                  const py::object &value) noexcept(false) {
+void setJsonValue(json::Value &target, const py::object &value) noexcept(false) {
     if (value.is(py::none()))
         target = json::Value();
     else if (py::isinstance<py::str>(value))

@@ -48,8 +48,7 @@ inline constexpr auto Level = Lvl::ServiceAzureBlob;
 /// @details
 ///		Define the Azure path processing type
 //-------------------------------------------------------------------------
-APUTIL_DEFINE_ENUM(PATH_PROCESSING_TYPE, 0, 3, NONE = _begin, CONTAINER_ONLY,
-                   ACCOUNT_AND_CONTAINER);
+APUTIL_DEFINE_ENUM(PATH_PROCESSING_TYPE, 0, 3, NONE = _begin, CONTAINER_ONLY, ACCOUNT_AND_CONTAINER);
 
 //-------------------------------------------------------------------------
 // Define our configuration info
@@ -73,27 +72,20 @@ struct BlobConfig {
     ///		configuration object to set
     ///	@returns
     //---------------------------------------------------------------------
-    static Error __fromJson(IServiceConfig &serviceConfig,
-                            BlobConfig &blobConfig) noexcept {
-        if (auto ccode = serviceConfig.parameters.lookupAssign(
-                             "accountName", blobConfig.accountName) ||
-                         serviceConfig.parameters.lookupAssign(
-                             "accountKey", blobConfig.accountKey) ||
-                         serviceConfig.parameters.lookupAssign(
-                             "endpointSuffix", blobConfig.endpointSuffix))
+    static Error __fromJson(IServiceConfig &serviceConfig, BlobConfig &blobConfig) noexcept {
+        if (auto ccode = serviceConfig.parameters.lookupAssign("accountName", blobConfig.accountName) ||
+                         serviceConfig.parameters.lookupAssign("accountKey", blobConfig.accountKey) ||
+                         serviceConfig.parameters.lookupAssign("endpointSuffix", blobConfig.endpointSuffix))
             return ccode;
 
-        if (!blobConfig.accountName)
-            return APERR(Ec::InvalidParam, "Missing required account name");
-        if (!blobConfig.accountKey)
-            return APERR(Ec::InvalidParam, "Missing required account key");
+        if (!blobConfig.accountName) return APERR(Ec::InvalidParam, "Missing required account name");
+        if (!blobConfig.accountKey) return APERR(Ec::InvalidParam, "Missing required account key");
 
         if (serviceConfig.serviceMode == SERVICE_MODE::SOURCE) {
             for (const auto &include : serviceConfig.serviceConfig["include"]) {
                 Text path;
                 // Get the include path
-                if (auto ccode = include.lookupAssign("path", path))
-                    return ccode;
+                if (auto ccode = include.lookupAssign("path", path)) return ccode;
                 if (!path.empty()) {
                     Path includePath{path};
                     Text firstSegment = includePath[0];
@@ -116,13 +108,11 @@ struct BlobConfig {
             }
         }
 
-        auto res =
-            serviceConfig.serviceConfig.lookupCheck<bool>("deleted", false);
+        auto res = serviceConfig.serviceConfig.lookupCheck<bool>("deleted", false);
         if (res.hasCcode()) return res.ccode();
         blobConfig.deleted = res.value();
 
-        if (!blobConfig.deleted && !blobConfig.hasWildcardContainer &&
-            blobConfig.containers.empty())
+        if (!blobConfig.deleted && !blobConfig.hasWildcardContainer && blobConfig.containers.empty())
             return APERR(Ec::InvalidParam, "Missing required container name");
 
         // Done
@@ -137,10 +127,8 @@ struct BlobConfig {
 struct BlobClient {
     BlobClient() : m_blobContainerClient() {};
     ~BlobClient() { m_blobContainerClient.reset(); }
-    std::shared_ptr<Azure::Storage::Blobs::BlobServiceClient>
-        m_blobServiceClient;
-    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient>
-        m_blobContainerClient;
+    std::shared_ptr<Azure::Storage::Blobs::BlobServiceClient> m_blobServiceClient;
+    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient> m_blobContainerClient;
     std::shared_ptr<Azure::Storage::Blobs::BlockBlobClient> m_blobBlockClient;
 };
 
@@ -175,8 +163,7 @@ public:
     //-----------------------------------------------------------------
     // Constructor/destructor
     //-----------------------------------------------------------------
-    IFilterEndpoint(const FactoryArgs &args) noexcept
-        : Parent(args), m_client() {};
+    IFilterEndpoint(const FactoryArgs &args) noexcept : Parent(args), m_client() {};
     virtual ~IFilterEndpoint() {};
 
     //-----------------------------------------------------------------
@@ -192,16 +179,14 @@ public:
     //-----------------------------------------------------------------
     /// Get client info
     //-----------------------------------------------------------------
-    const std::shared_ptr<Azure::Storage::Blobs::BlobServiceClient> getClient()
-        const noexcept {
+    const std::shared_ptr<Azure::Storage::Blobs::BlobServiceClient> getClient() const noexcept {
         return m_client.m_blobServiceClient;
     }
 
     //-----------------------------------------------------------------
     /// Request Policies
     //-----------------------------------------------------------------
-    ErrorOr<const Azure::Storage::Blobs::Models::BlobContainerAccessPolicy>
-    getAccessPolicy(Path &path) noexcept;
+    ErrorOr<const Azure::Storage::Blobs::Models::BlobContainerAccessPolicy> getAccessPolicy(Path &path) noexcept;
 
     //-----------------------------------------------------------------
     // Public API
@@ -209,11 +194,9 @@ public:
     virtual Error beginEndpoint(OPEN_MODE openMode) noexcept override;
     virtual Error getConfigSubKey(Text &key) noexcept override;
     virtual Error validateConfig(bool syntaxOnly) noexcept override;
-    virtual Error setConfig(const json::Value &jobConfig,
-                            const json::Value &taskConfig,
+    virtual Error setConfig(const json::Value &jobConfig, const json::Value &taskConfig,
                             const json::Value &serviceConfig) noexcept override;
-    virtual Error scanObjects(Path &path,
-                              const ScanAddObject &callback) noexcept override;
+    virtual Error scanObjects(Path &path, const ScanAddObject &callback) noexcept override;
 
 private:
     inline void setupSslOptions() noexcept(false);
@@ -223,14 +206,13 @@ private:
     //-----------------------------------------------------------------
     ErrorOr<Path> processPath(
         PATH_PROCESSING_TYPE type, const Path &path,
-        std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient>
-            &blobContainerClient) noexcept;
+        std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient> &blobContainerClient) noexcept;
 
     //-----------------------------------------------------------------
     /// Process specific entry object
     //-----------------------------------------------------------------
-    Error processEntry(const Azure::Storage::Blobs::Models::BlobItem &blob,
-                       Entry &object, const ScanAddObject &addObject) noexcept;
+    Error processEntry(const Azure::Storage::Blobs::Models::BlobItem &blob, Entry &object,
+                       const ScanAddObject &addObject) noexcept;
     Error processContainers(const ScanAddObject &addObject) noexcept;
 
     //-----------------------------------------------------------------
@@ -240,9 +222,7 @@ private:
     BlobConfig m_blobConfig;
     BlobClient m_client;
     mutable async::MutexLock m_lock;
-    std::unordered_map<Text,
-                       Azure::Storage::Blobs::Models::BlobContainerAccessPolicy>
-        m_accessPolicies;
+    std::unordered_map<Text, Azure::Storage::Blobs::Models::BlobContainerAccessPolicy> m_accessPolicies;
 };
 
 //-------------------------------------------------------------------------
@@ -310,8 +290,7 @@ public:
     // Public API
     //-----------------------------------------------------------------
     virtual Error beginFilterInstance() noexcept override;
-    virtual Error renderObject(ServicePipe &target,
-                               Entry &object) noexcept override;
+    virtual Error renderObject(ServicePipe &target, Entry &object) noexcept override;
     virtual Error removeObject(Entry &object) noexcept override;
     virtual Error checkChanged(Entry &object) noexcept override;
     virtual ErrorOr<bool> stat(Entry &object) noexcept override;
@@ -331,11 +310,9 @@ public:
                permission.find('l') != string::npos;    // list
     }
 
-    ErrorOr<perms::Rights> getRights(
-        const std::string &permission) noexcept {
+    ErrorOr<perms::Rights> getRights(const std::string &permission) noexcept {
         using namespace rocketride::perms;
-        if (permission.empty())
-            return APERR(Ec::NoPermissions, "Permissions are not set");
+        if (permission.empty()) return APERR(Ec::NoPermissions, "Permissions are not set");
 
         Rights rights;
         bool hasRead = permission.find('r') != string::npos;
@@ -373,8 +350,7 @@ protected:
     //-----------------------------------------------------------------
     Error sendTagMetadata(ServicePipe &target, Entry &object) noexcept;
     Error renderStandardFile(ServicePipe &target, Entry &object) noexcept;
-    Error sendTagBeginStream(ServicePipe &target, TAG *pTagBuffer,
-                             Entry &object) noexcept;
+    Error sendTagBeginStream(ServicePipe &target, TAG *pTagBuffer, Entry &object) noexcept;
     Error sendTagEndStream(ServicePipe &target) noexcept override;
 
     //
@@ -388,12 +364,10 @@ protected:
     //-----------------------------------------------------------------
     ErrorOr<Path> processPath(
         const Entry &object,
-        std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient>
-            &blobContainerClient) noexcept {
+        std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient> &blobContainerClient) noexcept {
         Path path;
         if (auto ccode = Url::toPath(object.url(), path)) return ccode;
-        return endpoint.processPath(PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER,
-                                    path, blobContainerClient);
+        return endpoint.processPath(PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER, path, blobContainerClient);
     }
 
 private:

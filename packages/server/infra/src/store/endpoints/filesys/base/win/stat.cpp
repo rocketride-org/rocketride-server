@@ -39,8 +39,7 @@ namespace rocketride::store::filter::filesys::base {
 ///	@returns
 ///		true if file was moved, or permissions were changed
 template <log::Lvl LvlT>
-inline bool IBaseSysInstance<LvlT>::isFileMovedOrUnavailable(
-    const Error &err) noexcept {
+inline bool IBaseSysInstance<LvlT>::isFileMovedOrUnavailable(const Error &err) noexcept {
     switch (err.code().value()) {
         case ERROR_FILE_NOT_FOUND:
         case ERROR_PATH_NOT_FOUND:

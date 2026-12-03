@@ -89,22 +89,15 @@ struct SharePointCppConfig : public MsConfig {
     ///		configuration object to set
     ///	@returns
     //---------------------------------------------------------------------
-    static Error __fromJson(store::IServiceConfig &serviceConfig,
-                            std::shared_ptr<MsConfig> msConfig) noexcept {
-        if (auto ccode = serviceConfig.parameters.lookupAssign(
-                             "tenant", msConfig->m_tenantId) ||
-                         serviceConfig.parameters.lookupAssign(
-                             "clientId", msConfig->m_clientId) ||
-                         serviceConfig.parameters.lookupAssign(
-                             "clientSecret", msConfig->m_clientSecret))
+    static Error __fromJson(store::IServiceConfig &serviceConfig, std::shared_ptr<MsConfig> msConfig) noexcept {
+        if (auto ccode = serviceConfig.parameters.lookupAssign("tenant", msConfig->m_tenantId) ||
+                         serviceConfig.parameters.lookupAssign("clientId", msConfig->m_clientId) ||
+                         serviceConfig.parameters.lookupAssign("clientSecret", msConfig->m_clientSecret))
             return ccode;
 
-        if (!msConfig->m_clientId)
-            return APERR(Ec::InvalidParam, "Missing required clientId");
-        if (!msConfig->m_clientSecret)
-            return APERR(Ec::InvalidParam, "Missing required clientSecret");
-        if (!msConfig->m_tenantId)
-            return APERR(Ec::InvalidParam, "Missing required tenantId");
+        if (!msConfig->m_clientId) return APERR(Ec::InvalidParam, "Missing required clientId");
+        if (!msConfig->m_clientSecret) return APERR(Ec::InvalidParam, "Missing required clientSecret");
+        if (!msConfig->m_tenantId) return APERR(Ec::InvalidParam, "Missing required tenantId");
 
         // Done
         return {};
@@ -125,44 +118,32 @@ public:
 
     Error setConfig(store::IServiceConfig &serviceConfig) noexcept;
     Error createConnection() noexcept;
-    ErrorOr<Text> getUploadSession(const Entry *entry, const Text &siteId,
-                                   const file::Path &filePath) noexcept;
-    Error uploadFile(const Entry *entry, const Text &siteId,
-                     const file::Path &filePath,
+    ErrorOr<Text> getUploadSession(const Entry *entry, const Text &siteId, const file::Path &filePath) noexcept;
+    Error uploadFile(const Entry *entry, const Text &siteId, const file::Path &filePath,
                      memory::Data<Byte> &body) noexcept;
-    ErrorOr<std::vector<unsigned char>> downloadFile(
-        const file::Path &filePath) noexcept;
+    ErrorOr<std::vector<unsigned char>> downloadFile(const file::Path &filePath) noexcept;
     ErrorOr<Text> getDownloadUrl(const Entry &entry) noexcept;
-    ErrorOr<std::vector<unsigned char>> downloadInChunksFile(
-        const Text &url) noexcept;
+    ErrorOr<std::vector<unsigned char>> downloadInChunksFile(const Text &url) noexcept;
     Error uploadFileInParts(const Text &Url, memory::Data<Byte> &body) noexcept;
     ErrorOr<Text> getSiteId(const Text &siteName) noexcept;
-    ErrorOr<Text> getDriveRoot(const Text &siteId,
-                               const Text &driveId) noexcept;
-    ErrorOr<const std::list<Text>> getItemIds(const file::Path &filePath,
-                                              const Text &startsWith) noexcept;
+    ErrorOr<Text> getDriveRoot(const Text &siteId, const Text &driveId) noexcept;
+    ErrorOr<const std::list<Text>> getItemIds(const file::Path &filePath, const Text &startsWith) noexcept;
     Error deleteFileWithId(const Text &siteId, const Text &id) noexcept;
     void setTotalSize(const size_t &totalSize) noexcept;
     const size_t &getPartUploaded() const noexcept;
     void clearSizes() noexcept;
-    Error getItems(const Path &path, const ScanAddObject &callback,
-                   const msservices::SetSyncTokenCallBack &,
+    Error getItems(const Path &path, const ScanAddObject &callback, const msservices::SetSyncTokenCallBack &,
                    const msservices::GetSyncTokenCallBack &) noexcept;
-    Error getItemsAndFolders(std::list<Entry> &entries,
-                             const DriveInfo &driveInfo, const Path &path,
+    Error getItemsAndFolders(std::list<Entry> &entries, const DriveInfo &driveInfo, const Path &path,
                              const Text &siteId, const ScanAddObject &callback,
                              const msservices::SetSyncTokenCallBack &,
                              const msservices::GetSyncTokenCallBack &) noexcept;
-    Error getAllSitesAndItems(const ScanAddObject &callback,
-                              const msservices::SetSyncTokenCallBack &,
+    Error getAllSitesAndItems(const ScanAddObject &callback, const msservices::SetSyncTokenCallBack &,
                               const msservices::GetSyncTokenCallBack &) noexcept;
-    ErrorOr<Entry> getMetaData(const Text &userId,
-                               const Text &messageId) noexcept;
-    ErrorOr<Text> getItemPath(const Text &siteId, const Text &driveId,
-                              const Text &messageId) noexcept;
+    ErrorOr<Entry> getMetaData(const Text &userId, const Text &messageId) noexcept;
+    ErrorOr<Text> getItemPath(const Text &siteId, const Text &driveId, const Text &messageId) noexcept;
     Error deleteItem(const Entry &object) noexcept;
-    ErrorOr<Entry> getMetaDataUsingPath(const Text &siteId,
-                                        const Text &itemPath) noexcept;
+    ErrorOr<Entry> getMetaDataUsingPath(const Text &siteId, const Text &itemPath) noexcept;
     //---------------------------------------------------------------------
     /// @details
     ///        Processes a MsContainer to the list of Entry
@@ -175,10 +156,9 @@ public:
     ///    @returns
     ///        list of entry
     //---------------------------------------------------------------------
-    static std::list<Entry> getEntries(
-        MsContainer &msContainer, const Text &rootId = Text(),
-        Text url = Text(), Text parentId = Text(), Text itemId = Text(),
-        Entry::SyncScanType scanType = Entry::SyncScanType::FULL) noexcept {
+    static std::list<Entry> getEntries(MsContainer &msContainer, const Text &rootId = Text(), Text url = Text(),
+                                       Text parentId = Text(), Text itemId = Text(),
+                                       Entry::SyncScanType scanType = Entry::SyncScanType::FULL) noexcept {
         std::list<Entry> m_entries;
         for (auto values : msContainer.getValues()) {
             for (auto value : values) {
@@ -195,8 +175,7 @@ public:
                     entryUrl = value[U_STRING_T("url")].as_string();
                 } else {
                     if (parentIdObject.has_field(U_STRING_T("path"))) {
-                        Text tempUrl =
-                            parentIdObject[U_STRING_T("path")].as_string();
+                        Text tempUrl = parentIdObject[U_STRING_T("path")].as_string();
                         auto pos = tempUrl.find(":");
                         // set the path as url, so that it is picked up by scan
                         if (pos == tempUrl.length() - 1)
@@ -208,11 +187,9 @@ public:
 
                 Text parentIdvalue;
                 if (value.has_field(U_STRING_T("parentFolderId"))) {
-                    parentIdvalue =
-                        value[U_STRING_T("parentFolderId")].as_string();
+                    parentIdvalue = value[U_STRING_T("parentFolderId")].as_string();
                 } else if (parentIdObject.has_field(U_STRING_T("id")))
-                    parentIdvalue =
-                        parentIdObject[U_STRING_T("id")].as_string();
+                    parentIdvalue = parentIdObject[U_STRING_T("id")].as_string();
                 else
                     parentIdvalue = parentId;
 
@@ -234,8 +211,7 @@ public:
                     entry.uniqueName(value[U_STRING_T("id")].as_string());
                     // do not add root
                     if (rootId == entry.uniqueName()) continue;
-                    if (itemId && entry.uniqueName() == itemId)
-                        entry.syncScanType.set(scanType);
+                    if (itemId && entry.uniqueName() == itemId) entry.syncScanType.set(scanType);
                 } else {
                     entry.isContainer(false);
 
@@ -248,19 +224,12 @@ public:
                     }
                     entry.name(name);
                     entry.uniqueName(value[U_STRING_T("id")].as_string());
-                    time_t createTime =
-                        MsContainer::convertFromGraphAPIDateTime(
-                            utility::datetime::from_string(
-                                value[U_STRING_T("createdDateTime")]
-                                    .as_string(),
-                                utility::datetime::date_format::ISO_8601));
+                    time_t createTime = MsContainer::convertFromGraphAPIDateTime(utility::datetime::from_string(
+                        value[U_STRING_T("createdDateTime")].as_string(), utility::datetime::date_format::ISO_8601));
                     entry.createTime(createTime);
-                    time_t modifyTime =
-                        MsContainer::convertFromGraphAPIDateTime(
-                            utility::datetime::from_string(
-                                value[U_STRING_T("lastModifiedDateTime")]
-                                    .as_string(),
-                                utility::datetime::date_format::ISO_8601));
+                    time_t modifyTime = MsContainer::convertFromGraphAPIDateTime(
+                        utility::datetime::from_string(value[U_STRING_T("lastModifiedDateTime")].as_string(),
+                                                       utility::datetime::date_format::ISO_8601));
                     entry.modifyTime(modifyTime);
 
                     auto sizeEntry = value[U_STRING_T("size")].as_number();
@@ -271,13 +240,8 @@ public:
                     auto &file_value = value[U_STRING_T("file")];
                     entry.changeKey(
                         file_value.has_object_field(U_STRING_T("hashes")) &&
-                                file_value[U_STRING_T("hashes")]
-                                    .has_string_field(
-                                        U_STRING_T("quickXorHash"))
-                            ? _ts(file_value[U_STRING_T("hashes")]
-                                            [U_STRING_T("quickXorHash")]
-                                                .as_string()
-                                                .c_str())
+                                file_value[U_STRING_T("hashes")].has_string_field(U_STRING_T("quickXorHash"))
+                            ? _ts(file_value[U_STRING_T("hashes")][U_STRING_T("quickXorHash")].as_string().c_str())
                             : _ts(modifyTime, ";", sizeT));
                 }
                 m_entries.push_back(entry);
@@ -287,25 +251,17 @@ public:
     }
 
 private:
-    Error getSiteIdAndPath(const file::Path &filePath, Text &path,
-                           Text &siteId) noexcept;
+    Error getSiteIdAndPath(const file::Path &filePath, Text &path, Text &siteId) noexcept;
     Text findSiteId(web::json::value &value, const Text &siteName) noexcept;
     ErrorOr<const std::list<SiteInfo>> getAllSites() noexcept;
     ErrorOr<const std::list<DriveInfo>> getAllDrives(const Text &) noexcept;
-    ErrorOr<MsContainer> getItems(const Text &siteId, const Text &driveId,
-                                  const Text &path,
-                                  const ScanCallBack &callback,
-                                  const Text &syncToken) noexcept;
-    ErrorOr<Entry> getRootInfo(const Text &siteId, const DriveInfo &drive,
-                               const Path &path) noexcept;
-    ErrorOr<Entry> getSiteEntry(const Text &siteId,
-                                const Text &siteName) noexcept;
-    ErrorOr<Entry> getDriveInfo(const Text &siteId,
-                                const DriveInfo &drive) noexcept;
-    ErrorOr<Text> getItemId(const Text &siteId, const DriveInfo &drive,
-                            const Path &path) noexcept;
-    Error getParents(const Text &siteId, const DriveInfo &drive,
-                     const Text &pathId, const Path &path,
+    ErrorOr<MsContainer> getItems(const Text &siteId, const Text &driveId, const Text &path,
+                                  const ScanCallBack &callback, const Text &syncToken) noexcept;
+    ErrorOr<Entry> getRootInfo(const Text &siteId, const DriveInfo &drive, const Path &path) noexcept;
+    ErrorOr<Entry> getSiteEntry(const Text &siteId, const Text &siteName) noexcept;
+    ErrorOr<Entry> getDriveInfo(const Text &siteId, const DriveInfo &drive) noexcept;
+    ErrorOr<Text> getItemId(const Text &siteId, const DriveInfo &drive, const Path &path) noexcept;
+    Error getParents(const Text &siteId, const DriveInfo &drive, const Text &pathId, const Path &path,
                      MsContainer &parentsContainer) noexcept;
 
     //-----------------------------------------------------------------

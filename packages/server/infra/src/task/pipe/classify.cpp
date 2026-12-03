@@ -32,21 +32,16 @@ namespace rocketride::task::classify {
 Error Task::beginTask() noexcept {
     // Get context
     json::Value &config = taskConfig();
-    if (auto ccode = config.lookupAssign("wantsContext", m_wantsContext))
-        return ccode;
+    if (auto ccode = config.lookupAssign("wantsContext", m_wantsContext)) return ccode;
 
     // Get a null source endpoint (no .serviceConfig specified)
     if (!(m_sourceEndpoint = IServiceEndpoint::getSourceEndpoint(
-              {.jobConfig = jobConfig(),
-               .taskConfig = config,
-               .openMode = OPEN_MODE::INDEX})))
+              {.jobConfig = jobConfig(), .taskConfig = config, .openMode = OPEN_MODE::INDEX})))
         return m_sourceEndpoint.ccode();
 
     // Get a null target endpoint (no .serviceConfig specified)
     if (!(m_targetEndpoint = IServiceEndpoint::getTargetEndpoint(
-              {.jobConfig = jobConfig(),
-               .taskConfig = config,
-               .openMode = OPEN_MODE::CLASSIFY})))
+              {.jobConfig = jobConfig(), .taskConfig = config, .openMode = OPEN_MODE::CLASSIFY})))
         return m_targetEndpoint.ccode();
 
     // And do the parent setup
@@ -78,8 +73,7 @@ Error Task::processItem(Entry &entry) noexcept {
     ErrorOr<ServicePipe> sourcePipe;
     util::Guard pipes{[&] { sourcePipe = m_sourceEndpoint->getPipe(); },
                       [&] {
-                          if (sourcePipe)
-                              m_sourceEndpoint->putPipe(*sourcePipe);
+                          if (sourcePipe) m_sourceEndpoint->putPipe(*sourcePipe);
                       }};
 
     // The app sends over the classificationId field indicating whether or
@@ -97,8 +91,7 @@ Error Task::processItem(Entry &entry) noexcept {
         // Classify if wantsContext or never classified
         if (m_wantsContext || !entry.classificationId()) {
             // Process this item
-            if (auto ccode = Parent::processItem(entry, *sourcePipe))
-                return ccode;
+            if (auto ccode = Parent::processItem(entry, *sourcePipe)) return ccode;
 
             // Say we changed
             entry.changed(true);
@@ -120,8 +113,7 @@ Error Task::processItem(Entry &entry) noexcept {
         MONITOR(addFailed, 1, entry.size());
 
         // Always write the error
-        if (auto ccode = Parent::writeError(entry, entry.completionCode()))
-            return ccode;
+        if (auto ccode = Parent::writeError(entry, entry.completionCode())) return ccode;
     } else {
         // Add it to the completed
         MONITOR(addCompleted, 1, entry.size());

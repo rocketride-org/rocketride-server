@@ -56,14 +56,12 @@ Error IBaseInstance::checkChanged(Entry &object) noexcept {
     endpoint.extractBucketAndKeyFromPath(path, bucket, key);
 
     // Define a request to read the object header metadata
-    const auto objectReq =
-        Aws::S3::Model::HeadObjectRequest().WithBucket(bucket).WithKey(key);
+    const auto objectReq = Aws::S3::Model::HeadObjectRequest().WithBucket(bucket).WithKey(key);
 
     // get the object header from the bucket
     auto objectResp = m_streamClient->HeadObject(objectReq);
     if (!objectResp.IsSuccess())
-        return APERR(Ec::Error,
-                     objectResp.GetError().GetExceptionName().c_str(),
+        return APERR(Ec::Error, objectResp.GetError().GetExceptionName().c_str(),
                      objectResp.GetError().GetMessage().c_str());
 
     Qword size = objectResp.GetResultWithOwnership().GetContentLength();
@@ -72,9 +70,7 @@ Error IBaseInstance::checkChanged(Entry &object) noexcept {
         object.size(size);
     }
 
-    auto modifyTime = time::toTimeT(objectResp.GetResultWithOwnership()
-                                        .GetLastModified()
-                                        .UnderlyingTimestamp());
+    auto modifyTime = time::toTimeT(objectResp.GetResultWithOwnership().GetLastModified().UnderlyingTimestamp());
     if (object.modifyTime() != modifyTime) {
         object.markChanged(LogLevel, "Modification time is different");
         object.modifyTime(modifyTime);

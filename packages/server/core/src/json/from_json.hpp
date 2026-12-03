@@ -35,13 +35,10 @@ template <typename T>
 inline Error parseSchema(T &result, const Value &val) noexcept {
     Error ccode;
 
-    util::tuple::forEach(
-        result.__jsonSchema(), [&](const auto &value, auto &path) noexcept {
-            auto &typeVal = std::get<0>(value);
-            ccode |= val.lookupAssign(
-                std::get<0>(path),
-                const_cast<traits::StripT<decltype(typeVal)> &>(typeVal));
-        });
+    util::tuple::forEach(result.__jsonSchema(), [&](const auto &value, auto &path) noexcept {
+        auto &typeVal = std::get<0>(value);
+        ccode |= val.lookupAssign(std::get<0>(path), const_cast<traits::StripT<decltype(typeVal)> &>(typeVal));
+    });
 
     return ccode;
 }
@@ -51,8 +48,7 @@ inline Error parseSchema(T &result, const Value &val) noexcept {
 template <typename T, typename... Args>
 inline ErrorOr<T> fromJsonEx(const Value &j, Args &&...args) noexcept {
     // Verify the type is movable
-    static_assert(std::is_move_constructible_v<T>,
-                  "Json types must be move constructible");
+    static_assert(std::is_move_constructible_v<T>, "Json types must be move constructible");
 
     // Obvious case
     if constexpr (traits::IsSameTypeV<T, Value>) {
@@ -64,14 +60,11 @@ inline ErrorOr<T> fromJsonEx(const Value &j, Args &&...args) noexcept {
         return fromJsonEx<traits::ValueT<T>>(j, std::forward<Args>(args)...);
     }
     // Check for the throwing form of the __fromJson method
-    else if constexpr (traits::IsDetectedExact<T, DetectThrowingFromJsonMethod,
-                                               T, Args...>{}) {
-        return _call(
-            [&] { return T::__fromJson(j, std::forward<Args>(args)...); });
+    else if constexpr (traits::IsDetectedExact<T, DetectThrowingFromJsonMethod, T, Args...>{}) {
+        return _call([&] { return T::__fromJson(j, std::forward<Args>(args)...); });
     } else {
         // Every other form requires T be default constructible
-        static_assert(std::is_default_constructible_v<T>,
-                      "Json types must be default constructible");
+        static_assert(std::is_default_constructible_v<T>, "Json types must be default constructible");
 
         // Check for a schema
         if constexpr (HasSchemaV<T>) {
@@ -89,32 +82,24 @@ inline ErrorOr<T> fromJsonEx(const Value &j, Args &&...args) noexcept {
             return result;
         }
         // Check for the non error form of the __fromJson method
-        else if constexpr (traits::IsDetectedExact<void, DetectFromJsonMethod,
-                                                   T, Args...>{}) {
+        else if constexpr (traits::IsDetectedExact<void, DetectFromJsonMethod, T, Args...>{}) {
             T result;
             T::__fromJson(result, j, std::forward<Args>(args)...);
             return result;
         }
         // Next check for the Error returning type
-        else if constexpr (traits::IsDetectedExact<Error, DetectFromJsonMethod,
-                                                   T, Args...>{}) {
+        else if constexpr (traits::IsDetectedExact<Error, DetectFromJsonMethod, T, Args...>{}) {
             T result;
-            if (auto ccode = _callChk([&] {
-                    return T::__fromJson(result, j,
-                                         std::forward<Args>(args)...);
-                }))
+            if (auto ccode = _callChk([&] { return T::__fromJson(result, j, std::forward<Args>(args)...); }))
                 return ccode;
             return result;
         }
         // Global functions (adl lookup)
-        else if constexpr (traits::IsDetectedExact<void, DetectFromJsonFunction,
-                                                   T>{}) {
+        else if constexpr (traits::IsDetectedExact<void, DetectFromJsonFunction, T>{}) {
             T result;
-            if (auto res = _call([&] { __fromJson(result, j); }); res.check())
-                return res.ccode();
+            if (auto res = _call([&] { __fromJson(result, j); }); res.check()) return res.ccode();
             return result;
-        } else if constexpr (traits::IsDetectedExact<
-                                 Error, DetectFromJsonFunction, T>{}) {
+        } else if constexpr (traits::IsDetectedExact<Error, DetectFromJsonFunction, T>{}) {
             T result;
             if (auto ccode = __fromJson(result, j)) return ccode;
             return result;
@@ -125,13 +110,11 @@ inline ErrorOr<T> fromJsonEx(const Value &j, Args &&...args) noexcept {
             T result;
 
             if (j.type() != ValueType::arrayValue)
-                return Error{Ec::InvalidJson, _location, "Expected array",
-                             util::typeName<T>(), j};
+                return Error{Ec::InvalidJson, _location, "Expected array", util::typeName<T>(), j};
 
             for (decltype(j.size()) i = 0; i < j.size(); i++) {
                 auto &val = j[i];
-                auto res = fromJsonEx<traits::ValueT<T>>(
-                    val, std::forward<Args>(args)...);
+                auto res = fromJsonEx<traits::ValueT<T>>(val, std::forward<Args>(args)...);
                 if (!res) return res.ccode();
                 result.emplace_back(std::move(*res));
             }
@@ -142,18 +125,14 @@ inline ErrorOr<T> fromJsonEx(const Value &j, Args &&...args) noexcept {
             T result;
 
             if (j.type() != ValueType::arrayValue)
-                return Error{Ec::InvalidJson, _location, "Expected array",
-                             util::typeName<T>(), j.type()};
+                return Error{Ec::InvalidJson, _location, "Expected array", util::typeName<T>(), j.type()};
 
             for (decltype(j.size()) i = 0; i < j.size(); i++) {
                 auto &val = j[i];
-                auto res = fromJsonEx<traits::ValueT<T>>(
-                    val, std::forward<Args>(args)...);
+                auto res = fromJsonEx<traits::ValueT<T>>(val, std::forward<Args>(args)...);
                 if (!res) return res.ccode();
                 if (auto iter = result.find(*res); iter != result.end())
-                    return APERR(Ec::InvalidJson,
-                                 "Duplicate in key for set conversion:", *res,
-                                 j);
+                    return APERR(Ec::InvalidJson, "Duplicate in key for set conversion:", *res, j);
                 result.insert(std::move(*res));
             }
             return result;
@@ -163,13 +142,11 @@ inline ErrorOr<T> fromJsonEx(const Value &j, Args &&...args) noexcept {
             T result;
 
             if (j.type() != ValueType::objectValue)
-                return Error{Ec::InvalidJson, _location, "Expected object",
-                             util::typeName<T>()};
+                return Error{Ec::InvalidJson, _location, "Expected object", util::typeName<T>()};
 
             for (auto &key : j.getMemberNames()) {
-                if (auto ccode = j.lookupAssign(
-                        key, result[_tr<typename T::key_type>(key)],
-                        std::forward<Args>(args)...))
+                if (auto ccode =
+                        j.lookupAssign(key, result[_tr<typename T::key_type>(key)], std::forward<Args>(args)...))
                     return ccode;
             }
 
@@ -181,9 +158,7 @@ inline ErrorOr<T> fromJsonEx(const Value &j, Args &&...args) noexcept {
         else if (j.isString() || j.isNumeric()) {
             return _fsc<T>(j.asString());
         } else {
-            return Error{Ec::InvalidJson, _location,
-                         "No way to convert type from json to",
-                         util::typeName<T>(), j};
+            return Error{Ec::InvalidJson, _location, "No way to convert type from json to", util::typeName<T>(), j};
         }
     }
 }
@@ -197,8 +172,7 @@ inline ErrorOr<T> fromJsonEx(const Value *j, Args &&...args) noexcept {
 template <typename T, typename... Args>
 inline T fromJson(const Value &j, Args &&...args) noexcept {
     auto res = fromJsonEx<T>(j, std::forward<Args>(args)...);
-    ASSERTD_MSG(res, "Failed to convert from json type\n", util::typeName<T>(),
-                "\n", res, "\n", j);
+    ASSERTD_MSG(res, "Failed to convert from json type\n", util::typeName<T>(), "\n", res, "\n", j);
     return std::move(*res);
 }
 
@@ -208,8 +182,7 @@ inline T fromJson(const Value *j, Args &&...args) noexcept {
 }
 
 template <typename T, typename... Args>
-inline Error fromJsonAssign(const Value &j, T &result,
-                            Args &&...args) noexcept {
+inline Error fromJsonAssign(const Value &j, T &result, Args &&...args) noexcept {
     auto res = fromJsonEx<T>(j, std::forward<Args>(args)...);
     if (!res) return res.ccode();
     result = std::move(*res);

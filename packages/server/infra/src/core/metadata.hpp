@@ -76,8 +76,7 @@ public:
     auto end() const noexcept;
     bool operator==(const Metadata &cmp) const noexcept;
     bool operator!=(const Metadata &cmp) const noexcept;
-    static ROCKETRIDE_CORE_API Text renderProperty(TextView name,
-                                                   TextView value) noexcept;
+    static ROCKETRIDE_CORE_API Text renderProperty(TextView name, TextView value) noexcept;
     TextView getClosestKeyByIndex(size_t id) noexcept;
 
     template <typename Buffer>

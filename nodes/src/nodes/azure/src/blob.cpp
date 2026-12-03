@@ -36,9 +36,7 @@ namespace rocketride::store::filter::azure {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::beginFilterInstance() noexcept {
-    return Parent::beginFilterInstance();
-}
+Error IFilterInstance::beginFilterInstance() noexcept { return Parent::beginFilterInstance(); }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -64,27 +62,21 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
     if (m_blobConfig.deleted) return {};
 
     // https for ssl connection
-    auto account = _fmt("https://{}.{}", m_blobConfig.accountName,
-                        m_blobConfig.endpointSuffix);
+    auto account = _fmt("https://{}.{}", m_blobConfig.accountName, m_blobConfig.endpointSuffix);
 
-    std::shared_ptr<Azure::Storage::StorageSharedKeyCredential>
-        sharedKeyCredential(new Azure::Storage::StorageSharedKeyCredential(
-            m_blobConfig.accountName, m_blobConfig.accountKey));
+    std::shared_ptr<Azure::Storage::StorageSharedKeyCredential> sharedKeyCredential(
+        new Azure::Storage::StorageSharedKeyCredential(m_blobConfig.accountName, m_blobConfig.accountKey));
 
-    m_client.m_blobServiceClient.reset(
-        new Azure::Storage::Blobs::BlobServiceClient(account,
-                                                     sharedKeyCredential));
+    m_client.m_blobServiceClient.reset(new Azure::Storage::Blobs::BlobServiceClient(account, sharedKeyCredential));
 
     // update the include and exclude paths
     {
         const auto applyAccountName = localfcn(TextView sectionName) {
-            LOGT("Modifying {} to include account name {}", sectionName,
-                 m_blobConfig.accountName);
+            LOGT("Modifying {} to include account name {}", sectionName, m_blobConfig.accountName);
 
             auto &paths = config.serviceConfig[sectionName];
             for (auto &path : paths) {
-                path["path"] = _tj(m_blobConfig.accountName + "/" +
-                                   path["path"].asString());
+                path["path"] = _tj(m_blobConfig.accountName + "/" + path["path"].asString());
             }
         };
 
@@ -103,8 +95,7 @@ Error IFilterEndpoint::getConfigSubKey(Text &key) noexcept {
     if (config.serviceMode == SERVICE_MODE::SOURCE) {
         key = _ts(m_blobConfig.accountName, "/", m_blobConfig.endpointSuffix);
     } else {
-        key = _ts(m_blobConfig.accountName, "/", m_blobConfig.endpointSuffix,
-                  "/", config.storePath);
+        key = _ts(m_blobConfig.accountName, "/", m_blobConfig.endpointSuffix, "/", config.storePath);
     }
     return {};
 }
@@ -123,12 +114,10 @@ Error IFilterEndpoint::getConfigSubKey(Text &key) noexcept {
 ///	@returns
 ///		Error
 //-----------------------------------------------------------------
-Error IFilterEndpoint::setConfig(const json::Value &jobConfig,
-                                 const json::Value &taskConfig,
+Error IFilterEndpoint::setConfig(const json::Value &jobConfig, const json::Value &taskConfig,
                                  const json::Value &serviceConfig) noexcept {
     // Let the parent decode everything first
-    if (auto ccode = Parent::setConfig(jobConfig, taskConfig, serviceConfig))
-        return ccode;
+    if (auto ccode = Parent::setConfig(jobConfig, taskConfig, serviceConfig)) return ccode;
 
     // Then parse the bucket out
     if (auto ccode = BlobConfig::__fromJson(config, m_blobConfig)) return ccode;
@@ -140,25 +129,18 @@ Error IFilterEndpoint::setConfig(const json::Value &jobConfig,
 //-----------------------------------------------------------------
 ErrorOr<Path> IFilterEndpoint::processPath(
     PATH_PROCESSING_TYPE type, const Path &path,
-    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient>
-        &blobContainerClient) noexcept {
+    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient> &blobContainerClient) noexcept {
     // Format is: /<account name>/<container name>/path
     if (type == PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER &&
-        path.count() <
-            static_cast<size_t>(PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER)) {
-        MONERR(error, Ec::InvalidParam,
-               "Expecting Azure account name and container name in the path");
-        return APERR(
-            Ec::InvalidParam,
-            "Expecting Azure account name and container name in the path");
+        path.count() < static_cast<size_t>(PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER)) {
+        MONERR(error, Ec::InvalidParam, "Expecting Azure account name and container name in the path");
+        return APERR(Ec::InvalidParam, "Expecting Azure account name and container name in the path");
     }
     // Format is: /<container name>/path
     if (type == PATH_PROCESSING_TYPE::CONTAINER_ONLY &&
         path.count() < static_cast<size_t>(PATH_PROCESSING_TYPE::CONTAINER_ONLY)) {
-        MONERR(error, Ec::InvalidParam,
-               "Expecting Azure container name in the path");
-        return APERR(Ec::InvalidParam,
-                     "Expecting Azure container name in the path");
+        MONERR(error, Ec::InvalidParam, "Expecting Azure container name in the path");
+        return APERR(Ec::InvalidParam, "Expecting Azure container name in the path");
     }
     // container is in first/second position, everything else is a path
     auto containerName = path[static_cast<uint32_t>(type) - 1];
@@ -166,32 +148,24 @@ ErrorOr<Path> IFilterEndpoint::processPath(
     Error ccode = callAndCatch(_location, "Processing path", [&]() -> Error {
         LOGT("Checking existence of Azure object '{}'", containerName);
 
-        blobContainerClient.reset(
-            new Azure::Storage::Blobs::BlobContainerClient(
-                m_client.m_blobServiceClient->GetBlobContainerClient(
-                    Text(containerName))));
+        blobContainerClient.reset(new Azure::Storage::Blobs::BlobContainerClient(
+            m_client.m_blobServiceClient->GetBlobContainerClient(Text(containerName))));
 
         return {};
     });
 
     if (ccode) {
-        MONERR(
-            error, Ec::InvalidParam,
-            "Invalid container name (check Azure credentials):", containerName);
-        return APERR(Ec::InvalidParam,
-                     "Invalid container name  (check Azure credentials):",
-                     containerName);
+        MONERR(error, Ec::InvalidParam, "Invalid container name (check Azure credentials):", containerName);
+        return APERR(Ec::InvalidParam, "Invalid container name  (check Azure credentials):", containerName);
     }
 
     return path.subpth(static_cast<uint32_t>(type));
 }
 
-ErrorOr<const Azure::Storage::Blobs::Models::BlobContainerAccessPolicy>
-IFilterEndpoint::getAccessPolicy(Path &path) noexcept {
-    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient>
-        blobContainerClient;
-    auto errorOr = processPath(PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER,
-                               path, blobContainerClient);
+ErrorOr<const Azure::Storage::Blobs::Models::BlobContainerAccessPolicy> IFilterEndpoint::getAccessPolicy(
+    Path &path) noexcept {
+    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient> blobContainerClient;
+    auto errorOr = processPath(PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER, path, blobContainerClient);
     if (errorOr.hasCcode()) return errorOr.ccode();
     Path container = errorOr.value();
     auto permission = m_accessPolicies.find(Text(path.at(1)));

@@ -35,33 +35,27 @@ template <typename TestType>
 using DetectPathMethod = decltype(std::declval<const TestType &>().path());
 
 template <typename TestType>
-using DetectSetOffsetMethod =
-    decltype(std::declval<const TestType &>().setOffset(
-        std::declval<uint64_t>()));
+using DetectSetOffsetMethod = decltype(std::declval<const TestType &>().setOffset(std::declval<uint64_t>()));
 
 template <typename TestType>
-using DetectWriteMethod =
-    decltype(std::declval<TestType &>().write(std::declval<InputData>()));
+using DetectWriteMethod = decltype(std::declval<TestType &>().write(std::declval<InputData>()));
 
 template <typename TestType>
-using DetectReadMethod = decltype(std::declval<const TestType &>().read(
-    std::declval<OutputData>(), std::declval<size_t>()));
+using DetectReadMethod =
+    decltype(std::declval<const TestType &>().read(std::declval<OutputData>(), std::declval<size_t>()));
 
 template <typename TestType>
-using DetectConstMakeMethod = decltype(std::declval<const TestType &>().make(
-    std::declval<const file::Path &>()));
+using DetectConstMakeMethod = decltype(std::declval<const TestType &>().make(std::declval<const file::Path &>()));
 
 template <typename TestType>
-using DetectMakeMethod = decltype(std::declval<TestType &>().make(
-    std::declval<const file::Path &>()));
+using DetectMakeMethod = decltype(std::declval<TestType &>().make(std::declval<const file::Path &>()));
 
 template <typename T>
-inline constexpr auto IsInputV =
-    traits::IsDetectedExact<uint64_t, DetectOffsetMethod, T>{} &&
-    traits::IsDetectedExact<uint64_t, DetectSizeMethod, T>{} &&
-    traits::IsDetectedExact<void, DetectSetOffsetMethod, T>{} &&
-    traits::IsDetectedExact<size_t, DetectReadMethod, T>{} &&
-    traits::IsDetectedExact<file::Path, DetectPathMethod, T>{};
+inline constexpr auto IsInputV = traits::IsDetectedExact<uint64_t, DetectOffsetMethod, T>{} &&
+                                 traits::IsDetectedExact<uint64_t, DetectSizeMethod, T>{} &&
+                                 traits::IsDetectedExact<void, DetectSetOffsetMethod, T>{} &&
+                                 traits::IsDetectedExact<size_t, DetectReadMethod, T>{} &&
+                                 traits::IsDetectedExact<file::Path, DetectPathMethod, T>{};
 
 template <typename T, typename Y = void>
 using IfInput = std::enable_if_t<IsInputV<T>, Y>;
@@ -74,8 +68,7 @@ inline constexpr auto IsOutputV =
     traits::IsDetectedExact<uint64_t, DetectOffsetMethod, T>{} &&
     traits::IsDetectedExact<uint64_t, DetectSizeMethod, T>{} &&
     traits::IsDetectedExact<void, DetectSetOffsetMethod, T>{} &&
-    traits::IsDetectedExact<void, DetectWriteMethod, T>{} &&
-    traits::IsDetectedExact<file::Path, DetectPathMethod, T>{};
+    traits::IsDetectedExact<void, DetectWriteMethod, T>{} && traits::IsDetectedExact<file::Path, DetectPathMethod, T>{};
 
 template <typename T, typename Y = void>
 using IfOutput = std::enable_if_t<IsOutputV<T>, Y>;

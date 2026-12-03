@@ -27,51 +27,43 @@ namespace rocketride::string::detail {
 
 // Method handlers
 template <typename T, typename B>
-inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
-                  PackTag::UserNoFailMethod) noexcept {
+inline Error pack(const T &arg, const FormatOptions &opts, B &buff, PackTag::UserNoFailMethod) noexcept {
     return _callChk([&] { arg.__toString(buff); });
 }
 
 template <typename T, typename B>
-inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
-                  PackTag::UserMayFailMethod) noexcept {
+inline Error pack(const T &arg, const FormatOptions &opts, B &buff, PackTag::UserMayFailMethod) noexcept {
     return arg.__toString(buff);
 }
 
 template <typename T, typename B>
-inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
-                  PackTag::UserNoFailMethodOpts) noexcept {
+inline Error pack(const T &arg, const FormatOptions &opts, B &buff, PackTag::UserNoFailMethodOpts) noexcept {
     return _callChk([&] { arg.__toString(buff, opts); });
 }
 
 template <typename T, typename B>
-inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
-                  PackTag::UserMayFailMethodOpts) noexcept {
+inline Error pack(const T &arg, const FormatOptions &opts, B &buff, PackTag::UserMayFailMethodOpts) noexcept {
     return _callChk([&] { return arg.__toString(buff, opts); });
 }
 
 // Function handlers (adl)
 template <typename T, typename B>
-inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
-                  PackTag::UserNoFailFunction) noexcept {
+inline Error pack(const T &arg, const FormatOptions &opts, B &buff, PackTag::UserNoFailFunction) noexcept {
     return _callChk([&] { __toString(arg, buff); });
 }
 
 template <typename T, typename B>
-inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
-                  PackTag::UserMayFailFunction) noexcept {
+inline Error pack(const T &arg, const FormatOptions &opts, B &buff, PackTag::UserMayFailFunction) noexcept {
     return _callChk([&] { return __toString(arg, buff); });
 }
 
 template <typename T, typename B>
-inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
-                  PackTag::UserNoFailFunctionOpts) noexcept {
+inline Error pack(const T &arg, const FormatOptions &opts, B &buff, PackTag::UserNoFailFunctionOpts) noexcept {
     return _callChk([&] { __toString(arg, buff, opts); });
 }
 
 template <typename T, typename B>
-inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
-                  PackTag::UserMayFailFunctionOpts) noexcept {
+inline Error pack(const T &arg, const FormatOptions &opts, B &buff, PackTag::UserMayFailFunctionOpts) noexcept {
     return _callChk([&] { return __toString(arg, buff, opts); });
 }
 

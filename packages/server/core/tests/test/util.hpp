@@ -50,24 +50,23 @@ inline const Error &__toError(const ErrorOr<T> &val) {
     return val.check();
 }
 
-#define REQUIRE_NO_ERROR(cond)                     \
-    do {                                           \
+#define REQUIRE_NO_ERROR(cond)                                  \
+    do {                                                        \
         if (auto ccode = ::rocketride::test::__toError(cond)) { \
-            INFO("REQUIRE_NO_ERROR( " #cond " )"); \
-            FAIL_MSG(ccode);                       \
-        }                                          \
+            INFO("REQUIRE_NO_ERROR( " #cond " )");              \
+            FAIL_MSG(ccode);                                    \
+        }                                                       \
     } while (false)
 
-#define REQUIRE_ERROR(COND, CODE, ...)                                       \
-    do {                                                                     \
-        auto __actualError = ::rocketride::test::__toError(COND);            \
-        auto __expectedError = APERR(CODE, __VA_ARGS__);                     \
-        if (__actualError.code() != __expectedError.code() ||                \
-            __expectedError.message() && !__actualError.message().contains(  \
-                                             __expectedError.message())) {   \
-            INFO("REQUIRE_ERROR( " #COND ", " #CODE ", " #__VA_ARGS__ " )"); \
-            FAIL_MSG(__actualError);                                         \
-        }                                                                    \
+#define REQUIRE_ERROR(COND, CODE, ...)                                                                   \
+    do {                                                                                                 \
+        auto __actualError = ::rocketride::test::__toError(COND);                                        \
+        auto __expectedError = APERR(CODE, __VA_ARGS__);                                                 \
+        if (__actualError.code() != __expectedError.code() ||                                            \
+            __expectedError.message() && !__actualError.message().contains(__expectedError.message())) { \
+            INFO("REQUIRE_ERROR( " #COND ", " #CODE ", " #__VA_ARGS__ " )");                             \
+            FAIL_MSG(__actualError);                                                                     \
+        }                                                                                                \
     } while (false)
 
 #define REQUIRE_VALUE(cond, val)                          \
@@ -118,10 +117,7 @@ inline auto datasetsPath() noexcept {
     return path;
 }
 
-inline auto newTestPath() {
-    return app::execDir() / "test_files" /
-           _ts(Format::HEX, crypto::randomNumber<uint16_t>());
-}
+inline auto newTestPath() { return app::execDir() / "test_files" / _ts(Format::HEX, crypto::randomNumber<uint16_t>()); }
 
 inline file::Path &TestPath() noexcept {
     static file::Path path = newTestPath();
@@ -135,8 +131,7 @@ inline const auto &testPath() noexcept(false) {
     return path;
 }
 
-inline auto testPath(const file::Path &requiredFile,
-                     const file::Path &targetDir) noexcept {
+inline auto testPath(const file::Path &requiredFile, const file::Path &targetDir) noexcept {
     auto source = datasetsPath() / requiredFile;
     auto target = targetDir / requiredFile;
     try {

@@ -56,14 +56,12 @@ public:
               ///	@param[in] name
               ///		The name of the file - cannot contain /, \, or ..
               //-----------------------------------------------------------------
-              .toUrl = [&](const iTextView fromProtocol,
-                           const file::Path &fromPath, Url &toUrl) -> Error {
+              .toUrl = [&](const iTextView fromProtocol, const file::Path &fromPath, Url &toUrl) -> Error {
                   // This doesn't really work any more...
                   using namespace url;
 
                   // Build it
-                  toUrl = builder() << protocolWithoutAuthority(Type)
-                                    << component(fromPath.at(0))
+                  toUrl = builder() << protocolWithoutAuthority(Type) << component(fromPath.at(0))
                                     << component(fromPath.at(1));
 
                   // And done
@@ -82,15 +80,13 @@ public:
               //------------------------------------------------------------
               .toPath = [&](const Url &fromUrl, file::Path &toPath) -> Error {
                   // Validate it
-                  if (auto ccode = url::UrlConfig::validate(fromUrl))
-                      return ccode;
+                  if (auto ccode = url::UrlConfig::validate(fromUrl)) return ccode;
 
                   // Get the path
                   auto path = fromUrl.fullpath();
 
                   // Grab what we need and convert to a path
-                  toPath = file::Path{
-                      (Text)(config::paths().lookup(path.at(0)) / path.at(1))};
+                  toPath = file::Path{(Text)(config::paths().lookup(path.at(0)) / path.at(1))};
                   return {};
               },
 
@@ -109,8 +105,7 @@ public:
               .osPath = [&](const Url &url, Text &toPath) -> Error {
                   // Get the path of the url
                   file::Path path;
-                  if (auto ccode = url::UrlConfig::toPath(url, path))
-                      return ccode;
+                  if (auto ccode = url::UrlConfig::toPath(url, path)) return ccode;
 
                   // Get the text representation of the path
                   toPath = path.plat();
@@ -132,24 +127,17 @@ public:
 
                   // Must have at exactly 2 components
                   if (path.count() != 2)
-                      return APERRX(
-                          Level, Ec::InvalidParam,
-                          "datafile path has unexpected number of components:",
-                          path);
+                      return APERRX(Level, Ec::InvalidParam,
+                                    "datafile path has unexpected number of components:", path);
 
                   // Is the directory a valid config-based directory?
                   if (!config::isPath(path.at(0)))
-                      return APERRX(
-                          Level, Ec::InvalidUrl,
-                          "datafile root directory is invalid:", path);
+                      return APERRX(Level, Ec::InvalidUrl, "datafile root directory is invalid:", path);
 
                   // Are any /, \\, or ..'s in the path?
-                  if (path.gen().find("//") != string::npos ||
-                      path.gen().find("\\") != string::npos ||
+                  if (path.gen().find("//") != string::npos || path.gen().find("\\") != string::npos ||
                       path.gen().find("..") != string::npos)
-                      return APERRX(
-                          Level, Ec::InvalidUrl,
-                          "datafile jailbreak from path detected:", path);
+                      return APERRX(Level, Ec::InvalidUrl, "datafile jailbreak from path detected:", path);
                   return {};
               }}) {}
 };
@@ -174,8 +162,7 @@ public:
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    static constexpr auto Factory =
-        Factory::makeFactory<GenericFileStream<Type, Level>, iStream>(Type);
+    static constexpr auto Factory = Factory::makeFactory<GenericFileStream<Type, Level>, iStream>(Type);
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -196,8 +183,7 @@ public:
     ///	@param[in] name
     ///		The name of the file - cannot contain /, \, or ..
     //-----------------------------------------------------------------
-    static ErrorOr<Url> toUrl(const Text &symbolicDir,
-                              const Text &fileName) noexcept {
+    static ErrorOr<Url> toUrl(const Text &symbolicDir, const Text &fileName) noexcept {
         // This doesn't really work any more...
         using namespace url;
 
@@ -207,8 +193,7 @@ public:
         path /= fileName;
 
         // Make sure that we have a valud filename
-        if (!fileName)
-            return APERR(Ec::InvalidParam, "Filename is empty on toUrl");
+        if (!fileName) return APERR(Ec::InvalidParam, "Filename is empty on toUrl");
 
         // Build the url
         Url url;
@@ -273,9 +258,7 @@ public:
     ///	@param[in] data
     ///		The data to write
     //-----------------------------------------------------------------
-    void write(InputData data) noexcept(false) override {
-        m_stream.write(data);
-    }
+    void write(InputData data) noexcept(false) override { m_stream.write(data); }
 
     //-----------------------------------------------------------------
     /// @details
@@ -296,9 +279,7 @@ public:
     ///	@param[in] offset
     ///		The offset to seek to
     //-----------------------------------------------------------------
-    void setOffset(uint64_t offset) noexcept(false) override {
-        return m_stream.setOffset(offset);
-    }
+    void setOffset(uint64_t offset) noexcept(false) override { return m_stream.setOffset(offset); }
 
     //-----------------------------------------------------------------
     /// @details

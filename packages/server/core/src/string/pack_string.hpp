@@ -26,20 +26,17 @@
 namespace rocketride::string::detail {
 
 template <typename T, typename B>
-inline Error packStdPath(const T &arg, const FormatOptions &opts,
-                         B &buff) noexcept {
+inline Error packStdPath(const T &arg, const FormatOptions &opts, B &buff) noexcept {
     buff << arg.u8string();
     return {};
 }
 
 template <typename B>
-inline Error packString(TextView arg, const FormatOptions &opts,
-                        B &buff) noexcept {
+inline Error packString(TextView arg, const FormatOptions &opts, B &buff) noexcept {
     // We have a string size, and a width, we'll limit it to the total
     // string length (we never cap a value)
     auto stringLength = arg.size();
-    if (auto fieldWidth = opts.width<TextView>(); fieldWidth)
-        stringLength = std::min(stringLength, fieldWidth);
+    if (auto fieldWidth = opts.width<TextView>(); fieldWidth) stringLength = std::min(stringLength, fieldWidth);
     auto fillCount = opts.fillWidth<TextView>(stringLength);
 
     // Now if right justify, we write the fill then the string
@@ -56,20 +53,17 @@ inline Error packString(TextView arg, const FormatOptions &opts,
 }
 
 template <typename B>
-inline Error packString(Utf16View arg, const FormatOptions &opts,
-                        B &buff) noexcept {
+inline Error packString(Utf16View arg, const FormatOptions &opts, B &buff) noexcept {
     return packString(TextView{_tr<Text>(arg)}, opts, buff);
 }
 
 template <typename B>
-inline Error packString(Utf32View arg, const FormatOptions &opts,
-                        B &buff) noexcept {
+inline Error packString(Utf32View arg, const FormatOptions &opts, B &buff) noexcept {
     return packString(TextView{_tr<Text>(arg)}, opts, buff);
 }
 
 template <typename T, typename B>
-inline Error pack(const T &arg, const FormatOptions &opts, B &buff,
-                  PackTag::String) noexcept {
+inline Error pack(const T &arg, const FormatOptions &opts, B &buff, PackTag::String) noexcept {
     if constexpr (traits::IsSameTypeV<T, char>) {
         buff << arg;
         return {};

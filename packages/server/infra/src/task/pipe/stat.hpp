@@ -50,8 +50,7 @@ public:
     /// @details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    static constexpr auto Factory =
-        Factory::makeFactory<Task, IPipeTask<Lvl::JobStat>>(Type);
+    static constexpr auto Factory = Factory::makeFactory<Task, IPipeTask<Lvl::JobStat>>(Type);
 
     //-----------------------------------------------------------------
     /// @details
@@ -70,8 +69,7 @@ public:
     /// @param[in] parent
     ///		The current parent
     //-----------------------------------------------------------------
-    ErrorOr<Entry> processLine(TextView line,
-                               const Url &parent) noexcept override;
+    ErrorOr<Entry> processLine(TextView line, const Url &parent) noexcept override;
 
     //-----------------------------------------------------------------
     /// @details

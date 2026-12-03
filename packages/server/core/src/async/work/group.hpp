@@ -49,8 +49,7 @@ public:
     template <typename... ItemsT>
     Group &add(ItemsT &&...items) noexcept {
         auto guard = m_lock.acquire();
-        ([&](auto &i) noexcept { m_items.emplace_back(i.detach()); }(items),
-         ...);
+        ([&](auto &i) noexcept { m_items.emplace_back(i.detach()); }(items), ...);
         return *this;
     }
 
@@ -82,8 +81,7 @@ public:
 
     explicit operator bool() const noexcept {
         auto guard = m_lock.acquire();
-        return _anyOf(m_items,
-                      [&](auto &item) { return item->executing(true); });
+        return _anyOf(m_items, [&](auto &item) { return item->executing(true); });
     }
 
     auto begin() noexcept { return m_items.begin(); }

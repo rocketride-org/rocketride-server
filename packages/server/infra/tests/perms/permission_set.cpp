@@ -91,9 +91,7 @@ TEST_CASE("perms::permissionSet") {
 
     // Duplicate permissions
     _using(PermissionSetBuilder psb) {
-        psb.add("A", {{"A", _fs<Rights>("+rw")},
-                      {"A", _fs<Rights>("+rw")},
-                      {"A", _fs<Rights>("+rw")}});
+        psb.add("A", {{"A", _fs<Rights>("+rw")}, {"A", _fs<Rights>("+rw")}, {"A", _fs<Rights>("+rw")}});
         auto psl = psb.build();
         REQUIRE(psl.size() == 1);
         auto &ps = *psl.begin();

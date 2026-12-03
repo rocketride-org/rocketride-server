@@ -38,48 +38,39 @@ PackAdapter(const char[LenT]) -> PackAdapter<std::string_view>;
 
 // Deduce a uint8_t[]  => std::basic_string_view<uint8_t
 template <size_t LenT>
-PackAdapter(const uint8_t[LenT])
-    -> PackAdapter<std::basic_string_view<uint8_t>>;
+PackAdapter(const uint8_t[LenT]) -> PackAdapter<std::basic_string_view<uint8_t>>;
 #endif
 
 // Deduce a char * => Utf8
 StrView(const char *) -> StrView<Utf8Chr, std::char_traits<Utf8Chr>>;
-Str(const char *)
-    -> Str<Utf8Chr, std::char_traits<Utf8Chr>, std::allocator<Utf8Chr>>;
+Str(const char *) -> Str<Utf8Chr, std::char_traits<Utf8Chr>, std::allocator<Utf8Chr>>;
 
 #if defined(ROCKETRIDE_PLAT_WIN)
 // Deduce a char[]  => Utf8
 template <size_t LenT>
 StrView(const char[LenT]) -> StrView<Utf8Chr, std::char_traits<Utf8Chr>>;
 template <size_t LenT>
-Str(const char[LenT])
-    -> Str<Utf8Chr, std::char_traits<Utf8Chr>, std::allocator<Utf8Chr>>;
+Str(const char[LenT]) -> Str<Utf8Chr, std::char_traits<Utf8Chr>, std::allocator<Utf8Chr>>;
 #endif
 
 // Deduce a uint8_t  => Utf8
 StrView(const uint8_t *) -> StrView<Utf8Chr, std::char_traits<Utf8Chr>>;
-Str(const uint8_t *)
-    -> Str<Utf8Chr, std::char_traits<Utf8Chr>, std::allocator<Utf8Chr>>;
+Str(const uint8_t *) -> Str<Utf8Chr, std::char_traits<Utf8Chr>, std::allocator<Utf8Chr>>;
 
 #if defined(ROCKETRIDE_PLAT_WIN)
 // Deduce a uint8_t[]  => Utf8
 template <size_t LenT>
 StrView(const uint8_t[LenT]) -> StrView<Utf8Chr, std::char_traits<Utf8Chr>>;
 template <size_t LenT>
-Str(const uint8_t[LenT])
-    -> Str<Utf8Chr, std::char_traits<Utf8Chr>, std::allocator<Utf8Chr>>;
+Str(const uint8_t[LenT]) -> Str<Utf8Chr, std::char_traits<Utf8Chr>, std::allocator<Utf8Chr>>;
 #endif
 
 // Deduce wchar_t depending on its width (linux - 4, windows - 2)
-StrView(const wchar_t *)
-    -> StrView<std::conditional<sizeof(wchar_t) == 2, Utf16Chr, Utf32Chr>>;
-Str(const wchar_t *)
-    -> Str<std::conditional<sizeof(wchar_t) == 2, Utf16Chr, Utf32Chr>>;
+StrView(const wchar_t *) -> StrView<std::conditional<sizeof(wchar_t) == 2, Utf16Chr, Utf32Chr>>;
+Str(const wchar_t *) -> Str<std::conditional<sizeof(wchar_t) == 2, Utf16Chr, Utf32Chr>>;
 
-StrView(const wchar_t *, size_t len)
-    -> StrView<std::conditional<sizeof(wchar_t) == 2, Utf16Chr, Utf32Chr>>;
-Str(const wchar_t *, size_t len)
-    -> Str<std::conditional<sizeof(wchar_t) == 2, Utf16Chr, Utf32Chr>>;
+StrView(const wchar_t *, size_t len) -> StrView<std::conditional<sizeof(wchar_t) == 2, Utf16Chr, Utf32Chr>>;
+Str(const wchar_t *, size_t len) -> Str<std::conditional<sizeof(wchar_t) == 2, Utf16Chr, Utf32Chr>>;
 
 // Deduce a StrView from a DataView
 template <typename DataT>
@@ -95,7 +86,6 @@ Str(memory::DataView<DataT>) -> Str<std::decay_t<DataT>>;
 
 // Deduce a Str from a Data
 template <typename DataT, typename AllocT>
-Str(memory::Data<DataT, AllocT>)
-    -> Str<std::decay_t<DataT>, Case<std::decay_t<DataT>>, AllocT>;
+Str(memory::Data<DataT, AllocT>) -> Str<std::decay_t<DataT>, Case<std::decay_t<DataT>>, AllocT>;
 
 }  // namespace rocketride::string

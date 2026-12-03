@@ -28,10 +28,7 @@
 
 namespace rocketride {
 // Allow specifying R"(json...)"_json string
-inline json::Value operator""_json(const char *str,
-                                    std::size_t count) noexcept {
-    return json::parse(str);
-}
+inline json::Value operator""_json(const char *str, std::size_t count) noexcept { return json::parse(str); }
 }  // namespace rocketride
 
 namespace rocketride::json {
@@ -79,33 +76,27 @@ inline ErrorOr<Value> toJsonEx(const T &type) noexcept {
     // Check for the non error form of the __toJson method
     else if constexpr (traits::IsDetectedExact<void, DetectToJsonMethod, T>{}) {
         Value result;
-        if (auto res = _call(&T::__toJson, &type, result); res.check())
-            return res.ccode();
+        if (auto res = _call(&T::__toJson, &type, result); res.check()) return res.ccode();
         return result;
     }
     // Next check for the Error returning type
-    else if constexpr (traits::IsDetectedExact<Error, DetectToJsonMethod,
-                                               T>{}) {
+    else if constexpr (traits::IsDetectedExact<Error, DetectToJsonMethod, T>{}) {
         Value result;
         if (auto ccode = type.__toJson(result)) return ccode;
         return result;
     }
     // Global functions (adl lookup)
-    else if constexpr (traits::IsDetectedExact<void, DetectToJsonFunction,
-                                               T>{}) {
+    else if constexpr (traits::IsDetectedExact<void, DetectToJsonFunction, T>{}) {
         Value result;
-        if (auto res = _call([&] { __toJson(type, result); }); res.check())
-            return res.ccode();
+        if (auto res = _call([&] { __toJson(type, result); }); res.check()) return res.ccode();
         return result;
-    } else if constexpr (traits::IsDetectedExact<Error, DetectToJsonFunction,
-                                                 T>{}) {
+    } else if constexpr (traits::IsDetectedExact<Error, DetectToJsonFunction, T>{}) {
         Value result;
         if (auto ccode = __toJson(type, result)) return ccode;
         return result;
     }
     // Support basic type inference with container types, vector = json array
-    else if constexpr (traits::IsSequenceContainerV<T> || traits::IsSetV<T> ||
-                       traits::IsFlatSetV<T>) {
+    else if constexpr (traits::IsSequenceContainerV<T> || traits::IsSetV<T> || traits::IsFlatSetV<T>) {
         Value result = ValueType::arrayValue;
         for (auto &elem : type) {
             auto res = toJsonEx(elem);
@@ -145,8 +136,7 @@ inline ErrorOr<Value> toJsonEx(const T &type) noexcept {
 template <typename T>
 inline Value toJson(const T &type) noexcept {
     auto res = toJsonEx(type);
-    ASSERTD_MSG(res, "Failed to convert to json type:", util::typeName<T>(),
-                res);
+    ASSERTD_MSG(res, "Failed to convert to json type:", util::typeName<T>(), res);
     return std::move(*res);
 }
 

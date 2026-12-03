@@ -47,8 +47,7 @@ TEST_CASE("memory::ViewAllocator") {
         // Arena will be in read only mode, and re-hydration is implied
         Arena<char> readOnlyArena{readOnlyData};
 
-        string::Str<char, string::Case<char>, Allocator<char>> str2(
-            readOnlyArena);
+        string::Str<char, string::Case<char>, Allocator<char>> str2(readOnlyArena);
         str2.resize(str.size());
 
         REQUIRE(str2 == str);
@@ -124,8 +123,7 @@ TEST_CASE("memory::ViewAllocator") {
 
                 ArenaType arena{data};
 
-                FlatMap<Key, Entry, std::less<void>, AllocatorType> set(
-                    fc::container_construct_t{}, arena);
+                FlatMap<Key, Entry, std::less<void>, AllocatorType> set(fc::container_construct_t{}, arena);
 
                 util::Throughput rate;
                 for (auto i = 0; i < 1000; i++) {
@@ -134,8 +132,7 @@ TEST_CASE("memory::ViewAllocator") {
                     rate.report();
                 }
 
-                LOG(Test, "Created memory backed flat set with {,c} entries",
-                    set.size(), rate.stats());
+                LOG(Test, "Created memory backed flat set with {,c} entries", set.size(), rate.stats());
                 finalSize = arena.used();
             }
 
@@ -144,8 +141,8 @@ TEST_CASE("memory::ViewAllocator") {
                 auto data = *strm.mapInputRange(0, arenaSize);
                 ArenaType arena{data};
 
-                FlatMap<Key, Entry, std::less<void>, AllocatorType> set(
-                    fc::container_construct_t{}, AllocatorType{arena});
+                FlatMap<Key, Entry, std::less<void>, AllocatorType> set(fc::container_construct_t{},
+                                                                        AllocatorType{arena});
 
                 set.container.resize(1000);
 
@@ -159,8 +156,7 @@ TEST_CASE("memory::ViewAllocator") {
 
                 rate.stop();
 
-                LOG(Test, "Loaded memory backed flat set with {,c} entries",
-                    set.size(), rate.stats());
+                LOG(Test, "Loaded memory backed flat set with {,c} entries", set.size(), rate.stats());
             }
         }
     }

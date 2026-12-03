@@ -77,9 +77,7 @@ ImmutableKeyId immutableKeyId(InputData key) noexcept {
 }
 
 // The default path to the CA file on Unix systems
-file::Path commonCertPath() noexcept {
-    return app::execDir() / "cacert.pem";
-}
+file::Path commonCertPath() noexcept { return app::execDir() / "cacert.pem"; }
 
 // Get the cipher, key, and embedded key ID used by the engine to encrypt user
 // data

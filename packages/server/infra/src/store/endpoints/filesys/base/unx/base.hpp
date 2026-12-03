@@ -73,22 +73,17 @@ public:
     virtual Error close() noexcept override;
 
     virtual Error checkChanged(Entry &object) noexcept override;
-    virtual Error renderObject(ServicePipe &target,
-                               Entry &object) noexcept override;
+    virtual Error renderObject(ServicePipe &target, Entry &object) noexcept override;
 
 protected:
     //-----------------------------------------------------------------
     /// @details
     ///		Private functions used to render the object
     //-----------------------------------------------------------------
-    Error sendTagBeginStream(FileStream &fileStream, ServicePipe &target,
-                             TAG *pTagBuffer, Entry &object) noexcept;
+    Error sendTagBeginStream(FileStream &fileStream, ServicePipe &target, TAG *pTagBuffer, Entry &object) noexcept;
     Error sendTagEndStream(ServicePipe &target) noexcept override;
-    Error sendTagMetadata(ServicePipe &target, const Text &osPath,
-                          const file::StatInfo &stat,
-                          Entry &object) noexcept;
-    Error renderStandardFile(ServicePipe &target, const Text &osPath,
-                             Entry &object) noexcept;
+    Error sendTagMetadata(ServicePipe &target, const Text &osPath, const file::StatInfo &stat, Entry &object) noexcept;
+    Error renderStandardFile(ServicePipe &target, const Text &osPath, Entry &object) noexcept;
 
     //-----------------------------------------------------------------
     /// @details
@@ -220,8 +215,8 @@ public:
     ///		Declare our factory info
     //-----------------------------------------------------------------
     static constexpr auto Type = LvlT == log::Lvl::ServiceFilesys ? "filesys"_tv
-                       : LvlT == log::Lvl::ServiceSmb   ? "smb"_tv
-                                                        : "<unknown>"_tv;
+                                 : LvlT == log::Lvl::ServiceSmb   ? "smb"_tv
+                                                                  : "<unknown>"_tv;
 
     //-----------------------------------------------------------------
     /// @details
@@ -237,8 +232,7 @@ public:
     ///	@returns
     ///		Error
     //-----------------------------------------------------------------
-    virtual Error scanObjects(Path &path,
-                              const ScanAddObject &callback) noexcept override;
+    virtual Error scanObjects(Path &path, const ScanAddObject &callback) noexcept override;
 
 protected:
     //-----------------------------------------------------------------
@@ -258,8 +252,7 @@ private:
     //-----------------------------------------------------------------
     // We must have these implemented
     //-----------------------------------------------------------------
-    Error processEntry(const Path &objectPath,
-                       const file::StatInfo &statInfo, Entry &object,
+    Error processEntry(const Path &objectPath, const file::StatInfo &statInfo, Entry &object,
                        const ScanAddObject &addObject) noexcept;
 };
 }  // namespace rocketride::store::filter::filesys::base
