@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-03T16:11:25.163Z
-// Source commit: 3b3c6561dacc081a019abafddd4603543324b772
+// Generated:     2026-12-03T18:05:05.710Z
+// Source commit: 178ad593b6e9a22327ac01656ff9738203b4578c
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -212,9 +212,16 @@ export declare class DAPException extends Error {
      */
     readonly pipelineKey?: string;
     /**
+     * The argument a `TASK_INVALID_ARGUMENT` refusal names, by its name
+     * (`name`, `scopes`, a node's id), never its value: the input a form
+     * shows the refusal at, as for a connection name another connection of
+     * the type already has.
+     */
+    readonly field?: string;
+    /**
      * Wraps a DAP error packet: its `message` becomes the error message, and
-     * its `code`, `hint`, `names`, `missing`, `authUrl` and `pipelineKey` are
-     * read into typed fields.
+     * its `code`, `hint`, `names`, `missing`, `authUrl`, `pipelineKey` and
+     * `field` are read into typed fields.
      *
      * @param dapResult - The server's error packet (or one the SDK built).
      */
