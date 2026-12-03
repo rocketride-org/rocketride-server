@@ -1651,6 +1651,24 @@ async def test_an_update_resending_a_stored_host_keeps_it_and_a_new_paste_is_sti
 
 
 @pytest.mark.asyncio
+async def test_an_update_resending_the_listed_host_of_a_row_saved_before_templates_keeps_its_origin(keyring):
+    # R269 round 3: a gmi row saved with only an origin lists its labels from that origin; the
+    # form sends them back, and the update compares them with what list showed, so the row
+    # still reaches the origin it was saved with
+    keyring.add('legacy-gmi', ORG, 'user', USER, provider='gmi')
+    keyring.rows['legacy-gmi'] = dataclasses.replace(
+        keyring.rows['legacy-gmi'], origin='https://a.gmi-serving.com.gmi-serving.com', fields={}
+    )
+    conn = _conn()
+    [listed] = [row for row in (await _call(conn, 'list', type='gmi'))['credentials'] if row['id'] == 'legacy-gmi']
+    assert listed['fields'] == {'deployment': 'a.gmi-serving.com'}
+
+    await _call(conn, 'update', credentialId='legacy-gmi', fields=listed['fields'])
+    assert keyring.rows['legacy-gmi'].fields == {'deployment': 'a.gmi-serving.com'}
+    assert await _reaches(keyring, 'legacy-gmi', 'gmi') == 'https://a.gmi-serving.com.gmi-serving.com'
+
+
+@pytest.mark.asyncio
 async def test_an_update_resending_a_stored_pipedrive_company_keeps_it_and_a_new_paste_is_still_reduced(keyring):
     _held(keyring, 'own-pipedrive', 'pipedrive', {'company': 'acme'})
     conn = _conn()

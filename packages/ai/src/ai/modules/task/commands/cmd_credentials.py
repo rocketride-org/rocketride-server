@@ -639,7 +639,9 @@ def _check_declared(
         secrets: The secret fields given, by path, or None when not given.
         field: The argument a type the proxy does not serve is refused as
             (``type`` for a create, ``credentialId`` for an update).
-        kept: For an update, the fields the connection holds now. A field
+        kept: For an update, the fields the connection holds now, as list
+            shows them (``effective_fields``: a row saved before regions
+            shows its saved origin's region or host labels). A field
             given with exactly the value it holds is kept as it is, never
             normalized again: the form sends back what it loaded, and a host
             template's stored labels can end with the suffix themselves
@@ -1711,8 +1713,14 @@ class CredentialsCommands(DAPConn):
         # Only fields its type declares, under their paths: new fields or
         # secret fields replace those held, so each holds the required ones;
         # one not given is kept. A scoped type's scopes are the row's, not a field
+        # kept is what list showed: a row saved before regions shows its saved origin's region or labels
+        ctype = credential_types().get(row.provider)
         normalized = _check_declared(
-            row.provider, changes.get('fields'), secrets, field='credentialId', kept=row.fields or {}
+            row.provider,
+            changes.get('fields'),
+            secrets,
+            field='credentialId',
+            kept=effective_fields(row, ctype) if ctype is not None else row.fields or {},
         )
         await _check_flow_secret(row.provider, secrets)
         if 'fields' in changes:
