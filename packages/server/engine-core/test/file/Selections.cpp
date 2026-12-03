@@ -266,4 +266,37 @@ TEST_CASE("file::Selections") {
         REQUIRE(scanPaths);
         REQUIRE(scanPaths->size() == 2);
     }
+
+    SECTION("SMB share expansion takes a path string or a {path} object") {
+        // The share rewrite reads the items before addIncludes does: a string
+        // item (the server's form) gave an empty path there and was refused
+        file::smb::Share share;
+        share.server = "srv";
+        share.names = {"docs", "other"};
+
+        json::Value service;
+        service["include"][0] = "//srv/docs/sub";
+        service["include"][1]["path"] = "//srv/oth*";
+        service["include"][1]["index"] = true;
+        service["exclude"][0] = "//srv/docs/sub/skip.txt";
+        service["exclude"][1]["path"] = "//srv/other/skip.txt";
+        REQUIRE(!file::Selections::modifyIncludeAndExclude(share, service));
+
+        // Each item expanded to the shares it names, every one an object
+        const auto &includes = service["include"];
+        const auto &excludes = service["exclude"];
+        REQUIRE(includes.size() == 2);
+        REQUIRE(excludes.size() == 2);
+        const Text first = includes[0]["path"].asString();
+        const Text second = includes[1]["path"].asString();
+        REQUIRE(first.find("docs") != Text::npos);
+        REQUIRE(first.find("sub") != Text::npos);
+        REQUIRE(!includes[0]["index"].asBool());
+        REQUIRE(second.find("other") != Text::npos);
+        REQUIRE(includes[1]["index"].asBool());
+        REQUIRE(Text{excludes[0]["path"].asString()}.find("skip.txt") !=
+                Text::npos);
+        REQUIRE(Text{excludes[1]["path"].asString()}.find("other") !=
+                Text::npos);
+    }
 }

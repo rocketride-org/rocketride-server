@@ -280,6 +280,53 @@ TEST_CASE("egress: no log line carries the token") {
         REQUIRE(clean["config"]["pipeline"]["name"].asString() == "kept");
     }
 
+    SECTION(
+        "redacted() blanks every leaf of each component's config, wherever a "
+        "pipeline sits, and keeps the keys") {
+        // A self-driven source's task file carries its control's filled config
+        // and credential value
+        auto task = parse(
+            R"({"config": {"pipeline": {"name": "kept", "source": "s", "components": [
+                                {"id": "s", "provider": "telegram", "config": {"parameters":
+                                    {"botToken": "bot-secret", "mode": "polling", "retries": 3, "on": true,
+                                     "list": ["a", {"deep": "d"}], "none": null}}},
+                                {"id": "q", "provider": "qdrant", "config": {"credential":
+                                    {"node": "q", "url": "http://127.0.0.1:1/h/qdrant", "scopes": ["read"]}}},
+                                {"id": "e", "provider": "prompt"}]}},
+                              "taskOptions": {"config": {"pipeline": {"components": [
+                                {"id": "m", "provider": "filesys", "config": {"include": ["C:/private"]}}]}}}})");
+        auto clean = egress::redacted(task);
+        const auto &components = clean["config"]["pipeline"]["components"];
+        const auto &parameters = components[0]["config"]["parameters"];
+        for (auto key : {"botToken", "mode", "retries", "on"})
+            REQUIRE(parameters[key].asString() == "***");
+        REQUIRE(parameters["list"][0].asString() == "***");
+        REQUIRE(parameters["list"][1]["deep"].asString() == "***");
+        REQUIRE(parameters["none"].isNull());
+        REQUIRE(components[1]["config"]["credential"]["url"].asString() ==
+                "***");
+        REQUIRE(components[1]["config"]["credential"]["scopes"][0].asString() ==
+                "***");
+        REQUIRE(clean["taskOptions"]["config"]["pipeline"]["components"][0]
+                     ["config"]["include"][0]
+                         .asString() == "***");
+        // What a component is stays: its id, provider and wiring, and the
+        // pipeline's own fields
+        REQUIRE(components[0]["id"].asString() == "s");
+        REQUIRE(components[0]["provider"].asString() == "telegram");
+        REQUIRE(!components[2].isMember("config"));
+        REQUIRE(clean["config"]["pipeline"]["name"].asString() == "kept");
+        // No masked value survives anywhere in the text, and the task itself is
+        // untouched
+        const auto text = clean.stringify(false);
+        for (auto value :
+             {"bot-secret", "polling", "C:/private", "127.0.0.1:1"})
+            REQUIRE(text.find(value) == Text::npos);
+        REQUIRE(task["config"]["pipeline"]["components"][0]["config"]
+                    ["parameters"]["botToken"]
+                        .asString() == "bot-secret");
+    }
+
     SECTION("a .json task file logged at the Job level") {
         auto path = testPath() / "egress-task.json";
         write(path, _ts(R"({"paths": {"base": ")", (testPath() / "egress-run").gen(),

@@ -176,8 +176,10 @@ public:
     ///		The service entry
     //-------------------------------------------------------------
     Error addExcludes(json::Value &service) noexcept {
-        // Get the exclude section as an array based on new react schema
-        LOGT("Service JSON: ", service);
+        // Get the exclude section as an array based on new react schema. The
+        // service config itself is never logged: it is a source's whole
+        // config (its parameters, a credential value); each pattern added is
+        // traced on its own (addExclude)
         auto excludes = service["exclude"];
 
         // A path string read as {path}, as an include is
@@ -479,8 +481,9 @@ public:
         json::Value newIncludes = json::ValueType::arrayValue;
         json::Value newExcludes = json::ValueType::arrayValue;
 
-        // Loop through include items
-        for (auto &include : includes) {
+        // Loop through include items, a path string read as {path}
+        for (const auto &item : includes) {
+            const auto include = selectionItem(item);
             Text path;
             bool flagClassify = false;
             bool flagIndex = false;
@@ -548,7 +551,8 @@ public:
         }
 
         // Loop through exclude items
-        for (auto &exclude : excludes) {
+        for (const auto &item : excludes) {
+            const auto exclude = selectionItem(item);
             Text path;
 
             // Get the parameters

@@ -115,6 +115,38 @@ void maskEnvs(json::Value &value) noexcept {
     }
 }
 
+/// Every scalar leaf under value reads ***; object keys and the shape of
+/// arrays stay, and a null stays null (it carries nothing)
+void maskLeaves(json::Value &value) noexcept {
+    if (value.isArray() || value.isObject()) {
+        for (auto &member : value) maskLeaves(member);
+        return;
+    }
+    if (!value.isNull()) value = Redacted;
+}
+
+/// Every leaf of the config of each component of each `pipeline` object, at
+/// any depth (a task file's config.pipeline, a manifest's
+/// taskOptions.config.pipeline, an Exec job's): a self-driven source's
+/// config carries its control's filled values and credential value
+void maskComponentConfigs(json::Value &value) noexcept {
+    if (value.isArray()) {
+        for (auto &item : value) maskComponentConfigs(item);
+        return;
+    }
+    if (!value.isObject()) return;
+    for (const auto &name : value.getMemberNames()) {
+        auto &member = value[name];
+        if (name == "pipeline" && member.isObject() &&
+            member.isMember("components") && member["components"].isArray()) {
+            for (auto &component : member["components"])
+                if (component.isObject() && component.isMember("config"))
+                    maskLeaves(component["config"]);
+        }
+        maskComponentConfigs(member);
+    }
+}
+
 /// This process's proxy, installed once when its first task starts
 Opt<Endpoints> &installed() noexcept {
     static Opt<Endpoints> endpoints;
@@ -346,11 +378,14 @@ ErrorOr<Credential> credential(const json::Value &value,
 
 //-------------------------------------------------------------------------
 /// @details
-///		The task JSON for a log line, with two things replaced by ***:
+///		The task JSON for a log line, with three things replaced by ***:
 ///		under `egress`, every value whose key names a secret (token,
-///		secret or key, in any case); and every value of each `env` object
-///		at any depth (the task's config.env, a manifest's
-///		taskOptions.config.env), whose names stay. The rest is unchanged
+///		secret or key, in any case); every value of each `env` object at
+///		any depth (the task's config.env, a manifest's
+///		taskOptions.config.env), whose names stay; and every leaf of each
+///		component's config, wherever a pipeline sits (a self-driven
+///		source's task file carries its control's config, filled values and
+///		credential value included), whose keys stay. The rest is unchanged
 ///	@param[in]	task
 ///		The task file's JSON
 //-------------------------------------------------------------------------
@@ -360,6 +395,9 @@ json::Value redacted(const json::Value &task) noexcept {
 
     // Step 1: the env values, wherever an env sits
     maskEnvs(copy);
+
+    // Step 1b: every leaf of every component's config, wherever a pipeline sits
+    maskComponentConfigs(copy);
 
     // Step 2: the egress section's secrets
     if (copy.isMember("egress") && copy["egress"].isObject()) {
