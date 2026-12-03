@@ -113,6 +113,13 @@ def test_each_ported_provider_keeps_its_placement_origin_base_and_usage():
     # a connection names the origin: a Qdrant cluster, a DashScope region, any OpenAI-compatible server
     for name in ('dashscope', 'openai_compatible', 'qdrant'):
         assert (types.get(name).origin, types.get(name).origin_field) == ('', 'url')
+    # an OpenAI-compatible server may take no key: its one placement is optional, and every other type's is not
+    compatible = types.get('openai_compatible')
+    assert [(p.kind, p.name, p.value.text, p.optional) for p in compatible.auth] == [
+        ('header', 'authorization', 'Bearer $apikey', True)
+    ]
+    assert compatible.fields == ('url', 'apikey')
+    assert [t.name for t in types if any(p.optional for p in t.auth)] == ['openai_compatible']
     # bytes only, as before, and the types added since
     assert {t.name for t in types if not t.usage} == {
         'cohere',
@@ -229,6 +236,19 @@ def test_properties_are_the_expanded_fields(properties):
         ({'type': 'frame', 'pointer': '/d/token', 'when': {'op': [2]}, 'value': '$apikey'}, 'by JSON pointer'),
         ({'type': 'frame', 'pointer': '/d/token', 'when': {'/op': []}, 'value': '$apikey'}, 'lists the values'),
         ({'type': 'frame', 'pointer': '/d/token', 'when': {'/op': [{}]}, 'value': '$apikey'}, 'lists the values'),
+        # optional: a flag, on a header or a query parameter only
+        ({'type': 'header', 'name': 'x', 'value': '$apikey', 'optional': 'yes'}, 'optional is true or false'),
+        ({'type': 'query', 'name': 'k', 'value': '$apikey', 'optional': 1}, 'optional is true or false'),
+        ({'type': 'header', 'name': 'x', 'value': '$apikey', 'optional': None}, 'optional is true or false'),
+        ({'type': 'url', 'value': '/bot$apikey', 'optional': True}, 'optional, which a url placement does not take'),
+        (
+            {'type': 'frame', 'pointer': '/d/token', 'when': {'/op': [2]}, 'value': '$apikey', 'optional': True},
+            'optional, which a frame placement does not take',
+        ),
+        (
+            {'type': 'sign', 'sign': 'aws-sigv4', 'values': {'secretAccessKey': '$apikey'}, 'optional': True},
+            'optional, which a sign placement does not take',
+        ),
     ],
 )
 def test_a_placement_the_proxy_cannot_apply_is_refused(entry, match):
@@ -239,6 +259,92 @@ def test_a_constant_value_is_written_as_it_is():
     entry = {'type': 'header', 'name': 'anthropic-version', 'value': '2023-06-01'}
     ctype = parse_type('acme', kind([*BEARER, entry]))
     assert ctype.auth[1].value.render({}.get) == '2023-06-01'
+
+
+# ==== Optional placements ===============================================================
+
+
+def _required(name):
+    """One expanded field the type requires (``required: true``), as the engine resolves it."""
+    return {**field(name), 'required': True}
+
+
+def test_an_optional_header_or_query_reading_fields_the_type_does_not_require_loads():
+    ctype = parse_type(
+        'acme',
+        kind(
+            [
+                {**BEARER[0], 'optional': True},
+                {'type': 'query', 'name': 'key', 'value': '$apikey', 'optional': True},
+                {'type': 'header', 'name': 'x-server', 'value': '$url', 'optional': False},
+                {'type': 'header', 'name': 'x-plain', 'value': '$url'},
+            ]
+        ),
+    )
+    assert [(p.kind, p.name, p.optional) for p in ctype.auth] == [
+        ('header', 'authorization', True),
+        ('query', 'key', True),
+        ('header', 'x-server', False),
+        ('header', 'x-plain', False),
+    ]
+
+
+def test_an_optional_placement_is_left_out_when_a_field_it_reads_is_missing_or_empty():
+    ctype = parse_type(
+        'acme',
+        kind(
+            [{'type': 'header', 'name': 'x-pair', 'value': '$apikey:$signing', 'optional': True}, *BEARER],
+            names=('url', 'apikey', 'signing'),
+        ),
+    )
+    pair, bearer_placement = ctype.auth
+
+    # Left out whole when any field it reads is missing or empty, never written half
+    for held in ({}, {'apikey': ''}, {'apikey': 'k'}, {'apikey': 'k', 'signing': ''}):
+        assert pair.left_out(held.get), held
+    assert not pair.left_out({'apikey': 'k', 'signing': 's'}.get)
+
+    # One that is not optional is never left out: it is written, or refused for a missing field
+    assert not bearer_placement.left_out({}.get)
+    with pytest.raises(FieldMissing):
+        bearer_placement.value.render({}.get)
+
+
+@pytest.mark.parametrize(
+    'properties, value',
+    [
+        ([field('url'), _required('apikey')], 'Bearer $apikey'),
+        # In a group, where a type's fields may be too
+        (
+            [
+                field('url'),
+                {
+                    'name': 'keys',
+                    'title': 'Keys',
+                    'properties': [{**_required('apikey'), 'path': 'keys.apikey'}],
+                },
+            ],
+            'Bearer $apikey',
+        ),
+        # Beside a field it may read
+        ([field('url'), _required('apikey')], '$url:$apikey'),
+    ],
+    ids=['at the top', 'in a group', 'beside one it may read'],
+)
+@pytest.mark.parametrize('placement', ['header', 'query'])
+def test_an_optional_placement_reading_a_field_the_type_requires_is_refused(properties, value, placement):
+    """Optional is said outright, never inferred from required: a required field is never left out."""
+    schema = {
+        'label': 'Test',
+        'properties': properties,
+        'origin': 'https://gw.example',
+        'auth': [{'type': placement, 'name': 'key', 'value': value, 'optional': True}],
+    }
+    _refused(schema, match='auth entry 1 is optional, but its value reads apikey, which the type requires$')
+
+    # The same placement, not optional, loads: it is refused at a request without the field instead
+    schema['auth'][0]['optional'] = False
+    assert parse_type('acme', schema).auth[0].optional is False
 
 
 #: An S3 connection's fields, as a type that signs with aws-sigv4 reads them.

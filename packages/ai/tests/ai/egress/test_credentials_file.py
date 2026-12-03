@@ -124,6 +124,19 @@ def test_a_secret_round_trips(ring):
     assert ref.scopes == ('read', 'write')
 
 
+def test_a_connection_holding_no_secret_round_trips_and_takes_one_later(ring):
+    # A keyless local server's: {} is the sealed form of no secret field (keyring.secret_fields)
+    stored = ring.create(
+        ORG, 'user', USER, 'openai_compatible', 'local', '{}', fields={'url': 'http://127.0.0.1:11434'}
+    )
+    assert ring.secret(stored.id) == '{}'
+
+    ring.update(stored.id, org_id=ORG, secret=SECRET)
+    assert ring.secret(stored.id) == SECRET
+    ring.update(stored.id, org_id=ORG, secret='{}')
+    assert ring.secret(stored.id) == '{}'
+
+
 def test_another_backend_on_the_same_file_opens_the_secret(ring, path):
     stored = ring.create(ORG, 'org', ORG, 'anthropic', 'shared', SECRET)
     assert FileKeyringBackend(path).secret(stored.id) == SECRET

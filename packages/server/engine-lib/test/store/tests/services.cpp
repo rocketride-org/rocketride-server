@@ -912,6 +912,25 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(apikey["path"] == "apikey");
         CHECK(apikey["secret"] == true);
         CHECK(apikey["title"] == "API key");
+        CHECK(apikey["required"] == true);
+
+        // An OpenAI-compatible server may take no key: its own apikey is
+        // not required, and its one placement is left out without one
+        const auto &compatible = (*types)["openai_compatible"];
+        CHECK(compatible["origin"] == "$url");
+        REQUIRE(compatible["auth"].size() == 1u);
+        CHECK(compatible["auth"][0] ==
+              R"js({ "type": "header", "name": "authorization",
+                     "value": "Bearer $apikey", "optional": true })js"_json);
+        REQUIRE(compatible["properties"].size() == 2u);
+        CHECK(compatible["properties"][0]["path"] == "url");
+        CHECK(compatible["properties"][0]["required"] == true);
+        const auto &optionalKey = compatible["properties"][1];
+        CHECK(optionalKey["name"] == "apikey");
+        CHECK(optionalKey["path"] == "apikey");
+        CHECK(optionalKey["secret"] == true);
+        CHECK(optionalKey["title"] == "API key");
+        CHECK_FALSE(optionalKey.isMember("required"));
 
         const auto &qdrant = (*types)["qdrant"];
         CHECK(qdrant["origin"] == "$url");
@@ -1156,6 +1175,20 @@ TEST_CASE("store::Services::credentialTypes") {
              "\"usage\" that names no usage parser the proxy runs"},
             {R"js({ "clientBase": 1 })js"_json,
              "\"clientBase\" that is not a path starting with /"},
+            // "optional": a flag, on a header or a query parameter only
+            {R"js({ "auth": [{ "type": "header", "name": "a", "value": "$apikey", "optional": "yes" }] })js"_json,
+             "has an auth entry that has an \"optional\" that is not true or "
+             "false"},
+            {R"js({ "auth": [{ "type": "query", "name": "k", "value": "$apikey", "optional": 1 }] })js"_json,
+             "has an \"optional\" that is not true or false"},
+            {R"js({ "auth": [{ "type": "header", "name": "a", "value": "$apikey", "optional": null }] })js"_json,
+             "has an \"optional\" that is not true or false"},
+            {R"js({ "auth": [{ "type": "url", "value": "/bot$apikey", "optional": true }] })js"_json,
+             "of type url has the unknown member \"optional\""},
+            {R"js({ "auth": [{ "type": "frame", "pointer": "/d/token", "value": "$apikey", "when": { "/op": [2] }, "optional": true }] })js"_json,
+             "of type frame has the unknown member \"optional\""},
+            {R"js({ "auth": [{ "type": "sign", "sign": "aws-sigv4", "values": { "secret": "$apikey" }, "optional": true }] })js"_json,
+             "of type sign has the unknown member \"optional\""},
         };
         for (const auto &[change, expected] : broken) {
             auto type = ownType();
@@ -1246,6 +1279,58 @@ TEST_CASE("store::Services::credentialTypes") {
         builtins["token"] = "google";
         builtins["refresh"] = "google";
         REQUIRE_NO_ERROR(resolveDefinition(credentialNode(builtins)));
+    }
+
+    SECTION(
+        "an optional placement reads only fields the type does not require") {
+        // A header and a query parameter that may be left out, reading a
+        // field the type does not require: they load, "optional" passing
+        // through as authored, and false reads as not optional
+        auto optional = ownType();
+        optional["auth"] = R"js([
+            { "type": "header", "name": "authorization", "value": "Bearer $apikey", "optional": true },
+            { "type": "query", "name": "key", "value": "$apikey", "optional": true },
+            { "type": "header", "name": "x-server", "value": "$url", "optional": false }
+        ])js"_json;
+        auto loaded = resolveDefinition(credentialNode(optional));
+        REQUIRE_NO_ERROR(loaded);
+        CHECK(loaded->serviceSchema["credentials"]["auth"] == optional["auth"]);
+
+        // One that reads a field the type requires is refused, naming it:
+        // at the top of the type, in a group, and beside a field it may read
+        const std::vector<std::pair<json::Value, const char *>> requiring{
+            {R"js(["fx.url", "fx.key", "fx.scopes"])js"_json, "Bearer $key"},
+            {R"js(["fx.url", "fx.keys", "fx.scopes"])js"_json, "Bearer $key"},
+            {R"js(["fx.url", "fx.apikey", "fx.key", "fx.scopes"])js"_json,
+             "$apikey:$key"}};
+        for (const auto &[properties, value] : requiring) {
+            auto node = credentialNode(ownType());
+            node["propertyDefinitions"]["fx.key"] =
+                R"js({ "type": "string", "title": "Key", "secret": true, "required": true })js"_json;
+            node["propertyDefinitions"]["fx.keys"] =
+                R"js({ "title": "Keys", "properties": ["fx.key"] })js"_json;
+            node["credentials"]["properties"] = properties;
+            node["credentials"]["auth"] = R"js([
+                { "type": "header", "name": "authorization", "value": "", "optional": true }
+            ])js"_json;
+            node["credentials"]["auth"][0]["value"] = value;
+            INFO(_ts(properties.toStyledString(), " ", value));
+            auto refused = resolveDefinition(node);
+            REQUIRE_ERROR(refused, Ec::InvalidParam,
+                          "has an optional auth entry that reads $key, a "
+                          "field the type requires");
+        }
+
+        // The same field read by a placement that is not optional loads
+        auto node = credentialNode(ownType());
+        node["propertyDefinitions"]["fx.key"] =
+            R"js({ "type": "string", "title": "Key", "secret": true, "required": true })js"_json;
+        node["credentials"]["properties"] =
+            R"js(["fx.url", "fx.key", "fx.scopes"])js"_json;
+        node["credentials"]["auth"] = R"js([
+            { "type": "header", "name": "authorization", "value": "Bearer $key", "optional": false }
+        ])js"_json;
+        REQUIRE_NO_ERROR(resolveDefinition(node));
     }
 
     SECTION("body targets are checked, and pass through as authored") {

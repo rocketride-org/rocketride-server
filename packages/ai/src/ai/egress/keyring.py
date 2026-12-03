@@ -412,10 +412,11 @@ class KeyringAdmin(Protocol):
             provider: The credential type.
             name: The name its owner gives it, unique for that scope and type.
             secret: Every secret field of the credential as one JSON
-                object's text: the form :func:`secret_fields` reads. One
-                field for now: the proxy places one key per request, so a
-                store refuses a secret with several rather than keep one no
-                request can use.
+                object's text: the form :func:`secret_fields` reads, ``{}``
+                for a connection whose type's key is optional and left
+                empty. One field at most for now: the proxy places one key
+                per request, so a store refuses a secret with several rather
+                than keep one no request can use.
             origin: The upstream origin it names, or ``''``; the proxy reads
                 a type's origin field instead.
             fields: Its non-secret fields.
@@ -538,18 +539,21 @@ def secret_fields(sealed: Any) -> Optional[Dict[str, str]]:
 
     Every ``secret: true`` field of a credential is sealed together as one
     JSON object's text, each member non-empty text that UTF-8 can carry
-    (``{"apikey": "..."}``). A bare key is not that form, and neither is a
-    secret that is itself JSON (a service account's key file): it is one
-    member's value. A backend checks a secret with this before it seals it,
-    and the proxy reads what :meth:`KeyringBackend.secret` returns with it,
-    so a secret one end accepts is one the other can use.
+    (``{"apikey": "..."}``). ``{}`` is that form too: a connection holding
+    no secret, whose type's key is optional (a keyless local server's). A
+    bare key is not that form, and neither is a secret that is itself JSON
+    (a service account's key file): it is one member's value. A backend
+    checks a secret with this before it seals it, and the proxy reads what
+    :meth:`KeyringBackend.secret` returns with it, so a secret one end
+    accepts is one the other can use. Whether a type may go without its
+    key is the type's (``required``), checked where a connection is saved.
 
     Args:
         sealed: The text.
 
     Returns:
-        The fields by name, or None when the text is not that form. Nothing
-        says why: any reason would describe the secret.
+        The fields by name (``{}`` for none), or None when the text is not
+        that form. Nothing says why: any reason would describe the secret.
     """
     if not isinstance(sealed, str):
         return None
@@ -559,7 +563,7 @@ def secret_fields(sealed: Any) -> Optional[Dict[str, str]]:
         # A parse error's message can quote the text, so it goes nowhere;
         # deep nesting is refused by recursion, not by a parse error
         return None
-    if not isinstance(members, dict) or not members:
+    if not isinstance(members, dict):
         return None
     if not all(name and isinstance(value, str) and value for name, value in members.items()):
         return None

@@ -1246,10 +1246,9 @@ async def test_a_person_with_no_home_team_adds_no_team_credential(keyring):
         ({'secretFields': {'apikey': APIKEY, 'port': 6333}}, 'secretFields'),
         # An unpaired surrogate, as a request's JSON escape decodes: no request to the provider can carry it
         ({'secretFields': {'apikey': APIKEY + '\ud800'}}, 'secretFields'),
-        ({'secretFields': {}}, 'secretFields'),
         ({'secretFields': APIKEY}, 'secretFields'),
         ({'secretFields': [APIKEY]}, 'secretFields'),
-        ({'secretFields': None}, 'secretFields'),
+        ({'secretFields': ''}, 'secretFields'),
         ({'fields': {'apikey': 'x'}}, 'fields'),
         ({'fields': ['url']}, 'fields'),
         ({'scope': 'everyone'}, 'scope'),
@@ -1357,6 +1356,87 @@ async def test_a_create_without_a_required_secret_is_refused(keyring, monkeypatc
     # With it, the optional one may be left out
     await _call(_conn(), 'create', **_create_args(type='twokey'))
     assert [created['provider'] for created in keyring.created] == ['twokey']
+
+
+#: A keyless local server's connection: an OpenAI-compatible server at its own URL.
+LOCAL = {'type': 'openai_compatible', 'name': 'local-llm', 'fields': {'url': 'http://127.0.0.1:11434'}}
+
+
+def _local_args(**over: Any) -> Dict[str, Any]:
+    """The Add connection form's arguments for a keyless OpenAI-compatible server, with no secretFields."""
+    args = {**_create_args(**LOCAL), **over}
+    if 'secretFields' not in over:
+        del args['secretFields']
+    return args
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('over', [{'secretFields': {}}, {}], ids=['empty secretFields', 'secretFields omitted'])
+async def test_a_keyless_openai_compatible_connection_is_created_holding_no_secret(keyring, over):
+    """Its type's key is optional (R280): an empty or omitted secretFields seals {}, which the proxy reads as no key."""
+    body = await _call(_conn(), 'create', **_local_args(**over))
+
+    [created] = keyring.created
+    assert created['secret'] == '{}' and secret_fields(created['secret']) == {}
+    assert (created['provider'], created['fields']) == ('openai_compatible', {'url': 'http://127.0.0.1:11434'})
+    assert (body['type'], body['name']) == ('openai_compatible', 'local-llm')
+
+
+@pytest.mark.asyncio
+async def test_an_openai_compatible_connection_may_still_hold_a_key(keyring):
+    await _call(_conn(), 'create', **_local_args(secretFields={'apikey': APIKEY}))
+
+    [created] = keyring.created
+    assert secret_fields(created['secret']) == {'apikey': APIKEY}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'over',
+    [
+        {'type': 'openai', 'fields': {}, 'secretFields': {}},
+        {'type': 'openai', 'fields': {}, 'secretFields': None},
+        {'type': 'qdrant', 'secretFields': {}},
+        {'type': 'qdrant', 'secretFields': None},
+    ],
+    ids=['openai with empty secretFields', 'openai with secretFields omitted', 'qdrant with empty', 'qdrant omitted'],
+)
+async def test_a_type_that_requires_its_key_refuses_a_connection_without_it_naming_apikey(keyring, over):
+    args = _create_args(**over)
+    if args['secretFields'] is None:
+        del args['secretFields']
+
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'create', **args)
+
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'secretFields')
+    assert str(refused.value) == f'A {over["type"]} connection needs apikey in secretFields'
+    assert keyring.created == []
+
+
+@pytest.mark.asyncio
+async def test_an_update_with_empty_secret_fields_clears_an_optional_key_and_is_refused_for_a_required_one(keyring):
+    conn = _conn()
+    keyring.add('own-local', ORG, 'user', USER, provider='openai_compatible')
+    await _call(conn, 'update', credentialId='own-local', secretFields={'apikey': ROTATED})
+    assert secret_fields(keyring.secrets['own-local']) == {'apikey': ROTATED}
+
+    # The key of a type that does not require one is cleared
+    listed = await _call(conn, 'update', credentialId='own-local', secretFields={})
+    assert keyring.secrets['own-local'] == '{}' and listed['type'] == 'openai_compatible'
+
+    # Omitted, it keeps the secret as it is
+    await _call(conn, 'update', credentialId='own-local', secretFields={'apikey': ROTATED})
+    await _call(conn, 'update', credentialId='own-local', name='renamed-local')
+    assert secret_fields(keyring.secrets['own-local']) == {'apikey': ROTATED}
+
+    # A type that requires its key keeps it: the update is refused, naming the field
+    before = len(keyring.updated)
+    with pytest.raises(TaskError) as refused:
+        await _call(conn, 'update', credentialId='own', secretFields={})
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'secretFields')
+    assert str(refused.value) == 'A qdrant connection needs apikey in secretFields'
+    assert len(keyring.updated) == before and 'own' not in keyring.secrets
 
 
 @pytest.mark.asyncio
@@ -1841,7 +1921,6 @@ async def test_a_disabled_credential_keeps_its_choices_and_takes_no_new_one_unti
         # A person enables or disables; auth_required is the proxy's to set
         ({'status': 'auth_required'}, 'status'),
         ({'status': 'gone'}, 'status'),
-        ({'secretFields': {}}, 'secretFields'),
         ({'secretFields': {'apikey': ''}}, 'secretFields'),
         ({'secretFields': APIKEY}, 'secretFields'),
         ({'secretFields': {'apikey': APIKEY, 'password': PASSWORD}}, 'secretFields'),
@@ -2433,6 +2512,31 @@ async def test_a_connection_saved_through_the_command_is_one_the_proxy_can_use(f
     await _call(conn, 'update', credentialId=created['id'], secretFields={'apikey': ROTATED})
     rotated = await store.lookup(control, 'qdrant_1', 'qdrant')
     assert render_auth(credential_types().get('qdrant'), rotated).headers == (('api-key', ROTATED),)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('over', [{'secretFields': {}}, {}], ids=['empty secretFields', 'secretFields omitted'])
+async def test_a_keyless_connection_saved_through_the_command_places_no_key_until_it_holds_one(file_keyring, over):
+    """A keyless OpenAI-compatible server (R280): the OSS keyring keeps {}, and the proxy writes no Authorization."""
+    conn = _conn()
+    created = await _call(conn, 'create', **_local_args(**over))
+    assert file_keyring.secret(created['id']) == '{}'
+    ref = file_keyring.get(created['id'])
+    store = KeyringAccountStore(lambda control_id, node_id: (ref, (), ()) if node_id == 'llm_1' else None)
+    control = '=control/' + 'a' * 32
+    compatible = credential_types().get('openai_compatible')
+
+    grant = await store.lookup(control, 'llm_1', 'openai_compatible')
+    assert grant is not None and grant.origin == 'http://127.0.0.1:11434' and dict(grant.secrets) == {}
+    assert render_auth(compatible, grant).headers == ()
+
+    # Given a key, the next lookup places it; cleared again, it places none
+    await _call(conn, 'update', credentialId=created['id'], secretFields={'apikey': APIKEY})
+    keyed = await store.lookup(control, 'llm_1', 'openai_compatible')
+    assert render_auth(compatible, keyed).headers == (('authorization', f'Bearer {APIKEY}'),)
+    await _call(conn, 'update', credentialId=created['id'], secretFields={})
+    cleared = await store.lookup(control, 'llm_1', 'openai_compatible')
+    assert render_auth(compatible, cleared).headers == ()
 
 
 @pytest.mark.asyncio
