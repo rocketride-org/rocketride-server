@@ -528,7 +528,6 @@ def merge(
     deprecation_source: str = 'provider API',
     deprecation_source_key: str = 'provider',
     retired_models: Dict[str, str] | None = None,
-    revived_models: Optional[set] = None,
     derive_title_fn=None,
     output_limit_below_context: bool = False,
     token_lookup_id_fn=None,
@@ -570,9 +569,6 @@ def merge(
             reported as gone. Unlike absence from a listing, that answer is
             evidence regardless of which source discovered the profile, so it
             deprecates without an authority check.
-        revived_models: model IDs whose call passed while the profile still
-            carried a call-made mark. Only this lifts one — the listing path
-            cannot, since the model was never missing from a listing.
         token_lookup_id_fn: Optional callable mapping a model ID to the ID under
             which OpenRouter and LiteLLM file it. Only those lookups use it;
             config overrides stay keyed by the ID stored in services.json. A host
@@ -1000,17 +996,10 @@ def merge(
     # absence from a listing — which is why it bypasses _source_is_authoritative:
     # a profile discovered through OpenRouter is still unusable once the provider
     # it routes to has retired the model, and OpenRouter will happily keep listing
-    # it. Marked as the sync's own so a later run can lift it if the model returns.
+    # it. Stamped CALL_VERIFIED, outside SOURCE_KEYS, so no listing lifts it; only
+    # a human does.
     for profile_key, profile in updated_profiles.items():
         if not isinstance(profile, dict):
-            continue
-        # A call that passes clears a mark a call made. Nothing else does.
-        if profile.get('deprecated') and profile.get('deprecatedBy') == CALL_VERIFIED:
-            if profile.get('model', '') in (revived_models or set()):
-                updated_profiles[profile_key].pop('deprecated', None)
-                updated_profiles[profile_key].pop('deprecatedBy', None)
-                updated_profiles[profile_key].pop('migration', None)
-                updated_fields.append((profile_key, 'deprecated', True, None))
             continue
         reason = (retired_models or {}).get(profile.get('model', ''))
         if not reason or profile.get('deprecated'):

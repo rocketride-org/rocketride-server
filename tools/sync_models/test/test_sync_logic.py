@@ -1022,32 +1022,6 @@ class TestCallVerifiedMarksSurviveTheListing:
         )
         assert updated['test-model-a'].get('deprecated') is None
 
-    def test_a_passing_call_lifts_a_call_made_mark(self, title_mappings):
-        updated, result = merge(
-            current_profiles=self._marked(CALL_VERIFIED),
-            api_models=[{'id': 'test-model-a'}],
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-            revived_models={'test-model-a'},
-        )
-        assert updated['test-model-a'].get('deprecated') is None
-        assert updated['test-model-a'].get('deprecatedBy') is None
-        assert any(r[0] == 'test-model-a' and r[1] == 'deprecated' for r in result.updated)
-
-    def test_a_call_that_did_not_pass_leaves_it_marked(self, title_mappings):
-        updated, _ = merge(
-            current_profiles=self._marked(CALL_VERIFIED),
-            api_models=[{'id': 'test-model-a'}],
-            title_mappings=title_mappings,
-            token_overrides={},
-            output_token_overrides={},
-            default_output_tokens=4096,
-            revived_models=set(),
-        )
-        assert updated['test-model-a']['deprecated'] is True
-
 
 class TestFailureClassification:
     def test_an_explicit_retirement_is_the_only_thing_that_deprecates(self):

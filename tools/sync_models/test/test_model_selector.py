@@ -1083,3 +1083,18 @@ class TestLookAlikeDeprecation:
         assert report.retired == [('m-a', 'm-a was retired')]
         assert report.deprecated == ['m-a']
         assert _enum(path)['m-a']['title'] == 'M A (deprecated)'
+
+
+class TestDiscoveryGateNormalisation:
+    def test_with_discovery_off_a_normalised_id_still_lists_its_branch(self, tmp_path, monkeypatch):
+        # The provider lists m-a as models/m-a (its declared normalisation). The
+        # discovery gate must keep it, or m-a reads as unlisted and is deprecated.
+        monkeypatch.setattr(_Listing, 'normalize_profile_model_id', lambda _self, mid: f'models/{mid}')
+        path = _write(tmp_path, _TWO_BRANCHES)
+        report = _sync(path, [{'id': 'models/m-a'}, {'id': 'm-b'}], discovery=False)
+
+        assert report.error is None
+        assert report.added == [] and report.held == [] and report.deprecated == []
+        branches = _enum(path)
+        assert branches['m-a']['title'] == 'M A'
+        assert branches['m-b']['title'] == 'M B'
