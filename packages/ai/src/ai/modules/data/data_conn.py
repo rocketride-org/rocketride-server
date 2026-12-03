@@ -52,7 +52,6 @@ from rocketlib import (
     monitorCompleted,
     monitorFailed,
     monitorMetrics,
-    monitorOther,
     releaseGlobals,
     warning,
 )
@@ -1829,40 +1828,30 @@ class DataConn(DAPConn):
         """
         Emit one ``>DBG`` trace event for a tool invocation.
 
-        Routed through ``monitorOther('DBG', ...)`` — the SAME monitor channel
-        the pipe's C++ trace emitter uses for data-lane trace ops — so the supervisor's
-        stdio transport parses it into an ``apaevt_trace`` event and
-        everything downstream follows for free: the derived ``apaevt_flow``
-        events, the live Trace/Flow panes, the run-log continuum, and replay.
-        The wire is the engine's form (``op*pipeId*componentId*traceId*
-        trace``, ints hex) with the engine's ops, so the supervisor needs no
-        way to tell a tool trace from a data-lane one.
+        Written by the pipe's own trace emitter (``pipe.emitTrace``), the one
+        the engine uses for data-lane trace ops, so the supervisor's stdio
+        transport parses it into an ``apaevt_trace`` event and everything
+        downstream follows for free: the derived ``apaevt_flow`` events, the
+        live Trace/Flow panes, the run-log continuum, and replay. The engine
+        stamps the line with the pipe's slot and request tree and gates it on
+        the binding's trace level, exactly as it does its own; it drops a
+        ``*`` from the component field, which would shift every field after it.
 
         Args:
             op: Trace operation (BEGIN / ENTER / LEAVE / END).
             pipe: The REAL pipe the call runs on (the caller's open pipe or
-                the borrowed pool pipe); its slot id and trace id ride the
-                line so the supervisor routes the trace by request tree.
+                the borrowed pool pipe); the engine stamps the line with its
+                binding, so the supervisor routes the trace by request tree.
             component: The component field — the target node id for
                 enter/leave, the call label for begin/end.
-            trace: Trace payload (lane/result/data), JSON-serialized inline.
+            trace: Trace payload (lane/result/data).
         """
-        try:
-            payload = json.dumps(trace, default=str)
-        except Exception:
-            payload = '{}'
-        # '*' is the DBG format's field delimiter; only the FINAL field (the
-        # JSON payload) tolerates it (the supervisor splits with a maxsplit).
-        # The component field cannot carry it — strip defensively so an odd
-        # node/tool name degrades to a readable label instead of shifting
-        # every field after it.
-        component = component.replace('*', '')
         # Observability is best-effort: the BEGIN call sits before the tool's
-        # cleanup try and END inside its finally, so a failure reading the pipe's
-        # ids or writing the monitor line must never abort the call, skip
-        # returning a borrowed pipe, or replace the tool's result or error.
+        # cleanup try and END inside its finally, so a failure writing the
+        # trace line must never abort the call, skip returning a borrowed
+        # pipe, or replace the tool's result or error.
         try:
-            monitorOther('DBG', f'{op}*{pipe.pipeId:x}*{component}*{pipe.traceId:x}*{payload}')
+            pipe.emitTrace(op, component, trace)
         except Exception:
             pass
 

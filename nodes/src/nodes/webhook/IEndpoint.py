@@ -21,10 +21,9 @@
 # SOFTWARE.
 # =============================================================================
 
-import json
 import os
 import threading
-from rocketlib import IEndpointBase, monitorOther, monitorStatus, debug, isCancelled
+from rocketlib import IEndpointBase, monitorStatus, monitorUser, debug, isCancelled
 from typing import Any, Dict, Callable
 
 
@@ -135,8 +134,8 @@ class IEndpoint(IEndpointBase):
 
         One ``usr`` message carries every note: the webhook's data door, and
         the Playground's ``open-tool`` note of each request source
-        (:data:`REQUEST_SOURCES`). Pure-sync — C-extension calls (``monitorOther`` / ``monitorStatus``)
-        plus a ``json.dumps``. Called directly from :pyfunc:`_run`.
+        (:data:`REQUEST_SOURCES`). Pure-sync — C-extension calls (``monitorUser`` / ``monitorStatus``).
+        Called directly from :pyfunc:`_run`.
         """
         try:
             # The notes carry NO credential (plan 2.4: the pk_/tk_ tokens are
@@ -177,7 +176,7 @@ class IEndpoint(IEndpointBase):
                 notes.append(_playgroundNote())
 
             if notes:
-                monitorOther('usr', json.dumps(notes))
+                monitorUser(notes)
 
             status = READY_STATUS.get(logical_type)
             if status:
@@ -189,7 +188,7 @@ class IEndpoint(IEndpointBase):
     def _shutdown(self):
         """Clear the per-source UI metadata published in :pyfunc:`_startup`."""
         try:
-            monitorOther('usr')
+            monitorUser()
         except Exception as e:
             debug(f'Error during shutdown: {e}')
 

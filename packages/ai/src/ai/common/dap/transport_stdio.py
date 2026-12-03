@@ -501,8 +501,11 @@ class TransportStdio(TransportBase):
                     break
 
                 try:
-                    # Decode and process the message
-                    data_str = line.decode('utf-8').strip()
+                    # Decode and process the message. Only the line end is
+                    # stripped: a frame starts in column 0, as the engine's
+                    # monitor writes every one. An indented '>' line (the
+                    # log's continuation of a multi-line message) is output
+                    data_str = line.decode('utf-8').rstrip()
                     await self._process_message(stream_name, data_str)
 
                 except UnicodeDecodeError:

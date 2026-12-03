@@ -30,6 +30,7 @@ import logging
 from pathlib import PurePosixPath
 import re
 import sys
+import threading
 import traceback
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse, unquote
@@ -109,30 +110,27 @@ globals()['busyCpuMs'] = engLib.busyCpuMs  # noqa
 
 def monitorOther(*args) -> None:
     """
-    Output any monitor info.
+    Output a monitor line with a tag node code may write (``CHN``); every other tag is refused.
+
+    An SSE event goes through the instance's ``sendSSE``, a trace line through
+    the pipe's ``emitTrace`` and user notes through ``monitorUser``: the engine
+    stamps those with the binding itself.
     """
 
 
 globals()['monitorOther'] = engLib.monitorOther  # noqa
 
 
-def monitorSSE(pipe_id: int, type: str, data: dict = None, trace_id: int = 0) -> None:
+def monitorUser(notes: list = None) -> None:
     """
-    Send a real-time SSE event to the UI for the current binding.
+    Publish a source's notes for the status panel, or clear them with ``None`` when it shuts down.
 
     Args:
-        pipe_id:  The current pipe's slot (self.instance.pipeId)
-        type:     Event type string (e.g. 'thinking', 'acting', 'confirm')
-        data:     Optional dict payload to include in the event (passed as-is from kwargs)
-        trace_id: The request tree that produced the event (self.instance.traceId)
+        notes: The note objects (dicts), or None to clear them.
     """
-    import json
 
-    # Step 1: the wire body: the slot, the request tree and the node-defined type
-    payload = {'pipeId': pipe_id, 'traceId': trace_id, 'type': type}
-    if data:
-        payload['data'] = data
-    engLib.monitorOther('SSE', json.dumps(payload, separators=(',', ':')))
+
+globals()['monitorUser'] = engLib.monitorUser  # noqa
 
 
 class Lvl(Enum):
@@ -270,6 +268,52 @@ def configureLogger(name_: (str | tuple), level: Lvl):
             logger.setLevel(logging.WARNING)
             for handler in logger.handlers:
                 handler.setLevel(logging.WARNING)
+
+
+# -----------------------------------------------------------------------------
+# Python's own writes to stderr in the engine process: a node thread's uncaught
+# exception and a logger nothing configured. The server reads the engine's
+# stderr like its stdout, a line beginning with '>' as a monitor frame, so text
+# a node chose (an exception's message) must never begin a line with it
+# -----------------------------------------------------------------------------
+def _escapeFrameStarts(text: str) -> str:
+    """
+    Give every line of ``text`` that begins with '>' a backslash before it, so it never reads as a monitor frame.
+
+    Args:
+        text: Text bound for the engine's stderr.
+
+    Returns:
+        The text, escaped; unchanged when no line begins with '>'.
+    """
+    return re.sub(r'(?m)^>', r'\\>', text)
+
+
+def _threadExcepthook(args: Any) -> None:
+    """
+    Write a thread's uncaught exception to stderr as Python's default hook does, escaped.
+
+    Args:
+        args: The ``threading.ExceptHookArgs`` of the exception.
+    """
+    if args.exc_type is SystemExit or sys.stderr is None:
+        return
+    name = args.thread.name if args.thread is not None else threading.get_ident()
+    text = ''.join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback))
+    sys.stderr.write(_escapeFrameStarts(f'Exception in thread {name}:\n{text}'))
+    sys.stderr.flush()
+
+
+class _EscapedStderrHandler(logging._StderrHandler):
+    """Python's last-resort handler (a record on a logger nothing configured), its text escaped."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        """Format the record as the last-resort handler does, escaped."""
+        return _escapeFrameStarts(super().format(record))
+
+
+threading.excepthook = _threadExcepthook
+logging.lastResort = _EscapedStderrHandler(logging.WARNING)
 
 
 def expand(value: str) -> str:
