@@ -847,8 +847,8 @@ def test_reducto_refuses_a_call_whose_option_is_not_a_dictionary():
 def test_bland_ai_places_each_call_with_its_own_defaults(monkeypatch):
     placed = []
     client = importlib.import_module('nodes.tool_bland_ai.bland_client')
-    monkeypatch.setattr(client, 'make_call', lambda api_key, **kwargs: placed.append(kwargs) or {'call_id': 'c1'})
-    glb = SimpleNamespace(config=control_config('tool_bland_ai', {'apikey': 'k1'}), api_key='k1', server_name='bland')
+    monkeypatch.setattr(client, 'make_call', lambda http, **kwargs: placed.append(kwargs) or {'call_id': 'c1'})
+    glb = SimpleNamespace(config=control_config('tool_bland_ai', {}), client=object(), server_name='bland')
     for params in ({}, {'voice': 'Josh', 'maxDuration': 2, 'record': False, 'language': 'de'}):
         driver = _call('nodes.tool_bland_ai', glb, params)._driver()
         driver._tool_invoke(tool_name='make_call', input_obj={'phone_number': '+15550001', 'task': 'say hi'})

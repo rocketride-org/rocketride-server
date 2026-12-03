@@ -34,7 +34,7 @@ The server name defaults to `bland`, registering the following functions as `bla
 
 ## Configuration
 
-Supply the API key, then set defaults that should apply to every `make_call` invocation. Per-call voice and duration can override their defaults; recording and language remain node-level settings.
+Choose a Bland AI connection for the node (see Authentication), then set defaults that should apply to every `make_call` invocation. Per-call voice and duration can override their defaults; recording and language remain node-level settings.
 
 ### Server name
 
@@ -54,7 +54,23 @@ This boolean defaults to enabled and is sent on every `make_call` request. Set i
 
 ## Authentication
 
-Provide a Bland AI API key in **API Key**. The node does not initialize without a non-empty key.
+The node has no `apikey` field and holds no key. Its service declares a `bland`
+credential, so the key is the one held by an **Agent Connections** connection of the
+Bland AI type: add one in Settings → Agent Connections with your Bland AI API key, then
+choose it for the node (for yourself, your team or the workspace). The node reaches
+Bland AI through the egress proxy, which writes the connection's key into each request's
+`authorization` header, raw, as Bland AI takes it; the node's requests carry no key. A
+pipeline started with no connection chosen for the node is refused with
+`TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before
+connections existed still opens: the `apikey` it stored is dropped when it is converted.
+
+## Notes
+
+### Requests
+
+Each request keeps its own timeout: 30 seconds to place or analyze a call, 15 seconds to
+read one. The node follows no redirect: a 3xx answer is raised as an error, where its
+former `requests` calls followed it.
 
 ## Upstream docs
 

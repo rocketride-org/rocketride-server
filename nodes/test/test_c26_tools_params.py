@@ -260,7 +260,7 @@ SCHEMAS = {
         + [f'simple.{mode}.lvm_model' for mode in ('agentic', 'agentic_plus', 'parse_page_with_lvm')],
         {'api_key': 'k1'},
     ),
-    'tool_bland_ai': (['voice', 'maxDuration', 'language', 'record'], ['maxDuration', 'record'], {'apikey': 'k1'}),
+    'tool_bland_ai': (['voice', 'maxDuration', 'language', 'record'], ['maxDuration', 'record'], {}),
     'tool_cognee': (
         ['dataset', 'allow_dataset_override', 'search_type', 'top_k', 'request_timeout'],
         ['allow_dataset_override'],

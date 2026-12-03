@@ -25,7 +25,7 @@
 Bland AI tool node instance.
 
 Delegates tool invocation to a ``BlandDriver`` built once per call from the
-control's account and this call's defaults (voice, maximum duration,
+control's connection client and this call's defaults (voice, maximum duration,
 recording, language).
 """
 
@@ -47,21 +47,21 @@ class IInstance(IInstanceBase):
 
     def _driver(self) -> BlandDriver:
         """
-        This call's driver: the control's key and namespace with this call's defaults.
+        This call's driver: the control's client and namespace with this call's defaults.
 
         Returns:
             The driver.
 
         Raises:
-            RuntimeError: The control has no key (it never began).
+            RuntimeError: The control has no client (it never began).
         """
         if self.driver is None:
-            if not getattr(self.IGlobal, 'api_key', ''):
-                raise RuntimeError('bland_ai: driver not initialized — check API key configuration')
+            if getattr(self.IGlobal, 'client', None) is None:
+                raise RuntimeError('bland_ai: driver not initialized — the control has no Bland AI connection')
             settings = self.settings
             self.driver = BlandDriver(
                 server_name=self.IGlobal.server_name,
-                api_key=self.IGlobal.api_key,
+                client=self.IGlobal.client,
                 default_voice=settings.voice,
                 max_duration=settings.maxDuration,
                 record=settings.record,
