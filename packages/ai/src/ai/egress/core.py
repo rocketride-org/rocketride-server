@@ -233,7 +233,9 @@ class ProxyCore:
 
         uvicorn runs with ``proxy_headers`` off: the proxy recognises a calling
         engine by the address its connection comes from, so an
-        ``X-Forwarded-For`` header must never stand in for that address.
+        ``X-Forwarded-For`` header must never stand in for that address. Its
+        HTTP parser is h11, whatever else is installed, so the app sees every
+        request target as the client sent it.
 
         Args:
             name: What the listener serves.
@@ -265,9 +267,14 @@ class ProxyCore:
         # Step 2: uvicorn on the proxy's loop; signals stay the server's (uvicorn
         # installs no handler off the main thread), and so does logging
         # (_ServerLoggingConfig): a request line through the proxy goes to the
-        # server's own uvicorn.access setup, redaction included, when it has one
+        # server's own uvicorn.access setup, redaction included, when it has one.
+        # The parser is h11 wherever httptools is installed too: h11 hands the
+        # app the request target as sent, while httptools keeps only an
+        # absolute target's path and drops its scheme and authority, which the
+        # target guard must judge (ai.egress.target, R310)
         config = _ServerLoggingConfig(
             app,
+            http='h11',
             lifespan='off',
             proxy_headers=False,
             server_header=False,

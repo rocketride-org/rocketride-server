@@ -40,12 +40,14 @@ the few calls it needs:
 
 The proxy it starts runs on a :class:`~ai.egress.core.ProxyCore` (its own
 thread, loop and worker pool): an HTTP listener serving the HTTP relay with
-the WebSocket relay installed, and a CONNECT listener for open egress. Both ask
-one :class:`~ai.egress.identity.CachedIdentity` over a
+the WebSocket relay installed, behind the target guard that keeps it from ever
+being a forward proxy (:mod:`ai.egress.target`), and a CONNECT listener for
+open egress. Both ask one :class:`~ai.egress.identity.CachedIdentity` over a
 :class:`~ai.egress.task_identity.TaskIdentity`.
 
 Only the spawn runtime is wired: docker and k8s add the address map and, under
-k8s, TLS with our CA (plan §2, §3) when they are.
+k8s, TLS with our CA (plan §2, §3) when they are, and the authority their
+engines reach the HTTP listener at to its own (:func:`own_authorities`, R310).
 """
 
 from __future__ import annotations
@@ -55,7 +57,7 @@ import ipaddress
 import logging
 import secrets
 import threading
-from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, Mapping, Optional, Tuple
 
 import httpx
 
@@ -67,6 +69,7 @@ from .http_relay import Meter, create_http_app, create_upstream_client
 from .identity import CachedIdentity
 from .label import Label
 from .login.lane import SERVED_PROTOCOLS, LoginLane
+from .target import TargetGuard
 from .task_identity import AccountStore, Holds, TaskIdentity
 from .ws_relay import install_websocket_relay
 
@@ -114,6 +117,28 @@ def _engine_host(host: str) -> str:
     if not address.is_loopback:
         raise ValueError(f'The egress proxy binds a loopback or wildcard address under spawn, not {host!r}')
     return host
+
+
+def own_authorities(engine_host: str, port: int) -> FrozenSet[Tuple[str, int]]:
+    """
+    The HTTP listener's own authorities under spawn: the only ones an absolute-form request target may name (R310).
+
+    An explicit set of ``(host, port)`` pairs, never a pattern or an "any
+    loopback" test: the engine host (:func:`_engine_host`: the loopback bind
+    address itself, or ``127.0.0.1`` / ``::1`` for a wildcard bind) and
+    ``localhost``, each at the listener's bound port. docker and k8s are not
+    wired to the proxy yet (:meth:`EgressService._reach` raises); when they
+    are, the authority their engines reach the proxy at (the forwarded name
+    and port) must be added to this set explicitly.
+
+    Args:
+        engine_host: The address a spawned engine connects to.
+        port: The HTTP listener's bound port (never the configured 0).
+
+    Returns:
+        The pairs, hosts lowercased.
+    """
+    return frozenset((host.lower(), port) for host in (engine_host, 'localhost'))
 
 
 def _raise_open_files() -> None:
@@ -345,10 +370,15 @@ class EgressService:
 
                 self._sweeper = core.call(start_sweeper(), _CALL_WAIT)
 
-                # Step 3: the HTTP listener, the HTTP and WebSocket relays on one app
+                # Step 3: the HTTP listener, the HTTP and WebSocket relays on one
+                # app behind the target guard (R310). Its own authorities are
+                # given once the listener is bound, since only then is its port
+                # known; until then every absolute-form target is refused
                 app = create_http_app(identity=self._identity, types=self._types, client=http_client, meter=self._meter)
                 install_websocket_relay(app, identity=self._identity, types=self._types, client=ws_client)
-                http = core.add_http_app('http', app, self._host, self._configured['http'])
+                guard = TargetGuard(app)
+                http = core.add_http_app('http', guard, self._host, self._configured['http'])
+                guard.allow(own_authorities(self._engine_host, http.port))
 
                 # Step 4: the CONNECT listener for open egress, under the default
                 # policy until E8 wires each org's own

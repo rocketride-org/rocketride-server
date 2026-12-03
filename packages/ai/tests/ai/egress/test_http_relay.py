@@ -283,9 +283,10 @@ def _upstream(state):
     return app
 
 
-#: uvicorn's HTTP parsers. The proxy serves with uvicorn's default, httptools
-#: where it is installed and h11 where it is not, and the two hand the app
-#: different paths for a raw "#": every test through the stack runs under each.
+#: uvicorn's HTTP parsers. The proxy serves with h11 (ProxyCore.add_http_app
+#: pins it, R310); the two hand the app different paths for a raw "#", and every
+#: test through the stack still runs under each, so the relay holds under both
+#: should the pin ever go.
 PARSERS = ('h11', 'httptools')
 
 
@@ -307,8 +308,8 @@ def _serve(core, name, app, parser):
         """The core's uvicorn configuration, its parser pinned."""
 
         def __init__(self, *args, **kwargs):
-            """Build the configuration with ``http`` set to the parser."""
-            super().__init__(*args, http=parser, **kwargs)
+            """Build the configuration with ``http`` set to the parser, in place of the core's own."""
+            super().__init__(*args, **{**kwargs, 'http': parser})
 
     # The configuration is built inside add_http_app, so the pin lasts only that call
     with pytest.MonkeyPatch.context() as patch:
