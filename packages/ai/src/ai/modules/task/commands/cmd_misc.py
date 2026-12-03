@@ -786,9 +786,10 @@ class MiscCommands(DAPConn):
         over what the connections screens list.
 
         An app's own pipe (``app``, R252) passes its ``key``
-        (``task_credentials.app_key_for``): its requirements are built from
-        the bytes the server loaded from the app's version and recorded for
-        nobody, the org's, as a run of it records them.
+        (``task_credentials.app_key_for``): its rows are the org's, a function
+        of the app versions actually served (``served_requirements``), so the
+        validation writes none of its own and asks for that recompute once per
+        key per process, as a run of it does (R76 gap 1, R301).
 
         Args:
             pipeline: The pipeline as submitted (after conversion).

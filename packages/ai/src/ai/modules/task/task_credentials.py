@@ -1439,25 +1439,37 @@ async def record_requirements(org_id: str, key: str, nodes: List[Dict[str, Any]]
     (``recorded_by``), beside any another person recorded for the same key,
     and ``rrext_credentials`` ``agents`` shows them to that person alone;
     with no person they are not recorded, since nobody would be shown them.
-    A published pipeline's are recorded for nobody: they are the org's. So
-    are an app's own pipe's (:func:`app_key_for`), built from the bytes the
-    server loaded from the app's version, never from a client's body.
+    A published pipeline's, and an app's own pipe's (:func:`app_key_for`),
+    are NOT written here (R76 gap 1, R301): they are the org's, a function of
+    the versions actually served, which ``served_requirements`` recomputes
+    whole on every serve change. A run or validation of such a key asks for
+    that recompute once per key per process (bounded, never failing the
+    run), so a key published before this server has rows and an older
+    server's run-written rows are replaced. A run of an old version never
+    replaces the org's rows (R301).
 
     Args:
         org_id: The org; with none, nothing is recorded.
         key: The pipeline's key (:func:`pipeline_key`).
         nodes: Its requirements (:func:`requirement`), in pipeline order;
-            none removes what was recorded.
+            none removes what was recorded. Read for a dev key only.
         user_id: The person who validated or ran the pipeline; read only for a dev key.
     """
     backend = keyring_backend()
     if backend is None or not org_id:
         return
-    recorder: Optional[str] = None
-    if is_dev_key(key):
-        if not isinstance(user_id, str) or not user_id:
-            return
-        recorder = user_id
+    if not is_dev_key(key):
+        from .served_requirements import on_run
+
+        try:
+            await on_run(org_id, key)
+        except Exception as exc:
+            # The type only: a keyring's error may name a row
+            warning(f'The requirements of {key!r} were not recomputed: {type(exc).__name__}')
+        return
+    if not isinstance(user_id, str) or not user_id:
+        return
+    recorder: Optional[str] = user_id
 
     def record() -> None:
         # Compared on what the store answers for this recorder: another's rows
