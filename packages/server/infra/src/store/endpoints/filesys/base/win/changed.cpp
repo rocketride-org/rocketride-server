@@ -58,8 +58,7 @@ Error IBaseSysInstance<LvlT>::checkChanged(Entry &object) noexcept {
     // If we got an error, return it - its probable because the file is missing
     if (hFile == INVALID_HANDLE_VALUE) {
         // Generate the message
-        return APERR(GetLastError(), _location,
-                     "Unable to determine if the file has changed");
+        return APERR(GetLastError(), _location, "Unable to determine if the file has changed");
     }
 
     // Close the find and done
@@ -69,22 +68,19 @@ Error IBaseSysInstance<LvlT>::checkChanged(Entry &object) noexcept {
     object.changed(false);
 
     // Check the create time
-    if (object.createTime.get() !=
-        _tr<time::SystemStamp>(findInfo.ftCreationTime)) {
+    if (object.createTime.get() != _tr<time::SystemStamp>(findInfo.ftCreationTime)) {
         object.markChanged(LogLevel, "Creation time different");
         object.createTime(_tr<time::SystemStamp>(findInfo.ftCreationTime));
     }
 
     // Check the modify time
-    if (object.modifyTime.get() !=
-        _tr<time::SystemStamp>(findInfo.ftLastWriteTime)) {
+    if (object.modifyTime.get() != _tr<time::SystemStamp>(findInfo.ftLastWriteTime)) {
         object.markChanged(LogLevel, "Modification time different");
         object.modifyTime(_tr<time::SystemStamp>(findInfo.ftLastWriteTime));
     }
 
     // Check the access time (but don't consider it changed)
-    if (object.accessTime.get() !=
-        _tr<time::SystemStamp>(findInfo.ftLastAccessTime)) {
+    if (object.accessTime.get() != _tr<time::SystemStamp>(findInfo.ftLastAccessTime)) {
         object.accessTime(_tr<time::SystemStamp>(findInfo.ftLastAccessTime));
     }
 
@@ -95,16 +91,14 @@ Error IBaseSysInstance<LvlT>::checkChanged(Entry &object) noexcept {
     }
 
     // Get the size
-    uint64_t size =
-        ((uint64_t)findInfo.nFileSizeHigh) << 32 | findInfo.nFileSizeLow;
+    uint64_t size = ((uint64_t)findInfo.nFileSizeHigh) << 32 | findInfo.nFileSizeLow;
     if (object.size() != size) {
         object.markChanged(LogLevel, "Size is different");
         object.size(size);
     }
 
     // Get the size on disk
-    auto sizeOnDisk =
-        file::getSizeOnDisk(osPath, object.size(), object.attrib());
+    auto sizeOnDisk = file::getSizeOnDisk(osPath, object.size(), object.attrib());
 
     // If we coudn't get it, use the same logical size
     if (sizeOnDisk.check()) {

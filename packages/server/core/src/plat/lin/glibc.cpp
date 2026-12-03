@@ -38,10 +38,7 @@ typedef void (*dtor_func)(void *);
 // our engine app its not critical that we really destruct things
 // when threads exit as it is typical for the engine to fully exit
 // when that occurs (it just lives long enough to run some commands etc.).
-[[gnu::weak]] int __cxa_thread_atexit_impl(dtor_func func, void *obj,
-                                           void *dso_symbol) {
-    return 0;
-}
+[[gnu::weak]] int __cxa_thread_atexit_impl(dtor_func func, void *obj, void *dso_symbol) { return 0; }
 
 // This is another problematic function which has an easy implementation
 // this was introduced in glibc-2.2 or somewhere abouts:

@@ -44,15 +44,15 @@ APUTIL_DEFINE_ENUM_ITER(Color)
 TextView colorCode(Color color) noexcept;
 iTextView colorName(Color color) noexcept;
 
-std::ostream& operator<<(std::ostream& stream, Color color);
+std::ostream &operator<<(std::ostream &stream, Color color);
 
 template <typename BufferT>
-void __toString(BufferT& buff, FormatOptions opts) noexcept;
+void __toString(BufferT &buff, FormatOptions opts) noexcept;
 
 template <typename JsonT>
-Error __fromJson(Color& color, const JsonT& val) noexcept;
+Error __fromJson(Color &color, const JsonT &val) noexcept;
 
 template <typename JsonT>
-Error __toJson(const Color& color, JsonT& val) noexcept;
+Error __toJson(const Color &color, JsonT &val) noexcept;
 
 }  // namespace rocketride

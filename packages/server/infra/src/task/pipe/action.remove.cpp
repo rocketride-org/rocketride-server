@@ -31,11 +31,10 @@ namespace rocketride::task::action::remove {
 //-----------------------------------------------------------------
 Error Task::beginTask() noexcept {
     // Get an endpoint
-    if (!(m_targetEndpoint = IServiceEndpoint::getTargetEndpoint(
-              {.jobConfig = jobConfig(),
-               .taskConfig = taskConfig(),
-               .serviceConfig = taskConfig()["service"],
-               .openMode = OPEN_MODE::REMOVE})))
+    if (!(m_targetEndpoint = IServiceEndpoint::getTargetEndpoint({.jobConfig = jobConfig(),
+                                                                  .taskConfig = taskConfig(),
+                                                                  .serviceConfig = taskConfig()["service"],
+                                                                  .openMode = OPEN_MODE::REMOVE})))
         return m_targetEndpoint.ccode();
 
     // And do the parent setup
@@ -67,8 +66,7 @@ Error Task::processItem(Entry &entry) noexcept {
     ErrorOr<ServicePipe> targetPipe;
     util::Guard pipes{[&] { targetPipe = m_targetEndpoint->getPipe(); },
                       [&] {
-                          if (targetPipe)
-                              m_targetEndpoint->putPipe(*targetPipe);
+                          if (targetPipe) m_targetEndpoint->putPipe(*targetPipe);
                       }};
 
     // Remove it
@@ -80,8 +78,7 @@ Error Task::processItem(Entry &entry) noexcept {
         MONITOR(addFailed, 1, entry.size());
 
         // Write the error
-        if (auto ccode = Parent::writeError(entry, entry.completionCode()))
-            return ccode;
+        if (auto ccode = Parent::writeError(entry, entry.completionCode())) return ccode;
     } else {
         // Add it to the completed
         MONITOR(addCompleted, 1, entry.size());

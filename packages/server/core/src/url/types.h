@@ -52,8 +52,7 @@ template <typename T = TextView>
 struct ParameterDefinition {
     using Type = T;
 
-    constexpr explicit ParameterDefinition(TextView _key, T _def = {}) noexcept
-        : key(_key), def(_def) {}
+    constexpr explicit ParameterDefinition(TextView _key, T _def = {}) noexcept : key(_key), def(_def) {}
 
     TextView key;
     T def;

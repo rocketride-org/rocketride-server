@@ -109,10 +109,9 @@ inline constexpr size_t getOperandCount(OpCode opCode) noexcept {
 APUTIL_DEFINE_ENUM_ITER(OpCode)
 
 inline constexpr std::array<iTextView, EnumIndex(OpCode::_end)> OpCodeNames{
-    iTextView{},        "engine.in"_tv,   "engine.near"_tv, "engine.any"_tv,
-    "engine.phrase"_tv, "engine.glob"_tv, "engine.like"_tv, "engine.regexp"_tv,
-    "engine.load"_tv,   "engine.and"_tv,  "engine.or"_tv,   "engine.not"_tv,
-    "engine.done"_tv};
+    iTextView{},      "engine.in"_tv,   "engine.near"_tv,   "engine.any"_tv,  "engine.phrase"_tv,
+    "engine.glob"_tv, "engine.like"_tv, "engine.regexp"_tv, "engine.load"_tv, "engine.and"_tv,
+    "engine.or"_tv,   "engine.not"_tv,  "engine.done"_tv};
 
 template <typename Buffer>
 inline Error __toString(const OpCode &code, Buffer &buff) noexcept {
@@ -128,8 +127,7 @@ inline Error __toString(const OpCode &code, Buffer &buff) noexcept {
 template <typename Buffer>
 inline Error __fromString(OpCode &code, const Buffer &buff) noexcept {
     iTextView name = buff.toView();
-    if (auto pos = _findIf(OpCodeNames, name);
-        pos != OpCodeNames.end() && pos != OpCodeNames.begin()) {
+    if (auto pos = _findIf(OpCodeNames, name); pos != OpCodeNames.end() && pos != OpCodeNames.begin()) {
         code = EnumFrom<OpCode>(std::distance(OpCodeNames.begin(), pos));
         return {};
     }
@@ -142,8 +140,7 @@ inline Error __fromString(OpCode &code, const Buffer &buff) noexcept {
 struct Op {
 public:
     static auto __fromJson(Op &op, const json::Value &val) noexcept {
-        return val.lookupAssign("opCode", op.opCode) ||
-               val.lookupAssign("comment", op.comment) ||
+        return val.lookupAssign("opCode", op.opCode) || val.lookupAssign("comment", op.comment) ||
                val.lookupAssign("params.words", op.words);
     }
 

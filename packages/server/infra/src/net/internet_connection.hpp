@@ -44,57 +44,37 @@ public:
         }
     }
 
-    Error connect(const Text &address, uint16_t port,
-                  const TlsConnection::Options options = {}) const noexcept {
-        return std::visit(overloaded{[&](const Socket &type) noexcept {
-                                     return type.connect(address, port);
-                                 },
-                                 [&](const TlsConnection &type) noexcept {
-                                     return type.connect(address, port,
-                                                         options);
-                                 }},
-                      m_underlyingType);
+    Error connect(const Text &address, uint16_t port, const TlsConnection::Options options = {}) const noexcept {
+        return std::visit(
+            overloaded{[&](const Socket &type) noexcept { return type.connect(address, port); },
+                       [&](const TlsConnection &type) noexcept { return type.connect(address, port, options); }},
+            m_underlyingType);
     }
 
     Error read(OutputData data) const noexcept {
         return std::visit(
-            overloaded{[&](const Socket &type) noexcept {
-                           return type.read(std::forward<decltype(data)>(data));
-                       },
-                       [&](const TlsConnection &type) noexcept {
-                           return type.read(std::forward<decltype(data)>(data));
-                       }},
+            overloaded{
+                [&](const Socket &type) noexcept { return type.read(std::forward<decltype(data)>(data)); },
+                [&](const TlsConnection &type) noexcept { return type.read(std::forward<decltype(data)>(data)); }},
             m_underlyingType);
     }
 
     Error write(InputData data) noexcept {
         return std::visit(
-            overloaded{
-                [&](Socket &type) noexcept {
-                    return type.write(std::forward<decltype(data)>(data));
-                },
-                [&](TlsConnection &type) noexcept {
-                    return type.write(std::forward<decltype(data)>(data));
-                }},
+            overloaded{[&](Socket &type) noexcept { return type.write(std::forward<decltype(data)>(data)); },
+                       [&](TlsConnection &type) noexcept { return type.write(std::forward<decltype(data)>(data)); }},
             m_underlyingType);
     }
 
     void close() const noexcept {
-        return std::visit(
-            overloaded{[](const Socket &type) noexcept { return type.close(); },
-                       [](const TlsConnection &type) noexcept {
-                           return type.close();
-                       }},
-            m_underlyingType);
+        return std::visit(overloaded{[](const Socket &type) noexcept { return type.close(); },
+                                     [](const TlsConnection &type) noexcept { return type.close(); }},
+                          m_underlyingType);
     }
 
-    constexpr bool isSecure() const noexcept {
-        return nullptr != std::get_if<TlsConnection>(&m_underlyingType);
-    }
+    constexpr bool isSecure() const noexcept { return nullptr != std::get_if<TlsConnection>(&m_underlyingType); }
 
-    constexpr Type type() const noexcept {
-        return isSecure() ? Type::Secure : Type::Insecure;
-    }
+    constexpr Type type() const noexcept { return isSecure() ? Type::Secure : Type::Insecure; }
 
 private:
     std::variant<Socket, TlsConnection> m_underlyingType;

@@ -29,11 +29,7 @@
 
 // Switched on _WIN32 to match the argv character type engine.h declares
 #ifdef _WIN32
-int wmain(int argc, const wchar_t **argv) noexcept {
-    return engine_run(argc, argv);
-}
+int wmain(int argc, const wchar_t **argv) noexcept { return engine_run(argc, argv); }
 #else
-int main(int argc, const char **argv) noexcept {
-    return engine_run(argc, argv);
-}
+int main(int argc, const char **argv) noexcept { return engine_run(argc, argv); }
 #endif

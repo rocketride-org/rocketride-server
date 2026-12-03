@@ -35,8 +35,7 @@ TEST_CASE("python::pythoncapi") {
     // Python code to execute
     const auto python = localfcn()->Error {
         // run simple Python command
-        REQUIRE(PyRun_SimpleString(
-                    "print('                    Hello From Pyton!')") == 0);
+        REQUIRE(PyRun_SimpleString("print('                    Hello From Pyton!')") == 0);
 
         // pass value from C++ to Python and back and compare
         long val = 50;

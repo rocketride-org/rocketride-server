@@ -43,8 +43,7 @@ void init() noexcept {
     //
     // Fails open: a host without libstdc++.so.6 cannot load GCC-built code either,
     // so there is nothing to protect.
-    if (!::dlopen("libstdc++.so.6", RTLD_NOW | RTLD_GLOBAL))
-        LOG(Init, "libstdc++.so.6 not preloaded:", ::dlerror());
+    if (!::dlopen("libstdc++.so.6", RTLD_NOW | RTLD_GLOBAL)) LOG(Init, "libstdc++.so.6 not preloaded:", ::dlerror());
 }
 
 void deinit() noexcept { minidumpDeregister(); }

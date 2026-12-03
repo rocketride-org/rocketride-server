@@ -48,8 +48,7 @@ TEST_CASE("store::hash") {
             "e2e9cdde07e34612b5a6a81aa41e065fbc8ba5c6dbfd637314b9f2349263dc4a30"
             "37bad914f766075e423b5061538adc9650ca25a318c323d9bef4c8940498a4");
 
-        REQUIRE_NO_ERROR(filter.writeTagData("test.txt"_tv, text,
-                                             test::IFilterTest::DefaultFlags));
+        REQUIRE_NO_ERROR(filter.writeTagData("test.txt"_tv, text, test::IFilterTest::DefaultFlags));
 
         const auto &entry = filter.getEntry();
 
@@ -117,8 +116,7 @@ TEST_CASE("store::hash") {
             "8ba760cac29cb2b2ce66858ead169174057aa1298ccd581514e6db6dee3285280e"
             "e6e3a54c9319071dc8165ff061d77783100d449c937ff1fb4cd1bb516a69b9");
 
-        REQUIRE_NO_ERROR(filter.writeTagData("test.txt"_tv, text,
-                                             test::IFilterTest::DefaultFlags));
+        REQUIRE_NO_ERROR(filter.writeTagData("test.txt"_tv, text, test::IFilterTest::DefaultFlags));
 
         const auto &entry = filter.getEntry();
 
@@ -158,13 +156,11 @@ TEST_CASE("store::hash") {
 
         const auto &entry = filter.getEntry();
 
-        REQUIRE_NO_ERROR(filter.writeTagData("test.txt"_tv, partText,
-                                             test::IFilterTest::DefaultFlags));
+        REQUIRE_NO_ERROR(filter.writeTagData("test.txt"_tv, partText, test::IFilterTest::DefaultFlags));
         REQUIRE(entry.componentId);
         auto partTextHash = entry.componentId.hash();
 
-        REQUIRE_NO_ERROR(filter.writeTagData("test.txt"_tv, fullText,
-                                             test::IFilterTest::DefaultFlags));
+        REQUIRE_NO_ERROR(filter.writeTagData("test.txt"_tv, fullText, test::IFilterTest::DefaultFlags));
         REQUIRE(entry.componentId);
         auto fullTextHash = entry.componentId.hash();
 

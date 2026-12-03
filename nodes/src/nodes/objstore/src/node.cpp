@@ -32,10 +32,8 @@ extern "C" ROCKETRIDE_NODE_API bool initializeNode() noexcept {
     objstore::base::init();
 
     if (auto ccode = rocketride::Factory::registerFactory(
-            objstore::IFilterInstance::Factory, s3::IFilterInstance::Factory,
-            objstore::IFilterGlobal::Factory, s3::IFilterGlobal::Factory,
-            objstore::IFilterEndpoint::Factory,
-            s3::IFilterEndpoint::Factory)) {
+            objstore::IFilterInstance::Factory, s3::IFilterInstance::Factory, objstore::IFilterGlobal::Factory,
+            s3::IFilterGlobal::Factory, objstore::IFilterEndpoint::Factory, s3::IFilterEndpoint::Factory)) {
         LOG(Services, "Failed to register the objstore factories:", ccode);
         objstore::base::deinit();
         return false;
@@ -47,10 +45,9 @@ extern "C" ROCKETRIDE_NODE_API bool initializeNode() noexcept {
 extern "C" ROCKETRIDE_NODE_API void deinitializeNode() noexcept {
     using namespace rocketride::store::filter;
 
-    rocketride::Factory::deregisterFactory(
-        objstore::IFilterInstance::Factory, s3::IFilterInstance::Factory,
-        objstore::IFilterGlobal::Factory, s3::IFilterGlobal::Factory,
-        objstore::IFilterEndpoint::Factory, s3::IFilterEndpoint::Factory);
+    rocketride::Factory::deregisterFactory(objstore::IFilterInstance::Factory, s3::IFilterInstance::Factory,
+                                           objstore::IFilterGlobal::Factory, s3::IFilterGlobal::Factory,
+                                           objstore::IFilterEndpoint::Factory, s3::IFilterEndpoint::Factory);
 
     objstore::base::deinit();
 }

@@ -26,8 +26,7 @@
 namespace rocketride::file::scan {
 
 // Linux version of the os mount point enumerator
-template <typename ChrT = Utf8Chr, typename AllocT = std::allocator<ChrT>,
-          Lvl LevelT = Lvl::Volume>
+template <typename ChrT = Utf8Chr, typename AllocT = std::allocator<ChrT>, Lvl LevelT = Lvl::Volume>
 class MountPoint {
 public:
     // Null entry type
@@ -61,8 +60,7 @@ public:
         Text mountedOn = ent->mnt_dir;
 
         // If this file system or mount dir was already counted - skip
-        if (m_fsUsed.find(fsName) != m_fsUsed.end() ||
-            m_mountDirUsed.find(mountedOn) != m_mountDirUsed.end())
+        if (m_fsUsed.find(fsName) != m_fsUsed.end() || m_mountDirUsed.find(mountedOn) != m_mountDirUsed.end())
             return read(name);
 
         // Insert the new file system name to the set

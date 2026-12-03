@@ -26,6 +26,6 @@
 namespace rocketride::json {
 
 template <typename T = json::Value, typename... Args>
-ErrorOr<T> parse(TextView jsonString, Args&&... args) noexcept;
+ErrorOr<T> parse(TextView jsonString, Args &&...args) noexcept;
 
 }  // namespace rocketride::json

@@ -31,7 +31,7 @@ struct Rights {
     std::optional<bool> canExecute;
 
     template <typename Buffer>
-    auto __toString(Buffer& buff) const noexcept {
+    auto __toString(Buffer &buff) const noexcept {
         // Are both bits set?
         if (canRead && canWrite) {
             // Do they match?
@@ -46,7 +46,7 @@ struct Rights {
     }
 
     template <typename Buffer>
-    static Error __fromString(Rights& rights, const Buffer& buff) noexcept {
+    static Error __fromString(Rights &rights, const Buffer &buff) noexcept {
         auto string = buff.toView();
         if (string == "+rw") {
             rights.canRead = true;
@@ -73,22 +73,19 @@ struct Rights {
             rights.canRead.reset();
             rights.canWrite = false;
         } else if (string)
-            return APERR(Ec::InvalidFormat, "Right string not recognized",
-                         string);
+            return APERR(Ec::InvalidFormat, "Right string not recognized", string);
 
         return {};
     }
 
     explicit operator bool() const noexcept { return canRead || canWrite; }
 
-    bool operator<(const Rights& other) const noexcept {
-        return canRead < other.canRead ||
-               (!(other.canRead < canRead) && canWrite < other.canWrite);
+    bool operator<(const Rights &other) const noexcept {
+        return canRead < other.canRead || (!(other.canRead < canRead) && canWrite < other.canWrite);
     }
 
-    bool operator==(const Rights& other) const noexcept {
-        return canRead == other.canRead && canWrite == other.canWrite &&
-               canExecute == other.canExecute;
+    bool operator==(const Rights &other) const noexcept {
+        return canRead == other.canRead && canWrite == other.canWrite && canExecute == other.canExecute;
     }
 };
 

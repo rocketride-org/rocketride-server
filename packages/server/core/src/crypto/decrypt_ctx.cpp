@@ -31,8 +31,7 @@ Error DecryptCtx::reset() noexcept {
     return {};
 }
 
-Error DecryptCtx::update(size_t inlen, const uint8_t *in, size_t *outlen,
-                         uint8_t *out) noexcept {
+Error DecryptCtx::update(size_t inlen, const uint8_t *in, size_t *outlen, uint8_t *out) noexcept {
     auto _outlen = _nc<int>(*outlen);
 
     if (!EVP_DecryptUpdate(m_ctx, out, &_outlen, in, _nc<int>(inlen)))
@@ -49,8 +48,7 @@ Error DecryptCtx::finalize(size_t *outlen, uint8_t *out) noexcept {
     return {};
 }
 
-Error DecryptCtx::decrypt(size_t ulen, const uint8_t *u, size_t *rlen,
-                          uint8_t *r) noexcept {
+Error DecryptCtx::decrypt(size_t ulen, const uint8_t *u, size_t *rlen, uint8_t *r) noexcept {
     return resetUpdateFinal(ulen, u, rlen, r);
 }
 

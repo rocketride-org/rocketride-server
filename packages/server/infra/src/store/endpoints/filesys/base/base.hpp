@@ -90,8 +90,7 @@ public:
           m_endpoint((static_cast<IBaseEndpoint<LvlT> &>(*args.endpoint))) {};
     virtual ~IBaseInstance() {};
 
-    virtual Error renderObject(ServicePipe &target,
-                               Entry &object) noexcept override;
+    virtual Error renderObject(ServicePipe &target, Entry &object) noexcept override;
     virtual ErrorOr<bool> stat(Entry &entry) noexcept override;
     virtual Error removeObject(Entry &entry) noexcept override;
     virtual Error getPermissions(Entry &entry) noexcept override;

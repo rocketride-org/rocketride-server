@@ -90,14 +90,12 @@ public:
     // Public API
     //-----------------------------------------------------------------
     virtual Error beginEndpoint(OPEN_MODE openMode) noexcept override;
-    virtual Error setConfig(const json::Value &jobConfig,
-                            const json::Value &taskConfig,
+    virtual Error setConfig(const json::Value &jobConfig, const json::Value &taskConfig,
                             const json::Value &serviceConfig) noexcept override;
     virtual Error endEndpoint() noexcept override;
     std::shared_ptr<MsConfig> m_msConfig = std::make_shared<MsConfig>();
     virtual Error getConfigSubKey(Text &key) noexcept override;
-    virtual Error scanObjects(Path &path,
-                              const ScanAddObject &callback) noexcept override;
+    virtual Error scanObjects(Path &path, const ScanAddObject &callback) noexcept override;
     // virtual Error commitScan() noexcept override;
     bool isSyncEndpoint() noexcept;
     ErrorOr<Text> getTargetSiteId(const Text &) noexcept;
@@ -185,8 +183,7 @@ public:
     //-----------------------------------------------------------------
     virtual Error beginFilterInstance() noexcept override;
     virtual Error removeObject(Entry &object) noexcept override;
-    virtual Error renderObject(ServicePipe &target,
-                               Entry &object) noexcept override;
+    virtual Error renderObject(ServicePipe &target, Entry &object) noexcept override;
     virtual ErrorOr<bool> stat(Entry &object) noexcept override;
     //-----------------------------------------------------------------
     /// @details
@@ -208,8 +205,7 @@ protected:
     //      Implementation function used to render the object
     //-----------------------------------------------------------------
     Error renderStandardFile(ServicePipe &target, Entry &object) noexcept;
-    Error sendTagBeginStream(ServicePipe &target, TAG *pTagBuffer,
-                             Entry &object) noexcept;
+    Error sendTagBeginStream(ServicePipe &target, TAG *pTagBuffer, Entry &object) noexcept;
     Error sendTagMetadata(ServicePipe &target, Entry &object) noexcept;
     Error sendTagEndStream(ServicePipe &target) noexcept override;
 

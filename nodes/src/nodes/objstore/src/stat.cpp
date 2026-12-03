@@ -54,8 +54,7 @@ ErrorOr<bool> IBaseInstance::stat(Entry &entry) noexcept {
     endpoint.extractBucketAndKeyFromPath(path, bucket, key);
 
     // Define a HeadObjectRequest
-    const auto objectsReq =
-        Aws::S3::Model::HeadObjectRequest().WithBucket(bucket).WithKey(key);
+    const auto objectsReq = Aws::S3::Model::HeadObjectRequest().WithBucket(bucket).WithKey(key);
 
     // Get the metadata from the bucket
     auto objectsResp = m_streamClient->HeadObject(objectsReq);

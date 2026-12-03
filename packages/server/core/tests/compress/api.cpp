@@ -61,8 +61,7 @@ TEST_CASE("compress::api") {
             Buffer compData;
             auto start = time::now();
             auto len = *deflate<Type::UINT32>(value, compData);
-            LOG(Test, "Compressed {,s} to {,s} in {}", len * sizeof(uint32_t),
-                compData.size(), time::now() - start);
+            LOG(Test, "Compressed {,s} to {,s} in {}", len * sizeof(uint32_t), compData.size(), time::now() - start);
 
             memory::Data<uint32_t> decompData;
             decompData.resize(len);
@@ -72,9 +71,7 @@ TEST_CASE("compress::api") {
 
             auto res = memory::viewCast<uint32_t>(value) == decompData;
             if (!res) {
-                LOG(Test, "Failed to validate {} == {}",
-                    memory::viewCast<uint32_t>(value).size(),
-                    decompData.size());
+                LOG(Test, "Failed to validate {} == {}", memory::viewCast<uint32_t>(value).size(), decompData.size());
                 REQUIRE(res);
             }
         };
@@ -87,8 +84,8 @@ TEST_CASE("compress::api") {
             memory::Data<uint32_t> compData;
             auto start = time::now();
             auto len = *deflate<Type::FASTPFOR>(value, compData);
-            LOG(Test, "Compressed {,s} to {,s} in {}", len * sizeof(uint32_t),
-                compData.size() * sizeof(uint32_t), time::now() - start);
+            LOG(Test, "Compressed {,s} to {,s} in {}", len * sizeof(uint32_t), compData.size() * sizeof(uint32_t),
+                time::now() - start);
 
             std::vector<uint32_t> decompData;
             decompData.resize(len);

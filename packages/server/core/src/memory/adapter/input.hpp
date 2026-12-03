@@ -42,8 +42,7 @@ public:
     uint64_t offset() const noexcept(false) { return m_offset; }
 
     void setOffset(uint64_t offset) const noexcept(false) {
-        if (size() < offset)
-            APERR_THROW(Ec::OutOfRange, "Offset", offset, " < size", size());
+        if (size() < offset) APERR_THROW(Ec::OutOfRange, "Offset", offset, " < size", size());
         m_offset = offset;
     }
 
@@ -51,8 +50,7 @@ public:
         auto avail = size() - offset();
         auto requested = min.value_or(data.size());
         if (avail < requested)
-            APERR_THROW(Ec::Bug, "Available", avail, "is less than requested",
-                        requested);
+            APERR_THROW(Ec::Bug, "Available", avail, "is less than requested", requested);
         else if (!avail)
             return 0;
 

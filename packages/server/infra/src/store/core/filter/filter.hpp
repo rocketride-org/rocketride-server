@@ -93,11 +93,8 @@ public:
     /// @details
     ///		Static factory hook to create the appropriate type
     //-----------------------------------------------------------------
-    static ErrorOr<ServiceInstancePtr> __factory(Location location,
-                                                 uint32_t requiredFlags,
-                                                 FactoryArgs args) noexcept {
-        return Factory::find<IServiceFilterInstance>(
-            location, requiredFlags, args.pipeType.physicalType, args);
+    static ErrorOr<ServiceInstancePtr> __factory(Location location, uint32_t requiredFlags, FactoryArgs args) noexcept {
+        return Factory::find<IServiceFilterInstance>(location, requiredFlags, args.pipeType.physicalType, args);
     }
 
     //-----------------------------------------------------------------
@@ -105,11 +102,7 @@ public:
     //-----------------------------------------------------------------
     virtual ~IServiceFilterInstance();
     IServiceFilterInstance(const FactoryArgs &args) noexcept
-        : pipeType(args.pipeType),
-          endpoint(args.endpoint),
-          global(args.global),
-          pipe(args.pipe),
-          binder(this) {
+        : pipeType(args.pipeType), endpoint(args.endpoint), global(args.global), pipe(args.pipe), binder(this) {
         m_openMode = endpoint->config.openMode;
         LOGPIPE();
     };
@@ -119,9 +112,7 @@ public:
     //-----------------------------------------------------------------
     virtual Error beginFilterInstance() noexcept;
     virtual Error endFilterInstance() noexcept;
-    virtual Error ioControl(IOCTRL *pCommand) noexcept {
-        return pDown->ioControl(pCommand);
-    }
+    virtual Error ioControl(IOCTRL *pCommand) noexcept { return pDown->ioControl(pCommand); }
 
     //-----------------------------------------------------------------
     // filter.source.cpp
@@ -136,54 +127,37 @@ public:
     virtual Error renderObject(ServicePipe &target, Entry &object) noexcept;
     virtual Error checkChanged(Entry &object) noexcept;
     virtual Error getPermissions(Entry &entry) noexcept;
-    virtual ErrorOr<size_t> getPermissions(
-        std::vector<Entry> &entries) noexcept;
+    virtual ErrorOr<size_t> getPermissions(std::vector<Entry> &entries) noexcept;
     virtual Error prepareObject(Entry &entry) noexcept;
     virtual Error checkPermissions(Entry &object) noexcept;
-    virtual ErrorOr<size_t> checkPermissions(
-        std::vector<Entry> &entries) noexcept;
+    virtual ErrorOr<size_t> checkPermissions(std::vector<Entry> &entries) noexcept;
     virtual ErrorOr<bool> stat(Entry &entry) noexcept;
     virtual ErrorOr<std::list<Text>> outputPermissions() noexcept;
 
     virtual Error sendOpen(ServicePipe &target, Entry &entry) noexcept;
     virtual Error sendTag(ServicePipe &target, const TAG *pTag) noexcept;
-    virtual Error sendTagMetadata(ServicePipe &target,
-                                  json::Value &metadata) noexcept;
+    virtual Error sendTagMetadata(ServicePipe &target, json::Value &metadata) noexcept;
     virtual Error sendTagBeginObject(ServicePipe &target) noexcept;
     virtual Error sendTagBeginStream(ServicePipe &target) noexcept;
-    virtual Error sendTagData(ServicePipe &target, size_t size,
-                              const void *pData) noexcept;
+    virtual Error sendTagData(ServicePipe &target, size_t size, const void *pData) noexcept;
     virtual Error sendTagEndStream(ServicePipe &target) noexcept;
-    virtual Error sendTagEndObject(ServicePipe &target,
-                                   Error completionCode) noexcept;
+    virtual Error sendTagEndObject(ServicePipe &target, Error completionCode) noexcept;
     virtual Error sendText(ServicePipe &target, const Utf16View &text) noexcept;
-    virtual Error sendTable(ServicePipe &target,
-                            const Utf16View &text) noexcept;
-    virtual Error sendWords(ServicePipe &target,
-                            const WordVector &textWords) noexcept;
-    virtual Error sendJson(ServicePipe &target,
-                           const json::Value &jsonData) noexcept;
-    virtual Error sendAudio(ServicePipe &target, const AVI_ACTION action,
-                            Text &mimeType,
+    virtual Error sendTable(ServicePipe &target, const Utf16View &text) noexcept;
+    virtual Error sendWords(ServicePipe &target, const WordVector &textWords) noexcept;
+    virtual Error sendJson(ServicePipe &target, const json::Value &jsonData) noexcept;
+    virtual Error sendAudio(ServicePipe &target, const AVI_ACTION action, Text &mimeType,
                             const pybind11::bytes &streamData) noexcept;
-    virtual Error sendVideo(ServicePipe &target, const AVI_ACTION action,
-                            Text &mimeType,
+    virtual Error sendVideo(ServicePipe &target, const AVI_ACTION action, Text &mimeType,
                             const pybind11::bytes &streamData) noexcept;
-    virtual Error sendImage(ServicePipe &target, const AVI_ACTION action,
-                            Text &mimeType,
+    virtual Error sendImage(ServicePipe &target, const AVI_ACTION action, Text &mimeType,
                             const pybind11::bytes &streamData) noexcept;
-    virtual Error sendQuestions(ServicePipe &target,
-                                const pybind11::object &question) noexcept;
-    virtual Error sendAnswers(ServicePipe &target,
-                              const pybind11::object &answers) noexcept;
-    virtual Error sendClassifications(ServicePipe &target,
-                                      const json::Value &classifications,
-                                      const json::Value &,
+    virtual Error sendQuestions(ServicePipe &target, const pybind11::object &question) noexcept;
+    virtual Error sendAnswers(ServicePipe &target, const pybind11::object &answers) noexcept;
+    virtual Error sendClassifications(ServicePipe &target, const json::Value &classifications, const json::Value &,
                                       const json::Value &) noexcept;
-    virtual Error sendClassificationContext(
-        ServicePipe &target, const json::Value &classifications) noexcept;
-    virtual Error sendDocuments(ServicePipe &target,
-                                const pybind11::object &documents) noexcept;
+    virtual Error sendClassificationContext(ServicePipe &target, const json::Value &classifications) noexcept;
+    virtual Error sendDocuments(ServicePipe &target, const pybind11::object &documents) noexcept;
     virtual Error sendClose(ServicePipe &target) noexcept;
 
     //-----------------------------------------------------------------
@@ -198,48 +172,27 @@ public:
     //-----------------------------------------------------------------
     virtual Error control(py::object &control) noexcept { return {}; };
     virtual Error open(Entry &entry) noexcept;
-    virtual Error writeTag(const TAG *pTag) noexcept {
-        return binder.writeTag(pTag);
-    }
-    virtual Error writeText(const Utf16View &text) noexcept {
-        return binder.writeText(text);
-    }
-    virtual Error writeTable(const Utf16View &text) noexcept {
-        return binder.writeTable(text);
-    };
-    virtual Error writeWords(const WordVector &textWords) noexcept {
-        return binder.writeWords(textWords);
-    }
-    virtual Error writeJson(const json::Value &jsonData) noexcept {
-        return binder.writeJson(jsonData);
-    }
-    virtual Error writeAudio(const AVI_ACTION action, Text &mimeType,
-                             const pybind11::bytes &streamData) noexcept {
+    virtual Error writeTag(const TAG *pTag) noexcept { return binder.writeTag(pTag); }
+    virtual Error writeText(const Utf16View &text) noexcept { return binder.writeText(text); }
+    virtual Error writeTable(const Utf16View &text) noexcept { return binder.writeTable(text); };
+    virtual Error writeWords(const WordVector &textWords) noexcept { return binder.writeWords(textWords); }
+    virtual Error writeJson(const json::Value &jsonData) noexcept { return binder.writeJson(jsonData); }
+    virtual Error writeAudio(const AVI_ACTION action, Text &mimeType, const pybind11::bytes &streamData) noexcept {
         return binder.writeAudio(action, mimeType, streamData);
     };
-    virtual Error writeVideo(const AVI_ACTION action, Text &mimeType,
-                             const pybind11::bytes &streamData) noexcept {
+    virtual Error writeVideo(const AVI_ACTION action, Text &mimeType, const pybind11::bytes &streamData) noexcept {
         return binder.writeVideo(action, mimeType, streamData);
     };
-    virtual Error writeImage(const AVI_ACTION action, Text &mimeType,
-                             const pybind11::bytes &streamData) noexcept {
+    virtual Error writeImage(const AVI_ACTION action, Text &mimeType, const pybind11::bytes &streamData) noexcept {
         return binder.writeImage(action, mimeType, streamData);
     };
-    virtual Error writeQuestions(const pybind11::object &question) noexcept {
-        return binder.writeQuestions(question);
-    };
-    virtual Error writeAnswers(const pybind11::object &answers) noexcept {
-        return binder.writeAnswers(answers);
-    };
-    virtual Error writeClassifications(
-        const json::Value &classifications,
-        const json::Value &classificationPolicy,
-        const json::Value &classificationRules) noexcept {
-        return binder.writeClassifications(
-            classifications, classificationPolicy, classificationRules);
+    virtual Error writeQuestions(const pybind11::object &question) noexcept { return binder.writeQuestions(question); };
+    virtual Error writeAnswers(const pybind11::object &answers) noexcept { return binder.writeAnswers(answers); };
+    virtual Error writeClassifications(const json::Value &classifications, const json::Value &classificationPolicy,
+                                       const json::Value &classificationRules) noexcept {
+        return binder.writeClassifications(classifications, classificationPolicy, classificationRules);
     }
-    virtual Error writeClassificationContext(
-        const json::Value &classifications) noexcept {
+    virtual Error writeClassificationContext(const json::Value &classifications) noexcept {
         return binder.writeClassificationContext(classifications);
     }
     virtual Error writeDocuments(const pybind11::object &documents) noexcept {
@@ -247,17 +200,14 @@ public:
     }
     virtual Error closing() noexcept { return binder.closing(); }
     virtual Error close() noexcept;
-    virtual Error removeObject(Entry &entry) {
-        return pDown->removeObject(entry);
-    }
+    virtual Error removeObject(Entry &entry) { return pDown->removeObject(entry); }
 
     //-----------------------------------------------------------------
     // filter.util.cpp
     //
     // Utility functions
     //-----------------------------------------------------------------
-    virtual Error bindLinkages(size_t pipeId, size_t filterLevel,
-                               ServiceInstance filterDown) noexcept final;
+    virtual Error bindLinkages(size_t pipeId, size_t filterLevel, ServiceInstance filterDown) noexcept final;
     virtual Error getTagBuffer(TAG **ppTag) noexcept;
     virtual Error getIOBuffer(IOBuffer **ppIOBuffer) noexcept;
     virtual bool isPrimaryDataStream(TAG_OBJECT_STREAM_BEGIN *pTag) noexcept;
@@ -281,54 +231,37 @@ public:
     virtual void cb_sendText(const std::u16string &text) noexcept(false);
     virtual void cb_sendTable(const std::u16string &text) noexcept(false);
     virtual void cb_sendJson(python::IJson json) noexcept(false);
-    virtual void cb_sendAudio(
-        const AVI_ACTION action, Text &mimeType,
-        const pybind11::bytes &streamData) noexcept(false);
-    virtual void cb_sendVideo(
-        const AVI_ACTION action, Text &mimeType,
-        const pybind11::bytes &streamData) noexcept(false);
-    virtual void cb_sendImage(
-        const AVI_ACTION action, Text &mimeType,
-        const pybind11::bytes &streamData) noexcept(false);
-    virtual void cb_sendQuestions(const pybind11::object &question) noexcept(
-        false);
-    virtual void cb_sendAnswers(const pybind11::object &answers) noexcept(
-        false);
-    virtual void cb_sendClassifications(
-        const json::Value &classifications,
-        const json::Value &classificationsPolicies,
-        const json::Value &classificationsRules) noexcept(false);
-    virtual void cb_sendClassificationContext(
-        const json::Value &classifications) noexcept(false);
-    virtual void cb_sendDocuments(const pybind11::object &documents) noexcept(
-        false);
+    virtual void cb_sendAudio(const AVI_ACTION action, Text &mimeType,
+                              const pybind11::bytes &streamData) noexcept(false);
+    virtual void cb_sendVideo(const AVI_ACTION action, Text &mimeType,
+                              const pybind11::bytes &streamData) noexcept(false);
+    virtual void cb_sendImage(const AVI_ACTION action, Text &mimeType,
+                              const pybind11::bytes &streamData) noexcept(false);
+    virtual void cb_sendQuestions(const pybind11::object &question) noexcept(false);
+    virtual void cb_sendAnswers(const pybind11::object &answers) noexcept(false);
+    virtual void cb_sendClassifications(const json::Value &classifications, const json::Value &classificationsPolicies,
+                                        const json::Value &classificationsRules) noexcept(false);
+    virtual void cb_sendClassificationContext(const json::Value &classifications) noexcept(false);
+    virtual void cb_sendDocuments(const pybind11::object &documents) noexcept(false);
     virtual void cb_sendTagEndStream() noexcept(false);
     virtual void cb_sendTagEndObject() noexcept(false);
     virtual void cb_sendClose() noexcept(false);
 
-    virtual int cb_addPermissions(py::dict &dict,
-                                  bool throwOnError = false) noexcept(false);
-    virtual bool cb_addUserGroupInfo(
-        bool isUser, py::object &id, py::object &authority, py::object &name,
-        py::object &local,
-        py::object groupMembers = py::none()) noexcept(false);
-    virtual bool cb_addUserInfo(py::object &id, py::object &authority,
-                                py::object &name,
+    virtual int cb_addPermissions(py::dict &dict, bool throwOnError = false) noexcept(false);
+    virtual bool cb_addUserGroupInfo(bool isUser, py::object &id, py::object &authority, py::object &name,
+                                     py::object &local, py::object groupMembers = py::none()) noexcept(false);
+    virtual bool cb_addUserInfo(py::object &id, py::object &authority, py::object &name,
                                 py::object &local) noexcept(false);
-    virtual bool cb_addGroupInfo(
-        py::object &id, py::object &authority, py::object &name,
-        py::object &local,
-        py::object groupMembers = py::none()) noexcept(false);
+    virtual bool cb_addGroupInfo(py::object &id, py::object &authority, py::object &name, py::object &local,
+                                 py::object groupMembers = py::none()) noexcept(false);
 
     //---------------------------------
     // Target mode functions
     //---------------------------------
     virtual bool cb_hasListener(std::string lane) noexcept(false);
     virtual std::vector<std::string> cb_getListeners() noexcept(false);
-    virtual std::vector<std::string> cb_getControllerNodeIds(
-        std::string &classType) noexcept(false);
-    virtual void cb_control(std::string &filter, py::object &control,
-                            std::string nodeId = "") noexcept(false);
+    virtual std::vector<std::string> cb_getControllerNodeIds(std::string &classType) noexcept(false);
+    virtual void cb_control(std::string &filter, py::object &control, std::string nodeId = "") noexcept(false);
     virtual void cb_open(py::object entry) noexcept(false);
     virtual void cb_writeTagBeginObject() noexcept(false);
     virtual void cb_writeTagBeginStream() noexcept(false);
@@ -338,27 +271,18 @@ public:
     virtual void cb_writeTable(const std::u16string &text) noexcept(false);
     virtual void cb_writeWords(const WordVector &textWords) noexcept(false);
     virtual void cb_writeJson(python::IJson json) noexcept(false);
-    virtual void cb_writeAudio(
-        const AVI_ACTION action, Text &mimeType,
-        const pybind11::bytes &streamData) noexcept(false);
-    virtual void cb_writeVideo(
-        const AVI_ACTION action, Text &mimeType,
-        const pybind11::bytes &streamData) noexcept(false);
-    virtual void cb_writeImage(
-        const AVI_ACTION action, Text &mimeType,
-        const pybind11::bytes &streamData) noexcept(false);
-    virtual void cb_writeQuestions(const pybind11::object &question) noexcept(
-        false);
-    virtual void cb_writeAnswers(const pybind11::object &answers) noexcept(
-        false);
-    virtual void cb_writeClassifications(
-        const json::Value &classifications,
-        const json::Value &classificationPolicy,
-        const json::Value &classificationRules) noexcept(false);
-    virtual void cb_writeClassificationContext(
-        const json::Value &classifications) noexcept(false);
-    virtual void cb_writeDocuments(const pybind11::object &documents) noexcept(
-        false);
+    virtual void cb_writeAudio(const AVI_ACTION action, Text &mimeType,
+                               const pybind11::bytes &streamData) noexcept(false);
+    virtual void cb_writeVideo(const AVI_ACTION action, Text &mimeType,
+                               const pybind11::bytes &streamData) noexcept(false);
+    virtual void cb_writeImage(const AVI_ACTION action, Text &mimeType,
+                               const pybind11::bytes &streamData) noexcept(false);
+    virtual void cb_writeQuestions(const pybind11::object &question) noexcept(false);
+    virtual void cb_writeAnswers(const pybind11::object &answers) noexcept(false);
+    virtual void cb_writeClassifications(const json::Value &classifications, const json::Value &classificationPolicy,
+                                         const json::Value &classificationRules) noexcept(false);
+    virtual void cb_writeClassificationContext(const json::Value &classifications) noexcept(false);
+    virtual void cb_writeDocuments(const pybind11::object &documents) noexcept(false);
     virtual void cb_writeTagEndStream() noexcept(false);
     virtual void cb_writeTagEndObject() noexcept(false);
     virtual void cb_close() noexcept(false);
@@ -589,20 +513,16 @@ public:
     /// @details
     ///		Static factory hook to create the appropriate type
     //-----------------------------------------------------------------
-    static ErrorOr<ServiceGlobalPtr> __factory(Location location,
-                                               uint32_t requiredFlags,
-                                               FactoryArgs args) noexcept {
+    static ErrorOr<ServiceGlobalPtr> __factory(Location location, uint32_t requiredFlags, FactoryArgs args) noexcept {
         // Instantiate it
-        return Factory::find<IServiceFilterGlobal>(
-            location, requiredFlags, args.pipeType.physicalType, args);
+        return Factory::find<IServiceFilterGlobal>(location, requiredFlags, args.pipeType.physicalType, args);
     }
 
     //-----------------------------------------------------------------
     // Constructor/destructor
     //-----------------------------------------------------------------
     virtual ~IServiceFilterGlobal();
-    IServiceFilterGlobal(const FactoryArgs &args) noexcept
-        : pipeType(args.pipeType), endpoint(args.endpoint) {
+    IServiceFilterGlobal(const FactoryArgs &args) noexcept : pipeType(args.pipeType), endpoint(args.endpoint) {
         m_openMode = endpoint->config.openMode;
         LOGPIPE();
     };

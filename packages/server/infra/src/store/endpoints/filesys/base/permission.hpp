@@ -53,9 +53,8 @@ public:
     ///		Error
     //-------------------------------------------------------------------------
     template <log::Lvl LvlT>
-    Error beginPerm(
-        Entry &object, perms::PermissionInformation &permissions,
-        store::filter::filesys::base::IBaseEndpoint<LvlT> &endpoint) noexcept {
+    Error beginPerm(Entry &object, perms::PermissionInformation &permissions,
+                    store::filter::filesys::base::IBaseEndpoint<LvlT> &endpoint) noexcept {
         // Clear the os path
         m_osPath.clear();
 
@@ -79,9 +78,7 @@ public:
             // Map the path
             if (auto ccode = Url::osPath(object.url(), m_osPath)) return ccode;
 
-            if (auto ccode =
-                    getPermissions(object, m_osPath, permissions, endpoint))
-                return ccode;
+            if (auto ccode = getPermissions(object, m_osPath, permissions, endpoint)) return ccode;
         }
 
         // And it is running
@@ -94,36 +91,30 @@ public:
     ///	@param[in]	systemName
     ///		Name of the system
     //-------------------------------------------------------------------------
-    void setSystemName(const Text &systemName) noexcept {
-        m_systemName = systemName;
-    }
+    void setSystemName(const Text &systemName) noexcept { m_systemName = systemName; }
 
     template <log::Lvl LvlT>
-    ErrorOr<std::list<Text>> outputPermissions(
-        perms::PermissionInformation &permissions,
-        store::filter::filesys::base::IBaseEndpoint<LvlT> &endpoint) noexcept;
+    ErrorOr<std::list<Text>> outputPermissions(perms::PermissionInformation &permissions,
+                                               store::filter::filesys::base::IBaseEndpoint<LvlT> &endpoint) noexcept;
 
 private:
     //-----------------------------------------------------------------
     // Private API
     //-----------------------------------------------------------------
     template <log::Lvl LvlT>
-    Error getPermissions(
-        Entry &entry, Text &osPath, perms::PermissionInformation &permissions,
-        store::filter::filesys::base::IBaseEndpoint<LvlT> &endpoint) noexcept;
+    Error getPermissions(Entry &entry, Text &osPath, perms::PermissionInformation &permissions,
+                         store::filter::filesys::base::IBaseEndpoint<LvlT> &endpoint) noexcept;
 
 #ifdef ROCKETRIDE_PLAT_UNX
     template <log::Lvl LvlT>
-    ErrorOr<int> getEffectivePermissions(
-        struct stat &entryStat, const Text &path,
-        store::filter::filesys::base::IBaseEndpoint<LvlT> &endpoint) noexcept;
+    ErrorOr<int> getEffectivePermissions(struct stat &entryStat, const Text &path,
+                                         store::filter::filesys::base::IBaseEndpoint<LvlT> &endpoint) noexcept;
 #endif
 
 #ifdef ROCKETRIDE_PLAT_WIN
     template <log::Lvl LvlT>
-    Error getEffectivePermissions(
-        perms::PermissionSet &entryPermission, Text &osPath,
-        store::filter::filesys::base::IBaseEndpoint<LvlT> &endpoint) noexcept;
+    Error getEffectivePermissions(perms::PermissionSet &entryPermission, Text &osPath,
+                                  store::filter::filesys::base::IBaseEndpoint<LvlT> &endpoint) noexcept;
 #endif
     Error mapId(TextView idStr, std::unordered_set<Text> &mappedIds,
                 perms::PermissionInformation &permissionInfo) noexcept;

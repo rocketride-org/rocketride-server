@@ -34,9 +34,7 @@ namespace rocketride::file {
 
 template <typename InternalStatT>
 struct PlatStatInfoT final : public InternalStatT {
-    PlatStatInfoT(const InternalStatT &info) noexcept {
-        std::memcpy(this, &info, sizeof(info));
-    }
+    PlatStatInfoT(const InternalStatT &info) noexcept { std::memcpy(this, &info, sizeof(info)); }
     PlatStatInfoT() noexcept { std::memset(this, 0, sizeof(*this)); }
     PlatStatInfoT &operator=(const InternalStatT &info) noexcept {
         if (&info == this) return *this;

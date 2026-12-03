@@ -27,8 +27,7 @@ namespace rocketride::store::filter::msservices::email {
 
 MsEmailNode::MsEmailNode() : MsNode() {}
 
-MsEmailNode::MsEmailNode(std::shared_ptr<MsConfig> msConfig,
-                         IServiceEndpoint *parentEndpoint)
+MsEmailNode::MsEmailNode(std::shared_ptr<MsConfig> msConfig, IServiceEndpoint *parentEndpoint)
     : MsNode(msConfig, parentEndpoint) {}
 
 MsEmailNode::~MsEmailNode() {}
@@ -56,54 +55,43 @@ Error MsEmailNode::createConnection() noexcept {
 ///	@returns
 ///		Error or Emails
 //-----------------------------------------------------------------
-ErrorOr<MsContainer> MsEmailNode::getEmails(const Text &userId,
-                                            const Text &pathId,
-                                            const Text &syncToken) noexcept {
+ErrorOr<MsContainer> MsEmailNode::getEmails(const Text &userId, const Text &pathId, const Text &syncToken) noexcept {
     utility::string_t urlMessages;
     bool isDelta = false;
     Text encodedUserId = urlEncode(userId, true);
     // no sync token present, get deltaToken and values
     if (syncToken.empty())
-        urlMessages = utility::string_t() +
-                      U_STRING_T(Text(
-                          "users/" + encodedUserId + "/mailFolders/" + pathId +
-                          "/messages/"
-                          "delta?$select=sender,subject,createdDateTime,from,"
-                          "receivedDateTime,lastModifiedDateTime,sentDateTime,"
-                          "sender,toRecipients,parentFolderId"));
+        urlMessages = utility::string_t() + U_STRING_T(Text("users/" + encodedUserId + "/mailFolders/" + pathId +
+                                                            "/messages/"
+                                                            "delta?$select=sender,subject,createdDateTime,from,"
+                                                            "receivedDateTime,lastModifiedDateTime,sentDateTime,"
+                                                            "sender,toRecipients,parentFolderId"));
     else {
-        urlMessages = utility::string_t() +
-                      U_STRING_T(Text(
-                          "users/" + encodedUserId + "/mailFolders/" + pathId +
-                          "/messages/delta?$deltatoken=" + syncToken +
-                          "&$select=sender,subject,createdDateTime,from,"
-                          "receivedDateTime,lastModifiedDateTime,sentDateTime,"
-                          "sender,toRecipients,parentFolderId"));
+        urlMessages = utility::string_t() + U_STRING_T(Text("users/" + encodedUserId + "/mailFolders/" + pathId +
+                                                            "/messages/delta?$deltatoken=" + syncToken +
+                                                            "&$select=sender,subject,createdDateTime,from,"
+                                                            "receivedDateTime,lastModifiedDateTime,sentDateTime,"
+                                                            "sender,toRecipients,parentFolderId"));
         isDelta = true;
     }
 
     http_headers header;
-    header.add(U_STRING_T("Prefer"),
-               U_STRING_T("outlook.body-content-type=\"text\""));
+    header.add(U_STRING_T("Prefer"), U_STRING_T("outlook.body-content-type=\"text\""));
     // get 200 values, maximum is 200
     header.add(U_STRING_T("Prefer"), U_STRING_T("odata.maxpagesize=200"));
     do {
-        auto ccode =
-            requestValues(methods::GET, urlMessages, header, DELTA_KEY_OUTLOOK);
+        auto ccode = requestValues(methods::GET, urlMessages, header, DELTA_KEY_OUTLOOK);
         if (ccode.hasCcode()) return ccode;
 
         web::http::status_code code = ccode.value().getStatusCode();
         // request again without token, if delta token has failed
         if (code == status_codes::Gone) {
             isDelta = false;
-            urlMessages =
-                utility::string_t() +
-                U_STRING_T(
-                    Text("users/" + encodedUserId + "/mailFolders/" + pathId +
-                         "/messages/"
-                         "delta?$select=sender,subject,createdDateTime,from,"
-                         "receivedDateTime,lastModifiedDateTime,sentDateTime,"
-                         "sender,toRecipients,parentFolderId"));
+            urlMessages = utility::string_t() + U_STRING_T(Text("users/" + encodedUserId + "/mailFolders/" + pathId +
+                                                                "/messages/"
+                                                                "delta?$select=sender,subject,createdDateTime,from,"
+                                                                "receivedDateTime,lastModifiedDateTime,sentDateTime,"
+                                                                "sender,toRecipients,parentFolderId"));
             continue;
         } else {
             ccode.value().setIsDelta(isDelta);
@@ -124,20 +112,15 @@ ErrorOr<MsContainer> MsEmailNode::getEmails(const Text &userId,
 ///	@returns
 ///		Error or childfolders
 //-----------------------------------------------------------------
-ErrorOr<MsContainer> MsEmailNode::getPaths(const Text &userId,
-                                           const Text &pathId,
-                                           const Text &parentUrl) noexcept {
+ErrorOr<MsContainer> MsEmailNode::getPaths(const Text &userId, const Text &pathId, const Text &parentUrl) noexcept {
     MsContainer msContainerV;
     Text url;
     Text encodedUserId = urlEncode(userId, true);
     utility::string_t urlMessages =
-        utility::string_t() +
-        U_STRING_T(Text("users/" + encodedUserId + "/mailFolders/" + pathId +
-                        "/childFolders"));
+        utility::string_t() + U_STRING_T(Text("users/" + encodedUserId + "/mailFolders/" + pathId + "/childFolders"));
 
     http_headers header;
-    header.add(U_STRING_T("Prefer"),
-               U_STRING_T("outlook.body-content-type=\"text\""));
+    header.add(U_STRING_T("Prefer"), U_STRING_T("outlook.body-content-type=\"text\""));
     header.add(U_STRING_T("Prefer"), U_STRING_T("odata.maxpagesize=200"));
     auto ccode = requestValues(methods::GET, urlMessages, header);
 
@@ -149,16 +132,13 @@ ErrorOr<MsContainer> MsEmailNode::getPaths(const Text &userId,
     for (auto folders : foldersLists) {
         for (auto &folder : folders) {
             ErrorOr<MsContainer> childValuesCcode;
-            url = parentUrl + "/" +
-                  Text(folder[U_STRING_T("displayName")].as_string());
+            url = parentUrl + "/" + Text(folder[U_STRING_T("displayName")].as_string());
             web::json::value value = web::json::value::array(1);
-            folder[U_STRING_T("url")] =
-                web::json::value::string(U_STRING_T(url));
+            folder[U_STRING_T("url")] = web::json::value::string(U_STRING_T(url));
             value[0] = folder;
             msContainerV.pushValues(value.as_array());
             if (folder[U_STRING_T("childFolderCount")].as_integer() > 0) {
-                childValuesCcode =
-                    getPaths(userId, folder[U_STRING_T("id")].as_string(), url);
+                childValuesCcode = getPaths(userId, folder[U_STRING_T("id")].as_string(), url);
             }
             if (childValuesCcode.hasCcode()) return childValuesCcode.ccode();
             if (childValuesCcode.hasValue()) {
@@ -182,11 +162,9 @@ ErrorOr<MsContainer> MsEmailNode::getPaths(const Text &userId,
 ///	@returns
 ///		Error or childfolders
 //-----------------------------------------------------------------
-Error MsEmailNode::setConfig(
-    store::IServiceConfig &serviceConfig) noexcept {
-    if (auto ccode = OutlookConfig::__fromJson(
-            serviceConfig, m_msConfig,
-            serviceConfig.logicalType == outlook::TypeEnterprise))
+Error MsEmailNode::setConfig(store::IServiceConfig &serviceConfig) noexcept {
+    if (auto ccode =
+            OutlookConfig::__fromJson(serviceConfig, m_msConfig, serviceConfig.logicalType == outlook::TypeEnterprise))
         return ccode;
 
     return {};
@@ -202,17 +180,14 @@ Error MsEmailNode::setConfig(
 ///	@returns
 ///		Error or childfolders
 //-----------------------------------------------------------------
-Error MsEmailNode::getAllUsersEmailsAndFolders(
-    const ScanAddObject &callback,
-    const msservices::SetSyncTokenCallBack &setSyncToken,
-    const msservices::GetSyncTokenCallBack &getSyncToken) noexcept {
+Error MsEmailNode::getAllUsersEmailsAndFolders(const ScanAddObject &callback,
+                                               const msservices::SetSyncTokenCallBack &setSyncToken,
+                                               const msservices::GetSyncTokenCallBack &getSyncToken) noexcept {
     auto users = getAllUsers();
     if (users.hasCcode()) return users.ccode();
     for (auto user : users.value()) {
         Path path(user);
-        if (auto ccode =
-                getEmailsAndFolders(path, callback, setSyncToken, getSyncToken))
-            continue;
+        if (auto ccode = getEmailsAndFolders(path, callback, setSyncToken, getSyncToken)) continue;
     }
     return {};
 }
@@ -229,10 +204,9 @@ Error MsEmailNode::getAllUsersEmailsAndFolders(
 ///	@returns
 ///		Error or childfolders
 //-----------------------------------------------------------------
-Error MsEmailNode::getEmailsAndFolders(
-    const Path &path, const ScanAddObject &callback,
-    const msservices::SetSyncTokenCallBack &setSyncToken,
-    const msservices::GetSyncTokenCallBack &getSyncToken) noexcept {
+Error MsEmailNode::getEmailsAndFolders(const Path &path, const ScanAddObject &callback,
+                                       const msservices::SetSyncTokenCallBack &setSyncToken,
+                                       const msservices::GetSyncTokenCallBack &getSyncToken) noexcept {
     // Paths are /username/path/
     if (!path.count()) return APERR(Ec::InvalidFormat, "Username missing");
 
@@ -254,17 +228,14 @@ Error MsEmailNode::getEmailsAndFolders(
     Entry rootEntry = rootId.value();
 
     // get all the parent containers for a path, and get id of the path
-    auto pathId =
-        findPathIdAndGetParentsContainer(rootEntry, path, parentsContainer);
+    auto pathId = findPathIdAndGetParentsContainer(rootEntry, path, parentsContainer);
     if (pathId.hasCcode()) return APERR(Ec::Failed, "Path not found");
 
     // Add parents
     Text pathIdValue;
     if (!pathId.value().empty()) {
         pathIdValue = pathId.value();
-        entries.splice(
-            entries.end(),
-            email_container::MsEmailContainer::getEntries(parentsContainer));
+        entries.splice(entries.end(), email_container::MsEmailContainer::getEntries(parentsContainer));
     } else {
         pathIdValue = rootEntry.uniqueName();
     }
@@ -276,10 +247,8 @@ Error MsEmailNode::getEmailsAndFolders(
     auto emailPath = getEmails(userName, pathIdValue, syncToken);
     if (emailPath.hasValue()) {
         // create entries for emails from pathId and append to the list
-        auto emailValuesPath =
-            email_container::MsEmailContainer::getEntries(emailPath.value());
-        auto scanType = emailPath.value().isDelta() ? Entry::SyncScanType::DELTA
-                                                    : Entry::SyncScanType::FULL;
+        auto emailValuesPath = email_container::MsEmailContainer::getEntries(emailPath.value());
+        auto scanType = emailPath.value().isDelta() ? Entry::SyncScanType::DELTA : Entry::SyncScanType::FULL;
         if (entries.empty())
             rootEntry.syncScanType.set(scanType);
         else
@@ -300,8 +269,7 @@ Error MsEmailNode::getEmailsAndFolders(
         for (auto folder : values) {
             Text folderId(folder[U_STRING_T("id")].as_string());
             Text pathUrl(folder[U_STRING_T("url")].as_string());
-            auto folderEntry =
-                email_container::MsEmailContainer::getFolderEntry(folder);
+            auto folderEntry = email_container::MsEmailContainer::getFolderEntry(folder);
 
             // folder failed, get next entry
             if (folderEntry.hasCcode()) {
@@ -311,27 +279,21 @@ Error MsEmailNode::getEmailsAndFolders(
             Entry &folderValueEntry = folderEntry.value();
 
             auto syncTokenFolder = getSyncToken(folderId);
-            auto syncTokenValue =
-                syncTokenFolder.hasValue() ? syncTokenFolder.value() : Text();
+            auto syncTokenValue = syncTokenFolder.hasValue() ? syncTokenFolder.value() : Text();
 
             // get email for this child
-            auto email = getEmails(
-                userName, folder[U_STRING_T("id")].as_string(), syncTokenValue);
+            auto email = getEmails(userName, folder[U_STRING_T("id")].as_string(), syncTokenValue);
 
             if (email.hasValue()) {
                 MsContainer emailValues = email.value();
                 if (emailValues.isDelta())
-                    folderValueEntry.syncScanType.set(
-                        Entry::SyncScanType::DELTA);
+                    folderValueEntry.syncScanType.set(Entry::SyncScanType::DELTA);
                 else
-                    folderValueEntry.syncScanType.set(
-                        Entry::SyncScanType::FULL);
+                    folderValueEntry.syncScanType.set(Entry::SyncScanType::FULL);
                 entries.push_back(folderEntry.value());
                 auto emailEntries =
-                    email_container::MsEmailContainer::getEntries(
-                        emailValues, rootEntry, pathUrl, folderId);
-                if (emailEntries.size())
-                    entries.splice(entries.end(), emailEntries);
+                    email_container::MsEmailContainer::getEntries(emailValues, rootEntry, pathUrl, folderId);
+                if (emailEntries.size()) entries.splice(entries.end(), emailEntries);
                 setSyncToken(folderId, emailValues.syncToken());
             } else {
                 return email.ccode();
@@ -344,14 +306,12 @@ Error MsEmailNode::getEmailsAndFolders(
     auto deltaFolders = getDeltaFolders(userName, pathIdValue, getSyncToken);
     if (!deltaFolders.hasCcode()) {
         auto deltaFolderValues = deltaFolders.value();
-        setSyncToken(_ts(pathIdValue, FOLDER_DELTA_POSTFIX),
-                     deltaFolderValues.syncToken());
+        setSyncToken(_ts(pathIdValue, FOLDER_DELTA_POSTFIX), deltaFolderValues.syncToken());
         for (auto deltaFolderValue : deltaFolderValues.getValues()) {
             for (auto deltaFolder : deltaFolderValue) {
                 if (deltaFolder.has_field(U_STRING_T("@removed"))) {
                     Entry folderRemoved;
-                    Text removedFolderId =
-                        deltaFolder[U_STRING_T("id")].as_string();
+                    Text removedFolderId = deltaFolder[U_STRING_T("id")].as_string();
                     // No information about name in @removed
                     // so set Id as name, so that this entry is picked up for
                     // scan output
@@ -386,29 +346,24 @@ Error MsEmailNode::getEmailsAndFolders(
 ///	@returns
 ///		Error or Entry
 //-----------------------------------------------------------------
-ErrorOr<Entry> MsEmailNode::getRootInfo(const Text &userId,
-                                        const Text &path) noexcept {
+ErrorOr<Entry> MsEmailNode::getRootInfo(const Text &userId, const Text &path) noexcept {
     Text pathId;
     Entry entry;
     Text encodedUserId = urlEncode(userId, true);
-    utility::string_t urlMessages =
-        U_STRING_T(Text("users/" + encodedUserId + "/mailFolders"));
+    utility::string_t urlMessages = U_STRING_T(Text("users/" + encodedUserId + "/mailFolders"));
 
     http_headers header;
-    header.add(U_STRING_T("Prefer"),
-               U_STRING_T("outlook.body-content-type=\"text\""));
+    header.add(U_STRING_T("Prefer"), U_STRING_T("outlook.body-content-type=\"text\""));
     header.add(U_STRING_T("Prefer"), U_STRING_T("odata.maxpagesize=200"));
     auto requestValue = requestValues(methods::GET, urlMessages, header);
 
     if (requestValue.hasCcode()) return requestValue.ccode();
     auto value = requestValue.value().getValues();
-    if (!value.size() ||
-        !value.front()[0].has_field(U_STRING_T("parentFolderId"))) {
+    if (!value.size() || !value.front()[0].has_field(U_STRING_T("parentFolderId"))) {
         return APERR(Ec::InvalidCommand, "User has no folders");
     }
 
-    entry.uniqueName(
-        value.front()[0][U_STRING_T("parentFolderId")].as_string());
+    entry.uniqueName(value.front()[0][U_STRING_T("parentFolderId")].as_string());
     entry.isContainer(true);
     entry.operation.set(Entry::OPERATION::ADD);
     entry.name(userId);
@@ -427,21 +382,18 @@ ErrorOr<Entry> MsEmailNode::getRootInfo(const Text &userId,
 ///	@returns
 ///		Error or id of the path
 //-----------------------------------------------------------------
-ErrorOr<Text> MsEmailNode::findPathIdAndGetParentsContainer(
-    const Entry &rootEntry, const Path &path,
-    MsContainer &parentsContainer) noexcept {
+ErrorOr<Text> MsEmailNode::findPathIdAndGetParentsContainer(const Entry &rootEntry, const Path &path,
+                                                            MsContainer &parentsContainer) noexcept {
     Text pathId;
     const Text userId = path.at(0);
     Text encodedUserId = urlEncode(userId, true);
     // std::shared_ptr<http_request> req =
     // std::make_shared<http_request>(methods::GET);
-    utility::string_t urlMessages =
-        U_STRING_T(Text("users/" + encodedUserId + "/mailFolders/"));
+    utility::string_t urlMessages = U_STRING_T(Text("users/" + encodedUserId + "/mailFolders/"));
 
     for (int i = 1; i < path.count(); i++) {
         http_headers header;
-        header.add(U_STRING_T("Prefer"),
-                   U_STRING_T("outlook.body-content-type=\"text\""));
+        header.add(U_STRING_T("Prefer"), U_STRING_T("outlook.body-content-type=\"text\""));
         header.add(U_STRING_T("Prefer"), U_STRING_T("odata.maxpagesize=200"));
         auto requestValue = requestValues(methods::GET, urlMessages, header);
 
@@ -467,14 +419,12 @@ ErrorOr<Text> MsEmailNode::findPathIdAndGetParentsContainer(
         Text folderName(userId);
         for (auto folders : foldersLists) {
             for (auto &folder : folders) {
-                if (Text(folder[U_STRING_T("displayName")].as_string()) ==
-                    path.at(i)) {
+                if (Text(folder[U_STRING_T("displayName")].as_string()) == path.at(i)) {
                     pathId = folder[U_STRING_T("id")].as_string();
                     // create array of 1, since the container works with arrays
                     web::json::value value = web::json::value::array(1);
                     folderName.append(path.at(i));
-                    folder[U_STRING_T("url")] =
-                        web::json::value::string(U_STRING_T(folderName));
+                    folder[U_STRING_T("url")] = web::json::value::string(U_STRING_T(folderName));
                     value[0] = folder;
                     parentsContainer.pushValues(value.as_array());
                     found = true;
@@ -485,10 +435,8 @@ ErrorOr<Text> MsEmailNode::findPathIdAndGetParentsContainer(
         }
         if (!found) return APERR(Ec::Failed, "Path not found");
 
-        urlMessages =
-            utility::string_t() +
-            U_STRING_T(Text("users/" + encodedUserId + "/mailFolders/" +
-                            pathId + "/childFolders"));
+        urlMessages = utility::string_t() +
+                      U_STRING_T(Text("users/" + encodedUserId + "/mailFolders/" + pathId + "/childFolders"));
     }
 
     return pathId;
@@ -506,33 +454,25 @@ ErrorOr<Text> MsEmailNode::findPathIdAndGetParentsContainer(
 ///	@returns
 ///		delta of folders
 //-----------------------------------------------------------------
-ErrorOr<MsContainer> MsEmailNode::getDeltaFolders(
-    const Text &userId, const Text &pathId,
-    const msservices::GetSyncTokenCallBack &getSyncToken) noexcept {
+ErrorOr<MsContainer> MsEmailNode::getDeltaFolders(const Text &userId, const Text &pathId,
+                                                  const msservices::GetSyncTokenCallBack &getSyncToken) noexcept {
     auto token = getSyncToken(_ts(pathId, FOLDER_DELTA_POSTFIX));
     auto tokenValue = token.hasValue() ? token.value() : Text();
     Text encodedUserId = urlEncode(userId, true);
     utility::string_t urlChildFolders;
     if (tokenValue.empty())
-        urlChildFolders =
-            utility::string_t() +
-            U_STRING_T(Text("users/" + encodedUserId + "/mailFolders/" +
-                            pathId + "/childFolders/delta"));
+        urlChildFolders = utility::string_t() +
+                          U_STRING_T(Text("users/" + encodedUserId + "/mailFolders/" + pathId + "/childFolders/delta"));
     else
-        urlChildFolders =
-            utility::string_t() +
-            U_STRING_T(Text("users/" + encodedUserId + "/mailFolders/" +
-                            pathId +
-                            "/childFolders/delta?$deltatoken=" + tokenValue));
+        urlChildFolders = utility::string_t() + U_STRING_T(Text("users/" + encodedUserId + "/mailFolders/" + pathId +
+                                                                "/childFolders/delta?$deltatoken=" + tokenValue));
 
     http_headers header;
-    header.add(U_STRING_T("Prefer"),
-               U_STRING_T("outlook.body-content-type=\"text\""));
+    header.add(U_STRING_T("Prefer"), U_STRING_T("outlook.body-content-type=\"text\""));
     // get 200 values, maximum is 200
     header.add(U_STRING_T("Prefer"), U_STRING_T("odata.maxpagesize=200"));
     do {
-        auto ccode = requestValues(methods::GET, urlChildFolders, header,
-                                   DELTA_KEY_OUTLOOK);
+        auto ccode = requestValues(methods::GET, urlChildFolders, header, DELTA_KEY_OUTLOOK);
         if (ccode.hasCcode()) return ccode;
 
         web::http::status_code code = ccode.value().getStatusCode();
@@ -540,8 +480,7 @@ ErrorOr<MsContainer> MsEmailNode::getDeltaFolders(
         if (code == status_codes::Gone) {
             urlChildFolders =
                 utility::string_t() +
-                U_STRING_T(Text("users/" + encodedUserId + "/mailFolders/" +
-                                pathId + "/childFolders/delta"));
+                U_STRING_T(Text("users/" + encodedUserId + "/mailFolders/" + pathId + "/childFolders/delta"));
             continue;
         }
         return ccode;
@@ -557,26 +496,21 @@ ErrorOr<MsContainer> MsEmailNode::getDeltaFolders(
 ///	@returns
 ///		Error or MIME message
 //-----------------------------------------------------------------
-ErrorOr<std::vector<unsigned char>> MsEmailNode::getMessageInMime(
-    const Entry &entry) noexcept {
+ErrorOr<std::vector<unsigned char>> MsEmailNode::getMessageInMime(const Entry &entry) noexcept {
     http_headers header;
     header.set_content_type(U_STRING_T("text/plain"));
     auto fullPath = entry.url().path();
     Text userName = fullPath.at(0);
     Text encodedUserId = urlEncode(userName, true);
     utility::string_t urlMime =
-        U_STRING_T(Text("users/" + encodedUserId + "/messages/" +
-                        entry.uniqueName() + "/$value"));
+        U_STRING_T(Text("users/" + encodedUserId + "/messages/" + entry.uniqueName() + "/$value"));
     http_response response;
-    const RequestCallBack requestCallBack =
-        [this, &urlMime, &header]() -> ErrorOr<const http_response> {
+    const RequestCallBack requestCallBack = [this, &urlMime, &header]() -> ErrorOr<const http_response> {
         return request(methods::GET, urlMime, header);
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND,
-                                     MS_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "Message not found", urlMime);
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND, MS_MAX_RETRIES);
+    if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Message not found", urlMime);
 
     response = ccode.value();
 
@@ -584,8 +518,7 @@ ErrorOr<std::vector<unsigned char>> MsEmailNode::getMessageInMime(
         return MONERR(warning, Ec::Warning, "Message not found", urlMime);
 
     std::vector<unsigned char> vectorData =
-        extract_data<std::vector<unsigned char>>(
-            response, [](http_response &res) { return res.extract_vector(); });
+        extract_data<std::vector<unsigned char>>(response, [](http_response &res) { return res.extract_vector(); });
 
     return vectorData;
 }
@@ -600,21 +533,18 @@ ErrorOr<std::vector<unsigned char>> MsEmailNode::getMessageInMime(
 ///	@returns
 ///		Error or Entry
 //-----------------------------------------------------------------
-ErrorOr<Entry> MsEmailNode::getMetaData(const Text &userId,
-                                        const Text &messageId) noexcept {
+ErrorOr<Entry> MsEmailNode::getMetaData(const Text &userId, const Text &messageId) noexcept {
     Text encodedUserId = urlEncode(userId, true);
-    utility::string_t urlMeta = U_STRING_T(
-        Text("users/" + encodedUserId + "/messages/" + messageId +
-             "?&$select=sender,subject,createdDateTime,from,receivedDateTime,"
-             "lastModifiedDateTime,sentDateTime,sender,toRecipients,"
-             "parentFolderId&$expand=singleValueExtendedProperties($filter=Id%"
-             "20eq%20'LONG%200x0E08')"));
+    utility::string_t urlMeta = U_STRING_T(Text("users/" + encodedUserId + "/messages/" + messageId +
+                                                "?&$select=sender,subject,createdDateTime,from,receivedDateTime,"
+                                                "lastModifiedDateTime,sentDateTime,sender,toRecipients,"
+                                                "parentFolderId&$expand=singleValueExtendedProperties($filter=Id%"
+                                                "20eq%20'LONG%200x0E08')"));
     /*req->set_request_uri(urlMeta);*/
     auto requests = requestValue(methods::GET, urlMeta);
     if (requests.hasCcode()) return requests.ccode();
 
-    auto emailEntry =
-        email_container::MsEmailContainer::getEntries(requests.value());
+    auto emailEntry = email_container::MsEmailContainer::getEntries(requests.value());
     if (emailEntry.size() == 1) return emailEntry.back();
     return {};
 }
@@ -630,22 +560,17 @@ ErrorOr<Entry> MsEmailNode::getMetaData(const Text &userId,
 Error MsEmailNode::hasActiveMailBox(const Text &user) noexcept {
     Text encodedUserId = urlEncode(user, true);
     // url to get mailBox settings of a user
-    utility::string_t urlMailBox =
-        U_STRING_T(Text("users/" + encodedUserId + "/mailBoxsettings/"));
+    utility::string_t urlMailBox = U_STRING_T(Text("users/" + encodedUserId + "/mailBoxsettings/"));
 
-    const RequestCallBack requestCallBack =
-        [this, &urlMailBox]() -> ErrorOr<const http_response> {
+    const RequestCallBack requestCallBack = [this, &urlMailBox]() -> ErrorOr<const http_response> {
         return request(methods::GET, urlMailBox);
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODES_FOR_MAILBOX_SETTING,
-                                     OUTLOOK_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "No mailbox for:", user);
+    auto ccode = requestWithCallBack(requestCallBack, CODES_FOR_MAILBOX_SETTING, OUTLOOK_MAX_RETRIES);
+    if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "No mailbox for:", user);
 
     http_response response = ccode.value();
-    if (response.status_code() == status_codes::NotFound)
-        return MONERR(warning, Ec::Warning, "No mailbox for:", user);
+    if (response.status_code() == status_codes::NotFound) return MONERR(warning, Ec::Warning, "No mailbox for:", user);
 
     return {};
 }
@@ -662,8 +587,7 @@ Error MsEmailNode::hasActiveMailBox(const Text &user) noexcept {
 ///	@returns
 ///		Error or childfolders
 //-----------------------------------------------------------------
-Error MsEmailNode::getValidPaths(
-    const Text &userName, std::unordered_map<Text, Text> &folders) noexcept {
+Error MsEmailNode::getValidPaths(const Text &userName, std::unordered_map<Text, Text> &folders) noexcept {
     // Paths are /username/path/
     if (userName.empty()) return APERR(Ec::InvalidFormat, "Username missing");
 
@@ -705,35 +629,28 @@ Error MsEmailNode::getValidPaths(
 ///	@returns
 ///		Error or Entry
 //-----------------------------------------------------------------
-ErrorOr<Text> MsEmailNode::getMessageParent(const Text &userId,
-                                            const Text &messageId) noexcept {
+ErrorOr<Text> MsEmailNode::getMessageParent(const Text &userId, const Text &messageId) noexcept {
     Text encodedUserId = urlEncode(userId, true);
-    Text urlMeta = U_STRING_T(Text("users/" + encodedUserId + "/messages/" +
-                                   messageId + "?&$select=parentFolderId"));
+    Text urlMeta = U_STRING_T(Text("users/" + encodedUserId + "/messages/" + messageId + "?&$select=parentFolderId"));
     http_response response;
 
-    const RequestCallBack requestCallBack =
-        [this, &urlMeta]() -> ErrorOr<const http_response> {
+    const RequestCallBack requestCallBack = [this, &urlMeta]() -> ErrorOr<const http_response> {
         return request(methods::GET, urlMeta);
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND,
-                                     OUTLOOK_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "Items not found");
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND, OUTLOOK_MAX_RETRIES);
+    if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Items not found");
     response = ccode.value();
     if (response.status_code() != status_codes::OK) {
-        return MONERR(warning, Ec::Warning, "Items not found",
-                      response.status_code());
+        return MONERR(warning, Ec::Warning, "Items not found", response.status_code());
     }
 
-    web::json::value jsonData = extract_data<web::json::value>(
-        response, [](http_response &res) { return res.extract_json(); });
+    web::json::value jsonData =
+        extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
     web::json::value value = jsonData;
 
-    if (value.has_field(U_STRING_T("parentFolderId")))
-        return Text(value[U_STRING_T("parentFolderId")].as_string());
+    if (value.has_field(U_STRING_T("parentFolderId"))) return Text(value[U_STRING_T("parentFolderId")].as_string());
 
     return MONERR(warning, Ec::Warning, "Items not found");
 }
@@ -746,45 +663,33 @@ ErrorOr<Text> MsEmailNode::getMessageParent(const Text &userId,
 ///	@returns
 ///		ErrorOr<Text> containing the service principal ID
 //-----------------------------------------------------------------
-ErrorOr<Text> MsEmailNode::getServicePrincipalId(
-    const Text &clientId) noexcept {
+ErrorOr<Text> MsEmailNode::getServicePrincipalId(const Text &clientId) noexcept {
     utility::string_t servicePrincipalUrl =
-        U_STRING_T(Text("servicePrincipals?$filter=appId%20eq%20%27" +
-                        clientId + "%27&$count=true"));
+        U_STRING_T(Text("servicePrincipals?$filter=appId%20eq%20%27" + clientId + "%27&$count=true"));
 
-    const RequestCallBack requestCallBack =
-        [this, &servicePrincipalUrl]() -> ErrorOr<const http_response> {
+    const RequestCallBack requestCallBack = [this, &servicePrincipalUrl]() -> ErrorOr<const http_response> {
         return request(methods::GET, servicePrincipalUrl);
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND,
-                                     MS_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return APERR(Ec::RequestFailed,
-                     "Failed to retrieve service principal information");
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND, MS_MAX_RETRIES);
+    if (ccode.hasCcode()) return APERR(Ec::RequestFailed, "Failed to retrieve service principal information");
 
     http_response response = ccode.value();
     if (response.status_code() != status_codes::OK) {
-        return APERR(Ec::RequestFailed,
-                     "Failed to retrieve service principal information",
-                     response.status_code());
+        return APERR(Ec::RequestFailed, "Failed to retrieve service principal information", response.status_code());
     }
 
-    web::json::value jsonData = extract_data<web::json::value>(
-        response, [](http_response &res) { return res.extract_json(); });
+    web::json::value jsonData =
+        extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
     if (jsonData.has_field(U_STRING_T("value"))) {
         web::json::array values = jsonData[U_STRING_T("value")].as_array();
         if (values.size() && values[0].has_field(U_STRING_T("id")))
             return Text(values[0][U_STRING_T("id")].as_string());
         else
-            return APERR(
-                Ec::NotFound,
-                "Application with client ID '{}' has no service principal",
-                clientId);
+            return APERR(Ec::NotFound, "Application with client ID '{}' has no service principal", clientId);
     } else
-        return APERR(Ec::NotFound, "Application with client ID '{}' not found",
-                     clientId);
+        return APERR(Ec::NotFound, "Application with client ID '{}' not found", clientId);
 }
 
 //-----------------------------------------------------------------
@@ -797,45 +702,37 @@ ErrorOr<Text> MsEmailNode::getServicePrincipalId(
 ///	@returns
 ///		ErrorOr<std::vector<Text>> containing the app role IDs
 //-----------------------------------------------------------------
-ErrorOr<std::vector<Text>> MsEmailNode::getAppRoleAssignments(
-    const Text &clientId, const Text &servicePrincipalId) noexcept {
+ErrorOr<std::vector<Text>> MsEmailNode::getAppRoleAssignments(const Text &clientId,
+                                                              const Text &servicePrincipalId) noexcept {
     std::vector<Text> appRoleIds;
 
-    utility::string_t roleAssignmentsUrl = U_STRING_T(Text(
-        "servicePrincipals/" + servicePrincipalId + "/appRoleAssignments"));
+    utility::string_t roleAssignmentsUrl =
+        U_STRING_T(Text("servicePrincipals/" + servicePrincipalId + "/appRoleAssignments"));
 
-    const RequestCallBack requestCallBack =
-        [this, &roleAssignmentsUrl]() -> ErrorOr<const http_response> {
+    const RequestCallBack requestCallBack = [this, &roleAssignmentsUrl]() -> ErrorOr<const http_response> {
         return request(methods::GET, roleAssignmentsUrl);
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND,
-                                     MS_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return APERR(Ec::RequestFailed, "Failed to retrieve role assignments");
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND, MS_MAX_RETRIES);
+    if (ccode.hasCcode()) return APERR(Ec::RequestFailed, "Failed to retrieve role assignments");
 
     http_response response = ccode.value();
     if (response.status_code() != status_codes::OK) {
-        return APERR(Ec::RequestFailed,
-                     "Failed to retrieve role assignments: HTTP {}",
-                     response.status_code());
+        return APERR(Ec::RequestFailed, "Failed to retrieve role assignments: HTTP {}", response.status_code());
     }
 
-    web::json::value jsonData = extract_data<web::json::value>(
-        response, [](http_response &res) { return res.extract_json(); });
+    web::json::value jsonData =
+        extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
     if (jsonData.has_field(U_STRING_T("value"))) {
         web::json::array values = jsonData[U_STRING_T("value")].as_array();
         for (auto &role : values) {
             if (role.has_field(U_STRING_T("appRoleId"))) {
-                appRoleIds.push_back(
-                    Text(role[U_STRING_T("appRoleId")].as_string()));
+                appRoleIds.push_back(Text(role[U_STRING_T("appRoleId")].as_string()));
             }
         }
     } else
-        return APERR(Ec::NotFound,
-                     "No role assignments found for service principal ID '{}'",
-                     servicePrincipalId);
+        return APERR(Ec::NotFound, "No role assignments found for service principal ID '{}'", servicePrincipalId);
 
     return appRoleIds;
 }

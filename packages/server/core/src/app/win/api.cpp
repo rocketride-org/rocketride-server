@@ -30,15 +30,12 @@ namespace rocketride::app {
 // True if elevated
 bool elevated() noexcept {
     wil::unique_handle hToken;
-    if (!::OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hToken))
-        return false;
+    if (!::OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hToken)) return false;
 
     TOKEN_ELEVATION Elevation;
     DWORD cbSize = sizeof(TOKEN_ELEVATION);
 
-    if (!::GetTokenInformation(hToken.get(), TokenElevation, &Elevation,
-                               sizeof(Elevation), &cbSize))
-        return false;
+    if (!::GetTokenInformation(hToken.get(), TokenElevation, &Elevation, sizeof(Elevation), &cbSize)) return false;
 
     return static_cast<bool>(Elevation.TokenIsElevated);
 }

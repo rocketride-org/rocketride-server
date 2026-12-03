@@ -45,34 +45,25 @@ namespace rocketride::store::filter::azure {
 //---------------------------------------------------------------------
 ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
     LOGT("Checking existence of Azure object '{}'", object.fileName());
-    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient>
-        blobContainerClient;
+    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient> blobContainerClient;
     auto errorOr = processPath(object, blobContainerClient);
     if (errorOr.hasCcode()) return errorOr.ccode();
     Text pathName = errorOr.value().gen();
 
     LOGT("Checking for changes Azure object '{}'", pathName);
-    if (auto ccode = callAndCatch(
-            _location, "Checking for changes Azure object", [&]() -> Error {
-                auto blob = blobContainerClient->GetBlobClient(pathName);
-                Azure::Response<Azure::Storage::Blobs::Models::BlobProperties>
-                    blobProperties = blob.GetProperties();
-                auto blobValues = blobProperties.Value;
-                // Skip if Blob is not in Hot Storage
-                auto accessTier = blobValues.AccessTier.ValueOr(
-                    Azure::Storage::Blobs::Models::AccessTier::Cold);
-                if (accessTier !=
-                    Azure::Storage::Blobs::Models::AccessTier::Hot) {
-                    return MONERR(
-                        warning, Ec::Warning,
-                        "Skipping: Blob has been moved out of the hot storage",
-                        pathName);
-                }
-                return {};
-            })) {
+    if (auto ccode = callAndCatch(_location, "Checking for changes Azure object", [&]() -> Error {
+            auto blob = blobContainerClient->GetBlobClient(pathName);
+            Azure::Response<Azure::Storage::Blobs::Models::BlobProperties> blobProperties = blob.GetProperties();
+            auto blobValues = blobProperties.Value;
+            // Skip if Blob is not in Hot Storage
+            auto accessTier = blobValues.AccessTier.ValueOr(Azure::Storage::Blobs::Models::AccessTier::Cold);
+            if (accessTier != Azure::Storage::Blobs::Models::AccessTier::Hot) {
+                return MONERR(warning, Ec::Warning, "Skipping: Blob has been moved out of the hot storage", pathName);
+            }
+            return {};
+        })) {
         // Blob doesn't exists
-        MONERR(warning, Ec::Warning, "Azure blob check for existance: blob '",
-               pathName, "' doesn't exist");
+        MONERR(warning, Ec::Warning, "Azure blob check for existance: blob '", pathName, "' doesn't exist");
         return true;
     }
     return false;

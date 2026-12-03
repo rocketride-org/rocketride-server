@@ -23,5 +23,4 @@
 
 #include <infra.h>
 
-namespace rocketride::store::filter::python {
-}  // namespace rocketride::store::filter::python
+namespace rocketride::store::filter::python {}  // namespace rocketride::store::filter::python

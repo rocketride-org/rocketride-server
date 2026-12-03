@@ -26,8 +26,7 @@
 namespace rocketride::index::db::detail {
 
 template <typename Type>
-class LazyWordDBPaginatedVectorDataSupplier
-    : public memory::IPaginatedVectorDataSupplier<Type> {
+class LazyWordDBPaginatedVectorDataSupplier : public memory::IPaginatedVectorDataSupplier<Type> {
 public:
     using Parent = memory::IPaginatedVectorDataSupplier<Type>;
     // Information about paginated data
@@ -42,26 +41,20 @@ public:
     using Pages = std::vector<Page>;
 
 public:
-    LazyWordDBPaginatedVectorDataSupplier(Pages &&pages, StreamPtr stream,
-                                          async::MutexLockSharedPtr mutex)
+    LazyWordDBPaginatedVectorDataSupplier(Pages &&pages, StreamPtr stream, async::MutexLockSharedPtr mutex)
         : m_pages{std::move(pages)}, m_stream{std::move(stream)}, m_mutex{std::move(mutex)} {
         calculateInternals();
     };
 
-    LazyWordDBPaginatedVectorDataSupplier(const Pages &pages, StreamPtr stream,
-                                          async::MutexLockSharedPtr mutex)
+    LazyWordDBPaginatedVectorDataSupplier(const Pages &pages, StreamPtr stream, async::MutexLockSharedPtr mutex)
         : m_pages{pages}, m_stream{std::move(stream)}, m_mutex{std::move(mutex)} {
         calculateInternals();
     };
 
-    LazyWordDBPaginatedVectorDataSupplier(
-        const LazyWordDBPaginatedVectorDataSupplier &) = default;
-    LazyWordDBPaginatedVectorDataSupplier(
-        LazyWordDBPaginatedVectorDataSupplier &&) = default;
-    LazyWordDBPaginatedVectorDataSupplier &operator=(
-        const LazyWordDBPaginatedVectorDataSupplier &) = default;
-    LazyWordDBPaginatedVectorDataSupplier &operator=(
-        LazyWordDBPaginatedVectorDataSupplier &&) = default;
+    LazyWordDBPaginatedVectorDataSupplier(const LazyWordDBPaginatedVectorDataSupplier &) = default;
+    LazyWordDBPaginatedVectorDataSupplier(LazyWordDBPaginatedVectorDataSupplier &&) = default;
+    LazyWordDBPaginatedVectorDataSupplier &operator=(const LazyWordDBPaginatedVectorDataSupplier &) = default;
+    LazyWordDBPaginatedVectorDataSupplier &operator=(LazyWordDBPaginatedVectorDataSupplier &&) = default;
 
 public:
     virtual bool empty() const noexcept override { return m_size == 0; }
@@ -78,35 +71,26 @@ public:
      * @return boolean indicated if corresponding page was loaded successfully
      * or no Does nothing if specific page is already loaded.
      */
-    virtual bool loadPage(size_t pageSize, size_t pageNumber,
-                          Type *data) override {
+    virtual bool loadPage(size_t pageSize, size_t pageNumber, Type *data) override {
         if (pageNumber < m_pages.size()) {
-            auto &[offset, compressedSize, uncompressedSize] =
-                m_pages[pageNumber];
+            auto &[offset, compressedSize, uncompressedSize] = m_pages[pageNumber];
 
             // Looks like capturing stucture bindings is ill-formed, so we
             // can work around it by using a ref initializer
             // https://burnicki.pl/en/2021/04/19/capture-structured-bindings.html
-            auto readFromStream = [&stream = m_stream, &offset = offset,
-                                   &mutex = m_mutex](Type *buffer,
-                                                     size_t size) {
+            auto readFromStream = [&stream = m_stream, &offset = offset, &mutex = m_mutex](Type *buffer, size_t size) {
                 // create data view to fill the buffer either with compressed or
                 // uncompressed ids
-                auto outView =
-                    OutputData{reinterpret_cast<uint8_t *>(buffer), size * sizeof(Type)};
+                auto outView = OutputData{reinterpret_cast<uint8_t *>(buffer), size * sizeof(Type)};
 
                 auto guard = mutex->lock();
 
-                if (auto res = stream->tryReadAtOffset(offset, outView);
-                    res.check())
-                    dev::fatality(_location,
-                                  "Failed to read from remote word database",
-                                  res.ccode());
+                if (auto res = stream->tryReadAtOffset(offset, outView); res.check())
+                    dev::fatality(_location, "Failed to read from remote word database", res.ccode());
             };
 
-            if (compressedSize ==
-                uncompressedSize) {  // chunk is uncompressed read directly into
-                                     // data view
+            if (compressedSize == uncompressedSize) {  // chunk is uncompressed read directly into
+                                                       // data view
                 readFromStream(data, uncompressedSize);
             } else {  // chunk is compressed, read it and then decompress
                       // directly into data view
@@ -118,8 +102,7 @@ public:
                 // create DataView to uncompress directly into output data
                 memory::DataView out{data, uncompressedSize};
 
-                if (auto ccode = compress::inflate<compress::Type::FASTPFOR>(
-                        compIds, out))
+                if (auto ccode = compress::inflate<compress::Type::FASTPFOR>(compIds, out))
                     dev::fatality(_location, "Failed to inflate ids", ccode);
             }
 
@@ -133,13 +116,11 @@ private:
         size_t maxCompressedSize = 0;
         // Use accumulate predicate to also calculate the max
         // compressed size from all the pages
-        m_size = std::accumulate(
-            m_pages.begin(), m_pages.end(), static_cast<size_t>(0),
-            [&](size_t result, const Page &p) -> size_t {
-                maxCompressedSize =
-                    std::max(maxCompressedSize, p.compressedSize);
-                return result + p.uncompressedSize;
-            });
+        m_size = std::accumulate(m_pages.begin(), m_pages.end(), static_cast<size_t>(0),
+                                 [&](size_t result, const Page &p) -> size_t {
+                                     maxCompressedSize = std::max(maxCompressedSize, p.compressedSize);
+                                     return result + p.uncompressedSize;
+                                 });
         m_buffer.resize(maxCompressedSize);
     }
 

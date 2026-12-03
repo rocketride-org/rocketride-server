@@ -26,20 +26,17 @@
 namespace rocketride::crypto {
 
 // Decrypts a buffer (allocated)
-inline ErrorOr<Buffer> decrypt(InputData ciphertext, const Key &key,
-                               InputData iv) noexcept {
+inline ErrorOr<Buffer> decrypt(InputData ciphertext, const Key &key, InputData iv) noexcept {
     if (!ciphertext) return Buffer();
 
     return _call([&] {
         DecryptCtx ctx(key, iv);
-        return ctx.decrypt(
-            ciphertext, memory::alignUp(ciphertext.size(), ctx.cipher().blockSize()));
+        return ctx.decrypt(ciphertext, memory::alignUp(ciphertext.size(), ctx.cipher().blockSize()));
     });
 }
 
 // Decrypts a buffer (pre-allocated)
-inline ErrorOr<OutputData> decrypt(InputData in, OutputData out, const Key &key,
-                                   InputData iv) noexcept {
+inline ErrorOr<OutputData> decrypt(InputData in, OutputData out, const Key &key, InputData iv) noexcept {
     if (!in) return OutputData();
 
     return _call([&] {
@@ -49,8 +46,7 @@ inline ErrorOr<OutputData> decrypt(InputData in, OutputData out, const Key &key,
 }
 
 // Encrypts a buffer (allocated)
-inline ErrorOr<Buffer> encrypt(InputData plaintext, const Key &key,
-                               InputData iv) noexcept {
+inline ErrorOr<Buffer> encrypt(InputData plaintext, const Key &key, InputData iv) noexcept {
     if (!plaintext) return Buffer();
 
     return _call([&] {
@@ -60,8 +56,7 @@ inline ErrorOr<Buffer> encrypt(InputData plaintext, const Key &key,
 }
 
 // Encrypts a buffer (pre-allocated)
-inline ErrorOr<OutputData> encrypt(InputData in, OutputData out, const Key &key,
-                                   InputData iv) noexcept {
+inline ErrorOr<OutputData> encrypt(InputData in, OutputData out, const Key &key, InputData iv) noexcept {
     if (!in) return OutputData();
 
     return _call([&] {
@@ -71,18 +66,15 @@ inline ErrorOr<OutputData> encrypt(InputData in, OutputData out, const Key &key,
 }
 
 // Extract embedded key ID and IV and decrypt following data
-inline ErrorOr<Buffer> extractAndDecrypt(
-    InputData ciphertext, const Key &key,
-    InputData expectedEmbeddedKeyId) noexcept {
+inline ErrorOr<Buffer> extractAndDecrypt(InputData ciphertext, const Key &key,
+                                         InputData expectedEmbeddedKeyId) noexcept {
     if (!ciphertext) return Buffer();
 
     const auto embeddedKeyId = ciphertext.slice(expectedEmbeddedKeyId.size());
     ciphertext = ciphertext.sliceAt(expectedEmbeddedKeyId.size());
     if (embeddedKeyId != expectedEmbeddedKeyId)
-        return APERRL(
-            Crypto, Ec::InvalidCipher,
-            "Key ID does not match expected value:", hexEncode(embeddedKeyId),
-            "!=", hexEncode(expectedEmbeddedKeyId));
+        return APERRL(Crypto, Ec::InvalidCipher, "Key ID does not match expected value:", hexEncode(embeddedKeyId),
+                      "!=", hexEncode(expectedEmbeddedKeyId));
 
     // Extract the embedded IV
     const auto ivLength = key.cipher().ivLength();
@@ -93,14 +85,12 @@ inline ErrorOr<Buffer> extractAndDecrypt(
 
     return _call([&] {
         DecryptCtx ctx(key, embeddedIv);
-        return ctx.decrypt(
-            ciphertext, memory::alignUp(ciphertext.size(), ctx.cipher().blockSize()));
+        return ctx.decrypt(ciphertext, memory::alignUp(ciphertext.size(), ctx.cipher().blockSize()));
     });
 }
 
 // Embed key ID and IV in buffer and encrypt data after
-inline ErrorOr<Buffer> embedAndEncrypt(InputData plaintext, const Key &key,
-                                       InputData embeddedKeyId) noexcept {
+inline ErrorOr<Buffer> embedAndEncrypt(InputData plaintext, const Key &key, InputData embeddedKeyId) noexcept {
     if (!plaintext) return Buffer();
 
     // Calculate length of embedded data
@@ -123,8 +113,7 @@ inline ErrorOr<Buffer> embedAndEncrypt(InputData plaintext, const Key &key,
     // Encrypt the data using the embedded key
     auto callback = [&] {
         EncryptCtx ctx(key, *embeddedIv);
-        auto ciphertext =
-            *ctx.encrypt(plaintext, result.sliceAt(embeddedDataLength));
+        auto ciphertext = *ctx.encrypt(plaintext, result.sliceAt(embeddedDataLength));
 
         // Adjust the size of the buffer
         const auto ciphertextLength = ciphertext.size();

@@ -24,16 +24,14 @@
 #include <infra.h>
 
 namespace rocketride::store::python_base {
-Error IPythonInstanceBase::writeQuestions(
-    const pybind11::object &question) noexcept {
+Error IPythonInstanceBase::writeQuestions(const pybind11::object &question) noexcept {
     py::object result;
     Error ccode;
 
     LOGPIPE();
 
     // If Questions api is not implemented, push it down
-    if (!(m_pyMethods & PythonMethod::WriteQuestions))
-        return Parent::writeQuestions(question);
+    if (!(m_pyMethods & PythonMethod::WriteQuestions)) return Parent::writeQuestions(question);
 
     // Define the Python lambda that needs to be called
     auto python = localfcn()->Error {
@@ -52,16 +50,14 @@ Error IPythonInstanceBase::writeQuestions(
     return ccode;
 }
 
-Error IPythonInstanceBase::writeAnswers(
-    const pybind11::object &answers) noexcept {
+Error IPythonInstanceBase::writeAnswers(const pybind11::object &answers) noexcept {
     py::object result;
     Error ccode;
 
     LOGPIPE();
 
     // If answer api is not implemented, push it down
-    if (!(m_pyMethods & PythonMethod::WriteAnswers))
-        return Parent::writeAnswers(answers);
+    if (!(m_pyMethods & PythonMethod::WriteAnswers)) return Parent::writeAnswers(answers);
 
     // Define the Python lambda that needs to be called
     auto python = localfcn()->Error {

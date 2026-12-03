@@ -41,63 +41,60 @@ inline constexpr auto Type = "zipnet"_itv;
 // allows call Url::toPath(...), Url::toUrl(...), etc
 //-------------------------------------------------------------------------
 #ifndef ROCKETRIDE_CORE_IMPORT
-static url::UrlConfig urlConfig{
-    {//------------------------------------------------------------
-     /// @details
-     ///	Define the protocol capabilities
-     //------------------------------------------------------------
-     .capabilities =
-         Url::PROTOCOL_CAPS::SUBSTREAM | Url::PROTOCOL_CAPS::NETWORK,
+static url::UrlConfig urlConfig{{//------------------------------------------------------------
+                                 /// @details
+                                 ///	Define the protocol capabilities
+                                 //------------------------------------------------------------
+                                 .capabilities = Url::PROTOCOL_CAPS::SUBSTREAM | Url::PROTOCOL_CAPS::NETWORK,
 
-     //------------------------------------------------------------
-     /// @details
-     ///	Define the protocol type
-     //------------------------------------------------------------
-     .protocol = Type,
+                                 //------------------------------------------------------------
+                                 /// @details
+                                 ///	Define the protocol type
+                                 //------------------------------------------------------------
+                                 .protocol = Type,
 
-     //------------------------------------------------------------
-     /// @details
-     ///	Given a fully qualified path in the form of
-     ///	zipnet://host:port/targetId, returns the entire url
-     ///	so that we can pass it properly to ZipOpen
-     /// @param[in]	fromUrl
-     ///	Url to convert
-     /// @param[out] toPath
-     ///	Receives the path
-     //------------------------------------------------------------
-     .toPath = [](const Url &fromUrl, file::Path &toPath) -> Error {
-         // Validate it
-         if (auto ccode = urlConfig.validate(fromUrl)) return ccode;
+                                 //------------------------------------------------------------
+                                 /// @details
+                                 ///	Given a fully qualified path in the form of
+                                 ///	zipnet://host:port/targetId, returns the entire url
+                                 ///	so that we can pass it properly to ZipOpen
+                                 /// @param[in]	fromUrl
+                                 ///	Url to convert
+                                 /// @param[out] toPath
+                                 ///	Receives the path
+                                 //------------------------------------------------------------
+                                 .toPath = [](const Url &fromUrl, file::Path &toPath) -> Error {
+                                     // Validate it
+                                     if (auto ccode = urlConfig.validate(fromUrl)) return ccode;
 
-         // Get the path
-         auto path = fromUrl.fullpath();
+                                     // Get the path
+                                     auto path = fromUrl.fullpath();
 
-         // Grab the target which is the 2nd component
-         toPath = file::Path{path.at(1)};
-         return {};
-     },
+                                     // Grab the target which is the 2nd component
+                                     toPath = file::Path{path.at(1)};
+                                     return {};
+                                 },
 
-     //------------------------------------------------------------
-     /// @details
-     ///		Validate that the given directory does not go
-     ///		outside of our control/data/...
-     ///	@param[in]
-     ///		The file path part - must be just a filename
-     //------------------------------------------------------------
-     .validate = [](const Url &url) -> Error {
-         ASSERT(url.protocol() == Type);
+                                 //------------------------------------------------------------
+                                 /// @details
+                                 ///		Validate that the given directory does not go
+                                 ///		outside of our control/data/...
+                                 ///	@param[in]
+                                 ///		The file path part - must be just a filename
+                                 //------------------------------------------------------------
+                                 .validate = [](const Url &url) -> Error {
+                                     ASSERT(url.protocol() == Type);
 
-         // Get the path
-         const auto path = url.fullpath();
+                                     // Get the path
+                                     const auto path = url.fullpath();
 
-         // Must have at exactly 2 components (comp 0=host:port, 1=target)
-         if (path.count() != 2)
-             return APERRX(
-                 Level, Ec::InvalidParam,
-                 "zipnet path has unexpected number of components:", path);
+                                     // Must have at exactly 2 components (comp 0=host:port, 1=target)
+                                     if (path.count() != 2)
+                                         return APERRX(Level, Ec::InvalidParam,
+                                                       "zipnet path has unexpected number of components:", path);
 
-         return {};
-     }}};
+                                     return {};
+                                 }}};
 #endif
 
 //-------------------------------------------------------------------------
@@ -164,8 +161,7 @@ public:
         Text path = (TextView)url;
 
         // Create the zip file
-        m_zipFile = zipOpen2_64((void *)path.c_str(), APPEND_STATUS_CREATE,
-                                NULL, &m_vtbl);
+        m_zipFile = zipOpen2_64((void *)path.c_str(), APPEND_STATUS_CREATE, NULL, &m_vtbl);
         if (!m_zipFile) return getError(MZ_ENGINE_FAILURE);
 
         // Go ahead
@@ -196,12 +192,10 @@ private:
 
         // Allocate the connection
         auto conn = std::make_shared<net::rpc::Connection>();
-        if (!conn)
-            return APERR(Ec::InvalidRpc, "Unable to create a connection");
+        if (!conn) return APERR(Ec::InvalidRpc, "Unable to create a connection");
 
         // Now, connect it
-        if (auto ccode =
-                conn->connect(url.host(), url.port(), isSecure, tlsOptions)) {
+        if (auto ccode = conn->connect(url.host(), url.port(), isSecure, tlsOptions)) {
             return ccode;
         }
 
@@ -293,8 +287,7 @@ private:
         auto self = getSelf(pSelf);
 
         if (mode != MZ_OPEN_MODE_WRITE && mode != MZ_OPEN_MODE_CREATE)
-            return streamSetVoidPtrError(
-                self, APERR(Ec::InvalidParam, "Invalid zip open mode"));
+            return streamSetVoidPtrError(self, APERR(Ec::InvalidParam, "Invalid zip open mode"));
 
         // Create the connection
         ErrorOr<ConnPtr> conn = makeConnection(self->m_url);
@@ -305,12 +298,10 @@ private:
 
         // Get the target handle to write to
         file::Path path;
-        if (auto ccode = Url::toPath(self->m_url, path))
-            return streamSetVoidPtrError(pSelf, ccode);
+        if (auto ccode = Url::toPath(self->m_url, path)) return streamSetVoidPtrError(pSelf, ccode);
 
         // url.path is the path of the subitem
-        auto res = self->m_conn->submitOn<net::rpc::v3::stream::Open>(
-            self->m_target, (TextView)path);
+        auto res = self->m_conn->submitOn<net::rpc::v3::stream::Open>(self->m_target, (TextView)path);
 
         // Verify a stream handle was returned (will be 0 in the error case)
         if (!res->data.streamHandle) {
@@ -318,8 +309,7 @@ private:
             self->m_conn.reset();
 
             // Return an error
-            return streamSetVoidPtrError(
-                pSelf, APERR(Ec::InvalidRpc, "Could not open zipnet", path));
+            return streamSetVoidPtrError(pSelf, APERR(Ec::InvalidRpc, "Could not open zipnet", path));
         }
 
         // Save the handle
@@ -341,8 +331,7 @@ private:
     ///	@param[in]	size
     ///		Size to write
     //---------------------------------------------------------------------
-    static unsigned long streamWrite(void *pSelf, void *pStream,
-                                     const void *buf, unsigned long size) {
+    static unsigned long streamWrite(void *pSelf, void *pStream, const void *buf, unsigned long size) {
         // Update our this ptr
         auto self = getSelf(pSelf);
 
@@ -350,8 +339,7 @@ private:
         InputData data{buf, (size_t)size};
 
         // Write it
-        auto res = self->m_conn->submitDataOn<net::rpc::v3::stream::Write>(
-            self->m_target, data, self->m_streamHandle);
+        auto res = self->m_conn->submitDataOn<net::rpc::v3::stream::Write>(self->m_target, data, self->m_streamHandle);
 
         // If we just flat our failed, set the error
         if (!res) {
@@ -375,8 +363,7 @@ private:
         // Update our this ptr
         auto self = getSelf(pSelf);
 
-        self->m_conn->submitOn<net::rpc::v3::stream::Close>(
-            self->m_target, self->m_streamHandle);
+        self->m_conn->submitOn<net::rpc::v3::stream::Close>(self->m_target, self->m_streamHandle);
         self->m_streamHandle = {};
         return MZ_OK;
     }

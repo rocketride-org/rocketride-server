@@ -29,26 +29,20 @@ TEST_CASE("crypto::deriveKeyDataFromPassword") {
     using namespace crypto;
     using namespace impl;
 
-    auto makeHexKey = [](TextView password, TextView salt, size_t iterations,
-                         size_t keyLength) {
-        return hexEncode(
-            *deriveKeyDataFromPassword(password, salt, iterations, keyLength));
+    auto makeHexKey = [](TextView password, TextView salt, size_t iterations, size_t keyLength) {
+        return hexEncode(*deriveKeyDataFromPassword(password, salt, iterations, keyLength));
     };
 
     // Test vectors from
     // https://datatracker.ietf.org/doc/html/draft-josefsson-pbkdf2-test-vectors-06
-    REQUIRE(makeHexKey("password", "salt", 1, 20) ==
-            "0c60c80f961f0e71f3a9b524af6012062fe037a6");
-    REQUIRE(makeHexKey("password", "salt", 2, 20) ==
-            "ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957");
-    REQUIRE(makeHexKey("password", "salt", 4096, 20) ==
-            "4b007901b765489abead49d926f721d065a429c1");
+    REQUIRE(makeHexKey("password", "salt", 1, 20) == "0c60c80f961f0e71f3a9b524af6012062fe037a6");
+    REQUIRE(makeHexKey("password", "salt", 2, 20) == "ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957");
+    REQUIRE(makeHexKey("password", "salt", 4096, 20) == "4b007901b765489abead49d926f721d065a429c1");
     // This test vector takes ~10 seconds to execute due to the iteration count;
     // omitted
     // REQUIRE(makeKey("password", "salt", 16777216, 20) ==
     // "eefe3d61cd4da4e4e9945b3d6ba2158c2634e984");
-    REQUIRE(makeHexKey("passwordPASSWORDpassword",
-                       "saltSALTsaltSALTsaltSALTsaltSALTsalt", 4096, 25) ==
+    REQUIRE(makeHexKey("passwordPASSWORDpassword", "saltSALTsaltSALTsaltSALTsaltSALTsalt", 4096, 25) ==
             "3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038");
     // This test vector uses strings with null characters, which won't work as
     // TextViews; omitted
@@ -60,17 +54,15 @@ TEST_CASE("crypto::deriveKeyDataFromKey") {
     using namespace crypto;
     using namespace impl;
 
-    auto makeHexKey = [&](size_t keyLength, TextView hexKeyData,
-                          TextView hexSalt, TextView hexInfo) {
-        auto derived = *deriveKeyDataFromKey(
-            EVP_PKEY_HKDEF_MODE_EXTRACT_AND_EXPAND, hexDecode(hexKeyData),
-            hexDecode(hexSalt), hexDecode(hexInfo), keyLength);
+    auto makeHexKey = [&](size_t keyLength, TextView hexKeyData, TextView hexSalt, TextView hexInfo) {
+        auto derived = *deriveKeyDataFromKey(EVP_PKEY_HKDEF_MODE_EXTRACT_AND_EXPAND, hexDecode(hexKeyData),
+                                             hexDecode(hexSalt), hexDecode(hexInfo), keyLength);
         return hexEncode(derived);
     };
 
     // Test vectors from https://datatracker.ietf.org/doc/html/rfc5869
-    REQUIRE(makeHexKey(42, "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
-                       "000102030405060708090a0b0c", "f0f1f2f3f4f5f6f7f8f9") ==
+    REQUIRE(makeHexKey(42, "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b", "000102030405060708090a0b0c",
+                       "f0f1f2f3f4f5f6f7f8f9") ==
             "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34"
             "007208d5b887185865");
 
@@ -88,8 +80,7 @@ TEST_CASE("crypto::deriveKeyDataFromKey") {
             "045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30"
             "c58179ec3e87c14c01d5c1f3434f1d87");
 
-    REQUIRE(makeHexKey(42, "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b", {},
-                       {}) ==
+    REQUIRE(makeHexKey(42, "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b", {}, {}) ==
             "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d"
             "201395faa4b61a96c8");
 }

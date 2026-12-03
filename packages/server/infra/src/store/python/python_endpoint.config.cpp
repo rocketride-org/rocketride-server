@@ -69,8 +69,7 @@ Error IPythonEndpointBase::validateConfig(bool syntaxOnly) noexcept {
     // End the python endpoint
     const auto python = localfcn()->Error {
         // If the driver has it, call it, throws on error
-        if (py::hasattr(m_pyEndpoint, "validateConfig"))
-            m_pyEndpoint.attr("validateConfig")(syntaxOnly);
+        if (py::hasattr(m_pyEndpoint, "validateConfig")) m_pyEndpoint.attr("validateConfig")(syntaxOnly);
         return {};
     };
 
@@ -108,13 +107,10 @@ Error IPythonEndpointBase::getPipeFilters(IPipeFilters &filters) noexcept {
                 } else if (py::isinstance<py::dict>(item)) {
                     // If the item is a dict, convert it to json::Value using
                     // pyjson::dictToJson
-                    json::Value jsonValue =
-                        python::pyjson::dictToJson(item);
-                    filters.emplace_back(
-                        jsonValue);  // Add a copy of jsonValue to the filters
+                    json::Value jsonValue = python::pyjson::dictToJson(item);
+                    filters.emplace_back(jsonValue);  // Add a copy of jsonValue to the filters
                 } else {
-                    throw APERR(Ec::InvalidParam,
-                                "getPipeFilters is not a string or a dict");
+                    throw APERR(Ec::InvalidParam, "getPipeFilters is not a string or a dict");
                 }
             }
         }

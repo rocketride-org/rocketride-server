@@ -52,9 +52,7 @@ protected:
     /// @details
     ///		Execute the task
     //-----------------------------------------------------------------
-    Error exec() noexcept override {
-        return APERRT(Ec::NotSupported, "Regex validation is not implemented");
-    }
+    Error exec() noexcept override { return APERRT(Ec::NotSupported, "Regex validation is not implemented"); }
 };
 
 }  // namespace rocketride::task::validate_regex

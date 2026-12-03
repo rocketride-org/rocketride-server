@@ -26,8 +26,7 @@
 namespace rocketride::util {
 
 // Rounds a floating point to a precision
-inline long double adjustPrecision(long double value,
-                                   size_t maxPrecision = 2) noexcept {
+inline long double adjustPrecision(long double value, size_t maxPrecision = 2) noexcept {
     return floor((value * pow(10, maxPrecision) + 0.5)) / pow(10, maxPrecision);
 }
 
@@ -37,15 +36,13 @@ inline double adjustPrecision(double value, size_t maxPrecision = 2) noexcept {
 
 // Checks if an arbitrary type is within a range, exclusive
 template <typename T>
-constexpr bool inRangeExclusive(const T &start, const T &elem,
-                             const T &stop) noexcept {
+constexpr bool inRangeExclusive(const T &start, const T &elem, const T &stop) noexcept {
     return start < elem && stop > elem;
 }
 
 // Checks if an arbitrary type is within a range, inclusive
 template <typename T>
-constexpr bool inRangeInclusive(const T &start, const T &elem,
-                             const T &stop) noexcept {
+constexpr bool inRangeInclusive(const T &start, const T &elem, const T &stop) noexcept {
     return start <= elem && stop >= elem;
 }
 
@@ -72,9 +69,8 @@ inline std::decay_t<T> decay_copy(T &&v) noexcept {
 }
 
 // Extract keys from an associative container
-template <template <typename K, typename V, typename C,
-                    typename A> typename Container,
-          typename K, typename V, typename C, typename A>
+template <template <typename K, typename V, typename C, typename A> typename Container, typename K, typename V,
+          typename C, typename A>
 inline auto extractKeys(const Container<K, V, C, A> &container) noexcept {
     std::vector<K> keys;
     keys.reserve(container.size());

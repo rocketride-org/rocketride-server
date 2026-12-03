@@ -31,24 +31,21 @@ inline constexpr uint32_t MAX_PATHNAME = 32768;
 // Types for UsnWalker class which is required to make sure the
 // static constexpr function is available to the UsnWalker class
 struct UsnWalkerTypes {
-    using JournalIdType =
-        decltype(std::declval<USN_JOURNAL_DATA &>().UsnJournalID);
+    using JournalIdType = decltype(std::declval<USN_JOURNAL_DATA &>().UsnJournalID);
     using UsnType = decltype(std::declval<USN_JOURNAL_DATA &>().FirstUsn);
-    using VersionType =
-        decltype(std::declval<USN_RECORD_COMMON_HEADER &>().MajorVersion);
+    using VersionType = decltype(std::declval<USN_RECORD_COMMON_HEADER &>().MajorVersion);
     using ReasonType = decltype(std::declval<USN_RECORD_V4 &>().Reason);
     using RawBufferArray = std::array<uint8_t, 4_kb + sizeof(UsnType)>;
     using PlatformFileIdDescriptor = FILE_ID_DESCRIPTOR;
 
     // Normalize windows reason flags into consumable reasons
     // place most significant change reasons before less significant ones
-    APUTIL_DEFINE_ENUM_C(
-        Reason, 0, 6, AttributesChanged = _begin, ContentsAdded,
-        ContentsRemoved, ContentsChanged, HardLinkChanged,
+    APUTIL_DEFINE_ENUM_C(Reason, 0, 6, AttributesChanged = _begin, ContentsAdded, ContentsRemoved, ContentsChanged,
+                         HardLinkChanged,
 
-        // Ignored attributes should be filtered but for the sake of a
-        // complete LUT, an enum is needed as an ignored placeholder
-        Ignored)
+                         // Ignored attributes should be filtered but for the sake of a
+                         // complete LUT, an enum is needed as an ignored placeholder
+                         Ignored)
 
     using ReasonLutPair = std::pair<ReasonType, Reason>;
 
@@ -105,13 +102,10 @@ public:
     // Open a volume assuming the volume supports journalling and the
     // caller has administrative privileges to access the journalling
     Error open(const file::Path &path) noexcept {
-        if (!app::elevated())
-            return APERRT(Ec::ElevationRequired, "Must run as administrator",
-                          path);
+        if (!app::elevated()) return APERRT(Ec::ElevationRequired, "Must run as administrator", path);
 
         ASSERT(m_rootPath.empty());  // Once set, this object cannot be reused
-        ASSERT((!path.empty()) && (!path.isUnc()) && (!path.isUnc()) &&
-               (!path.isSnap()) && (!path.isRelative()));
+        ASSERT((!path.empty()) && (!path.isUnc()) && (!path.isUnc()) && (!path.isSnap()) && (!path.isRelative()));
 
         m_rootPath = path;
 
@@ -121,13 +115,10 @@ public:
 
         // Administrative privileges required for paths that are direct
         // drive letters, like C: (which becomes \\?\C:)
-        m_volume.reset(::CreateFileW(usePath, GENERIC_READ | GENERIC_WRITE,
-                                     FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+        m_volume.reset(::CreateFileW(usePath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                                      OPEN_EXISTING, 0, NULL));
 
-        if (!m_volume)
-            return APERRT(::GetLastError(),
-                          "Failed to open file to obtain volume information");
+        if (!m_volume) return APERRT(::GetLastError(), "Failed to open file to obtain volume information");
 
         if (auto ccode = refresh()) return ccode;
 
@@ -182,15 +173,14 @@ public:
 
         auto tokens = split(inputToken, ":");
 
-        if (tokens.size() != 3)
-            return APERRT(Ec::InvalidKeyToken, "Invalid token", inputToken);
+        if (tokens.size() != 3) return APERRT(Ec::InvalidKeyToken, "Invalid token", inputToken);
 
         // A magic string is used in case the walking token was done with a
         // previous version's token algorithm that is not supported anymore
         auto magic = _fs<UsnType>(tokens[0]);
         if (magic != MagicToken)
-            return APERRT(Ec::Unexpected, "Unexpected token value:", inputToken,
-                          "version:", magic, "expecting:", MagicToken);
+            return APERRT(Ec::Unexpected, "Unexpected token value:", inputToken, "version:", magic,
+                          "expecting:", MagicToken);
 
         if (auto ccode = refresh()) return ccode;
 
@@ -199,16 +189,14 @@ public:
         m_token->usnId = _fs<UsnType>(tokens[2]);
 
         if (m_token->journalId != m_journalData.UsnJournalID)
-            return APERRT(Ec::InvalidKeyToken, "Token expired", inputToken,
-                          "found", m_token->journalId,
+            return APERRT(Ec::InvalidKeyToken, "Token expired", inputToken, "found", m_token->journalId,
                           "expecting:", m_journalData.UsnJournalID);
 
         if (auto ccode = primeBuffer(true)) return ccode;
 
         resetToken.cancel();
 
-        LOGT("Seek token succeeded, new token:", token(),
-             "requested:", inputToken,
+        LOGT("Seek token succeeded, new token:", token(), "requested:", inputToken,
              "old token:", oldToken ? token(*oldToken) : Text{});
         return {};
     }
@@ -227,15 +215,12 @@ public:
 
         // Return a DataView into the real identifier within the rawDescriptor
         // whose length is <= sizeof(PlatformFileIdDescriptor)
-        InputData fileDescriptorId() const noexcept {
-            return fileDescriptorIdRawData(rawDescriptor);
-        }
+        InputData fileDescriptorId() const noexcept { return fileDescriptorIdRawData(rawDescriptor); }
     };
 
     // Reads the next journal entry if available,
     // or returns an error if the journal error if a failure occurs
-    ErrorOr<std::optional<Entry>> next(
-        bool includeFilesNoLongerPresent = false) noexcept {
+    ErrorOr<std::optional<Entry>> next(bool includeFilesNoLongerPresent = false) noexcept {
         ASSERT(m_volume);
         ASSERT(m_buffer);
 
@@ -261,12 +246,10 @@ public:
             // Read the raw source buffer record into an aligned record so
             // the actual data can be directly accessed via the union/structure
             memcpy(&(record.common), m_buffer->common,
-                   std::min(_nc<size_t>(m_buffer->extractedCommon.RecordLength),
-                            sizeof(record)));
+                   std::min(_nc<size_t>(m_buffer->extractedCommon.RecordLength), sizeof(record)));
 
-            LOGTO(UsnDetails,
-                  "Read common record, version:", record.common.MajorVersion,
-                  "record length", record.common.RecordLength);
+            LOGTO(UsnDetails, "Read common record, version:", record.common.MajorVersion, "record length",
+                  record.common.RecordLength);
 
             ReasonType reason{};
 
@@ -284,9 +267,8 @@ public:
                     reason = useRecord.Reason;
                     descriptor.Type = FILE_ID_TYPE::FileIdType;
                     descriptor.FileId.QuadPart = useRecord.FileReferenceNumber;
-                    fileIdRaw = {
-                        reinterpret_cast<uint8_t *>(&useRecord.FileReferenceNumber),
-                        sizeof(useRecord.FileReferenceNumber)};
+                    fileIdRaw = {reinterpret_cast<uint8_t *>(&useRecord.FileReferenceNumber),
+                                 sizeof(useRecord.FileReferenceNumber)};
                     break;
                 }
                 case Version::Major3: {
@@ -294,9 +276,8 @@ public:
                     reason = useRecord.Reason;
                     descriptor.Type = FILE_ID_TYPE::ExtendedFileIdType;
                     descriptor.ExtendedFileId = useRecord.FileReferenceNumber;
-                    fileIdRaw = {
-                        reinterpret_cast<uint8_t *>(&useRecord.FileReferenceNumber),
-                        sizeof(useRecord.FileReferenceNumber)};
+                    fileIdRaw = {reinterpret_cast<uint8_t *>(&useRecord.FileReferenceNumber),
+                                 sizeof(useRecord.FileReferenceNumber)};
                     break;
                 }
                 case Version::Major4: {
@@ -304,15 +285,13 @@ public:
                     reason = useRecord.Reason;
                     descriptor.Type = FILE_ID_TYPE::ExtendedFileIdType;
                     descriptor.ExtendedFileId = useRecord.FileReferenceNumber;
-                    fileIdRaw = {
-                        reinterpret_cast<uint8_t *>(&useRecord.FileReferenceNumber),
-                        sizeof(useRecord.FileReferenceNumber)};
+                    fileIdRaw = {reinterpret_cast<uint8_t *>(&useRecord.FileReferenceNumber),
+                                 sizeof(useRecord.FileReferenceNumber)};
                     break;
                 }
                 default: {
                     ASSERT(false);
-                    LOGT("Unexpected USN record type found:",
-                         m_buffer->extractedCommon.MajorVersion);
+                    LOGT("Unexpected USN record type found:", m_buffer->extractedCommon.MajorVersion);
                     break;
                 }
             }
@@ -323,8 +302,7 @@ public:
 
             // Point the next record to the record after this one
             m_buffer->common = reinterpret_cast<decltype(m_buffer->common)>(
-                reinterpret_cast<uint8_t *>(m_buffer->common) +
-                record.common.RecordLength);
+                reinterpret_cast<uint8_t *>(m_buffer->common) + record.common.RecordLength);
 
             // Normalize the reason into a reason more easily interpreted
             // as a simple enum instead of a complex bitfield
@@ -335,8 +313,7 @@ public:
             }
 
             DWORD access{};
-            DWORD shareMode =
-                FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE;
+            DWORD shareMode = FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE;
             DWORD flagsAndAttributes = FILE_FLAG_BACKUP_SEMANTICS;
             StackUtf16Arena fileNameArena;
             StackUtf16 fileName;
@@ -344,9 +321,8 @@ public:
             // The actual name of the real file is not known; to figure out the
             // real name, open the file first then ask for the OS to give its
             // name (assuming the file is still present on the system)
-            wil::unique_hfile handle{::OpenFileById(m_volume.get(), &descriptor,
-                                                    access, shareMode, 0,
-                                                    flagsAndAttributes)};
+            wil::unique_hfile handle{
+                ::OpenFileById(m_volume.get(), &descriptor, access, shareMode, 0, flagsAndAttributes)};
 
             // Track files that are "gone" if the caller doesn't care...
             util::Guard autoSkipped{[&]() noexcept { ++totalSkipped; }};
@@ -356,22 +332,18 @@ public:
                 // so massive that it must be read on the heap
                 while (true) {
                     fileName.resize(fileName.size() + MAX_PATH);
-                    auto result = GetFinalPathNameByHandleW(
-                        handle.get(), fileName.data(),
-                        _nc<DWORD>(fileName.size()), FILE_NAME_NORMALIZED);
+                    auto result = GetFinalPathNameByHandleW(handle.get(), fileName.data(), _nc<DWORD>(fileName.size()),
+                                                            FILE_NAME_NORMALIZED);
 
                     if (result < 1) {
-                        LOGT("Failed to read file name, last error:",
-                             APERR(::GetLastError()),
+                        LOGT("Failed to read file name, last error:", APERR(::GetLastError()),
                              "reason:", normalizedReason);
                         return false;
                     }
 
                     if (result > _nc<DWORD>(fileName.size())) {
-                        LOGT("File name exceeds max path:", fileName.max_size(),
-                             "max path:", MAX_PATHNAME,
-                             "reason:", normalizedReason,
-                             "original reason:", reason, "file id:", fileIdRaw);
+                        LOGT("File name exceeds max path:", fileName.max_size(), "max path:", MAX_PATHNAME,
+                             "reason:", normalizedReason, "original reason:", reason, "file id:", fileIdRaw);
                         continue;
                     }
 
@@ -388,11 +360,9 @@ public:
                 // skip, or if the file couldn't be opened for "other" reasons
                 // aside from the file being no longer present then the file
                 // is skipped
-                if ((!includeFilesNoLongerPresent) ||
-                    (::GetLastError() != ERROR_INVALID_PARAMETER)) {
-                    LOGTO(UsnDetails, "Failed to open file by id, last error:",
-                          APERR(::GetLastError()), "reason:", normalizedReason,
-                          "original reason:", reason, "file id:", fileIdRaw);
+                if ((!includeFilesNoLongerPresent) || (::GetLastError() != ERROR_INVALID_PARAMETER)) {
+                    LOGTO(UsnDetails, "Failed to open file by id, last error:", APERR(::GetLastError()),
+                          "reason:", normalizedReason, "original reason:", reason, "file id:", fileIdRaw);
                     continue;
                 }
             }
@@ -400,11 +370,9 @@ public:
             // Found a real entry that is not filtered
             autoSkipped.cancel();
 
-            LOGTO(UsnDetails, "Found entry", fileName.data(),
-                  "reason:", normalizedReason, "original reason:", reason,
+            LOGTO(UsnDetails, "Found entry", fileName.data(), "reason:", normalizedReason, "original reason:", reason,
                   "skipped:", totalSkipped, "file id:", fileIdRaw);
-            return Entry{file::Path{fileName.data()}, normalizedReason,
-                         totalSkipped, descriptor};
+            return Entry{file::Path{fileName.data()}, normalizedReason, totalSkipped, descriptor};
         }
 
         return std::nullopt;
@@ -420,18 +388,14 @@ private:
         return _ts(MagicToken, ":", value.journalId, ":", value.usnId);
     }
 
-    static InputData fileDescriptorIdRawData(
-        const PlatformFileIdDescriptor &id) noexcept {
+    static InputData fileDescriptorIdRawData(const PlatformFileIdDescriptor &id) noexcept {
         switch (id.Type) {
             case FILE_ID_TYPE::FileIdType:
-                return {reinterpret_cast<const uint8_t *>(&id.FileId.QuadPart),
-                        sizeof(id.FileId.QuadPart)};
+                return {reinterpret_cast<const uint8_t *>(&id.FileId.QuadPart), sizeof(id.FileId.QuadPart)};
             case FILE_ID_TYPE::ObjectIdType:
-                return {reinterpret_cast<const uint8_t *>(&id.ObjectId),
-                        sizeof(id.ObjectId)};
+                return {reinterpret_cast<const uint8_t *>(&id.ObjectId), sizeof(id.ObjectId)};
             case FILE_ID_TYPE::ExtendedFileIdType:
-                return {reinterpret_cast<const uint8_t *>(&id.ExtendedFileId),
-                        sizeof(id.ExtendedFileId)};
+                return {reinterpret_cast<const uint8_t *>(&id.ExtendedFileId), sizeof(id.ExtendedFileId)};
         }
         return {};
     }
@@ -443,11 +407,9 @@ private:
         DWORD dwBytes{};
         USN_JOURNAL_DATA newJournalData{};
 
-        if (!::DeviceIoControl(m_volume.get(), FSCTL_QUERY_USN_JOURNAL, NULL, 0,
-                               &newJournalData, sizeof(newJournalData),
-                               &dwBytes, NULL))
-            return APERRT(::GetLastError(), "Failed to query journaling data",
-                          m_rootPath);
+        if (!::DeviceIoControl(m_volume.get(), FSCTL_QUERY_USN_JOURNAL, NULL, 0, &newJournalData,
+                               sizeof(newJournalData), &dwBytes, NULL))
+            return APERRT(::GetLastError(), "Failed to query journaling data", m_rootPath);
 
         m_journalData = newJournalData;
         autoClose.cancel();
@@ -480,13 +442,11 @@ private:
         m_buffer->readData.StartUsn = m_token->usnId;
 
         if (!::DeviceIoControl(
-                m_volume.get(), FSCTL_READ_USN_JOURNAL, &(m_buffer->readData),
-                sizeof(m_buffer->readData), m_buffer->rawData.data(),
-                _nc<DWORD>(m_buffer->rawData.max_size() *
-                           sizeof(decltype(m_buffer->rawData)::value_type)),
+                m_volume.get(), FSCTL_READ_USN_JOURNAL, &(m_buffer->readData), sizeof(m_buffer->readData),
+                m_buffer->rawData.data(),
+                _nc<DWORD>(m_buffer->rawData.max_size() * sizeof(decltype(m_buffer->rawData)::value_type)),
                 &(m_buffer->bytesRead), NULL))
-            return APERRT(::GetLastError(),
-                          "Failed to obtain journaling entries", m_rootPath);
+            return APERRT(::GetLastError(), "Failed to obtain journaling entries", m_rootPath);
 
         autoClose.cancel();
 
@@ -501,11 +461,9 @@ private:
             // Windows will continue to return the "next" USN forever without
             // any data so this checks if reading the buffer is done or not
             if (m_buffer->bytesRead >= sizeof(USN_RECORD_COMMON_HEADER)) {
-                LOGTO(UsnDetails,
-                      "Found at least one record to consume, bytes read",
-                      m_buffer->bytesRead);
-                m_buffer->common = reinterpret_cast<USN_RECORD_COMMON_HEADER *>(
-                    &(m_buffer->rawData.data()[sizeof(UsnType)]));
+                LOGTO(UsnDetails, "Found at least one record to consume, bytes read", m_buffer->bytesRead);
+                m_buffer->common =
+                    reinterpret_cast<USN_RECORD_COMMON_HEADER *>(&(m_buffer->rawData.data()[sizeof(UsnType)]));
                 return primeNextResult();
             }
             LOGT("Records exhausted");
@@ -525,30 +483,26 @@ private:
         // If the buffer has no more content to consume, reset the buffer to
         // cause the next USN buffer to be read
         if (m_buffer->bytesRead < sizeof(USN_RECORD_COMMON_HEADER)) {
-            LOGT("Records exhausted, next USN:", m_token->usnId,
-                 "bytes read:", m_buffer->bytesRead);
+            LOGT("Records exhausted, next USN:", m_token->usnId, "bytes read:", m_buffer->bytesRead);
             return primeBuffer(true);
         }
 
         // Extract out of the buffer into the common header
-        memcpy(&(m_buffer->extractedCommon), m_buffer->common,
-               sizeof(m_buffer->extractedCommon));
+        memcpy(&(m_buffer->extractedCommon), m_buffer->common, sizeof(m_buffer->extractedCommon));
 
         // Ensure the buffer actually contains the expected content amount
         if (m_buffer->bytesRead < m_buffer->extractedCommon.RecordLength) {
-            auto ccode =
-                APERRT(Ec::ResultBufferTooSmall,
-                       "Buffer not as large as common header indicates should "
-                       "be available:",
-                       m_buffer->bytesRead,
-                       "expecting:", m_buffer->extractedCommon.RecordLength);
+            auto ccode = APERRT(Ec::ResultBufferTooSmall,
+                                "Buffer not as large as common header indicates should "
+                                "be available:",
+                                m_buffer->bytesRead, "expecting:", m_buffer->extractedCommon.RecordLength);
             close();
             return ccode;
         }
 
         // Next chunk of data is now primed and ready to consume...
-        LOGTO(UsnDetails, "Records ready, path:", m_rootPath,
-              "next USN:", m_token->usnId, "bytes read:", m_buffer->bytesRead);
+        LOGTO(UsnDetails, "Records ready, path:", m_rootPath, "next USN:", m_token->usnId,
+              "bytes read:", m_buffer->bytesRead);
         return {};
     }
 
@@ -563,8 +517,7 @@ private:
     // normalized reason
     static Reason toNormalizedReason(ReasonType reason) noexcept {
         auto normalizedReason = Reason::Ignored;
-        for (auto [foundReason, foundNormalizedReason] :
-             WindowsToNormalizedReasonLut) {
+        for (auto [foundReason, foundNormalizedReason] : WindowsToNormalizedReasonLut) {
             if ((foundReason & reason) == 0) continue;
             if (foundNormalizedReason > normalizedReason) continue;
             normalizedReason = foundNormalizedReason;

@@ -40,31 +40,23 @@ public:
     //-----------------------------------------------------------------
     class PROTOCOL_CAPS {
     public:
-        static constexpr uint32_t SECURITY =
-            BIT(0);  // Supports the file permissions interface
-        static constexpr uint32_t FILESYSTEM = BIT(1);  // Is a filesystem interface
-        static constexpr uint32_t SUBSTREAM = BIT(2);  // Supports the substream interface
-        static constexpr uint32_t NETWORK = BIT(3);    // Uses a network interface
-        static constexpr uint32_t DATANET =
-            BIT(4);  // Uses datanet or streamnet interfaces
-        static constexpr uint32_t SYNC = BIT(
-            5);  // Uses delta queries to track changes in Microsoft Graph data
-        static constexpr uint32_t INTERNAL =
-            BIT(6);  // Internal - will not be returned in services.json
-        static constexpr uint32_t CATALOG = BIT(7);  // Supports data catalog operations
-        static constexpr uint32_t NOMONITOR =
-            BIT(8);  // Do not monitor for excessive failures
-        static constexpr uint32_t NOINCLUDE =
-            BIT(9);  // Source endpoint does not use include, just call
-                     // scanObjects with an empty path
-        static constexpr uint32_t INVOKE =
-            BIT(10);  // Does this driver support the invoke function?
-        static constexpr uint32_t REMOTING =
-            BIT(11);  // Does this driver support the remoting execution?
-        static constexpr uint32_t GPU = BIT(12);     // Does this driver requires a GPU?
-        static constexpr uint32_t NOSAAS = BIT(13);  // Driver is not saas compat
-        static constexpr uint32_t FOCUS = BIT(14);   // Focus on this the driver
-        static constexpr uint32_t DEPRECATED = BIT(15);    // Driver is deprecated
+        static constexpr uint32_t SECURITY = BIT(0);     // Supports the file permissions interface
+        static constexpr uint32_t FILESYSTEM = BIT(1);   // Is a filesystem interface
+        static constexpr uint32_t SUBSTREAM = BIT(2);    // Supports the substream interface
+        static constexpr uint32_t NETWORK = BIT(3);      // Uses a network interface
+        static constexpr uint32_t DATANET = BIT(4);      // Uses datanet or streamnet interfaces
+        static constexpr uint32_t SYNC = BIT(5);         // Uses delta queries to track changes in Microsoft Graph data
+        static constexpr uint32_t INTERNAL = BIT(6);     // Internal - will not be returned in services.json
+        static constexpr uint32_t CATALOG = BIT(7);      // Supports data catalog operations
+        static constexpr uint32_t NOMONITOR = BIT(8);    // Do not monitor for excessive failures
+        static constexpr uint32_t NOINCLUDE = BIT(9);    // Source endpoint does not use include, just call
+                                                         // scanObjects with an empty path
+        static constexpr uint32_t INVOKE = BIT(10);      // Does this driver support the invoke function?
+        static constexpr uint32_t REMOTING = BIT(11);    // Does this driver support the remoting execution?
+        static constexpr uint32_t GPU = BIT(12);         // Does this driver requires a GPU?
+        static constexpr uint32_t NOSAAS = BIT(13);      // Driver is not saas compat
+        static constexpr uint32_t FOCUS = BIT(14);       // Focus on this the driver
+        static constexpr uint32_t DEPRECATED = BIT(15);  // Driver is deprecated
         static constexpr uint32_t EXPERIMENTAL = BIT(16);  // Driver is experimental
     };
 
@@ -81,9 +73,7 @@ public:
         iTextView protocol;
 
         // Creates a url from a non-prefixed path
-        std::function<Error(const iTextView fromProtocol,
-                            const file::Path &fromPath, Url &toUrl)>
-            toUrl;
+        std::function<Error(const iTextView fromProtocol, const file::Path &fromPath, Url &toUrl)> toUrl;
 
         // Removes any prefixes that may be preset
         std::function<Error(const Url &fromUrl, file::Path &toPath)> toPath;
@@ -113,12 +103,10 @@ public:
     //-----------------------------------------------------------------
     // Public API
     //-----------------------------------------------------------------
-    ROCKETRIDE_CORE_API static Error getCaps(const iTextView protocol,
-                                            uint32_t &caps);
+    ROCKETRIDE_CORE_API static Error getCaps(const iTextView protocol, uint32_t &caps);
     ROCKETRIDE_CORE_API static ErrorOr<UrlConfig::MapperPtr> getMapper(const iTextView type);
     ROCKETRIDE_CORE_API static Error toPath(const Url &fromUrl, file::Path &toPath);
-    ROCKETRIDE_CORE_API static Error toUrl(const iTextView fromProtocol, const file::Path &fromPath,
-                       Url &toUrl);
+    ROCKETRIDE_CORE_API static Error toUrl(const iTextView fromProtocol, const file::Path &fromPath, Url &toUrl);
     ROCKETRIDE_CORE_API static Error osPath(const Url &fromUrl, Text &toPath);
     ROCKETRIDE_CORE_API static Error validate(const Url &url);
 
@@ -163,9 +151,7 @@ public:
     //-------------------------------------------------------------
     // Construct directly
     //-------------------------------------------------------------
-    Url(TextView protocol, TextView path, TextView query) {
-        setUrl(protocol, path, query);
-    }
+    Url(TextView protocol, TextView path, TextView query) { setUrl(protocol, path, query); }
 
     //-------------------------------------------------------------
     // Construct from another url
@@ -183,9 +169,7 @@ public:
     Url(Text &&url) noexcept { setUrl(url); }
 
     Url(const Builder &builder) noexcept : Url(builder.finalize()) {}
-    Url &operator=(const Builder &builder) noexcept {
-        return move(builder.finalize());
-    }
+    Url &operator=(const Builder &builder) noexcept { return move(builder.finalize()); }
 
     //-------------------------------------------------------------
     // Set a url
@@ -237,8 +221,7 @@ public:
     ///	@param[in]	size
     ///		The number of components to return
     //-------------------------------------------------------------
-    auto subpath(size_t startingIndex,
-                 std::optional<size_t> size = {}) const noexcept {
+    auto subpath(size_t startingIndex, std::optional<size_t> size = {}) const noexcept {
         auto &fullPath = buildFullPath();
         return fullPath.subpth(startingIndex, size);
     }
@@ -280,9 +263,7 @@ public:
     ///	@param[in]	path
     ///		Path for the file
     //-------------------------------------------------------------
-    Url setPath(const file::Path &path) const noexcept {
-        return Url{m_protocol, path.str(), m_queryString};
-    }
+    Url setPath(const file::Path &path) const noexcept { return Url{m_protocol, path.str(), m_queryString}; }
 
     //-------------------------------------------------------------
     /// @details
@@ -312,8 +293,7 @@ public:
     //-------------------------------------------------------------
     Url expandRequired(iTextView key, iTextView value) noexcept {
         auto &thisPath = buildFullPath();
-        Text expandedPath =
-            util::Vars::expandRequired(thisPath.str(), key, value);
+        Text expandedPath = util::Vars::expandRequired(thisPath.str(), key, value);
         return Url{m_protocol, expandedPath, m_queryString};
     }
 
@@ -401,9 +381,7 @@ public:
     /// @details
     ///		Returns a case sensitive version of the url string
     //-------------------------------------------------------------
-    explicit operator std::string &() const noexcept {
-        return (std::string &)m_url;
-    }
+    explicit operator std::string &() const noexcept { return (std::string &)m_url; }
 
     //-------------------------------------------------------------
     /// @details
@@ -411,9 +389,7 @@ public:
     ///	@param[in]	other
     ///		Other url to compare with
     //-------------------------------------------------------------
-    bool operator!=(const Url &other) const noexcept {
-        return m_url != other.m_url;
-    }
+    bool operator!=(const Url &other) const noexcept { return m_url != other.m_url; }
 
     //-------------------------------------------------------------
     /// @details
@@ -421,9 +397,7 @@ public:
     ///	@param[in]	other
     ///		Other url to compare with
     //-------------------------------------------------------------
-    bool operator<(const Url &other) const noexcept {
-        return m_url < other.m_url;
-    }
+    bool operator<(const Url &other) const noexcept { return m_url < other.m_url; }
 
     //-------------------------------------------------------------
     /// @details
@@ -431,9 +405,7 @@ public:
     ///	@param[in]	other
     ///		Other url to compare with
     //-------------------------------------------------------------
-    bool operator==(const Url &other) const noexcept {
-        return m_url == other.m_url;
-    }
+    bool operator==(const Url &other) const noexcept { return m_url == other.m_url; }
 
     //-------------------------------------------------------------
     /// @details
@@ -504,9 +476,7 @@ public:
     ///	@param[in]	path
     ///		Path to the member
     //-------------------------------------------------------------
-    auto isMember(TextView path) const noexcept {
-        return m_queryParams.isMember(path);
-    }
+    auto isMember(TextView path) const noexcept { return m_queryParams.isMember(path); }
 
     //-------------------------------------------------------------
     /// @details
@@ -523,9 +493,7 @@ public:
     ///	@param[out]	caps
     ///		Receives the flags
     //-------------------------------------------------------------
-    static Error getCaps(const TextView protocol, uint32_t &caps) {
-        return UrlConfig::getCaps(protocol, caps);
-    }
+    static Error getCaps(const TextView protocol, uint32_t &caps) { return UrlConfig::getCaps(protocol, caps); }
 
     //-------------------------------------------------------------
     /// @details
@@ -536,9 +504,7 @@ public:
     ///	@param[out]	caps
     ///		Receives the flags
     //-------------------------------------------------------------
-    static Error getCaps(const Url &url, uint32_t &caps) {
-        return UrlConfig::getCaps(url.protocol(), caps);
-    }
+    static Error getCaps(const Url &url, uint32_t &caps) { return UrlConfig::getCaps(url.protocol(), caps); }
 
     //-------------------------------------------------------------
     /// @details
@@ -550,9 +516,7 @@ public:
     ///	@param[out]	toPath
     ///		Recieves the path
     //-------------------------------------------------------------
-    static Error toPath(const Url &fromUrl, file::Path &toPath) {
-        return UrlConfig::toPath(fromUrl, toPath);
-    }
+    static Error toPath(const Url &fromUrl, file::Path &toPath) { return UrlConfig::toPath(fromUrl, toPath); }
 
     //-------------------------------------------------------------
     /// @details
@@ -587,8 +551,7 @@ public:
     ///	@param[out]	toUrl
     ///		Receives the url
     //-------------------------------------------------------------
-    static Error toUrl(const TextView fromProtocol, const file::Path &fromPath,
-                       Url &toUrl) {
+    static Error toUrl(const TextView fromProtocol, const file::Path &fromPath, Url &toUrl) {
         return UrlConfig::toUrl(fromProtocol, fromPath, toUrl);
     }
 
@@ -603,9 +566,7 @@ public:
     ///	@param[out]	toPath
     ///		Recieves the path
     //-------------------------------------------------------------
-    static Error osPath(const Url &fromUrl, Text &toPath) {
-        return UrlConfig::osPath(fromUrl, toPath);
-    }
+    static Error osPath(const Url &fromUrl, Text &toPath) { return UrlConfig::osPath(fromUrl, toPath); }
 
     //-------------------------------------------------------------
     /// @details
@@ -660,8 +621,7 @@ private:
             auto &self = (Url &)*this;
 
             // Build it
-            if (auto ccode = UrlConfig::toPath(self, self.m_relativePath))
-                throw ccode;
+            if (auto ccode = UrlConfig::toPath(self, self.m_relativePath)) throw ccode;
             self.m_hasRelativePath = true;
         }
 

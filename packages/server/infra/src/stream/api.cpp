@@ -76,8 +76,7 @@ ErrorOr<StreamPtr> openStream(const Url &url, stream::Mode mode) noexcept {
 ///	@param[in]	mode
 ///		The open mode
 //-------------------------------------------------------------------------
-ErrorOr<StreamPtr> openBufferedStream(const Url &url,
-                                      stream::Mode mode) noexcept {
+ErrorOr<StreamPtr> openBufferedStream(const Url &url, stream::Mode mode) noexcept {
     // Create the rawStream
     const auto rawStream = makeStream(url);
     if (!rawStream) return rawStream.ccode();
@@ -90,8 +89,7 @@ ErrorOr<StreamPtr> openBufferedStream(const Url &url,
 
     // Wrap the stream in a buffered stream
     auto stream = std::make_shared<stream::BufferedStream>(
-        rawStreamPtr,
-        BufferedStream::Options{.bufferSize = 10_mb, .maxIoSize = 5_mb});
+        rawStreamPtr, BufferedStream::Options{.bufferSize = 10_mb, .maxIoSize = 5_mb});
 
     // And return it
     return stream;

@@ -21,7 +21,6 @@
 // SOFTWARE.
 // =============================================================================
 
-
 //-----------------------------------------------------------------------------
 //
 //	The node's entry points. The engine resolves these by name after loading
@@ -46,8 +45,7 @@
 extern "C" ROCKETRIDE_NODE_API bool initializeNode() noexcept {
     using namespace rocketride::store::filter::indexer;
 
-    if (auto ccode = rocketride::Factory::registerFactory(IFilterInstance::Factory,
-                                                  IFilterGlobal::Factory)) {
+    if (auto ccode = rocketride::Factory::registerFactory(IFilterInstance::Factory, IFilterGlobal::Factory)) {
         LOG(Services, "Failed to register the indexer factories:", ccode);
         return false;
     }
@@ -63,6 +61,5 @@ extern "C" ROCKETRIDE_NODE_API bool initializeNode() noexcept {
 extern "C" ROCKETRIDE_NODE_API void deinitializeNode() noexcept {
     using namespace rocketride::store::filter::indexer;
 
-    rocketride::Factory::deregisterFactory(IFilterInstance::Factory,
-                                   IFilterGlobal::Factory);
+    rocketride::Factory::deregisterFactory(IFilterInstance::Factory, IFilterGlobal::Factory);
 }

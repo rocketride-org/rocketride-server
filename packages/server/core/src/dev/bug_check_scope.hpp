@@ -27,8 +27,7 @@ namespace rocketride::dev {
 
 inline auto bugCheckScope(bool check) noexcept {
     auto preCheck = dev::bugCheck();
-    return util::Guard{[check] { dev::bugCheck() = check; },
-                       [preCheck] { dev::bugCheck() = preCheck; }};
+    return util::Guard{[check] { dev::bugCheck() = check; }, [preCheck] { dev::bugCheck() = preCheck; }};
 }
 
 }  // namespace rocketride::dev

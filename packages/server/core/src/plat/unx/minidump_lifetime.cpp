@@ -38,8 +38,7 @@ auto &minidumpLifetime() noexcept {
 }  // namespace detail
 
 void minidumpRegister() noexcept {
-    if (!dev::dumpsEnabled())
-        return;
+    if (!dev::dumpsEnabled()) return;
 
     // Idempotent: restarting the handler per task would leak handler processes.
     if (!detail::minidumpLifetime()) detail::minidumpLifetime().emplace();

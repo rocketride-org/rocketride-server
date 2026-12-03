@@ -190,20 +190,15 @@ TEST_CASE("Glob match tests") {
         }
 
         SECTION("Excludes no trailing wildcard") {
-            auto glob =
-                Glob("c:/rocketride/build/rocketride/debug/agent", 0);
-            REQUIRE(glob.matches(
-                "c:/rocketride/build/rocketride/debug/agent/bobo"));
+            auto glob = Glob("c:/rocketride/build/rocketride/debug/agent", 0);
+            REQUIRE(glob.matches("c:/rocketride/build/rocketride/debug/agent/bobo"));
             REQUIRE(glob.matches("c:/rocketride/build/rocketride/debug/agent"));
         }
 
         SECTION("Excludes trailing wildcard") {
-            auto glob = Glob(
-                "c:/rocketride/build/rocketride/debug/agent/*", 0);
-            REQUIRE(glob.matches(
-                "c:/rocketride/build/rocketride/debug/agent/bobo"));
-            REQUIRE(
-                !glob.matches("c:/rocketride/build/rocketride/debug/agent"));
+            auto glob = Glob("c:/rocketride/build/rocketride/debug/agent/*", 0);
+            REQUIRE(glob.matches("c:/rocketride/build/rocketride/debug/agent/bobo"));
+            REQUIRE(!glob.matches("c:/rocketride/build/rocketride/debug/agent"));
         }
     }
 #endif

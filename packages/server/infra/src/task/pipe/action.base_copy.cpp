@@ -30,19 +30,17 @@ namespace rocketride::task::action::base_copy {
 //-----------------------------------------------------------------
 Error Task::beginTask() noexcept {
     // Get an endpoint
-    if (!(m_sourceEndpoint = IServiceEndpoint::getSourceEndpoint(
-              {.jobConfig = jobConfig(),
-               .taskConfig = taskConfig(),
-               .serviceConfig = taskConfig()["source"],
-               .openMode = OPEN_MODE::SOURCE})))
+    if (!(m_sourceEndpoint = IServiceEndpoint::getSourceEndpoint({.jobConfig = jobConfig(),
+                                                                  .taskConfig = taskConfig(),
+                                                                  .serviceConfig = taskConfig()["source"],
+                                                                  .openMode = OPEN_MODE::SOURCE})))
         return m_sourceEndpoint.ccode();
 
     // Get an endpoint
-    if (!(m_targetEndpoint = IServiceEndpoint::getTargetEndpoint(
-              {.jobConfig = jobConfig(),
-               .taskConfig = taskConfig(),
-               .serviceConfig = taskConfig()["target"],
-               .openMode = OPEN_MODE::TARGET})))
+    if (!(m_targetEndpoint = IServiceEndpoint::getTargetEndpoint({.jobConfig = jobConfig(),
+                                                                  .taskConfig = taskConfig(),
+                                                                  .serviceConfig = taskConfig()["target"],
+                                                                  .openMode = OPEN_MODE::TARGET})))
         return m_targetEndpoint.ccode();
 
     // And do the parent setup

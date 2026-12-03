@@ -75,16 +75,16 @@ TEST_CASE("Location::fileName") {
     // pick up the trailing words - and, in the general case, run off the allocation.
     SECTION("a view without a NUL after it stops at its own end") {
         const std::string buffer{"/usr/src/apLib/Location.hpp and more text"};
-        const std::string_view path =
-            std::string_view{buffer}.substr(0, buffer.find(' '));
+        const std::string_view path = std::string_view{buffer}.substr(0, buffer.find(' '));
         Location loc{path, 91, "fileName"};
         REQUIRE(loc.fileName() == "Location.hpp");
     }
 
-    SECTION("a view without a NUL after it stops at its own end in full path mode") {
+    SECTION(
+        "a view without a NUL after it stops at its own end in full path "
+        "mode") {
         const std::string buffer{"/usr/src/apLib/Location.hpp and more text"};
-        const std::string_view path =
-            std::string_view{buffer}.substr(0, buffer.find(' '));
+        const std::string_view path = std::string_view{buffer}.substr(0, buffer.find(' '));
         Location loc{path, 91, "fileName", true};
         REQUIRE(loc.fileName() == "/usr/src/apLib/Location.hpp");
     }
@@ -141,38 +141,27 @@ TEST_CASE("Location::operator||") {
     const Location caller{"caller.cpp", 10, "caller"};
     const Location callee{"callee.cpp", 20, "callee"};
 
-    SECTION("a set right-hand side wins") {
-        REQUIRE((caller || callee) == callee);
-    }
+    SECTION("a set right-hand side wins") { REQUIRE((caller || callee) == callee); }
 
-    SECTION("an unset right-hand side leaves the left in place") {
-        REQUIRE((caller || Location{}) == caller);
-    }
+    SECTION("an unset right-hand side leaves the left in place") { REQUIRE((caller || Location{}) == caller); }
 
-    SECTION("two unset locations stay unset") {
-        REQUIRE(!(Location{} || Location{}));
-    }
+    SECTION("two unset locations stay unset") { REQUIRE(!(Location{} || Location{})); }
 }
 
 TEST_CASE("Location::sanitizeFunctionName") {
-    SECTION("an ordinary name is left alone") {
-        REQUIRE(Location::sanitizeFunctionName("fileName") == "fileName");
-    }
+    SECTION("an ordinary name is left alone") { REQUIRE(Location::sanitizeFunctionName("fileName") == "fileName"); }
 
     // Lambda type names are long, unstable and useless in a log line, so everything from
     // the '<' onwards collapses to a marker.
     SECTION("a lambda collapses to a marker") {
-        REQUIRE(Location::sanitizeFunctionName("pybind11_init::<lambda_96>::operator()") ==
-                "pybind11_init::[lambda]");
+        REQUIRE(Location::sanitizeFunctionName("pybind11_init::<lambda_96>::operator()") == "pybind11_init::[lambda]");
     }
 
     SECTION("an unclosed angle bracket is not a lambda") {
         REQUIRE(Location::sanitizeFunctionName("operator<") == "operator<");
     }
 
-    SECTION("an empty name stays empty") {
-        REQUIRE(Location::sanitizeFunctionName("").empty());
-    }
+    SECTION("an empty name stays empty") { REQUIRE(Location::sanitizeFunctionName("").empty()); }
 }
 
 TEST_CASE("Location::toString") {

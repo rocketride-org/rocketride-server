@@ -26,8 +26,7 @@
 namespace rocketride::memory {
 
 template <typename DataT, typename AllocT, typename In>
-inline void __fromData(Data<DataT, AllocT> &data,
-                       const In &in) noexcept(false) {
+inline void __fromData(Data<DataT, AllocT> &data, const In &in) noexcept(false) {
     // Grow to accommodate what is being read
     auto byteSize = fromData<PackHdr>(in)->size;
     data.resize(byteSize / sizeof(DataT));
@@ -44,8 +43,7 @@ inline void __toData(const DataView<DataT> &data, Out &out) noexcept(false) {
 }
 
 template <typename DataT, typename AllocT, typename Out>
-inline void __toData(const Data<DataT, AllocT> &data,
-                     Out &out) noexcept(false) {
+inline void __toData(const Data<DataT, AllocT> &data, Out &out) noexcept(false) {
     // Since we are a dynamic sized thing write out a pack header
     // so we know how big we need to resize
     auto byteSize = data.byteSize();

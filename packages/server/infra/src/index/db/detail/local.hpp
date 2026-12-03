@@ -41,8 +41,7 @@ public:
         // If it's a reserved word, render it
         if (auto word = renderReservedWordId(id)) return word;
 
-        if (auto iter = m_wordIdIndex->find(id); iter != m_wordIdIndex->end())
-            return lookupWord(iter->second);
+        if (auto iter = m_wordIdIndex->find(id); iter != m_wordIdIndex->end()) return lookupWord(iter->second);
 
         // Shouldn't be possible otherwise
         ASSERT_MSG(!id, "Invalid word ID");
@@ -50,8 +49,7 @@ public:
     }
 
     TextView lookupWord(const ProxyWord &addr) const noexcept {
-        ASSERT_MSG(m_wordStrings->size() >= addr.offset + addr.size,
-                   "Invalid proxy word address", addr);
+        ASSERT_MSG(m_wordStrings->size() >= addr.offset + addr.size, "Invalid proxy word address", addr);
         ASSERT_MSG(addr.size != 0, "Invalid proxy word address length", addr);
         return {&m_wordStrings->operator[](addr.offset), addr.size};
     }
@@ -60,17 +58,13 @@ public:
         WordIdList result;
         auto [start, end] = m_wordNoCaseIndex->equal_range(word);
         result.reserve(std::distance(start, end));
-        util::transform(
-            result, start, end,
-            [&](auto addr, auto wordId) noexcept { return wordId; });
+        util::transform(result, start, end, [&](auto addr, auto wordId) noexcept { return wordId; });
         return result;
     }
 
     WordId lookupWordId(TextView word) const noexcept {
 #ifdef KEEP_CASE_INDEX
-        if (auto iter = m_wordCaseIndex->find(word);
-            iter != m_wordCaseIndex->end())
-            return iter->second;
+        if (auto iter = m_wordCaseIndex->find(word); iter != m_wordCaseIndex->end()) return iter->second;
 #else
         auto [start, end] = m_wordNoCaseIndex->equal_range(word);
 
@@ -87,8 +81,7 @@ public:
         return lookupIds(false, wordId, *m_wordDocIdSetIndex, *m_wordDocIdSets);
     }
 
-    template <typename ContainerT,
-              typename = std::enable_if<traits::IsContainerV<ContainerT>>>
+    template <typename ContainerT, typename = std::enable_if<traits::IsContainerV<ContainerT>>>
     void lookupDocIds(WordId wordId, ContainerT &out) const noexcept {
         auto docIds = lookupDocIds(wordId);
 
@@ -96,15 +89,12 @@ public:
     }
 
     DocId lookupDocId(const DocHash &hash) const noexcept {
-        if (auto iter = m_docHashIndex->find(hash);
-            iter != m_docHashIndex->end())
-            return iter->second;
+        if (auto iter = m_docHashIndex->find(hash); iter != m_docHashIndex->end()) return iter->second;
         return {};
     }
 
     std::optional<DocHash> lookupDocHash(DocId docId) const noexcept {
-        if (auto iter = m_docIdIndex->find(docId); iter != m_docIdIndex->end())
-            return iter->second;
+        if (auto iter = m_docIdIndex->find(docId); iter != m_docIdIndex->end()) return iter->second;
         return std::nullopt;
     }
 
@@ -116,8 +106,7 @@ public:
 #if !defined(USE_WORD_ID_LIST_PAGINATED)
         return lookupIds(true, docId, *m_docWordIdListIndex, *m_docWordIdLists);
 #else
-        return lookupIdsPaginated<WordId>(true, docId, *m_docWordIdListIndex,
-                                          *m_docWordIdLists);
+        return lookupIdsPaginated<WordId>(true, docId, *m_docWordIdListIndex, *m_docWordIdLists);
 #endif
     }
 
@@ -127,8 +116,7 @@ public:
 
         // Are the metadata words for this document already cached?
         auto lock = m_mutex.lock();
-        if (auto iter = m_docMetadataWordIds.find(id);
-            iter != m_docMetadataWordIds.end()) {
+        if (auto iter = m_docMetadataWordIds.find(id); iter != m_docMetadataWordIds.end()) {
             _addTo(cnt, iter->second);
             return;
         }
@@ -137,8 +125,7 @@ public:
         // the metadata
         auto docWordIds = lookupDocWordIdList(id);
         auto metadataStart =
-            std::find(docWordIds.rbegin(), docWordIds.rend(),
-                      EnumIndex(ReservedWordId::MetadataBlockStart));
+            std::find(docWordIds.rbegin(), docWordIds.rend(), EnumIndex(ReservedWordId::MetadataBlockStart));
         auto &cachedMetadataWordIds = m_docMetadataWordIds[id];
 
         // No metadata start found-- the empty set is already cached, so just
@@ -151,8 +138,7 @@ public:
         // Copy the metadata word IDs to the cache and the container, including
         // the boundary Adjust by 1 when converting from reverse_iterator to
         // forward iterator
-        cachedMetadataWordIds.assign(metadataStart.base() - 1,
-                                     docWordIds.end());
+        cachedMetadataWordIds.assign(metadataStart.base() - 1, docWordIds.end());
         _addTo(cnt, cachedMetadataWordIds);
     }
 
@@ -173,8 +159,7 @@ public:
 
     auto docWordCount() const noexcept {
         size_t count = {};
-        for (auto &[docId, wordIdListAddr] : *m_docWordIdListIndex)
-            count += wordIdListAddr.count;
+        for (auto &[docId, wordIdListAddr] : *m_docWordIdListIndex) count += wordIdListAddr.count;
         return count;
     }
 
@@ -184,9 +169,8 @@ public:
 #ifdef KEEP_CASE_INDEX
         return m_wordCaseIndex->size();
 #else
-        return m_wordNoCaseIndex
-            ->size();  // m_wordNoCaseIndex has same number of items inside so
-                       // it is equivalent
+        return m_wordNoCaseIndex->size();  // m_wordNoCaseIndex has same number of items inside so
+                                           // it is equivalent
 #endif
     }
 
@@ -281,19 +265,15 @@ public:
 
 private:
     template <typename Index>
-    static std::vector<uint32_t> lookupIds(
-        bool isDoc, uint32_t id, const Index &index,
-        const std::vector<uint32_t, memory::ViewAllocator<uint32_t>>
-            &ids) noexcept {
+    static std::vector<uint32_t> lookupIds(bool isDoc, uint32_t id, const Index &index,
+                                           const std::vector<uint32_t, memory::ViewAllocator<uint32_t>> &ids) noexcept {
         auto iter = index.find(id);
         if (iter == index.end()) return {};
 
-        ASSERTD_MSG(iter->second.offset < ids.size(), "Looking up id", id,
-                    "isDoc", isDoc, "Offset:", iter->second.offset, "Id size",
-                    ids.size());
+        ASSERTD_MSG(iter->second.offset < ids.size(), "Looking up id", id, "isDoc", isDoc,
+                    "Offset:", iter->second.offset, "Id size", ids.size());
 
-        auto compressedIds =
-            memory::DataView{&ids.at(iter->second.offset), iter->second.size};
+        auto compressedIds = memory::DataView{&ids.at(iter->second.offset), iter->second.size};
 
         // If count and size are equal, the ID's aren't compressed (presumably
         // because the AVX2 instruction set wasn't supported on the CPU where
@@ -311,8 +291,7 @@ private:
         // _ts("WORDID:", id), iter->second.count, compressedIds);
 
         // And decompress
-        if (auto ccode = compress::inflate<compress::Type::FASTPFOR>(
-                compressedIds, decompressedIds))
+        if (auto ccode = compress::inflate<compress::Type::FASTPFOR>(compressedIds, decompressedIds))
             dev::fatality(_location, "Failed to inflate ids", id, ccode);
 
         // LOG(Local, "{} {,c} Decompressed {}", isDoc ? _ts("DOCID:", id) :
@@ -324,34 +303,28 @@ private:
     template <typename Type, typename Index>
     static PaginatedVector<Type> lookupIdsPaginated(
         bool isDoc, uint32_t id, const Index &index,
-        const std::vector<uint32_t, memory::ViewAllocator<uint32_t>>
-            &ids) noexcept {
+        const std::vector<uint32_t, memory::ViewAllocator<uint32_t>> &ids) noexcept {
         auto iter = index.find(id);
         if (iter == index.end()) return {};
 
-        ASSERTD_MSG(iter->second.offset < ids.size(), "Looking up id", id,
-                    "isDoc", isDoc, "Offset:", iter->second.offset, "Id size",
-                    ids.size());
+        ASSERTD_MSG(iter->second.offset < ids.size(), "Looking up id", id, "isDoc", isDoc,
+                    "Offset:", iter->second.offset, "Id size", ids.size());
 
         typename PaginatedVectorWordDBDataSupplier<Type>::Pages pages;
 
         auto compressedSize = iter->second.size;
         auto uncompressedSize = iter->second.count;
-        pages.emplace_back(&ids.at(iter->second.offset), compressedSize,
-                           uncompressedSize);
+        pages.emplace_back(&ids.at(iter->second.offset), compressedSize, uncompressedSize);
 
         // construct and return paginated vector
         size_t pageSize = pages.size() > 0 ? std::get<2>(pages[0]) : 0;
         return PaginatedVector<Type>(
-            pageSize,
-            std::make_shared<PaginatedVectorWordDBDataSupplier<Type>,
-                       typename PaginatedVectorWordDBDataSupplier<Type>::Pages>(
-                std::move(pages)));
+            pageSize, std::make_shared<PaginatedVectorWordDBDataSupplier<Type>,
+                                       typename PaginatedVectorWordDBDataSupplier<Type>::Pages>(std::move(pages)));
     }
 
     void load(const file::Path &path) noexcept(false) {
-        LOGT("Reserving total {,s} memory for backing file {}", m_stream.size(),
-             path);
+        LOGT("Reserving total {,s} memory for backing file {}", m_stream.size(), path);
         *m_stream.mapInit(*m_stream.size());
 
         // Align at a page boundary
@@ -393,8 +366,7 @@ private:
             cnt->container.resize(info.count);
         };
 
-        auto loadStringIndex = [&](auto name, auto &info, auto &data,
-                                   auto &cnt) {
+        auto loadStringIndex = [&](auto name, auto &info, auto &data, auto &cnt) {
             LOGT("Loading", name, info);
             data.emplace(*m_stream.mapInputRange(info.offset, info.size));
             cnt.emplace(*m_wordStrings, fc::container_construct_t{}, *data);
@@ -406,38 +378,27 @@ private:
 
         LOGT("Loaded offset header\n", offsets);
 
-        loadContainer("DocWordIdLists", offsets.docWordIdLists,
-                      m_docWordIdListsData, m_docWordIdLists);
-        loadIndex("DocWordIdListIndex", offsets.docWordIdListIndex,
-                  m_docWordIdListIndexData, m_docWordIdListIndex);
+        loadContainer("DocWordIdLists", offsets.docWordIdLists, m_docWordIdListsData, m_docWordIdLists);
+        loadIndex("DocWordIdListIndex", offsets.docWordIdListIndex, m_docWordIdListIndexData, m_docWordIdListIndex);
 
-        loadContainer("WordDocIdSets", offsets.wordDocIdSets,
-                      m_wordDocIdSetsData, m_wordDocIdSets);
-        loadIndex("WordDocIdSetIndex", offsets.wordDocIdSetIndex,
-                  m_wordDocIdSetIndexData, m_wordDocIdSetIndex);
+        loadContainer("WordDocIdSets", offsets.wordDocIdSets, m_wordDocIdSetsData, m_wordDocIdSets);
+        loadIndex("WordDocIdSetIndex", offsets.wordDocIdSetIndex, m_wordDocIdSetIndexData, m_wordDocIdSetIndex);
 
-        loadContainer("WordStrings", offsets.wordStrings, m_wordStringsData,
-                      m_wordStrings);
+        loadContainer("WordStrings", offsets.wordStrings, m_wordStringsData, m_wordStrings);
 
-        loadIndex("DocHashIndex", offsets.docHashIndex, m_docHashIndexData,
-                  m_docHashIndex);
-        loadIndex("DocIdIndex", offsets.docIdIndex, m_docIdIndexData,
-                  m_docIdIndex);
-        loadIndex("WordIdIndex", offsets.wordIdIndex, m_wordIdIndexData,
-                  m_wordIdIndex);
+        loadIndex("DocHashIndex", offsets.docHashIndex, m_docHashIndexData, m_docHashIndex);
+        loadIndex("DocIdIndex", offsets.docIdIndex, m_docIdIndexData, m_docIdIndex);
+        loadIndex("WordIdIndex", offsets.wordIdIndex, m_wordIdIndexData, m_wordIdIndex);
 #ifdef KEEP_CASE_INDEX
-        loadStringIndex("WordCaseIndex", offsets.wordCaseIndex,
-                        m_wordCaseIndexData, m_wordCaseIndex);
+        loadStringIndex("WordCaseIndex", offsets.wordCaseIndex, m_wordCaseIndexData, m_wordCaseIndex);
 #endif
-        loadStringIndex("WordNoCaseIndex", offsets.wordNoCaseIndex,
-                        m_wordNoCaseIndexData, m_wordNoCaseIndex);
+        loadStringIndex("WordNoCaseIndex", offsets.wordNoCaseIndex, m_wordNoCaseIndexData, m_wordNoCaseIndex);
 
         LOGT("Stats", stats());
     }
 
     TextView lookupWordString(const ProxyWord &addr) const noexcept {
-        ASSERT_MSG(m_wordStrings->size() >= addr.offset + addr.size,
-                   "Invalid proxy word address", addr);
+        ASSERT_MSG(m_wordStrings->size() >= addr.offset + addr.size, "Invalid proxy word address", addr);
         ASSERT_MSG(addr.size != 0, "Invalid proxy word address length", addr);
         return {&m_wordStrings->operator[](addr.offset), addr.size};
     }

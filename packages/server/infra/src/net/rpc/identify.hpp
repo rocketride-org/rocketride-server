@@ -39,8 +39,7 @@ struct IdentifyParam {
         Text nodeId;
 
         static auto __fromJson(Payload &rqu, const json::Value &val) noexcept {
-            return val.lookupAssign("nodeName", rqu.nodeName) ||
-                   val.lookupAssign("nodeClassid", rqu.nodeClassId) ||
+            return val.lookupAssign("nodeName", rqu.nodeName) || val.lookupAssign("nodeClassid", rqu.nodeClassId) ||
                    val.lookupAssign("nodeId", rqu.nodeId);
         }
 
@@ -52,8 +51,7 @@ struct IdentifyParam {
 
         template <typename Buffer>
         auto __toString(Buffer &buff) const noexcept {
-            buff << "nodeName:" << nodeName << "nodeClassId:" << nodeClassId
-                 << "nodeId:" << nodeId;
+            buff << "nodeName:" << nodeName << "nodeClassId:" << nodeClassId << "nodeId:" << nodeId;
         }
     };
 

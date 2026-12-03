@@ -24,16 +24,14 @@
 #include <infra.h>
 
 namespace rocketride::store::python_base {
-Error IPythonInstanceBase::writeDocuments(
-    const pybind11::object &documents) noexcept {
+Error IPythonInstanceBase::writeDocuments(const pybind11::object &documents) noexcept {
     py::object result;
     Error ccode;
 
     LOGPIPE();
 
     // If TEXT API is not implemented, push it down
-    if (!(m_pyMethods & PythonMethod::WriteDocuments))
-        return Parent::writeDocuments(documents);
+    if (!(m_pyMethods & PythonMethod::WriteDocuments)) return Parent::writeDocuments(documents);
 
     // Define the Python lambda that needs to be called
     auto python = localfcn()->Error {

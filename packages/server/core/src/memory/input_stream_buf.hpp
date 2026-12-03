@@ -38,8 +38,7 @@ public:
 
 protected:
     // Buffer management and positioning
-    std::streampos seekoff(std::streamoff off, std::ios_base::seekdir way,
-                           std::ios_base::openmode which) override {
+    std::streampos seekoff(std::streamoff off, std::ios_base::seekdir way, std::ios_base::openmode which) override {
         switch (way) {
             case std::ios_base::beg:
                 return seekpos(off, which);
@@ -59,8 +58,7 @@ protected:
         return _nc<std::streampos>(parent().offset());
     }
 
-    std::streampos seekpos(std::streampos sp,
-                           std::ios_base::openmode which) override {
+    std::streampos seekpos(std::streampos sp, std::ios_base::openmode which) override {
         if (static_cast<uint64_t>(sp) > parent().size()) return -1;
 
         parent().setOffset(static_cast<uint64_t>(sp));
@@ -68,15 +66,11 @@ protected:
     }
 
     // Input functions
-    std::streamsize showmanyc() override {
-        return _nc<std::streamsize>(parent().size());
-    }
+    std::streamsize showmanyc() override { return _nc<std::streamsize>(parent().size()); }
 
     std::streamsize xsgetn(char *s, std::streamsize n) override {
-        auto length =
-            std::min<uint64_t>(n, parent().size() - parent().offset());
-        return _nc<std::streamsize>(parent().read(
-            OutputData{reinterpret_cast<uint8_t *>(s), _nc<size_t>(n)}, length));
+        auto length = std::min<uint64_t>(n, parent().size() - parent().offset());
+        return _nc<std::streamsize>(parent().read(OutputData{reinterpret_cast<uint8_t *>(s), _nc<size_t>(n)}, length));
     }
 
     int_type underflow() override {

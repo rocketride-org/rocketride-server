@@ -68,8 +68,7 @@ void IBaseEndpoint::resetScanClient() noexcept {
 ///    @returns
 ///        Error
 //---------------------------------------------------------------------
-Error IBaseEndpoint::processEntry(const S3Object &s3Object, Entry &object,
-                                  const ScanAddObject &addObject) noexcept {
+Error IBaseEndpoint::processEntry(const S3Object &s3Object, Entry &object, const ScanAddObject &addObject) noexcept {
     json::Value metadata;
     Text key, param;
 
@@ -85,10 +84,8 @@ Error IBaseEndpoint::processEntry(const S3Object &s3Object, Entry &object,
     }
 
     if (s3Object.LastModifiedHasBeenSet()) {
-        object.modifyTime(
-            time::toTimeT(s3Object.GetLastModified().UnderlyingTimestamp()));
-        object.createTime(
-            time::toTimeT(s3Object.GetLastModified().UnderlyingTimestamp()));
+        object.modifyTime(time::toTimeT(s3Object.GetLastModified().UnderlyingTimestamp()));
+        object.createTime(time::toTimeT(s3Object.GetLastModified().UnderlyingTimestamp()));
     }
 
     if (s3Object.KeyHasBeenSet()) {
@@ -128,8 +125,7 @@ Error IBaseEndpoint::processEntry(const S3Object &s3Object, Entry &object,
 ///    @param[in]    callback
 ///        Pass a Entry with all the information filled
 //-----------------------------------------------------------------
-Error IBaseEndpoint::scanObjects(Path &path,
-                                 const ScanAddObject &callback) noexcept {
+Error IBaseEndpoint::scanObjects(Path &path, const ScanAddObject &callback) noexcept {
     const auto start = time::now();
     Text delimiter = "/";
     Text tempPath = path.gen() + delimiter;
@@ -159,23 +155,20 @@ Error IBaseEndpoint::scanObjects(Path &path,
                                   .WithPrefix(prefix)
                                   .WithDelimiter(delimiter)
                                   .WithFetchOwner(true);
-        if (!continuationToken.empty())
-            listObjectsReq.SetContinuationToken(continuationToken);
+        if (!continuationToken.empty()) listObjectsReq.SetContinuationToken(continuationToken);
 
         // Just list all segments in the bucket
         auto listObjectsResp = client->ListObjectsV2(listObjectsReq);
         if (!listObjectsResp.IsSuccess()) {
             resetScanClient();
-            return errorFromS3Error(client, _location,
-                                    listObjectsResp.GetError(), bucket);
+            return errorFromS3Error(client, _location, listObjectsResp.GetError(), bucket);
         }
 
         auto result = listObjectsResp.GetResultWithOwnership();
         const auto &objects = result.GetContents();
         const auto &prefixes = result.GetCommonPrefixes();
 
-        LOGT("{} segment{} listed", objects.size(),
-             objects.size() != 1 ? "s" : "");
+        LOGT("{} segment{} listed", objects.size(), objects.size() != 1 ? "s" : "");
 
         if (objects.empty() && prefixes.empty() && continuationToken.empty()) {
             if (!prefix.empty() && prefix.starts_with(delimiter.c_str())) {
@@ -192,8 +185,7 @@ Error IBaseEndpoint::scanObjects(Path &path,
             folderObject.name(prefixPath.back());
             folderObject.isContainer(true);
             if (ccode = callback(folderObject)) {
-                MONERR(error, ccode, "Scanning on", commonPrefix.GetPrefix(),
-                       "failed");
+                MONERR(error, ccode, "Scanning on", commonPrefix.GetPrefix(), "failed");
                 folderObject.completionCode(ccode);
             }
         }
@@ -203,8 +195,7 @@ Error IBaseEndpoint::scanObjects(Path &path,
             if (s3Object.GetKey().ends_with(delimiter.c_str())) continue;
             Entry fileObject;
             if (ccode = processEntry(s3Object, fileObject, callback)) {
-                MONERR(error, ccode, "Scanning on", s3Object.GetKey(),
-                       "failed");
+                MONERR(error, ccode, "Scanning on", s3Object.GetKey(), "failed");
                 fileObject.completionCode(ccode);
             }
             ++count;

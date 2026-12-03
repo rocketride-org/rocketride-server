@@ -42,23 +42,18 @@ Error IBaseInstance::open(Entry &entry) noexcept {
     if (auto ccode = Parent::open(entry)) return ccode;
 
     // Something went wrong if any upload info
-    if (!m_targetObjectUploadId.empty() || m_targetObjectUploadSize != 0 ||
-        m_targetObjectUploadPartSize != 0 ||
-        !m_targetObjectDataBuffer.empty() ||
-        m_targetObjectCompletedMultipartUpload.GetParts().size() > 0)
+    if (!m_targetObjectUploadId.empty() || m_targetObjectUploadSize != 0 || m_targetObjectUploadPartSize != 0 ||
+        !m_targetObjectDataBuffer.empty() || m_targetObjectCompletedMultipartUpload.GetParts().size() > 0)
         return APERRT(Ec::Unexpected, "AWS S3 multipart upload not completed");
 
     // Create the target path
-    if (auto ccode = endpoint.mapPath(entry.url(), m_targetObjectUrl))
-        return ccode;
+    if (auto ccode = endpoint.mapPath(entry.url(), m_targetObjectUrl)) return ccode;
 
     // check if blob exists according to the `update` flag
     // if object shouldn't be updated -> return immediately without error
     // however, the result of the check is stored to be returned from the
     // `writeTag` step
-    if ((m_updateObject = isObjectUpdateNeeded()) ||
-        currentEntry->objectFailed())
-        return {};
+    if ((m_updateObject = isObjectUpdateNeeded()) || currentEntry->objectFailed()) return {};
 
     // Multipart upload
     if (entry.size() > AwsDefaultPartSize) {
@@ -66,14 +61,11 @@ Error IBaseInstance::open(Entry &entry) noexcept {
 
         // Calculate size of buffer for multipart upload
         m_targetObjectUploadPartSize =
-            std::max(static_cast<size_t>(std::floor(static_cast<double>(entry.size()) /
-                                              AwsMaxPartNumber)),
+            std::max(static_cast<size_t>(std::floor(static_cast<double>(entry.size()) / AwsMaxPartNumber)),
                      static_cast<size_t>(AwsDefaultPartSize));
 
         // Make request to start multipart upload
-        auto rqs =
-            endpoint.makeRequest<Aws::S3::Model::CreateMultipartUploadRequest>(
-                m_targetObjectUrl);
+        auto rqs = endpoint.makeRequest<Aws::S3::Model::CreateMultipartUploadRequest>(m_targetObjectUrl);
 
         // Send request to start multipart upload
         if (auto ccode = ensureClient()) return ccode;
@@ -150,20 +142,15 @@ Error IBaseInstance::close() noexcept {
             LOGT("Complete multipart upload:", m_targetObjectUrl);
 
             // Create request to complete multipart upload
-            auto rqs = endpoint
-                           .makeRequest<
-                               Aws::S3::Model::CompleteMultipartUploadRequest>(
-                               m_targetObjectUrl)
+            auto rqs = endpoint.makeRequest<Aws::S3::Model::CompleteMultipartUploadRequest>(m_targetObjectUrl)
                            .WithUploadId(m_targetObjectUploadId)
-                           .WithMultipartUpload(
-                               m_targetObjectCompletedMultipartUpload);
+                           .WithMultipartUpload(m_targetObjectCompletedMultipartUpload);
 
             // Send request to complete multipart upload
             if (auto ccode = ensureClient()) return ccode;
             auto res = m_streamClient->CompleteMultipartUpload(rqs);
             if (!res.IsSuccess()) {
-                auto ccode =
-                    errorFromS3Error(m_streamClient, _location, res.GetError());
+                auto ccode = errorFromS3Error(m_streamClient, _location, res.GetError());
                 currentEntry->completionCode(ccode);
             }
         }
@@ -173,19 +160,15 @@ Error IBaseInstance::close() noexcept {
             LOGT("Abort multipart upload:", m_targetObjectUrl);
 
             // Create request to abort multipart upload
-            auto rqs =
-                endpoint
-                    .makeRequest<Aws::S3::Model::AbortMultipartUploadRequest>(
-                        m_targetObjectUrl)
-                    .WithUploadId(m_targetObjectUploadId);
+            auto rqs = endpoint.makeRequest<Aws::S3::Model::AbortMultipartUploadRequest>(m_targetObjectUrl)
+                           .WithUploadId(m_targetObjectUploadId);
 
             // Send request to abort multipart upload
             if (auto ccode = ensureClient()) return ccode;
             auto res = m_streamClient->AbortMultipartUpload(rqs);
             if (!res.IsSuccess()) {
                 // Fail the whole task if aborting multipart upload failed
-                return errorFromS3Error(m_streamClient, _location,
-                                        res.GetError());
+                return errorFromS3Error(m_streamClient, _location, res.GetError());
             }
         }
     }
@@ -211,8 +194,7 @@ Error IBaseInstance::close() noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IBaseInstance::processObjectStreamData(
-    const TAG_OBJECT_STREAM_DATA *pTag) noexcept {
+Error IBaseInstance::processObjectStreamData(const TAG_OBJECT_STREAM_DATA *pTag) noexcept {
     // Skip if object failed
     if (currentEntry->objectFailed()) return {};
 
@@ -220,13 +202,11 @@ Error IBaseInstance::processObjectStreamData(
     auto dataSize = pTag->size;
 
     // Upload data buffer if full
-    while (m_targetObjectDataBuffer.size() + dataSize >
-           m_targetObjectUploadPartSize) {
+    while (m_targetObjectDataBuffer.size() + dataSize > m_targetObjectUploadPartSize) {
         // Get free space in the buffer
-        auto copySize =
-            m_targetObjectUploadPartSize > m_targetObjectDataBuffer.size()
-                ? m_targetObjectUploadPartSize - m_targetObjectDataBuffer.size()
-                : 0;
+        auto copySize = m_targetObjectUploadPartSize > m_targetObjectDataBuffer.size()
+                            ? m_targetObjectUploadPartSize - m_targetObjectDataBuffer.size()
+                            : 0;
 
         if (copySize) {
             // Fill free space of the buffer with the part of the next data
@@ -261,35 +241,27 @@ Error IBaseInstance::uploadTargetObjectPart(bool latestPart) noexcept {
 
         auto logUploadStatus = localfcn() {
             LOGT("Multipart upload: {} {}% {} / {}", m_targetObjectUrl,
-                 static_cast<int>((double)m_targetObjectUploadSize /
-                            currentEntry->size() * 100),
+                 static_cast<int>((double)m_targetObjectUploadSize / currentEntry->size() * 100),
                  Size(m_targetObjectUploadSize), Size(currentEntry->size()));
         };
         logUploadStatus();
 
         // Make request to upload part of data
-        auto rqs =
-            endpoint
-                .makeRequest<Aws::S3::Model::UploadPartRequest>(
-                    m_targetObjectUrl)
-                .WithUploadId(m_targetObjectUploadId)
-                .WithPartNumber(static_cast<int>(
-                    m_targetObjectCompletedMultipartUpload.GetParts().size() +
-                    1))
-                .WithContentLength(m_targetObjectDataBuffer.size());
+        auto rqs = endpoint.makeRequest<Aws::S3::Model::UploadPartRequest>(m_targetObjectUrl)
+                       .WithUploadId(m_targetObjectUploadId)
+                       .WithPartNumber(static_cast<int>(m_targetObjectCompletedMultipartUpload.GetParts().size() + 1))
+                       .WithContentLength(m_targetObjectDataBuffer.size());
 
         // Set request body with current data
         auto body = Aws::MakeShared<Aws::StringStream>(AllocTag);
-        body->write(m_targetObjectDataBuffer.cast<const char>(),
-                    m_targetObjectDataBuffer.size());
+        body->write(m_targetObjectDataBuffer.cast<const char>(), m_targetObjectDataBuffer.size());
         rqs.SetBody(body);
 
         // Send request to upload part of data
         if (auto ccode = ensureClient()) return ccode;
         auto res = m_streamClient->UploadPart(rqs);
         if (!res.IsSuccess()) {
-            auto ccode =
-                errorFromS3Error(m_streamClient, _location, res.GetError());
+            auto ccode = errorFromS3Error(m_streamClient, _location, res.GetError());
             currentEntry->completionCode(ccode);
             return {};
         }
@@ -297,9 +269,7 @@ Error IBaseInstance::uploadTargetObjectPart(bool latestPart) noexcept {
         // Save uploaded part to complete multipart upload
         auto completedPart =
             Aws::S3::Model::CompletedPart()
-                .WithPartNumber(static_cast<int>(
-                    m_targetObjectCompletedMultipartUpload.GetParts().size() +
-                    1))
+                .WithPartNumber(static_cast<int>(m_targetObjectCompletedMultipartUpload.GetParts().size() + 1))
                 .WithETag(res.GetResult().GetETag());
         m_targetObjectCompletedMultipartUpload.AddParts(std::move(completedPart));
 
@@ -309,34 +279,26 @@ Error IBaseInstance::uploadTargetObjectPart(bool latestPart) noexcept {
             logUploadStatus();
 
             if (currentEntry->size() != m_targetObjectUploadSize)
-                MONERR(warning, Ec::Warning,
-                       "Object size not matched data size",
-                       currentEntry->path());
+                MONERR(warning, Ec::Warning, "Object size not matched data size", currentEntry->path());
         }
     }
     // Single part upload
     else {
-        if (!latestPart)
-            return APERR(Ec::Unexpected, "The whole object to upload expected");
+        if (!latestPart) return APERR(Ec::Unexpected, "The whole object to upload expected");
 
         if (currentEntry->size() != m_targetObjectDataBuffer.size())
-            MONERR(warning, Ec::Warning, "Object size not matched data size",
-                   currentEntry->path());
+            MONERR(warning, Ec::Warning, "Object size not matched data size", currentEntry->path());
 
-        LOGT("Upload:", m_targetObjectUrl, "100%",
-             Size(m_targetObjectDataBuffer.size()));
+        LOGT("Upload:", m_targetObjectUrl, "100%", Size(m_targetObjectDataBuffer.size()));
 
         // Make request to upload the object
-        auto rqs = endpoint
-                       .makeRequest<Aws::S3::Model::PutObjectRequest>(
-                           m_targetObjectUrl)
+        auto rqs = endpoint.makeRequest<Aws::S3::Model::PutObjectRequest>(m_targetObjectUrl)
                        .WithContentLength(m_targetObjectDataBuffer.size());
 
         // Set request body with current data
         if (m_targetObjectDataBuffer.size()) {
             auto body = Aws::MakeShared<Aws::StringStream>(AllocTag);
-            body->write(m_targetObjectDataBuffer.cast<const char>(),
-                        m_targetObjectDataBuffer.size());
+            body->write(m_targetObjectDataBuffer.cast<const char>(), m_targetObjectDataBuffer.size());
             rqs.SetBody(body);
         }
 
@@ -344,8 +306,7 @@ Error IBaseInstance::uploadTargetObjectPart(bool latestPart) noexcept {
         if (auto ccode = ensureClient()) return ccode;
         auto res = m_streamClient->PutObject(rqs);
         if (!res.IsSuccess()) {
-            auto ccode =
-                errorFromS3Error(m_streamClient, _location, res.GetError());
+            auto ccode = errorFromS3Error(m_streamClient, _location, res.GetError());
             currentEntry->completionCode(ccode);
             return {};
         }
@@ -376,8 +337,7 @@ Error IBaseInstance::setMetadata() noexcept {
 
     if (auto ccode = ensureClient()) return ccode;
 
-    auto grqs = endpoint.makeRequest<Aws::S3::Model::GetObjectTaggingRequest>(
-        m_targetObjectUrl);
+    auto grqs = endpoint.makeRequest<Aws::S3::Model::GetObjectTaggingRequest>(m_targetObjectUrl);
     auto grqsOutcome = m_streamClient->GetObjectTagging(grqs);
 
     // tagging is not available on S3-compatible, for example on Wasabi
@@ -396,17 +356,13 @@ Error IBaseInstance::setMetadata() noexcept {
         }
         // Add the new tag if it doesn't exist
         if (!tagFound) {
-            auto newTag = Aws::S3::Model::Tag()
-                              .WithKey(metadataKey)
-                              .WithValue(metadataValue);
+            auto newTag = Aws::S3::Model::Tag().WithKey(metadataKey).WithValue(metadataValue);
             tagSet.push_back(newTag);
         }
 
         auto tagging = Aws::S3::Model::Tagging().WithTagSet(tagSet);
-        auto prqs = endpoint
-                        .makeRequest<Aws::S3::Model::PutObjectTaggingRequest>(
-                            m_targetObjectUrl)
-                        .WithTagging(tagging);
+        auto prqs =
+            endpoint.makeRequest<Aws::S3::Model::PutObjectTaggingRequest>(m_targetObjectUrl).WithTagging(tagging);
 
         auto res = m_streamClient->PutObjectTagging(prqs);
         if (!res.IsSuccess()) {
@@ -414,8 +370,7 @@ Error IBaseInstance::setMetadata() noexcept {
             return errorFromS3Error(m_streamClient, _location, res.GetError());
         }
     } else {
-        LOGT("Couldn't get tag information for the AWS object",
-             m_targetObjectUrl, ", skipping metadata update");
+        LOGT("Couldn't get tag information for the AWS object", m_targetObjectUrl, ", skipping metadata update");
     }
 
     return {};
@@ -434,70 +389,55 @@ Error IBaseInstance::setMetadata() noexcept {
 ///		Error
 //--------------------------------------------------------------------------------------------
 Error IBaseInstance::isObjectUpdateNeeded() noexcept {
-    if (endpoint.config.exportUpdateBehavior == EXPORT_UPDATE_BEHAVIOR::UNKNOWN)
-        return {};
+    if (endpoint.config.exportUpdateBehavior == EXPORT_UPDATE_BEHAVIOR::UNKNOWN) return {};
 
     if (auto ccode = ensureClient()) return ccode;
 
-    auto grqs = endpoint.makeRequest<Aws::S3::Model::GetObjectTaggingRequest>(
-        m_targetObjectUrl);
+    auto grqs = endpoint.makeRequest<Aws::S3::Model::GetObjectTaggingRequest>(m_targetObjectUrl);
     auto grqsOutcome = m_streamClient->GetObjectTagging(grqs);
     if (!grqsOutcome.IsSuccess()) {
-        LOGT("Couldn't get tag information for the AWS object",
-             m_targetObjectUrl, "the object would be updated");
+        LOGT("Couldn't get tag information for the AWS object", m_targetObjectUrl, "the object would be updated");
         return {};
     }
 
     // object is present here ...
     if (endpoint.config.exportUpdateBehavior == EXPORT_UPDATE_BEHAVIOR::SKIP) {
         LOGT("Skipping existent blob", m_targetObjectUrl);
-        currentEntry->completionCode(
-            APERR(Ec::Skipped, "Skipping existent file"));
+        currentEntry->completionCode(APERR(Ec::Skipped, "Skipping existent file"));
         return {};
     }
 
-    if (endpoint.config.exportUpdateBehavior ==
-        EXPORT_UPDATE_BEHAVIOR::UPDATE) {
+    if (endpoint.config.exportUpdateBehavior == EXPORT_UPDATE_BEHAVIOR::UPDATE) {
         // find corresponding tag
         auto tagSet = grqsOutcome.GetResult().GetTagSet();
         auto iter = std::find_if(tagSet.begin(), tagSet.end(),
-                                 [&](const Aws::S3::Model::Tag &t) {
-                                     return t.GetKey() == metadataKey;
-                                 });
+                                 [&](const Aws::S3::Model::Tag &t) { return t.GetKey() == metadataKey; });
 
         // tag doesn't exist -> update file
         if (iter == tagSet.end()) {
-            LOGT("Metadata tag not present for the AWS object",
-                 m_targetObjectUrl);
+            LOGT("Metadata tag not present for the AWS object", m_targetObjectUrl);
             return {};
         }
 
         // decode corresponding tag
-        ErrorOr<Buffer> errorOrDecoded =
-            crypto::base64Decode(iter->GetValue());
+        ErrorOr<Buffer> errorOrDecoded = crypto::base64Decode(iter->GetValue());
         if (errorOrDecoded.hasCcode()) {
             LOGT("Metadata tag couldn't be decoded", m_targetObjectUrl);
             return {};
         }
 
-        ErrorOr<json::Value> errorOrJson =
-            _fd<json::Value>(errorOrDecoded.value());
+        ErrorOr<json::Value> errorOrJson = _fd<json::Value>(errorOrDecoded.value());
         if (errorOrJson.hasCcode()) {
-            LOGT("Metadata could not be parsed for the AWS object ",
-                 m_targetObjectUrl);
+            LOGT("Metadata could not be parsed for the AWS object ", m_targetObjectUrl);
             return {};
         }
 
         json::Value jsonMetadata = *errorOrJson;
         if (jsonMetadata.isMember("mtime")) {
             auto jsonMTime = jsonMetadata["mtime"];
-            if (jsonMTime.isIntegral() &&
-                jsonMTime.asInt64() == currentEntry->modifyTime()) {
-                LOGT("Last modified time is the same for the AWS object",
-                     m_targetObjectUrl);
-                currentEntry->completionCode(
-                    APERR(Ec::Skipped,
-                          "Timestamp the same:", currentEntry->modifyTime()));
+            if (jsonMTime.isIntegral() && jsonMTime.asInt64() == currentEntry->modifyTime()) {
+                LOGT("Last modified time is the same for the AWS object", m_targetObjectUrl);
+                currentEntry->completionCode(APERR(Ec::Skipped, "Timestamp the same:", currentEntry->modifyTime()));
                 return {};
             }
         }
@@ -509,8 +449,7 @@ Error IBaseInstance::isObjectUpdateNeeded() noexcept {
         return {};
     }
 
-    LOGT("Unexpected value for `update` flag, doing rewrite for the AWS object",
-         m_targetObjectUrl);
+    LOGT("Unexpected value for `update` flag, doing rewrite for the AWS object", m_targetObjectUrl);
     return {};
 }
 

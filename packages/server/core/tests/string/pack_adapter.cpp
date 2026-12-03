@@ -33,10 +33,8 @@ TEST_CASE("string::PackAdapter") {
 
         auto adapter = PackAdapter{vector, 0};
 
-        static_assert(PackAdapter<decltype(vector)>::HasReserve,
-                      "Vector should have reserve");
-        static_assert(PackAdapter<decltype(vector)>::HasSize,
-                      "Vector should have size");
+        static_assert(PackAdapter<decltype(vector)>::HasReserve, "Vector should have reserve");
+        static_assert(PackAdapter<decltype(vector)>::HasSize, "Vector should have size");
 
         REQUIRE(adapter.size() == 0);
 
@@ -64,8 +62,7 @@ TEST_CASE("string::PackAdapter") {
         auto data = memory::Data<char>(1_mb);
         auto view = memory::DataView<char>{data};
 
-        static_assert(PackAdapter<memory::DataView<char>>::IsDataView,
-                      "Data view should be detected");
+        static_assert(PackAdapter<memory::DataView<char>>::IsDataView, "Data view should be detected");
         static_assert(PackAdapter<memory::DataView<char>>::IsWriteable,
                       "Non const data view element should be writeable");
         static_assert(PackAdapter<memory::DataView<const char>>::IsConstElement,
@@ -90,15 +87,11 @@ TEST_CASE("string::PackAdapter") {
         Text data = "Yo mama";
         auto adapter = PackAdapter{data, 0};
 
-        static_assert(!PackAdapter<Text>::IsDataView,
-                      "Text should be detected");
+        static_assert(!PackAdapter<Text>::IsDataView, "Text should be detected");
         static_assert(PackAdapter<Text>::HasResize, "Text have resize");
-        static_assert(PackAdapter<Text>::HasReserve,
-                      "Text should have reserve");
-        static_assert(PackAdapter<Text>::IsWriteable,
-                      "Text should be writeable");
-        static_assert(PackAdapter<Text>::IsStringValue,
-                      "Text should be string view");
+        static_assert(PackAdapter<Text>::HasReserve, "Text should have reserve");
+        static_assert(PackAdapter<Text>::IsWriteable, "Text should be writeable");
+        static_assert(PackAdapter<Text>::IsStringValue, "Text should be string view");
 
         REQUIRE(adapter.size() == 7);
         REQUIRE(adapter.currentPos() == 0);
@@ -118,18 +111,12 @@ TEST_CASE("string::PackAdapter") {
         TextView str(data);
         auto adapter = PackAdapter{str, 0};
 
-        static_assert(!PackAdapter<TextView>::IsDataView,
-                      "TextView should not be detected as data view");
-        static_assert(!PackAdapter<TextView>::HasResize,
-                      "TextView should not have resize");
-        static_assert(!PackAdapter<TextView>::HasReserve,
-                      "TextView should not have reserve");
-        static_assert(!PackAdapter<TextView>::IsWriteable,
-                      "TextViewView should not be writeable");
-        static_assert(PackAdapter<TextView>::IsStringValue,
-                      "TextViewView should be detected as string value");
-        static_assert(PackAdapter<TextView>::IsStringView,
-                      "TextViewView should be detected as string view");
+        static_assert(!PackAdapter<TextView>::IsDataView, "TextView should not be detected as data view");
+        static_assert(!PackAdapter<TextView>::HasResize, "TextView should not have resize");
+        static_assert(!PackAdapter<TextView>::HasReserve, "TextView should not have reserve");
+        static_assert(!PackAdapter<TextView>::IsWriteable, "TextViewView should not be writeable");
+        static_assert(PackAdapter<TextView>::IsStringValue, "TextViewView should be detected as string value");
+        static_assert(PackAdapter<TextView>::IsStringView, "TextViewView should be detected as string view");
 
         REQUIRE(adapter.size() == 8);
         REQUIRE(adapter.currentPos() == 0);
@@ -141,12 +128,10 @@ TEST_CASE("string::PackAdapter") {
     SECTION("std::array") {
         std::array<TextChr, 400> value = {};
 
-        static_assert(
-            PackAdapter<decltype(value)>::IsStringValue,
-            "Data adapter should detect string value in std::array<TextChr...");
-        static_assert(
-            !PackAdapter<decltype(value)>::IsStringView,
-            "Data adapter should detect string view in std::array<TextChr...");
+        static_assert(PackAdapter<decltype(value)>::IsStringValue,
+                      "Data adapter should detect string value in std::array<TextChr...");
+        static_assert(!PackAdapter<decltype(value)>::IsStringView,
+                      "Data adapter should detect string view in std::array<TextChr...");
     }
 }
 

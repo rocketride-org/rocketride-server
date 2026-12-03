@@ -48,9 +48,8 @@ Text urlEncode(TextView input, bool encodeSlash) noexcept {
 
     for (size_t i = 0, n = input.length(); i != n; ++i) {
         auto c = input[i];
-        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
-            (c >= 'A' && c <= 'Z') || c == '-' || c == '_' || c == '.' ||
-            c == '~' || (c == '/' && encodeSlash == false)) {
+        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_' ||
+            c == '.' || c == '~' || (c == '/' && encodeSlash == false)) {
             result.append(c);
         } else {
             // this unsigned char cast allows us to handle unicode characters.

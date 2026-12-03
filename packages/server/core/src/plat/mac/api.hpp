@@ -28,8 +28,7 @@ namespace rocketride::plat {
 inline ErrorOr<Text> osVersion() noexcept {
     char osProductVersion[256];
     size_t length = sizeof(osProductVersion);
-    if (::sysctlbyname("kern.osproductversion", osProductVersion, &length,
-                       nullptr, 0) != 0)
+    if (::sysctlbyname("kern.osproductversion", osProductVersion, &length, nullptr, 0) != 0)
         return APERR(errno, "sysctlbyname failed");
 
     return _fmt("OSX {}", reinterpret_cast<const char *>(osProductVersion));

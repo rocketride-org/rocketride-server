@@ -81,10 +81,9 @@ using IPipeFilters = std::vector<IPipeFilterType>;
 ///		The region's ordered pipeStack indices, or Ec::InvalidParam if the
 ///		region contains a cycle.
 //-------------------------------------------------------------------------
-ErrorOr<std::vector<int>> computeLifecycleOrder(
-    const std::vector<std::tuple<int, int, std::string>> &connections,
-    int root = -1, const std::unordered_set<int> &barriers = {},
-    const std::unordered_set<int> &claimed = {}) noexcept;
+ErrorOr<std::vector<int>> computeLifecycleOrder(const std::vector<std::tuple<int, int, std::string>> &connections,
+                                                int root = -1, const std::unordered_set<int> &barriers = {},
+                                                const std::unordered_set<int> &claimed = {}) noexcept;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -126,10 +125,9 @@ struct LifecycleRegions {
 ///		The lifecycle partition, or Ec::InvalidParam on a cycle in any region
 ///		or a rejected ownership shape.
 //-------------------------------------------------------------------------
-ErrorOr<LifecycleRegions> computeLifecycleRegions(
-    const std::vector<std::tuple<int, int, std::string>> &connections,
-    const std::vector<int> &invokedNodes,
-    const std::vector<std::string> &nodeLabels = {}) noexcept;
+ErrorOr<LifecycleRegions> computeLifecycleRegions(const std::vector<std::tuple<int, int, std::string>> &connections,
+                                                  const std::vector<int> &invokedNodes,
+                                                  const std::vector<std::string> &nodeLabels = {}) noexcept;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -150,8 +148,8 @@ struct IPipeType {
         : id(identifier), logicalType(logical), physicalType(physical) {}
 
     // Constructor for four parameters
-    IPipeType(const Text &identifier, const uint32_t capabilities,
-              const Text &logical, const Text &physical, json::Value &config)
+    IPipeType(const Text &identifier, const uint32_t capabilities, const Text &logical, const Text &physical,
+              json::Value &config)
         : id(identifier),
           capabilities(capabilities),
           logicalType(logical),
@@ -219,28 +217,21 @@ public:
     /// @details
     ///		Static factory hook to create the appropriate type
     //-----------------------------------------------------------------
-    static ErrorOr<ServiceEndpointPtr> __factory(Location location,
-                                                 uint32_t requiredFlags,
-                                                 FactoryArgs args) noexcept {
-        return Factory::find<IServiceEndpoint>(location, requiredFlags,
-                                               args.filter.physicalType, args);
+    static ErrorOr<ServiceEndpointPtr> __factory(Location location, uint32_t requiredFlags, FactoryArgs args) noexcept {
+        return Factory::find<IServiceEndpoint>(location, requiredFlags, args.filter.physicalType, args);
     }
 
     //-----------------------------------------------------------------
     // Constructor/destructor
     //-----------------------------------------------------------------
     virtual ~IServiceEndpoint();
-    explicit IServiceEndpoint(const FactoryArgs &args) noexcept
-        : pipeType(args.filter) {
-        LOGPIPE();
-    };
+    explicit IServiceEndpoint(const FactoryArgs &args) noexcept : pipeType(args.filter) { LOGPIPE(); };
 
     //-----------------------------------------------------------------
     // Public functions - these are callbacks into the task
     //-----------------------------------------------------------------
     virtual Error taskWriteText(const Text &text) noexcept;
-    virtual Error taskWriteWarning(const Entry &entry,
-                                   const Error &ccode) noexcept;
+    virtual Error taskWriteWarning(const Entry &entry, const Error &ccode) noexcept;
 
     //-----------------------------------------------------------------
     // Public functions
@@ -271,23 +262,17 @@ public:
     // Public functions - Statics to get a specified type and
     // allocate a new endpoint
     //-----------------------------------------------------------------
-    static ErrorOr<Text> getLogicalType(
-        const json::Value &serviceConfig) noexcept;
-    static ErrorOr<Text> getPhysicalType(
-        const json::Value &serviceConfig) noexcept;
-    static ErrorOr<ServiceEndpoint> getEndpoint(ENDPOINT_MODE endpointMode,
-                                                ENDPOINT_PARAM &param) noexcept;
-    static ErrorOr<ServiceEndpoint> getSourceEndpoint(
-        ENDPOINT_PARAM &&param) noexcept;
-    static ErrorOr<ServiceEndpoint> getTargetEndpoint(
-        ENDPOINT_PARAM &&param) noexcept;
+    static ErrorOr<Text> getLogicalType(const json::Value &serviceConfig) noexcept;
+    static ErrorOr<Text> getPhysicalType(const json::Value &serviceConfig) noexcept;
+    static ErrorOr<ServiceEndpoint> getEndpoint(ENDPOINT_MODE endpointMode, ENDPOINT_PARAM &param) noexcept;
+    static ErrorOr<ServiceEndpoint> getSourceEndpoint(ENDPOINT_PARAM &&param) noexcept;
+    static ErrorOr<ServiceEndpoint> getTargetEndpoint(ENDPOINT_PARAM &&param) noexcept;
 
     //-----------------------------------------------------------------
     // Public functions - Object/container scanner - may be
     // implemented if endpoint can act as a source
     //-----------------------------------------------------------------
-    virtual Error scanObjects(Path &path,
-                              const ScanAddObject &callback) noexcept;
+    virtual Error scanObjects(Path &path, const ScanAddObject &callback) noexcept;
     virtual Error commitScan() noexcept;
     virtual Error resetScan() noexcept;
 
@@ -298,8 +283,7 @@ public:
     virtual Error bindTask(task::IPipeTaskBase *pTask) noexcept;
     virtual Error getPipeFilters(IPipeFilters &filters) noexcept;
     virtual size_t getNumberFilters() noexcept { return m_numberFilters; }
-    virtual Error insertFilter(const Text &filterName,
-                               const json::Value &filterConfig);
+    virtual Error insertFilter(const Text &filterName, const json::Value &filterConfig);
 
     //-----------------------------------------------------------------
     // Public functions - Sync Tokens support
@@ -479,8 +463,7 @@ protected:
     ///		is the endpoints opportunity to examine/change any config
     ///		information needed
     //-----------------------------------------------------------------
-    virtual Error setConfig(const json::Value &jobConfig,
-                            const json::Value &taskConfig,
+    virtual Error setConfig(const json::Value &jobConfig, const json::Value &taskConfig,
                             const json::Value &serviceConfig) noexcept;
 
     //-----------------------------------------------------------------

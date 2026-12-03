@@ -26,8 +26,7 @@
 namespace rocketride::string {
 
 template <typename Character, typename Traits>
-inline std::ostream &operator<<(
-    std::ostream &out, const StrView<Character, Traits> &str) noexcept {
+inline std::ostream &operator<<(std::ostream &out, const StrView<Character, Traits> &str) noexcept {
     if constexpr (std::is_same_v<char, Character>)
         out.write(str.data(), str.size());
     else

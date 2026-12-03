@@ -55,9 +55,7 @@ Error KeyStoreNet::open(const Url &url) noexcept {
     if (!m_cxn) return APERR(Ec::InvalidRpc, "Unable to create a connection");
 
     // Now, connect it
-    if (auto ccode =
-            m_cxn->connect(url.host(), url.port(), isSecure, tlsOptions))
-        return ccode;
+    if (auto ccode = m_cxn->connect(url.host(), url.port(), isSecure, tlsOptions)) return ccode;
 
     // update url
     m_Url = url;
@@ -90,8 +88,7 @@ ErrorOr<Text> KeyStoreNet::getValue(TextView partition, TextView key) noexcept {
  * @param value Value to set
  * @return Error if set failed
  */
-Error KeyStoreNet::setValue(TextView partition, TextView key,
-                            TextView value) noexcept {
+Error KeyStoreNet::setValue(TextView partition, TextView key, TextView value) noexcept {
     if (!m_cxn) return APERRT(Ec::NotOpen, "not opened");
 
     auto reply = m_cxn->submit<Set>(partition, key, value);
@@ -154,8 +151,7 @@ ErrorOr<KeyStore::Values> KeyStoreNet::getAll(TextView partition) noexcept {
  * @param destPartition Destination partition name
  * @return Error if operation failed
  */
-Error KeyStoreNet::copyAll(TextView srcPartition,
-                           TextView destPartition) noexcept {
+Error KeyStoreNet::copyAll(TextView srcPartition, TextView destPartition) noexcept {
     if (!m_cxn) return APERRT(Ec::NotOpen, "not opened");
 
     auto reply = m_cxn->submit<CopyAll>(srcPartition, destPartition);
@@ -181,12 +177,11 @@ Error KeyStoreNet::copyAll(TextView srcPartition,
  * @param skipEmptySource Do nothing if source is empty
  * @return Error if operation failed
  */
-Error KeyStoreNet::moveAll(TextView srcPartition, TextView destPartition,
-                           bool deleteDest, bool skipEmptySource) noexcept {
+Error KeyStoreNet::moveAll(TextView srcPartition, TextView destPartition, bool deleteDest,
+                           bool skipEmptySource) noexcept {
     if (!m_cxn) return APERRT(Ec::NotOpen, "not opened");
 
-    auto reply = m_cxn->submit<MoveAll>(srcPartition, destPartition, deleteDest,
-                                        skipEmptySource);
+    auto reply = m_cxn->submit<MoveAll>(srcPartition, destPartition, deleteDest, skipEmptySource);
     if (auto ccode = checkReply(reply)) return ccode;
 
     return {};
@@ -201,9 +196,7 @@ Error KeyStoreNet::moveAll(TextView srcPartition, TextView destPartition,
 template <typename T>
 inline Error checkReply(const ErrorOr<T> &reply) noexcept {
     if (reply.hasCcode()) return reply.ccode();
-    if (reply->status != "OK")
-        return APERR(Ec::RequestFailed,
-                     "RPC request failed: reply status:", reply->status);
+    if (reply->status != "OK") return APERR(Ec::RequestFailed, "RPC request failed: reply status:", reply->status);
     return {};
 }
 

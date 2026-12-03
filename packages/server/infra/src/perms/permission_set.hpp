@@ -32,8 +32,8 @@ static const Text CREATOR_OWNER_ID_SID = "S-1-3-0";
 static const Text CREATOR_GROUP_ID_SID = "S-1-3-1";
 
 static bool matchesWellKnownSID(const Text &input) {
-    return (input == NULL_SID || input == WORLD_SID || input == LOCAL_SID ||
-            input == CREATOR_OWNER_ID_SID || input == CREATOR_GROUP_ID_SID);
+    return (input == NULL_SID || input == WORLD_SID || input == LOCAL_SID || input == CREATOR_OWNER_ID_SID ||
+            input == CREATOR_GROUP_ID_SID);
 }
 
 struct Permission {
@@ -41,8 +41,7 @@ struct Permission {
     Rights rights;
 
     bool operator<(const Permission &other) const noexcept {
-        return principalId < other.principalId ||
-               (!(other.principalId < principalId) && rights < other.rights);
+        return principalId < other.principalId || (!(other.principalId < principalId) && rights < other.rights);
     }
 
     bool operator==(const Permission &other) const noexcept {
@@ -67,17 +66,14 @@ struct PermissionSet {
 
     // Ignore index when calculating identity
     bool operator<(const PermissionSet &other) const noexcept {
-        return ownerId < other.ownerId ||
-               (!(other.ownerId < ownerId) && perms < other.perms);
+        return ownerId < other.ownerId || (!(other.ownerId < ownerId) && perms < other.perms);
     }
 
     bool operator==(const PermissionSet &other) const noexcept {
         return ownerId == other.ownerId && perms == other.perms;
     }
 
-    bool operator!=(const PermissionSet &other) const noexcept {
-        return !(*this == other);
-    }
+    bool operator!=(const PermissionSet &other) const noexcept { return !(*this == other); }
 
     bool empty() const noexcept { return !ownerId && perms.empty(); }
 
@@ -97,24 +93,18 @@ struct PermissionSet {
         }
     }
 
-    static Error __fromJson(PermissionSet &permissionSet,
-                            const json::Value &val) noexcept {
-        if (!val.isObject())
-            return APERR(Ec::InvalidJson, "PermissionSet type must be object",
-                         val);
+    static Error __fromJson(PermissionSet &permissionSet, const json::Value &val) noexcept {
+        if (!val.isObject()) return APERR(Ec::InvalidJson, "PermissionSet type must be object", val);
 
         if (auto value = val.getKey("ownerId"))
             permissionSet.ownerId = value->asString();
         else
-            return APERR(Ec::InvalidJson,
-                         "Missing ownerId property in PermissionSet object",
-                         val);
+            return APERR(Ec::InvalidJson, "Missing ownerId property in PermissionSet object", val);
 
         if (auto value = val.getKey("index"))
             permissionSet.index = value->asUInt64();
         else
-            return APERR(Ec::InvalidJson,
-                         "Missing index property in PermissionSet object", val);
+            return APERR(Ec::InvalidJson, "Missing index property in PermissionSet object", val);
 
         if (auto value = val.getKey("perms"); value && value->isArray()) {
             for (auto &v : *value) {
@@ -124,8 +114,7 @@ struct PermissionSet {
                 permissionSet.perms.insert(perm);
             }
         } else {
-            return APERR(Ec::InvalidJson,
-                         "Missing perms property in PermissionSet object", val);
+            return APERR(Ec::InvalidJson, "Missing perms property in PermissionSet object", val);
         }
 
         return {};
@@ -145,8 +134,7 @@ public:
 
         // Check if the entry already exists (ignores index)
         _using(auto lock = m_lock.readLock()) {
-            if (auto it = m_perms.find(perms); it != m_perms.end())
-                return it->id();
+            if (auto it = m_perms.find(perms); it != m_perms.end()) return it->id();
         }
 
         // Add the entry
@@ -158,8 +146,7 @@ public:
             // Initialize the index
             perms.index = m_perms.size();
             m_perms.insert(hint, std::move(perms));
-            ASSERT_MSG(m_perms.size() > perms.index,
-                       "Permission set identity failed");
+            ASSERT_MSG(m_perms.size() > perms.index, "Permission set identity failed");
             return perms.id();
         }
     }
@@ -185,17 +172,13 @@ protected:
 
 class PermissionInformation {
 public:
-    void add(const perms::UserRecord &userInfo) noexcept {
-        add<perms::UserRecord>(m_lockUsers, userInfo, m_users);
-    }
+    void add(const perms::UserRecord &userInfo) noexcept { add<perms::UserRecord>(m_lockUsers, userInfo, m_users); }
     void add(const perms::GroupRecord &groupInfo) noexcept {
         add<perms::GroupRecord>(m_lockGroups, groupInfo, m_groups);
     }
 
     // redirect to PermissionSetBuilder
-    uint32_t add(PermissionSet &&perms) noexcept {
-        return m_builder.add(std::move(perms));
-    }
+    uint32_t add(PermissionSet &&perms) noexcept { return m_builder.add(std::move(perms)); }
     auto add(Text ownerId, std::set<Permission> &&perms) noexcept {
         return m_builder.add(std::move(ownerId), std::move(perms));
     }
@@ -212,11 +195,9 @@ public:
 
 private:
     template <class Record>
-    void add(async::SharedLock &lockObject, const Record &what,
-             std::unordered_map<Text, Record> &where) noexcept {
+    void add(async::SharedLock &lockObject, const Record &what, std::unordered_map<Text, Record> &where) noexcept {
         // Check if the entry already exists (ignores index)
-        _using(auto lock = lockObject.readLock()){
-            if (auto it = where.find(what.id); it != where.end()) return;
+        _using(auto lock = lockObject.readLock()){if (auto it = where.find(what.id); it != where.end()) return;
 }
 
 // Add the entry

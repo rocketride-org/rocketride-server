@@ -55,8 +55,7 @@ public:
 //-------------------------------------------------------------------------
 class ROCKETRIDE_CORE_API IFilterTest {
 public:
-    static const uint32_t DefaultFlags =
-        Entry::FLAGS::SIGNING | Entry::FLAGS::INDEX | Entry::FLAGS::CLASSIFY;
+    static const uint32_t DefaultFlags = Entry::FLAGS::SIGNING | Entry::FLAGS::INDEX | Entry::FLAGS::CLASSIFY;
     static const uint32_t DefaultFilterFlags = FILTER_TEST_FLAGS::NONE;
 
     //-----------------------------------------------------------------
@@ -72,35 +71,25 @@ public:
     ///	@param[in]	filters
     ///		Filters to instantiate
     //-----------------------------------------------------------------
-    IFilterTest(
-        TextVector filters,
-        json::Value testConfig = json::Value(json::ValueType::nullValue),
-        uint32_t filterFlags = DefaultFilterFlags)
-        : m_config(testConfig),
-          m_filters(filters),
-          m_filterFlags(filterFlags) {}
+    IFilterTest(TextVector filters, json::Value testConfig = json::Value(json::ValueType::nullValue),
+                uint32_t filterFlags = DefaultFilterFlags)
+        : m_config(testConfig), m_filters(filters), m_filterFlags(filterFlags) {}
 
     //-----------------------------------------------------------------
     // Public API - low-level API
     //-----------------------------------------------------------------
-    Error connect(
-        store::OPEN_MODE openMode = store::OPEN_MODE::TARGET) noexcept;
+    Error connect(store::OPEN_MODE openMode = store::OPEN_MODE::TARGET) noexcept;
     ErrorOr<store::ServicePipe> getPipe() noexcept;
-    ErrorOr<store::ServicePipe> openObjectSimple(
-        TextView name, uint32_t flags = DefaultFlags) noexcept;
-    ErrorOr<store::ServicePipe> openObject(
-        TextView name, uint32_t flags = DefaultFlags) noexcept;
+    ErrorOr<store::ServicePipe> openObjectSimple(TextView name, uint32_t flags = DefaultFlags) noexcept;
+    ErrorOr<store::ServicePipe> openObject(TextView name, uint32_t flags = DefaultFlags) noexcept;
     Entry getDummyEntry(TextView name);
     Error writeTagBeginObject(store::ServicePipe pipe, Entry &entry) noexcept;
-    Error writeTagBeginStream(
-        store::ServicePipe pipe,
-        store::TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE streamType =
-            store::TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA,
-        Dword streamAttributes = store::TAG_ATTRIBUTES::INSTANCE_DATA,
-        Dword streamSize = 0, Qword streamOffset = 0,
-        Text streamName = {}) noexcept;
-    Error writeTagData(store::ServicePipe pipe, size_t size,
-                       const void *pData) noexcept;
+    Error writeTagBeginStream(store::ServicePipe pipe,
+                              store::TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE streamType =
+                                  store::TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA,
+                              Dword streamAttributes = store::TAG_ATTRIBUTES::INSTANCE_DATA, Dword streamSize = 0,
+                              Qword streamOffset = 0, Text streamName = {}) noexcept;
+    Error writeTagData(store::ServicePipe pipe, size_t size, const void *pData) noexcept;
     Error writeTagEndStream(store::ServicePipe pipe) noexcept;
     Error writeTagEndObject(store::ServicePipe pipe) noexcept;
     Error closeObjectSimple(store::ServicePipe pipe) noexcept;
@@ -124,25 +113,18 @@ public:
     //-----------------------------------------------------------------
     // Public API - high-level API - sends text through writeTag
     //-----------------------------------------------------------------
-    Error writeTagData(TextView file, size_t size, const void *pData,
-                       uint32_t flags = DefaultFlags) noexcept;
-    Error writeTagData(TextView file, TextView text,
-                       uint32_t flags = DefaultFlags) noexcept;
-    Error writeTagData(TextView file, std::initializer_list<TextView> text,
-                       uint32_t flags = DefaultFlags) noexcept;
-    Error writeTagData(TextView file, Utf16View text,
-                       uint32_t flags = DefaultFlags) noexcept;
-    Error writeTagData(TextView file, const char8_t *pText,
-                       uint32_t flags) noexcept;
-    Error writeTagData(TextView file, OutputData data,
-                       uint32_t flags = DefaultFlags) noexcept;
+    Error writeTagData(TextView file, size_t size, const void *pData, uint32_t flags = DefaultFlags) noexcept;
+    Error writeTagData(TextView file, TextView text, uint32_t flags = DefaultFlags) noexcept;
+    Error writeTagData(TextView file, std::initializer_list<TextView> text, uint32_t flags = DefaultFlags) noexcept;
+    Error writeTagData(TextView file, Utf16View text, uint32_t flags = DefaultFlags) noexcept;
+    Error writeTagData(TextView file, const char8_t *pText, uint32_t flags) noexcept;
+    Error writeTagData(TextView file, OutputData data, uint32_t flags = DefaultFlags) noexcept;
     Error sendFile(TextView file, uint32_t flags = DefaultFlags) noexcept;
 
     //-----------------------------------------------------------------
     // Public API - high-level API - sends text through writeText
     //-----------------------------------------------------------------
-    Error sendText(TextView file, Utf16View text,
-                   uint32_t flags = DefaultFlags) noexcept;
+    Error sendText(TextView file, Utf16View text, uint32_t flags = DefaultFlags) noexcept;
 
 private:
     //-----------------------------------------------------------------

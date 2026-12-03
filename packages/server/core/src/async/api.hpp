@@ -62,8 +62,7 @@ inline bool sleepCheck(time::Duration wait, bool global) noexcept {
 }
 
 // Sleep an check and construct error at location
-inline Error sleepCheck(Location location, time::Duration wait,
-                        bool global) noexcept {
+inline Error sleepCheck(Location location, time::Duration wait, bool global) noexcept {
     if (auto ccode = cancelled(location, global)) return ccode;
 
     auto start = time::now();
@@ -98,12 +97,9 @@ inline bool hasCtx() noexcept { return ThreadApi::hasCtx(); }
 inline Error cancelled(Location location, bool global) noexcept {
     auto ctx = ThreadApi::thisCtx();
     if (ctx && ctx->current()->cancelled())
-        return Error{Ec::Cancelled, location, "Thread locally cancelled",
-                     ctx->current()->name()};
+        return Error{Ec::Cancelled, location, "Thread locally cancelled", ctx->current()->name()};
     if (global && globalCancelFlag()) {
-        if (ctx)
-            return Error{Ec::Cancelled, location, "Thread globally cancelled",
-                         ctx->current()->name()};
+        if (ctx) return Error{Ec::Cancelled, location, "Thread globally cancelled", ctx->current()->name()};
         return Error{Ec::Cancelled, location, "Thread globally cancelled"};
     }
     return {};
@@ -131,12 +127,8 @@ inline Pid processId() noexcept {
 #endif
 }
 
-inline void setCurrentThreadName(TextView name) noexcept {
-    ThreadApi::setName(ThreadApi::thisCtx()->systemId(), name);
-}
+inline void setCurrentThreadName(TextView name) noexcept { ThreadApi::setName(ThreadApi::thisCtx()->systemId(), name); }
 
-inline auto getCurrentThreadName() noexcept {
-    return ThreadApi::thisCtx()->name();
-}
+inline auto getCurrentThreadName() noexcept { return ThreadApi::thisCtx()->name(); }
 
 }  // namespace rocketride::async

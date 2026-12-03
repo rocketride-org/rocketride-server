@@ -33,20 +33,16 @@ struct MultibyteCaseCollator {
         m_collator.reset(Collator::createInstance(local, ec));
         ASSERTD_MSG(!U_FAILURE(ec), "Failed to allocate icu collator", ec);
         m_collator->setStrength(static_cast<Collator::ECollationStrength>(
-            icu::Collator::PRIMARY | icu::Collator::SECONDARY |
-            icu::Collator::TERTIARY));
+            icu::Collator::PRIMARY | icu::Collator::SECONDARY | icu::Collator::TERTIARY));
     }
 
-    bool operator()(const TextView &lhs, const TextView &rhs) const noexcept {
-        return compare(lhs, rhs);
-    }
+    bool operator()(const TextView &lhs, const TextView &rhs) const noexcept { return compare(lhs, rhs); }
 
     template <typename L, typename R>
     bool compare(const L &lhs, const R &rhs) const noexcept {
         UErrorCode ec = U_ZERO_ERROR;
         auto res =
-            m_collator->compareUTF8({lhs.data(), _nc<int32_t>(lhs.size())},
-                                    {rhs.data(), _nc<int32_t>(rhs.size())}, ec);
+            m_collator->compareUTF8({lhs.data(), _nc<int32_t>(lhs.size())}, {rhs.data(), _nc<int32_t>(rhs.size())}, ec);
         ASSERTD_MSG(!U_FAILURE(ec), "Failed to collate", lhs, rhs);
         if (res == UCOL_LESS) return true;
         return false;

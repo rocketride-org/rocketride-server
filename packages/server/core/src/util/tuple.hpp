@@ -48,36 +48,27 @@ struct zero_or_one<false> {
     using type = std::tuple<>;
 };
 
-template <typename Tuple,
-          typename = std::make_index_sequence<std::tuple_size<Tuple>::value>>
+template <typename Tuple, typename = std::make_index_sequence<std::tuple_size<Tuple>::value>>
 struct just_evens;
 
 template <typename... Es, size_t... Is>
 struct just_evens<std::tuple<Es...>, std::index_sequence<Is...>> {
-    using type = decltype(std::tuple_cat(
-        std::declval<
-            typename zero_or_one<Is % 2 == 0>::template type<Es>>()...));
+    using type = decltype(std::tuple_cat(std::declval<typename zero_or_one<Is % 2 == 0>::template type<Es>>()...));
 };
 
-template <typename Tuple,
-          typename = std::make_index_sequence<std::tuple_size<Tuple>::value>>
+template <typename Tuple, typename = std::make_index_sequence<std::tuple_size<Tuple>::value>>
 struct just_odds;
 
 template <typename... Es, size_t... Is>
 struct just_odds<std::tuple<Es...>, std::index_sequence<Is...>> {
-    using type = decltype(std::tuple_cat(
-        std::declval<
-            typename zero_or_one<Is % 2 != 0>::template type<Es>>()...));
+    using type = decltype(std::tuple_cat(std::declval<typename zero_or_one<Is % 2 != 0>::template type<Es>>()...));
 };
 
 static_assert(
-    std::is_same<just_evens<std::tuple<char, short, int, long, double>>::type,
-                 std::tuple<char, int, double>>::value,
+    std::is_same<just_evens<std::tuple<char, short, int, long, double>>::type, std::tuple<char, int, double>>::value,
     "");
-static_assert(
-    std::is_same<just_odds<std::tuple<char, short, int, long, double>>::type,
-                 std::tuple<short, long>>::value,
-    "");
+static_assert(std::is_same<just_odds<std::tuple<char, short, int, long, double>>::type, std::tuple<short, long>>::value,
+              "");
 
 ////////////////////////////////////////////////
 
@@ -91,17 +82,13 @@ constexpr auto zero_or_one_val(std::false_type, const T &t) {
 }
 
 template <typename... Es, size_t... Is>
-constexpr auto just_evens_impl(const std::tuple<Es...> &input,
-                               std::index_sequence<Is...>) {
-    return std::tuple_cat(zero_or_one_val(
-        std::integral_constant<bool, Is % 2 == 0>{}, std::get<Is>(input))...);
+constexpr auto just_evens_impl(const std::tuple<Es...> &input, std::index_sequence<Is...>) {
+    return std::tuple_cat(zero_or_one_val(std::integral_constant<bool, Is % 2 == 0>{}, std::get<Is>(input))...);
 };
 
 template <typename... Es, size_t... Is>
-constexpr auto just_odds_impl(const std::tuple<Es...> &input,
-                              std::index_sequence<Is...>) {
-    return std::tuple_cat(zero_or_one_val(
-        std::integral_constant<bool, Is % 2 != 0>{}, std::get<Is>(input))...);
+constexpr auto just_odds_impl(const std::tuple<Es...> &input, std::index_sequence<Is...>) {
+    return std::tuple_cat(zero_or_one_val(std::integral_constant<bool, Is % 2 != 0>{}, std::get<Is>(input))...);
 };
 
 }  // namespace
@@ -120,29 +107,25 @@ constexpr auto justEvens(const std::tuple<Es...> &input) noexcept(false) {
 
 // Iterate a tuple
 template <typename F, typename... Ts, size_t... Is>
-void forEach(const std::tuple<Ts...> &tuple, F &&func,
-             std::index_sequence<Is...>) noexcept(false) {
+void forEach(const std::tuple<Ts...> &tuple, F &&func, std::index_sequence<Is...>) noexcept(false) {
     using expander = int[];
     (void)expander{0, ((void)func(std::get<Is>(tuple)), 0)...};
 }
 
 template <typename F, typename... Ts>
 inline void forEach(const std::tuple<Ts...> &tuple, F &&func) noexcept(false) {
-    forEach(tuple, std::forward<F>(func),
-            std::make_index_sequence<sizeof...(Ts)>());
+    forEach(tuple, std::forward<F>(func), std::make_index_sequence<sizeof...(Ts)>());
 }
 
 template <typename F, typename... Ts, size_t... Is>
-void forEach(std::tuple<Ts...> &tuple, F &&func,
-             std::index_sequence<Is...>) noexcept(false) {
+void forEach(std::tuple<Ts...> &tuple, F &&func, std::index_sequence<Is...>) noexcept(false) {
     using expander = int[];
     (void)expander{0, ((void)func(std::get<Is>(tuple)), 0)...};
 }
 
 template <typename F, typename... Ts>
 inline void forEach(std::tuple<Ts...> &tuple, F &&func) noexcept(false) {
-    forEach(tuple, std::forward<F>(func),
-            std::make_index_sequence<sizeof...(Ts)>());
+    forEach(tuple, std::forward<F>(func), std::make_index_sequence<sizeof...(Ts)>());
 }
 
 // Iterate two tuples at once (they must be the same size)
@@ -154,17 +137,13 @@ void forEach(const std::tuple<Ts1...> &tuple1, const std::tuple<Ts2...> &tuple2,
 }
 
 template <typename F, typename... Ts1, typename... Ts2>
-inline void forEach(const std::tuple<Ts1...> &tuple1, const std::tuple<Ts2...> &tuple2,
-                    F &&func) noexcept(false) {
-    static_assert(std::tuple_size_v<std::tuple<Ts1...>> ==
-                  std::tuple_size_v<std::tuple<Ts2...>>);
-    forEach(tuple1, tuple2, std::forward<F>(func),
-            std::make_index_sequence<sizeof...(Ts1)>());
+inline void forEach(const std::tuple<Ts1...> &tuple1, const std::tuple<Ts2...> &tuple2, F &&func) noexcept(false) {
+    static_assert(std::tuple_size_v<std::tuple<Ts1...>> == std::tuple_size_v<std::tuple<Ts2...>>);
+    forEach(tuple1, tuple2, std::forward<F>(func), std::make_index_sequence<sizeof...(Ts1)>());
 }
 
 template <typename F, typename... Ts1, typename... Ts2>
-inline auto forEach(const std::pair<std::tuple<Ts1...>, std::tuple<Ts2...>> &pair,
-                    F &&func) noexcept(false) {
+inline auto forEach(const std::pair<std::tuple<Ts1...>, std::tuple<Ts2...>> &pair, F &&func) noexcept(false) {
     return forEach(pair.first, pair.second, std::forward<F>(func));
 }
 

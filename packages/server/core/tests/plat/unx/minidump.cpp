@@ -33,8 +33,7 @@
 namespace rocketride::plat {
 
 // The .dmp files currently in the crash-dump directory.
-static std::set<std::filesystem::path> dumpsIn(
-    const std::filesystem::path &dir) {
+static std::set<std::filesystem::path> dumpsIn(const std::filesystem::path &dir) {
     std::set<std::filesystem::path> out;
     std::error_code ec;
     if (!std::filesystem::exists(dir, ec)) return out;
@@ -49,17 +48,14 @@ static std::set<std::filesystem::path> dumpsIn(
 // child's wait status. `crashDb` overrides the child's crash DB directory --
 // the parent has already resolved (and cached) its own. `dumpsFlag` is the
 // child's --dumps argument; with nullptr it gets none.
-static int runCrashChild(const char *mode, const char *crashDb = nullptr,
-                         const char *dumpsFlag = "--dumps") {
+static int runCrashChild(const char *mode, const char *crashDb = nullptr, const char *dumpsFlag = "--dumps") {
     auto exe = _ts(app::execPath());
     // Resolve the handler here (parent) and hand it to the child explicitly: a
     // re-exec'd child can compute an empty execDir(), so it can't self-locate the
     // handler sitting next to the binary. Honor a caller-provided override (CI,
     // relocated installs); otherwise use the handler next to the binary.
     const char *handlerEnv = ::getenv("ROCKETRIDE_CRASHPAD_HANDLER");
-    auto handler = (handlerEnv && *handlerEnv)
-                       ? std::string(handlerEnv)
-                       : _ts(app::execDir() / "crashpad_handler");
+    auto handler = (handlerEnv && *handlerEnv) ? std::string(handlerEnv) : _ts(app::execDir() / "crashpad_handler");
 
     pid_t pid = ::fork();
     REQUIRE(pid >= 0);
@@ -67,8 +63,7 @@ static int runCrashChild(const char *mode, const char *crashDb = nullptr,
         ::setenv("RR_CRASH_CHILD", mode, 1);
         ::setenv("ROCKETRIDE_CRASHPAD_HANDLER", handler.c_str(), 1);
         if (crashDb) ::setenv("ROCKETRIDE_CRASHDB_DIR", crashDb, 1);
-        char *const argv[] = {const_cast<char *>(exe.c_str()),
-                              const_cast<char *>(dumpsFlag), nullptr};
+        char *const argv[] = {const_cast<char *>(exe.c_str()), const_cast<char *>(dumpsFlag), nullptr};
         ::execv(exe.c_str(), argv);
         ::_exit(127);  // exec failed
     }
@@ -112,8 +107,7 @@ TEST_CASE("crashpad") {
     SECTION("without --dumps a crash writes no dump") {
         for (const char *flag : {(const char *)nullptr, "--dumps=false"}) {
             INFO((flag ? flag : "no --dumps"));
-            auto dir =
-                std::filesystem::temp_directory_path() / "rr-crashdb-off";
+            auto dir = std::filesystem::temp_directory_path() / "rr-crashdb-off";
             std::error_code ec;
             std::filesystem::remove_all(dir, ec);
             auto before = dumpsIn(crashDir);
@@ -230,7 +224,7 @@ TEST_CASE("crashpad") {
         int status = runCrashChild("crash", dir.c_str());
         REQUIRE(WIFSIGNALED(status));
 
-        struct ::stat st {};
+        struct ::stat st{};
         REQUIRE(::stat(dir.c_str(), &st) == 0);
         REQUIRE((st.st_mode & 0777) == 0700);
 
@@ -239,9 +233,8 @@ TEST_CASE("crashpad") {
         // out-of-process and can outlive the child, so poll for it.
         bool landed = false;
         for (int i = 0; i < 50 && !landed; ++i) {
-            landed = !(dumpsIn(dir / "pending").empty()
-                       && dumpsIn(dir / "completed").empty())
-                     || dumpsIn(crashDir).size() > before.size();
+            landed = !(dumpsIn(dir / "pending").empty() && dumpsIn(dir / "completed").empty()) ||
+                     dumpsIn(crashDir).size() > before.size();
             if (!landed) ::usleep(100 * 1000);  // 100ms * 50 = 5s cap
         }
         REQUIRE(landed);

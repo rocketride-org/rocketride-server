@@ -26,8 +26,7 @@
 namespace rocketride::memory::adapter {
 
 template <size_t HashT, typename IBackingT>
-inline decltype(auto) operator<<(crypto::Api<HashT> &out,
-                                 const Input<IBackingT> &in) noexcept(false) {
+inline decltype(auto) operator<<(crypto::Api<HashT> &out, const Input<IBackingT> &in) noexcept(false) {
     Data<uint8_t> buffer(1_mb);
     in.setOffset(0);
     while (auto len = in.read(buffer, 0)) out.update(buffer.slice(len));

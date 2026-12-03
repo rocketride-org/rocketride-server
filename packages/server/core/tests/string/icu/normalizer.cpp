@@ -55,8 +55,7 @@ TEST_CASE("string::icu::Normalizer") {
     SECTION("UTF-8 with stack allocator") {
         StackTextArena arena;
         StackTextAllocator alloc(arena);
-        const auto normalized =
-            *normalize(utf8, NormalizationForm::NFKC, alloc);
+        const auto normalized = *normalize(utf8, NormalizationForm::NFKC, alloc);
         REQUIRE(normalized == expecteNomrmalizedUtf8);
         REQUIRE(normalized.get_allocator() == alloc);
     }
@@ -65,8 +64,7 @@ TEST_CASE("string::icu::Normalizer") {
     SECTION("UTF-16 with stack allocator") {
         StackUtf16Arena arena;
         StackUtf16Allocator alloc(arena);
-        const auto normalized =
-            *normalize(utf16, NormalizationForm::NFKC, alloc);
+        const auto normalized = *normalize(utf16, NormalizationForm::NFKC, alloc);
         REQUIRE(normalized == expectedNormalizedUtf16);
         REQUIRE(normalized.get_allocator() == alloc);
     }

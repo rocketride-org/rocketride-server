@@ -29,8 +29,7 @@ namespace rocketride::store::python_base {
 ///		Constructor - creates underlying python objects and binds them
 ///		to the handles.
 //-------------------------------------------------------------------------
-IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
-    : Parent(args) {
+IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept : Parent(args) {
     // Define this so we can set a breakpoint if we need to
     auto python = localfcn()->Error {
         // Are we supporting our endpoint?
@@ -38,24 +37,21 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
             endpoint->pipeType.physicalType == pipeType.physicalType) {
             // Since the log/phy names are the same, we know this is a python
             // endpoint
-            auto &pythonEndpoint =
-                static_cast<IPythonEndpointBase &>(*endpoint);
+            auto &pythonEndpoint = static_cast<IPythonEndpointBase &>(*endpoint);
 
             // Yes we are, so use the endpoints loaded module
             m_pyModule = pythonEndpoint.m_pyModule;
             m_pyEndpoint = pythonEndpoint.m_pyEndpoint;
         } else {
             // Get our service definition
-            auto service =
-                IServices::getServiceDefinition(pipeType.logicalType);
+            auto service = IServices::getServiceDefinition(pipeType.logicalType);
             if (!service) return service.ccode();
             const auto &serviceDef = **service;
 
             // Determine the module to load from serviceDef.nodePath, if
             // specified, or from pipeType.logicalType - otherwise
-            auto servicePath = serviceDef.nodePath
-                                   ? static_cast<TextView>(serviceDef.nodePath)
-                                   : static_cast<TextView>(pipeType.logicalType);
+            auto servicePath = serviceDef.nodePath ? static_cast<TextView>(serviceDef.nodePath)
+                                                   : static_cast<TextView>(pipeType.logicalType);
 
             // Load the module
             auto pyModule = python::loadModule(servicePath, true);
@@ -74,15 +70,13 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
 
             // Check it
             if (!py::hasattr(pyUtilModule, "IEndpointBase"))
-                return APERR(Ec::InvalidModule,
-                             "The IEndpointBase template is missing");
+                return APERR(Ec::InvalidModule, "The IEndpointBase template is missing");
 
             // Create the wrapper endpoint
             m_pyEndpoint = pyUtilModule.attr("IEndpointBase")();
 
             // Save the physical endpoint into the endpoint key
-            m_pyEndpoint.attr("endpoint") =
-                py::cast(static_cast<IServiceEndpoint *>(endpoint.get()));
+            m_pyEndpoint.attr("endpoint") = py::cast(static_cast<IServiceEndpoint *>(endpoint.get()));
         }
 
         // If we have an IGlobal class, it is optional, create
@@ -112,9 +106,8 @@ IPythonGlobalBase::IPythonGlobalBase(const FactoryArgs &args) noexcept
 ///		itself, not our allocations. We will also make sure our python
 ///		ptrs are clean up properly
 //-------------------------------------------------------------------------
-IPythonGlobalBase::~IPythonGlobalBase() noexcept {
-    // Clean up python side
-    _block(){python::LockPython lock;
+IPythonGlobalBase::~IPythonGlobalBase() noexcept {// Clean up python side
+                                                  _block(){python::LockPython lock;
 
 m_pyEndpoint = {};
 m_pyModule = {};
@@ -136,8 +129,7 @@ Error IPythonGlobalBase::beginFilterGlobal() noexcept {
     // Begin the instance filter
     auto python = localfcn()->Error {
         // If we have an end function
-        if (m_pyGlobal && py::hasattr(m_pyGlobal, "beginGlobal"))
-            m_pyGlobal.attr("beginGlobal")();
+        if (m_pyGlobal && py::hasattr(m_pyGlobal, "beginGlobal")) m_pyGlobal.attr("beginGlobal")();
         return {};
     };
 
@@ -159,8 +151,7 @@ Error IPythonGlobalBase::endFilterGlobal() noexcept {
     // End the instance filter
     const auto python = localfcn()->Error {
         // If we have an end function
-        if (m_pyGlobal && py::hasattr(m_pyGlobal, "endGlobal"))
-            m_pyGlobal.attr("endGlobal")();
+        if (m_pyGlobal && py::hasattr(m_pyGlobal, "endGlobal")) m_pyGlobal.attr("endGlobal")();
 
         // Release the endpoint, the global and the module
         m_pyEndpoint = {};
@@ -182,8 +173,7 @@ Error IPythonGlobalBase::validateConfig() noexcept {
     const auto python = localfcn()->Error {
         // If we have an IGlobal
         if (m_pyGlobal) {
-            if (py::hasattr(m_pyGlobal, "validateConfig"))
-                m_pyGlobal.attr("validateConfig")();
+            if (py::hasattr(m_pyGlobal, "validateConfig")) m_pyGlobal.attr("validateConfig")();
         }
         return {};
     };

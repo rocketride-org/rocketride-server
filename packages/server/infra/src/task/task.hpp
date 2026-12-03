@@ -84,14 +84,12 @@ void deinit() noexcept;
 //-------------------------------------------------------------------------
 // Default _tsbo flags
 //-------------------------------------------------------------------------
-inline constexpr auto DefFormatFlags =
-    Format::NOFAIL | Format::APPEND | Format::DOUBLE_DELIMOK;
+inline constexpr auto DefFormatFlags = Format::NOFAIL | Format::APPEND | Format::DOUBLE_DELIMOK;
 
 //-------------------------------------------------------------------------
 // Default _tsbo options
 //-------------------------------------------------------------------------
-static inline FormatOptions defFormatOptions(
-    uint32_t additionalFlags = {}) noexcept {
+static inline FormatOptions defFormatOptions(uint32_t additionalFlags = {}) noexcept {
     return {DefFormatFlags | additionalFlags, 0, '*'};
 }
 }  // namespace rocketride::task

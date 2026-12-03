@@ -45,8 +45,8 @@ public:
     }
 
     // Starts the thread count requested, assigns each a queue
-    Error start(Location location, TextView namePrefix, uint32_t threadCount,
-                size_t queueDepth, CallbackType &&callback) noexcept {
+    Error start(Location location, TextView namePrefix, uint32_t threadCount, size_t queueDepth,
+                CallbackType &&callback) noexcept {
         // Stop if we are already started
         stop();
 
@@ -66,8 +66,7 @@ public:
 
         // Now start them
         for (auto &thread : m_threads) {
-            if (auto ccode = thread.start())
-                return APERRT(ccode, "Failed to start thread for", namePrefix);
+            if (auto ccode = thread.start()) return APERRT(ccode, "Failed to start thread for", namePrefix);
         }
 
         // Abort the fail safe
@@ -110,9 +109,7 @@ public:
             // If this is the end, join on the threads
             for (auto &thread : m_threads) {
                 if (auto joinCode = thread.join())
-                    ccode = APERRT(joinCode, "Failed to join on thread",
-                                   thread.name()) ||
-                            ccode;
+                    ccode = APERRT(joinCode, "Failed to join on thread", thread.name()) || ccode;
             }
 
             // Clear the thread list
@@ -125,8 +122,7 @@ public:
             // indicates the threads are doing no work (but we'll still wake up
             // if someone sets the global cancel flag ala sleepCheck)
             while (Parent::popWaitCount() != m_threads.size()) {
-                if (auto ccode = async::sleepCheck(_location, .5s))
-                    return ccode;
+                if (auto ccode = async::sleepCheck(_location, .5s)) return ccode;
             }
         }
 

@@ -37,7 +37,6 @@ Options &Options::get() noexcept {
     return options;
 }
 
-
 // Exit quickly without deconstructing globals
 void quickExit(int code) noexcept {
 #if ROCKETRIDE_PLAT_MAC
@@ -64,18 +63,14 @@ const char **argv() noexcept { return cmdline().argv(); }
 const std::vector<Text> &args() noexcept { return cmdline().args(); }
 
 // Returns the absolute path to the application executable
-file::Path execPath(bool stripExec) noexcept {
-    return cmdline().execPath(stripExec);
-}
+file::Path execPath(bool stripExec) noexcept { return cmdline().execPath(stripExec); }
 
 // Returns the project root if we're running from a dev build,
 // otherwise returns an empty path
 const file::Path &projectDir() noexcept {
-    static auto s_projectDir = [&]()->file::Path {
+    static auto s_projectDir = [&]() -> file::Path {
         auto execDir = execPath(true);
-        if (execDir.count() < 2
-                || execDir[execDir.count() - 2] != "dist"
-                || execDir[execDir.count() - 1] != "server")
+        if (execDir.count() < 2 || execDir[execDir.count() - 2] != "dist" || execDir[execDir.count() - 1] != "server")
             return {};
 
         auto projectDir = (execDir / ".." / "..").resolve();

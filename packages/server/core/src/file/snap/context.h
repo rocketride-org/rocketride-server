@@ -47,11 +47,11 @@ struct Context {
     // Snapshot info from the context may be exported out to json and
     // loaded back, this is how we share persistent snapshots across
     // engine instances
-    void __toJson(json::Value& val) const noexcept;
-    static Error __fromJson(Context& Ctx, const json::Value& val) noexcept;
+    void __toJson(json::Value &val) const noexcept;
+    static Error __fromJson(Context &Ctx, const json::Value &val) noexcept;
 
     template <typename Buffer>
-    auto __toString(Buffer& buff) const noexcept {
+    auto __toString(Buffer &buff) const noexcept {
         return _tsbo(buff, {0, 0, '\n'}, snaps);
     }
 };

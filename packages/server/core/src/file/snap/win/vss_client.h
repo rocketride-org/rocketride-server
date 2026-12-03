@@ -33,19 +33,17 @@ public:
 
     VssClient() noexcept = default;
 
-    VssClient(const VssClient&) = delete;
-    VssClient& operator=(const VssClient&) = delete;
+    VssClient(const VssClient &) = delete;
+    VssClient &operator=(const VssClient &) = delete;
 
-    VssClient(VssClient&& client) noexcept { move(std::move(client)); }
+    VssClient(VssClient &&client) noexcept { move(std::move(client)); }
 
-    decltype(auto) operator=(VssClient&& client) noexcept {
-        return move(std::move(client));
-    }
+    decltype(auto) operator=(VssClient &&client) noexcept { return move(std::move(client)); }
 
     ~VssClient() noexcept;
     Error init(bool persist) noexcept;
     Error startSnapset() noexcept;
-    Error add(const file::Path& vol) noexcept;
+    Error add(const file::Path &vol) noexcept;
     Error doSnapshot() noexcept;
     ErrorOr<PathMap> list() const noexcept;
     Error destroy() noexcept;
@@ -60,10 +58,10 @@ public:
 
     auto attached() const noexcept { return m_setId.has_value(); }
 
-    static Error destroy(const SnapMap& snaps) noexcept;
+    static Error destroy(const SnapMap &snaps) noexcept;
 
 private:
-    VssClient& move(VssClient&& client) noexcept {
+    VssClient &move(VssClient &&client) noexcept {
         if (&client == this) return *this;
         m_type = std::exchange(client.m_type, {});
         m_backup = std::move(client.m_backup);

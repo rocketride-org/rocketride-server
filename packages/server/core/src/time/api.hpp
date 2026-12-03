@@ -37,8 +37,7 @@ inline auto now() noexcept {
     else {
         // Cap the system clock as second granularity so our comparisons don't
         // incorrectly compare
-        return Clock::System::from_time_t(
-            Clock::System::to_time_t(Clock::System::now()));
+        return Clock::System::from_time_t(Clock::System::to_time_t(Clock::System::now()));
     }
 }
 
@@ -56,10 +55,8 @@ inline T nowSystem() noexcept {
 template <typename T>
 inline T nowLocal() noexcept {
     auto utc = nowSystem();
-    auto sinceEpoch =
-        time::Duration(utc.time_since_epoch()) - localZoneOffset();
-    auto sysStamp = Clock::System::from_time_t(
-        sinceEpoch.template as<time::seconds>().count());
+    auto sinceEpoch = time::Duration(utc.time_since_epoch()) - localZoneOffset();
+    auto sysStamp = Clock::System::from_time_t(sinceEpoch.template as<time::seconds>().count());
     if constexpr (traits::IsSameTypeV<T, SystemStamp>)
         return sysStamp;
     else
@@ -69,9 +66,7 @@ inline T nowLocal() noexcept {
 // Returns a time point using a high precision clock, which amounts to
 // nanoseconds since epoch, this is the time point to use for timing
 // operations
-inline PreciseStamp nowPrecise() noexcept {
-    return now<Clock::Type::PRECISE>();
-}
+inline PreciseStamp nowPrecise() noexcept { return now<Clock::Type::PRECISE>(); }
 
 // Converts a stamp to a time_t, seconds since epoch. Since time_t is just
 // defined as a integral type its best not to use it in templates implicitly

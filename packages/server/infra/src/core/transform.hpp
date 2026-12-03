@@ -25,8 +25,7 @@
 
 namespace rocketride {
 
-inline void __transform(const file::StatInfo &fsInfo,
-                        ComponentInfo &info) noexcept {
+inline void __transform(const file::StatInfo &fsInfo, ComponentInfo &info) noexcept {
     info.modifyTime = fsInfo.modifyTime;
     info.accessTime = fsInfo.accessTime;
     info.changeTime = fsInfo.changeTime;
@@ -43,8 +42,6 @@ inline auto __transform(const file::StatInfo &fs, StatInfo &prov) noexcept {
     prov.id = _tso(Format::HEX, fs.volumeId, ":", fs.inode);
 }
 
-inline auto __transform(const StatInfo &prov, file::StatInfo &fs) noexcept {
-    fs = _fj<file::StatInfo>(prov.internal);
-}
+inline auto __transform(const StatInfo &prov, file::StatInfo &fs) noexcept { fs = _fj<file::StatInfo>(prov.internal); }
 
 }  // namespace rocketride

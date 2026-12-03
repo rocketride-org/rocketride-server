@@ -215,8 +215,7 @@ public:
     void operator()(const TextView value) {
         auto hash = _fsc<crypto::Sha512Hash>(value);
         if (!hash) {
-            LOG(Always, "Warning: Invalid componentId hash detected", value,
-                "; skipping assignment of compononentId");
+            LOG(Always, "Warning: Invalid componentId hash detected", value, "; skipping assignment of compononentId");
             return;
         }
         Parent::operator()(std::move(*hash));
@@ -255,9 +254,7 @@ public:
     ///	@param[in]	value
     ///		The direct value
     //-----------------------------------------------------------------
-    void set(const json::Value &value) noexcept {
-        static_cast<json::Value &>(*this) = value;
-    }
+    void set(const json::Value &value) noexcept { static_cast<json::Value &>(*this) = value; }
 
     //-----------------------------------------------------------------
     ///	@details
@@ -265,9 +262,7 @@ public:
     ///	@param[in]	value
     ///		The direct value
     //-----------------------------------------------------------------
-    void set(json::Value &&value) noexcept {
-        static_cast<json::Value &>(*this) = std::move(value);
-    }
+    void set(json::Value &&value) noexcept { static_cast<json::Value &>(*this) = std::move(value); }
 
     //-----------------------------------------------------------------
     ///	@details
@@ -381,8 +376,7 @@ public:
     ///		The direct value
     //-----------------------------------------------------------------
     void set(Text::CharacterType value) noexcept {
-        if (value != ENTRY_OPERATION::ADD && value != ENTRY_OPERATION::MODIFY &&
-            value != ENTRY_OPERATION::REMOVE) {
+        if (value != ENTRY_OPERATION::ADD && value != ENTRY_OPERATION::MODIFY && value != ENTRY_OPERATION::REMOVE) {
             LOG(Error, "Unknown entry operation", value);
             return;
         }
@@ -514,9 +508,7 @@ public:
 
     Text fileName() const noexcept { return url().fileName(); }
     Text path() const noexcept { return (TextView)url().path(); }
-    Text uniquePath() const noexcept {
-        return uniqueUrl ? (TextView)uniqueUrl().path() : "";
-    }
+    Text uniquePath() const noexcept { return uniqueUrl ? (TextView)uniqueUrl().path() : ""; }
 
     //-----------------------------------------------------------------
     /// @details
@@ -595,8 +587,7 @@ public:
         version.reset();
         flags.reset();
         // iflags.reset(); // App controls that iFlags.
-        iflags(iflags() &
-               ~IFLAGS::DELETED);  // At the moment we can reset only this bit
+        iflags(iflags() & ~IFLAGS::DELETED);  // At the moment we can reset only this bit
         attrib.reset();
         size.reset();
         storeSize.reset();
@@ -633,9 +624,7 @@ public:
     ///	@param[in]	allFields
     ///		Read all fields (used for reading output pipes)
     //-----------------------------------------------------------------
-    static ErrorOr<Entry> makeEntry(const Url &parentUrl,
-                                    const json::Value &val,
-                                    bool allFields = false) noexcept {
+    static ErrorOr<Entry> makeEntry(const Url &parentUrl, const json::Value &val, bool allFields = false) noexcept {
         // Get the name
         Text name;
         if (auto value = val.getKey("name")) name = value->asString();
@@ -659,14 +648,12 @@ public:
         if (caps & Url::PROTOCOL_CAPS::SYNC) {
             // Get the parent unique url
             Url parentUniqueUrl;
-            if (auto value = parentUrl.lookup("unique"))
-                parentUniqueUrl = value;
+            if (auto value = parentUrl.lookup("unique")) parentUniqueUrl = value;
 
             if (parentUniqueUrl.fullpath()) {
                 // Get the unique name
                 Text uniqueName;
-                if (auto value = val.getKey("uniqueName"))
-                    uniqueName = value->asString();
+                if (auto value = val.getKey("uniqueName")) uniqueName = value->asString();
 
                 // Get the unique url
                 Url uniqueUrl{std::move(parentUniqueUrl / uniqueName)};
@@ -695,8 +682,7 @@ public:
     ///	@param[in]	allFields
     ///		Read all fields (used for reading output pipes)
     //-----------------------------------------------------------------
-    static Error __fromJson(Entry &entry, const json::Value &val,
-                            bool allFields) noexcept {
+    static Error __fromJson(Entry &entry, const json::Value &val, bool allFields) noexcept {
         // Get the caps of the protocol
         uint32_t caps = 0;
         if (auto ccode = Url::getCaps(entry.url(), caps)) return ccode;
@@ -704,72 +690,47 @@ public:
         if (auto value = val.getKey("name")) entry.name(value->asString());
 
         if (caps & Url::PROTOCOL_CAPS::SYNC) {
-            if (auto value = val.getKey("operation"))
-                entry.operation(value->asString());
+            if (auto value = val.getKey("operation")) entry.operation(value->asString());
             if (auto value = val.getKey("syncScanType"))
                 entry.syncScanType(_fs<Entry::SyncScanType>(value->asString()));
-            if (auto value = val.getKey("changeKey"))
-                entry.changeKey(value->asString());
-            if (auto value = val.getKey("uniqueName"))
-                entry.uniqueName(value->asString());
-            if (auto value = val.getKey("parentUniqueName"))
-                entry.parentUniqueName(value->asString());
+            if (auto value = val.getKey("changeKey")) entry.changeKey(value->asString());
+            if (auto value = val.getKey("uniqueName")) entry.uniqueName(value->asString());
+            if (auto value = val.getKey("parentUniqueName")) entry.parentUniqueName(value->asString());
         }
 
-        if (auto value = val.getKey("objectId"))
-            entry.objectId(value->asString());
-        if (auto value = val.getKey("parentId"))
-            entry.parentId(value->asString());
-        if (auto value = val.getKey("instanceId"))
-            entry.instanceId(value->asUInt64());
+        if (auto value = val.getKey("objectId")) entry.objectId(value->asString());
+        if (auto value = val.getKey("parentId")) entry.parentId(value->asString());
+        if (auto value = val.getKey("instanceId")) entry.instanceId(value->asUInt64());
         if (auto value = val.getKey("version")) entry.version(value->asUInt());
         if (auto value = val.getKey("flags")) entry.flags(value->asUInt());
         if (auto value = val.getKey("iFlags")) entry.iflags(value->asUInt());
         if (auto value = val.getKey("attrib")) entry.attrib(value->asUInt());
         if (auto value = val.getKey("size")) entry.size(value->asUInt64());
-        if (auto value = val.getKey("storeSize"))
-            entry.storeSize(value->asUInt64());
-        if (auto value = val.getKey("wordBatchId"))
-            entry.wordBatchId(value->asUInt64());
-        if (auto value = val.getKey("vectorBatchId"))
-            entry.vectorBatchId(value->asUInt64());
-        if (auto value = val.getKey("serviceId"))
-            entry.serviceId(value->asUInt());
+        if (auto value = val.getKey("storeSize")) entry.storeSize(value->asUInt64());
+        if (auto value = val.getKey("wordBatchId")) entry.wordBatchId(value->asUInt64());
+        if (auto value = val.getKey("vectorBatchId")) entry.vectorBatchId(value->asUInt64());
+        if (auto value = val.getKey("serviceId")) entry.serviceId(value->asUInt());
         if (auto value = val.getKey("keyId")) entry.keyId(value->asString());
-        if (auto value = val.getKey("createTime"))
-            entry.createTime(value->asUInt64());
-        if (auto value = val.getKey("changeTime"))
-            entry.changeTime(value->asUInt64());
-        if (auto value = val.getKey("modifyTime"))
-            entry.modifyTime(value->asUInt64());
-        if (auto value = val.getKey("accessTime"))
-            entry.accessTime(value->asUInt64());
-        if (auto value = val.getKey("classificationId"))
-            entry.classificationId(value->asUInt());
-        if (auto value = val.getKey("componentId"))
-            entry.componentId(value->asString());
+        if (auto value = val.getKey("createTime")) entry.createTime(value->asUInt64());
+        if (auto value = val.getKey("changeTime")) entry.changeTime(value->asUInt64());
+        if (auto value = val.getKey("modifyTime")) entry.modifyTime(value->asUInt64());
+        if (auto value = val.getKey("accessTime")) entry.accessTime(value->asUInt64());
+        if (auto value = val.getKey("classificationId")) entry.classificationId(value->asUInt());
+        if (auto value = val.getKey("componentId")) entry.componentId(value->asString());
         if (auto value = val.getKey("metadata")) entry.metadata(*value);
-        if (auto value = val.getKey("tagSetId"))
-            entry.tagSetId(value->asUInt64());
-        if (auto value = val.getKey("permissionId"))
-            entry.permissionId(value->asUInt());
+        if (auto value = val.getKey("tagSetId")) entry.tagSetId(value->asUInt64());
+        if (auto value = val.getKey("permissionId")) entry.permissionId(value->asUInt());
         if (auto value = val.getKey("objectTags")) entry.objectTags(*value);
         if (auto value = val.getKey("instanceTags")) entry.instanceTags(*value);
-        if (auto value = val.getKey("isContainer"))
-            entry.isContainer(value->asBool());
+        if (auto value = val.getKey("isContainer")) entry.isContainer(value->asBool());
 
         // These are not normally passed
         if (allFields) {
-            if (auto value = val.getKey("classifications"))
-                entry.classifications(*value);
-            if (auto value = val.getKey("docCreator"))
-                entry.docCreator(value->asString());
-            if (auto value = val.getKey("docModifier"))
-                entry.docModifier(value->asString());
-            if (auto value = val.getKey("docCreateTime"))
-                entry.docCreateTime(value->asUInt64());
-            if (auto value = val.getKey("docModifyTime"))
-                entry.docModifyTime(value->asUInt64());
+            if (auto value = val.getKey("classifications")) entry.classifications(*value);
+            if (auto value = val.getKey("docCreator")) entry.docCreator(value->asString());
+            if (auto value = val.getKey("docModifier")) entry.docModifier(value->asString());
+            if (auto value = val.getKey("docCreateTime")) entry.docCreateTime(value->asUInt64());
+            if (auto value = val.getKey("docModifyTime")) entry.docModifyTime(value->asUInt64());
         }
 
         return {};
@@ -811,14 +772,10 @@ public:
         if (serviceId) val["serviceId"] = serviceId();
         if (keyId) val["keyId"] = keyId();
 #ifdef ROCKETRIDE_PLAT_MAC
-        if (createTime)
-            val["createTime"] = static_cast<unsigned long>(createTime());
-        if (changeTime)
-            val["changeTime"] = static_cast<unsigned long>(changeTime());
-        if (modifyTime)
-            val["modifyTime"] = static_cast<unsigned long>(modifyTime());
-        if (accessTime)
-            val["accessTime"] = static_cast<unsigned long>(accessTime());
+        if (createTime) val["createTime"] = static_cast<unsigned long>(createTime());
+        if (changeTime) val["changeTime"] = static_cast<unsigned long>(changeTime());
+        if (modifyTime) val["modifyTime"] = static_cast<unsigned long>(modifyTime());
+        if (accessTime) val["accessTime"] = static_cast<unsigned long>(accessTime());
 #else
         if (createTime) val["createTime"] = createTime();
         if (changeTime) val["changeTime"] = changeTime();
@@ -835,10 +792,8 @@ public:
         if (docCreator) val["docCreator"] = docCreator();
         if (docModifier) val["docModifier"] = docModifier();
 #ifdef ROCKETRIDE_PLAT_MAC
-        if (docCreateTime)
-            val["docCreateTime"] = static_cast<unsigned long>(docCreateTime());
-        if (docModifyTime)
-            val["docModifyTime"] = static_cast<unsigned long>(docModifyTime());
+        if (docCreateTime) val["docCreateTime"] = static_cast<unsigned long>(docCreateTime());
+        if (docModifyTime) val["docModifyTime"] = static_cast<unsigned long>(docModifyTime());
 #else
         if (docCreateTime) val["docCreateTime"] = docCreateTime();
         if (docModifyTime) val["docModifyTime"] = docModifyTime();

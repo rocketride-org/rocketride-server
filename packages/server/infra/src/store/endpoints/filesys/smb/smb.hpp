@@ -107,9 +107,7 @@ public:
                 break;
             }
 
-            if (*type == "smb")
-                permissions.setSystemName(
-                    endpoint->config.shareConfig.getSystemName());
+            if (*type == "smb") permissions.setSystemName(endpoint->config.shareConfig.getSystemName());
 
         } while (false);
     }
@@ -145,16 +143,12 @@ public:
         }
 
         if (username->second.type == idPermissionType::USER) {
-            UserRecord userRecord{.id = idStr,
-                                  .local = false,
-                                  .authority = username->second.authority,
-                                  .name = username->second.name};
+            UserRecord userRecord{
+                .id = idStr, .local = false, .authority = username->second.authority, .name = username->second.name};
             m_endpoint.permissionInfo.add(userRecord);
         } else {
-            GroupRecord group{.id = idStr,
-                              .local = false,
-                              .authority = username->second.authority,
-                              .name = username->second.name};
+            GroupRecord group{
+                .id = idStr, .local = false, .authority = username->second.authority, .name = username->second.name};
             m_endpoint.permissionInfo.add(group);
         }
 
@@ -173,31 +167,25 @@ public:
     /// @returns
     ///     Permissions for the filePath
     //-----------------------------------------------------------------
-    ErrorOr<perms::PermissionSet> getPermissions(Text serverName,
-                                                 Text shareName,
-                                                 Text filePath) {
+    ErrorOr<perms::PermissionSet> getPermissions(Text serverName, Text shareName, Text filePath) {
         using namespace rocketride::smb::perms;
         PermissionSet permSet;
-        auto ccode = file::smb::client().getAcl(
-            m_endpoint.m_names, serverName, shareName, filePath);
+        auto ccode = file::smb::client().getAcl(m_endpoint.m_names, serverName, shareName, filePath);
         if (ccode.hasCcode()) {
-            return MONERR(warning, Ec::Warning, "Could not get permissions",
-                          filePath, ccode.ccode());
+            return MONERR(warning, Ec::Warning, "Could not get permissions", filePath, ccode.ccode());
         }
 
         struct sec_descriptor sd = ccode.value();
         permSet.ownerId = sd.ownerId;
         auto ownerDcl = sd.findId(sd.ownerId);
         if (auto rights = makeRights_smb(ownerDcl.mask, ownerDcl.type)) {
-            permSet.perms.insert(
-                Permission{.principalId = sd.ownerId, .rights = rights});
+            permSet.perms.insert(Permission{.principalId = sd.ownerId, .rights = rights});
         }
 
         // add permissions for dcls
         for (auto &d : sd.dcls) {
             if (auto rights = makeRights_smb(d.mask, d.type)) {
-                auto value =
-                    Permission{.principalId = d.ownerId, .rights = rights};
+                auto value = Permission{.principalId = d.ownerId, .rights = rights};
 
                 int foundRights = false;
                 auto permValue = permSet.perms.begin();
@@ -214,18 +202,13 @@ public:
                 // update the permissions if added
                 if (foundRights) {
                     Rights rightsValue = permValue->rights;
-                    if (!rightsValue.canRead.has_value())
-                        rightsValue.canRead = value.rights.canRead;
-                    if (!rightsValue.canWrite.has_value())
-                        rightsValue.canWrite = value.rights.canWrite;
-                    if (!rightsValue.canExecute.has_value())
-                        rightsValue.canExecute = value.rights.canExecute;
+                    if (!rightsValue.canRead.has_value()) rightsValue.canRead = value.rights.canRead;
+                    if (!rightsValue.canWrite.has_value()) rightsValue.canWrite = value.rights.canWrite;
+                    if (!rightsValue.canExecute.has_value()) rightsValue.canExecute = value.rights.canExecute;
 
                     Text principalId = permValue->principalId;
                     permValue = permSet.perms.erase(permValue);
-                    permSet.perms.insert(
-                        perms::Permission{.principalId = _ts(principalId),
-                                          .rights = rightsValue});
+                    permSet.perms.insert(perms::Permission{.principalId = _ts(principalId), .rights = rightsValue});
                 } else {
                     permSet.perms.insert(value);
                 }
@@ -244,8 +227,7 @@ public:
     /// @returns
     ///     effective permissions
     //-----------------------------------------------------------------
-    virtual Error getEffectivePermissions(
-        Entry &entry, perms::PermissionSet &permSet) noexcept {
+    virtual Error getEffectivePermissions(Entry &entry, perms::PermissionSet &permSet) noexcept {
         using namespace rocketride::smb::perms;
         // Get the path from entry
         Path path = entry.path();
@@ -311,31 +293,25 @@ public:
                     }
 
                     // Retrieve permissions from server if not cached
-                    auto ccode =
-                        getPermissions(servername, sharename, parentPath);
+                    auto ccode = getPermissions(servername, sharename, parentPath);
                     if (ccode.hasCcode()) {
-                        return MONERR(warning, Ec::Warning,
-                                      "Could not get permissions");
+                        return MONERR(warning, Ec::Warning, "Could not get permissions");
                     }
                     parentPermSet = ccode.value();
 
                     // cache permissions
                     lock.lock();
-                    m_endpoint.m_parentPermissions.emplace(parentPath,
-                                                           parentPermSet);
+                    m_endpoint.m_parentPermissions.emplace(parentPath, parentPermSet);
                 }
             }
 
             bool executeOther = true;
             // check for "Other" execute permission on parent
-            auto otherParentPerms = std::find_if(
-                parentPermSet.perms.begin(), parentPermSet.perms.end(),
-                [](const perms::Permission val) {
-                    return val.principalId == perms::WORLD_SID;
-                });
+            auto otherParentPerms =
+                std::find_if(parentPermSet.perms.begin(), parentPermSet.perms.end(),
+                             [](const perms::Permission val) { return val.principalId == perms::WORLD_SID; });
             if (otherParentPerms != parentPermSet.perms.end()) {
-                executeOther =
-                    otherParentPerms->rights.canExecute.value_or(false);
+                executeOther = otherParentPerms->rights.canExecute.value_or(false);
             } else
                 executeOther = false;
 
@@ -373,17 +349,14 @@ public:
                 }
 
                 if (changeValue) {
-                    perms::Rights rights{.canRead = false,
-                                         .canWrite = false,
-                                         .canExecute = false};
+                    perms::Rights rights{.canRead = false, .canWrite = false, .canExecute = false};
 
                     Text principalId = entryPermValue->principalId;
                     // erase the permission and add a new permissions
                     entryPermValue = permSet.perms.erase(entryPermValue);
 
                     // add new permissions
-                    permSet.perms.insert(perms::Permission{
-                        .principalId = _ts(principalId), .rights = rights});
+                    permSet.perms.insert(perms::Permission{.principalId = _ts(principalId), .rights = rights});
                 } else
                     entryPermValue++;
             }
@@ -431,8 +404,7 @@ public:
         PermissionSet permSet;
         auto ccode = getPermissions(servername, sharename, filePath);
         if (ccode.hasCcode()) {
-            return MONERR(warning, Ec::Warning, "Could not get permissions",
-                          filePath, ccode.ccode());
+            return MONERR(warning, Ec::Warning, "Could not get permissions", filePath, ccode.ccode());
         }
 
         permSet = ccode.value();
@@ -440,8 +412,7 @@ public:
         // Treat a file as failed if we weren't able to determine owner or
         // rights
         if (permSet.empty()) {
-            APERRT(Ec::NoPermissions, "No mappable rights found for file",
-                   entry);
+            APERRT(Ec::NoPermissions, "No mappable rights found for file", entry);
             return {};
         }
 
@@ -472,8 +443,7 @@ public:
         // continue processing even if `mapId` returns an error
         for (const auto &permSet : permsList) {
             Error ccode = mapId(permSet.ownerId, mappedIds);
-            for (const auto &perm : permSet.perms)
-                ccode = mapId(perm.principalId, mappedIds);
+            for (const auto &perm : permSet.perms) ccode = mapId(perm.principalId, mappedIds);
         }
 
         return endpoint->outputPermissions();
@@ -513,8 +483,7 @@ public:
     virtual Error validateConfig(bool syntaxOnly) noexcept override;
 
 private:
-    virtual Error validatePaths(json::Value &service, TextView sectionName,
-                                bool checkEmpty) noexcept;
+    virtual Error validatePaths(json::Value &service, TextView sectionName, bool checkEmpty) noexcept;
 
 private:
     //-----------------------------------------------------------------

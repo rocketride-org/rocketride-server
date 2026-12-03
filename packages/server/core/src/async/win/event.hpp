@@ -44,21 +44,18 @@ namespace rocketride::async {
 class Event {
 public:
     explicit Event(bool manualReset = false) noexcept {
-        m_handle =
-            ::CreateEventA(nullptr, manualReset ? TRUE : FALSE, FALSE, nullptr);
+        m_handle = ::CreateEventA(nullptr, manualReset ? TRUE : FALSE, FALSE, nullptr);
     }
 
     ~Event() noexcept { ::CloseHandle(m_handle); }
 
     Error set() noexcept {
-        if (!::SetEvent(m_handle))
-            return APERR(::GetLastError(), "failed to set event");
+        if (!::SetEvent(m_handle)) return APERR(::GetLastError(), "failed to set event");
         return {};
     }
 
     Error reset() noexcept {
-        if (!::ResetEvent(m_handle))
-            return APERR(::GetLastError(), "failed to reset event");
+        if (!::ResetEvent(m_handle)) return APERR(::GetLastError(), "failed to reset event");
         return {};
     }
 
@@ -75,8 +72,7 @@ public:
             case WAIT_FAILED:
                 return APERR(::GetLastError(), "wait failed");
             default:
-                return APERR(Ec::Unexpected,
-                             "wait failed with unexpected result", res);
+                return APERR(Ec::Unexpected, "wait failed with unexpected result", res);
         }
     }
 
@@ -94,18 +90,15 @@ public:
             case WAIT_FAILED:
                 return APERR(::GetLastError(), "wait failed");
             default:
-                return APERR(Ec::Unexpected,
-                             "wait failed with unexpected result", res);
+                return APERR(Ec::Unexpected, "wait failed with unexpected result", res);
         }
     }
 
-    static ErrorOr<size_t> waitAny(
-        std::initializer_list<std::reference_wrapper<Event>> events) noexcept {
+    static ErrorOr<size_t> waitAny(std::initializer_list<std::reference_wrapper<Event>> events) noexcept {
         return waitMany(events, false);
     }
 
-    static ErrorOr<size_t> waitAll(
-        std::initializer_list<std::reference_wrapper<Event>> events) noexcept {
+    static ErrorOr<size_t> waitAll(std::initializer_list<std::reference_wrapper<Event>> events) noexcept {
         return waitMany(events, true);
     }
 
@@ -115,17 +108,13 @@ private:
 
     static ErrorOr<size_t> waitMany(std::initializer_list<std::reference_wrapper<Event>> events,
                                     bool waitAll) noexcept {
-        if (!events.size())
-            return APERR(Ec::InvalidParam, "require at least 1 event");
+        if (!events.size()) return APERR(Ec::InvalidParam, "require at least 1 event");
 
-        auto handles =
-            static_cast<HANDLE *>(::_alloca(sizeof(HANDLE) * events.size()));
-        std::transform(events.begin(), events.end(), handles,
-                       [](Event &e) { return e.m_handle; });
+        auto handles = static_cast<HANDLE *>(::_alloca(sizeof(HANDLE) * events.size()));
+        std::transform(events.begin(), events.end(), handles, [](Event &e) { return e.m_handle; });
 
         DWORD res =
-            ::WaitForMultipleObjects(static_cast<DWORD>(events.size()), handles,
-                                     waitAll ? TRUE : FALSE, INFINITE);
+            ::WaitForMultipleObjects(static_cast<DWORD>(events.size()), handles, waitAll ? TRUE : FALSE, INFINITE);
 
         if (WAIT_OBJECT_0 <= res && res < WAIT_OBJECT_0 + events.size())
             return static_cast<size_t>(res - WAIT_OBJECT_0);
@@ -135,8 +124,7 @@ private:
         if (res == WAIT_FAILED)
             return APERR(::GetLastError(), "wait failed");
         else
-            return APERR(Ec::Unexpected, "wait failed with unexpected result",
-                         res);
+            return APERR(Ec::Unexpected, "wait failed with unexpected result", res);
     }
 
     ::HANDLE m_handle = nullptr;

@@ -32,8 +32,7 @@ TEST_CASE("file::sizeOnDisk") {
 
     // getSizeOnDisk should fail for directories
     auto stats = *file::stat(testRoot);
-    REQUIRE_THROWS(*file::getSizeOnDisk(testRoot, stats.size,
-                                        stats.plat.dwFileAttributes));
+    REQUIRE_THROWS(*file::getSizeOnDisk(testRoot, stats.size, stats.plat.dwFileAttributes));
 
     // Create an empty file
     const auto path = testRoot / "sizeOnDisk.dat";
@@ -42,8 +41,7 @@ TEST_CASE("file::sizeOnDisk") {
 
     // getSizeOnDisk should return 0 for empty files
     stats = *file::stat(path);
-    auto sizeOnDisk =
-        *file::getSizeOnDisk(path, stats.size, stats.plat.dwFileAttributes);
+    auto sizeOnDisk = *file::getSizeOnDisk(path, stats.size, stats.plat.dwFileAttributes);
     REQUIRE(sizeOnDisk == 0);
 
     // Write a few bytes
@@ -57,8 +55,7 @@ TEST_CASE("file::sizeOnDisk") {
     REQUIRE(stats.sizeOnDisk);
 
     // Verify that the size on disk is the size of a single disk cluster
-    sizeOnDisk =
-        *file::getSizeOnDisk(path, stats.size, stats.plat.dwFileAttributes);
+    sizeOnDisk = *file::getSizeOnDisk(path, stats.size, stats.plat.dwFileAttributes);
     REQUIRE(sizeOnDisk == diskClusterSize);
 
     // Verify that the calculated size on disk matches what was returned from

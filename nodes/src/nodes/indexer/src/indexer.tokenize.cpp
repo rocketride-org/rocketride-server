@@ -35,9 +35,7 @@ namespace rocketride::store::filter::indexer {
 ///	@details
 ///		Get the capacity of our buffer
 //-----------------------------------------------------------------
-size_t IFilterInstance::Tokenize::capacity() const noexcept {
-    return UnicodeBufferChars - m_unicodeBufferLength;
-}
+size_t IFilterInstance::Tokenize::capacity() const noexcept { return UnicodeBufferChars - m_unicodeBufferLength; }
 
 //-----------------------------------------------------------------
 /// @details
@@ -104,10 +102,8 @@ Error IFilterInstance::Tokenize::parseText(Utf16View text) noexcept {
     if (!lastWord.empty()) {
         // Check if the word is both smaller than the max indexable word and
         // will fit in our buffer
-        if (lastWord.length() <= tokenizer->MaxWordSize &&
-            lastWord.length() < UnicodeBufferChars) {
-            std::memcpy(m_unicodeBuffer, lastWord.c_str(),
-                        lastWord.length() * sizeof(Utf16Chr));
+        if (lastWord.length() <= tokenizer->MaxWordSize && lastWord.length() < UnicodeBufferChars) {
+            std::memcpy(m_unicodeBuffer, lastWord.c_str(), lastWord.length() * sizeof(Utf16Chr));
             m_unicodeBufferLength = lastWord.length();
         } else
             LOGT(
@@ -149,8 +145,7 @@ Error IFilterInstance::Tokenize::flush() noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::Tokenize::processText(
-    const Utf16View &textView) noexcept {
+Error IFilterInstance::Tokenize::processText(const Utf16View &textView) noexcept {
     // For each chr
     for (auto index = 0; index < textView.size(); index++) {
         // Fill up almost all the way
@@ -224,9 +219,7 @@ Error IFilterInstance::Tokenize::open(Entry &object) noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::Tokenize::writeText(const Utf16View &text) noexcept {
-    return processText(text);
-}
+Error IFilterInstance::Tokenize::writeText(const Utf16View &text) noexcept { return processText(text); }
 
 //-------------------------------------------------------------------------
 /// @details

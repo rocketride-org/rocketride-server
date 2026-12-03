@@ -34,8 +34,7 @@ Error IPythonInstanceBase::writeJson(const json::Value &jsonData) noexcept {
     LOGPIPE();
 
     // If the method is not supported, push it down
-    if (!(m_pyMethods & PythonMethod::WriteJson))
-        return Parent::writeJson(jsonData);
+    if (!(m_pyMethods & PythonMethod::WriteJson)) return Parent::writeJson(jsonData);
 
     auto python = localfcn()->Error {
         auto pyJson = IJson(jsonData);

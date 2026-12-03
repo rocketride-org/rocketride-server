@@ -31,10 +31,8 @@ class Count {
 public:
     using ValueType = int64_t;
 
-    template <typename CountType,
-              typename = std::enable_if_t<std::is_arithmetic_v<CountType>>>
-    constexpr Count(CountType byteValue) noexcept
-        : m_value(_nc<ValueType>(byteValue)) {}
+    template <typename CountType, typename = std::enable_if_t<std::is_arithmetic_v<CountType>>>
+    constexpr Count(CountType byteValue) noexcept : m_value(_nc<ValueType>(byteValue)) {}
 
     constexpr Count() noexcept : m_value(0) {}
 
@@ -88,125 +86,52 @@ public:
         return _nc<T>(m_value);
     }
 
-    constexpr bool operator<(Count size) const noexcept {
-        return m_value < static_cast<ValueType>(size);
-    }
-    constexpr bool operator<=(Count size) const noexcept {
-        return m_value <= static_cast<ValueType>(size);
-    }
-    constexpr bool operator>(Count size) const noexcept {
-        return m_value > static_cast<ValueType>(size);
-    }
-    constexpr bool operator>=(Count size) const noexcept {
-        return m_value >= static_cast<ValueType>(size);
-    }
-    constexpr bool operator==(Count size) const noexcept {
-        return m_value == static_cast<ValueType>(size);
-    }
-    constexpr bool operator!=(Count size) const noexcept {
-        return m_value != static_cast<ValueType>(size);
-    }
+    constexpr bool operator<(Count size) const noexcept { return m_value < static_cast<ValueType>(size); }
+    constexpr bool operator<=(Count size) const noexcept { return m_value <= static_cast<ValueType>(size); }
+    constexpr bool operator>(Count size) const noexcept { return m_value > static_cast<ValueType>(size); }
+    constexpr bool operator>=(Count size) const noexcept { return m_value >= static_cast<ValueType>(size); }
+    constexpr bool operator==(Count size) const noexcept { return m_value == static_cast<ValueType>(size); }
+    constexpr bool operator!=(Count size) const noexcept { return m_value != static_cast<ValueType>(size); }
 
-    constexpr bool operator<(uint32_t size) const noexcept {
-        return m_value < static_cast<ValueType>(size);
-    }
-    constexpr bool operator<=(uint32_t size) const noexcept {
-        return m_value <= static_cast<ValueType>(size);
-    }
-    constexpr bool operator>(uint32_t size) const noexcept {
-        return m_value > static_cast<ValueType>(size);
-    }
-    constexpr bool operator>=(uint32_t size) const noexcept {
-        return m_value >= static_cast<ValueType>(size);
-    }
-    constexpr bool operator==(uint32_t size) const noexcept {
-        return m_value == static_cast<ValueType>(size);
-    }
-    constexpr bool operator!=(uint32_t size) const noexcept {
-        return m_value != static_cast<ValueType>(size);
-    }
+    constexpr bool operator<(uint32_t size) const noexcept { return m_value < static_cast<ValueType>(size); }
+    constexpr bool operator<=(uint32_t size) const noexcept { return m_value <= static_cast<ValueType>(size); }
+    constexpr bool operator>(uint32_t size) const noexcept { return m_value > static_cast<ValueType>(size); }
+    constexpr bool operator>=(uint32_t size) const noexcept { return m_value >= static_cast<ValueType>(size); }
+    constexpr bool operator==(uint32_t size) const noexcept { return m_value == static_cast<ValueType>(size); }
+    constexpr bool operator!=(uint32_t size) const noexcept { return m_value != static_cast<ValueType>(size); }
 
-    constexpr bool operator<(uint64_t size) const noexcept {
-        return m_value < static_cast<ValueType>(size);
-    }
-    constexpr bool operator<=(uint64_t size) const noexcept {
-        return m_value <= static_cast<ValueType>(size);
-    }
-    constexpr bool operator>(uint64_t size) const noexcept {
-        return m_value > static_cast<ValueType>(size);
-    }
-    constexpr bool operator>=(uint64_t size) const noexcept {
-        return m_value >= static_cast<ValueType>(size);
-    }
-    constexpr bool operator==(uint64_t size) const noexcept {
-        return m_value == static_cast<ValueType>(size);
-    }
-    constexpr bool operator!=(uint64_t size) const noexcept {
-        return m_value != static_cast<ValueType>(size);
-    }
+    constexpr bool operator<(uint64_t size) const noexcept { return m_value < static_cast<ValueType>(size); }
+    constexpr bool operator<=(uint64_t size) const noexcept { return m_value <= static_cast<ValueType>(size); }
+    constexpr bool operator>(uint64_t size) const noexcept { return m_value > static_cast<ValueType>(size); }
+    constexpr bool operator>=(uint64_t size) const noexcept { return m_value >= static_cast<ValueType>(size); }
+    constexpr bool operator==(uint64_t size) const noexcept { return m_value == static_cast<ValueType>(size); }
+    constexpr bool operator!=(uint64_t size) const noexcept { return m_value != static_cast<ValueType>(size); }
 
 #if ROCKETRIDE_PLAT_MAC
-    constexpr bool operator<(size_t size) const noexcept {
-        return m_value < static_cast<ValueType>(size);
-    }
-    constexpr bool operator<=(size_t size) const noexcept {
-        return m_value <= static_cast<ValueType>(size);
-    }
-    constexpr bool operator>(size_t size) const noexcept {
-        return m_value > static_cast<ValueType>(size);
-    }
-    constexpr bool operator>=(size_t size) const noexcept {
-        return m_value >= static_cast<ValueType>(size);
-    }
-    constexpr bool operator==(size_t size) const noexcept {
-        return m_value == static_cast<ValueType>(size);
-    }
-    constexpr bool operator!=(size_t size) const noexcept {
-        return m_value != static_cast<ValueType>(size);
-    }
+    constexpr bool operator<(size_t size) const noexcept { return m_value < static_cast<ValueType>(size); }
+    constexpr bool operator<=(size_t size) const noexcept { return m_value <= static_cast<ValueType>(size); }
+    constexpr bool operator>(size_t size) const noexcept { return m_value > static_cast<ValueType>(size); }
+    constexpr bool operator>=(size_t size) const noexcept { return m_value >= static_cast<ValueType>(size); }
+    constexpr bool operator==(size_t size) const noexcept { return m_value == static_cast<ValueType>(size); }
+    constexpr bool operator!=(size_t size) const noexcept { return m_value != static_cast<ValueType>(size); }
 #endif
 
-    constexpr bool operator<(ValueType size) const noexcept {
-        return m_value < size;
-    }
-    constexpr bool operator<=(ValueType size) const noexcept {
-        return m_value <= size;
-    }
-    constexpr bool operator>(ValueType size) const noexcept {
-        return m_value > size;
-    }
-    constexpr bool operator>=(ValueType size) const noexcept {
-        return m_value >= size;
-    }
-    constexpr bool operator==(ValueType size) const noexcept {
-        return m_value == size;
-    }
-    constexpr bool operator!=(ValueType size) const noexcept {
-        return m_value != size;
-    }
+    constexpr bool operator<(ValueType size) const noexcept { return m_value < size; }
+    constexpr bool operator<=(ValueType size) const noexcept { return m_value <= size; }
+    constexpr bool operator>(ValueType size) const noexcept { return m_value > size; }
+    constexpr bool operator>=(ValueType size) const noexcept { return m_value >= size; }
+    constexpr bool operator==(ValueType size) const noexcept { return m_value == size; }
+    constexpr bool operator!=(ValueType size) const noexcept { return m_value != size; }
 
-    constexpr bool operator<(int32_t size) const noexcept {
-        return m_value < size;
-    }
-    constexpr bool operator<=(int32_t size) const noexcept {
-        return m_value <= size;
-    }
-    constexpr bool operator>(int32_t size) const noexcept {
-        return m_value > size;
-    }
-    constexpr bool operator>=(int32_t size) const noexcept {
-        return m_value >= size;
-    }
-    constexpr bool operator==(int32_t size) const noexcept {
-        return m_value == size;
-    }
-    constexpr bool operator!=(int32_t size) const noexcept {
-        return m_value != size;
-    }
+    constexpr bool operator<(int32_t size) const noexcept { return m_value < size; }
+    constexpr bool operator<=(int32_t size) const noexcept { return m_value <= size; }
+    constexpr bool operator>(int32_t size) const noexcept { return m_value > size; }
+    constexpr bool operator>=(int32_t size) const noexcept { return m_value >= size; }
+    constexpr bool operator==(int32_t size) const noexcept { return m_value == size; }
+    constexpr bool operator!=(int32_t size) const noexcept { return m_value != size; }
 
     long double operator/(const time::seconds duration) const noexcept {
-        if (duration.count() != 0)
-            return m_value / static_cast<long double>(duration.count());
+        if (duration.count() != 0) return m_value / static_cast<long double>(duration.count());
         return 0;
     }
 
@@ -218,8 +143,7 @@ public:
 
     constexpr bool isZero() const noexcept { return m_value == 0; }
 
-    friend std::ostream &operator<<(std::ostream &stream,
-                                    const Count &count) noexcept {
+    friend std::ostream &operator<<(std::ostream &stream, const Count &count) noexcept {
         if (count.m_value == std::numeric_limits<ValueType>::max()) return stream << "{max}";
         return stream << string::toHumanCount(count.m_value);
     }

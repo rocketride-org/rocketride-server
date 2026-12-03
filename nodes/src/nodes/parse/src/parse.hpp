@@ -139,12 +139,9 @@ private:
     Error onMetadata(const Metadata &metadata) noexcept;
     Error onText(const Utf16View text) noexcept;
     Error onTable(const Utf16View text) noexcept;
-    Error onImage(const AVI_ACTION action, Text &mimeType,
-                  const std::vector<uint8_t> &binaryData) noexcept;
-    Error onAudio(const AVI_ACTION action, Text &mimeType,
-                  const std::vector<uint8_t> &binaryData) noexcept;
-    Error onVideo(const AVI_ACTION action, Text &mimeType,
-                  const std::vector<uint8_t> &binaryData) noexcept;
+    Error onImage(const AVI_ACTION action, Text &mimeType, const std::vector<uint8_t> &binaryData) noexcept;
+    Error onAudio(const AVI_ACTION action, Text &mimeType, const std::vector<uint8_t> &binaryData) noexcept;
+    Error onVideo(const AVI_ACTION action, Text &mimeType, const std::vector<uint8_t> &binaryData) noexcept;
     Error onDocumentComplete() noexcept;
     uint32_t tikaFlags(uint32_t entryFlags) noexcept;
     void completeObject() noexcept;
@@ -216,13 +213,12 @@ private:
     // types.
     class ImageData {
     public:
-        AVI_ACTION action;  // The AVI_ACTION associated with this chunk, e.g.,
-                            // BEGIN, WRITE, or END.
-        Text mimeType;      // The MIME type for the image.
+        AVI_ACTION action;                // The AVI_ACTION associated with this chunk, e.g.,
+                                          // BEGIN, WRITE, or END.
+        Text mimeType;                    // The MIME type for the image.
         std::vector<uint8_t> binaryData;  // Binary data for the current chunk
 
-        ImageData(const AVI_ACTION a, Text &mt,
-                  const std::vector<uint8_t> &data)
+        ImageData(const AVI_ACTION a, Text &mt, const std::vector<uint8_t> &data)
             : action(a), mimeType(mt), binaryData(data) {}
     };
 
@@ -230,25 +226,23 @@ private:
     // types.
     class AudioData {
     public:
-        AVI_ACTION action;  // The AVI_ACTION associated with this chunk, e.g.,
-                            // BEGIN, WRITE, or END.
-        Text mimeType;      // The MIME type for the audio.
+        AVI_ACTION action;                // The AVI_ACTION associated with this chunk, e.g.,
+                                          // BEGIN, WRITE, or END.
+        Text mimeType;                    // The MIME type for the audio.
         std::vector<uint8_t> binaryData;  // Binary data for the current chunk
 
-        AudioData(const AVI_ACTION a, Text &mt,
-                  const std::vector<uint8_t> &data)
+        AudioData(const AVI_ACTION a, Text &mt, const std::vector<uint8_t> &data)
             : action(a), mimeType(mt), binaryData(data) {}
     };
 
     class VideoData {
     public:
-        AVI_ACTION action;  // The AVI_ACTION associated with this chunk, e.g.,
-                            // BEGIN, WRITE, or END.
-        Text mimeType;      // The MIME type for the video.
+        AVI_ACTION action;                // The AVI_ACTION associated with this chunk, e.g.,
+                                          // BEGIN, WRITE, or END.
+        Text mimeType;                    // The MIME type for the video.
         std::vector<uint8_t> binaryData;  // Binary data for the current chunk
 
-        VideoData(const AVI_ACTION a, Text &mt,
-                  const std::vector<uint8_t> &data)
+        VideoData(const AVI_ACTION a, Text &mt, const std::vector<uint8_t> &data)
             : action(a), mimeType(mt), binaryData(data) {}
     };
 
@@ -258,13 +252,13 @@ private:
     /// 	to re-call in instance thread
     //-----------------------------------------------------------------
     typedef std::variant<std::monostate,
-                    TextData,   // to onText
-                    TableData,  // to onTable
-                    ImageData,  // to onImage
-                    AudioData,  // to onAudio
-                    VideoData,  // to onVideo
-                    Metadata,   // to onMetadata
-                    Error>      // to tika result code
+                         TextData,   // to onText
+                         TableData,  // to onTable
+                         ImageData,  // to onImage
+                         AudioData,  // to onAudio
+                         VideoData,  // to onVideo
+                         Metadata,   // to onMetadata
+                         Error>      // to tika result code
         TikaCallback;
     std::queue<TikaCallback> m_tikaCallbackQueue;
 
@@ -365,36 +359,23 @@ public:
     //-----------------------------------------------------------------
     // Override these to send to our instances
     //-----------------------------------------------------------------
-    virtual Error onDocumentBegin() noexcept override {
-        return m_instance.onDocumentBegin();
-    }
-    virtual Error onMetadata(const Metadata &metadata) noexcept override {
-        return m_instance.onMetadata(metadata);
-    }
-    virtual Error onText(const Utf16View text) noexcept override {
-        return m_instance.onText(text);
-    };
-    virtual Error onTable(const Utf16View text) noexcept override {
-        return m_instance.onTable(text);
-    };
-    virtual Error onImage(
-        const AVI_ACTION action, Text &mimeType,
-        const std::vector<uint8_t> &binaryData) noexcept override {
+    virtual Error onDocumentBegin() noexcept override { return m_instance.onDocumentBegin(); }
+    virtual Error onMetadata(const Metadata &metadata) noexcept override { return m_instance.onMetadata(metadata); }
+    virtual Error onText(const Utf16View text) noexcept override { return m_instance.onText(text); };
+    virtual Error onTable(const Utf16View text) noexcept override { return m_instance.onTable(text); };
+    virtual Error onImage(const AVI_ACTION action, Text &mimeType,
+                          const std::vector<uint8_t> &binaryData) noexcept override {
         return m_instance.onImage(action, mimeType, binaryData);
     };
-    virtual Error onAudio(
-        const AVI_ACTION action, Text &mimeType,
-        const std::vector<uint8_t> &binaryData) noexcept override {
+    virtual Error onAudio(const AVI_ACTION action, Text &mimeType,
+                          const std::vector<uint8_t> &binaryData) noexcept override {
         return m_instance.onAudio(action, mimeType, binaryData);
     };
-    virtual Error onVideo(
-        const AVI_ACTION action, Text &mimeType,
-        const std::vector<uint8_t> &binaryData) noexcept override {
+    virtual Error onVideo(const AVI_ACTION action, Text &mimeType,
+                          const std::vector<uint8_t> &binaryData) noexcept override {
         return m_instance.onVideo(action, mimeType, binaryData);
     };
-    virtual Error onDocumentComplete() noexcept override {
-        return m_instance.onDocumentComplete();
-    }
+    virtual Error onDocumentComplete() noexcept override { return m_instance.onDocumentComplete(); }
 
 private:
     //-----------------------------------------------------------------

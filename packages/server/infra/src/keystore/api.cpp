@@ -47,8 +47,7 @@ ErrorOr<KeyStorePtr> open(const Url &url) noexcept {
         if (auto ccode = keystore->open(url)) return ccode;
         return static_cast<KeyStorePtr>(keystore);
     } else {
-        return APERR(Ec::InvalidParam, "Keystore protocol '", url.protocol(),
-                     "' not supported");
+        return APERR(Ec::InvalidParam, "Keystore protocol '", url.protocol(), "' not supported");
     }
 }
 

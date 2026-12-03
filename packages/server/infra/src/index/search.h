@@ -26,13 +26,9 @@
 namespace rocketride::index {
 ErrorOr<std::vector<Text>> tokenize(TextView text) noexcept;
 
-bool searchWords(search::QueryCtx& ctx,
-                 const search::CompiledOps& ops) noexcept(false);
-bool searchWords(search::QueryCtx& ctx, const search::CompiledOps& ops,
-                 Error& ccode) noexcept;
-DocIdSet selectDocs(const WordDbRead& db,
-                    const search::CompiledOps& ops) noexcept(false);
-constexpr bool doesOpEvaluationRequireDocWords(
-    const search::CompiledOp& op) noexcept;
+bool searchWords(search::QueryCtx &ctx, const search::CompiledOps &ops) noexcept(false);
+bool searchWords(search::QueryCtx &ctx, const search::CompiledOps &ops, Error &ccode) noexcept;
+DocIdSet selectDocs(const WordDbRead &db, const search::CompiledOps &ops) noexcept(false);
+constexpr bool doesOpEvaluationRequireDocWords(const search::CompiledOp &op) noexcept;
 
 }  // namespace rocketride::index

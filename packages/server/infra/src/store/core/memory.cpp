@@ -42,9 +42,7 @@ Error Memory::alloc(size_t size, void *ppBlockIn) {
     pBlock = ::malloc(size);
 
     // If out of memory, say so
-    if (!pBlock)
-        return APERR(Ec::OutOfMemory, _location,
-                     "Out of memory allocating {} bytes", size);
+    if (!pBlock) return APERR(Ec::OutOfMemory, _location, "Out of memory allocating {} bytes", size);
 
     // Clear it
     memset(pBlock, 0, size);
@@ -99,9 +97,7 @@ Error Memory::resize(size_t size, void *ppBlockIn) {
     pBlock = ::realloc(*ppBlock, size);
 
     // If out of memory, say so
-    if (!pBlock)
-        return APERR(Ec::OutOfMemory, _location,
-                     "Out of memory allocating {} bytes", size);
+    if (!pBlock) return APERR(Ec::OutOfMemory, _location, "Out of memory allocating {} bytes", size);
 
     // Return the block
     *ppBlock = pBlock;

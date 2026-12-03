@@ -51,8 +51,7 @@ struct StatelessCollator {
 TEST_CASE("util::flat") {
     SECTION("FlatMap") {
         SECTION("Stateful Custom Collator") {
-            FlatMap<uint32_t, uint32_t, StatefulCollator<uint32_t>> mapFalse(
-                false, ::fc::container_construct_t{}),
+            FlatMap<uint32_t, uint32_t, StatefulCollator<uint32_t>> mapFalse(false, ::fc::container_construct_t{}),
                 mapTrue(true, ::fc::container_construct_t{});
 
             mapFalse[0] = 1;
@@ -63,8 +62,7 @@ TEST_CASE("util::flat") {
         }
 
         SECTION("Stateless Custom Collator") {
-            FlatMap<uint32_t, uint32_t, StatelessCollator<uint32_t>> mapFalse,
-                mapTrue;
+            FlatMap<uint32_t, uint32_t, StatelessCollator<uint32_t>> mapFalse, mapTrue;
 
             mapFalse[0] = 1;
             mapFalse[1] = 2;
@@ -78,12 +76,10 @@ TEST_CASE("util::flat") {
         SECTION("NoCase collation") {
             FlatMultiMap<iText, uint32_t> multiMap;
 
-            std::vector<std::pair<iText, uint32_t>> expected = {
-                {"Hi", 1}, {"HI", 1}, {"hI", 1}, {"hi", 1},
-                {"Yo", 2}, {"YO", 2}, {"yO", 2}, {"yo", 2}};
+            std::vector<std::pair<iText, uint32_t>> expected = {{"Hi", 1}, {"HI", 1}, {"hI", 1}, {"hi", 1},
+                                                                {"Yo", 2}, {"YO", 2}, {"yO", 2}, {"yo", 2}};
 
-            std::shuffle(expected.begin(), expected.end(),
-                         crypto::randomGenerator());
+            std::shuffle(expected.begin(), expected.end(), crypto::randomGenerator());
 
             for (auto &[word, id] : expected) multiMap.emplace(word, id);
 

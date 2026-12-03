@@ -25,22 +25,20 @@
 
 namespace rocketride::file::smb {
 
-inline Error checkPath(const file::Path& path) noexcept {
-    if (!path.isUnc())
-        return APERRL(Smb, Ec::InvalidParam, "Not a UNC path:", path);
+inline Error checkPath(const file::Path &path) noexcept {
+    if (!path.isUnc()) return APERRL(Smb, Ec::InvalidParam, "Not a UNC path:", path);
 
-    if (!path.valid())
-        return APERRL(Smb, Ec::InvalidParam, "Path is not valid:", path);
+    if (!path.valid()) return APERRL(Smb, Ec::InvalidParam, "Path is not valid:", path);
 
     return {};
 }
 
-inline Text renderSmbUrlEncoded(const file::Path& path) noexcept {
+inline Text renderSmbUrlEncoded(const file::Path &path) noexcept {
     ASSERT(!checkPath(path));
     return "smb:" + string::urlEncode(path.gen());
 }
 
-inline Text renderSmbUrl(const file::Path& path) noexcept {
+inline Text renderSmbUrl(const file::Path &path) noexcept {
     ASSERT(!checkPath(path));
     return "smb:" + path.gen();
 }
@@ -49,8 +47,6 @@ inline Text renderSmbUrl(TextView server, TextView share) noexcept {
     return string::format("smb://{}/{}", server, share);
 }
 
-inline Text renderSmbUrl(const Share& share) noexcept {
-    return renderSmbUrl(share.server, share.originalName);
-}
+inline Text renderSmbUrl(const Share &share) noexcept { return renderSmbUrl(share.server, share.originalName); }
 
 }  // namespace rocketride::file::smb

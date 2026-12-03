@@ -32,8 +32,7 @@ class CmdLine {
 public:
     // Construct from a array of ptrs of any character type whose
     // size matches that with OsChr
-    template <typename ChrT,
-              typename = std::enable_if_t<sizeof(ChrT) == sizeof(OsChr)>>
+    template <typename ChrT, typename = std::enable_if_t<sizeof(ChrT) == sizeof(OsChr)>>
     CmdLine(int argc, const ChrT **argv) noexcept {
         // Convert or copy the arg from its native encoding
         m_args_processed.reserve(argc);
@@ -157,15 +156,12 @@ public:
     //---------------------------------------------------------------------
     /// @details Removes an looked up argument
     //---------------------------------------------------------------------
-    auto remove(TextView arg, bool caseAware = true) noexcept {
-        return lookupOrRemoveInternal(arg, true, caseAware);
-    }
+    auto remove(TextView arg, bool caseAware = true) noexcept { return lookupOrRemoveInternal(arg, true, caseAware); }
 
     //---------------------------------------------------------------------
     /// @details Looks up an arg, optionally removes it, and returns it
     //---------------------------------------------------------------------
-    std::optional<Text> option(TextView arg, bool rem = false,
-                     bool caseAware = true) noexcept {
+    std::optional<Text> option(TextView arg, bool rem = false, bool caseAware = true) noexcept {
         return lookupOrRemoveInternal(arg, rem, caseAware);
     }
 
@@ -223,8 +219,7 @@ protected:
     //---------------------------------------------------------------------
     /// @details Looks up and optional removes an argument from the args
     //---------------------------------------------------------------------
-    std::optional<Text> lookupOrRemoveInternal(TextView arg, bool rem,
-                                     bool caseAware) noexcept {
+    std::optional<Text> lookupOrRemoveInternal(TextView arg, bool rem, bool caseAware) noexcept {
         for (size_t i = 0; i < m_args_processed.size(); i++) {
             if (matches(arg, m_args_processed[i], caseAware)) {
                 if (rem) return remove(i);
@@ -244,8 +239,7 @@ protected:
     //---------------------------------------------------------------------
     /// @details Determines if a given pattern matches
     //---------------------------------------------------------------------
-    bool matches(TextView pattern, TextView subject,
-                 bool caseAware = true) const noexcept;
+    bool matches(TextView pattern, TextView subject, bool caseAware = true) const noexcept;
 
     //---------------------------------------------------------------------
     // Optional held ptr to execpath, to avoid ambiguities with
