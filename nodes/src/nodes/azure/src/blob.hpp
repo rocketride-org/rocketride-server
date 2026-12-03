@@ -75,6 +75,25 @@ struct BlobConfig {
 
     //---------------------------------------------------------------------
     /// @details
+    ///		Why one of the account's system containers ($root, $web, $logs)
+    ///		cannot be reached, or empty for any other name. The node read
+    ///		them before E5, but a connection allows named containers only,
+    ///		so the proxy can never serve one: said so, never the name rule
+    ///		(R334)
+    ///	@param[in]	container
+    ///		The container's name
+    //---------------------------------------------------------------------
+    static Text systemContainerProblem(TextView container) noexcept {
+        if (container.empty() || container.front() != '$') return {};
+        return _ts("The account's system container '", container,
+                   "' cannot be reached through the egress proxy, whose "
+                   "connections allow named containers only: move its blobs "
+                   "to a named container, and list that one in containers "
+                   "and in the node's Azure Blob Storage connection");
+    }
+
+    //---------------------------------------------------------------------
+    /// @details
     ///		Why an account label is not in the storage account's form (3 to
     ///		24 lowercase letters and digits), or empty when it is
     ///	@param[in]	account
@@ -102,6 +121,9 @@ struct BlobConfig {
         const auto lowerCaseOrNum = [](char chr) {
             return (chr >= 'a' && chr <= 'z') || (chr >= '0' && chr <= '9');
         };
+
+        if (auto problem = systemContainerProblem(container); !problem.empty())
+            return problem;
 
         if (container.size() < 3)
             return "Container name must be at least 3 characters";
@@ -194,6 +216,24 @@ struct BlobConfig {
         // A deleted resource is never reached: nothing more to check
         if (blobConfig.deleted) return {};
 
+        // A target's store path names the container it writes: with none
+        // listed, that one is named, so the person knows what to add (a pipe
+        // converted from one that wrote with no include paths lists none)
+        // (R334)
+        if (blobConfig.containers.empty() &&
+            serviceConfig.serviceMode == SERVICE_MODE::TARGET &&
+            !serviceConfig.storePath.empty()) {
+            const Text container = Path{serviceConfig.storePath.front()}[0];
+            if (auto problem = systemContainerProblem(container);
+                !problem.empty())
+                return APERR(Ec::InvalidParam, problem);
+            return APERR(
+                Ec::InvalidParam,
+                _ts("The store path writes into the container '", container,
+                    "', which containers does not list: list it "
+                    "there, and in the node's Azure Blob Storage "
+                    "connection in Settings > Agent Connections"));
+        }
         if (blobConfig.containers.empty())
             return APERR(Ec::InvalidParam,
                          "Missing the containers this node reaches (its "
@@ -205,6 +245,9 @@ struct BlobConfig {
             if (path.empty()) return {};
             Path within{path};
             Text container = within[0];
+            if (auto problem = systemContainerProblem(container);
+                !problem.empty())
+                return APERR(Ec::InvalidParam, problem);
             if (ap::globber::containsWildcard(container))
                 return APERR(
                     Ec::InvalidParam,

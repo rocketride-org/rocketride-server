@@ -846,6 +846,53 @@ TEST_CASE("azure: HTTPS_PROXY and HTTP_PROXY in the environment are ignored") {
     REQUIRE_NO_ERROR((*endpoint)->putPipe(*pipe));
 }
 
+TEST_CASE(
+    "azure: a system container or a target with no containers is named, with "
+    "what to do") {
+    // R334: a converted pipe that read $root, or wrote with no include
+    // paths, is told why it cannot start and what to change, never a
+    // generic name rule
+    Rig rig;
+
+    SECTION("a system container in containers, or first in a path") {
+        for (const auto *container : {"$root", "$web", "$logs"}) {
+            INFO("container " << container);
+            auto service = rig.settings("source");
+            service["containers"] = json::ValueType::arrayValue;
+            service["containers"].append(container);
+            REQUIRE_ERROR(rig.source(service), Ec::InvalidParam,
+                          _ts("The account's system container '", container,
+                              "' cannot be reached through the egress proxy"));
+        }
+        auto service = rig.settings("source");
+        service["include"].append("$root/docs");
+        REQUIRE_ERROR(rig.source(service), Ec::InvalidParam,
+                      "The account's system container '$root' cannot be "
+                      "reached through the egress proxy");
+    }
+
+    SECTION("a target with no containers names its store path's container") {
+        auto service = rig.settings("target");
+        service["containers"] = json::ValueType::arrayValue;
+        service["parameters"]["storePath"] = "alpha/out";
+        auto job = Rig::taskOf(service);
+        auto config = job["config"];
+        auto node = config["service"];
+        REQUIRE_ERROR(
+            IServiceEndpoint::getTargetEndpoint(
+                {.jobConfig = job,
+                 .taskConfig = config,
+                 .serviceConfig = node,
+                 .openMode = OPEN_MODE::TARGET}),
+            Ec::InvalidParam,
+            "The store path writes into the container 'alpha', which "
+            "containers does not list: list it there, and in the node's Azure "
+            "Blob Storage connection");
+    }
+
+    REQUIRE(rig.proxy.requests().empty());
+}
+
 //-------------------------------------------------------------------------
 /// @details
 ///		The real egress proxy (R329): the rig file RR_TEST_EGRESS_RIG names,
