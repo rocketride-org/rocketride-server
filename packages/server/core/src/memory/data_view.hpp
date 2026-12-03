@@ -37,7 +37,7 @@ public:
 
     static_assert(traits::IsPodV<DataT>, "Only pod types allow for data type");
 
-    _const auto IsConst = std::is_const_v<DataT>;
+    static constexpr auto IsConst = std::is_const_v<DataT>;
 
     DataView() = default;
 

@@ -66,13 +66,13 @@ class IFilterGlobal;
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = "hash"_itv;
+inline constexpr auto Type = "hash"_itv;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		The trace flag for this filter
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::ServiceHash;
+inline constexpr auto Level = Lvl::ServiceHash;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -88,13 +88,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::ServiceHash;
+    static constexpr auto LogLevel = Lvl::ServiceHash;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterInstance, Parent>(Type);
 
     //-----------------------------------------------------------------
     // Public API
@@ -143,12 +143,12 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
+    static constexpr auto Factory = Factory::makeFactory<IFilterGlobal, Parent>(Type);
 };
 }  // namespace rocketride::store::filter::hash

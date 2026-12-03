@@ -36,7 +36,7 @@ public:
     /**
      * @brief The trace flag for KeyStore component
      */
-    _const auto LogLevel = Lvl::KeyStore;
+    static constexpr auto LogLevel = Lvl::KeyStore;
 
 public:
     using Parent = KeyStore;

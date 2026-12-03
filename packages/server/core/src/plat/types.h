@@ -49,42 +49,42 @@ inline std::optional<Type> mapName(iTextView str) noexcept {
 }
 
 #if ROCKETRIDE_PLAT_WIN
-_const auto IsWindows = true;
-_const auto IsUnix = false;
-_const auto IsLinux = false;
-_const auto IsMac = false;
-_const auto CurrentType = Type::Windows;
-_const auto CurrentClass = Class::Win32;
-_const auto CurrentName = "win"sv;
-_const auto PathCaseMode = false;
-_const auto LibraryExtension = "dll"sv;
+inline constexpr auto IsWindows = true;
+inline constexpr auto IsUnix = false;
+inline constexpr auto IsLinux = false;
+inline constexpr auto IsMac = false;
+inline constexpr auto CurrentType = Type::Windows;
+inline constexpr auto CurrentClass = Class::Win32;
+inline constexpr auto CurrentName = "win"sv;
+inline constexpr auto PathCaseMode = false;
+inline constexpr auto LibraryExtension = "dll"sv;
 
 template <typename ChrT>
 using PathTrait = string::NoCase<ChrT>;
 
 #elif ROCKETRIDE_PLAT_LIN
-_const auto IsWindows = false;
-_const auto IsUnix = true;
-_const auto IsLinux = true;
-_const auto IsMac = false;
-_const auto CurrentType = Type::Linux;
-_const auto CurrentClass = Class::Unix;
-_const auto CurrentName = "lin"sv;
-_const auto PathCaseMode = true;
-_const auto LibraryExtension = "so"sv;
+inline constexpr auto IsWindows = false;
+inline constexpr auto IsUnix = true;
+inline constexpr auto IsLinux = true;
+inline constexpr auto IsMac = false;
+inline constexpr auto CurrentType = Type::Linux;
+inline constexpr auto CurrentClass = Class::Unix;
+inline constexpr auto CurrentName = "lin"sv;
+inline constexpr auto PathCaseMode = true;
+inline constexpr auto LibraryExtension = "so"sv;
 
 template <typename ChrT>
 using PathTrait = string::Case<ChrT>;
 #elif ROCKETRIDE_PLAT_MAC
-_const auto IsWindows = false;
-_const auto IsUnix = true;
-_const auto IsLinux = false;
-_const auto IsMac = true;
-_const auto CurrentType = Type::Mac;
-_const auto CurrentClass = Class::Unix;
-_const auto CurrentName = "mac"sv;
-_const auto PathCaseMode = false;
-_const auto LibraryExtension = "dylib"sv;
+inline constexpr auto IsWindows = false;
+inline constexpr auto IsUnix = true;
+inline constexpr auto IsLinux = false;
+inline constexpr auto IsMac = true;
+inline constexpr auto CurrentType = Type::Mac;
+inline constexpr auto CurrentClass = Class::Unix;
+inline constexpr auto CurrentName = "mac"sv;
+inline constexpr auto PathCaseMode = false;
+inline constexpr auto LibraryExtension = "dylib"sv;
 
 template <typename ChrT>
 using PathTrait = string::NoCase<ChrT>;
@@ -93,11 +93,11 @@ using PathTrait = string::NoCase<ChrT>;
 #endif
 
 #ifdef ROCKETRIDE_BUILD_DEBUG
-_const auto IsDebug = true;
-_const auto IsRelease = false;
+inline constexpr auto IsDebug = true;
+inline constexpr auto IsRelease = false;
 #else
-_const auto IsDebug = false;
-_const auto IsRelease = true;
+inline constexpr auto IsDebug = false;
+inline constexpr auto IsRelease = true;
 #endif
 
 }  // namespace rocketride::plat

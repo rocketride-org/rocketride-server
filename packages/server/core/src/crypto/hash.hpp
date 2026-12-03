@@ -69,7 +69,7 @@ inline Error Hash<DigestLen>::__fromString(Hash &hash,
 template <>
 class Api<Sha1Hash::DigestLen> {
 public:
-    _const auto DigestLen = Sha1Hash::DigestLen;
+    static constexpr auto DigestLen = Sha1Hash::DigestLen;
     using Type = Hash<DigestLen>;
     using Context = SHA_CTX;
 
@@ -108,7 +108,7 @@ protected:
 template <>
 class Api<Sha256Hash::DigestLen> {
 public:
-    _const auto DigestLen = Sha256Hash::DigestLen;
+    static constexpr auto DigestLen = Sha256Hash::DigestLen;
     using Type = Hash<DigestLen>;
     using Context = SHA256_CTX;
 
@@ -147,7 +147,7 @@ protected:
 template <>
 class Api<Sha512Hash::DigestLen> {
 public:
-    _const auto DigestLen = Sha512Hash::DigestLen;
+    static constexpr auto DigestLen = Sha512Hash::DigestLen;
     using Type = Hash<DigestLen>;
     using Context = SHA512_CTX;
 
@@ -187,7 +187,7 @@ protected:
 template <>
 class Api<Sha224Hash::DigestLen> {
 public:
-    _const auto DigestLen = Sha224Hash::DigestLen;
+    static constexpr auto DigestLen = Sha224Hash::DigestLen;
     using Type = Hash<DigestLen>;
     using Context = EVP_MD_CTX *;
 
@@ -234,7 +234,7 @@ protected:
 template <>
 class Api<Sha384Hash::DigestLen> {
 public:
-    _const auto DigestLen = Sha384Hash::DigestLen;
+    static constexpr auto DigestLen = Sha384Hash::DigestLen;
     using Type = Hash<DigestLen>;
     using Context = EVP_MD_CTX *;
 

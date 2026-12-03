@@ -28,7 +28,7 @@ namespace rocketride::crypto {
 // Environment variable holding the deployment secret for parameter tokens
 // (the secureParameters.token of a pipeline component). When it is set, new
 // tokens are encrypted with a key derived from it.
-_const auto ParamTokenSecretEnv = "RR_PARAM_TOKEN_SECRET"_tv;
+inline constexpr auto ParamTokenSecretEnv = "RR_PARAM_TOKEN_SECRET"_tv;
 
 // A token encrypted with a key derived from the deployment secret is laid out
 // as:
@@ -40,19 +40,19 @@ _const auto ParamTokenSecretEnv = "RR_PARAM_TOKEN_SECRET"_tv;
 // fails to decrypt. A token in the original format starts with the engine key
 // ID, then the IV and AES-256-CTR ciphertext; the first byte of that key ID is
 // not 'R', so no token matches both formats.
-_const auto ParamTokenMagic = "RRPT"_tv;
-_const uint8_t ParamTokenVersion = 2;
-_const auto ParamTokenHeader = "RRPT\x02"_tv;
+inline constexpr auto ParamTokenMagic = "RRPT"_tv;
+inline constexpr uint8_t ParamTokenVersion = 2;
+inline constexpr auto ParamTokenHeader = "RRPT\x02"_tv;
 
 // HKDF-SHA256 info labels that derive the token key and its key ID from the
 // deployment secret
-_const auto ParamTokenKeyLabel = "rocketride parameter token key v2"_tv;
-_const auto ParamTokenKeyIdLabel = "rocketride parameter token key id v2"_tv;
+inline constexpr auto ParamTokenKeyLabel = "rocketride parameter token key v2"_tv;
+inline constexpr auto ParamTokenKeyIdLabel = "rocketride parameter token key id v2"_tv;
 
 // Lengths of the key ID, nonce and authentication tag in a versioned token
-_const size_t ParamTokenKeyIdLength = 16;
-_const size_t ParamTokenNonceLength = 12;
-_const size_t ParamTokenTagLength = 16;
+inline constexpr size_t ParamTokenKeyIdLength = 16;
+inline constexpr size_t ParamTokenNonceLength = 12;
+inline constexpr size_t ParamTokenTagLength = 16;
 
 // The key a parameter token is encrypted with, and the bytes written ahead of
 // the IV or nonce: the engine key ID, or the header and the derived key ID

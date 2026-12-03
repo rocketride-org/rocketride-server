@@ -41,7 +41,7 @@ class IBaseGlobal;
 ///  @details
 ///    The trace flag for this filter
 //-------------------------------------------------------------------------
-_const auto Level = Lvl::ServiceObjectStore;
+inline constexpr auto Level = Lvl::ServiceObjectStore;
 
 //-------------------------------------------------------------------------
 // Define our configuration info - this
@@ -221,7 +221,7 @@ public:
     ///  @details
     ///    The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -301,7 +301,7 @@ public:
     ///  @details
     ///    The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 };
 
 //-------------------------------------------------------------------------
@@ -317,7 +317,7 @@ public:
     ///  @details
     ///    The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Level;
+    static constexpr auto LogLevel = Level;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -332,25 +332,25 @@ public:
     ///	@details
     ///		Marker for AWS related memory allocations
     //-----------------------------------------------------------------
-    _const auto AllocTag = "ObjectStoreClient";
+    static constexpr auto AllocTag = "ObjectStoreClient";
 
     //-----------------------------------------------------------------
     ///  @details
     ///    Number of ThreadTasks used to download the data from S3.
     //-----------------------------------------------------------------
-    _const auto AwsThreadExecutorPoolSize = 25;
+    static constexpr auto AwsThreadExecutorPoolSize = 25;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Default size of the single part at multipart upload
     //-----------------------------------------------------------------
-    _const auto AwsDefaultPartSize = 8_mb;
+    static constexpr auto AwsDefaultPartSize = 8_mb;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Max number of parts at multipart upload
     //-----------------------------------------------------------------
-    _const auto AwsMaxPartNumber = 10000;
+    static constexpr auto AwsMaxPartNumber = 10000;
 
     //-----------------------------------------------------------------
     // Public API

@@ -35,11 +35,11 @@ public:
     using PathType = FilePath<ChrT, AllocT>;
     using StrType = typename PathType::StrType;
     using EntryType = typename ScannerType::EntryType;
-    _const auto LogLevel = ScannerType::LogLevel;
+    static constexpr auto LogLevel = ScannerType::LogLevel;
 
     // Declare an attribute so we can toggle result types based on
     // whether EntryType in the scanSner is void or not
-    _const auto HasEntry = !std::is_void_v<EntryType>;
+    static constexpr auto HasEntry = !std::is_void_v<EntryType>;
 
     Scanner(PathType path = {}, const AllocT &allocator = {}) noexcept
         : m_path(std::move(path), allocator) {}

@@ -41,22 +41,22 @@ public:
 
     static_assert(!traits::IsPackAdapterV<BackingT>, "Layering not allowed");
 
-    _const auto IsDataView =
+    static constexpr auto IsDataView =
         traits::IsSameTypeV<BackingT, memory::DataView<ElemType>>;
-    _const auto IsStringValue = traits::IsSameTypeV<ElemType, char> ||
+    static constexpr auto IsStringValue = traits::IsSameTypeV<ElemType, char> ||
                                 traits::IsSameTypeV<ElemType, Utf16Chr>;
-    _const auto IsStringView =
+    static constexpr auto IsStringView =
         std::is_base_of_v<std::basic_string_view<ElemType>, BackingT>;
-    _const auto IsStringClass =
+    static constexpr auto IsStringClass =
         std::is_base_of_v<std::basic_string<ElemType>, BackingT>;
-    _const auto IsIntegralValue = std::is_integral_v<ElemType>;
-    _const auto IsConst = std::is_const<BackingT>::value;
-    _const auto IsConstElement = std::is_const<ElemType>::value;
-    _const auto HasSize = Traits::HasSize;
-    _const auto HasReserve = Traits::HasReserve;
-    _const auto HasResize = Traits::HasResize;
-    _const auto IsWriteable = !IsConst && !IsConstElement && !IsStringView;
-    _const auto IsResizeable = HasResize;
+    static constexpr auto IsIntegralValue = std::is_integral_v<ElemType>;
+    static constexpr auto IsConst = std::is_const<BackingT>::value;
+    static constexpr auto IsConstElement = std::is_const<ElemType>::value;
+    static constexpr auto HasSize = Traits::HasSize;
+    static constexpr auto HasReserve = Traits::HasReserve;
+    static constexpr auto HasResize = Traits::HasResize;
+    static constexpr auto IsWriteable = !IsConst && !IsConstElement && !IsStringView;
+    static constexpr auto IsResizeable = HasResize;
 
     template <typename D>
     using EnableIfStringValue = std::enable_if_t<D::IsStringValue>;

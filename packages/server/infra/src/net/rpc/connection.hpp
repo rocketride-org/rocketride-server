@@ -30,7 +30,7 @@ namespace rocketride::net::rpc {
 class Connection {
 public:
     // Our log level
-    _const auto LogLevel = Lvl::Connection;
+    static constexpr auto LogLevel = Lvl::Connection;
 
     using Type = InternetConnection::Type;
 
@@ -241,7 +241,7 @@ private:
     std::optional<InternetConnection> m_connection;
 
     // Unique id incremented and appended to nodeId field on identify
-    _inline std::atomic<uint32_t> m_nextId = {};
+    static inline std::atomic<uint32_t> m_nextId = {};
 
     // Lock to guard against concurrent access
     async::MutexLock m_lock;

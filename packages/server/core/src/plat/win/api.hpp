@@ -179,7 +179,7 @@ inline ErrorOr<DiskUtilization> diskUtilization(
     static async::MutexLock mutex;
     static std::optional<DiskUtilization> cached;
     static std::atomic<time::PreciseStamp> cacheLastUpdated = {};
-    _const auto cacheUpdateInterval = 5s;
+    static constexpr auto cacheUpdateInterval = 5s;
 
     // Lock the mutex
     auto lock = mutex.acquire();
@@ -214,7 +214,7 @@ inline ErrorOr<DiskUtilization> diskUtilization(
         return APERR(hr, "CoSetProxyBlanket");
 
     CComPtr<IEnumWbemClassObject> enumerator;
-    _const auto wqlQuery =
+    static constexpr auto wqlQuery =
         L"SELECT Name, PercentIdleTime FROM "
         L"Win32_PerfFormattedData_PerfDisk_LogicalDisk";
     if (auto hr = wbemServices->ExecQuery(

@@ -71,27 +71,27 @@ struct Stats {
 ///		First 129 ids are reserved for single character words (symbols) and
 ///		formatting codes
 //-------------------------------------------------------------------------
-_const WordId FirstWordId = 129;
+inline constexpr WordId FirstWordId = 129;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		Reserve the last 10 valid word ID's for custom semantics (e.g.
 ///		metadata delimiters)
 //-------------------------------------------------------------------------
-_const size_t ReservedWordIdCount = 10;
+inline constexpr size_t ReservedWordIdCount = 10;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		Determine the maximum word id we can allocate
 //-------------------------------------------------------------------------
-_const WordId MaxWordId = MaxValue<WordId> - ReservedWordIdCount;
+inline constexpr WordId MaxWordId = MaxValue<WordId> - ReservedWordIdCount;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		Define the first word reserved word id. This is where
 ///		metadata starts
 //-------------------------------------------------------------------------
-_const WordId FirstReservedWordId = MaxWordId + 1;
+inline constexpr WordId FirstReservedWordId = MaxWordId + 1;
 
 //-------------------------------------------------------------------------
 ///	@details
@@ -284,27 +284,27 @@ constexpr TextView renderReservedWordId(WordId wordId) noexcept {
 ///		Define the starting document id. No special considerations for
 ///		the first docId, other then the fact that a docId of 0 is invalid
 //-------------------------------------------------------------------------
-_const DocId FirstDocId = 1;
+inline constexpr DocId FirstDocId = 1;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		Reserved number of ids at the end of a document to make sure
 ///		we have enough room to write the metadata bonudary
 //-------------------------------------------------------------------------
-_const size_t ReservedDocWordCount = 1024;
+inline constexpr size_t ReservedDocWordCount = 1024;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		Hard-cap the number of document words at Max - 1
 //-------------------------------------------------------------------------
-_const size_t DocWordCountHardCap = MaxValue<uint32_t>;
+inline constexpr size_t DocWordCountHardCap = MaxValue<uint32_t>;
 
 //-------------------------------------------------------------------------
 ///	@details
 ///		Soft-cap the number of document words at hard cap - 1024 so
 ///		that we have room to write the metadata
 //-------------------------------------------------------------------------
-_const size_t DocWordCountSoftCap = DocWordCountHardCap - ReservedDocWordCount;
+inline constexpr size_t DocWordCountSoftCap = DocWordCountHardCap - ReservedDocWordCount;
 
 //-------------------------------------------------------------------------
 ///	@details

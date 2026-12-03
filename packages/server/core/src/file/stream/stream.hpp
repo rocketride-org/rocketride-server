@@ -32,9 +32,9 @@ class Stream final {
 public:
     using StreamType = StreamT;
     using MappedCtx = typename StreamType::MappedCtx;
-    _const auto MaxIOSize = StreamType::MaxIOSize;
+    static constexpr auto MaxIOSize = StreamType::MaxIOSize;
 
-    _const auto LogLevel = Lvl::FileStream;
+    static constexpr auto LogLevel = Lvl::FileStream;
 
     // Default constructor
     Stream() = default;
@@ -279,7 +279,7 @@ private:
     StreamType m_stream;
     mutable uint64_t m_offset = 0;
     mutable size_t m_writtenSize = 0;
-    _const size_t m_bufferSize = 1_gb;
+    static constexpr size_t m_bufferSize = 1_gb;
     Mode m_mode = Mode::NONE;
     std::vector<MappedCtx> m_mappings;
     file::Path m_path;

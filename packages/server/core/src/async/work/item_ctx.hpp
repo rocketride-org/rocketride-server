@@ -32,7 +32,7 @@ class ItemCtx : public RunCtx,
                 public SharedFromThis<ItemCtx> {
 public:
     // Default log level
-    _const auto LogLevel = Lvl::Work;
+    static constexpr auto LogLevel = Lvl::Work;
 
     // Friend the work executor so it is able to execute us
     friend class Executor;

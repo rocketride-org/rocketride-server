@@ -62,9 +62,6 @@ namespace rocketride {
 
 // Handy macros for c++ reasons
 #define _mvOpt(x) std::move(*std::exchange(x, std::nullopt))
-#define _const static constexpr const
-#define _inline static inline
-#define _thread_local static thread_local
 #define _forever() while (true)
 #define _zip ::boost::combine
 #define _divRoundUp(x, y) (x % y ? (x / y) + 1 : (x / y))
@@ -121,7 +118,7 @@ constexpr auto polyPtrCast(F &&from) noexcept {
 }
 
 template <typename SizeT>
-_const auto alignUp(SizeT n,
+constexpr auto alignUp(SizeT n,
                     size_t alignment = alignof(std::max_align_t)) noexcept {
     if (n % alignment)
         return static_cast<SizeT>((n + (alignment - 1)) & ~(alignment - 1));
@@ -149,33 +146,33 @@ inline T polymorphicConstCast(F &&arg) noexcept {
 
 // Maximum name of a single object not including the null character (such as
 // a filename component, not a path)
-_const uint32_t MAX_OBJNAME = 1023;
+inline constexpr uint32_t MAX_OBJNAME = 1023;
 
 // Maximum length of classification tags
-_const uint32_t MAX_CLASSIFY = 8192;
+inline constexpr uint32_t MAX_CLASSIFY = 8192;
 
 // Maximum name of an entire path
-_const uint32_t MAX_PATHNAME = 32768;
+inline constexpr uint32_t MAX_PATHNAME = 32768;
 
 // Maximum name of a single object not including the null character
-_const uint32_t MAX_SETNAME = 15;
+inline constexpr uint32_t MAX_SETNAME = 15;
 
 // Maximum size of a string that can be read by IData::readLine(Text &). It
 // is normally the size of an object (which is much smaller), but we may be
 // reading an entire path (+//path line)
-_const uint32_t MAX_READLINE = MAX_PATHNAME;
+inline constexpr uint32_t MAX_READLINE = MAX_PATHNAME;
 
 // The maximum size issued to services
-_const uint32_t MAX_IOSIZE = 256 * 1024;
+inline constexpr uint32_t MAX_IOSIZE = 256 * 1024;
 
 // The overhead we add to ensure the tag and the data fit in the buffers
-_const uint32_t MAX_TAGOVERHEAD = 2048;
+inline constexpr uint32_t MAX_TAGOVERHEAD = 2048;
 
 // The maximum size of a TAG, including data and any wrappers
-_const uint32_t MAX_TAGSIZE = MAX_IOSIZE + MAX_TAGOVERHEAD;
+inline constexpr uint32_t MAX_TAGSIZE = MAX_IOSIZE + MAX_TAGOVERHEAD;
 
 // Maximum numbers of buffers supported by DataBuffer
-_const uint32_t MAX_BUFFERS = 256;
+inline constexpr uint32_t MAX_BUFFERS = 256;
 
 // When you want a range for, in reverse
 #define _foreachRev BOOST_REVERSE_FOREACH

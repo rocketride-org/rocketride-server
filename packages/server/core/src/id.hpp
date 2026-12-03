@@ -29,7 +29,7 @@ namespace rocketride {
 // into a 64 bit signature id, this then will show up in memory dumps in the
 // correct order
 template <typename Tag>
-_const uint64_t makeId(Tag tag) noexcept {
+constexpr uint64_t makeId(Tag tag) noexcept {
     if constexpr (traits::IsSameTypeV<uint64_t, Tag>)
         return tag;
     else {

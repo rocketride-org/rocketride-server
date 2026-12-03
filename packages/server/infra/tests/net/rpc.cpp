@@ -28,7 +28,7 @@ namespace rocketride::net {
 using namespace rocketride::net::rpc;
 
 struct MyCommandParams {
-    _const auto Name = "myCommand";
+    static constexpr auto Name = "myCommand";
 
     struct Request {
         Text arg1;

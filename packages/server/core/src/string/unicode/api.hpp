@@ -33,7 +33,7 @@ inline auto isValidUtf8(TextView str) noexcept {
 }
 
 // Get number of UTF-16 characters required to encode UTF-32 character
-_const inline size_t utf16Length(Utf32Chr ch) noexcept {
+constexpr size_t utf16Length(Utf32Chr ch) noexcept {
     // Is it a UTF-16 surrogate pair, i.e. does it require 2 UTF-16 characters
     // to represent?
     if (ch > 0xffff) return 2;
@@ -41,7 +41,7 @@ _const inline size_t utf16Length(Utf32Chr ch) noexcept {
 }
 
 // Helper method for getting both lengths at once
-_const inline UtfChars utfLengths(Utf32Chr ch) noexcept {
+constexpr UtfChars utfLengths(Utf32Chr ch) noexcept {
     return UtfChars{.utf16Chars = utf16Length(ch), .utf32Chars = 1};
 }
 
@@ -195,19 +195,19 @@ inline ErrorOr<TextView> utfSubstr(TextView string, size_t offset,
 // Functions for addressing UTF-16 by UTF-32 chars
 namespace utf16 {
 
-_const bool isHighSurrogate(Utf16Chr chr) noexcept {
+constexpr bool isHighSurrogate(Utf16Chr chr) noexcept {
     return (chr >= HighSurrogateStart) && (chr <= HighSurrogateEnd);
 }
 
-_const bool isLowSurrogate(Utf16Chr chr) noexcept {
+constexpr bool isLowSurrogate(Utf16Chr chr) noexcept {
     return (chr >= LowSurrogateStart) && (chr <= LowSurrogateEnd);
 }
 
-_const bool isSurrogatePair(Utf16Chr hs, Utf16Chr ls) noexcept {
+constexpr bool isSurrogatePair(Utf16Chr hs, Utf16Chr ls) noexcept {
     return isHighSurrogate(hs) && isLowSurrogate(ls);
 }
 
-_const bool isSurrogatePair(Utf16View string) noexcept {
+constexpr bool isSurrogatePair(Utf16View string) noexcept {
     return string.length() == 2 && isSurrogatePair(string[0], string[1]);
 }
 

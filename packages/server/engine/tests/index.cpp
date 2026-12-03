@@ -73,9 +73,9 @@ TEST_CASE("store::index") {
         REQUIRE_NO_ERROR(pipe);
 
         // Write out 1,000,000 words - non-duplicated
-        _const int totalWords = 1'000'000;
-        _const int numberOfWordsGroups = 10;
-        _const int numberOfWordsInGroup = totalWords / numberOfWordsGroups;
+        static constexpr int totalWords = 1'000'000;
+        static constexpr int numberOfWordsGroups = 10;
+        static constexpr int numberOfWordsInGroup = totalWords / numberOfWordsGroups;
         for (int groupId = 0; groupId < numberOfWordsGroups; groupId++) {
             WordVector words;
 

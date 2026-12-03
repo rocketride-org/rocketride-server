@@ -36,7 +36,7 @@ inline bool searchWords(search::QueryCtx &ctx,
 
     // Cache results per thread, to improve responsiveness as the result heap
     // will get re-used the next time the thread searches for something
-    _thread_local async::Tls<Results> results(_location);
+    static thread_local async::Tls<Results> results(_location);
     results->reset();
 
     // If we're using filtering, then we know this document matched all

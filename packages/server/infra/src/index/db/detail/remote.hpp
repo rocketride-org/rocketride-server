@@ -32,7 +32,7 @@ using PaginatedVector = memory::PaginatedVector<Type>;
 // on demand
 class Remote {
 public:
-    _const auto LogLevel = Lvl::WordDb;
+    static constexpr auto LogLevel = Lvl::WordDb;
 
     // Formalize each section in the word index hdr offset table as enum types
     // if KEEP_CASE_INDEX is not defined and we don`t store the index itself
@@ -52,7 +52,7 @@ public:
     // Declare a container definition for one of the index sections above
     template <typename T, Section SecT>
     struct Container {
-        _const auto Section = SecT;
+        static constexpr auto Section = SecT;
 
         explicit operator bool() const noexcept { return loaded; }
 
@@ -426,7 +426,7 @@ private:
         if (isDoc && iter->second.size ==
                          0)  // looking into document structure which is chunked
         {
-            _const auto chunkLeadingBlockSize =
+            static constexpr auto chunkLeadingBlockSize =
                 2;  // {compressedSize, decompressedSize}
             auto currentOffset = &ids.at(iter->second.offset);
 
@@ -546,7 +546,7 @@ private:
 
         if (!size)  // looking into document structure which is chunked
         {
-            _const auto chunkLeadingBlockSize =
+            static constexpr auto chunkLeadingBlockSize =
                 2;  // {compressedSize, decompressedSize}
 
             WordIds<> chunkLeadingBlock;

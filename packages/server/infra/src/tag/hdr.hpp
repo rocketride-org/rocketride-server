@@ -36,8 +36,8 @@ struct Hdr final {
     using PodType = std::true_type;
 
     // Forward the template args as concrete values
-    _const auto ClassId = ClassIdT;
-    _const auto TypeId = TypeIdT;
+    static constexpr auto ClassId = ClassIdT;
+    static constexpr auto TypeId = TypeIdT;
 
     // Conditionally enable methods based on the type of this header
     template <typename T>
@@ -114,7 +114,7 @@ struct HdrData {
     using ArgsType = std::tuple<Args...>;
 
     // Size of all the arguments
-    _const auto Size = (0 + ... + sizeof(Args));
+    static constexpr auto Size = (0 + ... + sizeof(Args));
 };
 
 #pragma pack(pop)

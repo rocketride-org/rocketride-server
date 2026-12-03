@@ -59,13 +59,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobTransform;
+    static constexpr auto LogLevel = Lvl::JobTransform;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<Task, ITask>("transform");
+    static constexpr auto Factory = Factory::makeFactory<Task, ITask>("transform");
 
     Text dbTemplate = "db-%BatchId%.json";
 

@@ -77,11 +77,11 @@ public:
     using IfPtr = std::enable_if_t<error::ResultTraits<T>::IsSmartPtr, T>;
 
     // Instantiate concrete attributes
-    _const auto IsWeakPtr = traits::IsWeakPtrV<ResultType>;
-    _const auto IsSharedPtr = traits::IsSharedPtrV<ResultType>;
-    _const auto IsUniquePtr = traits::IsUniquePtrV<ResultType>;
-    _const auto IsFactoryPtr = traits::IsPtrV<ResultType>;
-    _const auto IsPtr = error::ResultTraits<ResultT>::IsSmartPtr;
+    static constexpr auto IsWeakPtr = traits::IsWeakPtrV<ResultType>;
+    static constexpr auto IsSharedPtr = traits::IsSharedPtrV<ResultType>;
+    static constexpr auto IsUniquePtr = traits::IsUniquePtrV<ResultType>;
+    static constexpr auto IsFactoryPtr = traits::IsPtrV<ResultType>;
+    static constexpr auto IsPtr = error::ResultTraits<ResultT>::IsSmartPtr;
 
     // Two primary states, hasCcode (failure), hasValue (success)
     bool hasCcode() const noexcept {

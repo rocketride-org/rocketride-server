@@ -34,7 +34,7 @@ class ThreadedQueue : public Queue<T> {
     using Parent = Queue<T>;
 
 public:
-    _const auto LogLevel = Lvl::Buffer;
+    static constexpr auto LogLevel = Lvl::Buffer;
 
     using CallbackType = std::function<void()>;
 

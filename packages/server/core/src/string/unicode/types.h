@@ -26,23 +26,23 @@
 namespace rocketride::string::unicode {
 
 // Byte order marks
-_const auto Utf16LeBomAsUtf8 = "\xFF\xFE"_tv;
-_const auto Utf16LeBom = static_cast<Utf16Chr>(0xFEFF);
-_const auto Utf16BeBomAsUtf8 = "\xFE\xFF"_tv;
-_const auto Utf16BeBom = static_cast<Utf16Chr>(0xFFFE);
+inline constexpr auto Utf16LeBomAsUtf8 = "\xFF\xFE"_tv;
+inline constexpr auto Utf16LeBom = static_cast<Utf16Chr>(0xFEFF);
+inline constexpr auto Utf16BeBomAsUtf8 = "\xFE\xFF"_tv;
+inline constexpr auto Utf16BeBom = static_cast<Utf16Chr>(0xFFFE);
 
-_const auto Utf32LeBomAsUtf8 = "\xFF\xFE\x00\x00"_tv;
-_const auto Utf32LeBom = static_cast<Utf32Chr>(0x0000FEFF);
-_const auto Utf32BeBomAsUtf8 = "\x00\x00\xFE\xFF"_tv;
-_const auto Utf32BeBom = static_cast<Utf32Chr>(0xFFFE0000);
+inline constexpr auto Utf32LeBomAsUtf8 = "\xFF\xFE\x00\x00"_tv;
+inline constexpr auto Utf32LeBom = static_cast<Utf32Chr>(0x0000FEFF);
+inline constexpr auto Utf32BeBomAsUtf8 = "\x00\x00\xFE\xFF"_tv;
+inline constexpr auto Utf32BeBom = static_cast<Utf32Chr>(0xFFFE0000);
 
-_const auto Utf8Bom = "\xEF\xBB\xBF"_tv;
+inline constexpr auto Utf8Bom = "\xEF\xBB\xBF"_tv;
 
 // Surrogate pair ranges
-_const auto HighSurrogateStart = 0xd800;
-_const auto HighSurrogateEnd = 0xdbff;
-_const auto LowSurrogateStart = 0xdc00;
-_const auto LowSurrogateEnd = 0xdfff;
+inline constexpr auto HighSurrogateStart = 0xd800;
+inline constexpr auto HighSurrogateEnd = 0xdbff;
+inline constexpr auto LowSurrogateStart = 0xdc00;
+inline constexpr auto LowSurrogateEnd = 0xdfff;
 
 // Counts of both UTF-16 and UTF-32 chars, used as either a length or an offset
 struct UtfChars {

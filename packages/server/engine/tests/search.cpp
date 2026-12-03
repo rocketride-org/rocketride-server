@@ -27,9 +27,9 @@ namespace rocketride::store {
 
 namespace {
 // Write out 10,000 words - non-duplicated
-_const int searchTotalWords = 1'000;
-_const int searchNumberOfWordsGroups = 10;
-_const int searchNumberOfWordsInGroup =
+constexpr int searchTotalWords = 1'000;
+constexpr int searchNumberOfWordsGroups = 10;
+constexpr int searchNumberOfWordsInGroup =
     searchTotalWords / searchNumberOfWordsGroups;
 std::vector<std::tuple<Text, Text, Text>> emptyValues = {};
 Text wordNotExist1;

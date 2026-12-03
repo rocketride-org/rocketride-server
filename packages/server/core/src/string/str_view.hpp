@@ -29,7 +29,7 @@
 namespace rocketride::string {
 
 // Forward declare the no position type into our namespace
-_const auto npos = std::string::npos;
+inline constexpr auto npos = std::string::npos;
 
 // Here is rocketride's specialization of std::basic_string_view, we
 // allow implicit casting to and form Str's, and our views can

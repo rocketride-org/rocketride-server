@@ -38,7 +38,7 @@ public:
     /**
      * @brief The trace flag for KeyStore component
      */
-    _const auto LogLevel = Lvl::KeyStore;
+    static constexpr auto LogLevel = Lvl::KeyStore;
 
     ServiceKeyStore(TextView serviceKey, std::shared_ptr<KeyStore> keystore) noexcept;
 

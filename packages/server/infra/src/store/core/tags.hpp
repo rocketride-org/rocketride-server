@@ -136,7 +136,7 @@ union TAGS {
 ///	@returns
 ///		A constant literal view display name of the tag
 //-----------------------------------------------------------------------------
-_const TextView getTagName(TAG_ID tagId) noexcept {
+constexpr TextView getTagName(TAG_ID tagId) noexcept {
     switch (tagId) {
         case TAG_OBJECT_BEGIN::ID:
             return "TAG_OBJECT_BEGIN";
@@ -174,7 +174,7 @@ _const TextView getTagName(TAG_ID tagId) noexcept {
 ///	@returns
 ///		A constant literal view display name of the tag
 //-----------------------------------------------------------------------------
-_const TextView
+constexpr TextView
 getTagStreamDataType(TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE type) noexcept {
     switch (type) {
         case TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA:

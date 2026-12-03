@@ -197,7 +197,7 @@ struct MountCtx {};
 // Wrapper to dynamically load libsmbclient to avoid GPL poisoning
 class Client : public Singleton<Client> {
 public:
-    _const auto LogLevel = Lvl::Smb;
+    static constexpr auto LogLevel = Lvl::Smb;
 
     ~Client() noexcept {
         talloc_free(m_frame);

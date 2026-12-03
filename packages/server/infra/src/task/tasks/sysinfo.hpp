@@ -38,13 +38,13 @@ public:
     ///	@details
     ///		Define our log level
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::JobSysInfo;
+    static constexpr auto LogLevel = Lvl::JobSysInfo;
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    _const auto Factory = Factory::makeFactory<Task, ITask>("sysinfo");
+    static constexpr auto Factory = Factory::makeFactory<Task, ITask>("sysinfo");
 
 protected:
     //-----------------------------------------------------------------

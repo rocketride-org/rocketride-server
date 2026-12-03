@@ -45,11 +45,11 @@ public:
     // period type, so there are 1000 nanoseconds in a us, there are 60 minutes
     // in an hour etc, with the last entry hosting a zero to indicate its the
     // end
-    _const std::pair<uint32_t, TextView> Intervals[] = {
+    static constexpr std::pair<uint32_t, TextView> Intervals[] = {
         {1000, "ns"}, {1000, "us"}, {1000, "ms"}, {60, "s"},
         {60, "min"},  {24, "h"},    {7, "d"},     {0, "w"},
     };
-    _const auto MaxIntervals = sizeof(Intervals) / sizeof(Intervals[0]);
+    static constexpr auto MaxIntervals = sizeof(Intervals) / sizeof(Intervals[0]);
 
     // Default construction
     Duration() = default;

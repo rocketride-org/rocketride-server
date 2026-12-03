@@ -76,7 +76,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::Python;
+    static constexpr auto LogLevel = Lvl::Python;
 
     //-----------------------------------------------------------------
     // Constructor/destructor
@@ -142,7 +142,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::Python;
+    static constexpr auto LogLevel = Lvl::Python;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -207,7 +207,7 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::Python;
+    static constexpr auto LogLevel = Lvl::Python;
 
     //-----------------------------------------------------------------
     // Constructor/destructor

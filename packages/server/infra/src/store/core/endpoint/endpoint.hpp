@@ -191,13 +191,13 @@ public:
     ///	@details
     ///		The trace flag for this component
     //-----------------------------------------------------------------
-    _const auto LogLevel = Lvl::ServiceEndpoint;
+    static constexpr auto LogLevel = Lvl::ServiceEndpoint;
 
     //-----------------------------------------------------------------
     /// @details
     ///		Declare our factory type
     //-----------------------------------------------------------------
-    _const auto FactoryType = "iEndpoint";
+    static constexpr auto FactoryType = "iEndpoint";
     // Interfaces derived from this class share its factory registry, and every
     // method stored in it returns a pointer to this root
     using FactoryRoot = IServiceEndpoint;

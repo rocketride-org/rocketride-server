@@ -41,7 +41,7 @@ public:
     Glob &operator=(Glob &&) = default;
 
     //	Set this magic var to tell LOGT what level to use
-    _const auto LogLevel = log::Lvl::Glob;
+    static constexpr auto LogLevel = log::Lvl::Glob;
 
     // The mode defines the style of the glob, it lets us skip
     // parsing and just resort to comparisons, it also lets us

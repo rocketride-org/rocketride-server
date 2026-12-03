@@ -28,7 +28,7 @@ namespace rocketride::perms {
 // api that is not const aware and all based around void *'s
 class Sid {
 public:
-    _const auto LogLevel = Lvl::Permissions;
+    static constexpr auto LogLevel = Lvl::Permissions;
 
     Sid() = default;
     Sid(const Sid &) = default;

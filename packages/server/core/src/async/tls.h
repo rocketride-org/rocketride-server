@@ -29,8 +29,7 @@ namespace rocketride::async {
 // allowing us to destroy the thread local data automatically without
 // relying on the platform subsystem to do it for us
 // @notes
-// This class should only be defined statically with the _thread_local
-// macros
+// This class should only be defined as a static thread_local variable
 template <typename T>
 class Tls final {
 public:

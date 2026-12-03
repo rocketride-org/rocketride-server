@@ -154,7 +154,7 @@ public:
                     m_collapsingWhitespaceMode =
                         CollapsingWhitespaceMode::HORIZONTAL;
                     if (keepSymbolsAndWhitespace()) {
-                        _const ChrT spaceChar = ' ';
+                        static constexpr ChrT spaceChar = ' ';
                         m_word = ViewType{&spaceChar, 1};
                         LOGT(
                             "Parsed horizontal whitespace: ' ' status: {} ({})",
@@ -177,7 +177,7 @@ public:
                     m_collapsingWhitespaceMode =
                         CollapsingWhitespaceMode::VERTICAL;
                     if (keepSymbolsAndWhitespace()) {
-                        _const ChrT linefeedChar = '\n';
+                        static constexpr ChrT linefeedChar = '\n';
                         m_word = ViewType{&linefeedChar, 1};
                         LOGT("Parsed vertical whitespace: ' ' status: {} ({})",
                              RuleSet::renderStatus(m_iter->getRuleStatus()),
@@ -354,7 +354,7 @@ public:
         bool keepSymbolsAndWhitespace = true,
         const AllocT &alloc = {}) noexcept {
         return _call([&] {
-            _thread_local async::Tls<ThisType> iter(_location);
+            static thread_local async::Tls<ThisType> iter(_location);
             iter->setText(input,
                           keepSymbolsAndWhitespace
                               ? SymbolAndWhitespaceMode::KEEP
